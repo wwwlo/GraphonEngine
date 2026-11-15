@@ -36,6 +36,12 @@ impl<'a> ExecCx<'a> {
         crate::runtime::walk(self, self.node, port);
     }
 
+    /// Продолжение от ЗАДАННОЙ ноды (многоходовые рукава — Sequence идёт
+    /// по порту 1 после вложенного walk, когда cx.node уже перезаписан).
+    pub fn walk_from(&mut self, node_id: u64, port: u32) {
+        crate::runtime::walk(self, node_id, port);
+    }
+
     /// Значение data-входа (рекурсия по источнику, иначе дефолт порта).
     pub fn eval_in(&mut self, port: u32) -> BgValue {
         eval_in(
@@ -166,9 +172,12 @@ impl<'a> EvalCx<'a> {
 }
 
 // ─── Цепочка вычисления (рекурсия по data-подграфу) ──────────────────────
+//
+// Свободные функции pub: доменные рукава graphon_app вызывают их напрямую
+// (их контекст — вынутые из ExecCx/EvalCx поля + &World, без контекста).
 
 /// Значение data-ВХОДА: ребро → вычисление источника, иначе дефолт порта.
-pub(crate) fn eval_in(
+pub fn eval_in(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     frame: &BgFrame,
@@ -209,7 +218,7 @@ pub(crate) fn eval_in(
 /// Значение data-ВЫХОДА ноды (рекурсия по data-подграфу — ацикличен,
 /// проверяет compile; глубина ≤ числа нод). `host` — для read-нод;
 /// чистые ноды его не трогают.
-pub(crate) fn eval_out(
+pub fn eval_out(
     plan: &BgPlan,
     rt: &mut BgRuntime,
     frame: &BgFrame,
@@ -235,4 +244,75 @@ pub(crate) fn eval_out(
         rt.trace.pin_values.insert((node, false, port as u8), value);
     }
     Some(value)
+}
+
+// Типизированные обёртки свободных eval-функций — доменные рукава
+// graphon_app читают входы через них (их контекст без ExecCx).
+
+/// data-вход как f32 (чужой тип — 0).
+pub fn eval_in_f32(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+    host: &dyn BgHost,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> f32 {
+    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+        BgValue::F32(v) => v,
+        _ => 0.0,
+    }
+}
+
+/// data-вход как bool (чужой тип — ложь).
+pub fn eval_in_bool(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+    host: &dyn BgHost,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> bool {
+    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+        BgValue::Bool(v) => v,
+        _ => false,
+    }
+}
+
+/// data-вход как [f32;3] (чужой тип — ноль).
+pub fn eval_in_vec3(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+    host: &dyn BgHost,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> [f32; 3] {
+    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+        BgValue::Vec3(v) => v,
+        _ => [0.0; 3],
+    }
+}
+
+/// data-вход как entity (чужой тип — 0).
+pub fn eval_in_entity(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+    host: &dyn BgHost,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> u64 {
+    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+        BgValue::Entity(v) => v,
+        _ => 0,
+    }
 }

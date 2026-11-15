@@ -221,6 +221,12 @@ impl BgRuntime {
     pub fn local_remove(&mut self, node: u64) -> bool {
         self.local.remove(&node).is_some()
     }
+
+    /// Локальное состояние ноды: записать целиком (перезапись — например,
+    /// перестроенный путь MoveTo).
+    pub fn local_set<T: Any + Send>(&mut self, node: u64, value: T) {
+        self.local.insert(node, Box::new(value));
+    }
 }
 
 // ─── Трассировка отладчика ───────────────────────────────────────────────
@@ -340,16 +346,17 @@ pub struct BgDebugSnapshot {
 // через [`BgHost`]; мутации — только ноды-действия, data-подграф чистый,
 // КРОМЕ read-нод — они получают `&dyn BgHost` в момент вычисления.
 
-/// Тик одного скрипта одной сущности. Порядок: возобновлённые Delay →
+/// Тик одного скрипта одной сущности (порядок аргументов — паритет v1:
+/// контекст кадра последним). Порядок исполнения: возобновлённые Delay →
 /// активации (OnStart — раз на инстанс, затем событийные дефы кадра);
 /// активации — по возрастанию id нод (детерминизм от раскладки файла не
 /// зависит).
 pub fn tick(
     host: &mut dyn BgHost,
-    frame: &BgFrame,
     self_id: u64,
     plan: &BgPlan,
     rt: &mut BgRuntime,
+    frame: &BgFrame,
 ) {
     rt.steps = 0;
     if frame.trace {

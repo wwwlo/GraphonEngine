@@ -28,9 +28,9 @@ pub use compile::{BgError, BgPlan};
 pub use cx::{EvalCx, ExecCx};
 pub use host::{BgEvent, BgFrame, BgHost, BgInput};
 pub use model::{
-    data_in, data_out, BehaviorGraph, BgCustomData, BgEdge, BgNode, BgParamDefault, BgParamOptions,
-    BgParamSpec, BgParamType, BgParamValue, BgPort, BgType, BgValue, BG_VERSION, EXEC_IN,
-    EXEC_NEXT,
+    data_in, data_out, exec_port, BehaviorGraph, BgCustomData, BgEdge, BgNode, BgParamDefault,
+    BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPort, BgType, BgValue, BgVar,
+    BG_VERSION, EXEC_IN, EXEC_NEXT,
 };
 pub use nodes::core_registry;
 pub use registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};

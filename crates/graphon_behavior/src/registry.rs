@@ -5,7 +5,9 @@
 
 use crate::cx::{EvalCx, ExecCx};
 use crate::host::BgFrame;
-use crate::model::{BgNode, BgParamSpec, BgPort, BgValue};
+use crate::model::{
+    BgNode, BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPort, BgValue,
+};
 use crate::runtime::BgRuntime;
 use std::any::Any;
 use std::collections::HashMap;
@@ -56,11 +58,11 @@ impl BgNodeCategory {
 /// Вид узла: порты, параметры, активация, исполнение, вычисление.
 /// Все методы получают инстанс узла (`node`) — параметры читаются из его
 /// карты по схеме [`BgParamSpec`] (см. [`BgNode::param_f32`] и др.).
-pub trait BgNodeDef {
+pub trait BgNodeDef: Send + Sync {
     /// Идентификатор вида в .geb и реестре (kebab-case).
-    fn kind_id(&self) -> &'static str;
+    fn kind_id(&self) -> &str;
     /// Отображаемое имя (палитра, заголовок ноды).
-    fn title(&self) -> &'static str;
+    fn title(&self) -> &str;
     /// Категория палитры.
     fn category(&self) -> BgNodeCategory;
 
@@ -95,6 +97,44 @@ pub trait BgNodeDef {
     /// Схема параметров (по умолчанию — узел без параметров).
     fn params(&self) -> &'static [BgParamSpec] {
         &[]
+    }
+
+    /// Префиксы открытых карт-параметров (ключи `prefix.<имя>`; значения —
+    /// как script_params): компиляция не считает их неизвестными.
+    fn param_map_prefixes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Узел с параметрами по умолчанию: обязательные спеки — нулевые
+    /// значения своего типа; опциональные НЕ пишутся (отсутствие = дефолт,
+    /// каноника v2). Палитра редактора спавнит ноды через это.
+    fn default_node(&self, id: u64, pos: [f32; 2]) -> BgNode {
+        let mut params = std::collections::BTreeMap::new();
+        for spec in self.params() {
+            if spec.default.is_none() {
+                // Enum-параметр (строка с допустимым списком) — первое
+                // допустимое значение (пустая строка не компилируется).
+                let v = match (spec.ty, spec.options) {
+                    (BgParamType::Str, Some(BgParamOptions::Enum(allowed)))
+                        if !allowed.is_empty() =>
+                    {
+                        BgParamValue::Str(allowed[0].to_string())
+                    }
+                    (BgParamType::F32, _) => BgParamValue::F32(0.0),
+                    (BgParamType::Int, _) => BgParamValue::Int(0),
+                    (BgParamType::Bool, _) => BgParamValue::Bool(false),
+                    (BgParamType::Vec3, _) => BgParamValue::Vec3([0.0; 3]),
+                    (BgParamType::Str, _) => BgParamValue::Str(String::new()),
+                };
+                params.insert(spec.name.to_string(), v);
+            }
+        }
+        BgNode {
+            id,
+            pos,
+            kind: self.kind_id().to_string(),
+            params,
+        }
     }
 
     /// Предрасчёт на компиляции (кеш на узел: разбор параметров в

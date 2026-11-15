@@ -180,7 +180,16 @@ impl BehaviorGraph {
 /// отсутствующие обязательные.
 fn validate_params(node: &BgNode, def: &dyn BgNodeDef) -> Result<(), BgError> {
     let specs = def.params();
+    let prefixes = def.param_map_prefixes();
     for (name, value) in &node.params {
+        // Открытые карты (например, `params.<имя>` у спавна) — валидны
+        // всегда: имена значений деф не знает.
+        if prefixes
+            .iter()
+            .any(|p| name.starts_with(p) && name.len() > p.len())
+        {
+            continue;
+        }
         let Some(spec) = specs.iter().find(|s| s.name == name.as_str()) else {
             return Err(BgError::UnknownParam {
                 node: node.id,

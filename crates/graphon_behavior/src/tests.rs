@@ -89,7 +89,7 @@ fn tick_fake(
         events: &[],
         trace: false,
     };
-    tick(host, &frame, 7, plan, rt);
+    tick(host, 7, plan, rt, &frame);
 }
 
 // ─── YAML v2 ─────────────────────────────────────────────────────────────
@@ -637,7 +637,7 @@ fn trace_writes_journal_and_pins() {
         events: &[],
         trace: true,
     };
-    tick(&mut host, &frame, 7, &plan, &mut rt);
+    tick(&mut host, 7, &plan, &mut rt, &frame);
     // Журнал: активация on-start + exec-шаги; значения пинов записаны.
     let kinds: Vec<_> = rt.trace.events.iter().map(|e| e.kind).collect();
     assert!(kinds

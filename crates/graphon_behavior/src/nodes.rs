@@ -268,7 +268,7 @@ impl BgNodeDef for OnDeath {
         frame
             .events
             .iter()
-            .any(|ev| matches!(ev, BgEvent::Death { entity } if *entity == self_id))
+            .any(|ev| matches!(ev, BgEvent::Death { entity, killer: _ } if *entity == self_id))
     }
     fn inputs(&self) -> &'static [BgPort] {
         NONE_IN
@@ -420,7 +420,7 @@ impl BgNodeDef for OnAnimEvent {
         frame.events.iter().any(|ev| {
             matches!(
                 ev,
-                BgEvent::Anim { entity, clip: fired } if *entity == self_id && (clip == u32::MAX || *fired == clip)
+                BgEvent::Anim { entity, layer: _, clip: fired } if *entity == self_id && (clip == u32::MAX || *fired == clip)
             )
         })
     }
@@ -641,9 +641,10 @@ impl BgNodeDef for Sequence {
     fn outputs(&self) -> &'static [BgPort] {
         SEQ_OUT
     }
-    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let node_id = node.id;
         cx.next();
-        cx.walk_to(1);
+        cx.walk_from(node_id, 1);
     }
 }
 
@@ -1735,6 +1736,58 @@ impl BgNodeDef for Abs {
     }
 }
 
+// ─── Ввод-составные (data) ───────────────────────────────────────────────
+
+/// Дельта мыши за кадр, px: выходы dx/dy.
+pub struct LookInput;
+
+impl BgNodeDef for LookInput {
+    fn kind_id(&self) -> &'static str {
+        "look-input"
+    }
+    fn title(&self) -> &'static str {
+        "Мышь"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        const O: &[BgPort] = &[data_out("dx", BgType::F32), data_out("dy", BgType::F32)];
+        O
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (dx, dy) = cx.frame.input.look();
+        Some(BgValue::F32(if port == 0 { dx } else { dy }))
+    }
+}
+
+/// Оси WASD (forward, strafe, up — по −1..1).
+pub struct MoveInput;
+
+impl BgNodeDef for MoveInput {
+    fn kind_id(&self) -> &'static str {
+        "move-input"
+    }
+    fn title(&self) -> &'static str {
+        "Оси WASD"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Vec3(cx.frame.input.move_axes()))
+    }
+}
+
 // ─── Реестр ──────────────────────────────────────────────────────────────
 
 /// Все яровые дефы (для сборки смешанного реестра graphon_app; порядок —
@@ -1778,6 +1831,8 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(IsAction),
         Arc::new(ActionPressed),
         Arc::new(AxisInput),
+        Arc::new(LookInput),
+        Arc::new(MoveInput),
         // Математика
         Arc::new(Add),
         Arc::new(Subtract),

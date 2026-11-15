@@ -10,8 +10,8 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use crate::behavior_graph::{
-    kind_of, node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgPort, BgTraceEventKind,
-    BgType, BgValue, BgVar, CompareOp, BG_VERSION,
+    bg_registry, kind_of, node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeCategory,
+    BgNodeKind, BgPort, BgTraceEventKind, BgType, BgValue, BgVar, CompareOp, BG_VERSION,
 };
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::EditorSession;
@@ -457,7 +457,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     | BgNodeKind::GetHealth { .. }
                     | BgNodeKind::Weapon { .. }
                     | BgNodeKind::Ragdoll { .. }
-            )
+            ) || bg_registry()
+                .get(&node.kind)
+                .map_or(false, |d| !d.params().is_empty())
         })
     }
 
@@ -470,6 +472,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         snarl: &mut Snarl<BgNode>,
     ) {
         let mut changed = false;
+        let mut generic = false;
         if let Some(node) = snarl.get_node_mut(node_id) {
             let Some(mut kind) = kind_of(node) else {
                 return;
@@ -957,7 +960,20 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         });
                     }
                 }
-                _ => {}
+                _ => {
+                    // Вид без рукописного тела — параметрические редакторы
+                    // по спекам реестра: новая нода получает тело сама.
+                    generic = self.show_body_generic(node, ui);
+                }
+            }
+            // Запись обратно в v2: правки рукописного тела — в карту
+            // параметров (kind реконструирован и отредактирован локально).
+            // Generic-ветка правит node.params на месте — kind не пишем,
+            // перетёр бы её правки.
+            if !generic {
+                let id = node.id;
+                let pos = node.pos;
+                *node = node_from_kind(kind, id, pos);
             }
         }
         if changed {
@@ -1009,268 +1025,35 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     }
 
     /// Палитра нод: правый клик по фону, категории.
+    /// Палитра из реестра: категории ядра ([`BgNodeCategory::ALL`]),
+    /// внутри — все зарегистрированные виды. Новая нода (деф + регистрация
+    /// в реестре) появляется в палитре сама — правок панели не нужно.
     fn show_graph_menu(&mut self, pos: egui::Pos2, ui: &mut egui::Ui, snarl: &mut Snarl<BgNode>) {
         ui.set_min_width(150.0);
         ui.label(egui::RichText::new("Добавить ноду").small());
         let next_id = snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
-        let mut spawn: Option<BgNodeKind> = None;
-        let pick = |ui: &mut egui::Ui, k: BgNodeKind| -> Option<BgNodeKind> {
-            ui.button(k.title()).clicked().then_some(k)
-        };
-        ui.menu_button("События", |ui| {
-            for k in [
-                BgNodeKind::OnStart,
-                BgNodeKind::OnUpdate,
-                BgNodeKind::OnKey {
-                    action: "jump".to_string(),
-                },
-                BgNodeKind::OnCollision,
-                BgNodeKind::OnDeath,
-                BgNodeKind::OnDamageTaken,
-                BgNodeKind::OnEvent {
-                    event: "событие".to_string(),
-                },
-                BgNodeKind::OnAnimEvent { clip: u32::MAX },
-                BgNodeKind::OnMachineEvent {
-                    entry: String::new(),
-                },
-                BgNodeKind::OnMachineAnimEvent {
-                    entry: String::new(),
-                    event: String::new(),
-                },
-                BgNodeKind::OnMachineMarker {
-                    entry: String::new(),
-                    marker: String::new(),
-                },
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
+        let mut spawn: Option<String> = None;
+        let registry = bg_registry();
+        for category in BgNodeCategory::ALL {
+            ui.menu_button(category.label(), |ui| {
+                for def in registry.by_category(category) {
+                    if ui.button(def.title()).clicked() {
+                        spawn = Some(def.kind_id().to_string());
+                    }
                 }
-            }
-        });
-        ui.menu_button("Поток", |ui| {
-            for k in [
-                BgNodeKind::Branch,
-                BgNodeKind::Sequence,
-                BgNodeKind::Delay { seconds: 1.0 },
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Действия", |ui| {
-            for k in [
-                BgNodeKind::Translate,
-                BgNodeKind::Rotate,
-                BgNodeKind::SetEnabled,
-                BgNodeKind::SetPosition,
-                BgNodeKind::CameraLookAt,
-                BgNodeKind::MoveCharacter,
-                BgNodeKind::SpawnObject {
-                    mesh: "procedural:cube".to_string(),
-                    script: None,
-                    params: std::collections::BTreeMap::new(),
-                    collider: false,
-                },
-                BgNodeKind::SpawnLight,
-                BgNodeKind::Destroy,
-                BgNodeKind::Damage {
-                    var: "hp".to_string(),
-                },
-                BgNodeKind::Heal {
-                    var: "hp".to_string(),
-                },
-                BgNodeKind::SetHealth {
-                    var: "hp".to_string(),
-                },
-                BgNodeKind::SendEvent {
-                    event: "событие".to_string(),
-                },
-                BgNodeKind::RunGraph {
-                    path: "behaviors/подграф.geb".to_string(),
-                    f32_var: String::new(),
-                    bool_var: String::new(),
-                    vec3_var: String::new(),
-                    entity_var: String::new(),
-                },
-                BgNodeKind::Raycast,
-                BgNodeKind::Weapon {
-                    damage: 20.0,
-                    rpm: 300.0,
-                    magazine: 30.0,
-                    reserve: 90.0,
-                    reload_time: 2.0,
-                    spread_deg: 1.0,
-                    tracer: true,
-                    fx: Default::default(),
-                    var: "hp".to_string(),
-                },
-                BgNodeKind::Reload,
-                BgNodeKind::Ragdoll { active: true },
-                BgNodeKind::AddTag {
-                    tag: "ai.enemy".to_string(),
-                },
-                BgNodeKind::RemoveTag { tag: String::new() },
-                BgNodeKind::PlayAnim {
-                    clip: String::new(),
-                },
-                BgNodeKind::StopAnim {
-                    clip: String::new(),
-                },
-                BgNodeKind::PlayMachineAnim {
-                    entry: String::new(),
-                },
-                BgNodeKind::StopMachineAnim {
-                    entry: String::new(),
-                },
-                BgNodeKind::SetMachine {
-                    path: "anims/машина.geam".to_string(),
-                },
-                BgNodeKind::SetMachineFade { scale: 1.0 },
-                BgNodeKind::SetMachineParamF32 {
-                    param: "speed".to_string(),
-                },
-                BgNodeKind::SetMachineParamBool {
-                    param: "is_aiming".to_string(),
-                },
-                BgNodeKind::GetMachineParam {
-                    param: "speed".to_string(),
-                },
-                BgNodeKind::PlayNla {
-                    nla: "anims/монтаж.genla".to_string(),
-                },
-                BgNodeKind::StopNla,
-                BgNodeKind::PlaySection,
-                BgNodeKind::JumpSection,
-                BgNodeKind::PlayBlendSpace,
-                BgNodeKind::StopBlendSpace,
-                BgNodeKind::SetAnimParam,
-                BgNodeKind::SetLayerWeight,
-                BgNodeKind::SetRootMotion,
-                BgNodeKind::SetAimTarget,
-                BgNodeKind::SetLookTarget,
-                BgNodeKind::SetIkTarget,
-                BgNodeKind::SetNlaIkTarget {
-                    strip: "ик 1".to_string(),
-                },
-                BgNodeKind::PlaySound {
-                    buffer: "procedural:ping".to_string(),
-                    bus: String::new(),
-                    trim_start: 0.0,
-                    trim_end: 0.0,
-                },
-                BgNodeKind::PlaySoundLoop {
-                    buffer: "procedural:hum".to_string(),
-                    bus: String::new(),
-                    trim_start: 0.0,
-                    trim_end: 0.0,
-                },
-                BgNodeKind::StopSound,
-                BgNodeKind::SetVolume,
-                BgNodeKind::SetVar { var: String::new() },
-                BgNodeKind::SetVarVec3 { var: String::new() },
-                BgNodeKind::Log {
-                    text: String::new(),
-                },
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Данные", |ui| {
-            for k in [
-                BgNodeKind::ConstantScalar { value: 0.0 },
-                BgNodeKind::ConstantBool { value: true },
-                BgNodeKind::ConstantVec3 { value: [0.0; 3] },
-                BgNodeKind::ConstantEntity { value: 0 },
-                BgNodeKind::GetVar { var: String::new() },
-                BgNodeKind::GetVarVec3 { var: String::new() },
-                BgNodeKind::GetPosition,
-                BgNodeKind::GetCameraYaw,
-                BgNodeKind::GetGravityY,
-                BgNodeKind::LookInput,
-                BgNodeKind::IsGrounded,
-                BgNodeKind::SelfEntity,
-                BgNodeKind::OtherEntity,
-                BgNodeKind::CollisionImpulse,
-                BgNodeKind::DeltaTime,
-                BgNodeKind::Time,
-                BgNodeKind::MoveInput,
-                BgNodeKind::GetHealth {
-                    var: "hp".to_string(),
-                },
-                BgNodeKind::IsAction {
-                    action: "jump".to_string(),
-                },
-                BgNodeKind::ActionPressed {
-                    action: "jump".to_string(),
-                },
-                BgNodeKind::AxisInput {
-                    axis: "move_forward".to_string(),
-                },
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        // Навигация (55): движение по запечённому навмешу + преследование.
-        ui.menu_button("Навигация", |ui| {
-            for k in [
-                BgNodeKind::MoveTo {
-                    radius: 0.4,
-                    half_height: 0.5,
-                    arrive: 0.3,
-                },
-                BgNodeKind::Chase {
-                    target_tag: "ai.enemy".to_string(),
-                    include_children: false,
-                    speed: 3.0,
-                    attack_range: 1.5,
-                    attack_damage: 10.0,
-                    attack_rate: 1.0,
-                    radius: 0.4,
-                    half_height: 0.5,
-                    var: "hp".to_string(),
-                },
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        ui.menu_button("Математика", |ui| {
-            for k in [
-                BgNodeKind::Add,
-                BgNodeKind::Subtract,
-                BgNodeKind::Multiply,
-                BgNodeKind::Divide,
-                BgNodeKind::Lerp,
-                BgNodeKind::Compare {
-                    op: CompareOp::Less,
-                },
-                BgNodeKind::Not,
-                BgNodeKind::And,
-                BgNodeKind::MakeVec3,
-                BgNodeKind::BreakVec3,
-                BgNodeKind::Vec3Add,
-                BgNodeKind::Vec3Sub,
-                BgNodeKind::Vec3Scale,
-                BgNodeKind::NormalizeVec3,
-                BgNodeKind::Sin,
-                BgNodeKind::Cos,
-                BgNodeKind::Clamp,
-                BgNodeKind::Abs,
-            ] {
-                if let Some(k) = pick(ui, k) {
-                    spawn = Some(k);
-                }
-            }
-        });
-        if let Some(kind) = spawn {
-            snarl.insert_node(pos, node_from_kind(kind, next_id, [pos.x, pos.y]));
+            });
+        }
+        if let Some(kind_id) = spawn {
+            let node = registry
+                .get(&kind_id)
+                .map(|d| d.default_node(next_id, [pos.x, pos.y]))
+                .unwrap_or_else(|| BgNode {
+                    id: next_id,
+                    pos: [pos.x, pos.y],
+                    kind: kind_id,
+                    params: Default::default(),
+                });
+            snarl.insert_node(pos, node);
             self.events.changed = true;
         }
     }
@@ -1939,6 +1722,109 @@ mod tests {
         }
     }
 
+    /// Страж Э5: тела нод и титулы реестра в кадре. Рукописное тело
+    /// (Delay «сек:») и параметрическое (ConstantEntity «value» — вид
+    /// без рукописного ветвления) рендерятся и в доке, и в плавающем
+    /// окне; титулы нод — от реестра.
+    #[test]
+    fn node_bodies_and_titles_visible_headless() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.capture_float_rect(
+                "Визуальный скрипт — ",
+                egui::Rect::from_min_size(egui::pos2(16.0, 16.0), egui::vec2(620.0, 360.0)),
+            );
+            // Граф: рукописное тело (Delay) + параметрическое (ConstantEntity).
+            let mut g = BehaviorGraph::new("страж");
+            g.nodes = vec![
+                node_from_kind(BgNodeKind::Delay { seconds: 0.5 }, 1, [0.0, 0.0]),
+                node_from_kind(BgNodeKind::ConstantEntity { value: 40 }, 2, [130.0, 0.0]),
+                node_from_kind(BgNodeKind::Rotate, 3, [260.0, 0.0]),
+            ];
+            g.edges = vec![BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            }];
+            session.behavior_panel.load_from(g, "");
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut texts = Vec::new();
+            for frame in 0..4 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            // Плавающее окно: первый прогон — sizing-пасс; берём последний.
+            for needle in [
+                "Задержка", // титул ноды (реестр)
+                "сек:",     // рукописное тело Delay
+                "value",    // параметрическое тело ConstantEntity
+                "Поворот",  // титул второй ноды
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "docked={docked}: «{needle}» пропал из кадра"
+                );
+            }
+        }
+    }
+
+    /// Инвариант открытой архитектуры: default_node ЛЮБОГО
+    /// зарегистрированного вида собирается в однолистовой граф и
+    /// компилируется (палитра не может заспавнить нерабочую ноду).
+    #[test]
+    fn default_node_of_every_registered_kind_compiles() {
+        use crate::behavior_graph::BgParamOptions;
+        let registry = bg_registry();
+        for def in registry.all() {
+            // Виды с параметрами-переменными графа (Get/SetVar) требуют
+            // объявленной переменной — вне контекста графа не компилируются
+            // и в палитру попадают только вместе с переменными.
+            let needs_graph_vars = def.params().iter().any(|s| {
+                matches!(
+                    s.options,
+                    Some(BgParamOptions::GraphVarF32 | BgParamOptions::GraphVarVec3)
+                )
+            });
+            if needs_graph_vars {
+                continue;
+            }
+            let mut g = BehaviorGraph::new("спавн-инвариант");
+            g.nodes = vec![def.default_node(1, [0.0, 0.0])];
+            let plan = g
+                .compile(&registry)
+                .unwrap_or_else(|e| panic!("вид «{}»: {e}", def.kind_id()));
+            assert_eq!(plan.graph.nodes.len(), 1);
+        }
+    }
+
     /// Регресс «растяжение окна при Отладке»: рект плавающего окна/дока
     /// стабилен по кадрам и через тоггл оверлея. egui Resize растит окно
     /// под контент, но не сжимает (ratchet desired_size.max(content)) —
@@ -2175,5 +2061,132 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+impl GraphViewer<'_> {
+    /// Параметрическое тело ноды без рукописного ветвления: редакторы по
+    /// спекам вида из реестра — открытая архитектура (новая нода получает
+    /// тело сама). Пишет node.params напрямую; отсутствующий опциональный
+    /// параметр показывается дефолтом и попадает в карту при правке.
+    fn show_body_generic(&self, node: &mut BgNode, ui: &mut egui::Ui) -> bool {
+        let Some(def) = bg_registry().get(&node.kind) else {
+            return false;
+        };
+        let prefixes = def.param_map_prefixes().to_vec();
+        let mut changed = false;
+        for spec in def.params() {
+            // Открытые карты (params.*) и вложенные (fx.*) — у них свои
+            // тела/тулкиты; здесь только плоские параметры.
+            if spec.name.contains('.') || prefixes.iter().any(|p| spec.name.starts_with(p)) {
+                continue;
+            }
+            let mut value = node
+                .params
+                .get(spec.name)
+                .cloned()
+                .unwrap_or_else(|| default_of(spec));
+            let mut edited = false;
+            ui.horizontal(|ui| {
+                ui.label(spec.name);
+                edited = self.param_value_ui(spec, &mut value, ui, node.id);
+            });
+            if edited {
+                node.params.insert(spec.name.to_string(), value);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Редактор одного параметра по спеке: виджет — по типу значения,
+    /// источник вариантов — по опциям (комбо + свободный ввод, паритет
+    /// рукописных тел).
+    fn param_value_ui(
+        &self,
+        spec: &crate::behavior_graph::BgParamSpec,
+        value: &mut crate::behavior_graph::BgParamValue,
+        ui: &mut egui::Ui,
+        salt: u64,
+    ) -> bool {
+        use crate::behavior_graph::{BgParamOptions, BgParamValue};
+        match value {
+            BgParamValue::Bool(v) => ui.checkbox(v, "").changed(),
+            BgParamValue::F32(v) => ui.add(egui::DragValue::new(v).speed(0.05)).changed(),
+            BgParamValue::Int(v) => ui.add(egui::DragValue::new(v).speed(1.0)).changed(),
+            BgParamValue::Vec3(a) => a
+                .iter_mut()
+                .any(|axis| ui.add(egui::DragValue::new(axis).speed(0.05)).changed()),
+            BgParamValue::Str(v) => match spec.options {
+                Some(BgParamOptions::Enum(allowed)) => {
+                    let mut ch = false;
+                    egui::ComboBox::from_id_salt(("bg_param", salt, spec.name))
+                        .selected_text(v.as_str())
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for a in allowed {
+                                if ui.selectable_value(v, a.to_string(), *a).changed() {
+                                    ch = true;
+                                }
+                            }
+                        });
+                    ch
+                }
+                Some(BgParamOptions::Actions) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.actions)
+                }
+                Some(BgParamOptions::Axes) => self.str_combo(ui, v, salt, spec.name, &self.axes),
+                Some(BgParamOptions::Tags) => self.str_combo(ui, v, salt, spec.name, &self.tags),
+                Some(BgParamOptions::SoundBuffer) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.buffers)
+                }
+                Some(BgParamOptions::AudioBus) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.buses)
+                }
+                // Пути (GraphPath/MeshPath/MachinePath/NlaPath) и свободные
+                // строки: списки источников на кадр не собираются — ввод.
+                _ => ui
+                    .add_sized([150.0, 18.0], egui::TextEdit::singleline(v))
+                    .changed(),
+            },
+        }
+    }
+
+    /// Комбо по списку + свободный ввод (паритет рукописных тел ввода).
+    fn str_combo(
+        &self,
+        ui: &mut egui::Ui,
+        v: &mut String,
+        salt: u64,
+        name: &str,
+        options: &[String],
+    ) -> bool {
+        let mut ch = false;
+        egui::ComboBox::from_id_salt(("bg_param", salt, name))
+            .selected_text(v.as_str())
+            .width(150.0)
+            .show_ui(ui, |ui| {
+                for o in options {
+                    if ui.selectable_value(v, o.clone(), o).changed() {
+                        ch = true;
+                    }
+                }
+            });
+        ch |= ui
+            .add_sized([150.0, 18.0], egui::TextEdit::singleline(v))
+            .changed();
+        ch
+    }
+}
+
+/// Нулевое значение типа параметра (обязательная спека без дефолта).
+fn default_of(spec: &crate::behavior_graph::BgParamSpec) -> crate::behavior_graph::BgParamValue {
+    use crate::behavior_graph::{BgParamType, BgParamValue};
+    match spec.ty {
+        BgParamType::F32 => BgParamValue::F32(0.0),
+        BgParamType::Int => BgParamValue::Int(0),
+        BgParamType::Bool => BgParamValue::Bool(false),
+        BgParamType::Vec3 => BgParamValue::Vec3([0.0; 3]),
+        BgParamType::Str => BgParamValue::Str(String::new()),
     }
 }
