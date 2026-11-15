@@ -1565,3 +1565,77 @@ fn run_graph_with_signature_passes_inputs_reads_outputs() {
         Err(BgError::TypeMismatch { .. })
     ));
 }
+
+#[test]
+fn entity_var_nodes_read_and_write_through_host() {
+    // set-entity-var пишет в хост-хранилище (цель 0 — своя), get-entity-var
+    // читает оттуда же.
+    let plan = plan_of(
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(
+                2,
+                "set-entity-var",
+                10.0,
+                0.0,
+                &[("var", BgParamValue::Str("патроны".into()))],
+            ),
+            n(
+                3,
+                "constant-scalar",
+                20.0,
+                20.0,
+                &[("value", BgParamValue::F32(12.0))],
+            ),
+            n(
+                4,
+                "get-entity-var",
+                30.0,
+                40.0,
+                &[("var", BgParamValue::Str("патроны".into()))],
+            ),
+        ],
+        vec![e(1, 0, 2, 0), e(3, 0, 2, 1)],
+    );
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(
+        host.vars.get(&7).and_then(|m| m.get("патроны")),
+        Some(&12.0),
+        "set-entity-var пишет в хост"
+    );
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 4, 0),
+        BgValue::F32(12.0),
+        "get-entity-var читает свою сущность"
+    );
+
+    // Чужая сущность: чтение по «у кого» (constant-entity → вход).
+    host.vars.entry(42).or_default().insert("hp".into(), 55.0);
+    let plan2 = plan_of(
+        vec![
+            n(
+                4,
+                "get-entity-var",
+                0.0,
+                0.0,
+                &[("var", BgParamValue::Str("hp".into()))],
+            ),
+            n(
+                5,
+                "constant-entity",
+                20.0,
+                20.0,
+                &[("value", BgParamValue::Int(42))],
+            ),
+        ],
+        vec![e(5, 0, 4, 0)],
+    );
+    let mut rt2 = BgRuntime::from_graph(&plan2.graph);
+    assert_eq!(
+        out_of(&plan2, &mut rt2, &host, 4, 0),
+        BgValue::F32(55.0),
+        "чужая сущность через «у кого»"
+    );
+}

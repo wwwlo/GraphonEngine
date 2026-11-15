@@ -11,10 +11,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[test]
-fn registry_core_plus_domain_is_107_defs() {
-    // Ядро 100 (64 generic+поток, 10 мир-чтений, 4 звук, 21 анимация,
-    // RunGraph) + домен app 9 (8 боевых + MoveTo).
-    assert_eq!(bg_registry().all().count(), 109, "состав реестра app");
+fn registry_core_plus_domain_count() {
+    // Ядро 102 (64 generic+поток, 11 мир-чтений + entity-var, 4 звук,
+    // 21 анимация, RunGraph, set-entity-var) + домен app 9 (8 боевых +
+    // MoveTo).
+    assert_eq!(bg_registry().all().count(), 111, "состав реестра app");
 }
 
 /// Компиляция на ПОЛНОМ реестре app (ядро + домен): боевые/навигационные

@@ -39,8 +39,8 @@ pub use graphon_behavior::{
 
 // ─── Реестр нод ──────────────────────────────────────────────────────────
 
-/// Общий реестр видов узлов: все 107 дефов — яровые (graphon_behavior,
-/// мир адресуется trait BgHost). Один экземпляр на процесс — мир
+/// Общий реестр видов узлов: яровые — graphon_behavior (мир адресуется
+/// trait BgHost) + домен app (бой/навигация). Один экземпляр на процесс — мир
 /// (компиляция/тик) и панель (палитра/диагностика) делят Arc.
 pub fn bg_registry() -> Arc<BgNodeRegistry> {
     static REGISTRY: OnceLock<Arc<BgNodeRegistry>> = OnceLock::new();

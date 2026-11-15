@@ -158,6 +158,40 @@ impl BgNodeDef for GetHealth {
     }
 }
 
+/// f32-переменная сущности (хост-хранилище, в отличие от переменных
+/// графа): имя в параметре, «у кого» 0 — своя. Пара к set-entity-var.
+pub struct GetEntityVar;
+
+impl BgNodeDef for GetEntityVar {
+    fn kind_id(&self) -> &'static str {
+        "get-entity-var"
+    }
+    fn title(&self) -> &'static str {
+        "Перем. сущности"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        WHO_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("var", BgParamType::Str)];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let who = cx.eval_in_entity(0);
+        Some(BgValue::F32(
+            cx.host
+                .entity_var_f32(own_or(cx.self_id, who), node.param_str("var"))
+                .unwrap_or(0.0),
+        ))
+    }
+}
+
 /// Числовой параметр машины анимации (bool-параметры — 1/0); None — 0.
 pub struct GetMachineParam;
 
@@ -407,6 +441,7 @@ pub fn world_read_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
         std::sync::Arc::new(GetCameraYaw),
         std::sync::Arc::new(GetGravityY),
         std::sync::Arc::new(GetHealth),
+        std::sync::Arc::new(GetEntityVar),
         std::sync::Arc::new(GetMachineParam),
         std::sync::Arc::new(HasTag),
         std::sync::Arc::new(FindByTag),

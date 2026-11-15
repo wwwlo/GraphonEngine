@@ -16,6 +16,7 @@ use crate::model::{
 };
 use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
 use crate::runtime::{BgRuntime, BgTraceEventKind, BG_STEP_LIMIT};
+use std::any::Any;
 use std::sync::Arc;
 
 // ─── Таблицы портов (паритет ports.rs) ───────────────────────────────────
@@ -1508,6 +1509,13 @@ impl BgNodeDef for Lerp {
     }
 }
 
+/// Разобранная операция сравнения (bake-кеш ноды).
+#[derive(Clone, Copy)]
+struct CompareOp {
+    greater: bool,
+    equal: bool,
+}
+
 /// Сравнение: операция — параметр ноды (Less/Greater/Equal).
 pub struct Compare;
 
@@ -1535,14 +1543,39 @@ impl BgNodeDef for Compare {
         )];
         P
     }
-    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        let (a, b) = (cx.eval_in_f32(0), cx.eval_in_f32(1));
-        let res = match node.param_str("op") {
-            "Greater" => a > b,
-            "Equal" => a == b,
-            _ => a < b,
+    /// Операция разбирается раз на компиляции (горячая нода — каждый кадр
+    /// в demo-графах); пустая строка (старый файл) — Less.
+    fn bake(&self, node: &BgNode) -> Result<Option<Arc<dyn Any + Send + Sync>>, String> {
+        let op = match node.param_str_or("op", "Less") {
+            "Greater" => CompareOp {
+                greater: true,
+                equal: false,
+            },
+            "Equal" => CompareOp {
+                greater: false,
+                equal: true,
+            },
+            "Less" => CompareOp {
+                greater: false,
+                equal: false,
+            },
+            other => return Err(format!("неизвестная операция «{other}»")),
         };
-        Some(BgValue::Bool(res))
+        Ok(Some(Arc::new(op)))
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let op = cx.baked::<CompareOp>().copied().unwrap_or(CompareOp {
+            greater: false,
+            equal: false,
+        });
+        let (a, b) = (cx.eval_in_f32(0), cx.eval_in_f32(1));
+        Some(BgValue::Bool(if op.greater {
+            a > b
+        } else if op.equal {
+            a == b
+        } else {
+            a < b
+        }))
     }
 }
 
@@ -1957,6 +1990,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(crate::host_nodes::SpawnObject),
         Arc::new(crate::host_nodes::SpawnLight),
         Arc::new(crate::host_nodes::Destroy),
+        Arc::new(crate::host_nodes::SetEntityVar),
         // Математика
         Arc::new(Add),
         Arc::new(Subtract),

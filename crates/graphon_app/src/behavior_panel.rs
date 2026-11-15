@@ -899,11 +899,30 @@ fn body_ui(
     for (i, v) in panel.vars.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name));
-            // Пока редактируется drag'ом только f32 (vec3/bool — в 34d).
-            if let BgValue::F32(value) = &mut v.value {
-                if ui.add(egui::DragValue::new(value).speed(0.05)).changed() {
-                    var_changed = true;
+            match &mut v.value {
+                BgValue::F32(value) => {
+                    if ui.add(egui::DragValue::new(value).speed(0.05)).changed() {
+                        var_changed = true;
+                    }
                 }
+                BgValue::Bool(value) => {
+                    if ui.checkbox(value, "").changed() {
+                        var_changed = true;
+                    }
+                }
+                BgValue::Vec3(value) => {
+                    for c in value {
+                        if ui
+                            .add_sized([50.0, 18.0], egui::DragValue::new(c).speed(0.05))
+                            .changed()
+                        {
+                            var_changed = true;
+                        }
+                    }
+                }
+                // Entity/Str стартовые значения — редкость: тип задаётся
+                // сигнатурой/телом нод.
+                _ => {}
             }
             if ui.button("✕").on_hover_text("Удалить переменную").clicked() {
                 remove = Some(i);

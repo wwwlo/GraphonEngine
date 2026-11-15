@@ -386,3 +386,43 @@ impl BgNodeDef for Destroy {
         cx.next();
     }
 }
+
+// f32-переменной сущности ← значение (хост-хранилище, не переменные
+// графа: живут в мире и видны всем графам сущности).
+const SET_ENTITY_VAR_IN: &[BgPort] = &[
+    EXEC_IN_PORT,
+    data_in("значение", BgValue::F32(0.0)),
+    data_in("цель", BgValue::Entity(0)),
+];
+
+/// f32-переменной сущности ← значение («цель» 0 — своя).
+pub struct SetEntityVar;
+
+impl BgNodeDef for SetEntityVar {
+    fn kind_id(&self) -> &'static str {
+        "set-entity-var"
+    }
+    fn title(&self) -> &'static str {
+        "Перем. сущности ←"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_ENTITY_VAR_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("var", BgParamType::Str)];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let value = cx.eval_in_f32(1);
+        let target = cx.eval_in_entity(2);
+        cx.host
+            .set_entity_var_f32(own_or(cx.self_id, target), node.param_str("var"), value);
+        cx.next();
+    }
+}
