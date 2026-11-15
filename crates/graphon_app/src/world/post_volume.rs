@@ -58,7 +58,8 @@ pub struct PostVolumeNode {
     pub name: String,
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень (лист
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень (лист
     /// иерархии, родителем волюм быть не может).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
@@ -82,7 +83,7 @@ pub struct PostVolumeNode {
 impl Default for PostVolumeNode {
     fn default() -> Self {
         Self {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: 0,
             name: String::new(),
             parent: None,

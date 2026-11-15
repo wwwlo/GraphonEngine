@@ -35,8 +35,8 @@ impl World {
     /// читается как один кирпич.
     pub fn load_probe_volume(&mut self, index: usize, rel: &str) -> Result<(), String> {
         let path = crate::gltf::resolve_asset_path(rel);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let asset = crate::probes::ProbeVolumeAsset::from_gepv_str(&text)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let bricks = asset.from_asset()?;
@@ -80,7 +80,10 @@ impl World {
     /// Применение снимка списка (undo/redo): пересборка рантайм-записей.
     /// Запечённые данные переиспользуются по совпавшему rel; если данных
     /// нет (свежая сессия/другой снимок) — .gepv догружается с диска.
-    pub fn apply_probe_volume_entries(&mut self, entries: Vec<crate::scene::SceneProbeVolumeEntry>) {
+    pub fn apply_probe_volume_entries(
+        &mut self,
+        entries: Vec<crate::scene::SceneProbeVolumeEntry>,
+    ) {
         let old = std::mem::take(&mut self.probe_volumes);
         self.probe_volumes = entries
             .into_iter()

@@ -427,10 +427,12 @@ impl World {
         let uid = ensure_uid(&resolved, MetaKind::Skeleton)
             .ok_or_else(|| format!("{rel}: не удалось записать .meta"))?;
         let bytes = std::fs::read(&resolved).map_err(|e| format!("{rel}: {e}"))?;
-        let (skel, _clips) = graphon_render::gem::read_skeleton_bytes(&bytes)
-            .map_err(|e| format!("{rel}: {e}"))?;
+        let (skel, _clips) =
+            graphon_render::gem::read_skeleton_bytes(&bytes).map_err(|e| format!("{rel}: {e}"))?;
         let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
-            return Err(format!("скелет «{rel}»: у инстанса {instance} нет аниматора"));
+            return Err(format!(
+                "скелет «{rel}»: у инстанса {instance} нет аниматора"
+            ));
         };
         // Раскладка обязана совпадать со скелоном скина: оценка биндит кости
         // по индексам. Чужая раскладка — ретаргет (отдельная задача) — тут
@@ -1226,7 +1228,9 @@ mod tests {
         let rel = "meshes/__skel_persist.gskel";
         let name = world.instances[0].name.clone();
 
-        world.assign_skeleton(instance, rel).expect("привязка скелета");
+        world
+            .assign_skeleton(instance, rel)
+            .expect("привязка скелета");
         let scene = SceneData::from_world(&world);
         let obj = scene.objects.iter().find(|o| o.name == name).unwrap();
         assert_eq!(

@@ -488,7 +488,8 @@ impl World {
         // переписываются вместе с runtime — иначе правка .blend оставляет
         // их протухшими. Рескан — новые/переписанные файлы в базу.
         if crate::content_browser::is_blend(path) {
-            if let Err(e) = crate::content_browser::asset_ops::export_gem_for_source_in(root, self, rel)
+            if let Err(e) =
+                crate::content_browser::asset_ops::export_gem_for_source_in(root, self, rel)
             {
                 log::warn!("{e}");
             } else {

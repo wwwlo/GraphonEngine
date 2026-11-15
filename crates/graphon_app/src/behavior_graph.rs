@@ -26,12 +26,13 @@ pub use graphon_behavior::cx::{
 };
 pub use graphon_behavior::runtime::tick;
 pub use graphon_behavior::{
-    core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgCustomData,
-    BgDebugSnapshot, BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHost, BgInput,
-    BgInstanceSnapshot, BgNode, BgNodeCategory, BgNodeDef, BgNodeRegistry, BgParamDefault,
-    BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPlan, BgPort, BgRayHit, BgRuntime,
-    BgTrace, BgTraceEvent, BgTraceEventKind, BgType, BgValue, BgVar, EvalCx, ExecCx, BG_STEP_LIMIT,
-    BG_TRACE_EVENTS, BG_VERSION, EXEC_IN, EXEC_NEXT,
+    core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgDebugSnapshot,
+    BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHost, BgInput, BgInstanceSnapshot, BgNode,
+    BgNodeCategory, BgNodeDef, BgNodeRegistry, BgParamDefault, BgParamOptions, BgParamSpec,
+    BgParamType, BgParamValue, BgPlan, BgPort, BgRayHit, BgRuntime, BgTrace, BgTraceEvent,
+    BgTraceEventKind, BgType, BgValue, BgVar, EvalCx, ExecCx, BG_STEP_LIMIT, BG_TRACE_EVENTS,
+    BG_VERSION, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH,
+    EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EXEC_IN, EXEC_NEXT,
 };
 
 // ─── Реестр нод ──────────────────────────────────────────────────────────
@@ -77,7 +78,6 @@ pub fn load_geb_str(text: &str) -> Result<BehaviorGraph, String> {
     }
 }
 
-
 // ─── Фикстуры тестов: enum-мост v1 (продакшен — kind-строка реестра) ────
 // Enum ВЫЖИЛ только как DSL тестов-конструкторов (n(id, x, y,
 // BgNodeKind::X) → node_from_kind) и roundtrip-проверок kind_of.
@@ -85,9 +85,9 @@ pub fn load_geb_str(text: &str) -> Result<BehaviorGraph, String> {
 // предпочитаю строить узлы строкой kind + params — enum отмирает.
 #[cfg(test)]
 mod v1_fixtures {
+    use super::*;
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
-    use super::*;
 
     // ─── Мост enum ↔ v2 ──────────────────────────────────────────────────────
 
@@ -212,7 +212,6 @@ mod v1_fixtures {
     pub fn kind_of(node: &BgNode) -> Option<BgNodeKind> {
         kind_from_node(node).ok()
     }
-
 
     // ─── Дефолты serde-полей enum (v1-совместимость вариантов) ─────────────
 
@@ -982,6 +981,4 @@ mod v1_fixtures {
     //
     // Живут в ЯДРЕ (combat_nodes/nav_nodes) — дефы-то там; здесь пере-экспорт
     // для рукописных тел панели и тестов.
-
-
 }

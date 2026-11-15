@@ -221,36 +221,36 @@ impl World {
             .map(
                 |(id, name, parent, instance, physics, enabled, tags, layer, grass, scatter)| {
                     WorldObject {
-                    id,
-                    name,
-                    parent,
-                    ragdoll: scene
-                        .objects
-                        .iter()
-                        .find(|o| o.id == id)
-                        .map(|o| o.ragdoll)
-                        .unwrap_or_default(),
-                    // to_instances даёт ЛОКАЛЬНЫЙ трансформ (у корней =
-                    // мировой); мировые матрицы собирает recompute_hierarchy
-                    // ниже.
-                    local: instance.transform,
-                    instance,
-                    physics,
-                    behavior_graph: bg_loaded
-                        .iter()
-                        .find(|(oid, _, _, _)| *oid == id)
-                        .map(|(_, uid, _, _)| *uid),
-                    script_params: scene
-                        .objects
-                        .iter()
-                        .find(|o| o.id == id)
-                        .map(|o| o.script_params.clone())
-                        .unwrap_or_default(),
-                    enabled,
-                    tags,
-                    layer,
-                    grass,
-                    scatter,
+                        id,
+                        name,
+                        parent,
+                        ragdoll: scene
+                            .objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .map(|o| o.ragdoll)
+                            .unwrap_or_default(),
+                        // to_instances даёт ЛОКАЛЬНЫЙ трансформ (у корней =
+                        // мировой); мировые матрицы собирает recompute_hierarchy
+                        // ниже.
+                        local: instance.transform,
+                        instance,
+                        physics,
+                        behavior_graph: bg_loaded
+                            .iter()
+                            .find(|(oid, _, _, _)| *oid == id)
+                            .map(|(_, uid, _, _)| *uid),
+                        script_params: scene
+                            .objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .map(|o| o.script_params.clone())
+                            .unwrap_or_default(),
+                        enabled,
+                        tags,
+                        layer,
+                        grass,
+                        scatter,
                     }
                 },
             )
@@ -315,6 +315,7 @@ impl World {
             view_camera: None,
             playing: false,
             play_bg: Vec::new(),
+            bg_grounded: std::collections::HashMap::new(),
             play_time_s: 0.0,
             behavior_graphs: bg_loaded
                 .iter()
@@ -365,12 +366,10 @@ impl World {
                         crate::scene::GesJointKind::Spherical => {
                             graphon_physics::JointKind::Spherical
                         }
-                        crate::scene::GesJointKind::Slider => {
-                            graphon_physics::JointKind::Slider {
-                                axis: glam::vec3(j.axis[0], j.axis[1], j.axis[2]),
-                                limits: j.limits.map(|l| (l[0], l[1])),
-                            }
-                        }
+                        crate::scene::GesJointKind::Slider => graphon_physics::JointKind::Slider {
+                            axis: glam::vec3(j.axis[0], j.axis[1], j.axis[2]),
+                            limits: j.limits.map(|l| (l[0], l[1])),
+                        },
                         crate::scene::GesJointKind::Distance => {
                             let (min, max) = j.limits.map(|l| (l[0], l[1])).unwrap_or((0.0, 0.0));
                             graphon_physics::JointKind::Distance { min, max }
@@ -745,7 +744,12 @@ impl World {
                 continue;
             }
             let asset = world.meshes.asset(obj.instance.mesh);
-            if asset.cpu.vertices.iter().any(|v| v[6] != 0.0 || v[7] != 0.0) {
+            if asset
+                .cpu
+                .vertices
+                .iter()
+                .any(|v| v[6] != 0.0 || v[7] != 0.0)
+            {
                 continue;
             }
             let uses_textures = world
@@ -837,15 +841,20 @@ impl World {
                         .filter_map(move |(vi, v)| v.mesh.clone().map(|key| (ti, vi, key)))
                 })
                 .collect();
-            let mut fills: Vec<(usize, usize, graphon_render::snapshot::MaterialSnapshot, u64)> =
-                Vec::new();
+            let mut fills: Vec<(
+                usize,
+                usize,
+                graphon_render::snapshot::MaterialSnapshot,
+                u64,
+            )> = Vec::new();
             for (ti, vi, key) in pending {
                 // glTF/blend — материал источника; .gem — sibling-.gmat по
                 // имени поверхности; ни того ни другого — слой без правки
                 // (материал хоста, прежний вид).
-                let filled = if let Some(mi) = crate::editor::spawn::source_material_of_ref(&key)
-                {
-                    Some(crate::editor::spawn::scatter_material_of_info(&mut world, &key, &mi))
+                let filled = if let Some(mi) = crate::editor::spawn::source_material_of_ref(&key) {
+                    Some(crate::editor::spawn::scatter_material_of_info(
+                        &mut world, &key, &mi,
+                    ))
                 } else {
                     crate::editor::spawn::gem_scatter_material_of_ref(&mut world, &key)
                 };
@@ -935,7 +944,9 @@ impl World {
         // NLA-композиции меш-нод (.genla): назначаются аниматору после
         // стартовых слоёв — монтаж оценивается поверх их позы.
         for obj in &scene.objects {
-            let Some(gref) = &obj.animation_nla else { continue };
+            let Some(gref) = &obj.animation_nla else {
+                continue;
+            };
             let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
                 continue;
             };
@@ -946,7 +957,9 @@ impl World {
         // Анимационные машины меш-нод (.geam): привязка к аниматору —
         // переходы между записями потом гоняют скрипты.
         for obj in &scene.objects {
-            let Some(gref) = &obj.animation_machine else { continue };
+            let Some(gref) = &obj.animation_machine else {
+                continue;
+            };
             let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
                 continue;
             };

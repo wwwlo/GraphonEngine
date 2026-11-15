@@ -163,7 +163,11 @@ pub(crate) fn machine_marker_hits(
                     a.time,
                     a.looping,
                     entry.name.clone(),
-                    entry.markers.iter().map(|m| (m.name.clone(), m.at)).collect(),
+                    entry
+                        .markers
+                        .iter()
+                        .map(|m| (m.name.clone(), m.at))
+                        .collect(),
                 ))
             })
             .collect()
@@ -298,10 +302,11 @@ pub(crate) fn machine_transition_requests(
         let hit = asset.transitions.iter().find(|t| {
             !t.conditions.is_empty()
                 && t.from == *cur
-                && t
-                    .conditions
-                    .iter()
-                    .all(|c| pb.params.get(&c.param).is_some_and(|v| v.check(c.op, &c.value)))
+                && t.conditions.iter().all(|c| {
+                    pb.params
+                        .get(&c.param)
+                        .is_some_and(|v| v.check(c.op, &c.value))
+                })
         });
         if let Some(t) = hit {
             out.push((animator.instance, t.to.clone()));
@@ -363,7 +368,9 @@ impl World {
             .map(|a| a.layer as usize)
             .unwrap_or(0);
         let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
-            return Err(format!("машина «{rel}»: у инстанса {instance} нет аниматора"));
+            return Err(format!(
+                "машина «{rel}»: у инстанса {instance} нет аниматора"
+            ));
         };
         if !a.controller.ensure_layer(layer) {
             return Err(format!(
@@ -466,8 +473,11 @@ impl World {
             // Спейс-записи loop-only (решение Этапа D): кривая входа —
             // fade_in записи, луп — всегда.
             super::AnimSource::Space(space_idx) => {
-                l.controller
-                    .play_space_full(space_idx, entry.fade_in * scale, entry.fade_in_blend());
+                l.controller.play_space_full(
+                    space_idx,
+                    entry.fade_in * scale,
+                    entry.fade_in_blend(),
+                );
             }
         }
         // Этап B: повторный вход клипа перевооружает детект конца — иначе
@@ -511,7 +521,11 @@ impl World {
 
     /// Привязанный ассет машины аниматора сущности. Нет привязки/ассета —
     /// warn (с именем записи для контекста), None.
-    fn machine_asset_of(&self, id: u64, entry_name: &str) -> Option<&crate::anim_machine::MachineAsset> {
+    fn machine_asset_of(
+        &self,
+        id: u64,
+        entry_name: &str,
+    ) -> Option<&crate::anim_machine::MachineAsset> {
         let idx = self.instances.iter().position(|o| o.id == id)?;
         let Some(animator) = self.animators.iter().find(|a| a.instance == idx) else {
             return None;
@@ -633,7 +647,10 @@ impl World {
         let skin = self.meshes.skin_of(mesh)?;
         let source = super::skin_source_resolved(skin, what);
         if source.is_none() && !what.trim().is_empty() {
-            log::warn!("behavior: источник «{}» не найден (клип/тег/спейс)", what.trim());
+            log::warn!(
+                "behavior: источник «{}» не найден (клип/тег/спейс)",
+                what.trim()
+            );
         }
         source
     }
@@ -920,7 +937,10 @@ mod tests {
     #[test]
     fn machine_play_crossfades_by_per_entry_curves() {
         let mut world = world_with_machine();
-        let clips = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let clips = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let clips = clips.clips.clone();
         let entity = world.instances[0].id;
 
@@ -938,8 +958,14 @@ mod tests {
                 .find(|a| clips[a.clip].name == name)
                 .map(|a| a.weight)
         };
-        assert!((w("idle").unwrap() - 0.5).abs() < 1e-4, "idle по своей кривой");
-        assert!((w("walk").unwrap() - 0.5).abs() < 1e-4, "walk по своей кривой");
+        assert!(
+            (w("idle").unwrap() - 0.5).abs() < 1e-4,
+            "idle по своей кривой"
+        );
+        assert!(
+            (w("walk").unwrap() - 0.5).abs() < 1e-4,
+            "walk по своей кривой"
+        );
         // Догорели: idle выпал, walk держит последний кадр (не-луп,
         // конец клипа — 1 c, кламп времени, в стеке остаётся).
         world.update(0.6);
@@ -968,7 +994,7 @@ mod tests {
         let entity = world.instances[0].id;
         world.play_machine_anim(entity, "idle");
         world.update(1.0); // idle вошёл полностью
-        // Переход на walk: оба в стеке (idle гаснет 1 c, walk входит 1 c).
+                           // Переход на walk: оба в стеке (idle гаснет 1 c, walk входит 1 c).
         world.play_machine_anim(entity, "walk");
         world.update(0.25);
         // Стоп walk посреди кроссфейда: walk разворачивается в 0 по СВОЕМУ
@@ -982,7 +1008,8 @@ mod tests {
                 .active_clips()
                 .iter()
                 .find(|a| {
-                    world.meshes
+                    world
+                        .meshes
                         .skin_of(world.instances[0].instance.mesh)
                         .unwrap()
                         .clips[a.clip]
@@ -992,9 +1019,15 @@ mod tests {
                 .map(|a| a.weight)
         };
         // walk: 0.25 → 0 за 0.5 c; прошло 0.25 → осталось половина = 0.125.
-        assert!((w("walk").unwrap() - 0.125).abs() < 1e-4, "walk гаснет по своей кривой");
+        assert!(
+            (w("walk").unwrap() - 0.125).abs() < 1e-4,
+            "walk гаснет по своей кривой"
+        );
         // idle: свой фейд продолжился независимо (1 c от 1.0; прошло 0.5).
-        assert!((w("idle").unwrap() - 0.5).abs() < 1e-4, "idle не тронут стопом walk");
+        assert!(
+            (w("idle").unwrap() - 0.5).abs() < 1e-4,
+            "idle не тронут стопом walk"
+        );
     }
 
     /// Машина не назначена — no-op без паники; неизвестная запись — no-op.
@@ -1020,7 +1053,10 @@ mod tests {
         world.preview_machine_entry(entity, &asset, "idle");
         world.update(1.0); // догореть мгновенному входу
         let active = &world.animators[0].controller.layers()[0].controller;
-        let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let skin = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let names: Vec<&str> = active
             .active_clips()
             .iter()
@@ -1048,17 +1084,24 @@ mod tests {
             .next = Some("idle".into());
         let entity = world.instances[0].id;
         let finished_walk = |world: &World| {
-            world.play_events.iter().filter(|e| {
-                matches!(
-                    e,
-                    crate::world::GameEvent::MachineFinished { entity: id, entry }
-                        if *id == entity && entry == "walk"
-                )
-            }).count()
+            world
+                .play_events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        crate::world::GameEvent::MachineFinished { entity: id, entry }
+                            if *id == entity && entry == "walk"
+                    )
+                })
+                .count()
         };
         let active_names = |world: &World| -> Vec<String> {
             let active = &world.animators[0].controller.layers()[0].controller;
-            let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+            let skin = world
+                .meshes
+                .skin_of(world.instances[0].instance.mesh)
+                .unwrap();
             active
                 .active_clips()
                 .iter()
@@ -1072,13 +1115,21 @@ mod tests {
         world.update(1.2); // walk доиграл (1 c) → детект → авто-вход idle
         assert_eq!(finished_walk(&world), 1, "событие «walk доиграл» одно");
         world.update(0.6); // walk догорел (0.5 c) и выпал, idle вошёл
-        assert_eq!(active_names(&world), vec!["idle"], "авто-возврат на idle по next");
+        assert_eq!(
+            active_names(&world),
+            vec!["idle"],
+            "авто-возврат на idle по next"
+        );
 
         // Повторный вход в walk перевооружает детект: второй цикл — снова
         // ровно одно событие (не спам каждый кадр клампа).
         world.play_machine_anim(entity, "walk");
         world.update(1.2);
-        assert_eq!(finished_walk(&world), 2, "повторный цикл дал ещё одно событие");
+        assert_eq!(
+            finished_walk(&world),
+            2,
+            "повторный цикл дал ещё одно событие"
+        );
     }
 
     /// Этап B: `next` на саму запись игнорируется (play_full не ресетит
@@ -1103,7 +1154,10 @@ mod tests {
         // Перехода нет: walk остался единственным, отметка сожжена —
         // повторных срабатываний нет.
         let active = &world.animators[0].controller.layers()[0].controller;
-        let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let skin = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let names: Vec<&str> = active
             .active_clips()
             .iter()
@@ -1111,13 +1165,17 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["walk"], "самопереход не входит в себя же");
         assert_eq!(
-            world.play_events.iter().filter(|e| {
-                matches!(
-                    e,
-                    crate::world::GameEvent::MachineFinished { entity: id, entry }
-                        if *id == entity && entry == "walk"
-                )
-            }).count(),
+            world
+                .play_events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        crate::world::GameEvent::MachineFinished { entity: id, entry }
+                            if *id == entity && entry == "walk"
+                    )
+                })
+                .count(),
             1
         );
     }
@@ -1136,7 +1194,10 @@ mod tests {
         world.play_machine_anim(entity, "walk");
         world.update(0.0); // walk входит и биндится на фазу
         let active = &world.animators[0].controller.layers()[0].controller;
-        let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let skin = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let walk = active
             .active_clips()
             .iter()
@@ -1155,18 +1216,15 @@ mod tests {
     #[test]
     fn machine_transition_pair_override_shapes_exit() {
         let mut world = world_with_machine();
-        world
-            .machines
-            .get_mut(&4242)
-            .unwrap()
-            .transitions
-            .push(crate::anim_machine::MachineTransition {
+        world.machines.get_mut(&4242).unwrap().transitions.push(
+            crate::anim_machine::MachineTransition {
                 from: "walk".into(),
                 to: "idle".into(),
                 fade: Some(2.0),
                 curve: vec![(0.0, 0.0), (1.0, 1.0)], // линейный выход 2 c
                 conditions: Vec::new(),
-            });
+            },
+        );
         let entity = world.instances[0].id;
         world.play_machine_anim(entity, "idle");
         world.update(1.0); // idle полный
@@ -1178,7 +1236,10 @@ mod tests {
         // вес = 1 − ease(p), p = 0.25 → 0.75. Главное — walk ещё в стеке:
         // дефолтный fade_out 0.5 c давно бы его снял.
         let active = &world.animators[0].controller.layers()[0].controller;
-        let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let skin = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let w = active
             .active_clips()
             .iter()
@@ -1214,7 +1275,8 @@ mod tests {
             .active_clips()
             .iter()
             .find(|a| {
-                world.meshes
+                world
+                    .meshes
                     .skin_of(world.instances[0].instance.mesh)
                     .unwrap()
                     .clips[a.clip]
@@ -1243,7 +1305,10 @@ mod tests {
         let base = &world.animators[0].controller.layers()[0].controller;
         assert!(base.active_clips().is_empty(), "базовый слой нетронут");
         let l1 = &world.animators[0].controller.layers()[1].controller;
-        let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let skin = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let names: Vec<&str> = l1
             .active_clips()
             .iter()
@@ -1292,7 +1357,10 @@ mod tests {
             space.weight
         );
         // idle гаснет по своему fade_out (1 c линейно): осталось 0.5.
-        let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let skin = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let idle_w = l0
             .active_clips()
             .iter()
@@ -1397,7 +1465,10 @@ mod tests {
         world.update(1.0);
         let names = |world: &World| -> Vec<String> {
             let l0 = &world.animators[0].controller.layers()[0].controller;
-            let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+            let skin = world
+                .meshes
+                .skin_of(world.instances[0].instance.mesh)
+                .unwrap();
             l0.active_clips()
                 .iter()
                 .map(|a| skin.clips[a.clip].name.clone())
@@ -1411,12 +1482,7 @@ mod tests {
             vec!["idle", "walk"],
             "условие сработало в этом же update (idle гаснет 1 c)"
         );
-        let current = world.animators[0]
-            .machine
-            .as_ref()
-            .unwrap()
-            .current
-            .clone();
+        let current = world.animators[0].machine.as_ref().unwrap().current.clone();
         assert_eq!(current.as_deref(), Some("walk"), "current = walk");
         // Обратный переход по speed < 0.5.
         world.machines.get_mut(&4242).unwrap().transitions.push(
@@ -1436,7 +1502,12 @@ mod tests {
         world.bg_set_machine_param_f32(entity, "speed", 0.0);
         world.update(0.0);
         assert_eq!(
-            world.animators[0].machine.as_ref().unwrap().current.as_deref(),
+            world.animators[0]
+                .machine
+                .as_ref()
+                .unwrap()
+                .current
+                .as_deref(),
             Some("idle"),
             "обратный переход по условию"
         );
@@ -1480,11 +1551,19 @@ mod tests {
         world.bg_set_machine_param_f32(entity, "speed", 1.0);
         world.update(1.2); // walk доиграл; условие walk→idle true (1<2)
         assert_eq!(
-            world.animators[0].machine.as_ref().unwrap().current.as_deref(),
+            world.animators[0]
+                .machine
+                .as_ref()
+                .unwrap()
+                .current
+                .as_deref(),
             Some("idle"),
             "условие увело в idle по концу walk"
         );
-        let skin = world.meshes.skin_of(world.instances[0].instance.mesh).unwrap();
+        let skin = world
+            .meshes
+            .skin_of(world.instances[0].instance.mesh)
+            .unwrap();
         let walk_clip = skin.clip_index_by_name("walk").unwrap();
         assert!(
             !world.animators[0]
@@ -1544,9 +1623,17 @@ mod tests {
         world.update(0.4);
         assert_eq!(markers_of(&world, "walk"), 0, "0.4 c: маркер не достигнут");
         world.update(0.2); // 0.4 → 0.6: пересекли 0.5
-        assert_eq!(markers_of(&world, "walk"), 1, "пересечение 0.5 с — одно событие");
+        assert_eq!(
+            markers_of(&world, "walk"),
+            1,
+            "пересечение 0.5 с — одно событие"
+        );
         world.update(0.5); // кламп на конце: повторов нет
-        assert_eq!(markers_of(&world, "walk"), 1, "кламп конца не дублирует маркер");
+        assert_eq!(
+            markers_of(&world, "walk"),
+            1,
+            "кламп конца не дублирует маркер"
+        );
         // Луп idle (1 c): каждый круг. Вход с walk: walk гаснет 1 c, idle
         // входит 1 c — оба в стеке; детект идёт по активным, вес не важен.
         world.play_machine_anim(entity, "idle");
@@ -1695,7 +1782,9 @@ mod tests {
         world.play_machine_anim(entity, "loco");
         world.update(1.0); // спейс полный; ось «x» = 0 (дефолт параметра)
         let weights = |world: &World| {
-            world.animators[0].controller.layers()[0].controller.active_spaces()[0]
+            world.animators[0].controller.layers()[0]
+                .controller
+                .active_spaces()[0]
                 .sample_weights
                 .clone()
         };
@@ -1756,7 +1845,9 @@ mod tests {
         let entity = world.instances[0].id;
         world.play_machine_anim(entity, "loco");
         world.update(0.0);
-        let w = &world.animators[0].controller.layers()[0].controller.active_spaces()[0]
+        let w = &world.animators[0].controller.layers()[0]
+            .controller
+            .active_spaces()[0]
             .sample_weights;
         assert!(
             (w[0] - 1.0).abs() < 1e-4 && w[1] < 1e-4,
@@ -1776,7 +1867,9 @@ mod tests {
             });
         world.animators[0].controller.play_space(0, 0, 0.0);
         world.update(0.0);
-        let w = &world.animators[0].controller.layers()[0].controller.active_spaces()[0]
+        let w = &world.animators[0].controller.layers()[0]
+            .controller
+            .active_spaces()[0]
             .sample_weights;
         assert!(
             (w[0] - 1.0).abs() < 1e-4 && w[1] < 1e-4,
@@ -1810,8 +1903,11 @@ mod tests {
             sections: Vec::new(),
             clip_tags: Vec::new(),
         };
-        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
-            .push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes).push_skinned(
+            "мини".into(),
+            graphon_render::mesh::cube(),
+            skin,
+        );
         world.instances[0].instance.mesh = mesh;
         world.animators.push(crate::world::Animator {
             instance: 0,
@@ -1824,8 +1920,8 @@ mod tests {
         let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
             .join("anims/__machine_persist.geam");
         std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
-        let text = serde_yaml_ng::to_string(&crate::anim_machine::MachineAsset::new_empty())
-            .unwrap();
+        let text =
+            serde_yaml_ng::to_string(&crate::anim_machine::MachineAsset::new_empty()).unwrap();
         std::fs::write(&cwd_asset, text).unwrap();
         let rel = "anims/__machine_persist.geam";
         let name = world.instances[0].name.clone();

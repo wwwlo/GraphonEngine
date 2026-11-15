@@ -131,10 +131,8 @@ mod tests {
     struct TempDir(std::path::PathBuf);
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let base = std::env::temp_dir().join(format!(
-                "graphon_nla_{tag}_{}",
-                std::process::id()
-            ));
+            let base =
+                std::env::temp_dir().join(format!("graphon_nla_{tag}_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&base);
             std::fs::create_dir_all(&base).unwrap();
             Self(base)
@@ -157,8 +155,8 @@ mod tests {
 
         // resolve_asset_path ищет от CWD-ROOT (assets/): грузим напрямую
         // через тот же путь, что вернёт резолв — для теста кладём файл в CWD.
-        let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
-            .join("anims/__nla_test_idle.genla");
+        let cwd_asset =
+            std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("anims/__nla_test_idle.genla");
         std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
         std::fs::write(&cwd_asset, "fps: 24\nlength_frames: 48\n").unwrap();
         let rel = "anims/__nla_test_idle.genla";
@@ -180,7 +178,8 @@ mod tests {
     /// Полный тракт: play_nla назначает аниматору, update тикает часы,
     /// extract оценивает монтаж — палитра скиннинга уходит от бинд-позы.
     #[test]
-    fn playback_ticks_and_extract_applies_nla() {        // Мини-риг из двух джойнтов на демо-инстансе (как тесты world/anim.rs).
+    fn playback_ticks_and_extract_applies_nla() {
+        // Мини-риг из двух джойнтов на демо-инстансе (как тесты world/anim.rs).
         let mut world = World::from_scene_in(
             &crate::scene::SceneData::demo(),
             &crate::asset_ids::AssetRegistry::empty(),
@@ -217,8 +216,8 @@ mod tests {
 
         // REP-стрип поворота кончика на 90° вокруг Z — палитра обязана
         // уйти от единичной бинд-матрицы этого джойнта.
-        let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
-            .join("anims/__nla_test_it.genla");
+        let cwd_asset =
+            std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("anims/__nla_test_it.genla");
         std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
         std::fs::write(
             &cwd_asset,
@@ -280,8 +279,11 @@ mod tests {
             sections: Vec::new(),
             clip_tags: Vec::new(),
         };
-        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
-            .push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes).push_skinned(
+            "мини".into(),
+            graphon_render::mesh::cube(),
+            skin,
+        );
         world.instances[0].instance.mesh = mesh;
         world.animators.clear();
         world.animators.push(crate::world::Animator {
@@ -396,8 +398,14 @@ mod tests {
         let pin = pb.pins.get("пин").expect("пин захвачен в окне");
         // Стопа в rest: model (0,-2,0); пин — под ней или ниже (пол рейкастом
         // из чужих мешей сцены), X/Z совпадают, высота = floor + 0.05.
-        assert!((pin.x - 0.0).abs() < 1e-3 && (pin.z - 0.0).abs() < 1e-3, "XZ пина: {pin:?}");
-        assert!(pin.y <= -2.0 + 0.05 + 1e-3, "пин не выше стопы + offset: {pin:?}");
+        assert!(
+            (pin.x - 0.0).abs() < 1e-3 && (pin.z - 0.0).abs() < 1e-3,
+            "XZ пина: {pin:?}"
+        );
+        assert!(
+            pin.y <= -2.0 + 0.05 + 1e-3,
+            "пин не выше стопы + offset: {pin:?}"
+        );
 
         // За окном (frame > 10) — пин сброшен.
         world.animators[0].nla.as_mut().unwrap().time = 0.45; // 10.8 кадра
@@ -432,7 +440,10 @@ mod tests {
         // Снятие — начало отвода: запись остаётся (вес дотикает в update).
         world.bg_set_nla_ik_target(id, "хват", None);
         let pb = world.animators[0].nla.as_ref().unwrap();
-        let o = pb.ik_overrides.get("хват").expect("запись живёт до дотикания");
+        let o = pb
+            .ik_overrides
+            .get("хват")
+            .expect("запись живёт до дотикания");
         assert!(!o.active, "оверрайд снят");
         // Пустое имя — no-op без паники.
         world.bg_set_nla_ik_target(id, "   ", Some(id));
@@ -477,7 +488,12 @@ mod tests {
             world.update(dt);
         }
         assert!(
-            world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty(),
+            world.animators[0]
+                .nla
+                .as_ref()
+                .unwrap()
+                .ik_overrides
+                .is_empty(),
             "запись удалена после дотикания"
         );
     }
@@ -512,7 +528,12 @@ mod tests {
         for _ in 0..11 {
             world.update(1.0 / 60.0);
         }
-        assert!(world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty());
+        assert!(world.animators[0]
+            .nla
+            .as_ref()
+            .unwrap()
+            .ik_overrides
+            .is_empty());
     }
 
     /// Резолвер: пин из мапы и точка мира переводятся в пространство

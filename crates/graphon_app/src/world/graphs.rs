@@ -1342,11 +1342,11 @@ impl World {
         );
         if !missing.is_empty() {
             let mut warned = self.warned_sg_textures.borrow_mut();
-                for p in missing {
-                    if warned.insert(p.clone()) {
-                        log::warn!("шейдер-граф: текстура «{p}» не найдена — маджента-шахматка");
-                    }
+            for p in missing {
+                if warned.insert(p.clone()) {
+                    log::warn!("шейдер-граф: текстура «{p}» не найдена — маджента-шахматка");
                 }
+            }
         }
         baked
     }
@@ -1694,12 +1694,12 @@ mod sg16_tests {
                 range: None,
                 exposed: true,
                 options: None,
-            desc: None,
+                desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                });
+            });
             g.nodes.push(graphon_render::SgNode::new(
                 2,
                 [120.0, 40.0],
@@ -2041,12 +2041,12 @@ mod sg16_tests {
                 range: None,
                 exposed: true,
                 options: None,
-            desc: None,
+                desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                });
+            });
             let p = root.join(format!("{name}.gsg"));
             std::fs::write(&p, g.to_gsg_string().unwrap()).unwrap();
             p.to_string_lossy().replace('\\', "/")
@@ -2770,10 +2770,9 @@ mod sg16_tests {
         // 1: потерянный uid; 2: сентинел загрузки; 3: потерянный uid
         // поверхности; 4: честный inline (uid = 0).
         world.instances.push(mk(crate::scene::new_scene_id(), 777));
-        world.instances.push(mk(
-            crate::scene::new_scene_id(),
-            MISSING_MATERIAL_UID,
-        ));
+        world
+            .instances
+            .push(mk(crate::scene::new_scene_id(), MISSING_MATERIAL_UID));
         let mut surface_lost = mk(crate::scene::new_scene_id(), 0);
         surface_lost.instance.surface_mats.insert(
             0,
@@ -2816,7 +2815,7 @@ mod sg16_tests {
     /// один путь. Шейдер uid 0 (не назначен) не розовеет.
     #[test]
     fn extract_lost_shader_renders_magenta() {
-        use crate::world::{MISSING_SHADER_UID, WorldObject};
+        use crate::world::{WorldObject, MISSING_SHADER_UID};
         use graphon_render::mesh::MeshId;
         let mut world = empty_world();
         world.instances.clear();
@@ -2857,10 +2856,9 @@ mod sg16_tests {
         };
         // 1: сентинел загрузки; 2: несобранный/незагруженный uid;
         // 3: шейдер не назначен (0) — inline как прежде.
-        world.instances.push(mk(
-            crate::scene::new_scene_id(),
-            MISSING_SHADER_UID,
-        ));
+        world
+            .instances
+            .push(mk(crate::scene::new_scene_id(), MISSING_SHADER_UID));
         world.instances.push(mk(crate::scene::new_scene_id(), 777));
         world.instances.push(mk(crate::scene::new_scene_id(), 0));
         let snap = world.extract(1.0, 50.0, 0.1, 80.0);
@@ -2914,10 +2912,7 @@ mod sg16_tests {
             "без шейдера — факторы ассета"
         );
         let lost_res = world.resolve_material_asset(lost_uid).unwrap();
-        assert_eq!(
-            lost_res.albedo, magenta,
-            "шейдер потерян — розовый дефолт"
-        );
+        assert_eq!(lost_res.albedo, magenta, "шейдер потерян — розовый дефолт");
         assert_eq!(lost_res.shader, 0, "PBR-путь");
     }
 

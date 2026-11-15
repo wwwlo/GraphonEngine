@@ -4,7 +4,7 @@
 
 use crate::compile::BgPlan;
 use crate::cx::ExecCx;
-use crate::host::{BgEvent, BgFrame, BgHost};
+use crate::host::{BgFrame, BgHost};
 use crate::model::{BehaviorGraph, BgValue};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -20,24 +20,6 @@ pub const BG_TRACE_EVENTS: usize = 256;
 /// для совместимости прежних импортов.
 pub use crate::host::BgRayHit;
 
-/// Инбокс событий кадра: пролог [`tick`] сканирует `frame.events` один
-/// раз и складывает первый результат каждого вида — read-ноды читают из
-/// структуры, рантайм не заводит поле под каждый вид события. Payload
-/// пользовательских событий живёт per-node (`payloads`) — пишет сама
-/// нода OnEvent в activates_frame.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct BgFrameEvents {
-    /// Второй участник первого столкновения кадра (OtherEntity читает;
-    /// вне OnCollision — 0, читается как своя сущность).
-    pub collision_other: u64,
-    /// Импульс удара первого OnCollision кадра (CollisionImpulse; вне
-    /// OnCollision — 0).
-    pub collision_impulse: f32,
-    /// Первый урон по своей сущности кадра (боевая система на переменных):
-    /// (источник, величина); читает OnDamageTaken.
-    pub damage: Option<(u64, f32)>,
-}
-
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется
 /// и не клонируется (локальное состояние нод — `Box<dyn Any>`).
@@ -50,14 +32,6 @@ pub struct BgRuntime {
     pub pending: Vec<(f32, u64)>,
     /// OnStart отработал.
     pub started: bool,
-    /// grounded последнего MoveCharacter сущности (IsGrounded читает;
-    /// один контроллер на сущность — паритет). Единственный кросс-узловой
-    /// скрэтч (пишет MoveCharacter, читает другая нода) — поэтому поле,
-    /// а не local узла.
-    pub last_grounded: bool,
-    /// Инбокс событий кадра ([`BgFrameEvents`]); сбрасывается в начале
-    /// tick и заново наполняется сканом frame.events.
-    pub events: BgFrameEvents,
     /// Payload нод кадра: id ноды → результат её действия этого тика
     /// (выстрел Weapon, вызов RunGraph). Пишет и читает та же нода —
     /// две одноимённые ноды графа не перекрываются. Очищается в начале
@@ -409,47 +383,8 @@ pub fn tick(
         rt.trace.tick += 1;
     }
     // Scratch кадра: payload нод (выстрел, вызов подграфа) очищается
-    // целиком; инбокс событий заново наполняется сканом ниже
-    // (OnCollision/OnDamageTaken/OnEvent читают rt.events).
+    // целиком; события кадра дефы сканируют сами (BgEvent::first).
     rt.payloads.clear();
-    rt.events = BgFrameEvents::default();
-    for ev in frame.events {
-        let BgEvent::CollisionStart { a, b, impulse } = ev else {
-            continue;
-        };
-        let o = if *a == self_id {
-            *b
-        } else if *b == self_id {
-            *a
-        } else {
-            continue;
-        };
-        rt.events.collision_other = o;
-        rt.events.collision_impulse = *impulse;
-        break;
-    }
-    // Первый урон по своей сущности за кадр — для OnDamageTaken.
-    for ev in frame.events {
-        let BgEvent::Damage {
-            target,
-            killer,
-            amount,
-        } = ev
-        else {
-            continue;
-        };
-        if *target == self_id {
-            rt.events.damage = Some((*killer, *amount));
-            break;
-        }
-    }
-    // Персистентные подграфы (RunGraph «персистентный»): тик до активаций
-    // основной графа — отложенные ноды подграфа доигрывают по кадрам.
-    for n in &plan.graph.nodes {
-        if let Some(def) = plan.node_defs.get(&n.id) {
-            def.tick_persistent(n, host, self_id, rt, frame);
-        }
-    }
     // Активации кадра.
     let mut activations: Vec<(u64, u32)> = Vec::new();
     if !rt.started {
@@ -483,11 +418,9 @@ pub fn tick(
         .map(|(_, n)| *n)
         .collect();
     rt.pending.retain(|(t, _)| *t > frame.play_time);
-    let other = rt.events.collision_other;
     let mut cx = ExecCx {
         host,
         self_id,
-        other,
         plan,
         rt,
         frame,

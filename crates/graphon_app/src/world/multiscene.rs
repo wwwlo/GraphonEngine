@@ -19,14 +19,14 @@ impl World {
     pub fn adopt_scene_additive(&mut self, additive: World) -> Vec<u64> {
         // Библиотеки: слияние по именам + таблицы ремапа. Процедурные
         // слоты/белый слой совпадают по имени — ремап даёт тождество.
-        let mesh_remap =
-            std::sync::Arc::make_mut(&mut self.meshes).merge_from(&additive.meshes);
-        let tex_remap =
-            std::sync::Arc::make_mut(&mut self.textures).merge_from(&additive.textures);
+        let mesh_remap = std::sync::Arc::make_mut(&mut self.meshes).merge_from(&additive.meshes);
+        let tex_remap = std::sync::Arc::make_mut(&mut self.textures).merge_from(&additive.textures);
         let data_remap =
             std::sync::Arc::make_mut(&mut self.textures_data).merge_from(&additive.textures_data);
         std::sync::Arc::make_mut(&mut self.audio_buffers).merge_from(&additive.audio_buffers);
-        self.sg_envs.borrow_mut().merge_from(&additive.sg_envs.borrow());
+        self.sg_envs
+            .borrow_mut()
+            .merge_from(&additive.sg_envs.borrow());
 
         // Реестры ассетов по uid: один файл — один uid — одно содержимое,
         // insert-if-absent достаточно.

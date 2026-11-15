@@ -1220,6 +1220,9 @@ pub struct World {
     /// Визуальные скрипты Play (этап 23b): скомпилированные планы + их
     /// состояние, по одной записи на сущность с назначенным .geb.
     pub(crate) play_bg: Vec<PlayBg>,
+    /// grounded последнего шага персонажа (bg_move_character пишет,
+    /// character_grounded отвечает IsGrounded-нода behavior-графа).
+    pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
     /// Игровое время Play (сек; для нод Time и Delay). Пауза не тикает.
     play_time_s: f32,
     /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
@@ -1665,42 +1668,55 @@ pub enum GameEvent {
     },
 }
 
-/// Мировое событие → событие ядра behavior-графов: поле-в-поле (паритет
-/// для тестов и шины). Custom собирает payload в [`BgCustomData`].
+/// Мировое событие → обобщённое событие ядра behavior-графов: имя (EV_*),
+/// sender/target и карта значений (ключи — конвенция, см. host.rs).
 pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
+    use crate::behavior_graph::{BgEvent, BgValue};
+    use graphon_behavior::{
+        EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
+        EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
+    };
     match ev {
-        GameEvent::CollisionStart { a, b, impulse } => {
-            crate::behavior_graph::BgEvent::CollisionStart {
-                a: *a,
-                b: *b,
-                impulse: *impulse,
-            }
-        }
-        GameEvent::CollisionStop { a, b } => {
-            crate::behavior_graph::BgEvent::CollisionStop { a: *a, b: *b }
-        }
+        GameEvent::CollisionStart { a, b, impulse } => BgEvent::new(
+            EV_COLLISION_START,
+            0,
+            0,
+            [
+                ("a", BgValue::Entity(*a)),
+                ("b", BgValue::Entity(*b)),
+                ("impulse", BgValue::F32(*impulse)),
+            ],
+        ),
+        GameEvent::CollisionStop { a, b } => BgEvent::new(
+            EV_COLLISION_STOP,
+            0,
+            0,
+            [("a", BgValue::Entity(*a)), ("b", BgValue::Entity(*b))],
+        ),
         GameEvent::Anim {
             entity,
             layer,
             clip,
-        } => crate::behavior_graph::BgEvent::Anim {
-            entity: *entity,
-            layer: *layer,
-            clip: *clip,
-        },
-        GameEvent::Death { entity, killer } => crate::behavior_graph::BgEvent::Death {
-            entity: *entity,
-            killer: *killer,
-        },
+        } => BgEvent::new(
+            EV_ANIM,
+            *entity,
+            0,
+            [
+                ("layer", BgValue::F32(*layer as f32)),
+                ("clip", BgValue::F32(*clip as f32)),
+            ],
+        ),
+        GameEvent::Death { entity, killer } => BgEvent::new(EV_DEATH, *killer, *entity, []),
         GameEvent::Damage {
             target,
             killer,
             amount,
-        } => crate::behavior_graph::BgEvent::Damage {
-            target: *target,
-            killer: *killer,
-            amount: *amount,
-        },
+        } => BgEvent::new(
+            EV_DAMAGE,
+            *killer,
+            *target,
+            [("amount", BgValue::F32(*amount))],
+        ),
         GameEvent::Custom {
             name,
             sender,
@@ -1709,42 +1725,49 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
             flag,
             vec3,
             entity,
-        } => crate::behavior_graph::BgEvent::Custom {
-            name: name.clone(),
-            sender: *sender,
-            target: *target,
-            data: crate::behavior_graph::BgCustomData {
-                sender: *sender,
-                f32: *f32,
-                flag: *flag,
-                vec3: *vec3,
-                entity: *entity,
-            },
-        },
-        GameEvent::MachineFinished { entity, entry } => {
-            crate::behavior_graph::BgEvent::MachineFinished {
-                entity: *entity,
-                entry: entry.clone(),
-            }
-        }
+        } => BgEvent::new(
+            name,
+            *sender,
+            *target,
+            [
+                ("f32", BgValue::F32(*f32)),
+                ("flag", BgValue::Bool(*flag)),
+                ("vec3", BgValue::Vec3(*vec3)),
+                ("entity", BgValue::Entity(*entity)),
+            ],
+        ),
+        GameEvent::MachineFinished { entity, entry } => BgEvent::new(
+            EV_MACHINE_FINISHED,
+            *entity,
+            0,
+            [("entry", BgValue::Str(entry.clone()))],
+        ),
         GameEvent::MachineMarker {
             entity,
             entry,
             marker,
-        } => crate::behavior_graph::BgEvent::MachineMarker {
-            entity: *entity,
-            entry: entry.clone(),
-            marker: marker.clone(),
-        },
+        } => BgEvent::new(
+            EV_MACHINE_MARKER,
+            *entity,
+            0,
+            [
+                ("entry", BgValue::Str(entry.clone())),
+                ("marker", BgValue::Str(marker.clone())),
+            ],
+        ),
         GameEvent::MachineAnimEvent {
             entity,
             entry,
             event,
-        } => crate::behavior_graph::BgEvent::MachineAnimEvent {
-            entity: *entity,
-            entry: entry.clone(),
-            event: event.clone(),
-        },
+        } => BgEvent::new(
+            EV_MACHINE_ANIM_EVENT,
+            *entity,
+            0,
+            [
+                ("entry", BgValue::Str(entry.clone())),
+                ("event", BgValue::Str(event.clone())),
+            ],
+        ),
     }
 }
 
@@ -1758,56 +1781,67 @@ impl crate::behavior_graph::BgHost for World {
     /// тикам следующих сущностей кадра). Поле-в-поле паритет с GameEvent
     /// (бой публикует Damage/Death через хост: deal_damage в ядре).
     fn post_event(&mut self, ev: crate::behavior_graph::BgEvent) {
-        use crate::behavior_graph::BgEvent;
-        let game = match ev {
-            BgEvent::CollisionStart { a, b, impulse } => GameEvent::CollisionStart { a, b, impulse },
-            BgEvent::CollisionStop { a, b } => GameEvent::CollisionStop { a, b },
-            BgEvent::Anim { entity, layer, clip } => GameEvent::Anim { entity, layer, clip },
-            BgEvent::Death { entity, killer } => GameEvent::Death { entity, killer },
-            BgEvent::Damage {
-                target,
-                killer,
-                amount,
-            } => GameEvent::Damage {
-                target,
-                killer,
-                amount,
-            },
-            BgEvent::MachineFinished { entity, entry } => {
-                GameEvent::MachineFinished { entity, entry }
+        use graphon_behavior::{
+            EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH,
+            EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
+        };
+        // Имя → вариант шины; известные имена — доменные события, всё
+        // прочее (в т.ч. пользовательские «Отправить событие») — Custom.
+        let game = if ev.name == EV_COLLISION_START {
+            GameEvent::CollisionStart {
+                a: ev.entity_of("a"),
+                b: ev.entity_of("b"),
+                impulse: ev.f32_of("impulse"),
             }
-            BgEvent::MachineAnimEvent {
-                entity,
-                entry,
-                event,
-            } => GameEvent::MachineAnimEvent {
-                entity,
-                entry,
-                event,
-            },
-            BgEvent::MachineMarker {
-                entity,
-                entry,
-                marker,
-            } => GameEvent::MachineMarker {
-                entity,
-                entry,
-                marker,
-            },
-            BgEvent::Custom {
-                name,
-                sender,
-                target,
-                data,
-            } => GameEvent::Custom {
-                name,
-                sender,
-                target,
-                f32: data.f32,
-                flag: data.flag,
-                vec3: data.vec3,
-                entity: data.entity,
-            },
+        } else if ev.name == EV_COLLISION_STOP {
+            GameEvent::CollisionStop {
+                a: ev.entity_of("a"),
+                b: ev.entity_of("b"),
+            }
+        } else if ev.name == EV_ANIM {
+            GameEvent::Anim {
+                entity: ev.sender,
+                layer: ev.f32_of("layer") as u32,
+                clip: ev.f32_of("clip") as u32,
+            }
+        } else if ev.name == EV_DEATH {
+            GameEvent::Death {
+                entity: ev.target,
+                killer: ev.sender,
+            }
+        } else if ev.name == EV_DAMAGE {
+            GameEvent::Damage {
+                target: ev.target,
+                killer: ev.sender,
+                amount: ev.f32_of("amount"),
+            }
+        } else if ev.name == EV_MACHINE_FINISHED {
+            GameEvent::MachineFinished {
+                entity: ev.sender,
+                entry: ev.str_of("entry").to_string(),
+            }
+        } else if ev.name == EV_MACHINE_ANIM_EVENT {
+            GameEvent::MachineAnimEvent {
+                entity: ev.sender,
+                entry: ev.str_of("entry").to_string(),
+                event: ev.str_of("event").to_string(),
+            }
+        } else if ev.name == EV_MACHINE_MARKER {
+            GameEvent::MachineMarker {
+                entity: ev.sender,
+                entry: ev.str_of("entry").to_string(),
+                marker: ev.str_of("marker").to_string(),
+            }
+        } else {
+            GameEvent::Custom {
+                name: ev.name.clone(),
+                sender: ev.sender,
+                target: ev.target,
+                f32: ev.f32_of("f32"),
+                flag: ev.flag_of("flag"),
+                vec3: ev.vec3_of("vec3"),
+                entity: ev.entity_of("entity"),
+            }
         };
         self.play_events.push(game);
     }
@@ -1846,7 +1880,15 @@ impl crate::behavior_graph::BgHost for World {
         half_height: f32,
         dt: f32,
     ) -> Option<bool> {
-        self.bg_move_character(id, delta, radius, half_height, dt)
+        let g = self.bg_move_character(id, delta, radius, half_height, dt);
+        if let Some(grounded) = g {
+            self.bg_grounded.insert(id, grounded);
+        }
+        g
+    }
+
+    fn character_grounded(&self, id: u64) -> Option<bool> {
+        self.bg_grounded.get(&id).copied()
     }
 
     fn spawn_script_object(
@@ -1984,14 +2026,13 @@ impl crate::behavior_graph::BgHost for World {
         exclude: u64,
     ) -> Option<crate::behavior_graph::BgRayHit> {
         // Маска луча — строка матрицы слоя стрелка (сущность exclude).
-        self.cast_ray_layered(origin, dir, max_dist, exclude).map(
-            |(id, dist, normal)| crate::behavior_graph::BgRayHit {
+        self.cast_ray_layered(origin, dir, max_dist, exclude)
+            .map(|(id, dist, normal)| crate::behavior_graph::BgRayHit {
                 target: id,
                 dist,
                 point: origin + dir * dist,
                 normal,
-            },
-        )
+            })
     }
 
     fn nav_path(&mut self, from: glam::Vec3, to: glam::Vec3) -> Option<Vec<glam::Vec3>> {

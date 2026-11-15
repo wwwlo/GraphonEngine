@@ -1,6 +1,5 @@
 //! Контексты дефов: [`ExecCx`] (рукав исполнения) и [`EvalCx`] (вычисление
-//! data-выхода). Несут хост, план, рантайм и кадр; `other` — второй
-//! участник столкновения кадра (0 — не было; read-ноды трактуют как «своя»).
+//! data-выхода). Несут хост, план, рантайм и кадр.
 
 use crate::compile::BgPlan;
 use crate::host::{BgFrame, BgHost};
@@ -24,8 +23,6 @@ pub struct ExecCx<'a> {
     pub host: &'a mut dyn BgHost,
     /// Сущность-носитель скрипта.
     pub self_id: u64,
-    /// Второй участник столкновения кадра (0 — не было).
-    pub other: u64,
     /// План (граф + таблицы + дефы).
     pub plan: &'a BgPlan,
     /// Рантайм инстанса.
@@ -61,7 +58,6 @@ impl<'a> ExecCx<'a> {
             self.frame,
             &*self.host,
             self.self_id,
-            self.other,
             self.node,
             port,
         )
@@ -131,8 +127,6 @@ pub struct EvalCx<'a> {
     pub host: &'a dyn BgHost,
     /// Сущность-носитель скрипта.
     pub self_id: u64,
-    /// Второй участник столкновения кадра (0 — не было).
-    pub other: u64,
     /// План (граф + таблицы + дефы).
     pub plan: &'a BgPlan,
     /// Рантайм инстанса (scratch-слоты, переменные).
@@ -152,7 +146,6 @@ impl<'a> EvalCx<'a> {
             self.frame,
             self.host,
             self.self_id,
-            self.other,
             self.node,
             port,
         )
@@ -221,25 +214,13 @@ pub fn eval_in(
     frame: &BgFrame,
     host: &dyn BgHost,
     self_id: u64,
-    other: u64,
     node: u64,
     port: u32,
 ) -> BgValue {
     let value = plan
         .incoming_data
         .get(&(node, port))
-        .and_then(|e| {
-            eval_out(
-                plan,
-                rt,
-                frame,
-                host,
-                self_id,
-                other,
-                e.from_node,
-                e.from_port,
-            )
-        })
+        .and_then(|e| eval_out(plan, rt, frame, host, self_id, e.from_node, e.from_port))
         .or_else(|| {
             plan.node_defs
                 .get(&node)
@@ -264,7 +245,6 @@ pub fn eval_out(
     frame: &BgFrame,
     host: &dyn BgHost,
     self_id: u64,
-    other: u64,
     node: u64,
     port: u32,
 ) -> Option<BgValue> {
@@ -273,7 +253,6 @@ pub fn eval_out(
     let mut cx = EvalCx {
         host,
         self_id,
-        other,
         plan,
         rt,
         frame,
@@ -298,11 +277,10 @@ pub fn eval_in_f32(
     frame: &BgFrame,
     host: &dyn BgHost,
     self_id: u64,
-    other: u64,
     node: u64,
     port: u32,
 ) -> f32 {
-    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+    match eval_in(plan, rt, frame, host, self_id, node, port) {
         BgValue::F32(v) => v,
         _ => 0.0,
     }
@@ -315,11 +293,10 @@ pub fn eval_in_bool(
     frame: &BgFrame,
     host: &dyn BgHost,
     self_id: u64,
-    other: u64,
     node: u64,
     port: u32,
 ) -> bool {
-    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+    match eval_in(plan, rt, frame, host, self_id, node, port) {
         BgValue::Bool(v) => v,
         _ => false,
     }
@@ -332,11 +309,10 @@ pub fn eval_in_vec3(
     frame: &BgFrame,
     host: &dyn BgHost,
     self_id: u64,
-    other: u64,
     node: u64,
     port: u32,
 ) -> [f32; 3] {
-    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+    match eval_in(plan, rt, frame, host, self_id, node, port) {
         BgValue::Vec3(v) => v,
         _ => [0.0; 3],
     }
@@ -349,11 +325,10 @@ pub fn eval_in_entity(
     frame: &BgFrame,
     host: &dyn BgHost,
     self_id: u64,
-    other: u64,
     node: u64,
     port: u32,
 ) -> u64 {
-    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+    match eval_in(plan, rt, frame, host, self_id, node, port) {
         BgValue::Entity(v) => v,
         _ => 0,
     }
@@ -366,11 +341,10 @@ pub fn eval_in_str(
     frame: &BgFrame,
     host: &dyn BgHost,
     self_id: u64,
-    other: u64,
     node: u64,
     port: u32,
 ) -> String {
-    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+    match eval_in(plan, rt, frame, host, self_id, node, port) {
         BgValue::Str(v) => v,
         _ => String::new(),
     }

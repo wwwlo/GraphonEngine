@@ -5,7 +5,7 @@
 use crate::combat_nodes::WeaponState;
 use crate::compile::{BgError, BgPlan};
 use crate::cx::{eval_out, ExecCx};
-use crate::host::{BgEvent, BgFrame, BgHost, BgInput};
+use crate::host::{BgEvent, BgFrame, BgHost, BgInput, EV_DAMAGE, EV_DEATH};
 use crate::model::*;
 use crate::nodes::compile_core;
 use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
@@ -971,14 +971,11 @@ fn send_event_posts_custom_event() {
     tick_fake(&mut host, 0.0, &input, &plan, &mut rt);
     assert_eq!(host.posted.len(), 1);
     match &host.posted[0] {
-        BgEvent::Custom {
-            name, sender, data, ..
-        } => {
-            assert_eq!(name, "зона");
-            assert_eq!(*sender, 7);
-            assert_eq!(data.f32, 0.0);
+        ev => {
+            assert_eq!(ev.name, "зона");
+            assert_eq!(ev.sender, 7);
+            assert_eq!(ev.f32_of("f32"), 0.0);
         }
-        other => panic!("не Custom: {other:?}"),
     }
 }
 
@@ -1011,26 +1008,8 @@ fn two_on_events_keep_own_payloads() {
         pressed: false,
     };
     let events = [
-        BgEvent::Custom {
-            name: "а".into(),
-            sender: 11,
-            target: 0,
-            data: BgCustomData {
-                sender: 11,
-                f32: 1.0,
-                ..Default::default()
-            },
-        },
-        BgEvent::Custom {
-            name: "б".into(),
-            sender: 22,
-            target: 0,
-            data: BgCustomData {
-                sender: 22,
-                f32: 2.0,
-                ..Default::default()
-            },
-        },
+        BgEvent::new("а", 11, 0, [("f32", BgValue::F32(1.0))]),
+        BgEvent::new("б", 22, 0, [("f32", BgValue::F32(2.0))]),
     ];
     let frame = BgFrame {
         dt: 1.0 / 60.0,
@@ -1287,7 +1266,7 @@ fn out_of(
         events: &[],
         trace: false,
     };
-    eval_out(plan, rt, &frame, host, 7, 0, node, port).unwrap()
+    eval_out(plan, rt, &frame, host, 7, node, port).unwrap()
 }
 
 #[test]
@@ -1320,23 +1299,18 @@ fn combat_damage_posts_damage_and_death_with_default_hp_var() {
     assert_eq!(host.vars[&7]["hp"], 10.0, "урон 30 вычтен из «hp»");
     assert_eq!(
         host.posted,
-        vec![BgEvent::Damage {
-            target: 7,
-            killer: 7,
-            amount: 30.0
-        }],
+        vec![BgEvent::new(
+            EV_DAMAGE,
+            7,
+            7,
+            [("amount", BgValue::F32(30.0))],
+        )],
         "Damage при каждом попадании"
     );
     tick_fake(&mut host, 1.0 / 60.0, &input, &plan, &mut rt);
     assert_eq!(host.vars[&7]["hp"], 0.0, "10 − 30 → 0");
     assert!(
-        matches!(
-            &host.posted[2],
-            BgEvent::Death {
-                entity: 7,
-                killer: 7
-            }
-        ),
+        matches!(&host.posted[2], ev if ev.name == EV_DEATH && ev.target == 7 && ev.sender == 7),
         "переход через 0 — Death после второго Damage"
     );
 }
@@ -1388,13 +1362,7 @@ fn combat_heal_and_set_health() {
     tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
     assert_eq!(host.vars[&7]["hp"], 0.0);
     assert!(
-        matches!(
-            &host.posted[0],
-            BgEvent::Death {
-                entity: 7,
-                killer: 0
-            }
-        ),
+        matches!(&host.posted[0], ev if ev.name == EV_DEATH && ev.target == 7 && ev.sender == 0),
         "прямой переход через 0 — Death от среды"
     );
 }
@@ -1678,7 +1646,7 @@ fn chase_moves_then_attacks_with_cooldown() {
     host.positions.insert(9, glam::vec3(0.5, 0.0, 0.0));
     tick_fake(&mut host, 1.0 / 60.0, &IDLE, &plan, &mut rt);
     assert_eq!(host.vars[&9]["hp"], 5.0, "удар 5 по «hp» цели");
-    assert!(matches!(&host.posted[0], BgEvent::Damage { target: 9, .. }));
+    assert!(matches!(&host.posted[0], ev if ev.name == EV_DAMAGE && ev.target == 9));
 
     // Кулдаун: следующий кадр — без второго удара.
     tick_fake(&mut host, 2.0 / 60.0, &IDLE, &plan, &mut rt);
@@ -1689,7 +1657,7 @@ fn chase_moves_then_attacks_with_cooldown() {
     assert_eq!(host.vars[&9]["hp"], 0.0);
     assert!(matches!(
         &host.posted.last(),
-        Some(BgEvent::Death { entity: 9, .. })
+        Some(ev) if ev.name == EV_DEATH && ev.target == 9
     ));
 }
 

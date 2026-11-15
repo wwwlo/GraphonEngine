@@ -6,11 +6,14 @@
 //! поведения).
 
 use crate::cx::{EvalCx, ExecCx};
-use crate::host::BgEvent;
+use crate::host::{
+    BgEvent, EV_ANIM, EV_COLLISION_START, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
+    EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
+};
 use crate::model::{
-    data_in, data_out, exec_port, BehaviorGraph, BgCustomData, BgNode, BgParamDefault,
-    BgParamOptions, BgParamSpec, BgParamType, BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL,
-    EXEC_NEXT, F32_VAL, NEXT_OUT, VEC3_VAL,
+    data_in, data_out, exec_port, BehaviorGraph, BgNode, BgParamDefault, BgParamOptions,
+    BgParamSpec, BgParamType, BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL, EXEC_NEXT, F32_VAL,
+    NEXT_OUT, VEC3_VAL,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
 use crate::runtime::{BgRuntime, BgTraceEventKind, BG_STEP_LIMIT};
@@ -229,7 +232,8 @@ impl BgNodeDef for OnCollision {
         _rt: &mut BgRuntime,
     ) -> bool {
         frame.events.iter().any(|ev| {
-            matches!(ev, BgEvent::CollisionStart { a, b, .. } if *a == self_id || *b == self_id)
+            ev.name == EV_COLLISION_START
+                && (ev.entity_of("a") == self_id || ev.entity_of("b") == self_id)
         })
     }
     fn inputs(&self) -> &'static [BgPort] {
@@ -268,7 +272,7 @@ impl BgNodeDef for OnDeath {
         frame
             .events
             .iter()
-            .any(|ev| matches!(ev, BgEvent::Death { entity, killer: _ } if *entity == self_id))
+            .any(|ev| ev.name == EV_DEATH && ev.target == self_id)
     }
     fn inputs(&self) -> &'static [BgPort] {
         NONE_IN
@@ -297,12 +301,19 @@ impl BgNodeDef for OnDamageTaken {
     }
     fn activates_frame(
         &self,
-        _node: &BgNode,
-        _frame: &crate::host::BgFrame,
-        _self_id: u64,
+        node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
         rt: &mut BgRuntime,
     ) -> bool {
-        rt.events.damage.is_some()
+        // Первый урон по своей сущности за кадр — payload per-node.
+        match BgEvent::first(frame.events, EV_DAMAGE, self_id) {
+            Some(ev) => {
+                rt.payload_set(node.id, ev.clone());
+                true
+            }
+            None => false,
+        }
     }
     fn inputs(&self) -> &'static [BgPort] {
         NONE_IN
@@ -311,10 +322,15 @@ impl BgNodeDef for OnDamageTaken {
         DAMAGE_TAKEN_OUT
     }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        let (killer, amount) = cx.rt.events.damage.unwrap_or((0, 0.0));
+        let Some(ev) = cx.payload::<BgEvent>() else {
+            return Some(match port {
+                1 => BgValue::Entity(0),
+                _ => BgValue::F32(0.0),
+            });
+        };
         Some(match port {
-            1 => BgValue::Entity(killer),
-            _ => BgValue::F32(amount),
+            1 => BgValue::Entity(ev.sender),
+            _ => BgValue::F32(ev.f32_of("amount")),
         })
     }
 }
@@ -346,24 +362,17 @@ impl BgNodeDef for OnEvent {
     ) -> bool {
         let filter = node.param_str("event");
         for ev in frame.events {
-            let BgEvent::Custom {
-                name,
-                sender: _,
-                target,
-                data,
-            } = ev
-            else {
-                continue;
-            };
-            if !filter.is_empty() && filter != name {
+            // Фильтр по имени (пусто — любое; ловятся и доменные события
+            // шины: "damage", "machine-marker"…) и адресу (0 — всем).
+            if !filter.is_empty() && filter != ev.name {
                 continue;
             }
-            if *target != 0 && *target != self_id {
+            if ev.target != 0 && ev.target != self_id {
                 continue;
             }
             // Payload — per-node: две ноды «При событии» с разными
             // фильтрами в одном кадре не перекрывают данные друг друга.
-            rt.payload_set(node.id, *data);
+            rt.payload_set(node.id, ev.clone());
             return true;
         }
         false
@@ -383,13 +392,21 @@ impl BgNodeDef for OnEvent {
         P
     }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        let d = cx.payload::<BgCustomData>().copied().unwrap_or_default();
+        let Some(d) = cx.payload::<BgEvent>() else {
+            return Some(match port {
+                1 => BgValue::Entity(0),
+                2 => BgValue::F32(0.0),
+                3 => BgValue::Bool(false),
+                4 => BgValue::Vec3([0.0; 3]),
+                _ => BgValue::Entity(0),
+            });
+        };
         Some(match port {
             1 => BgValue::Entity(d.sender),
-            2 => BgValue::F32(d.f32),
-            3 => BgValue::Bool(d.flag),
-            4 => BgValue::Vec3(d.vec3),
-            _ => BgValue::Entity(d.entity),
+            2 => BgValue::F32(d.f32_of("f32")),
+            3 => BgValue::Bool(matches!(d.data.get("flag"), Some(BgValue::Bool(true)))),
+            4 => BgValue::Vec3(d.vec3_of("vec3")),
+            _ => BgValue::Entity(d.entity_of("entity")),
         })
     }
 }
@@ -418,12 +435,13 @@ impl BgNodeDef for OnAnimEvent {
         self_id: u64,
         _rt: &mut BgRuntime,
     ) -> bool {
-        let clip = node.param_i64("clip", u32::MAX as i64) as u32;
+        // 4294967295 — любой клип (f32-каст один и тот же на обеих
+        // сторонах конвертации — сравнение честное).
+        let clip = node.param_i64("clip", u32::MAX as i64) as f32;
         frame.events.iter().any(|ev| {
-            matches!(
-                ev,
-                BgEvent::Anim { entity, layer: _, clip: fired } if *entity == self_id && (clip == u32::MAX || *fired == clip)
-            )
+            ev.name == EV_ANIM
+                && ev.sender == self_id
+                && (clip == u32::MAX as f32 || ev.f32_of("clip") == clip)
         })
     }
     fn inputs(&self) -> &'static [BgPort] {
@@ -465,11 +483,9 @@ impl BgNodeDef for OnMachineEvent {
     ) -> bool {
         let entry = node.param_str("entry");
         frame.events.iter().any(|ev| {
-            matches!(
-                ev,
-                BgEvent::MachineFinished { entity, entry: finished }
-                if *entity == self_id && (entry.is_empty() || finished == entry)
-            )
+            ev.name == EV_MACHINE_FINISHED
+                && ev.sender == self_id
+                && (entry.is_empty() || ev.str_of("entry") == entry)
         })
     }
     fn inputs(&self) -> &'static [BgPort] {
@@ -515,16 +531,10 @@ impl BgNodeDef for OnMachineAnimEvent {
         let entry = node.param_str("entry");
         let event = node.param_str("event");
         frame.events.iter().any(|ev| {
-            matches!(
-                ev,
-                BgEvent::MachineAnimEvent {
-                    entity,
-                    entry: rec,
-                    event: name,
-                } if *entity == self_id
-                    && (entry.is_empty() || rec == entry)
-                    && (event.is_empty() || name == event)
-            )
+            ev.name == EV_MACHINE_ANIM_EVENT
+                && ev.sender == self_id
+                && (entry.is_empty() || ev.str_of("entry") == entry)
+                && (event.is_empty() || ev.str_of("event") == event)
         })
     }
     fn inputs(&self) -> &'static [BgPort] {
@@ -572,16 +582,10 @@ impl BgNodeDef for OnMachineMarker {
         let entry = node.param_str("entry");
         let marker = node.param_str("marker");
         frame.events.iter().any(|ev| {
-            matches!(
-                ev,
-                BgEvent::MachineMarker {
-                    entity,
-                    entry: rec,
-                    marker: name,
-                } if *entity == self_id
-                    && (entry.is_empty() || rec == entry)
-                    && (marker.is_empty() || name == marker)
-            )
+            ev.name == EV_MACHINE_MARKER
+                && ev.sender == self_id
+                && (entry.is_empty() || ev.str_of("entry") == entry)
+                && (marker.is_empty() || ev.str_of("marker") == marker)
         })
     }
     fn inputs(&self) -> &'static [BgPort] {
@@ -870,20 +874,22 @@ impl BgNodeDef for SendEvent {
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
-        let data = BgCustomData {
-            sender: cx.self_id,
-            f32: cx.eval_in_f32(1),
-            flag: cx.eval_in_bool(2),
-            vec3: cx.eval_in_vec3(3),
-            entity: cx.eval_in_entity(4),
-        };
+        let f32v = cx.eval_in_f32(1);
+        let flag = cx.eval_in_bool(2);
+        let vec3 = cx.eval_in_vec3(3);
+        let entity = cx.eval_in_entity(4);
         let target = cx.eval_in_entity(5);
-        cx.host.post_event(BgEvent::Custom {
-            name: node.param_str("event").to_string(),
-            sender: cx.self_id,
+        cx.host.post_event(BgEvent::new(
+            node.param_str("event"),
+            cx.self_id,
             target,
-            data,
-        });
+            [
+                ("f32", BgValue::F32(f32v)),
+                ("flag", BgValue::Bool(flag)),
+                ("vec3", BgValue::Vec3(vec3)),
+                ("entity", BgValue::Entity(entity)),
+            ],
+        ));
         cx.next();
     }
 }
@@ -1142,11 +1148,21 @@ impl BgNodeDef for OtherEntity {
         ENTITY_VAL
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        Some(BgValue::Entity(if cx.other != 0 {
-            cx.other
-        } else {
-            cx.self_id
-        }))
+        // Второй участник первого столкновения кадра (нет — своя).
+        let other = cx.frame.events.iter().find_map(|ev| {
+            if ev.name != EV_COLLISION_START {
+                return None;
+            }
+            let (a, b) = (ev.entity_of("a"), ev.entity_of("b"));
+            if a == cx.self_id {
+                Some(b)
+            } else if b == cx.self_id {
+                Some(a)
+            } else {
+                None
+            }
+        });
+        Some(BgValue::Entity(other.unwrap_or(cx.self_id)))
     }
 }
 
@@ -1172,7 +1188,16 @@ impl BgNodeDef for CollisionImpulse {
         F32_VAL
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        Some(BgValue::F32(cx.rt.events.collision_impulse))
+        let imp = cx
+            .frame
+            .events
+            .iter()
+            .find(|ev| {
+                ev.name == EV_COLLISION_START
+                    && (ev.entity_of("a") == cx.self_id || ev.entity_of("b") == cx.self_id)
+            })
+            .map_or(0.0, |ev| ev.f32_of("impulse"));
+        Some(BgValue::F32(imp))
     }
 }
 
@@ -1245,7 +1270,9 @@ impl BgNodeDef for IsGrounded {
         BOOL_VAL
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        Some(BgValue::Bool(cx.rt.last_grounded))
+        Some(BgValue::Bool(
+            cx.host.character_grounded(cx.self_id).unwrap_or(false),
+        ))
     }
 }
 

@@ -115,7 +115,14 @@ impl World {
             };
         }
         scan!(
-            instances, lights, cameras, groups, emitters, particles, decals, post_volumes,
+            instances,
+            lights,
+            cameras,
+            groups,
+            emitters,
+            particles,
+            decals,
+            post_volumes,
             fog_volume_nodes
         );
         let _ = id;
@@ -132,7 +139,14 @@ impl World {
             };
         }
         scan!(
-            instances, lights, cameras, groups, emitters, particles, decals, post_volumes,
+            instances,
+            lights,
+            cameras,
+            groups,
+            emitters,
+            particles,
+            decals,
+            post_volumes,
             fog_volume_nodes
         );
         let _ = id;
@@ -193,7 +207,9 @@ impl World {
             EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
             EntitySlot::Camera(i) => EntityValue::Camera(self.cameras.get(i)?.clone()),
             EntitySlot::PostVolume(i) => EntityValue::PostVolume(self.post_volumes.get(i)?.clone()),
-            EntitySlot::FogVolume(i) => EntityValue::FogVolume(self.fog_volume_nodes.get(i)?.clone()),
+            EntitySlot::FogVolume(i) => {
+                EntityValue::FogVolume(self.fog_volume_nodes.get(i)?.clone())
+            }
         })
     }
 

@@ -218,14 +218,15 @@ impl BgNodeDef for MoveCharacter {
         let desired = cx.eval_in_vec3(1);
         let radius = cx.eval_in_f32(2);
         let half_height = cx.eval_in_f32(3);
-        let grounded = cx.host.move_character(
+        // grounded помнит хост (character_grounded) — IsGrounded читает
+        // оттуда; ядро кросс-узловое состояние не держит.
+        cx.host.move_character(
             cx.self_id,
             glam::vec3(desired[0], desired[1], desired[2]),
             radius.max(1e-3),
             half_height.max(1e-3),
             cx.frame.dt,
         );
-        cx.rt.last_grounded = grounded.unwrap_or(false);
         cx.next();
     }
 }

@@ -17,8 +17,8 @@ impl World {
     pub fn load_navmesh(&mut self, rel: &str) -> Result<(), String> {
         let resolved = crate::gltf::resolve_asset_path(rel);
         let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{rel}: {e}"))?;
-        let asset = crate::nav::NavMeshAsset::from_genav_str(&text)
-            .map_err(|e| format!("{rel}: {e}"))?;
+        let asset =
+            crate::nav::NavMeshAsset::from_genav_str(&text).map_err(|e| format!("{rel}: {e}"))?;
         let data = crate::nav::NavMeshData::from_asset(&asset)?;
         self.navmesh = Some(std::sync::Arc::new(data));
         self.navmesh_rel = Some(super::graph_rel_key(rel));

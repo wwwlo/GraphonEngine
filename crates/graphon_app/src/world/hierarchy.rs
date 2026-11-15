@@ -200,12 +200,17 @@ impl World {
             name_log: v.name.clone(),
         }));
         // Туманные объёмы: те же листья (центр сферы = мировой pos).
-        nodes.extend(self.fog_volume_nodes.iter().enumerate().map(|(_i, v)| Node {
-            id: v.id,
-            parent: v.parent,
-            local: v.local,
-            name_log: v.name.clone(),
-        }));
+        nodes.extend(
+            self.fog_volume_nodes
+                .iter()
+                .enumerate()
+                .map(|(_i, v)| Node {
+                    id: v.id,
+                    parent: v.parent,
+                    local: v.local,
+                    name_log: v.name.clone(),
+                }),
+        );
         let total = nodes.len();
         let flat = |h: H| match h {
             H::Object(i) => i,
@@ -581,11 +586,7 @@ impl World {
 
     /// То же для туманного объёма: родитель — объект/пустышка, мировой
     /// трансформ сохраняется.
-    pub fn set_parent_fog_volume(
-        &mut self,
-        idx: usize,
-        parent: Option<u64>,
-    ) -> Result<(), String> {
+    pub fn set_parent_fog_volume(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
         let Some(v) = self.fog_volume_nodes.get(idx) else {
             return Err("индекс вне сцены".into());
         };

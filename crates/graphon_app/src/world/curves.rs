@@ -19,8 +19,7 @@ impl World {
         let uid = ensure_uid(&resolved, MetaKind::Curve)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
         let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: {e}"))?;
-        let asset =
-            CurveAsset::from_gecv_str(&text).map_err(|e| format!("{path}: {e}"))?;
+        let asset = CurveAsset::from_gecv_str(&text).map_err(|e| format!("{path}: {e}"))?;
         self.curves.insert(uid, asset);
         self.curve_paths.insert(uid, graph_rel_key(path));
         self.touch();
@@ -56,11 +55,7 @@ impl World {
 
     /// Вариант с явным корнем ассетов (тесты пишут во временный каталог).
     pub fn migrate_particle_curves_in(&mut self, root: &std::path::Path) {
-        if !self
-            .particles
-            .iter()
-            .any(|n| n.params.has_legacy_curves())
-        {
+        if !self.particles.iter().any(|n| n.params.has_legacy_curves()) {
             return;
         }
         log::info!("миграция inline-кривых частиц → .gecv-ассеты");
@@ -163,7 +158,6 @@ fn curve_alloc_rel(root: &std::path::Path, stem: &str, asset: &CurveAsset) -> St
     format!("curves/{stem} (1001).gecv")
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,10 +166,8 @@ mod tests {
     struct TempDir(PathBuf);
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let base = std::env::temp_dir().join(format!(
-                "graphon_curves_{tag}_{}",
-                std::process::id()
-            ));
+            let base =
+                std::env::temp_dir().join(format!("graphon_curves_{tag}_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&base);
             std::fs::create_dir_all(&base).unwrap();
             Self(base)
@@ -201,7 +193,10 @@ mod tests {
             transform: glam::Mat4::IDENTITY,
             params: crate::particles::ParticleParams {
                 size_over_lifetime: crate::particles::ScalarParam::Curve {
-                    keys: vec![crate::particles::CurveKey(0.0, 1.0), crate::particles::CurveKey(1.0, 0.2)],
+                    keys: vec![
+                        crate::particles::CurveKey(0.0, 1.0),
+                        crate::particles::CurveKey(1.0, 0.2),
+                    ],
                 },
                 color_over_lifetime: Some(crate::particles::GradientParam::Legacy {
                     keys: vec![crate::particles::GradientKey {
@@ -224,14 +219,18 @@ mod tests {
         world.migrate_particle_curves_in(tmp.path());
         let p = &world.particles[0].params;
         let crate::particles::ScalarParam::Asset { asset } = &p.size_over_lifetime else {
-            panic!("size_over_lifetime не мигрировал: {:?}", p.size_over_lifetime);
+            panic!(
+                "size_over_lifetime не мигрировал: {:?}",
+                p.size_over_lifetime
+            );
         };
-        assert!(asset.path.starts_with("curves/"), "путь rel: {}", asset.path);
-        assert_ne!(asset.uid, 0);
         assert!(
-            tmp.path().join(&asset.path).is_file(),
-            "файл ассета создан"
+            asset.path.starts_with("curves/"),
+            "путь rel: {}",
+            asset.path
         );
+        assert_ne!(asset.uid, 0);
+        assert!(tmp.path().join(&asset.path).is_file(), "файл ассета создан");
         // Тривиальный одноключевой НЕ-белый градиент мигрировал в ассет.
         assert!(
             matches!(
@@ -298,7 +297,10 @@ mod tests {
             uid,
             CurveAsset::Curve {
                 curve: crate::particles::MinMaxCurve::Curve {
-                    keys: vec![crate::particles::CurveKey(0.0, 2.0), crate::particles::CurveKey(1.0, 4.0)],
+                    keys: vec![
+                        crate::particles::CurveKey(0.0, 2.0),
+                        crate::particles::CurveKey(1.0, 4.0),
+                    ],
                 },
             },
         );

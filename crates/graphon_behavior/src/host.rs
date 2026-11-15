@@ -2,51 +2,98 @@
 //! о конкретном мире (развязка ядра от graphon_app). Мировая шина событий
 //! конвертируется в [`BgEvent`] на тике; ввод — реализацией [`BgInput`].
 
-use crate::model::{BgCustomData, BgValue};
+use crate::model::BgValue;
 use std::collections::BTreeMap;
 
-/// Событие кадра в терминах ядра: поля — байт-паритет с мировой шиной
-/// GameEvent (graphon_app конвертирует 1:1; лишние для нод поля — killer,
-/// layer — возятся для этого паритета и тестов).
+/// Имена событий шины мира (graphon_app маппит GameEvent ↔ BgEvent).
+pub const EV_COLLISION_START: &str = "collision-start";
+/// Конец контакта пары.
+pub const EV_COLLISION_STOP: &str = "collision-stop";
+/// Урон по цели (sender — источник, target — цель, data: amount).
+pub const EV_DAMAGE: &str = "damage";
+/// Смерть (target — умерший, sender — нанёсший, 0 — среда).
+pub const EV_DEATH: &str = "death";
+/// Событие клипа анимации (sender — сущность, data: layer, clip).
+pub const EV_ANIM: &str = "anim";
+/// Запись машины доиграла (sender — сущность, data: entry).
+pub const EV_MACHINE_FINISHED: &str = "machine-finished";
+/// Событие клипа записи машины (data: entry, event).
+pub const EV_MACHINE_ANIM_EVENT: &str = "machine-anim-event";
+/// Маркер записи машины (data: entry, marker).
+pub const EV_MACHINE_MARKER: &str = "machine-marker";
+
+/// Событие кадра в терминах ядра — обобщённое: имя + отправитель +
+/// адресат + карта значений. Домен — в имени и ключах карты (конвенция
+/// в константах выше и ключах data); ядро знает только форму. Ноды
+/// «При событии» ловят ЛЮБОЕ имя по фильтру — доменные источники
+/// (on-damage-taken и пр.) — сахар над тем же сканом.
 #[derive(Clone, Debug, PartialEq)]
-pub enum BgEvent {
-    /// Начало столкновения физики с участием сущностей (a, b, импульс).
-    CollisionStart { a: u64, b: u64, impulse: f32 },
-    /// Контакт пар закончился (расстались/тело удалено).
-    CollisionStop { a: u64, b: u64 },
-    /// Сущность умерла (переменная здоровья дошла до нуля; killer —
-    /// нанёсший последний урон, 0 — среда).
-    Death { entity: u64, killer: u64 },
-    /// Урон по цели (источник, величина).
-    Damage {
-        target: u64,
-        killer: u64,
-        amount: f32,
-    },
-    /// Пользовательское событие (связь графов): имя + payload
-    /// [`BgCustomData`] + адресат (0 — всем).
-    Custom {
-        name: String,
+pub struct BgEvent {
+    /// Имя события (EV_* или пользовательское).
+    pub name: String,
+    /// Отправитель (сущность; 0 — система).
+    pub sender: u64,
+    /// Адресат (0 — всем; «по себе» — target == своя сущность).
+    pub target: u64,
+    /// Значения события (ключи — конвенция шины).
+    pub data: BTreeMap<String, BgValue>,
+}
+
+impl BgEvent {
+    /// Конструктор-сахар: имя + sender/target + пары (ключ, значение).
+    pub fn new(
+        name: &str,
         sender: u64,
         target: u64,
-        data: BgCustomData,
-    },
-    /// Сработало анимационное событие клипа (сущность, слой, индекс клипа).
-    Anim { entity: u64, layer: u32, clip: u32 },
-    /// Запись анимационной машины доиграла до конца.
-    MachineFinished { entity: u64, entry: String },
-    /// Событие клипа записи машины.
-    MachineAnimEvent {
-        entity: u64,
-        entry: String,
-        event: String,
-    },
-    /// Маркер записи машины (время записи пересекло маркер .geam).
-    MachineMarker {
-        entity: u64,
-        entry: String,
-        marker: String,
-    },
+        pairs: impl IntoIterator<Item = (&'static str, BgValue)>,
+    ) -> Self {
+        BgEvent {
+            name: name.to_string(),
+            sender,
+            target,
+            data: pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        }
+    }
+
+    /// Первое событие кадра с именем `name`, адресованное self (target
+    /// 0 или self_id). База источников активации и read-нод.
+    pub fn first<'a>(events: &'a [BgEvent], name: &str, self_id: u64) -> Option<&'a BgEvent> {
+        events
+            .iter()
+            .find(|ev| ev.name == name && (ev.target == 0 || ev.target == self_id))
+    }
+
+    pub fn f32_of(&self, key: &str) -> f32 {
+        match self.data.get(key) {
+            Some(BgValue::F32(v)) => *v,
+            _ => 0.0,
+        }
+    }
+
+    pub fn entity_of(&self, key: &str) -> u64 {
+        match self.data.get(key) {
+            Some(BgValue::Entity(v)) => *v,
+            _ => 0,
+        }
+    }
+
+    pub fn vec3_of(&self, key: &str) -> [f32; 3] {
+        match self.data.get(key) {
+            Some(BgValue::Vec3(v)) => *v,
+            _ => [0.0; 3],
+        }
+    }
+
+    pub fn flag_of(&self, key: &str) -> bool {
+        matches!(self.data.get(key), Some(BgValue::Bool(true)))
+    }
+
+    pub fn str_of(&self, key: &str) -> &str {
+        match self.data.get(key) {
+            Some(BgValue::Str(v)) => v,
+            _ => "",
+        }
+    }
 }
 
 /// Снимок ввода кадра в терминах ядра: map-независимый доступ по именам
@@ -135,6 +182,13 @@ pub trait BgHost {
         half_height: f32,
         dt: f32,
     ) -> Option<bool>;
+
+    /// Стоит ли персонаж на земле — результат последнего move_character
+    /// сущности (None — не персонаж/не ходил). IsGrounded читает; состояние
+    /// хранит хост (у контроллера мира), ядро — нет.
+    fn character_grounded(&self, _id: u64) -> Option<bool> {
+        None
+    }
     /// Заспавнить объект с опциональным .geb-скриптом (стартовые значения
     /// переменных — карта params) и кинематической капсулой-коллайдером.
     /// Возвращает id спавна (0 — не спавнилось).

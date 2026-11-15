@@ -4,7 +4,7 @@
 //! через `host.post_event`; состояние оружия — в `BgRuntime::local` ноды.
 
 use crate::cx::{own_or, EvalCx, ExecCx};
-use crate::host::BgEvent;
+use crate::host::{BgEvent, EV_DAMAGE, EV_DEATH};
 use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgPort, BgType, BgValue, NEXT_OUT,
@@ -87,18 +87,16 @@ pub(crate) fn deal_damage(
     if !host.set_entity_var_f32(target, var, left) {
         return false;
     }
-    host.post_event(BgEvent::Damage {
-        target,
+    host.post_event(BgEvent::new(
+        EV_DAMAGE,
         killer,
-        amount,
-    });
+        target,
+        [("amount", BgValue::F32(amount))],
+    ));
     if left > 0.0 {
         return false;
     }
-    host.post_event(BgEvent::Death {
-        entity: target,
-        killer,
-    });
+    host.post_event(BgEvent::new(EV_DEATH, killer, target, []));
     true
 }
 
@@ -286,10 +284,7 @@ impl BgNodeDef for SetHealth {
             let new = value.max(0.0);
             cx.host.set_entity_var_f32(who, var, new);
             if cur > 0.0 && new <= 0.0 {
-                cx.host.post_event(BgEvent::Death {
-                    entity: who,
-                    killer: 0,
-                });
+                cx.host.post_event(BgEvent::new(EV_DEATH, 0, who, []));
             }
         }
         cx.next();

@@ -1094,7 +1094,6 @@ fn generate_spawn_wave_geb() {
     println!("записан spawn_wave.geb ({} байт)", text.len());
 }
 
-
 // ── Интерпретатор (23b-b) ──
 
 use crate::input::InputState;
@@ -1458,11 +1457,15 @@ fn anim_event_activates_and_playanim_noop() {
     let input = InputState::default();
 
     // Чужая сущность в событии — активации нет.
-    let events = [BgEvent::Anim {
-        entity: 999,
-        layer: 0,
-        clip: 0,
-    }];
+    let events = [BgEvent::new(
+        EV_ANIM,
+        999,
+        0,
+        [
+            ("layer", BgValue::F32(0 as f32)),
+            ("clip", BgValue::F32(0 as f32)),
+        ],
+    )];
     run(
         &mut world,
         id,
@@ -1476,11 +1479,15 @@ fn anim_event_activates_and_playanim_noop() {
     assert_eq!(rt.vars[0], BgValue::F32(0.0), "чужое событие не активирует");
 
     // Своё событие: PlayAnim без аниматора — no-op, но exec дошёл.
-    let events = [BgEvent::Anim {
-        entity: id,
-        layer: 1,
-        clip: 2,
-    }];
+    let events = [BgEvent::new(
+        EV_ANIM,
+        id,
+        0,
+        [
+            ("layer", BgValue::F32(1 as f32)),
+            ("clip", BgValue::F32(2 as f32)),
+        ],
+    )];
     run(
         &mut world,
         id,
@@ -1847,11 +1854,15 @@ fn anim_event_clip_filter() {
     let plan = g.compile(&bg_registry()).unwrap();
     let mut rt = BgRuntime::from_graph(&g);
     let input = InputState::default();
-    let events = [BgEvent::Anim {
-        entity: id,
-        layer: 0,
-        clip: 4,
-    }];
+    let events = [BgEvent::new(
+        EV_ANIM,
+        id,
+        0,
+        [
+            ("layer", BgValue::F32(0 as f32)),
+            ("clip", BgValue::F32(4 as f32)),
+        ],
+    )];
     run(
         &mut world,
         id,
@@ -1863,11 +1874,15 @@ fn anim_event_clip_filter() {
         1.0 / 60.0,
     );
     assert_eq!(rt.vars[0], BgValue::F32(0.0), "клип 4 ≠ 3 — нет активации");
-    let events = [BgEvent::Anim {
-        entity: id,
-        layer: 0,
-        clip: 3,
-    }];
+    let events = [BgEvent::new(
+        EV_ANIM,
+        id,
+        0,
+        [
+            ("layer", BgValue::F32(0 as f32)),
+            ("clip", BgValue::F32(3 as f32)),
+        ],
+    )];
     run(
         &mut world,
         id,
@@ -2164,7 +2179,10 @@ fn move_character_walks_and_jumps() {
     }
     let y0 = world.bg_self_pos(id).unwrap().y;
     assert!(y0 < 1.5 && y0 > 0.7, "стоит на полу: {y0}");
-    assert!(rt.last_grounded, "IsGrounded после посадки");
+    assert!(
+        world.bg_grounded.get(&id).copied().unwrap_or(false),
+        "IsGrounded после посадки (хост помнит)"
+    );
     // Ходьба 0.5 с вдоль X (2 юнита/с в графе).
     let x0 = world.bg_self_pos(id).unwrap().x;
     for i in 121..=150 {
@@ -2654,11 +2672,16 @@ fn collision_destroys_other() {
     let plan = g.compile(&bg_registry()).unwrap();
     let mut rt = BgRuntime::from_graph(&g);
     let input = InputState::default();
-    let events = [BgEvent::CollisionStart {
-        a: id,
-        b: 777,
-        impulse: 42.5,
-    }];
+    let events = [BgEvent::new(
+        EV_COLLISION_START,
+        0,
+        0,
+        [
+            ("a", BgValue::Entity(id)),
+            ("b", BgValue::Entity(777)),
+            ("impulse", BgValue::F32(42.5)),
+        ],
+    )];
     run(
         &mut world,
         id,
@@ -2705,7 +2728,7 @@ fn collision_destroys_other() {
     );
     // SetVar без активации не исполняется — переменная держит старое
     // значение; сбрасывается сам импульс ноды.
-    assert_eq!(rt.events.collision_impulse, 0.0, "импульс сброшен без события");
+    // Инбокса у рантайма больше нет — CollisionImpulse вне события даёт 0 (скан кадра пуст).
 }
 
 /// OnKey: грань нажатия — одно исполнение на нажатие, удержание молчит.
@@ -2822,16 +2845,16 @@ fn action_nodes_read_input_state() {
         trace: false,
     };
     assert_eq!(
-        eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 1, 0),
+        eval_out(&plan, &mut rt, &ctx, &world, 0, 1, 0),
         Some(BgValue::Bool(true))
     );
     assert_eq!(
-        eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 2, 0),
+        eval_out(&plan, &mut rt, &ctx, &world, 0, 2, 0),
         Some(BgValue::Bool(true)),
         "грань первого нажатия"
     );
     assert_eq!(
-        eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 3, 0),
+        eval_out(&plan, &mut rt, &ctx, &world, 0, 3, 0),
         Some(BgValue::F32(-1.0))
     );
     // end_frame: зажатое живёт, грань погашена.
@@ -2845,12 +2868,12 @@ fn action_nodes_read_input_state() {
         trace: false,
     };
     assert_eq!(
-        eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 1, 0),
+        eval_out(&plan, &mut rt, &ctx, &world, 0, 1, 0),
         Some(BgValue::Bool(true)),
         "зажатое живёт после end_frame"
     );
     assert_eq!(
-        eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 2, 0),
+        eval_out(&plan, &mut rt, &ctx, &world, 0, 2, 0),
         Some(BgValue::Bool(false)),
         "грань — ровно один кадр"
     );
@@ -3312,7 +3335,7 @@ fn camera_ray_follows_play_cam() {
         events: &[],
         trace: false,
     };
-    match eval_out(&plan, &mut rt, &ctx, &world, id, 0, 2, 1) {
+    match eval_out(&plan, &mut rt, &ctx, &world, id, 2, 1) {
         Some(BgValue::Vec3(d)) => {
             for i in 0..3 {
                 assert!(
@@ -3350,10 +3373,7 @@ fn on_death_fires_for_dying_entity() {
     let mut rt = BgRuntime::from_graph(&g);
     let input = InputState::default();
     // Смерть от рук 4242: событие видно тику жертвы.
-    let events = [BgEvent::Death {
-        entity: 3003,
-        killer: 4242,
-    }];
+    let events = [BgEvent::new(EV_DEATH, 4242, 3003, [])];
     run(
         &mut world,
         3003,
@@ -3414,10 +3434,12 @@ fn on_machine_event_fires_by_entry() {
     let mut rt = BgRuntime::from_graph(&g);
     let input = InputState::default();
     // «hit» доиграл: ветка исполняется.
-    let events = [BgEvent::MachineFinished {
-        entity: 3003,
-        entry: "hit".into(),
-    }];
+    let events = [BgEvent::new(
+        EV_MACHINE_FINISHED,
+        3003,
+        0,
+        [("entry", BgValue::Str("hit".into()))],
+    )];
     run(
         &mut world,
         3003,
@@ -3433,10 +3455,12 @@ fn on_machine_event_fires_by_entry() {
         "OnMachineEvent{{hit}} сработал на «hit»"
     );
     // Другая запись — фильтр молчит.
-    let events = [BgEvent::MachineFinished {
-        entity: 3003,
-        entry: "walk".into(),
-    }];
+    let events = [BgEvent::new(
+        EV_MACHINE_FINISHED,
+        3003,
+        0,
+        [("entry", BgValue::Str("walk".into()))],
+    )];
     run(
         &mut world,
         3003,
@@ -3452,10 +3476,12 @@ fn on_machine_event_fires_by_entry() {
         "фильтр hit не пускает walk"
     );
     // Чужая сущность — молчит.
-    let events = [BgEvent::MachineFinished {
-        entity: 4242,
-        entry: "hit".into(),
-    }];
+    let events = [BgEvent::new(
+        EV_MACHINE_FINISHED,
+        4242,
+        0,
+        [("entry", BgValue::Str("hit".into()))],
+    )];
     run(
         &mut world,
         3003,
@@ -3494,10 +3520,12 @@ fn on_machine_event_fires_by_entry() {
     g2.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
     let plan2 = g2.compile(&bg_registry()).unwrap();
     let mut rt2 = BgRuntime::from_graph(&g2);
-    let events = [BgEvent::MachineFinished {
-        entity: 3003,
-        entry: "walk".into(),
-    }];
+    let events = [BgEvent::new(
+        EV_MACHINE_FINISHED,
+        3003,
+        0,
+        [("entry", BgValue::Str("walk".into()))],
+    )];
     run(
         &mut world,
         3003,
@@ -3552,11 +3580,15 @@ fn on_machine_marker_fires_by_filters() {
     let input = InputState::default();
     let (plan, mut rt) = plan_of("walk", "шаг");
     // Оба фильтра совпали — ветка исполняется.
-    let events = [BgEvent::MachineMarker {
-        entity: 3003,
-        entry: "walk".into(),
-        marker: "шаг".into(),
-    }];
+    let events = [BgEvent::new(
+        EV_MACHINE_MARKER,
+        3003,
+        0,
+        [
+            ("entry", BgValue::Str("walk".into())),
+            ("marker", BgValue::Str("шаг".into())),
+        ],
+    )];
     run(
         &mut world,
         3003,
@@ -3572,11 +3604,15 @@ fn on_machine_marker_fires_by_filters() {
         "OnMachineMarker{{walk, шаг}} сработал"
     );
     // Другой маркер той же записи — фильтр молчит.
-    let events = [BgEvent::MachineMarker {
-        entity: 3003,
-        entry: "walk".into(),
-        marker: "удар".into(),
-    }];
+    let events = [BgEvent::new(
+        EV_MACHINE_MARKER,
+        3003,
+        0,
+        [
+            ("entry", BgValue::Str("walk".into())),
+            ("marker", BgValue::Str("удар".into())),
+        ],
+    )];
     run(
         &mut world,
         3003,
@@ -3593,11 +3629,15 @@ fn on_machine_marker_fires_by_filters() {
     );
     // Пустые фильтры — любой маркер.
     let (plan2, mut rt2) = plan_of("", "");
-    let events = [BgEvent::MachineMarker {
-        entity: 3003,
-        entry: "run".into(),
-        marker: "шаг".into(),
-    }];
+    let events = [BgEvent::new(
+        EV_MACHINE_MARKER,
+        3003,
+        0,
+        [
+            ("entry", BgValue::Str("run".into())),
+            ("marker", BgValue::Str("шаг".into())),
+        ],
+    )];
     run(
         &mut world,
         3003,
@@ -3833,7 +3873,10 @@ fn weapon_fx_custom_names_reach_spawned_objects() {
     let mut input = InputState::default();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
-    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "выстрел прошёл");
+    assert!(
+        rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "выстрел прошёл"
+    );
     assert!(
         world.instances.iter().any(|o| o.name == "тест-трейсер"),
         "трейсер заспавнен с кастомным именем"
@@ -3950,7 +3993,10 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
     let mut input = InputState::default();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
-    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "первый выстрел прошёл");
+    assert!(
+        rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "первый выстрел прошёл"
+    );
     assert_eq!(world.bg_var_f32(500, "hp"), Some(70.0));
     assert_eq!(
         (
@@ -3976,7 +4022,10 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
         1.0 / 60.0,
         1.0 / 60.0,
     );
-    assert!(!rt.payload_ref::<bool>(2).copied().unwrap_or(false), "кулдаун держит");
+    assert!(
+        !rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "кулдаун держит"
+    );
     assert_eq!(world.bg_var_f32(500, "hp"), Some(70.0));
 
     // Через секунду — выстрел проходит (t=1.1).
@@ -3984,7 +4033,10 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
     input.end_frame();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.1);
-    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "после кулдауна стреляет");
+    assert!(
+        rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "после кулдауна стреляет"
+    );
     assert_eq!(world.bg_var_f32(500, "hp"), Some(40.0));
     assert_eq!(
         rt.local_ref::<WeaponState>(2).unwrap().in_mag,
@@ -4058,7 +4110,10 @@ fn weapon_reloads_from_reserve() {
         1.0 / 60.0,
         1.0 / 60.0,
     );
-    assert!(!rt.payload_ref::<bool>(2).copied().unwrap_or(false), "перезарядка идёт — не стреляет");
+    assert!(
+        !rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "перезарядка идёт — не стреляет"
+    );
     let reloading = rt.local_ref::<WeaponState>(2).unwrap().reload_until;
     assert!(reloading > 1.0 / 60.0, "таймер перезарядки заведён");
 
@@ -4068,7 +4123,10 @@ fn weapon_reloads_from_reserve() {
     input.end_frame();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0);
-    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "после перезарядки стреляет");
+    assert!(
+        rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "после перезарядки стреляет"
+    );
     assert_eq!(
         (
             rt.local_ref::<WeaponState>(2).unwrap().in_mag,

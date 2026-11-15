@@ -198,9 +198,9 @@ impl World {
                     );
                     // Поза слоёв (как у evaluate, но с остановкой на locals):
                     // NLA-композиция правит кости до сборки палитры.
-                    let mut merged =
-                        a.controller
-                            .local_pose(&skin.clips, &skin.blend_spaces, skel);
+                    let mut merged = a
+                        .controller
+                        .local_pose(&skin.clips, &skin.blend_spaces, skel);
                     if let Some(pb) = &a.nla {
                         if let Some(asset) = self.nla_assets.get(&pb.asset) {
                             // Резолвер рантайм-целей ИК-стрипов (мир/сущность/
@@ -208,11 +208,7 @@ impl World {
                             let ik_resolver =
                                 |strip: &str, t: &graphon_render::nla::NlaIkTarget| {
                                     crate::world::nla::resolve_nla_ik_target(
-                                        self,
-                                        i,
-                                        t,
-                                        strip,
-                                        &pb.pins,
+                                        self, i, t, strip, &pb.pins,
                                     )
                                 };
                             let ctx = graphon_render::nla::NlaEvalContext {
@@ -440,10 +436,12 @@ impl World {
                     }
                     // Потерянный ассет (uid ≠ 0, резолва нет): маджента
                     // вместо тихого отката на inline-факторы — потерю видно.
-                    None if o.instance.material_asset != 0 => {
-                        (graphon_render::snapshot::MaterialSnapshot::missing_asset(),
-                         Default::default(), Default::default(), false)
-                    }
+                    None if o.instance.material_asset != 0 => (
+                        graphon_render::snapshot::MaterialSnapshot::missing_asset(),
+                        Default::default(),
+                        Default::default(),
+                        false,
+                    ),
                     None => (
                         o.instance.material,
                         o.instance.sg_params.clone(),
@@ -537,10 +535,12 @@ impl World {
                                         (a.snapshot(), sg, mp, a.transparent)
                                     }
                                     // Потерянный ассет: маджента (как у объекта).
-                                    None if sm.material_asset != 0 => {
-                                        (graphon_render::snapshot::MaterialSnapshot::missing_asset(),
-                                         Default::default(), Default::default(), false)
-                                    }
+                                    None if sm.material_asset != 0 => (
+                                        graphon_render::snapshot::MaterialSnapshot::missing_asset(),
+                                        Default::default(),
+                                        Default::default(),
+                                        false,
+                                    ),
                                     None => (
                                         sm.material,
                                         sm.sg_params.clone(),
@@ -644,7 +644,11 @@ impl World {
                         continue;
                     }
                     // Материал/прозрачность резолвятся один раз на вариант.
-                    let variant_assets: Vec<(graphon_render::mesh::MeshId, graphon_render::snapshot::MaterialSnapshot, bool)> = t
+                    let variant_assets: Vec<(
+                        graphon_render::mesh::MeshId,
+                        graphon_render::snapshot::MaterialSnapshot,
+                        bool,
+                    )> = t
                         .variants
                         .iter()
                         .map(|v| {
@@ -661,7 +665,9 @@ impl World {
                                 ),
                                 None => match &v.material {
                                     Some(m) => (m.clone(), false, Default::default()),
-                                    None => (object_material, object_transparent, object_sg.clone()),
+                                    None => {
+                                        (object_material, object_transparent, object_sg.clone())
+                                    }
                                 },
                             };
                             resolve_shader(&mut m, &sg, transp);
@@ -741,13 +747,11 @@ impl World {
             // (симуляция идёт — включение обратно мгновенное).
             particles: {
                 let mut frame = self.particle_frame.clone();
-                frame
-                    .draws
-                    .retain(|d| {
-                        self.particles
-                            .get(d.system as usize)
-                            .map_or(true, |p| self.visible_in_editor(p.id))
-                    });
+                frame.draws.retain(|d| {
+                    self.particles
+                        .get(d.system as usize)
+                        .map_or(true, |p| self.visible_in_editor(p.id))
+                });
                 frame
             },
             decals: {
@@ -914,8 +918,7 @@ impl World {
                 } else if self.smaa_debug {
                     // Знак − = debug-режим: визуализация весов в
                     // shaders/smaa.wgsl (fs_smaa_blend); порог по модулю.
-                    post.smaa_threshold =
-                        -graphon_render::snapshot::DEFAULT_SMAA_THRESHOLD;
+                    post.smaa_threshold = -graphon_render::snapshot::DEFAULT_SMAA_THRESHOLD;
                 }
                 if !self.flares_enabled {
                     post.flare_intensity = 0.0;
@@ -982,7 +985,12 @@ impl World {
 /// из хэша (id объекта, индекс точки): одинаковый сид → одинаковый луг.
 /// Дегенеративная нормаль (длина² < 1e-8) — +Y (NaN-гигиена: никаких
 /// не-единичных кватернионов в матрице).
-fn grass_point_model(field: Mat4, p: &crate::scene::GesGrassPoint, object_id: u64, index: usize) -> Mat4 {
+fn grass_point_model(
+    field: Mat4,
+    p: &crate::scene::GesGrassPoint,
+    object_id: u64,
+    index: usize,
+) -> Mat4 {
     let h = crate::scene::splitmix64(object_id ^ crate::scene::splitmix64(index as u64));
     let scale = 0.75 + (h & 0xFF) as f32 * (0.5 / 255.0);
     let yaw = ((h >> 8) & 0xFFFF) as f32 * (std::f32::consts::TAU / 65535.0);
@@ -1050,10 +1058,8 @@ fn scatter_point_model(
     // Ось кручения: нормаль поверхности при align, иначе мировой +Y.
     let axis = if t.align_to_normal { n } else { Vec3::Y };
     let d = std::f32::consts::PI / 180.0;
-    let spin = glam::Quat::from_axis_angle(
-        axis,
-        (-t.rot_range[1] + 2.0 * t.rot_range[1] * yaw01) * d,
-    );
+    let spin =
+        glam::Quat::from_axis_angle(axis, (-t.rot_range[1] + 2.0 * t.rot_range[1] * yaw01) * d);
     let init = glam::Quat::from_euler(
         glam::EulerRot::XYZ,
         t.rot_init[0] * d,
