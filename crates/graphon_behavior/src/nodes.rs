@@ -1833,6 +1833,16 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(AxisInput),
         Arc::new(LookInput),
         Arc::new(MoveInput),
+        // Мир-ноды поверх BgHost (декомпозиция: trait-путь без downcast)
+        Arc::new(crate::host_nodes::Translate),
+        Arc::new(crate::host_nodes::Rotate),
+        Arc::new(crate::host_nodes::SetEnabled),
+        Arc::new(crate::host_nodes::SetPosition),
+        Arc::new(crate::host_nodes::CameraLookAt),
+        Arc::new(crate::host_nodes::MoveCharacter),
+        Arc::new(crate::host_nodes::SpawnObject),
+        Arc::new(crate::host_nodes::SpawnLight),
+        Arc::new(crate::host_nodes::Destroy),
         // Математика
         Arc::new(Add),
         Arc::new(Subtract),

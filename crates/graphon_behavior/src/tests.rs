@@ -57,9 +57,11 @@ impl BgInput for FakeInput {
     }
 }
 
-/// Фейковый хост: собирает опубликованные события, мира нет.
+/// Фейковый хост: собирает опубликованные события и translate-вызовы,
+/// мира нет.
 struct FakeHost {
     posted: Vec<BgEvent>,
+    translated: Option<(u64, glam::Vec3)>,
 }
 
 impl BgHost for FakeHost {
@@ -72,6 +74,48 @@ impl BgHost for FakeHost {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    // Мир-операции: фейк фиксирует вызовы translate — тест trait-пути
+    // декомпозиции; остальные — no-op.
+    fn entity_position(&self, _id: u64) -> Option<glam::Vec3> {
+        Some(glam::Vec3::ZERO)
+    }
+    fn translate(&mut self, id: u64, delta: glam::Vec3) {
+        self.translated = Some((id, delta));
+    }
+    fn rotate_deg(&mut self, _id: u64, _delta_deg: glam::Vec3) {}
+    fn set_enabled(&mut self, _id: u64, _on: bool) {}
+    fn set_position(&mut self, _id: u64, _pos: glam::Vec3) {}
+    fn camera_look_at(&mut self, _eye: glam::Vec3, _at: glam::Vec3) {}
+    fn move_character(
+        &mut self,
+        _id: u64,
+        _delta: glam::Vec3,
+        _radius: f32,
+        _half_height: f32,
+        _dt: f32,
+    ) -> Option<bool> {
+        Some(true)
+    }
+    fn spawn_script_object(
+        &mut self,
+        _mesh: &str,
+        _pos: glam::Vec3,
+        _collider: bool,
+        _script: Option<&str>,
+        _params: &std::collections::BTreeMap<String, BgValue>,
+    ) -> u64 {
+        0
+    }
+    fn spawn_light(
+        &mut self,
+        _pos: glam::Vec3,
+        _color: glam::Vec3,
+        _intensity: f32,
+        _radius: f32,
+    ) -> u64 {
+        0
+    }
+    fn destroy_entity(&mut self, _id: u64) {}
 }
 
 /// Тик с фейковым хостом/вводом (без событий).
@@ -464,7 +508,10 @@ fn tick_executes_on_start_and_math() {
     let g = graph_add_to_var();
     let plan = compile_core(&g).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -507,7 +554,10 @@ fn delay_resumes_when_due() {
     g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(4, 0, 3, 1)];
     let plan = compile_core(&g).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -583,7 +633,10 @@ fn branch_walks_taken_side() {
     ];
     let plan = compile_core(&g).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -611,7 +664,10 @@ fn step_limit_breaks_infinite_exec_loop() {
     g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 2, 0)];
     let plan = compile_core(&g).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -625,7 +681,10 @@ fn trace_writes_journal_and_pins() {
     let g = graph_add_to_var();
     let plan = compile_core(&g).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -668,7 +727,10 @@ fn send_event_posts_custom_event() {
     g.edges = vec![e(1, 0, 2, 0)];
     let plan = compile_core(&g).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -720,7 +782,10 @@ fn on_key_activates_by_input_edge() {
     g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
     let plan = compile_core(&g).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -834,7 +899,10 @@ fn def_bake_result_reaches_exec_context() {
     g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
     let plan = g.compile(&r).unwrap();
     let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost { posted: vec![] };
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
     let input = FakeInput {
         down: false,
         pressed: false,
@@ -858,4 +926,37 @@ fn exec_context_walks_to_chosen_port() {
         compile_core(&g),
         Err(BgError::TypeMismatch { .. })
     ));
+}
+
+#[test]
+fn world_ops_def_goes_through_host_trait() {
+    let mut g = BehaviorGraph::new("trait-путь");
+    g.nodes = vec![
+        n(1, "on-start", 0.0, 0.0, &[]),
+        n(2, "translate", 10.0, 0.0, &[]),
+        n(
+            3,
+            "constant-vec3",
+            20.0,
+            0.0,
+            &[("value", BgParamValue::Vec3([1.0, 0.0, 2.0]))],
+        ),
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost {
+        posted: vec![],
+        translated: None,
+    };
+    let input = FakeInput {
+        down: false,
+        pressed: false,
+    };
+    tick_fake(&mut host, 0.0, &input, &plan, &mut rt);
+    assert_eq!(
+        host.translated,
+        Some((7, glam::vec3(1.0, 0.0, 2.0))),
+        "деф ядра дошёл до хоста без downcast"
+    );
 }

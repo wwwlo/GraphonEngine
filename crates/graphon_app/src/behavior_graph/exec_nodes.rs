@@ -69,138 +69,8 @@ impl ArmCx<'_> {
 
 /// Трансформы и позиционирование: Translate, Rotate, SetEnabled,
 /// SetPosition, CameraLookAt, MoveCharacter.
-pub(crate) fn exec_transform(cx: &mut ArmCx, kind: &BgNodeKind) -> Option<u32> {
-    match kind {
-        BgNodeKind::Translate => {
-            let d = cx.eval_in_vec3(1);
-            cx.world
-                .bg_translate(cx.self_id, glam::vec3(d[0], d[1], d[2]));
-            Some(0)
-        }
-        BgNodeKind::Rotate => {
-            let d = cx.eval_in_vec3(1);
-            cx.world.bg_rotate(cx.self_id, glam::vec3(d[0], d[1], d[2]));
-            Some(0)
-        }
-        BgNodeKind::SetEnabled => {
-            let value = cx.eval_in_bool(1);
-            let target = cx.eval_in_entity(2);
-            cx.world
-                .bg_set_enabled(if target == 0 { cx.self_id } else { target }, value);
-            Some(0)
-        }
-        BgNodeKind::SetPosition => {
-            let pos = cx.eval_in_vec3(1);
-            let target = cx.eval_in_entity(2);
-            cx.world.bg_set_position(
-                if target == 0 { cx.self_id } else { target },
-                glam::vec3(pos[0], pos[1], pos[2]),
-            );
-            Some(0)
-        }
-        BgNodeKind::CameraLookAt => {
-            let eye = cx.eval_in_vec3(1);
-            let at = cx.eval_in_vec3(2);
-            cx.world.bg_camera_look_at(
-                glam::vec3(eye[0], eye[1], eye[2]),
-                glam::vec3(at[0], at[1], at[2]),
-            );
-            Some(0)
-        }
-        BgNodeKind::MoveCharacter => {
-            let desired = cx.eval_in_vec3(1);
-            let radius = cx.eval_in_f32(2);
-            let half_height = cx.eval_in_f32(3);
-            let grounded = cx.world.bg_move_character(
-                cx.self_id,
-                glam::vec3(desired[0], desired[1], desired[2]),
-                radius.max(1e-3),
-                half_height.max(1e-3),
-                cx.frame.dt,
-            );
-            cx.rt.last_grounded = grounded.unwrap_or(false);
-            Some(0)
-        }
-        _ => None,
-    }
-}
 
 /// Спавн: SpawnObject, SpawnLight. Позиция без входа — позиция сущности.
-pub(crate) fn exec_spawn(cx: &mut ArmCx, kind: &BgNodeKind) -> Option<u32> {
-    match kind {
-        BgNodeKind::SpawnObject {
-            mesh,
-            script,
-            params,
-            collider,
-        } => {
-            let pos = if cx.plan.incoming_data.contains_key(&(cx.node_id, 1)) {
-                let p = cx.eval_in_vec3(1);
-                glam::vec3(p[0], p[1], p[2])
-            } else {
-                cx.world.bg_self_pos(cx.self_id).unwrap_or(glam::Vec3::ZERO)
-            };
-            // Коллайдер (47): кинематическая капсула по масштабу ноды —
-            // хитскан пуль в спавненного попадает, chase двигает её синком.
-            let physics = if *collider {
-                Some(graphon_physics::BodyParams {
-                    kind: graphon_physics::BodyKind::Kinematic,
-                    collider: graphon_physics::ColliderKind::Capsule,
-                    mass: 1.0,
-                    ..Default::default()
-                })
-            } else {
-                None
-            };
-            let spawned = cx.world.spawn_gameplay_object(
-                &format!("Скрипт: {mesh}"),
-                mesh,
-                crate::world::trs(pos, glam::Vec3::ZERO, glam::Vec3::ONE),
-                physics,
-            );
-            if spawned != 0 {
-                if let Some(path) = script {
-                    if let Err(e) = cx.world.attach_behavior(spawned, path) {
-                        cx.rt
-                            .warn_once("spawn-script", format!("спавн скрипта: {e}"));
-                    }
-                }
-                // Стартовые значения переменных графа (боевой слой на
-                // переменных: «hp» и прочие) — после назначения скрипта.
-                if !params.is_empty() {
-                    if script.is_none() {
-                        cx.rt
-                            .warn_once("spawn-params", "params без скрипта: нечего переопределять");
-                    }
-                    cx.world.bg_set_spawn_params(spawned, params);
-                }
-            }
-            Some(0)
-        }
-        // Спавн света (анимация огней скриптом): позиция без входа —
-        // позиция сущности; id — в last_spawned, выход «свет» читает его
-        // весь тик.
-        BgNodeKind::SpawnLight => {
-            let pos = if cx.plan.incoming_data.contains_key(&(cx.node_id, 1)) {
-                let p = cx.eval_in_vec3(1);
-                glam::vec3(p[0], p[1], p[2])
-            } else {
-                cx.world.bg_self_pos(cx.self_id).unwrap_or(glam::Vec3::ZERO)
-            };
-            let color = cx.eval_in_vec3(2);
-            let intensity = cx.eval_in_f32(3);
-            let radius = cx.eval_in_f32(4);
-            cx.rt.last_spawned = cx.world.spawn_gameplay_light(
-                pos,
-                glam::vec3(color[0], color[1], color[2]),
-                intensity,
-                radius,
-            );
-            Some(0)
-        }
-        _ => None,
-    }
-}
 
 /// Преследование (47): ближайший с тегом; дальше радиуса — идём
 /// (капсула, фейсинг в bg_move_character), в радиусе — удар с
@@ -351,13 +221,6 @@ pub(crate) fn exec_ragdoll(cx: &mut ArmCx, kind: &BgNodeKind) -> Option<u32> {
 /// (play_remove): свой OnDeath и хвосты веток доживают кадр, удаление
 /// сразу их оборвало бы. Продолжение легально: действия по уничтоженной
 /// цели — мимо.
-pub(crate) fn exec_destroy(cx: &mut ArmCx) -> Option<u32> {
-    let target = cx.eval_in_entity(1);
-    cx.world
-        .play_remove
-        .push(if target == 0 { cx.self_id } else { target });
-    Some(0)
-}
 
 /// Динамические теги: AddTag/RemoveTag — цель с входа «цель» (0 — себя),
 /// тег — параметр ноды. Изменения сразу видны find_by_tag (World бампит

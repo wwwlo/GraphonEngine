@@ -2,7 +2,8 @@
 //! о конкретном мире (развязка ядра от graphon_app). Мировая шина событий
 //! конвертируется в [`BgEvent`] на тике; ввод — реализацией [`BgInput`].
 
-use crate::model::BgCustomData;
+use crate::model::{BgCustomData, BgValue};
+use std::collections::BTreeMap;
 
 /// Событие кадра в терминах ядра: поля — байт-паритет с мировой шиной
 /// GameEvent (graphon_app конвертирует 1:1; лишние для нод поля — killer,
@@ -104,4 +105,53 @@ pub trait BgHost: std::any::Any {
     /// `World` напрямую.
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+
+    // ─── Мир-операции для яровых дефов (этап декомпозиции: трансформы,
+    // ── спавн, удаление идут в ядро поверх этих методов — trait-путь
+    // ── без downcast) ──
+
+    /// Позиция сущности в мире (None — не найдена).
+    fn entity_position(&self, id: u64) -> Option<glam::Vec3>;
+    /// Сдвиг сущности (дельта к позиции).
+    fn translate(&mut self, id: u64, delta: glam::Vec3);
+    /// Поворот сущности (дельта к Эйлеру YXZ, градусы).
+    fn rotate_deg(&mut self, id: u64, delta_deg: glam::Vec3);
+    /// Включить/выключить сущность.
+    fn set_enabled(&mut self, id: u64, on: bool);
+    /// Телепорт сущности в точку (масштаб 1, поворот сохраняется).
+    fn set_position(&mut self, id: u64, pos: glam::Vec3);
+    /// Поставить игровую камеру «смотреть из точки на цель».
+    fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3);
+    /// Сдвиг персонажа капсульным контроллером; Some(grounded) — физика
+    /// активна, None — нет контроллера.
+    fn move_character(
+        &mut self,
+        id: u64,
+        delta: glam::Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+    ) -> Option<bool>;
+    /// Заспавнить объект с опциональным .geb-скриптом (стартовые значения
+    /// переменных — карта params) и кинематической капсулой-коллайдером.
+    /// Возвращает id спавна (0 — не спавнилось).
+    fn spawn_script_object(
+        &mut self,
+        mesh: &str,
+        pos: glam::Vec3,
+        collider: bool,
+        script: Option<&str>,
+        params: &BTreeMap<String, BgValue>,
+    ) -> u64;
+    /// Заспавнить точечный свет; возвращает id.
+    fn spawn_light(
+        &mut self,
+        pos: glam::Vec3,
+        color: glam::Vec3,
+        intensity: f32,
+        radius: f32,
+    ) -> u64;
+    /// Удалить сущность (отложенно до конца тика — хвосты веток доживают
+    /// кадр).
+    fn destroy_entity(&mut self, id: u64);
 }

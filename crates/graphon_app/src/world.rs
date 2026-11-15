@@ -1784,6 +1784,103 @@ impl crate::behavior_graph::BgHost for World {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    // ─── Мир-операции яровых дефов (декомпозиция: trait-путь) ──
+
+    fn entity_position(&self, id: u64) -> Option<glam::Vec3> {
+        self.bg_self_pos(id)
+    }
+
+    fn translate(&mut self, id: u64, delta: glam::Vec3) {
+        self.bg_translate(id, delta);
+    }
+
+    fn rotate_deg(&mut self, id: u64, delta_deg: glam::Vec3) {
+        self.bg_rotate(id, delta_deg);
+    }
+
+    fn set_enabled(&mut self, id: u64, on: bool) {
+        self.bg_set_enabled(id, on);
+    }
+
+    fn set_position(&mut self, id: u64, pos: glam::Vec3) {
+        self.bg_set_position(id, pos);
+    }
+
+    fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
+        self.bg_camera_look_at(eye, at);
+    }
+
+    fn move_character(
+        &mut self,
+        id: u64,
+        delta: glam::Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+    ) -> Option<bool> {
+        self.bg_move_character(id, delta, radius, half_height, dt)
+    }
+
+    fn spawn_script_object(
+        &mut self,
+        mesh: &str,
+        pos: glam::Vec3,
+        collider: bool,
+        script: Option<&str>,
+        params: &std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+    ) -> u64 {
+        // Коллайдер (47): кинематическая капсула по масштабу ноды —
+        // хитскан пуль в спавненного попадает, chase двигает её синком.
+        let physics = if collider {
+            Some(graphon_physics::BodyParams {
+                kind: graphon_physics::BodyKind::Kinematic,
+                collider: graphon_physics::ColliderKind::Capsule,
+                mass: 1.0,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+        let spawned = self.spawn_gameplay_object(
+            &format!("Скрипт: {mesh}"),
+            mesh,
+            crate::world::trs(pos, glam::Vec3::ZERO, glam::Vec3::ONE),
+            physics,
+        );
+        if spawned != 0 {
+            if let Some(path) = script {
+                if let Err(e) = self.attach_behavior(spawned, path) {
+                    log::warn!("скрипт: спавн скрипта: {e}");
+                }
+            }
+            // Стартовые значения переменных графа (боевой слой на
+            // переменных: «hp» и прочие) — после назначения скрипта.
+            if !params.is_empty() {
+                if script.is_none() {
+                    log::warn!("скрипт: params без скрипта: нечего переопределять");
+                }
+                self.bg_set_spawn_params(spawned, params);
+            }
+        }
+        spawned
+    }
+
+    fn spawn_light(
+        &mut self,
+        pos: glam::Vec3,
+        color: glam::Vec3,
+        intensity: f32,
+        radius: f32,
+    ) -> u64 {
+        self.spawn_gameplay_light(pos, color, intensity, radius)
+    }
+
+    fn destroy_entity(&mut self, id: u64) {
+        // Отложенно до конца тика (play_remove): свой OnDeath и хвосты
+        // веток доживают кадр, удаление сразу их оборвало бы.
+        self.play_remove.push(id);
+    }
 }
 
 /// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его

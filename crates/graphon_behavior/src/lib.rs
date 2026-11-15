@@ -16,6 +16,7 @@
 pub mod compile;
 pub mod cx;
 pub mod host;
+pub mod host_nodes;
 pub mod model;
 pub mod nodes;
 pub mod registry;

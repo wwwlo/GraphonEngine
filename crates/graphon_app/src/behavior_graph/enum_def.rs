@@ -112,29 +112,15 @@ impl BgNodeDef for EnumDef {
     }
 }
 
-/// Все доменные виды (54 из 107 вариантов enum; остальные 53 — яровые
-/// дефы graphon_behavior). Значения полей образцов — фиктивные: только
-/// для kind_id/титула/таблиц портов.
+/// Все доменные виды (45 из 107 вариантов enum; остальные 62 — яровые
+/// дефы graphon_behavior, включая мир-ноды поверх BgHost). Значения
+/// полей образцов — фиктивные: только для kind_id/титула/таблиц портов.
 pub fn enum_defs() -> Vec<EnumDef> {
     use BgNodeCategory::{Actions, Data, Navigation};
     let a = |k: BgNodeKind| EnumDef::new(k, Actions);
     vec![
         // Трансформы
-        a(BgNodeKind::Translate),
-        a(BgNodeKind::Rotate),
-        a(BgNodeKind::SetEnabled),
-        a(BgNodeKind::SetPosition),
-        a(BgNodeKind::CameraLookAt),
-        a(BgNodeKind::MoveCharacter),
         // Спавн и жизнь
-        a(BgNodeKind::SpawnObject {
-            mesh: String::new(),
-            script: None,
-            params: BTreeMap::new(),
-            collider: false,
-        }),
-        a(BgNodeKind::SpawnLight),
-        a(BgNodeKind::Destroy),
         // Анимация
         a(BgNodeKind::PlayAnim {
             clip: String::new(),

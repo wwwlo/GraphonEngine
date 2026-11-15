@@ -41,19 +41,11 @@ pub(crate) fn exec_kind(
         node_id,
     };
     match kind {
-        BgNodeKind::Translate
-        | BgNodeKind::Rotate
-        | BgNodeKind::SetEnabled
-        | BgNodeKind::SetPosition
-        | BgNodeKind::CameraLookAt
-        | BgNodeKind::MoveCharacter => exec_nodes::exec_transform(&mut cx, kind),
-        BgNodeKind::SpawnObject { .. } | BgNodeKind::SpawnLight => {
-            exec_nodes::exec_spawn(&mut cx, kind)
-        }
+        // Трансформы/спавн/destroy — яровые дефы graphon_behavior
+        // (поверх BgHost, декомпозиция); сюда не доходят.
         BgNodeKind::Chase { .. } => exec_nodes::exec_chase(&mut cx, kind),
         BgNodeKind::MoveTo { .. } => exec_nodes::exec_move_to(&mut cx, kind),
         BgNodeKind::Ragdoll { .. } => exec_nodes::exec_ragdoll(&mut cx, kind),
-        BgNodeKind::Destroy => exec_nodes::exec_destroy(&mut cx),
         BgNodeKind::AddTag { .. } | BgNodeKind::RemoveTag { .. } => {
             exec_nodes::exec_tag(&mut cx, kind)
         }
