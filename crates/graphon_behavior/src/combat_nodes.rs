@@ -157,6 +157,9 @@ pub struct WeaponState {
     pub last_shot: f32,
     /// Оружие перезаряжается до этого времени (включительно — ещё занято).
     pub reload_until: f32,
+    /// Результат луча последнего выстрела (data-выходы 2..5 читают до
+    /// следующего пуска); None — ещё не стреляли/мимо.
+    pub hit: Option<BgRayHit>,
 }
 
 // ─── Дефы ────────────────────────────────────────────────────────────────
@@ -290,8 +293,9 @@ impl BgNodeDef for SetHealth {
     }
 }
 
-/// Хитскан: результат пишется в last_ray — data-выходы (цель/дистанция/
-/// точка/нормаль) читают его до следующего пуска.
+/// Хитскан: результат пишется в local ноды — data-выходы (цель/дистанция/
+/// точка/нормаль) читают его до следующего пуска; две ноды Raycast в графе
+/// не перекрываются.
 pub struct Raycast;
 
 impl BgNodeDef for Raycast {
@@ -310,19 +314,25 @@ impl BgNodeDef for Raycast {
     fn outputs(&self) -> &'static [BgPort] {
         RAY_OUT
     }
-    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let o = cx.eval_in_vec3(1);
         let d = cx.eval_in_vec3(2);
         let max = cx.eval_in_f32(3);
         let origin = glam::vec3(o[0], o[1], o[2]);
         let dir = glam::Vec3::from_array(d).normalize_or_zero();
-        cx.rt.last_ray = cx.host.cast_ray(origin, dir, max.max(0.0), cx.self_id);
+        let hit = cx.host.cast_ray(origin, dir, max.max(0.0), cx.self_id);
+        cx.rt.local_set(node.id, hit);
         cx.next();
     }
-    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+    fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         // Порты 1..4: цель/дистанция/точка/нормаль; мимо — цель 0,
         // дистанция 0.
-        Some(match (cx.rt.last_ray, port) {
+        let ray = cx
+            .rt
+            .local_ref::<Option<BgRayHit>>(node.id)
+            .copied()
+            .flatten();
+        Some(match (ray, port) {
             (Some(hit), 1) => BgValue::Entity(hit.target),
             (Some(hit), 2) => BgValue::F32(hit.dist),
             (Some(hit), 3) => BgValue::Vec3(hit.point.to_array()),
@@ -442,6 +452,7 @@ impl BgNodeDef for Weapon {
                 reserve: reserve.max(0.0),
                 last_shot: f32::NEG_INFINITY,
                 reload_until: f32::NEG_INFINITY,
+                hit: None,
             });
             let busy = cx.frame.play_time < st.reload_until;
             let cooldown = 60.0 / rpm.max(1e-3);
@@ -522,23 +533,29 @@ impl BgNodeDef for Weapon {
                 deal_damage(cx.host, target, damage, cx.self_id, var);
             }
         }
-        // Результат выстрела — в слот луча: data-выходы цели/точки
-        // читают его; «выстрел» — собственный слот.
-        cx.rt.last_ray = hit;
-        cx.rt.weapon_fired = fired;
+        // Результат выстрела — в состояние ноды: data-выходы цели/точки
+        // читают его; «выстрел» — payload этой ноды кадра.
+        if let Some(st) = cx.rt.local_mut::<WeaponState>(node.id) {
+            st.hit = hit;
+        }
+        cx.set_payload(fired);
         cx.next();
     }
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        // Порт 1 «выстрел», 2..5 — результат луча выстрела (last_ray),
-        // 6/7 — боезапас ноды (нет состояния — параметры).
+        // Порт 1 «выстрел» (payload), 2..5 — результат луча выстрела
+        // (состояние ноды), 6/7 — боезапас ноды (нет состояния — параметры).
         let magazine = node.param_f32("magazine", 0.0);
         let reserve = node.param_f32("reserve", 0.0);
+        let ray = cx
+            .rt
+            .local_ref::<WeaponState>(node.id)
+            .and_then(|st| st.hit);
         Some(match port {
-            1 => BgValue::Bool(cx.rt.weapon_fired),
-            2 => BgValue::Entity(cx.rt.last_ray.map_or(0, |h| h.target)),
-            3 => BgValue::F32(cx.rt.last_ray.map_or(0.0, |h| h.dist)),
-            4 => BgValue::Vec3(cx.rt.last_ray.map_or([0.0; 3], |h| h.point.to_array())),
-            5 => BgValue::Vec3(cx.rt.last_ray.map_or([0.0; 3], |h| h.normal.to_array())),
+            1 => BgValue::Bool(cx.payload::<bool>().copied().unwrap_or(false)),
+            2 => BgValue::Entity(ray.map_or(0, |h| h.target)),
+            3 => BgValue::F32(ray.map_or(0.0, |h| h.dist)),
+            4 => BgValue::Vec3(ray.map_or([0.0; 3], |h| h.point.to_array())),
+            5 => BgValue::Vec3(ray.map_or([0.0; 3], |h| h.normal.to_array())),
             _ => BgValue::F32(cx.rt.local_ref::<WeaponState>(node.id).map_or(
                 if port == 6 { magazine } else { reserve },
                 |st| {
@@ -582,6 +599,7 @@ impl BgNodeDef for Reload {
                 reserve: 0.0,
                 last_shot: f32::NEG_INFINITY,
                 reload_until: f32::NEG_INFINITY,
+                hit: None,
             });
             // Повторный exec во время перезарядки её не продлевает.
             if cx.frame.play_time >= st.reload_until && st.in_mag < magazine && st.reserve > 0.0 {

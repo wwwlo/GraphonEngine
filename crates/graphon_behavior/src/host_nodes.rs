@@ -50,8 +50,8 @@ const SPAWN_LIGHT_IN: &[BgPort] = &[
 const DESTROY_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("цель", BgValue::Entity(0))];
 
 const NEXT_OUT: &[BgPort] = &[EXEC_NEXT_PORT];
-// Спавн света: exec-продолжение + id заспавненного (порт 1 —
-// last_spawned; 0 — спавна не было).
+// Спавн света: exec-продолжение + id заспавненного (порт 1 — local
+// ноды; 0 — спавна не было).
 const SPAWN_LIGHT_OUT: &[BgPort] = &[EXEC_NEXT_PORT, data_out("свет", BgType::Entity)];
 
 /// Сдвиг сущности в мире (дельта к текущей позиции).
@@ -335,19 +335,20 @@ impl BgNodeDef for SpawnLight {
         let color = cx.eval_in_vec3(2);
         let intensity = cx.eval_in_f32(3);
         let radius = cx.eval_in_f32(4);
-        cx.rt.last_spawned = cx.host.spawn_light(
+        let spawned = cx.host.spawn_light(
             pos,
             glam::vec3(color[0], color[1], color[2]),
             intensity,
             radius,
         );
+        cx.rt.local_set(node.id, spawned);
         cx.next();
     }
-    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        // Порт 1 — id заспавненного света (last_spawned; 0 — спавна не
+    fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        // Порт 1 — id заспавненного света (local ноды; 0 — спавна не
         // было); читается весь тик.
         Some(match port {
-            1 => BgValue::Entity(cx.rt.last_spawned),
+            1 => BgValue::Entity(cx.rt.local_ref::<u64>(node.id).copied().unwrap_or(0)),
             _ => BgValue::Entity(0),
         })
     }

@@ -4,6 +4,7 @@
 //! немедленное исполнение подграфа в контексте текущей сущности и кадра —
 //! вызов как функция (входы → переменные подграфа, выходы ← переменные).
 
+use crate::compile::BgPlan;
 use crate::cx::{EvalCx, ExecCx};
 use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
@@ -256,10 +257,10 @@ impl BgNodeDef for RunGraph {
             BgRuntime::from_graph_with(&plan.graph, &params)
         };
         tick(cx.host, cx.self_id, &plan, &mut rt, cx.frame);
-        // Рантайм вызова — в слот data-выходов (выходы ← переменные
+        // Рантайм вызова — в payload ноды кадра (выходы ← переменные
         // подграфа); дальше он выбрасывается — отложенные ноды подграфа
         // не завершатся.
-        cx.rt.last_run = Some((plan, Box::new(rt)));
+        cx.set_payload((plan, Box::new(rt)));
         cx.next();
     }
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
@@ -285,7 +286,7 @@ impl BgNodeDef for RunGraph {
             4 => BgValue::Vec3([0.0; 3]),
             _ => BgValue::Entity(0),
         };
-        let Some((plan, callee_rt)) = cx.rt.last_run.as_ref() else {
+        let Some((plan, callee_rt)) = cx.payload::<(Arc<BgPlan>, Box<BgRuntime>)>() else {
             return Some(default);
         };
         match BgRuntime::var_index(plan, name) {

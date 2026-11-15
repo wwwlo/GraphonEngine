@@ -349,8 +349,8 @@ impl BgNodeKind {
             data_out("y", BgType::F32),
             data_out("z", BgType::F32),
         ];
-        // Луч: exec-продолжение + результат пуска (порт 1..4 — см. BgRuntime
-        // last_ray; мимо — цель 0, дистанция 0, точка/нормаль нулевые).
+        // Луч: exec-продолжение + результат пуска (порт 1..4 — local ноды
+        // (Option<BgRayHit>); мимо — цель 0, дистанция 0, точка/нормаль нулевые).
         const RAY_OUT: &[BgPort] = &[
             EXEC_NEXT,
             data_out("цель", BgType::Entity),
@@ -359,7 +359,7 @@ impl BgNodeKind {
             data_out("нормаль", BgType::Vec3),
         ];
         // Спавн света: exec-продолжение + id заспавненного (порт 1 —
-        // last_spawned; 0 — спавна не было).
+        // local ноды; 0 — спавна не было).
         const SPAWN_LIGHT_OUT: &[BgPort] = &[EXEC_NEXT, data_out("свет", BgType::Entity)];
         // Навигация (55): exec «прибыл»/«не удалось» + Bool «идёт»
         // (порт 2 читает rt.paths; неудача сбрасывает состояние).
@@ -401,14 +401,14 @@ impl BgNodeKind {
             data_out("магазин", BgType::F32),
             data_out("запас", BgType::F32),
         ];
-        // Получение урона: exec + источник/величина (порт 1/2 — rt.last_damage).
+        // Получение урона: exec + источник/величина (порт 1/2 — rt.events.damage).
         const DAMAGE_TAKEN_OUT: &[BgPort] = &[
             EXEC_NEXT,
             data_out("источник", BgType::Entity),
             data_out("величина", BgType::F32),
         ];
         // Пользовательское событие: exec + отправитель и четыре слота payload
-        // (порт 1..5 — rt.last_custom).
+        // (порт 1..5 — payload ноды кадра).
         const EVENT_OUT: &[BgPort] = &[
             EXEC_NEXT,
             data_out("отправитель", BgType::Entity),

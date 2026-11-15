@@ -2828,7 +2828,7 @@ fn collision_destroys_other() {
     );
     // SetVar без активации не исполняется — переменная держит старое
     // значение; сбрасывается сам импульс ноды.
-    assert_eq!(rt.last_impulse, 0.0, "импульс сброшен без события");
+    assert_eq!(rt.events.collision_impulse, 0.0, "импульс сброшен без события");
 }
 
 /// OnKey: грань нажатия — одно исполнение на нажатие, удержание молчит.
@@ -3359,7 +3359,11 @@ fn raycast_node_hits_physics_floor() {
         1.0 / 60.0,
     );
     // Пол: верх y=0.5, луч из y=5 → дистанция 4.5.
-    let hit = rt.last_ray.expect("луч попал в пол");
+    let hit = rt
+        .local_ref::<Option<crate::behavior_graph::BgRayHit>>(2)
+        .copied()
+        .flatten()
+        .expect("луч попал в пол");
     let (dist, point, normal) = (hit.dist, hit.point, hit.normal);
     assert!((dist - 4.5).abs() < 1e-3, "дистанция {dist}");
     assert!(
@@ -3952,7 +3956,7 @@ fn weapon_fx_custom_names_reach_spawned_objects() {
     let mut input = InputState::default();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
-    assert!(rt.weapon_fired, "выстрел прошёл");
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "выстрел прошёл");
     assert!(
         world.instances.iter().any(|o| o.name == "тест-трейсер"),
         "трейсер заспавнен с кастомным именем"
@@ -4069,7 +4073,7 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
     let mut input = InputState::default();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
-    assert!(rt.weapon_fired, "первый выстрел прошёл");
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "первый выстрел прошёл");
     assert_eq!(world.bg_var_f32(500, "hp"), Some(70.0));
     assert_eq!(
         (
@@ -4095,7 +4099,7 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
         1.0 / 60.0,
         1.0 / 60.0,
     );
-    assert!(!rt.weapon_fired, "кулдаун держит");
+    assert!(!rt.payload_ref::<bool>(2).copied().unwrap_or(false), "кулдаун держит");
     assert_eq!(world.bg_var_f32(500, "hp"), Some(70.0));
 
     // Через секунду — выстрел проходит (t=1.1).
@@ -4103,7 +4107,7 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
     input.end_frame();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.1);
-    assert!(rt.weapon_fired, "после кулдауна стреляет");
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "после кулдауна стреляет");
     assert_eq!(world.bg_var_f32(500, "hp"), Some(40.0));
     assert_eq!(
         rt.local_ref::<WeaponState>(2).unwrap().in_mag,
@@ -4153,7 +4157,7 @@ fn weapon_reloads_from_reserve() {
     // Выстрел 1: единственный патрон уходит.
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
-    assert!(rt.weapon_fired);
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false));
     assert_eq!(
         (
             rt.local_ref::<WeaponState>(2).unwrap().in_mag,
@@ -4177,7 +4181,7 @@ fn weapon_reloads_from_reserve() {
         1.0 / 60.0,
         1.0 / 60.0,
     );
-    assert!(!rt.weapon_fired, "перезарядка идёт — не стреляет");
+    assert!(!rt.payload_ref::<bool>(2).copied().unwrap_or(false), "перезарядка идёт — не стреляет");
     let reloading = rt.local_ref::<WeaponState>(2).unwrap().reload_until;
     assert!(reloading > 1.0 / 60.0, "таймер перезарядки заведён");
 
@@ -4187,7 +4191,7 @@ fn weapon_reloads_from_reserve() {
     input.end_frame();
     input.set_action("fire", true);
     run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0);
-    assert!(rt.weapon_fired, "после перезарядки стреляет");
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false), "после перезарядки стреляет");
     assert_eq!(
         (
             rt.local_ref::<WeaponState>(2).unwrap().in_mag,

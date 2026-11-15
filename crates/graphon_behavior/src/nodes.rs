@@ -84,14 +84,14 @@ const XYZ_OUT: &[BgPort] = &[
     data_out("y", BgType::F32),
     data_out("z", BgType::F32),
 ];
-// Получение урона: exec + источник/величина (порты 1/2 — rt.last_damage).
+// Получение урона: exec + источник/величина (порты 1/2 — rt.events.damage).
 const DAMAGE_TAKEN_OUT: &[BgPort] = &[
     EXEC_NEXT,
     data_out("источник", BgType::Entity),
     data_out("величина", BgType::F32),
 ];
 // Пользовательское событие: exec + отправитель и четыре слота payload
-// (порты 1..5 — rt.last_custom).
+// (порты 1..5 — payload ноды кадра).
 const EVENT_OUT: &[BgPort] = &[
     EXEC_NEXT,
     data_out("отправитель", BgType::Entity),
@@ -302,7 +302,7 @@ impl BgNodeDef for OnDamageTaken {
         _self_id: u64,
         rt: &mut BgRuntime,
     ) -> bool {
-        rt.last_damage.is_some()
+        rt.events.damage.is_some()
     }
     fn inputs(&self) -> &'static [BgPort] {
         NONE_IN
@@ -311,7 +311,7 @@ impl BgNodeDef for OnDamageTaken {
         DAMAGE_TAKEN_OUT
     }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        let (killer, amount) = cx.rt.last_damage.unwrap_or((0, 0.0));
+        let (killer, amount) = cx.rt.events.damage.unwrap_or((0, 0.0));
         Some(match port {
             1 => BgValue::Entity(killer),
             _ => BgValue::F32(amount),
@@ -361,7 +361,9 @@ impl BgNodeDef for OnEvent {
             if *target != 0 && *target != self_id {
                 continue;
             }
-            rt.last_custom = Some(*data);
+            // Payload — per-node: две ноды «При событии» с разными
+            // фильтрами в одном кадре не перекрывают данные друг друга.
+            rt.payload_set(node.id, *data);
             return true;
         }
         false
@@ -381,7 +383,7 @@ impl BgNodeDef for OnEvent {
         P
     }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        let d = cx.rt.last_custom.unwrap_or_default();
+        let d = cx.payload::<BgCustomData>().copied().unwrap_or_default();
         Some(match port {
             1 => BgValue::Entity(d.sender),
             2 => BgValue::F32(d.f32),
@@ -1089,7 +1091,7 @@ impl BgNodeDef for CollisionImpulse {
         F32_VAL
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        Some(BgValue::F32(cx.rt.last_impulse))
+        Some(BgValue::F32(cx.rt.events.collision_impulse))
     }
 }
 

@@ -3,7 +3,7 @@
 //! фейковом хосте (поток, Delay, математика, лимит шагов, трейс).
 
 use crate::combat_nodes::WeaponState;
-use crate::compile::BgError;
+use crate::compile::{BgError, BgPlan};
 use crate::cx::{eval_out, ExecCx};
 use crate::host::{BgEvent, BgFrame, BgHost, BgInput};
 use crate::model::*;
@@ -982,6 +982,79 @@ fn send_event_posts_custom_event() {
     }
 }
 
+/// Две ноды «При событии» с разными фильтрами не перекрываются: payload —
+/// per-node (общий слот давал бы обеим данные последней сработавшей).
+#[test]
+fn two_on_events_keep_own_payloads() {
+    let mut g = BehaviorGraph::new("два-события");
+    g.nodes = vec![
+        n(
+            1,
+            "on-event",
+            0.0,
+            0.0,
+            &[("event", BgParamValue::Str("а".into()))],
+        ),
+        n(
+            2,
+            "on-event",
+            20.0,
+            0.0,
+            &[("event", BgParamValue::Str("б".into()))],
+        ),
+    ];
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    let input = FakeInput {
+        down: false,
+        pressed: false,
+    };
+    let events = [
+        BgEvent::Custom {
+            name: "а".into(),
+            sender: 11,
+            target: 0,
+            data: BgCustomData {
+                sender: 11,
+                f32: 1.0,
+                ..Default::default()
+            },
+        },
+        BgEvent::Custom {
+            name: "б".into(),
+            sender: 22,
+            target: 0,
+            data: BgCustomData {
+                sender: 22,
+                f32: 2.0,
+                ..Default::default()
+            },
+        },
+    ];
+    let frame = BgFrame {
+        dt: 1.0 / 60.0,
+        play_time: 0.0,
+        input: &input,
+        events: &events,
+        trace: false,
+    };
+    tick(&mut host, 7, &plan, &mut rt, &frame);
+    // Каждая нода читает СВОЙ payload: общий слот отдавал бы обеим 22/2.0.
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 1, 1),
+        BgValue::Entity(11),
+        "«а» — свой отправитель"
+    );
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 2), BgValue::F32(1.0));
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 1),
+        BgValue::Entity(22),
+        "«б» — свой отправитель"
+    );
+    assert_eq!(out_of(&plan, &mut rt, &host, 2, 2), BgValue::F32(2.0));
+}
+
 #[test]
 fn on_key_activates_by_input_edge() {
     let mut g = BehaviorGraph::new("клавиша");
@@ -1327,7 +1400,7 @@ fn combat_heal_and_set_health() {
 }
 
 #[test]
-fn raycast_outputs_read_last_ray() {
+fn raycast_outputs_read_local_hit() {
     let plan = plan_of(
         vec![
             n(1, "on-update", 0.0, 0.0, &[]),
@@ -1358,6 +1431,53 @@ fn raycast_outputs_read_last_ray() {
     host.ray = None;
     tick_fake(&mut host, 1.0 / 60.0, &IDLE, &plan, &mut rt);
     assert_eq!(out_of(&plan, &mut rt, &host, 2, 1), BgValue::Entity(0));
+}
+
+/// Две ноды Raycast в одном графе не перекрываются: результат каждой —
+/// в local её ноды (общий слот давал бы второй ноде затирать первую).
+#[test]
+fn two_raycasts_keep_own_results() {
+    let hit_a = BgRayHit {
+        target: 500,
+        dist: 12.5,
+        point: glam::vec3(0.0, 0.0, -12.5),
+        normal: glam::vec3(0.0, 0.0, 1.0),
+    };
+    let hit_b = BgRayHit {
+        target: 700,
+        dist: 3.0,
+        point: glam::vec3(1.0, 0.0, -3.0),
+        normal: glam::vec3(0.0, 1.0, 0.0),
+    };
+    let plan = plan_of(
+        vec![
+            // Луч A — однократно на старте; луч B — каждый тик.
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(2, "raycast", 10.0, 0.0, &[]),
+            n(3, "on-update", 20.0, 0.0, &[]),
+            n(4, "raycast", 30.0, 0.0, &[]),
+        ],
+        vec![e(1, 0, 2, 0), e(3, 0, 4, 0)],
+    );
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    host.ray = Some(hit_a);
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    // Тик 2: перезапущен только on-update-луч — с другим ответом.
+    host.ray = Some(hit_b);
+    tick_fake(&mut host, 1.0 / 60.0, &IDLE, &plan, &mut rt);
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 1),
+        BgValue::Entity(500),
+        "луч A сохранил свой результат"
+    );
+    assert_eq!(out_of(&plan, &mut rt, &host, 2, 2), BgValue::F32(12.5));
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 4, 1),
+        BgValue::Entity(700),
+        "луч B получил свой"
+    );
+    assert_eq!(out_of(&plan, &mut rt, &host, 4, 2), BgValue::F32(3.0));
 }
 
 /// Пустой ввод.
@@ -1413,7 +1533,7 @@ fn weapon_full_cycle_fire_cooldown_autoreload() {
 
     // Выстрел 1 (t=0): магазин 3→2, урон, трейсер+вспышка, декаль.
     tick_fake(&mut host, 0.0, &fire, &plan, &mut rt);
-    assert!(rt.weapon_fired);
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false));
     let st = rt.local_ref::<WeaponState>(2).unwrap();
     assert_eq!((st.in_mag, st.reserve), (2.0, 9.0));
     assert_eq!(host.vars[&500]["hp"], 90.0, "урон 10 по цели луча");
@@ -1423,7 +1543,10 @@ fn weapon_full_cycle_fire_cooldown_autoreload() {
 
     // Выстрел 2 сразу (t=1/60): кулдаун rpm=60 (1 c) не вышел.
     tick_fake(&mut host, 1.0 / 60.0, &fire, &plan, &mut rt);
-    assert!(!rt.weapon_fired, "кулдаун");
+    assert!(
+        !rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "кулдаун"
+    );
     let st = rt.local_ref::<WeaponState>(2).unwrap();
     assert_eq!((st.in_mag, st.reserve), (2.0, 9.0));
 
@@ -1435,14 +1558,17 @@ fn weapon_full_cycle_fire_cooldown_autoreload() {
     let st = rt.local_ref::<WeaponState>(2).unwrap();
     assert_eq!((st.in_mag, st.reserve), (0.0, 9.0));
     assert!((st.reload_until - 5.0).abs() < 1e-4, "перезарядка до t=5");
-    assert!(!rt.weapon_fired, "перезарядка — не выстрел");
+    assert!(
+        !rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "перезарядка — не выстрел"
+    );
 
     // t=6: ленивое завершение перезарядки + выстрел (3 в магазин,
     // запас 9→6, затем −1).
     tick_fake(&mut host, 6.0, &fire, &plan, &mut rt);
     let st = rt.local_ref::<WeaponState>(2).unwrap();
     assert_eq!((st.in_mag, st.reserve), (2.0, 6.0), "дозарядка + выстрел");
-    assert!(rt.weapon_fired);
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false));
 }
 
 #[test]
@@ -1499,14 +1625,17 @@ fn reload_starts_and_weapon_busy_during() {
     assert!((st.reload_until - 1.5).abs() < 1e-4, "старт перезарядки");
     // Во время перезарядки выстрела нет (t=1 < 1.5).
     tick_fake(&mut host, 1.0, &fire, &plan, &mut rt);
-    assert!(!rt.weapon_fired, "перезарядка занята");
+    assert!(
+        !rt.payload_ref::<bool>(2).copied().unwrap_or(false),
+        "перезарядка занята"
+    );
     let st = rt.local_ref::<WeaponState>(2).unwrap();
     assert_eq!((st.in_mag, st.reserve), (2.0, 9.0));
     // После дозарядки (t=2 ≥ 1.5): магазин полон, запас 8, выстрел.
     tick_fake(&mut host, 2.0, &fire, &plan, &mut rt);
     let st = rt.local_ref::<WeaponState>(2).unwrap();
     assert_eq!((st.in_mag, st.reserve), (2.0, 8.0), "дозарядка → выстрел");
-    assert!(rt.weapon_fired);
+    assert!(rt.payload_ref::<bool>(2).copied().unwrap_or(false));
 }
 
 #[test]
@@ -1987,7 +2116,10 @@ fn run_graph_calls_subgraph_like_function() {
     let mut host = FakeHost::default();
     host.plans.insert("sub.geb".to_string(), sub_plan);
     tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
-    assert!(rt.last_run.is_some(), "подграф исполнен");
+    assert!(
+        rt.payload_ref::<(Arc<BgPlan>, Box<BgRuntime>)>(2).is_some(),
+        "подграф исполнен"
+    );
     assert_eq!(
         out_of(&plan, &mut rt, &host, 2, 2),
         BgValue::F32(99.0),
@@ -2030,5 +2162,5 @@ fn run_graph_calls_subgraph_like_function() {
     let mut host = FakeHost::default();
     tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
     assert_eq!(rt.vars[0], BgValue::F32(1.0), "«не удалось» дошёл");
-    assert!(rt.last_run.is_none());
+    assert!(rt.payload_ref::<(Arc<BgPlan>, Box<BgRuntime>)>(2).is_none());
 }

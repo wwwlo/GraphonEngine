@@ -6,6 +6,7 @@ use crate::compile::BgPlan;
 use crate::host::{BgFrame, BgHost};
 use crate::model::BgValue;
 use crate::runtime::BgRuntime;
+use std::any::Any;
 
 /// Контекст исполнения exec-ноды.
 pub struct ExecCx<'a> {
@@ -92,6 +93,17 @@ impl<'a> ExecCx<'a> {
     pub fn baked<T: 'static>(&self) -> Option<&T> {
         self.plan.baked.get(&self.node)?.downcast_ref::<T>()
     }
+
+    /// Payload ЭТОЙ ноды кадра: записать (результат действия — выстрел,
+    /// вызов подграфа). Очищается в начале следующего тика.
+    pub fn set_payload<T: Any + Send>(&mut self, value: T) {
+        self.rt.payload_set(self.node, value);
+    }
+
+    /// Payload этой ноды кадра: чтение (None — в этом тике не писала).
+    pub fn payload<T: Any + Send>(&self) -> Option<&T> {
+        self.rt.payload_ref(self.node)
+    }
 }
 
 /// Контекст вычисления data-выхода (read-ноды берут мир через `host` —
@@ -163,6 +175,11 @@ impl<'a> EvalCx<'a> {
     /// Кеш компиляции текущей ноды ([`BgNodeDef::bake`]).
     pub fn baked<T: 'static>(&self) -> Option<&T> {
         self.plan.baked.get(&self.node)?.downcast_ref::<T>()
+    }
+
+    /// Payload этой ноды кадра: чтение (None — в этом тике не писала).
+    pub fn payload<T: Any + Send>(&self) -> Option<&T> {
+        self.rt.payload_ref(self.node)
     }
 }
 

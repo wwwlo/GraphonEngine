@@ -5,11 +5,10 @@
 use crate::compile::BgPlan;
 use crate::cx::ExecCx;
 use crate::host::{BgEvent, BgFrame, BgHost};
-use crate::model::{BehaviorGraph, BgCustomData, BgValue};
+use crate::model::{BehaviorGraph, BgValue};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::sync::Arc;
 
 /// Лимит exec-шагов на тик одной сущности (защита от цикла без Delay).
 pub const BG_STEP_LIMIT: u32 = 1000;
@@ -20,6 +19,24 @@ pub const BG_TRACE_EVENTS: usize = 256;
 /// Результат хитскана живёт в [`crate::host`] (хост-тип); здесь путь —
 /// для совместимости прежних импортов.
 pub use crate::host::BgRayHit;
+
+/// Инбокс событий кадра: пролог [`tick`] сканирует `frame.events` один
+/// раз и складывает первый результат каждого вида — read-ноды читают из
+/// структуры, рантайм не заводит поле под каждый вид события. Payload
+/// пользовательских событий живёт per-node (`payloads`) — пишет сама
+/// нода OnEvent в activates_frame.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BgFrameEvents {
+    /// Второй участник первого столкновения кадра (OtherEntity читает;
+    /// вне OnCollision — 0, читается как своя сущность).
+    pub collision_other: u64,
+    /// Импульс удара первого OnCollision кадра (CollisionImpulse; вне
+    /// OnCollision — 0).
+    pub collision_impulse: f32,
+    /// Первый урон по своей сущности кадра (боевая система на переменных):
+    /// (источник, величина); читает OnDamageTaken.
+    pub damage: Option<(u64, f32)>,
+}
 
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется
@@ -33,37 +50,19 @@ pub struct BgRuntime {
     pub pending: Vec<(f32, u64)>,
     /// OnStart отработал.
     pub started: bool,
-    /// Второй участник последнего столкновения кадра (OtherEntity читает;
-    /// вне OnCollision — 0, читается как своя сущность).
-    pub last_other: u64,
     /// grounded последнего MoveCharacter сущности (IsGrounded читает;
-    /// один контроллер на сущность — паритет).
+    /// один контроллер на сущность — паритет). Единственный кросс-узловой
+    /// скрэтч (пишет MoveCharacter, читает другая нода) — поэтому поле,
+    /// а не local узла.
     pub last_grounded: bool,
-    /// Импульс удара последнего OnCollision текущего кадра (нода
-    /// CollisionImpulse; вне OnCollision — 0).
-    pub last_impulse: f32,
-    /// Результат последнего Raycast сущности: (цель, дистанция, точка,
-    /// нормаль); None — ещё не пускали/мимо, читается как нули (цель 0).
-    pub last_ray: Option<BgRayHit>,
-    /// Последний урон по своей сущности в этом кадре (боевая система на
-    /// переменных): (источник, величина); data-выходы ноды OnDamageTaken.
-    /// Сбрасывается в начале tick, как last_impulse.
-    pub last_damage: Option<(u64, f32)>,
-    /// Последнее пользовательское событие кадра для своей сущности (связь
-    /// .geb): data-выходы ноды «При событии» читают слоты. Сброс в начале
-    /// tick, как last_damage.
-    pub last_custom: Option<BgCustomData>,
-    /// Рантайм и план последнего «Вызвать граф»: data-выходы ноды (порты
-    /// 2..5) читают переменные подграфа ПОСЛЕ исполнения — вызов как
-    /// функция: входы → переменные, выходы ← переменные. Box: иначе
-    /// BgRuntime рекурсивен по размеру. Сброс в начале tick.
-    pub last_run: Option<(Arc<BgPlan>, Box<BgRuntime>)>,
-    /// id последнего SpawnLight ноды (выход «свет» читает); 0 — спавна
-    /// не было.
-    pub last_spawned: u64,
-    /// Произошёл ли выстрел последнего exec ноды Weapon (data-выход
-    /// «выстрел» читает).
-    pub weapon_fired: bool,
+    /// Инбокс событий кадра ([`BgFrameEvents`]); сбрасывается в начале
+    /// tick и заново наполняется сканом frame.events.
+    pub events: BgFrameEvents,
+    /// Payload нод кадра: id ноды → результат её действия этого тика
+    /// (выстрел Weapon, вызов RunGraph). Пишет и читает та же нода —
+    /// две одноимённые ноды графа не перекрываются. Очищается в начале
+    /// tick; персистентное состояние нод — `local`.
+    pub payloads: HashMap<u64, Box<dyn Any + Send>>,
     /// Локальное состояние нод (боезапас Weapon, путь MoveTo, кулдауны
     /// Chase): id ноды → состояние своего вида. Заводится лениво дефом
     /// ([`BgRuntime::local_entry`]); ядро содержимое не интерпретирует.
@@ -222,6 +221,17 @@ impl BgRuntime {
     pub fn local_set<T: Any + Send>(&mut self, node: u64, value: T) {
         self.local.insert(node, Box::new(value));
     }
+
+    /// Payload ноды кадра: чтение (None — нода в этом тике не писала).
+    pub fn payload_ref<T: Any + Send>(&self, node: u64) -> Option<&T> {
+        self.payloads.get(&node)?.downcast_ref::<T>()
+    }
+
+    /// Payload ноды кадра: записать целиком (перезапись — повторное
+    /// действие той же ноды в тике).
+    pub fn payload_set<T: Any + Send>(&mut self, node: u64, value: T) {
+        self.payloads.insert(node, Box::new(value));
+    }
 }
 
 // ─── Трассировка отладчика ───────────────────────────────────────────────
@@ -357,15 +367,11 @@ pub fn tick(
     if frame.trace {
         rt.trace.tick += 1;
     }
-    // Scratch-слоты кадра: второй участник + импульс столкновения
-    // (OnCollision/OtherEntity/CollisionImpulse), первый урон
-    // (OnDamageTaken), payload события (OnEvent), вызов подграфа, выстрел.
-    rt.last_impulse = 0.0;
-    rt.last_other = 0;
-    rt.last_damage = None;
-    rt.last_custom = None;
-    rt.last_run = None;
-    rt.weapon_fired = false;
+    // Scratch кадра: payload нод (выстрел, вызов подграфа) очищается
+    // целиком; инбокс событий заново наполняется сканом ниже
+    // (OnCollision/OnDamageTaken/OnEvent читают rt.events).
+    rt.payloads.clear();
+    rt.events = BgFrameEvents::default();
     for ev in frame.events {
         let BgEvent::CollisionStart { a, b, impulse } = ev else {
             continue;
@@ -377,8 +383,8 @@ pub fn tick(
         } else {
             continue;
         };
-        rt.last_other = o;
-        rt.last_impulse = *impulse;
+        rt.events.collision_other = o;
+        rt.events.collision_impulse = *impulse;
         break;
     }
     // Первый урон по своей сущности за кадр — для OnDamageTaken.
@@ -392,7 +398,7 @@ pub fn tick(
             continue;
         };
         if *target == self_id {
-            rt.last_damage = Some((*killer, *amount));
+            rt.events.damage = Some((*killer, *amount));
             break;
         }
     }
@@ -429,7 +435,7 @@ pub fn tick(
         .map(|(_, n)| *n)
         .collect();
     rt.pending.retain(|(t, _)| *t > frame.play_time);
-    let other = rt.last_other;
+    let other = rt.events.collision_other;
     let mut cx = ExecCx {
         host,
         self_id,
