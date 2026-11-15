@@ -242,11 +242,7 @@ impl SceneData {
                 .flat_map(|t| t.variants.iter())
                 .filter_map(|v| v.material.as_ref())
             {
-                for slot in [
-                    &st.texture_normal,
-                    &st.texture_mr,
-                    &st.texture_height,
-                ] {
+                for slot in [&st.texture_normal, &st.texture_mr, &st.texture_height] {
                     if let Some(t) = slot {
                         if !out.contains(&t.as_str()) {
                             out.push(t);
@@ -342,8 +338,8 @@ impl SceneData {
     /// 23b/35b) — Б2: сборщик билда тянет их в замыкание, refs_index видит
     /// «Используется в».
     pub fn behavior_graph_refs(&self) -> Vec<&str> {
-        fn push_opt<'a>(out: &mut Vec<&'a str>, v: &'a Option<String>) {
-            if let Some(p) = v {
+        fn push_list<'a>(out: &mut Vec<&'a str>, v: &'a [String]) {
+            for p in v {
                 if !p.is_empty() && !out.contains(&p.as_str()) {
                     out.push(p);
                 }
@@ -351,16 +347,16 @@ impl SceneData {
         }
         let mut out: Vec<&str> = Vec::new();
         for o in &self.objects {
-            push_opt(&mut out, &o.behavior_graph);
+            push_list(&mut out, &o.behavior_graph);
         }
         for g in &self.groups {
-            push_opt(&mut out, &g.behavior_graph);
+            push_list(&mut out, &g.behavior_graph);
         }
         for l in &self.lights {
-            push_opt(&mut out, &l.behavior_graph);
+            push_list(&mut out, &l.behavior_graph);
         }
         for c in &self.cameras {
-            push_opt(&mut out, &c.behavior_graph);
+            push_list(&mut out, &c.behavior_graph);
         }
         out
     }
@@ -528,7 +524,7 @@ impl SceneData {
                     cast_shadows: l.cast_shadows,
                     // uid резолвится в load.rs (общий список bg_loaded со
                     // скриптами объектов/камер).
-                    behavior_graph: None,
+                    behavior_graph: Vec::new(),
                     script_params: l.script_params.clone(),
                 }
             })
@@ -567,7 +563,7 @@ impl SceneData {
                 active: c.active,
                 // uid резолвится в load.rs (общий список bg_loaded со
                 // скриптами объектов).
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 script_params: c.script_params.clone(),
             })
             .collect()
@@ -886,12 +882,7 @@ impl SceneData {
                     // SwingTwist — рантайм-тип куклы (ragdoll::build),
                     // в .ges не сериализуется: на Play кукла строится
                     // из флага ноды заново.
-                    .filter(|j| {
-                        !matches!(
-                            j.kind,
-                            graphon_physics::JointKind::SwingTwist { .. }
-                        )
-                    })
+                    .filter(|j| !matches!(j.kind, graphon_physics::JointKind::SwingTwist { .. }))
                     .map(|j| {
                         let (kind, axis, limits) = match j.kind {
                             graphon_physics::JointKind::Fixed => {
@@ -1186,6 +1177,14 @@ pub(crate) fn behavior_key_of(world: &World, uid: Option<u64>) -> Option<String>
     world.behavior_graph_paths.get(&uid).cloned()
 }
 
+/// Список uid'ов назначенных .geb → список rel-путей (пустые/битые —
+/// пропускаются с warn).
+pub(crate) fn behavior_keys_of(world: &World, uids: &[u64]) -> Vec<String> {
+    uids.iter()
+        .filter_map(|uid| behavior_key_of(world, Some(*uid)))
+        .collect()
+}
+
 /// Авторская запись объекта мира (idx в instances): TRS-декомпозиция
 /// локального трансформа, материал, ссылка на меш. None — индекс вне сцены.
 /// Снимок материала → авторский вид (Э7, слои расселения): обратная
@@ -1468,7 +1467,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         ragdoll: o.ragdoll,
         // 35b: живые назначения .geb сохраняются (uid → rel-путь) — раньше
         // behavior_graph терялся при Ctrl+S (писался None).
-        behavior_graph: behavior_key_of(world, o.behavior_graph),
+        behavior_graph: behavior_keys_of(world, &o.behavior_graph),
         enabled: o.enabled,
         tags: o.tags.clone(),
         layer: o.layer,
@@ -1482,10 +1481,13 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             .find(|a| a.instance == idx)
             .and_then(|a| a.nla.as_ref())
             .and_then(|pb| {
-                world.nla_paths.get(&pb.asset).map(|p| crate::scene::GesRef {
-                    uid: pb.asset,
-                    path: p.clone(),
-                })
+                world
+                    .nla_paths
+                    .get(&pb.asset)
+                    .map(|p| crate::scene::GesRef {
+                        uid: pb.asset,
+                        path: p.clone(),
+                    })
             }),
         // Назначенная анимационная машина (.geam) — uid → rel-путь, как у .genla.
         animation_machine: world
@@ -1509,10 +1511,13 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             .find(|a| a.instance == idx)
             .and_then(|a| a.skeleton_asset)
             .and_then(|uid| {
-                world.skeleton_paths.get(&uid).map(|p| crate::scene::GesRef {
-                    uid,
-                    path: p.clone(),
-                })
+                world
+                    .skeleton_paths
+                    .get(&uid)
+                    .map(|p| crate::scene::GesRef {
+                        uid,
+                        path: p.clone(),
+                    })
             }),
         surfaces,
         parent: o.parent,
@@ -1539,7 +1544,7 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
         rot_z: rot.z,
         scale: [scale.x, scale.y, scale.z],
         parent: g.parent,
-        behavior_graph: behavior_key_of(world, g.behavior_graph),
+        behavior_graph: behavior_keys_of(world, &g.behavior_graph),
         script_params: g.script_params.clone(),
     })
 }
@@ -1564,7 +1569,7 @@ pub(crate) fn author_light(world: &World, l: &PointLight) -> SceneLight {
             soft: trim_zero(s.softness),
         }),
         cast_shadows: l.cast_shadows,
-        behavior_graph: behavior_key_of(world, l.behavior_graph),
+        behavior_graph: behavior_keys_of(world, &l.behavior_graph),
         script_params: l.script_params.clone(),
     }
 }
@@ -1702,7 +1707,7 @@ pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
         projection: c.projection,
         ortho_size: c.ortho_size,
         active: c.active,
-        behavior_graph: None, // uid → путь дописывает from_world (нужен world)
+        behavior_graph: Vec::new(), // uid → путь дописывает from_world (нужен world)
         script_params: c.script_params.clone(),
     }
 }
@@ -1712,7 +1717,7 @@ pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
 pub(crate) fn author_camera_with_world(world: &World, idx: usize) -> Option<SceneCameraNode> {
     let c = world.cameras.get(idx)?;
     let mut scene = author_camera(c);
-    scene.behavior_graph = behavior_key_of(world, c.behavior_graph);
+    scene.behavior_graph = behavior_keys_of(world, &c.behavior_graph);
     Some(scene)
 }
 
@@ -1769,13 +1774,12 @@ impl SceneMaterial {
         textures: &TextureLibrary,
         textures_data: &TextureLibrary,
     ) -> MaterialSnapshot {
-        let slot =
-            |tex: Option<&str>, lib: &TextureLibrary| match tex {
-                None => 0,
-                Some(name) => lib
-                    .id_of(name)
-                    .unwrap_or(graphon_render::textures::MISSING_TEXTURE_LAYER),
-            };
+        let slot = |tex: Option<&str>, lib: &TextureLibrary| match tex {
+            None => 0,
+            Some(name) => lib
+                .id_of(name)
+                .unwrap_or(graphon_render::textures::MISSING_TEXTURE_LAYER),
+        };
         MaterialSnapshot {
             albedo: vec3(self.albedo[0], self.albedo[1], self.albedo[2]),
             roughness: self.roughness,

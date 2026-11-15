@@ -457,9 +457,8 @@ pub(crate) fn material_section(
                 if let Some(path) = &current {
                     open_shader_button_ui(ui, session, path);
                 } else {
-                    ui.weak("нет (встроенный PBR)").on_hover_text(
-                        "шейдер не назначен — материал рисует встроенный PBR-путь",
-                    );
+                    ui.weak("нет (встроенный PBR)")
+                        .on_hover_text("шейдер не назначен — материал рисует встроенный PBR-путь");
                 }
             });
             if let Some(new_shader) = picked {
@@ -538,42 +537,52 @@ pub(crate) fn material_section(
         // Тесселяция глушится при назначенном графе: рендер тесселирует
         // только встроенный PBR-путь (frame_data.rs:977/787).
         if let Some((_, working)) = working_asset.as_mut() {
-            section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
-                asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);
-                asset_dirty |= alpha_clip_rows_ui(ui, &mut working.alpha_cutoff);
-                asset_dirty |= super::object::render_path_rows_ui(
-                    ui,
-                    &mut working.forward,
-                    &mut working.alpha_hashed,
-                    working.alpha_cutoff > 0.0,
-                );
-                if asset_shader != 0 {
-                    ui.weak("Тесселяция недоступна: назначен шейдер-граф");
-                } else {
-                    asset_dirty |= tess_rows_ui(ui, &mut working.tess);
-                }
-            });
+            section_ui(
+                ui,
+                "mat_surface_opts",
+                "Параметры поверхности",
+                |ui| {
+                    asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);
+                    asset_dirty |= alpha_clip_rows_ui(ui, &mut working.alpha_cutoff);
+                    asset_dirty |= super::object::render_path_rows_ui(
+                        ui,
+                        &mut working.forward,
+                        &mut working.alpha_hashed,
+                        working.alpha_cutoff > 0.0,
+                    );
+                    if asset_shader != 0 {
+                        ui.weak("Тесселяция недоступна: назначен шейдер-граф");
+                    } else {
+                        asset_dirty |= tess_rows_ui(ui, &mut working.tess);
+                    }
+                },
+            );
         } else {
-            section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
-                let mut dirty = surface_type_row_ui(ui, &mut sm.transparent);
-                dirty |= alpha_clip_rows_ui(ui, &mut sm.material.alpha_cutoff);
-                dirty |= super::object::render_path_rows_ui(
-                    ui,
-                    &mut sm.material.forward,
-                    &mut sm.material.alpha_hashed,
-                    sm.material.alpha_cutoff > 0.0,
-                );
-                if sm.material.shader != 0 {
-                    // Рендер тесселирует только встроенный PBR-путь
-                    // (frame_data.rs:977/787) — блок не рисуем, пометка вместо.
-                    ui.weak("Тесселяция недоступна: назначен шейдер-граф");
-                } else {
-                    dirty |= tess_rows_ui(ui, &mut sm.material.tess);
-                }
-                if dirty {
-                    edits.dirty_surface = true;
-                }
-            });
+            section_ui(
+                ui,
+                "mat_surface_opts",
+                "Параметры поверхности",
+                |ui| {
+                    let mut dirty = surface_type_row_ui(ui, &mut sm.transparent);
+                    dirty |= alpha_clip_rows_ui(ui, &mut sm.material.alpha_cutoff);
+                    dirty |= super::object::render_path_rows_ui(
+                        ui,
+                        &mut sm.material.forward,
+                        &mut sm.material.alpha_hashed,
+                        sm.material.alpha_cutoff > 0.0,
+                    );
+                    if sm.material.shader != 0 {
+                        // Рендер тесселирует только встроенный PBR-путь
+                        // (frame_data.rs:977/787) — блок не рисуем, пометка вместо.
+                        ui.weak("Тесселяция недоступна: назначен шейдер-граф");
+                    } else {
+                        dirty |= tess_rows_ui(ui, &mut sm.material.tess);
+                    }
+                    if dirty {
+                        edits.dirty_surface = true;
+                    }
+                },
+            );
         }
         // ── ▾ Карты и PBR материала (.gmat, гейт: у ассета нет шейдера) ──
         // При назначенном графе PBR/карты/высота ассета мёртвы (как у inline,
@@ -581,10 +590,15 @@ pub(crate) fn material_section(
         if let Some((_, working)) = working_asset.as_mut().filter(|_| asset_shader == 0) {
             // Правки рабочей копии ассета внутри фолдаута; запись — одним
             // циклом ниже (save_material_asset сам сравнивает с диском).
-            section_ui(ui, "mat_asset_pbr", "Карты и PBR материала", |ui| {
-                asset_dirty |= gmat_texture_rows_ui(ui, world, session, working);
-                asset_dirty |= gmat_pbr_rows_ui(ui, working);
-            });
+            section_ui(
+                ui,
+                "mat_asset_pbr",
+                "Карты и PBR материала",
+                |ui| {
+                    asset_dirty |= gmat_texture_rows_ui(ui, world, session, working);
+                    asset_dirty |= gmat_pbr_rows_ui(ui, working);
+                },
+            );
         }
         if asset_dirty {
             if let Some((rel, working)) = working_asset.take() {
@@ -752,7 +766,10 @@ pub(crate) fn object_graph_params_live(
     object_graph_params(world, shader)
 }
 
-pub(crate) fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_render::shader_graph::SgParam> {
+pub(crate) fn object_graph_params(
+    world: &World,
+    shader: u64,
+) -> Vec<graphon_render::shader_graph::SgParam> {
     if shader == 0 {
         return Vec::new();
     }
@@ -1028,9 +1045,7 @@ pub(crate) fn instance_params_section(
             if overridden
                 && ui
                     .small_button("↑")
-                    .on_hover_text(
-                        "Применить к родителю — значение уедет вверх, оверрайд снимется",
-                    )
+                    .on_hover_text("Применить к родителю — значение уедет вверх, оверрайд снимется")
                     .clicked()
             {
                 up = true;
@@ -1060,17 +1075,19 @@ pub(crate) fn instance_params_section(
                 let parent_rel = inst.parent.path.clone();
                 if let Some(v) = inst.params.get(&p.name).cloned() {
                     match crate::shader_graph_panel::propagate_param_up(
-                        world, session, None, &parent_rel, &p.name, v,
+                        world,
+                        session,
+                        None,
+                        &parent_rel,
+                        &p.name,
+                        v,
                     ) {
                         Ok(()) => {
                             inst.params.remove(&p.name);
                         }
                         Err(e) => {
                             log::warn!("пропагейт «{}»: {e}", p.name);
-                            session.add_toast(
-                                crate::toast::Kind::Error,
-                                format!("Пропагейт: {e}"),
-                            );
+                            session.add_toast(crate::toast::Kind::Error, format!("Пропагейт: {e}"));
                         }
                     }
                 }
@@ -1179,7 +1196,12 @@ pub(crate) fn instance_params_section(
                     let parent_rel = inst.parent.path.clone();
                     if let Some(v) = inst.material_params.get(&p.name).copied() {
                         match crate::shader_graph_panel::propagate_material_param_up(
-                            world, session, None, &parent_rel, &p.name, v,
+                            world,
+                            session,
+                            None,
+                            &parent_rel,
+                            &p.name,
+                            v,
                         ) {
                             Ok(()) => {
                                 inst.material_params.remove(&p.name);
@@ -1231,78 +1253,81 @@ pub(crate) fn script_behaviors_section(
 ) {
     ui.horizontal(|ui| {
         ui.label("Скрипт:");
-        match world.instances.get(idx).and_then(|o| o.behavior_graph) {
-            None => {
-                ui.label("нет (DnD .geb из браузера)");
-            }
-            Some(uid) => {
-                let path = world
-                    .assets
-                    .path_of(uid)
-                    .unwrap_or("<не в реестре>")
-                    .to_string();
-                ui.label(path);
-                if ui.small_button("Снять").clicked() {
-                    session.assign_behavior(world, idx, None);
-                }
-                if ui.small_button("Граф…").clicked() {
-                    if let Some(rel) = world.behavior_graph_paths.get(&uid).cloned() {
-                        session.behavior_editing = Some(rel);
-                        session.behavior_editor_open = true;
-                    }
-                }
-            }
+        let uids: Vec<u64> = world
+            .instances
+            .get(idx)
+            .map(|o| o.behavior_graph.clone())
+            .unwrap_or_default();
+        if let Some(super::script_section::BehaviorRowAction::Remove(uid)) =
+            super::script_section::behavior_rows_ui(ui, world, session, &uids)
+        {
+            session.remove_behavior(world, idx, uid);
         }
     });
-    // Параметры скрипта (34d): переменные назначенного графа; оверрайд —
-    // только отличия от стартовых значений .geb, как sg_params у материалов.
-    if let Some(uid) = world.instances.get(idx).and_then(|o| o.behavior_graph) {
-        if let Some(g) = world.behavior_graphs.get(&uid) {
-            if !g.vars.is_empty() {
+    // Параметры скриптов (34d): переменные всех назначенных графов (имя
+    // переменной уникально — первый встреченный граф побеждает);
+    // оверрайд — только отличия от стартовых значений .geb.
+    {
+        let uids: Vec<u64> = world
+            .instances
+            .get(idx)
+            .map(|o| o.behavior_graph.clone())
+            .unwrap_or_default();
+        let mut seen: std::collections::BTreeSet<String> = Default::default();
+        let mut any_vars = false;
+        for uid in &uids {
+            let Some(g) = world.behavior_graphs.get(uid) else {
+                continue;
+            };
+            if !g.vars.is_empty() && !any_vars {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Параметры скрипта").weak());
-                let mut dirty = false;
-                for v in &g.vars {
-                    let current = edits
-                        .script_params
-                        .get(&v.name)
-                        .cloned()
-                        .unwrap_or(v.value.clone());
-                    let mut value = current.clone();
-                    ui.horizontal(|ui| {
-                        ui.label(&v.name);
-                        match &mut value {
-                            crate::behavior_graph::BgValue::F32(x) => {
-                                ui.add(egui::DragValue::new(x).speed(0.05));
-                            }
-                            crate::behavior_graph::BgValue::Vec3(arr) => {
-                                for c in arr {
-                                    ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
-                                }
-                            }
-                            crate::behavior_graph::BgValue::Bool(b) => {
-                                ui.checkbox(b, "");
-                            }
-                            crate::behavior_graph::BgValue::Entity(_) => {
-                                ui.label("(сущность)");
-                            }
-                            crate::behavior_graph::BgValue::Str(s) => {
-                                ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(s));
+                any_vars = true;
+            }
+            let mut dirty = false;
+            for v in &g.vars {
+                if !seen.insert(v.name.clone()) {
+                    continue;
+                }
+                let current = edits
+                    .script_params
+                    .get(&v.name)
+                    .cloned()
+                    .unwrap_or(v.value.clone());
+                let mut value = current.clone();
+                ui.horizontal(|ui| {
+                    ui.label(&v.name);
+                    match &mut value {
+                        crate::behavior_graph::BgValue::F32(x) => {
+                            ui.add(egui::DragValue::new(x).speed(0.05));
+                        }
+                        crate::behavior_graph::BgValue::Vec3(arr) => {
+                            for c in arr {
+                                ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
                             }
                         }
-                    });
-                    if value != current {
-                        if value == v.value {
-                            edits.script_params.remove(&v.name);
-                        } else {
-                            edits.script_params.insert(v.name.clone(), value);
+                        crate::behavior_graph::BgValue::Bool(b) => {
+                            ui.checkbox(b, "");
                         }
-                        dirty = true;
+                        crate::behavior_graph::BgValue::Entity(_) => {
+                            ui.label("(сущность)");
+                        }
+                        crate::behavior_graph::BgValue::Str(s) => {
+                            ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(s));
+                        }
                     }
+                });
+                if value != current {
+                    if value == v.value {
+                        edits.script_params.remove(&v.name);
+                    } else {
+                        edits.script_params.insert(v.name.clone(), value);
+                    }
+                    dirty = true;
                 }
-                if dirty {
-                    edits.dirty_script_params = true;
-                }
+            }
+            if dirty {
+                edits.dirty_script_params = true;
             }
         }
     }
@@ -1501,7 +1526,10 @@ pub(crate) fn collider_size_ui(
 /// Вид связи по тегу комбобокса; Revolute сохраняет ось/лимиты прежнего
 /// значения, при переходе из другого вида — ось Z без лимитов. Теги —
 /// подписи на языке пользователя (не внутренние имена Rust-вариантов).
-pub(crate) fn joint_kind_from_tag(tag: &str, prev: graphon_physics::JointKind) -> graphon_physics::JointKind {
+pub(crate) fn joint_kind_from_tag(
+    tag: &str,
+    prev: graphon_physics::JointKind,
+) -> graphon_physics::JointKind {
     use graphon_physics::JointKind;
     match tag {
         "Жёсткая" => JointKind::Fixed,
@@ -1586,9 +1614,7 @@ pub(crate) fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
                     .selected_text(&tag)
                     .show_ui(ui, |ui| {
                         for t in ["Жёсткая", "Шарнирная", "Шаровая"] {
-                            tag_picked |= ui
-                                .selectable_value(&mut tag, t.to_string(), t)
-                                .changed();
+                            tag_picked |= ui.selectable_value(&mut tag, t.to_string(), t).changed();
                         }
                     });
                 if tag_picked {
@@ -1665,4 +1691,3 @@ pub(crate) fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
         }
     });
 }
-

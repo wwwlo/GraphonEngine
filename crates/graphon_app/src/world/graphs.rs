@@ -2403,7 +2403,7 @@ mod sg16_tests {
             },
             physics: None,
             ragdoll: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
         };
@@ -2498,7 +2498,7 @@ mod sg16_tests {
                 },
                 physics: None,
                 ragdoll: false,
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 script_params: Default::default(),
                 enabled: true,
             };
@@ -2667,7 +2667,7 @@ mod sg16_tests {
                 },
                 physics: None,
                 ragdoll: false,
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 script_params: Default::default(),
                 enabled: true,
             };
@@ -2763,7 +2763,7 @@ mod sg16_tests {
             },
             physics: None,
             ragdoll: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
         };
@@ -2850,7 +2850,7 @@ mod sg16_tests {
             },
             physics: None,
             ragdoll: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
         };

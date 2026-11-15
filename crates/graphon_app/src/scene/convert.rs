@@ -282,10 +282,7 @@ pub(crate) fn scene_scatter_host(
                     t.variants
                         .iter()
                         .map(|v| crate::scene::SceneScatterVariant {
-                            mesh: v
-                                .mesh
-                                .as_ref()
-                                .map(|r| mesh_key_into(reg, r, warnings)),
+                            mesh: v.mesh.as_ref().map(|r| mesh_key_into(reg, r, warnings)),
                             material: v.material.as_ref().map(|m| scene_material(m, reg)),
                         })
                         .collect()
@@ -620,7 +617,11 @@ impl SceneData {
                 physics: None,
                 ragdoll: false,
                 script_params: c.script_params.clone(),
-                behavior_graph: c.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
+                behavior_graph: c
+                    .behavior_graph
+                    .iter()
+                    .map(|t| asset_ref(t, assets))
+                    .collect(),
                 enabled: true,
                 tags: c.tags.clone(),
                 animation: None,
@@ -634,7 +635,6 @@ impl SceneData {
                 audio: None,
                 particles: None,
                 camera: Some(GesCamera {
-
                     fov: c.fov,
                     near: c.near,
                     far: c.far,
@@ -877,7 +877,7 @@ impl SceneData {
                 physics: None,
                 ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 enabled: true,
                 tags: pn.tags.clone(),
                 animation: None,
@@ -1227,7 +1227,11 @@ pub(crate) fn tree_node(
                 physics: o.physics,
                 ragdoll: o.ragdoll,
                 script_params: o.script_params.clone(),
-                behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
+                behavior_graph: o
+                    .behavior_graph
+                    .iter()
+                    .map(|t| asset_ref(t, assets))
+                    .collect(),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
                 animation_nla: o.animation_nla.clone(),
@@ -1318,7 +1322,7 @@ pub(crate) fn tree_node(
                 physics: None,
                 ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 enabled: true,
                 tags: g.tags.clone(),
                 animation: None,
@@ -1369,7 +1373,6 @@ pub(crate) fn take_node_id(
     }
     raw
 }
-
 
 /// Поиск меш-ноды по id (для attach эмиттера при записи).
 /// Хост attach (эмиттер звука/частицы) по id: меш ИЛИ пустышка (этап 20).
@@ -1463,11 +1466,21 @@ pub(crate) fn walk_nodes(
                     parent: parent_obj.filter(|p| *p != id),
                     behavior_graph: n
                         .behavior_graph
-                        .as_ref()
-                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                        .iter()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings))
+                        .collect(),
                     script_params: n.script_params.clone(),
                 });
-                walk_nodes(&n.children, world, Some(id), Some(id), used, remap, out, reg);
+                walk_nodes(
+                    &n.children,
+                    world,
+                    Some(id),
+                    Some(id),
+                    used,
+                    remap,
+                    out,
+                    reg,
+                );
             }
             GesKind::Mesh => {
                 let mesh = match &n.mesh {
@@ -1513,8 +1526,9 @@ pub(crate) fn walk_nodes(
                     script_params: n.script_params.clone(),
                     behavior_graph: n
                         .behavior_graph
-                        .as_ref()
-                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                        .iter()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings))
+                        .collect(),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
                     animation_nla: n.animation_nla.clone(),
@@ -1524,7 +1538,16 @@ pub(crate) fn walk_nodes(
                     tags: n.tags.clone(),
                     layer: n.layer,
                 });
-                walk_nodes(&n.children, world, Some(id), Some(id), used, remap, out, reg);
+                walk_nodes(
+                    &n.children,
+                    world,
+                    Some(id),
+                    Some(id),
+                    used,
+                    remap,
+                    out,
+                    reg,
+                );
             }
             GesKind::Light => {
                 let l = n.light.clone().unwrap_or_else(|| {
@@ -1558,8 +1581,9 @@ pub(crate) fn walk_nodes(
                     cast_shadows: l.cast_shadows,
                     behavior_graph: n
                         .behavior_graph
-                        .as_ref()
-                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                        .iter()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings))
+                        .collect(),
                     script_params: n.script_params.clone(),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
@@ -1748,8 +1772,9 @@ pub(crate) fn walk_nodes(
                     active: g.active,
                     behavior_graph: n
                         .behavior_graph
-                        .as_ref()
-                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                        .iter()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings))
+                        .collect(),
                     script_params: n.script_params.clone(),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
@@ -2033,10 +2058,10 @@ impl SceneData {
                 // дорисует asset_ref при записи файла.
                 "behavior_graph" => {
                     o.behavior_graph = if value.is_null() {
-                        None
+                        Vec::new()
                     } else {
                         match serde_yaml_ng::from_value::<String>(value.clone()) {
-                            Ok(p) => Some(p),
+                            Ok(p) => vec![p],
                             Err(e) => {
                                 log::warn!("патч behavior_graph: {e}");
                                 o.behavior_graph.clone()

@@ -490,9 +490,10 @@ pub struct WorldObject {
     /// Ragdoll (В2-15): скин-нода в Play становится физической куклой
     /// (капсулы по костям скелета, см. world/ragdoll.rs).
     pub ragdoll: bool,
-    /// Визуальный скрипт (этап 23b): uid загруженного .geb. Авторская
-    /// ссылка {uid, path} живёт в .ges (scene.rs), здесь — резолв uid.
-    pub behavior_graph: Option<u64>,
+    /// Визуальные скрипты (этап 23b): uid'ы загруженных .geb (несколько
+    /// на сущность — тикаются в порядке списка). Авторская ссылка
+    /// {uid, path} живёт в .ges (scene.rs), здесь — резолв uid.
+    pub behavior_graph: Vec<u64>,
     /// Оверрайд стартовых значений переменных скрипта (34d) на инстансе.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Видимость (этап 24c): false — не рендерится (extract фильтрует),
@@ -534,8 +535,9 @@ pub struct GroupNode {
     /// Композированный мир (recompute_hierarchy); читают дети и attach.
     pub transform: Mat4,
     pub prev_transform: Mat4,
-    /// Визуальный скрипт Play (uid .geb; назначение — DnD из браузера).
-    pub behavior_graph: Option<u64>,
+    /// Визуальные скрипты Play (uid'ы .geb; назначение — DnD из браузера;
+    /// тикаются в порядке списка).
+    pub behavior_graph: Vec<u64>,
     /// Оверрайд стартовых значений переменных скрипта (34d-паттерн).
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
@@ -550,7 +552,7 @@ impl Default for GroupNode {
             local: Mat4::IDENTITY,
             transform: Mat4::IDENTITY,
             prev_transform: Mat4::IDENTITY,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
         }
     }
@@ -605,9 +607,9 @@ pub struct CameraNode {
     /// Активная камера Play (35b, эксклюзивно — как «Main Camera» Unity):
     /// рендер Play идёт из неё. False у всех — откат к правилу «первая fly».
     pub active: bool,
-    /// Назначенный визуальный скрипт (.geb, uid — как у объектов, 35b):
-    /// тикается в Play; поза активной камеры пишется обратно в ноду.
-    pub behavior_graph: Option<u64>,
+    /// Назначенные визуальные скрипты (.geb, uid'ы — как у объектов,
+    /// 35b): тикаются в Play в порядке списка.
+    pub behavior_graph: Vec<u64>,
     /// Параметры скрипта (BgRuntime) — как у объектов.
     pub script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
 }
@@ -701,9 +703,9 @@ pub struct PointLight {
     /// Отбрасывает тени (этап 38a): рендер отбирает такие огни в атлас
     /// точечных теней; чекбокс «Тени» в light_rows.
     pub cast_shadows: bool,
-    /// Визуальный скрипт Play (uid .geb; назначение — DnD из браузера,
-    /// как у объектов/камер). Тикается в Play как остальные сущности.
-    pub behavior_graph: Option<u64>,
+    /// Визуальные скрипты Play (uid'ы .geb; назначение — DnD из браузера,
+    /// как у объектов/камер). Тикаются в Play в порядке списка.
+    pub behavior_graph: Vec<u64>,
     /// Оверрайд стартовых значений переменных скрипта (34d-паттерн).
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
@@ -723,7 +725,7 @@ impl Default for PointLight {
             pulse: 1.0,
             spot: None,
             cast_shadows: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
         }
     }

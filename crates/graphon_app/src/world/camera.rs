@@ -260,7 +260,7 @@ impl World {
                 local: transform,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 enabled: true,
                 instance: MeshInstance {
                     lod_override: None,

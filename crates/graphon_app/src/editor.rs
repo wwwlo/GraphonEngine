@@ -1791,7 +1791,7 @@ mod tests {
             }];
             world.behavior_graphs.insert(5, g);
         }
-        world.instances[idx].behavior_graph = Some(5);
+        world.instances[idx].behavior_graph = vec![5];
         world.instances[idx].physics = Some(graphon_physics::BodyParams::default());
 
         world.start_play();
@@ -1820,20 +1820,20 @@ mod tests {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = test_session();
         session.assign_behavior(&mut world, 0, Some(7));
-        assert_eq!(world.instances[0].behavior_graph, Some(7));
+        assert_eq!(world.instances[0].behavior_graph, vec![7]);
         session.assign_behavior(&mut world, 0, Some(9));
-        assert_eq!(world.instances[0].behavior_graph, Some(9));
+        // Несколько скриптов на сущность: новый uid ДОПИСЫВАЕТСЯ в список.
+        assert_eq!(world.instances[0].behavior_graph, vec![7, 9]);
         assert_eq!(session.undo.len(), 1, "правки одной сущности слились");
         session.undo(&mut world);
-        assert_eq!(
-            world.instances[0].behavior_graph, None,
+        assert_eq!(world.instances[0].behavior_graph, Vec::<u64>::new(),
             "undo вернул исходное «нет скрипта»"
         );
         session.redo(&mut world);
         assert_eq!(
             world.instances[0].behavior_graph,
-            Some(9),
-            "redo вернул скрипт"
+            vec![7, 9],
+            "redo вернул оба скрипта"
         );
     }
 
@@ -2423,7 +2423,7 @@ mod tests {
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             animation: None,
             animation_nla: None,
@@ -2473,7 +2473,7 @@ mod tests {
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             animation_nla: None,
             animation_machine: None,
@@ -2608,7 +2608,7 @@ mod tests {
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             tags: Vec::new(),
             animation_nla: None,

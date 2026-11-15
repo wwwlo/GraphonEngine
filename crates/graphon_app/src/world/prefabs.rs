@@ -198,16 +198,14 @@ impl World {
                     },
                 );
             }
-            // Визуальный скрипт (23b): тот же паттерн — прогрузка до push.
-            let behavior_graph = o
-                .behavior_graph
-                .as_ref()
-                .map(|path| self.load_behavior_graph(path))
-                .transpose()
-                .unwrap_or_else(|e| {
-                    log::warn!("{e}");
-                    None
-                });
+            // Визуальные скрипты (23b): прогрузка до push, список uid'ов.
+            let mut behavior_graph = Vec::new();
+            for path in &o.behavior_graph {
+                match self.load_behavior_graph(path) {
+                    Ok(uid) => behavior_graph.push(uid),
+                    Err(e) => log::warn!("{e}"),
+                }
+            }
             self.instances.push(WorldObject {
                 grass: None,
                 scatter: None,
@@ -258,11 +256,12 @@ impl World {
             } else {
                 local
             };
-            // Скрипт шаблона: uid по rel-пути (шаблоны хранят пути).
-            let uid = g
+            // Скрипты шаблона: uid'ы по rel-путям (шаблоны хранят пути).
+            let uids: Vec<u64> = g
                 .behavior_graph
-                .as_ref()
-                .and_then(|p| self.load_behavior_graph(p).ok());
+                .iter()
+                .filter_map(|p| self.load_behavior_graph(p).ok())
+                .collect();
             self.groups.push(GroupNode {
                 id,
                 name: g.name.clone(),
@@ -271,7 +270,7 @@ impl World {
                 local: world_local,
                 transform: world_local,
                 prev_transform: world_local,
-                behavior_graph: uid,
+                behavior_graph: uids,
                 script_params: g.script_params.clone(),
             });
         }
@@ -292,11 +291,12 @@ impl World {
             let local = Mat4::from_translation(
                 instance_trs.transform_point3(vec3(l.pos[0], l.pos[1], l.pos[2])),
             );
-            // Скрипт шаблона: uid по rel-пути (шаблоны хранят пути).
-            let uid = l
+            // Скрипты шаблона: uid'ы по rel-путям (шаблоны хранят пути).
+            let uids: Vec<u64> = l
                 .behavior_graph
-                .as_ref()
-                .and_then(|p| self.load_behavior_graph(p).ok());
+                .iter()
+                .filter_map(|p| self.load_behavior_graph(p).ok())
+                .collect();
             self.lights.push(PointLight {
                 id: id_map[&l.id],
                 name: l.name.clone(),
@@ -310,7 +310,7 @@ impl World {
                 pulse: 1.0,
                 spot: compose_template_spot(l.spot, instance_trs),
                 cast_shadows: l.cast_shadows,
-                behavior_graph: uid,
+                behavior_graph: uids,
                 script_params: l.script_params.clone(),
             });
         }
@@ -903,8 +903,9 @@ impl World {
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behavior_graph: t
                     .behavior_graph
-                    .as_ref()
-                    .and_then(|p| self.behavior_uid_of(p)),
+                    .iter()
+                    .filter_map(|p| self.behavior_uid_of(p))
+                    .collect(),
                 script_params: t.script_params.clone(),
                 enabled: t.enabled,
                 grass: t.grass.clone(),
@@ -938,8 +939,9 @@ impl World {
                 prev_transform: world_local,
                 behavior_graph: t
                     .behavior_graph
-                    .as_ref()
-                    .and_then(|p| self.behavior_uid_of(p)),
+                    .iter()
+                    .filter_map(|p| self.behavior_uid_of(p))
+                    .collect(),
                 script_params: t.script_params.clone(),
             }));
         }
@@ -966,8 +968,9 @@ impl World {
                 cast_shadows: t.cast_shadows,
                 behavior_graph: t
                     .behavior_graph
-                    .as_ref()
-                    .and_then(|p| self.behavior_uid_of(p)),
+                    .iter()
+                    .filter_map(|p| self.behavior_uid_of(p))
+                    .collect(),
                 script_params: t.script_params.clone(),
             }));
         }

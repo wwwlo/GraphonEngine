@@ -210,7 +210,7 @@ pub(crate) fn inspect_object(
     let mut edits = ObjectEdits::snapshot(obj, session.selected_surface);
     // Предупреждение об объекте с поведением: в Play transform ему пишет
     // скрипт (как прыгуну демо-сцены через behaviors/hopper.geb).
-    let animated = world.playing && obj.behavior_graph.is_some();
+    let animated = world.playing && !obj.behavior_graph.is_empty();
     // Mesh id для гейтов ниже (заём obj отпускается — дальше &mut world).
     let obj_mesh = obj.instance.mesh;
 
@@ -304,15 +304,20 @@ pub(crate) fn inspect_object(
     // Заголовок показываем только при назначенном графе с параметрами
     // (контекстная секция, как вкладки Unigine по выбору).
     if !object_graph_params_live(world, session, active_shader).is_empty() {
-        section_ui(ui, "obj_sg_params", "Свойства шейдера", |ui| {
-            sg_params_section(ui, world, session, &mut edits, active_shader);
-            // Параметры инстанса (SG17c): назначен .gsm — подписью ниже.
-            if world.material_instances.contains_key(&active_shader) {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Инстанс (.gsm)").weak());
-                instance_params_section(ui, world, session, active_shader);
-            }
-        });
+        section_ui(
+            ui,
+            "obj_sg_params",
+            "Свойства шейдера",
+            |ui| {
+                sg_params_section(ui, world, session, &mut edits, active_shader);
+                // Параметры инстанса (SG17c): назначен .gsm — подписью ниже.
+                if world.material_instances.contains_key(&active_shader) {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Инстанс (.gsm)").weak());
+                    instance_params_section(ui, world, session, active_shader);
+                }
+            },
+        );
     }
     section_ui(
         ui,
@@ -398,10 +403,9 @@ pub(crate) fn inspect_object(
 /// по `nla_paths`), поэтому назначения из нод «Играть NLA» тоже видны.
 pub(crate) fn anim_nla_row(ui: &mut egui::Ui, world: &mut World, idx: usize) {
     ui.horizontal(|ui| {
-        ui.label("NLA:")
-            .on_hover_text(
-                "NLA-композиция (.genla): монтаж дорожек играет поверх слоёв клипов аниматора",
-            );
+        ui.label("NLA:").on_hover_text(
+            "NLA-композиция (.genla): монтаж дорожек играет поверх слоёв клипов аниматора",
+        );
         let current: Option<String> = world
             .animators
             .iter()
@@ -746,7 +750,11 @@ pub(crate) fn custom_value_rows_ui(
 /// Тип поверхности (Surface Options у Unity): непрозрачный в GBuffer,
 /// прозрачный — forward-стекло. true — изменено.
 pub(crate) fn surface_type_row_ui(ui: &mut egui::Ui, transparent: &mut bool) -> bool {
-    let mut tag = if *transparent { "Прозрачный" } else { "Непрозрачный" };
+    let mut tag = if *transparent {
+        "Прозрачный"
+    } else {
+        "Непрозрачный"
+    };
     let mut picked = false;
     ui.horizontal(|ui| {
         ui.label("Тип")
@@ -754,8 +762,12 @@ pub(crate) fn surface_type_row_ui(ui: &mut egui::Ui, transparent: &mut bool) -> 
         egui::ComboBox::from_id_salt("surf_type")
             .selected_text(tag)
             .show_ui(ui, |ui| {
-                picked |= ui.selectable_value(&mut tag, "Непрозрачный", "Непрозрачный").changed();
-                picked |= ui.selectable_value(&mut tag, "Прозрачный", "Прозрачный").changed();
+                picked |= ui
+                    .selectable_value(&mut tag, "Непрозрачный", "Непрозрачный")
+                    .changed();
+                picked |= ui
+                    .selectable_value(&mut tag, "Прозрачный", "Прозрачный")
+                    .changed();
             });
     });
     if picked {
@@ -785,7 +797,12 @@ pub(crate) fn alpha_clip_rows_ui(ui: &mut egui::Ui, alpha_cutoff: &mut f32) -> b
             ui.label("Порог")
                 .on_hover_text("пиксели с альфой ниже порога отбраковываются");
             changed |= ui
-                .add(egui::DragValue::new(alpha_cutoff).speed(0.01).min_decimals(2).range(0.0..=1.0))
+                .add(
+                    egui::DragValue::new(alpha_cutoff)
+                        .speed(0.01)
+                        .min_decimals(2)
+                        .range(0.0..=1.0),
+                )
                 .changed();
         });
     }
@@ -805,7 +822,11 @@ pub(crate) fn render_path_rows_ui(
     clip_on: bool,
 ) -> bool {
     let mut dirty = false;
-    let tag = if *forward { "Forward" } else { "Отложенный" };
+    let tag = if *forward {
+        "Forward"
+    } else {
+        "Отложенный"
+    };
     let mut picked = false;
     ui.horizontal(|ui| {
         ui.label("Рендер-путь")
@@ -874,7 +895,10 @@ pub(crate) fn tess_rows_ui(
         // деталь только у ближних мешей.
         ui.separator();
         let mut s2_on = tess.stage2.is_some();
-        if ui.checkbox(&mut s2_on, "Стадия 2 (цепная, ближняя деталь)").changed() {
+        if ui
+            .checkbox(&mut s2_on, "Стадия 2 (цепная, ближняя деталь)")
+            .changed()
+        {
             tess.stage2 = s2_on.then(graphon_render::tess::TessStage2::default);
             dirty = true;
         }
@@ -942,7 +966,12 @@ pub(crate) fn gmat_surface_options_ui(
 ) -> bool {
     let mut dirty = surface_type_row_ui(ui, &mut m.transparent);
     dirty |= alpha_clip_rows_ui(ui, &mut m.alpha_cutoff);
-    dirty |= render_path_rows_ui(ui, &mut m.forward, &mut m.alpha_hashed, m.alpha_cutoff > 0.0);
+    dirty |= render_path_rows_ui(
+        ui,
+        &mut m.forward,
+        &mut m.alpha_hashed,
+        m.alpha_cutoff > 0.0,
+    );
     dirty |= tess_rows_ui(ui, &mut m.tess);
     dirty
 }
@@ -961,12 +990,7 @@ pub(crate) fn gmat_rows_ui(
 
 /// DragValue f32 с фиксированными двумя знаками — строки материала единого
 /// вида (0.60, а не 0.6/0.60 по настроению виджета).
-pub(crate) fn drag_f32_dec(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f32,
-    speed: f64,
-) -> bool {
+pub(crate) fn drag_f32_dec(ui: &mut egui::Ui, label: &str, value: &mut f32, speed: f64) -> bool {
     ui.horizontal(|ui| {
         ui.label(label);
         ui.add(egui::DragValue::new(value).speed(speed).min_decimals(2))
@@ -1086,7 +1110,11 @@ pub(crate) fn save_material_asset(
 /// Секция «Кастомные параметры» (42a): таблицы surface/material/global —
 /// имя, тип, дефолт; правки пишутся в мир одной undo-командой (сливаются).
 /// Смена layout перестраивает варианты шейдеров (extract хэширует layout).
-pub(crate) fn custom_params_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+pub(crate) fn custom_params_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) {
     let before = world.custom_params.clone();
     let mut working = before.clone();
     let mut add_to: Option<usize> = None; // 0=surface, 1=material, 2=global
@@ -1094,10 +1122,7 @@ pub(crate) fn custom_params_section(ui: &mut egui::Ui, world: &mut World, sessio
     for (set, (title, list)) in [
         ("Поверхности (Surface ID)", &mut working.surface),
         ("Материалы (Material ID)", &mut working.material),
-        (
-            "Глобальные (всем графам)",
-            &mut working.global,
-        ),
+        ("Глобальные (всем графам)", &mut working.global),
     ]
     .into_iter()
     .enumerate()
@@ -1178,7 +1203,12 @@ pub(crate) fn custom_params_section(ui: &mut egui::Ui, world: &mut World, sessio
 
 /// Секция «Поверхности» (41d): слоты меша из SURF, статус оверрайда,
 /// выбор поверхности (секции «Материал» ниже правят её), «Снять».
-pub(crate) fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, idx: usize) {
+pub(crate) fn surfaces_section(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    idx: usize,
+) {
     section_ui(ui, "obj_surfaces", "Поверхности", |ui| {
         // Данные поверхностей собираются под заёмом мира (статусы могут
         // звать path_of), рисование и «Снять» — после (мутабельный мир).
@@ -1250,7 +1280,6 @@ pub(crate) fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &m
     });
 }
 
-
 #[cfg(test)]
 mod tess_ui_guard {
     /// Страж видимости строк тесселяции материала (egui-layout-guard):
@@ -1266,32 +1295,31 @@ mod tess_ui_guard {
             ..Default::default()
         });
         let ctx = egui::Context::default();
-        let run =
-            |world: &mut crate::world::World,
-             session: &mut crate::editor::EditorSession,
-             m: &crate::graphon_material::GraphonMaterial|
-             -> Vec<String> {
-                let mut raw = egui::RawInput::default();
-                raw.screen_rect = Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 900.0),
-                ));
-                let mut working = m.clone();
-                let mut full = ctx.run_ui(raw, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        super::gmat_texture_rows_ui(ui, world, session, &mut working);
-                        super::gmat_rows_ui(ui, &mut working);
-                    });
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   m: &crate::graphon_material::GraphonMaterial|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 900.0),
+            ));
+            let mut working = m.clone();
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::gmat_texture_rows_ui(ui, world, session, &mut working);
+                    super::gmat_rows_ui(ui, &mut working);
                 });
-                full.textures_delta.clear();
-                full.shapes
-                    .iter()
-                    .filter_map(|c| match &c.shape {
-                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            };
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
         let texts = run(&mut world, &mut session, &m);
         for needle in [
             "Карта высоты:",
@@ -1393,12 +1421,14 @@ nodes:
         // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
         // со второго; окну — высокий rect, экран выше окна (ловушка №7).
         session.details.docked = false;
-        session
-            .float_rects
-            .insert(crate::editor::WIN_DETAILS.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
-        for needle in ["Параметры поверхности", "Тесселяция", "Карта emissive:"] {
+        for needle in ["Параметры поверхности", "Тесселяция", "Карта emissive:"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропал: {texts:?}"
@@ -1434,7 +1464,10 @@ nodes:
         // Фикстура — точно deferred + срез включён (иначе чекбокс по гейту
         // clip_on не рисуется и страж проверяет пустое).
         assert_eq!(world.instances[0].instance.material.alpha_cutoff, 0.5);
-        assert!(!world.instances[0].instance.material.forward, "deferred-путь");
+        assert!(
+            !world.instances[0].instance.material.forward,
+            "deferred-путь"
+        );
         let mut session = crate::editor::test_session();
         session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
         let ctx = egui::Context::default();
@@ -1479,9 +1512,10 @@ nodes:
         // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
         // со второго; окну — высокий rect (ловушка №7).
         session.details.docked = false;
-        session
-            .float_rects
-            .insert(crate::editor::WIN_DETAILS.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         assert!(
@@ -1495,8 +1529,7 @@ nodes:
     /// inline-«Встроенный PBR» скрыт. Оба варианта: док + плавающее окно.
     #[test]
     fn material_asset_shader_picker_visible_both_variants() {
-        let root =
-            std::env::temp_dir().join(format!("ge_mat_picker_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ge_mat_picker_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("assets/materials")).unwrap();
         let m = crate::graphon_material::GraphonMaterial::new("M");
@@ -1589,9 +1622,10 @@ nodes:
         );
         // Плавающее окно — со второго кадра (sizing-пасс).
         session.details.docked = false;
-        session
-            .float_rects
-            .insert(crate::editor::WIN_DETAILS.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         for needle in ["Шейдер:", "Карты и PBR материала"] {
@@ -1610,8 +1644,7 @@ nodes:
     /// разными кадрами (ловушка egui-combo 9743f8d).
     #[test]
     fn material_asset_shader_pick_saves_to_disk() {
-        let root =
-            std::env::temp_dir().join(format!("ge_mat_pick_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ge_mat_pick_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("assets/materials")).unwrap();
         std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
@@ -1662,39 +1695,36 @@ nodes:
 
         let ctx = egui::Context::default();
         // Кадр с вводом → (тексты, позиции текстов).
-        let mut frame =
-            |world: &mut crate::world::World,
-             session: &mut crate::editor::EditorSession,
-             events: Vec<egui::Event>|
-             -> (Vec<String>, Vec<(String, egui::Pos2)>) {
-                let mut raw = egui::RawInput::default();
-                raw.screen_rect = Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1600.0, 1400.0),
-                ));
-                raw.viewports
-                    .entry(egui::ViewportId::ROOT)
-                    .or_default()
-                    .native_pixels_per_point = Some(1.0);
-                raw.events = events;
-                let mut full = ctx.run_ui(raw, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        crate::details::docked_ui(ui, world, session);
-                    });
+        let mut frame = |world: &mut crate::world::World,
+                         session: &mut crate::editor::EditorSession,
+                         events: Vec<egui::Event>|
+         -> (Vec<String>, Vec<(String, egui::Pos2)>) {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1400.0),
+            ));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::details::docked_ui(ui, world, session);
                 });
-                full.textures_delta.clear();
-                let texts: Vec<(String, egui::Pos2)> = full
-                    .shapes
-                    .iter()
-                    .filter_map(|c| match &c.shape {
-                        egui::epaint::Shape::Text(t) => {
-                            Some((t.galley.job.text.clone(), t.pos))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                (texts.iter().map(|(t, _)| t.clone()).collect(), texts)
-            };
+            });
+            full.textures_delta.clear();
+            let texts: Vec<(String, egui::Pos2)> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos)),
+                    _ => None,
+                })
+                .collect();
+            (texts.iter().map(|(t, _)| t.clone()).collect(), texts)
+        };
         let find_near = |texts: &[(String, egui::Pos2)], row: &str, text: &str| {
             // Текст в строке «Шейдер:» — правее метки на той же строке.
             let anchor = texts
@@ -1704,9 +1734,7 @@ nodes:
                 .unwrap_or_else(|| panic!("нет метки «{row}»"));
             texts
                 .iter()
-                .filter(|(t, p)| {
-                    t == text && p.x > anchor.x && (p.y - anchor.y).abs() < 14.0
-                })
+                .filter(|(t, p)| t == text && p.x > anchor.x && (p.y - anchor.y).abs() < 14.0)
                 .map(|(_, p)| *p)
                 .next()
                 .unwrap_or_else(|| panic!("нет «{text}» правее «{row}»"))

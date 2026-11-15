@@ -163,42 +163,33 @@ impl World {
         // в том же списке (35b): резолв по id камеры ниже.
         let mut bg_loaded: Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)> =
             Vec::new();
-        for o in &scene.objects {
-            let Some(path) = &o.behavior_graph else {
-                continue;
+        // Несколько скриптов на сущность: обходим списки в порядке .ges.
+        let mut push_loaded =
+            |bg: &mut Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)>,
+             owner: u64,
+             paths: &[String],
+             what: &str| {
+                for path in paths {
+                    match crate::behavior_graph::load_asset(path) {
+                        Ok((uid, g)) => {
+                            bg.push((owner, uid, graph_rel_key(path), g));
+                        }
+                        Err(e) => log::warn!("скрипт {what} «{path}»: {e}"),
+                    }
+                }
             };
-            match crate::behavior_graph::load_asset(path) {
-                Ok((uid, g)) => bg_loaded.push((o.id, uid, graph_rel_key(path), g)),
-                Err(e) => log::warn!("скрипт «{path}»: {e}"),
-            }
+        for o in &scene.objects {
+            push_loaded(&mut bg_loaded, o.id, &o.behavior_graph, "");
         }
         for c in &scene.cameras {
-            let Some(path) = &c.behavior_graph else {
-                continue;
-            };
-            match crate::behavior_graph::load_asset(path) {
-                Ok((uid, g)) => bg_loaded.push((c.id, uid, graph_rel_key(path), g)),
-                Err(e) => log::warn!("скрипт камеры «{path}»: {e}"),
-            }
+            push_loaded(&mut bg_loaded, c.id, &c.behavior_graph, "камеры");
         }
         // Скрипты огней и пустышек (анимация света) — тот же список.
         for l in &scene.lights {
-            let Some(path) = &l.behavior_graph else {
-                continue;
-            };
-            match crate::behavior_graph::load_asset(path) {
-                Ok((uid, g)) => bg_loaded.push((l.id, uid, graph_rel_key(path), g)),
-                Err(e) => log::warn!("скрипт огня «{path}»: {e}"),
-            }
+            push_loaded(&mut bg_loaded, l.id, &l.behavior_graph, "огня");
         }
         for g in &scene.groups {
-            let Some(path) = &g.behavior_graph else {
-                continue;
-            };
-            match crate::behavior_graph::load_asset(path) {
-                Ok((uid, graph)) => bg_loaded.push((g.id, uid, graph_rel_key(path), graph)),
-                Err(e) => log::warn!("скрипт пустышки «{path}»: {e}"),
-            }
+            push_loaded(&mut bg_loaded, g.id, &g.behavior_graph, "пустышки");
         }
         // Поворот/масштаб узлов для прямых ссылок (BL2): геометрия в
         // библиотеке локальная и стоит пивотом в нуле, авторская ориентация
@@ -238,8 +229,9 @@ impl World {
                         physics,
                         behavior_graph: bg_loaded
                             .iter()
-                            .find(|(oid, _, _, _)| *oid == id)
-                            .map(|(_, uid, _, _)| *uid),
+                            .filter(|(oid, _, _, _)| *oid == id)
+                            .map(|(_, uid, _, _)| *uid)
+                            .collect(),
                         script_params: scene
                             .objects
                             .iter()
@@ -293,8 +285,9 @@ impl World {
                             // uid из общего списка bg_loaded (как у камер).
                             behavior_graph: bg_loaded
                                 .iter()
-                                .find(|(oid, _, _, _)| *oid == g.id)
-                                .map(|(_, uid, _, _)| *uid),
+                                .filter(|(oid, _, _, _)| *oid == g.id)
+                                .map(|(_, uid, _, _)| *uid)
+                                .collect(),
                             script_params: g.script_params.clone(),
                         }
                     })
@@ -307,8 +300,9 @@ impl World {
                 for c in &mut cams {
                     c.behavior_graph = bg_loaded
                         .iter()
-                        .find(|(oid, _, _, _)| *oid == c.id)
-                        .map(|(_, uid, _, _)| *uid);
+                        .filter(|(oid, _, _, _)| *oid == c.id)
+                        .map(|(_, uid, _, _)| *uid)
+                        .collect();
                 }
                 cams
             },
@@ -479,8 +473,9 @@ impl World {
                 for l in &mut ls {
                     l.behavior_graph = bg_loaded
                         .iter()
-                        .find(|(oid, _, _, _)| *oid == l.id)
-                        .map(|(_, uid, _, _)| *uid);
+                        .filter(|(oid, _, _, _)| *oid == l.id)
+                        .map(|(_, uid, _, _)| *uid)
+                        .collect();
                 }
                 ls
             },

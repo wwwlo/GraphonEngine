@@ -263,7 +263,9 @@ pub(crate) fn drop_payload(
                         let slot = crate::world::EntitySlot::Camera(ci);
                         let before_v = world.get_entity(slot);
                         if let Some(c) = world.cameras.get_mut(ci) {
-                            c.behavior_graph = Some(uid);
+                            if !c.behavior_graph.contains(&uid) {
+                                c.behavior_graph.push(uid);
+                            }
                         }
                         world.touch();
                         if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
@@ -279,7 +281,9 @@ pub(crate) fn drop_payload(
                         let slot = crate::world::EntitySlot::Light(li);
                         let before_v = world.get_entity(slot);
                         if let Some(l) = world.lights.get_mut(li) {
-                            l.behavior_graph = Some(uid);
+                            if !l.behavior_graph.contains(&uid) {
+                                l.behavior_graph.push(uid);
+                            }
                         }
                         world.touch();
                         if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
@@ -295,7 +299,9 @@ pub(crate) fn drop_payload(
                         let slot = crate::world::EntitySlot::Group(gi);
                         let before_v = world.get_entity(slot);
                         if let Some(g) = world.groups.get_mut(gi) {
-                            g.behavior_graph = Some(uid);
+                            if !g.behavior_graph.contains(&uid) {
+                                g.behavior_graph.push(uid);
+                            }
                         }
                         world.touch();
                         if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {

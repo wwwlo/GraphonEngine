@@ -154,7 +154,7 @@ fn main() {
                     physics: None,
                     ragdoll: false,
                     script_params: std::collections::BTreeMap::new(),
-                    behavior_graph: None,
+                    behavior_graph: Vec::new(),
                     enabled: true,
                     instance: graphon_app::world::MeshInstance {
                         lod_override: None,

@@ -120,7 +120,12 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
     let remap = material_remap_of(&source.with_extension("gesp"));
     let material_assets =
         if asset_ids::material_mode_of(&source) == asset_ids::MaterialMode::Extract {
-            material_assets_of(source.parent().unwrap_or_else(|| Path::new(asset_ids::ASSETS_ROOT)), &materials)
+            material_assets_of(
+                source
+                    .parent()
+                    .unwrap_or_else(|| Path::new(asset_ids::ASSETS_ROOT)),
+                &materials,
+            )
         } else {
             BTreeMap::new()
         };
@@ -1411,9 +1416,7 @@ mod tests {
             let _gsf_count = std::fs::read_dir("assets/shader_graphs/functions")
                 .map(|d| {
                     d.flatten()
-                        .filter(|e| {
-                            e.path().extension().and_then(|x| x.to_str()) == Some("gsf")
-                        })
+                        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("gsf"))
                         .count()
                 })
                 .unwrap_or(0);

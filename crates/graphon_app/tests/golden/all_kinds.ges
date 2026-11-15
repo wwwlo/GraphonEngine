@@ -276,7 +276,7 @@ nodes:
       transmission: 0.0
       ior: 1.5
   behavior_graph:
-    path: behaviors/hopper.geb
+  - path: behaviors/hopper.geb
   children:
   - id: 23
     name: Радар прыгуна

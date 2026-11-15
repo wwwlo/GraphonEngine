@@ -568,7 +568,8 @@ nodes:
         session.selected = Some(0);
 
         let texts = frame_texts(&mut world, &mut session, true);
-        for needle in ["Радиус", "Трение", "Упругость", "Убрать физику", "Связи"] {
+        for needle in ["Радиус", "Трение", "Упругость", "Убрать физику", "Связи"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док: «{needle}» пропал из кадра: {texts:?}"
@@ -661,7 +662,7 @@ nodes:
             speed: 6.0,
             sensitivity: 2.2,
             active: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
         });
         let frame_texts = |world: &mut crate::world::World,
@@ -952,7 +953,11 @@ nodes:
 
         // Скин-нода: чекбокс + соседние секции (хвост «LOD» ниже точки).
         let texts = frame_texts(&mut world, &mut session, true);
-        for needle in ["Ragdoll в Play", "физическая кукла из костей скелета", "LOD"] {
+        for needle in [
+            "Ragdoll в Play",
+            "физическая кукла из костей скелета",
+            "LOD",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док: «{needle}» пропал из кадра: {texts:?}"

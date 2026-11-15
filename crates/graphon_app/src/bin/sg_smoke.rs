@@ -537,7 +537,7 @@ fn main() {
             },
             physics: None,
             ragdoll: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
         });

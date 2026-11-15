@@ -86,11 +86,12 @@ pub(crate) enum Command {
         after: u64,
         surfaces_before: BTreeMap<u32, SurfaceMat>,
     },
-    /// Назначение визуального скрипта сущности (23b): None — снят.
+    /// Назначение визуального скрипта сущности (23b): снимок списка
+    /// скриптов (несколько .geb на сущность тикаются по порядку).
     BehaviorAssign {
         idx: usize,
-        before: Option<u64>,
-        after: Option<u64>,
+        before: Vec<u64>,
+        after: Vec<u64>,
     },
     /// Правка шейдер-графа (SG6): снапшоты YAML-текста .gsg по rel-пути.
     ShaderGraph {
@@ -352,9 +353,7 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
         Command::CameraAdd { node, .. } => vec![node.id],
         Command::PostVolumeAdd { node, .. } => vec![node.id],
         Command::FogVolumeAdd { node, .. } => vec![node.id],
-        Command::PrefabStructural { inserts, .. } => {
-            inserts.iter().map(|(_, v)| v.id()).collect()
-        }
+        Command::PrefabStructural { inserts, .. } => inserts.iter().map(|(_, v)| v.id()).collect(),
         Command::Batch { cmds } => cmds.iter().flat_map(spawned_ids).collect(),
         _ => Vec::new(),
     }
@@ -603,12 +602,22 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                 if undo {
                     remove_at(&mut world.fog_volume_nodes, idx, "индекс туманного объёма")?;
                 } else {
-                    insert_at(&mut world.fog_volume_nodes, idx, node, "индекс туманного объёма")?;
+                    insert_at(
+                        &mut world.fog_volume_nodes,
+                        idx,
+                        node,
+                        "индекс туманного объёма",
+                    )?;
                 }
             }
             Command::FogVolumeDelete { idx, ref node } => {
                 if undo {
-                    insert_at(&mut world.fog_volume_nodes, idx, node, "индекс туманного объёма")?;
+                    insert_at(
+                        &mut world.fog_volume_nodes,
+                        idx,
+                        node,
+                        "индекс туманного объёма",
+                    )?;
                 } else {
                     remove_at(&mut world.fog_volume_nodes, idx, "индекс туманного объёма")?;
                 }
@@ -843,7 +852,10 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         } => {
             world.shadows = if undo { *before } else { *after };
         }
-        Command::ProbeVolume { ref before, ref after } => {
+        Command::ProbeVolume {
+            ref before,
+            ref after,
+        } => {
             let entries = if undo { before } else { after };
             world.apply_probe_volume_entries(entries.clone());
         }
@@ -928,9 +940,13 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             }
             world.touch();
         }
-        Command::BehaviorAssign { idx, before, after } => {
+        Command::BehaviorAssign {
+            idx,
+            ref before,
+            ref after,
+        } => {
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
-            slot.behavior_graph = if undo { before } else { after };
+            slot.behavior_graph = if undo { before.clone() } else { after.clone() };
             world.touch();
         }
         Command::PaintStroke {
@@ -1733,12 +1749,7 @@ impl EditorSession {
     }
 
     /// Назначение скрипта с merge подряд идущих правок одной сущности.
-    pub(crate) fn push_behavior_assign(
-        &mut self,
-        idx: usize,
-        before: Option<u64>,
-        after: Option<u64>,
-    ) {
+    pub(crate) fn push_behavior_assign(&mut self, idx: usize, before: Vec<u64>, after: Vec<u64>) {
         self.merge_push(
             |c| matches!(c, Command::BehaviorAssign { idx: last_idx, .. } if *last_idx == idx),
             |c| {
@@ -1746,27 +1757,72 @@ impl EditorSession {
                     after: last_after, ..
                 } = c
                 {
-                    *last_after = after;
+                    *last_after = after.clone();
                 }
             },
-            || Command::BehaviorAssign { idx, before, after },
+            || Command::BehaviorAssign {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
         );
     }
 
-    /// Вешает визуальный скрипт на сущность (uid None — снять).
+    /// Вешает визуальный скрипт на сущность (uid Some — дописать в
+    /// список, None — снять все). Undo — снимок списка целиком.
     pub fn assign_behavior(&mut self, world: &mut World, instance: usize, uid: Option<u64>) {
         let Some(slot) = world.instances.get(instance) else {
             return;
         };
-        let before = slot.behavior_graph;
-        if before == uid {
+        let mut after = slot.behavior_graph.clone();
+        match uid {
+            Some(uid) => {
+                if after.contains(&uid) {
+                    return;
+                }
+                after.push(uid);
+            }
+            None => {
+                if after.is_empty() {
+                    return;
+                }
+                after.clear();
+            }
+        }
+        self.set_behavior_list(world, instance, after);
+    }
+
+    /// Убрать ОДИН скрипт из списка сущности («Снять» в строке секции).
+    pub fn remove_behavior(&mut self, world: &mut World, instance: usize, uid: u64) {
+        let Some(slot) = world.instances.get(instance) else {
+            return;
+        };
+        if !slot.behavior_graph.contains(&uid) {
+            return;
+        }
+        let after: Vec<u64> = slot
+            .behavior_graph
+            .iter()
+            .copied()
+            .filter(|&u| u != uid)
+            .collect();
+        self.set_behavior_list(world, instance, after);
+    }
+
+    /// Замена списка скриптов сущности (undo-команда — снимок списка).
+    pub fn set_behavior_list(&mut self, world: &mut World, instance: usize, after: Vec<u64>) {
+        let Some(slot) = world.instances.get(instance) else {
+            return;
+        };
+        let before = slot.behavior_graph.clone();
+        if before == after {
             return;
         }
         if let Some(slot) = world.instances.get_mut(instance) {
-            slot.behavior_graph = uid;
+            slot.behavior_graph = after.clone();
         }
         world.touch();
-        self.push_behavior_assign(instance, before, uid);
+        self.push_behavior_assign(instance, before, after);
     }
 
     /// Правка шейдер-графа с поглощением цепочки (SG6): последовательные

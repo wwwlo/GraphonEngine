@@ -268,7 +268,7 @@ impl World {
             // перезапись из local стёрла бы движение (хоппер-ветка прежнего
             // hopper_index защищала ровно это). Вне Play скрипт молчит —
             // prev живёт обычной жизнью (драг не оставляет хвост velocity).
-            if !(self.playing && o.behavior_graph.is_some()) {
+            if !(self.playing && !o.behavior_graph.is_empty()) {
                 o.instance.prev_transform = prevs[i];
             }
         }

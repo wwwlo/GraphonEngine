@@ -569,7 +569,7 @@ fn scene_with_camera() -> SceneData {
         projection: crate::scene::CamProjection::Perspective,
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
     });
     s
@@ -753,7 +753,7 @@ fn scene_with_physics() -> SceneData {
         mesh: "cube".into(),
         pos: [0.0, 3.0, 0.0],
         script_params: std::collections::BTreeMap::new(),
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         enabled: true,
         animation: None,
         animation_nla: None,
@@ -906,7 +906,7 @@ fn play_kinematic_walks_and_is_not_clobbered() {
         mesh: "cube".into(),
         pos: [0.0, 1.4, 0.0],
         script_params: std::collections::BTreeMap::new(),
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         enabled: true,
         animation: None,
         animation_nla: None,
@@ -1015,7 +1015,7 @@ fn play_kinematic_walks_and_is_not_clobbered() {
         .iter()
         .position(|o| o.id == 300)
         .expect("ходок");
-    world.instances[idx].behavior_graph = Some(9);
+    world.instances[idx].behavior_graph = vec![9];
 
     world.start_play();
     for _ in 0..60 {
@@ -1050,7 +1050,7 @@ fn play_move_character_faces_movement() {
         mesh: "cube".into(),
         pos: [0.0, 1.4, 0.0],
         script_params: std::collections::BTreeMap::new(),
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         enabled: true,
         animation: None,
         animation_nla: None,
@@ -1146,7 +1146,7 @@ fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
         mesh: "cube".into(),
         pos,
         script_params: std::collections::BTreeMap::new(),
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         enabled: true,
         animation: None,
         animation_nla: None,
@@ -1309,7 +1309,7 @@ fn play_platform_carries_character() {
         .iter()
         .position(|o| o.id == 301)
         .expect("персонаж");
-    world.instances[char_idx].behavior_graph = Some(9);
+    world.instances[char_idx].behavior_graph = vec![9];
     world.start_play();
 
     // Платформа едет по +X по 0.05 за кадр (как pingpong-скрипт).
@@ -1346,7 +1346,7 @@ fn template_graph(name: &str) -> crate::behavior_graph::BehaviorGraph {
 /// Назначить скрипт объекту по индексу (uid 9 — локальный для теста).
 fn assign_script(world: &mut World, idx: usize, g: crate::behavior_graph::BehaviorGraph) {
     world.behavior_graphs.insert(9, g);
-    world.instances[idx].behavior_graph = Some(9);
+    world.instances[idx].behavior_graph = vec![9];
 }
 
 /// rotate.geb: объект крутится в Play (yaw растёт на 90°/с) и стоит в
@@ -1485,7 +1485,7 @@ fn behavior_follow_camera_drives_play_cam() {
         projection: crate::scene::CamProjection::Perspective,
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
     });
     let mut world = World::from_scene(&s);
@@ -1602,7 +1602,7 @@ fn play_manual_look_survives_camera_scripts() {
         projection: crate::scene::CamProjection::Perspective,
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
     });
     let mut world = World::from_scene(&s);
@@ -1815,7 +1815,7 @@ fn camera_cannot_be_parent() {
         projection: crate::scene::CamProjection::Perspective,
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
     });
     let obj_idx = world.index_of_name("Глиняный куб").unwrap();
@@ -1852,7 +1852,7 @@ fn active_camera_selection_and_exclusive_flag() {
         projection: crate::scene::CamProjection::Perspective,
         ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
         active: true,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
     });
     let mut world = World::from_scene(&s);
@@ -2046,7 +2046,7 @@ fn behavior_on_camera_drives_node() {
         },
     ];
     world.behavior_graphs.insert(9, g);
-    world.cameras[0].behavior_graph = Some(9);
+    world.cameras[0].behavior_graph = vec![9];
     world.start_play();
     world.update(1.0 / 60.0);
     let target = world
@@ -2191,7 +2191,7 @@ fn test_play_scene_loads_camera_features() {
     let src = world.play_source_camera().expect("камера есть");
     assert_eq!(src.id, 100, "active из файла побеждает");
     assert!(src.active);
-    assert!(src.behavior_graph.is_some(), "скрипт камеры загружен");
+    assert!(!src.behavior_graph.is_empty(), "скрипт камеры загружен");
     // Вложенная (id 101) — ребёнок игрока (id 40); мировая = игрок × local.
     let cam = world
         .cameras
@@ -2246,7 +2246,7 @@ fn play_events_collision_start() {
         .iter()
         .position(|o| o.id == 200)
         .expect("падающий куб");
-    world.instances[idx].behavior_graph = Some(9);
+    world.instances[idx].behavior_graph = vec![9];
     let id = world.instances[idx].id;
     world.start_play();
     let mut hit = false;
@@ -2287,7 +2287,7 @@ fn start_play_applies_script_params() {
         .iter()
         .position(|o| o.id == 200)
         .expect("падающий куб");
-    world.instances[idx].behavior_graph = Some(9);
+    world.instances[idx].behavior_graph = vec![9];
     world.instances[idx]
         .script_params
         .insert("distance".into(), BgValue::F32(3.5));
@@ -2907,7 +2907,7 @@ fn hierarchy_children_of_hopper_move_with_it() {
     world
         .behavior_graphs
         .insert(uid, crate::behavior_graph::load_geb_str(text).unwrap());
-    world.instances[hopper].behavior_graph = Some(uid);
+    world.instances[hopper].behavior_graph = vec![uid];
     world
         .set_parent(child, Some(world.instances[hopper].id))
         .expect("attach");
@@ -3636,7 +3636,7 @@ fn hopper_geb_matches_moving_cube_trajectory() {
     world
         .behavior_graphs
         .insert(uid, crate::behavior_graph::load_geb_str(text).unwrap());
-    world.instances[hopper].behavior_graph = Some(uid);
+    world.instances[hopper].behavior_graph = vec![uid];
 
     world.start_play();
     let dt = 1.0 / 60.0;
@@ -3709,7 +3709,7 @@ fn play_bg_ticks_scripts() {
         },
     ];
     world.behavior_graphs.insert(7, g);
-    world.instances[0].behavior_graph = Some(7);
+    world.instances[0].behavior_graph = vec![7];
     let before = world.instances[0].instance.transform;
     world.start_play();
     assert_eq!(world.play_bg.len(), 1, "скрипт скомпилирован и назначен");
@@ -3740,7 +3740,7 @@ fn play_bg_move_to_reaches_target() {
         mesh: "cube".into(),
         pos: [1.0, 1.0, 1.0],
         script_params: std::collections::BTreeMap::new(),
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         enabled: true,
         animation: None,
         animation_nla: None,
@@ -3839,7 +3839,7 @@ fn play_bg_move_to_reaches_target() {
         .iter()
         .position(|o| o.name == "Агент")
         .expect("агент в сцене");
-    world.instances[agent].behavior_graph = Some(9);
+    world.instances[agent].behavior_graph = vec![9];
 
     world.start_play();
     let agent_id = world.instances[agent].id;
@@ -3942,7 +3942,7 @@ fn group_hierarchy_attach_and_round_trip() {
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             animation: None,
             animation_nla: None,
@@ -4387,7 +4387,7 @@ fn surface_override_survives_scene_round_trip() {
         },
         physics: None,
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
         enabled: true,
     });
@@ -4499,7 +4499,7 @@ fn extract_splits_sectioned_object_into_surface_snapshots() {
         },
         physics: None,
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
         enabled: true,
     });
@@ -4546,7 +4546,7 @@ fn play_physics_layer_matrix_stacks_or_passes() {
             mesh: "cube".into(),
             pos: [0.0, y, 0.0],
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             animation: None,
             animation_nla: None,

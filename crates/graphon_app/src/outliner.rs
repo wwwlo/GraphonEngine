@@ -229,7 +229,8 @@ fn matches_filter(name: &str, query: &str) -> bool {
 /// Фильтр по тегу: у объекта есть тег под запросом — точный или дочерний
 /// (иерархическая семантика, граница по точке: «ai.enemy» ≠ «ai.enemy2»).
 fn matches_tag_filter(tags: &[String], want: &str) -> bool {
-    tags.iter().any(|t| crate::project::tag_matches(want, t, true))
+    tags.iter()
+        .any(|t| crate::project::tag_matches(want, t, true))
 }
 
 /// Имена всех сущностей по id за один проход: строки дерева читают имена
@@ -285,8 +286,8 @@ fn depth_of(world: &World, id: u64) -> usize {
 /// (предки первыми: репарент родителя раньше ребёнка циклов не плодит),
 /// иначе только его. Чистая функция — тесты гоняют без UI.
 fn moved_ids(world: &World, session: &EditorSession, grabbed: u64) -> Vec<u64> {
-    let in_selection = session.anchor_id(world) == Some(grabbed)
-        || session.extra_selected.contains(&grabbed);
+    let in_selection =
+        session.anchor_id(world) == Some(grabbed) || session.extra_selected.contains(&grabbed);
     if !in_selection {
         return vec![grabbed];
     }
@@ -320,15 +321,7 @@ fn visible_order(
         for &r in roots {
             if session.scene_of_entity(flat[r].id) == Some(handle) {
                 collect_visible(
-                    world,
-                    session,
-                    flat,
-                    children,
-                    r,
-                    names,
-                    query,
-                    searching,
-                    &mut out,
+                    world, session, flat, children, r, names, query, searching, &mut out,
                 );
             }
         }
@@ -366,16 +359,16 @@ fn collect_visible(
             return;
         }
     }
-    let name = names
-        .get(&flat[fi].id)
-        .map_or("", |s| s.as_str());
+    let name = names.get(&flat[fi].id).map_or("", |s| s.as_str());
     if !matches_filter(name, query) {
         return;
     }
     out.push(flat[fi].id);
     if searching || session.outliner.expanded.contains(&flat[fi].id) {
         for &c in &children[fi] {
-            collect_visible(world, session, flat, children, c, names, query, searching, out);
+            collect_visible(
+                world, session, flat, children, c, names, query, searching, out,
+            );
         }
     }
 }
@@ -942,7 +935,10 @@ fn draw_node(
     // kind — Some только у мешей (иконка формы); у листьев — своя иконка.
     // Имя — из карты кадра (тот же источник, что у фильтра visible_order).
     let id = flat[fi].id;
-    let name = names.get(&id).cloned().unwrap_or_else(|| format!("id {id}"));
+    let name = names
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| format!("id {id}"));
     let locked = session.locked.contains(&id);
     let (kind, selected) = match node {
         OutNode::Object(idx) => {
@@ -998,16 +994,14 @@ fn draw_node(
             let v = &world.post_volumes[vi];
             (
                 None,
-                session.selected_post_volume == Some(vi)
-                    || session.extra_selected.contains(&v.id),
+                session.selected_post_volume == Some(vi) || session.extra_selected.contains(&v.id),
             )
         }
         OutNode::FogVolume(vi) => {
             let v = &world.fog_volume_nodes[vi];
             (
                 None,
-                session.selected_fog_volume == Some(vi)
-                    || session.extra_selected.contains(&v.id),
+                session.selected_fog_volume == Some(vi) || session.extra_selected.contains(&v.id),
             )
         }
     };
@@ -1101,10 +1095,7 @@ fn draw_node(
             };
             let label = ui.selectable_label(selected, text);
             // F2 по наведённой строке — переименование (как в Unity).
-            if label.hovered()
-                && ui.input(|i| i.key_pressed(egui::Key::F2))
-                && !world.playing
-            {
+            if label.hovered() && ui.input(|i| i.key_pressed(egui::Key::F2)) && !world.playing {
                 start_rename(world, session, id);
             }
             if !locked && label.clicked() {
@@ -1276,7 +1267,10 @@ fn row_drag_and_menu(
     }
 
     label.context_menu(|ui| {
-        let name = names.get(&id).cloned().unwrap_or_else(|| format!("id {id}"));
+        let name = names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("id {id}"));
         ui.label(egui::RichText::new(format!("«{name}»")).weak());
         ui.separator();
         // Сущность префаб-инстанса (14b): прикрепления запрещены (структуру
@@ -1317,7 +1311,8 @@ fn row_drag_and_menu(
             return;
         }
         // Переименование (F2) — кроме декалей, у них имён нет.
-        if !matches!(node, OutNode::Decal(_)) && ui.button("Переименовать (F2)").clicked() {
+        if !matches!(node, OutNode::Decal(_)) && ui.button("Переименовать (F2)").clicked()
+        {
             start_rename(world, session, id);
             ui.close();
         }
@@ -1397,7 +1392,10 @@ fn row_drag_and_menu(
             ui.close();
         }
         if ui
-            .add_enabled(parent_now.is_some(), egui::Button::new("Открепить (в корень)"))
+            .add_enabled(
+                parent_now.is_some(),
+                egui::Button::new("Открепить (в корень)"),
+            )
             .clicked()
         {
             reparent_many(world, session, &[id], None, names);
@@ -1458,10 +1456,7 @@ fn reparent_many(
     let target_name = parent
         .and_then(|tid| names.get(&tid).cloned())
         .unwrap_or_else(|| "корень".to_string());
-    log::info!(
-        "прикреплено {} узлов к «{target_name}»",
-        edits.len()
-    );
+    log::info!("прикреплено {} узлов к «{target_name}»", edits.len());
     session.push_multi_edit(world, &edits);
 }
 
@@ -1721,7 +1716,7 @@ mod tests {
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             instance: MeshInstance {
                 lod_override: None,
@@ -1889,7 +1884,8 @@ mod tests {
                     })
                     .collect();
             }
-            for needle in ["Демо-сцена фазы 1", "Сцена B", "Мир", "Тег: все"] {
+            for needle in ["Демо-сцена фазы 1", "Сцена B", "Мир", "Тег: все"]
+            {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "док={docked}: «{needle}» пропал из кадра: {texts:?}"
@@ -1897,7 +1893,9 @@ mod tests {
             }
             // Корень демо-сцены (объект) в кадре — дерево не пустое.
             assert!(
-                texts.iter().any(|t| t.contains("Пол") || t.contains("Глиняный")),
+                texts
+                    .iter()
+                    .any(|t| t.contains("Пол") || t.contains("Глиняный")),
                 "док={docked}: объекты дерева не видны: {texts:?}"
             );
         }
@@ -1941,7 +1939,8 @@ mod tests {
                     })
                     .collect();
             }
-            for needle in ["⛶ изоляция", "Фрустумы камер", "Слой: все"] {
+            for needle in ["⛶ изоляция", "Фрустумы камер", "Слой: все"]
+            {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "док={docked}: «{needle}» пропал: {texts:?}"
@@ -1992,15 +1991,7 @@ mod tests {
         let mut session = crate::editor::test_session();
         session.outliner.expanded.extend(ids.iter().copied());
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         assert_eq!(order, ids, "DFS раскрытого дерева = порядок instances");
 
@@ -2008,15 +1999,7 @@ mod tests {
         let mut session = crate::editor::test_session();
         session.outliner.expanded.extend(ids[1..].iter().copied());
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         let mut expect: Vec<u64> = ids.clone();
         expect.retain(|id| *id != ids[1] && *id != ids[2]);
@@ -2026,15 +2009,7 @@ mod tests {
         world.instances[0].name = format!("{} переименован", names[0]);
         let names_map = build_name_map(&world);
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         assert_eq!(order, expect, "раскрытие по id пережило переименование");
 
@@ -2043,15 +2018,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         let q = names[4].to_lowercase();
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            &q,
-            true,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, &q, true,
         );
         assert_eq!(order, vec![ids[4]], "только совпавший узел");
 
@@ -2060,15 +2027,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.layer_filter = Some(7);
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         assert_eq!(order, vec![ids[3]], "только объект слоя 7");
 
@@ -2080,15 +2039,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("ai.enemy".into());
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         assert_eq!(order, vec![ids[4]], "префикс захватил дочерний тег");
 
@@ -2096,15 +2047,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("ai.enemy2".into());
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         assert!(
             order.is_empty(),
@@ -2115,15 +2058,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("player".into());
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         assert_eq!(order, vec![ids[0]], "системный тег фильтрует");
 
@@ -2142,15 +2077,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("boss".into());
         let order = visible_order(
-            &world,
-            &session,
-            &flat,
-            &children,
-            &roots,
-            &handles,
-            &names_map,
-            "",
-            false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
         );
         assert_eq!(order, vec![light_id], "фильтр видит свет с тегом");
     }
@@ -2320,7 +2247,7 @@ mod tests {
             transform: t,
             prev_transform: t,
             tags: Vec::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
         });
         world.recompute_hierarchy();

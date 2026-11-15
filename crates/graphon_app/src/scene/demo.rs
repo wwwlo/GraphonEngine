@@ -29,8 +29,8 @@ impl SceneData {
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
-        forward: false,
-        alpha_hashed: false,
+            forward: false,
+            alpha_hashed: false,
             albedo: [0.7, 0.7, 0.7],
             roughness: 0.9,
             metalness: 0.0,
@@ -52,8 +52,8 @@ impl SceneData {
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
-        forward: false,
-        alpha_hashed: false,
+            forward: false,
+            alpha_hashed: false,
             albedo: [0.78, 0.36, 0.20],
             roughness: 0.5,
             metalness: 0.0,
@@ -75,8 +75,8 @@ impl SceneData {
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
-        forward: false,
-        alpha_hashed: false,
+            forward: false,
+            alpha_hashed: false,
             albedo: [0.18, 0.42, 0.85],
             roughness: 0.55,
             metalness: 0.0,
@@ -98,8 +98,8 @@ impl SceneData {
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
-        forward: false,
-        alpha_hashed: false,
+            forward: false,
+            alpha_hashed: false,
             albedo: [0.95, 0.93, 0.90],
             roughness: 0.22,
             metalness: 1.0,
@@ -121,8 +121,8 @@ impl SceneData {
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
-        forward: false,
-        alpha_hashed: false,
+            forward: false,
+            alpha_hashed: false,
             albedo: [1.0, 0.45, 0.10],
             roughness: 1.0,
             metalness: 0.0,
@@ -145,8 +145,8 @@ impl SceneData {
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
-        forward: false,
-        alpha_hashed: false,
+            forward: false,
+            alpha_hashed: false,
             albedo: [1.0, 1.0, 1.0],
             roughness: 0.05,
             metalness: 0.0,
@@ -190,7 +190,7 @@ impl SceneData {
                 physics: None,
                 ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 enabled: true,
                 animation: None,
                 animation_nla: None,
@@ -420,7 +420,7 @@ impl SceneData {
                 // Аномальные пятна на земле: бирюзовая, ржавая, лиловая +
                 // листва с материалом .gdm (50b: альфа-маска альбедо).
                 SceneDecal {
-        tags: Vec::new(),
+                    tags: Vec::new(),
                     id: 20,
                     parent: None,
                     center: [3.4, 0.03, 2.6],
@@ -432,7 +432,7 @@ impl SceneData {
                     material: None,
                 },
                 SceneDecal {
-        tags: Vec::new(),
+                    tags: Vec::new(),
                     id: 21,
                     parent: None,
                     center: [-3.8, 0.03, 3.1],
@@ -444,7 +444,7 @@ impl SceneData {
                     material: None,
                 },
                 SceneDecal {
-        tags: Vec::new(),
+                    tags: Vec::new(),
                     id: 22,
                     parent: None,
                     center: [0.2, 0.03, -4.4],
@@ -456,7 +456,7 @@ impl SceneData {
                     material: None,
                 },
                 SceneDecal {
-        tags: Vec::new(),
+                    tags: Vec::new(),
                     id: 26,
                     parent: None,
                     center: [-2.6, 0.03, -2.4],
@@ -476,7 +476,7 @@ impl SceneData {
             // процедурные (бинарные ассеты в репо не возим).
             audio: vec![
                 SceneAudioEmitter {
-        tags: Vec::new(),
+                    tags: Vec::new(),
                     id: 23,
                     name: "Радар прыгуна".to_string(),
                     buffer: "procedural:ping".to_string(),
@@ -493,7 +493,7 @@ impl SceneData {
                     occlusion: 0.0,
                 },
                 SceneAudioEmitter {
-        tags: Vec::new(),
+                    tags: Vec::new(),
                     id: 24,
                     name: "Гул запада".to_string(),
                     buffer: "procedural:hum".to_string(),
@@ -529,7 +529,7 @@ impl SceneData {
             // как и звук (procedural). Цвета — HDR: огонь светится, а не
             // «красит» (аддитивный блендинг в HDR LightBuffer).
             particles: vec![SceneParticles {
-            tags: Vec::new(),
+                tags: Vec::new(),
                 id: 25,
                 name: "Костёр".to_string(),
                 parent: None,
@@ -656,7 +656,7 @@ impl SceneData {
             .iter_mut()
             .find(|o| o.name == HOPPER_NAME)
             .expect("прыгун в демо-сцене")
-            .behavior_graph = Some(HOPPER_BEHAVIOR.into());
+            .behavior_graph = vec![HOPPER_BEHAVIOR.into()];
         scene
     }
 }

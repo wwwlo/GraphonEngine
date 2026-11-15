@@ -745,7 +745,7 @@ mod tests {
             },
         ];
         world.behavior_graphs.insert(9, g);
-        world.instances[0].behavior_graph = Some(9);
+        world.instances[0].behavior_graph = vec![9];
 
         world.start_play();
         world.update(1.0 / 60.0);

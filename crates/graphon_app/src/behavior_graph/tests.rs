@@ -1114,7 +1114,7 @@ fn world_with_object() -> (World, u64) {
         local: glam::Mat4::IDENTITY,
         physics: None,
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -2008,7 +2008,7 @@ fn world_with_floor_and_character() -> (World, u64) {
         local: floor_m,
         physics: Some(graphon_physics::BodyParams::default()),
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -2039,7 +2039,7 @@ fn world_with_floor_and_character() -> (World, u64) {
         local: char_m,
         physics: None,
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -2629,7 +2629,7 @@ fn collision_destroys_other() {
         local: glam::Mat4::IDENTITY,
         physics: None,
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -3184,7 +3184,7 @@ fn raycast_node_hits_physics_floor() {
             ..Default::default()
         }),
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -3674,7 +3674,7 @@ fn physics_floor(id: u64) -> crate::world::WorldObject {
             ..Default::default()
         }),
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -3708,7 +3708,7 @@ fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
         local: glam::Mat4::IDENTITY,
         physics: None,
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -3911,7 +3911,7 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
             ..Default::default()
         }),
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -5001,7 +5001,7 @@ fn mesh_collider_hits_exact_geometry() {
             ..Default::default()
         }),
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -5063,7 +5063,7 @@ fn move_character_pins_change_capsule() {
             ..Default::default()
         }),
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -5147,7 +5147,7 @@ fn weapon_leaves_hit_decal() {
             ..Default::default()
         }),
         ragdoll: false,
-        behavior_graph: None,
+        behavior_graph: Vec::new(),
         script_params: BTreeMap::new(),
         enabled: true,
         instance: MeshInstance {
@@ -5213,7 +5213,7 @@ fn light_animation_orbit_and_spawner() {
     let (uid, graph) = load("light_orbit.geb");
     world.behavior_graphs.insert(uid, graph);
     world.lights.push(crate::world::PointLight {
-        behavior_graph: Some(uid),
+        behavior_graph: vec![uid],
         ..Default::default()
     });
     world.start_play();
@@ -5239,7 +5239,7 @@ fn light_animation_orbit_and_spawner() {
     let (uid, graph) = load("light_spawner.geb");
     world.behavior_graphs.insert(uid, graph);
     world.groups.push(crate::world::GroupNode {
-        behavior_graph: Some(uid),
+        behavior_graph: vec![uid],
         ..Default::default()
     });
     world.start_play();

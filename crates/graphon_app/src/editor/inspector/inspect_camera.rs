@@ -26,7 +26,7 @@ pub(crate) fn inspect_camera(
     let mut speed = before.speed;
     let mut sensitivity = before.sensitivity;
     let mut active = before.active;
-    let mut behavior = before.behavior_graph;
+    let mut behavior = before.behavior_graph.clone();
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
@@ -146,10 +146,7 @@ pub(crate) fn inspect_camera(
             .show_ui(ui, |ui| {
                 for (label, kind) in [
                     ("Перспектива", crate::scene::CamProjection::Perspective),
-                    (
-                        "Ортографическая",
-                        crate::scene::CamProjection::Orthographic,
-                    ),
+                    ("Ортографическая", crate::scene::CamProjection::Orthographic),
                 ] {
                     if ui.selectable_label(projection == kind, label).clicked() {
                         new_projection = kind;
@@ -199,67 +196,55 @@ pub(crate) fn inspect_camera(
     let mut dirty_script = false;
     let mut params = before.script_params.clone();
     section_ui(ui, "cam_script", "Скрипт", |ui| {
-        match behavior {
-            None => {
-                ui.label("нет (DnD .geb из браузера)");
-            }
-            Some(uid) => {
-                let path = world
-                    .assets
-                    .path_of(uid)
-                    .unwrap_or("<не в реестре>")
-                    .to_string();
-                ui.label(path);
-                if ui.small_button("Снять").clicked() {
-                    behavior = None;
-                    dirty_script = true;
+        if let Some(super::script_section::BehaviorRowAction::Remove(uid)) =
+            super::script_section::behavior_rows_ui(ui, world, session, &behavior)
+        {
+            behavior.retain(|&u| u != uid);
+            dirty_script = true;
+        }
+        // Оверрайды переменных всех назначенных графов (34d-паттерн; имя
+        // переменной уникально — первый встреченный граф побеждает):
+        // пишутся только отличия от стартовых значений .geb.
+        let mut seen: std::collections::BTreeSet<String> = Default::default();
+        for uid in behavior.clone() {
+            let Some(g) = world.behavior_graphs.get(&uid) else {
+                continue;
+            };
+            for v in &g.vars {
+                if !seen.insert(v.name.clone()) {
+                    continue;
                 }
-                if ui.small_button("Граф…").clicked() {
-                    if let Some(rel) = world.behavior_graph_paths.get(&uid).cloned() {
-                        session.behavior_editing = Some(rel);
-                        session.behavior_editor_open = true;
-                    }
-                }
-                // Оверрайды переменных графа (34d-паттерн): пишутся только
-                // отличия от стартовых значений .geb.
-                if let Some(g) = world.behavior_graphs.get(&uid) {
-                    for v in &g.vars {
-                        let current = params.get(&v.name).cloned().unwrap_or(v.value.clone());
-                        let mut value = current.clone();
-                        ui.horizontal(|ui| {
-                            ui.label(&v.name);
-                            match &mut value {
-                                crate::behavior_graph::BgValue::F32(x) => {
-                                    ui.add(egui::DragValue::new(x).speed(0.05));
-                                }
-                                crate::behavior_graph::BgValue::Vec3(arr) => {
-                                    for c in arr {
-                                        ui.add_sized(
-                                            [64.0, 18.0],
-                                            egui::DragValue::new(c).speed(0.05),
-                                        );
-                                    }
-                                }
-                                crate::behavior_graph::BgValue::Bool(b) => {
-                                    ui.checkbox(b, "");
-                                }
-                                crate::behavior_graph::BgValue::Entity(_) => {
-                                    ui.label("(сущность)");
-                                }
-                                crate::behavior_graph::BgValue::Str(s) => {
-                                    ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(s));
-                                }
+                let current = params.get(&v.name).cloned().unwrap_or(v.value.clone());
+                let mut value = current.clone();
+                ui.horizontal(|ui| {
+                    ui.label(&v.name);
+                    match &mut value {
+                        crate::behavior_graph::BgValue::F32(x) => {
+                            ui.add(egui::DragValue::new(x).speed(0.05));
+                        }
+                        crate::behavior_graph::BgValue::Vec3(arr) => {
+                            for c in arr {
+                                ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
                             }
-                        });
-                        if value != current {
-                            if value == v.value {
-                                params.remove(&v.name);
-                            } else {
-                                params.insert(v.name.clone(), value);
-                            }
-                            dirty_script = true;
+                        }
+                        crate::behavior_graph::BgValue::Bool(b) => {
+                            ui.checkbox(b, "");
+                        }
+                        crate::behavior_graph::BgValue::Entity(_) => {
+                            ui.label("(сущность)");
+                        }
+                        crate::behavior_graph::BgValue::Str(s) => {
+                            ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(s));
                         }
                     }
+                });
+                if value != current {
+                    if value == v.value {
+                        params.remove(&v.name);
+                    } else {
+                        params.insert(v.name.clone(), value);
+                    }
+                    dirty_script = true;
                 }
             }
         }
@@ -267,12 +252,7 @@ pub(crate) fn inspect_camera(
 
     let mut tags = before.tags.clone();
     let tags_dirty = tags_edit_section(ui, world, &mut tags);
-    if !dirty_name
-        && !dirty_transform
-        && !dirty_proj
-        && !dirty_fly
-        && !dirty_script
-        && !tags_dirty
+    if !dirty_name && !dirty_transform && !dirty_proj && !dirty_fly && !dirty_script && !tags_dirty
     {
         return;
     }
@@ -656,11 +636,16 @@ pub(crate) fn inspect_fog_volume(
     }
 
     let mut paste = false;
-    section_ui(ui, "fogvol_transform", "Трансформ (центр сферы)", |ui| {
-        paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, None);
-        dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
-        dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
-    });
+    section_ui(
+        ui,
+        "fogvol_transform",
+        "Трансформ (центр сферы)",
+        |ui| {
+            paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, None);
+            dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+            dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+        },
+    );
     if paste {
         if let Some(cb) = session.transform_clipboard {
             cb.paste_into(&mut pos, &mut rot_deg, None);

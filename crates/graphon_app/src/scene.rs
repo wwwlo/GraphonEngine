@@ -724,7 +724,7 @@ scatter:
             projection: CamProjection::Perspective,
             ortho_size: DEFAULT_CAM_ORTHO_SIZE,
             active: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: std::collections::BTreeMap::new(),
         });
         s
@@ -766,7 +766,7 @@ scatter:
             projection: CamProjection::Perspective,
             ortho_size: DEFAULT_CAM_ORTHO_SIZE,
             active: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: std::collections::BTreeMap::new(),
         });
         let text = scene.to_ges_string(None).unwrap();
@@ -799,7 +799,7 @@ scatter:
             projection: CamProjection::Orthographic,
             ortho_size: 12.5,
             active: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: std::collections::BTreeMap::new(),
         });
         let text = scene.to_ges_string(None).unwrap();
@@ -916,7 +916,7 @@ nodes: []
     fn camera_behavior_round_trips_through_ges() {
         use crate::behavior_graph::BgValue;
         let mut scene = scene_with_camera();
-        scene.cameras[0].behavior_graph = Some("behaviors/follow_player.geb".into());
+        scene.cameras[0].behavior_graph = vec!["behaviors/follow_player.geb".into()];
         scene.cameras[0]
             .script_params
             .insert("offset".into(), BgValue::Vec3([0.0, 2.0, 4.0]));
@@ -934,7 +934,7 @@ nodes: []
         assert_eq!(back_cam.id, scene.cameras[0].id);
         assert_eq!(back_cam.script_params, scene.cameras[0].script_params);
         assert!(back_cam.active);
-        let path = back_cam.behavior_graph.as_deref().unwrap_or_default();
+        let path = back_cam.behavior_graph.first().map(String::as_str).unwrap_or_default();
         assert!(
             path.ends_with("behaviors/follow_player.geb"),
             "ссылка испорчена: {path}"
@@ -1046,7 +1046,7 @@ nodes: []
             "ствол — оружие в руках"
         );
         assert_eq!(
-            barrel.behavior_graph.as_deref(),
+            barrel.behavior_graph.first().map(String::as_str),
             Some("assets/behaviors/shoot.geb"),
             "ствол стреляет (у игрока — только ходьба)"
         );
@@ -1059,7 +1059,7 @@ nodes: []
         let cam = scene.cameras.iter().find(|c| c.name == "Глаза").unwrap();
         assert!(cam.fly && cam.active, "глаза — активная камера Play");
         assert_eq!(
-            cam.behavior_graph.as_deref(),
+            cam.behavior_graph.first().map(String::as_str),
             Some("assets/behaviors/first_person.geb"),
             "камера привязана к голове"
         );
@@ -1091,7 +1091,7 @@ nodes: []
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             animation: None,
             animation_nla: None,
@@ -1236,7 +1236,7 @@ nodes:
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             animation: None,
             animation_nla: None,
@@ -1299,7 +1299,7 @@ nodes:
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             animation: None,
             animation_nla: None,
@@ -1557,7 +1557,7 @@ nodes:
     #[test]
     fn behavior_ref_round_trip_and_patch() {
         let mut s = scene_with_camera();
-        s.objects[1].behavior_graph = Some("behaviors/demo.geb".into());
+        s.objects[1].behavior_graph = vec!["behaviors/demo.geb".into()];
         let text = s.to_ges_string(None).unwrap();
         assert!(text.contains("behaviors/demo.geb"), "ссылка не записана");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
@@ -1565,7 +1565,8 @@ nodes:
         // резолвятся resolve_asset_path при загрузке.
         let path = back.objects[1]
             .behavior_graph
-            .as_deref()
+            .first()
+            .map(String::as_str)
             .unwrap_or_default();
         assert!(
             path.ends_with("behaviors/demo.geb"),
@@ -1576,7 +1577,7 @@ nodes:
         // scene_with_camera() строится на demo() — у прыгуна граф снимаем.
         let mut plain_scene = scene_with_camera();
         for o in &mut plain_scene.objects {
-            o.behavior_graph = None;
+            o.behavior_graph = Vec::new();
         }
         let plain = plain_scene.to_ges_string(None).unwrap();
         assert!(
@@ -1596,8 +1597,8 @@ nodes:
             &AssetRegistry::empty(),
         );
         assert_eq!(
-            s.objects[1].behavior_graph.as_deref(),
-            Some("behaviors/другой.geb")
+            s.objects[1].behavior_graph,
+            vec!["behaviors/другой.geb".to_string()]
         );
         s.apply_patch(
             &GesPatch::Set {
@@ -1607,7 +1608,7 @@ nodes:
             },
             &AssetRegistry::empty(),
         );
-        assert!(s.objects[1].behavior_graph.is_none());
+        assert!(s.objects[1].behavior_graph.is_empty());
     }
 
     /// Параметры скрипта (34d): оверрайд переменных переживает round-trip,
@@ -1616,7 +1617,7 @@ nodes:
     fn script_params_round_trip_and_patch() {
         use crate::behavior_graph::BgValue;
         let mut s = scene_with_camera();
-        s.objects[1].behavior_graph = Some("behaviors/pingpong.geb".into());
+        s.objects[1].behavior_graph = vec!["behaviors/pingpong.geb".into()];
         s.objects[1]
             .script_params
             .insert("distance".into(), BgValue::F32(3.5));
@@ -1637,7 +1638,7 @@ nodes:
         assert_eq!(text, back.to_ges_string(None).unwrap());
         // Без параметров ключ не пишется (даже со скриптом).
         let mut s2 = scene_with_camera();
-        s2.objects[1].behavior_graph = Some("behaviors/demo.geb".into());
+        s2.objects[1].behavior_graph = vec!["behaviors/demo.geb".into()];
         let plain = s2.to_ges_string(None).unwrap();
         assert!(
             !plain.contains("script_params:"),
@@ -2660,7 +2661,9 @@ nodes:
             if let Some(instance) = &node.instance {
                 out.push(instance.source.clone());
             }
-            push_ref(out, &node.behavior_graph);
+            for r in &node.behavior_graph {
+                push_ref(out, &Some(r.clone()));
+            }
             for child in &node.children {
                 collect_node(child, out);
             }
@@ -2727,7 +2730,7 @@ nodes:
                 physics: None,
                 ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 enabled: true,
                 tags: Vec::new(),
                 animation: None,
@@ -3314,7 +3317,7 @@ color_over_lifetime:
                 physics: None,
                 ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
-                behavior_graph: None,
+                behavior_graph: Vec::new(),
                 enabled: true,
                 tags: Vec::new(),
                 animation: None,

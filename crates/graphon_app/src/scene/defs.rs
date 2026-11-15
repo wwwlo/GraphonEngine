@@ -5,6 +5,43 @@
 
 use super::*;
 
+/// Десериализация списка behavior-графов GesNode: одиночная ссылка
+/// (старые .ges) → список из одного, YAML-последовательность → как есть,
+/// null/нет — пусто.
+fn deserialize_bg_refs<'de, D>(de: D) -> Result<Vec<GesRef>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Vec<GesRef>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("ссылка {uid, path} или их список")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+            let r = GesRef::deserialize(serde::de::value::MapAccessDeserializer::new(a))?;
+            Ok(vec![r])
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut a: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(v) = a.next_element::<GesRef>()? {
+                out.push(v);
+            }
+            Ok(out)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+    }
+    de.deserialize_any(V)
+}
+
 /// Сцена по умолчанию (путь относительно CWD; переопределяется
 /// переменной `GRAPHON_SCENE`).
 pub const DEFAULT_SCENE_PATH: &str = "assets/scenes/demo.ges";
@@ -143,9 +180,10 @@ pub struct SceneObject {
     pub physics: Option<GesPhysics>,
     /// Ragdoll (В2-15): в Play скин-нода становится физической куклой.
     pub ragdoll: bool,
-    /// Визуальный скрипт (этап 23b): путь .geb относительно корня ассетов;
-    /// None — скрипта нет. В файле — uid-ссылка (GesRef).
-    pub behavior_graph: Option<String>,
+    /// Визуальные скрипты (этап 23b): пути .geb относительно корня
+    /// ассетов; пусто — скрипта нет. Несколько скриптов на сущность
+    /// тикаются в порядке списка. В файле — uid-ссылки (GesRef).
+    pub behavior_graph: Vec<String>,
     /// Оверрайд стартовых значений переменных скрипта (этап 34d): имя
     /// переменной → значение. Пишутся только отличия от ассета .geb.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
@@ -211,14 +249,16 @@ pub struct SceneGroup {
     pub name: String,
 
     /// Теги геймплея (как у SceneObject).
-    pub tags: Vec<String>,    pub pos: [f32; 3],
+    pub tags: Vec<String>,
+    pub pos: [f32; 3],
     pub rot_x: f32,
     pub rot_y: f32,
     pub rot_z: f32,
     pub scale: [f32; 3],
     pub parent: Option<u64>,
-    /// Визуальный скрипт .geb (путь ассета — как у объектов/камер).
-    pub behavior_graph: Option<String>,
+    /// Визуальные скрипты .geb (пути ассетов — как у объектов; несколько
+    /// на сущность тикаются в порядке списка).
+    pub behavior_graph: Vec<String>,
     /// Параметры скрипта — как у объектов.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
@@ -233,7 +273,8 @@ pub struct SceneCameraNode {
     pub name: String,
 
     /// Теги геймплея (как у SceneObject).
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. В файле
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. В файле
     /// выражается вложенностью ноды (как у объектов).
     pub parent: Option<u64>,
     pub pos: [f32; 3],
@@ -256,8 +297,8 @@ pub struct SceneCameraNode {
     pub ortho_size: f32,
     /// Активная камера Play (35b) — эксклюзивно, как «Main Camera» Unity.
     pub active: bool,
-    /// Визуальный скрипт .geb (путь ассета — как у объектов, 35b).
-    pub behavior_graph: Option<String>,
+    /// Визуальные скрипты .geb (пути ассетов — как у объектов, 35b).
+    pub behavior_graph: Vec<String>,
     /// Параметры скрипта — как у объектов.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
@@ -271,7 +312,8 @@ pub struct ScenePostVolume {
     pub name: String,
 
     /// Теги геймплея (как у SceneObject).
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень.
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень.
     pub parent: Option<u64>,
     pub pos: [f32; 3],
     pub rot_x: f32,
@@ -395,7 +437,8 @@ pub struct SceneLight {
     pub name: String,
 
     /// Теги геймплея (как у SceneObject).
-    pub tags: Vec<String>,    /// Родитель — объект/пустышка (этап 39, вложенность нод в .ges);
+    pub tags: Vec<String>,
+    /// Родитель — объект/пустышка (этап 39, вложенность нод в .ges);
     /// None — корень. pos локальный (у корней = мировой).
     pub parent: Option<u64>,
     pub pos: [f32; 3],
@@ -406,8 +449,9 @@ pub struct SceneLight {
     pub spot: Option<SceneSpot>,
     /// Отбрасывает тени (этап 38a).
     pub cast_shadows: bool,
-    /// Визуальный скрипт .geb (путь ассета — как у объектов/камер).
-    pub behavior_graph: Option<String>,
+    /// Визуальные скрипты .geb (пути ассетов — как у объектов; несколько
+    /// на сущность тикаются в порядке списка).
+    pub behavior_graph: Vec<String>,
     /// Параметры скрипта — как у объектов.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
@@ -467,7 +511,8 @@ pub struct SceneDecal {
     pub id: u64,
 
     /// Теги геймплея (как у SceneObject).
-    pub tags: Vec<String>,    /// Родитель — объект/пустышка (этап 39, вложенность нод); None — корень.
+    pub tags: Vec<String>,
+    /// Родитель — объект/пустышка (этап 39, вложенность нод); None — корень.
     pub parent: Option<u64>,
     pub center: [f32; 3],
     /// Поворот пятна (Эйлер YXZ, радианы) — 39: сохраняется в transform
@@ -489,7 +534,8 @@ pub struct SceneParticles {
     pub name: String,
 
     /// Теги геймплея (как у SceneObject).
-    pub tags: Vec<String>,    /// Родитель — объект/пустышка (этап 39; бывший attach с полным
+    pub tags: Vec<String>,
+    /// Родитель — объект/пустышка (этап 39; бывший attach с полным
     /// локальным трансформом); None — свободная система.
     pub parent: Option<u64>,
     /// Позиция без родителя (мир); с родителем — ЛОКАЛЬНЫЙ offset.
@@ -518,7 +564,8 @@ pub struct SceneAudioEmitter {
     pub name: String,
 
     /// Теги геймплея (как у SceneObject).
-    pub tags: Vec<String>,    pub buffer: String,
+    pub tags: Vec<String>,
+    pub buffer: String,
     /// Шина микшера (имя из project.gproj; пусто — мастер).
     pub bus: String,
     pub parent: Option<u64>,
@@ -751,7 +798,10 @@ pub struct SceneFogSettings {
     #[serde(default, skip_serializing_if = "is_default_fog_sky_mode")]
     pub sky_mode: graphon_render::snapshot::FogSkyMode,
     /// Доля тумана в режиме смешивания (0..1).
-    #[serde(default = "default_fog_sky_blend", skip_serializing_if = "is_default_fog_sky_blend")]
+    #[serde(
+        default = "default_fog_sky_blend",
+        skip_serializing_if = "is_default_fog_sky_blend"
+    )]
     pub sky_blend: f32,
     /// Rel-путь текстуры шума (паттерн sky_env; декод — при загрузке сцены).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -792,9 +842,7 @@ fn default_fog_max_distance() -> f32 {
 fn default_fog_sky_blend() -> f32 {
     0.5
 }
-pub(crate) fn is_default_fog_sky_mode(
-    m: &graphon_render::snapshot::FogSkyMode,
-) -> bool {
+pub(crate) fn is_default_fog_sky_mode(m: &graphon_render::snapshot::FogSkyMode) -> bool {
     *m == graphon_render::snapshot::FogSkyMode::default()
 }
 pub(crate) fn is_default_fog_sky_blend(b: &f32) -> bool {
@@ -1095,9 +1143,14 @@ pub struct GesNode {
     /// остаются без нового ключа.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ragdoll: bool,
-    /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub behavior_graph: Option<GesRef>,
+    /// Визуальные скрипты (23b): uid-ссылки (несколько на сущность;
+    /// старые файлы с одиночной — читаются как список из одного).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_bg_refs"
+    )]
+    pub behavior_graph: Vec<GesRef>,
     /// Оверрайд переменных скрипта на ноде (34d): пишутся только отличия
     /// от стартовых значений ассета.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1157,7 +1210,7 @@ impl GesNode {
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             tags: Vec::new(),
             animation: None,
@@ -1558,7 +1611,10 @@ pub struct GesScatterType {
     pub scale_max: f32,
     #[serde(default, skip_serializing_if = "is_zero3")]
     pub rot_init: [f32; 3],
-    #[serde(default = "default_scatter_rot_range", skip_serializing_if = "is_full_yaw3")]
+    #[serde(
+        default = "default_scatter_rot_range",
+        skip_serializing_if = "is_full_yaw3"
+    )]
     pub rot_range: [f32; 3],
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub align_to_normal: bool,
@@ -1576,7 +1632,10 @@ pub struct GesScatterType {
     pub noise_min: f32,
     #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
     pub noise_max: f32,
-    #[serde(default = "default_scatter_noise_tile", skip_serializing_if = "is_one_f32")]
+    #[serde(
+        default = "default_scatter_noise_tile",
+        skip_serializing_if = "is_one_f32"
+    )]
     pub noise_tile: f32,
     /// Сдвиг по высоте, м (UE Z Offset); 0/0 — без сдвига (легаси-сцены).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
@@ -2111,7 +2170,6 @@ pub(crate) fn is_zero_u(v: &u64) -> bool {
 pub(crate) fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
-
 
 pub(crate) fn is_zero_f(v: &f32) -> bool {
     *v == 0.0

@@ -126,7 +126,7 @@ impl EditorSession {
             let (pos, rot, scale) = decompose_trs(g.transform);
             let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, scale);
             let node = GroupNode {
-            tags: Vec::new(),
+                tags: Vec::new(),
                 id: crate::scene::new_scene_id(),
                 name: g.name.clone(),
                 parent: None,
@@ -134,7 +134,7 @@ impl EditorSession {
                 transform: local,
                 prev_transform: local,
                 // Копия анимированной пустышки несёт свой скрипт.
-                behavior_graph: g.behavior_graph,
+                behavior_graph: g.behavior_graph.clone(),
                 script_params: g.script_params.clone(),
             };
             let new_idx = world.groups.len();
@@ -412,7 +412,7 @@ impl EditorSession {
                         layer: 0,
                         local: transform,
                         physics: obj.physics.map(crate::scene::physics_to_body),
-                        behavior_graph: None,
+                        behavior_graph: Vec::new(),
                         script_params: obj.script_params.clone(),
                         enabled: obj.enabled,
                         instance: MeshInstance {
@@ -470,20 +470,21 @@ impl EditorSession {
                         vec3(g.rot_x, g.rot_y, g.rot_z),
                         vec3(g.scale[0], g.scale[1], g.scale[2]),
                     );
-                    // Скрипт копии — тот же .geb (uid по rel-пути ассета).
-                    let uid = g
+                    // Скрипты копии — те же .geb (uid по rel-пути ассета).
+                    let uids: Vec<u64> = g
                         .behavior_graph
-                        .as_ref()
-                        .and_then(|p| world.load_behavior_graph(p).ok());
+                        .iter()
+                        .filter_map(|p| world.load_behavior_graph(p).ok())
+                        .collect();
                     let node = GroupNode {
-                    tags: Vec::new(),
+                        tags: Vec::new(),
                         id: crate::scene::new_scene_id(),
                         name: format!("{} (копия)", g.name),
                         parent: None,
                         local,
                         transform: local,
                         prev_transform: local,
-                        behavior_graph: uid,
+                        behavior_graph: uids,
                         script_params: g.script_params.clone(),
                     };
                     let idx = world.groups.len();
@@ -498,7 +499,7 @@ impl EditorSession {
                         Vec3::ONE,
                     );
                     let node = CameraNode {
-                    tags: Vec::new(),
+                        tags: Vec::new(),
                         id: crate::scene::new_scene_id(),
                         name: format!("{} (копия)", c.name),
                         // Копия — корневая (как у объектов).
@@ -514,7 +515,7 @@ impl EditorSession {
                         projection: c.projection,
                         ortho_size: c.ortho_size,
                         active: false,
-                        behavior_graph: None,
+                        behavior_graph: Vec::new(),
                         script_params: BTreeMap::new(),
                     };
                     let idx = world.cameras.len();

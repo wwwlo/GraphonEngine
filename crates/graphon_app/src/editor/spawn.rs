@@ -18,14 +18,14 @@ impl EditorSession {
         let pos = Self::ground_target(world, at_px, win);
         self.spawned += 1;
         let node = GroupNode {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: format!("Пустышка {}", self.spawned),
             parent: None,
             local: trs(pos, Vec3::ZERO, Vec3::ONE),
             transform: trs(pos, Vec3::ZERO, Vec3::ONE),
             prev_transform: trs(pos, Vec3::ZERO, Vec3::ONE),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
         };
         let idx = world.groups.len();
@@ -57,7 +57,7 @@ impl EditorSession {
         let pitch = dir.y.clamp(-1.0, 1.0).asin();
         let pose = camera_basis(pos, yaw, pitch);
         let node = CameraNode {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: "Камера".to_string(),
             parent: None,
@@ -74,7 +74,7 @@ impl EditorSession {
             // Новая камера не претендует на Main (правило «первая fly»
             // работает); явная активность — через аутлайнер/инспектор.
             active: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: BTreeMap::new(),
         };
         let idx = world.cameras.len();
@@ -139,10 +139,16 @@ impl EditorSession {
         world.touch();
         self.push(Command::FogVolumeAdd { idx, node });
         self.select_entity_slot(world, EntitySlot::FogVolume(idx));
-        log::info!("туманный объём «{}» создан", world.fog_volume_nodes[idx].name);
+        log::info!(
+            "туманный объём «{}» создан",
+            world.fog_volume_nodes[idx].name
+        );
         self.add_toast(
             crate::toast::Kind::Success,
-            format!("Туманный объём «{}» создан", world.fog_volume_nodes[idx].name),
+            format!(
+                "Туманный объём «{}» создан",
+                world.fog_volume_nodes[idx].name
+            ),
         );
     }
 
@@ -205,7 +211,7 @@ impl EditorSession {
         };
         let local = Mat4::from_translation(pos);
         let light = PointLight {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name,
             parent: None,
@@ -217,7 +223,7 @@ impl EditorSession {
             pulse: 1.0,
             spot,
             cast_shadows: true,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: Default::default(),
         };
         let idx = world.lights.len();
@@ -253,7 +259,7 @@ impl EditorSession {
         let snapshot =
             crate::world::stain_on_surface(pos, normal, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
         let node = crate::world::DecalNode {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             parent: None,
             local: snapshot.model,
@@ -371,7 +377,9 @@ impl EditorSession {
         // Ассет дефолтного материала (Unity Default-Material / UE
         // BasicShapeMaterial): лениво создаётся при первом спавне; правки
         // в инспекторе меняют все дефолтные объекты сразу.
-        let default_asset = source_material.is_none().then(|| default_material_asset(world));
+        let default_asset = source_material
+            .is_none()
+            .then(|| default_material_asset(world));
         // Поверхности (41b): материал каждой секции — полный слот SurfaceMat,
         // все значения хранятся в нём (и у одиночного примитива тоже —
         // inline-материал объекта остаётся сидировкой/фолбэком).
@@ -436,16 +444,11 @@ impl EditorSession {
                         };
                         let resolved = world.resolve_material_asset(uid);
                         crate::world::SurfaceMat {
-                            material: resolved
-                                .as_ref()
-                                .map(|r| r.snapshot())
-                                .unwrap_or(material),
+                            material: resolved.as_ref().map(|r| r.snapshot()).unwrap_or(material),
                             sg_params: std::collections::BTreeMap::new(),
                             material_asset: uid,
                             material_params: std::collections::BTreeMap::new(),
-                            transparent: resolved
-                                .map(|r| r.transparent)
-                                .unwrap_or(src_transparent),
+                            transparent: resolved.map(|r| r.transparent).unwrap_or(src_transparent),
                         }
                     }
                     None => crate::world::SurfaceMat {
@@ -493,7 +496,7 @@ impl EditorSession {
             // Спавн без физики: включается в «Параметрах».
             physics: None,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
         };
         let idx = world.instances.len();
@@ -557,7 +560,7 @@ impl EditorSession {
         self.spawned += 1;
         let local = Mat4::from_translation(on_ground);
         let emitter = AudioEmitter {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: format!("Звук {}", self.spawned),
             buffer: buffer.to_string(),
@@ -613,7 +616,7 @@ impl EditorSession {
         self.spawned += 1;
         let local = Mat4::from_translation(pos);
         let node = ParticlesNode {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: format!("Частицы {}", self.spawned),
             parent: None,
@@ -840,11 +843,12 @@ pub(crate) fn source_material_of_ref(mesh: &str) -> Option<crate::gltf::MeshMate
         // Базовый ключ LOD-группы («#Anomaly_tree_01») в glTF не имя меша:
         // объекты зовутся «<base>_LODk». Точный промах — пробуем LOD0
         // группы (его материал и есть материал группы).
-        Some(n) => found
-            .iter()
-            .find(|mi| mi.mesh == n)
-            .cloned()
-            .or_else(|| found.iter().find(|mi| mi.mesh == format!("{n}_LOD0")).cloned()),
+        Some(n) => found.iter().find(|mi| mi.mesh == n).cloned().or_else(|| {
+            found
+                .iter()
+                .find(|mi| mi.mesh == format!("{n}_LOD0"))
+                .cloned()
+        }),
         None => {
             let mut items = found;
             (items.len() == 1).then(|| items.remove(0))
@@ -875,7 +879,9 @@ fn material_assets_of_mesh_ref(
         return None;
     }
     Some(crate::importer::material_assets_of(
-        resolved.parent().unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT)),
+        resolved
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT)),
         std::slice::from_ref(mi),
     ))
 }
@@ -898,7 +904,9 @@ fn gem_sibling_gmats_in(root: &std::path::Path, mesh: &str) -> Vec<Option<crate:
     let Ok(gem) = graphon_render::gem::read_mesh(&resolved) else {
         return Vec::new();
     };
-    let dir = resolved.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let dir = resolved
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
     gem.surfaces
         .iter()
         .map(|s| {
@@ -1041,10 +1049,9 @@ pub(crate) fn material_snapshot_of_info(
     material.alpha_cutoff = mi.alpha_cutoff;
     material.forward = mi.forward;
     material.alpha_hashed = mi.alpha_hashed;
-    material.texture = mi
-        .texture
-        .as_ref()
-        .map_or(0, |(key, _)| texture_layer_of_libs(textures, textures_data, key, false));
+    material.texture = mi.texture.as_ref().map_or(0, |(key, _)| {
+        texture_layer_of_libs(textures, textures_data, key, false)
+    });
     // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
     material.texture_normal = mi.texture_normal.as_ref().map_or(0, |(key, _)| {
         texture_layer_of_libs(textures, textures_data, key, true)
@@ -1162,8 +1169,7 @@ mod tests {
         }
         // Горизонтальный луч в центр куба (камера как в probe.rs).
         world.set_free_camera(vec3(0.0, 0.85, 5.0), vec3(0.0, 0.85, 0.0));
-        let (p, n) = EditorSession::drop_point(&world, CENTER, WIN)
-            .expect("куб под центром кадра");
+        let (p, n) = EditorSession::drop_point(&world, CENTER, WIN).expect("куб под центром кадра");
         // Куб в демо масштаба 1.6, повёрнут на 0.6 рад: луч по x=0 бьёт
         // в повёрнутую грань local +Z в мировой z ≈ 0.9693.
         assert!((p.z - 0.9693).abs() < 1e-3, "повёрнутая грань куба: {p:?}");
@@ -1288,13 +1294,10 @@ mod tests {
         )
         .unwrap();
         let gm = crate::graphon_material::GraphonMaterial::new("Grass_export_Mat");
-        std::fs::write(
-            "assets/Grass_export_Mat.gmat",
-            gm.to_gmat_string().unwrap(),
-        )
-        .unwrap();
+        std::fs::write("assets/Grass_export_Mat.gmat", gm.to_gmat_string().unwrap()).unwrap();
 
-        let grefs = super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:Grass_export.gem");
+        let grefs =
+            super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:Grass_export.gem");
         assert_eq!(grefs.len(), 2, "по слоту на поверхность");
         let hit = grefs[0].as_ref().expect("sibling-.gmat подхвачен");
         assert_ne!(hit.uid, 0, ".meta выписан, uid на месте");
@@ -1306,8 +1309,13 @@ mod tests {
         assert!(grefs[1].is_none(), "файла рядом нет — дефолт");
 
         // Не-.gem и отсутствующий файл — пусто, без паники.
-        assert!(super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:a.gltf").is_empty());
-        assert!(super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:missing.gem").is_empty());
+        assert!(
+            super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:a.gltf").is_empty()
+        );
+        assert!(
+            super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:missing.gem")
+                .is_empty()
+        );
 
         drop(_restore);
         drop(_guard);
@@ -1327,8 +1335,8 @@ mod tests {
         // был прыгун — теперь ближайший хит это повёрнутая грань куба
         // (мировой z ≈ 0.9693).
         world.set_free_camera(vec3(0.0, 0.85, 5.0), vec3(0.0, 0.85, 0.0));
-        let (p, _) = EditorSession::drop_point(&world, CENTER, WIN)
-            .expect("куб за выключенным прыгуном");
+        let (p, _) =
+            EditorSession::drop_point(&world, CENTER, WIN).expect("куб за выключенным прыгуном");
         assert!((p.z - 0.9693).abs() < 1e-3, "грань куба, не прыгун: {p:?}");
     }
 
@@ -1373,5 +1381,3 @@ mod tests {
         assert!(p == Vec3::ZERO && up.abs_diff_eq(n, 1e-6));
     }
 }
-
-

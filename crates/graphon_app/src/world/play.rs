@@ -745,7 +745,7 @@ impl World {
             local: transform,
             physics,
             script_params: std::collections::BTreeMap::new(),
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             enabled: true,
             instance: MeshInstance {
                 lod_override: None,
@@ -1092,7 +1092,9 @@ impl World {
             plan,
         });
         if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
-            o.behavior_graph = Some(uid);
+            if !o.behavior_graph.contains(&uid) {
+                o.behavior_graph.push(uid);
+            }
         }
         log::info!("play: «{name}» назначен сущности {id}");
         Ok(())
@@ -1382,70 +1384,100 @@ impl World {
         let assigned: Vec<(
             u64,
             bool,
-            Option<u64>,
+            Vec<u64>,
             std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
         )> = self
             .instances
             .iter()
-            .map(|o| (o.id, o.enabled, o.behavior_graph, o.script_params.clone()))
+            .map(|o| {
+                (
+                    o.id,
+                    o.enabled,
+                    o.behavior_graph.clone(),
+                    o.script_params.clone(),
+                )
+            })
             .collect();
         // Скрипты камер (35b): у камер нет enabled — назначенный .geb живёт
         // всегда; поза активной камеры пишется обратно в ноду (write-through).
         let cam_assigned: Vec<(
             u64,
             bool,
-            Option<u64>,
+            Vec<u64>,
             std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
         )> = self
             .cameras
             .iter()
-            .map(|c| (c.id, true, c.behavior_graph, c.script_params.clone()))
+            .map(|c| {
+                (
+                    c.id,
+                    true,
+                    c.behavior_graph.clone(),
+                    c.script_params.clone(),
+                )
+            })
             .collect();
         // Скрипты огней и пустышек (анимация света): enabled нет — живут
         // всегда, как у камер.
         let light_assigned: Vec<(
             u64,
             bool,
-            Option<u64>,
+            Vec<u64>,
             std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
         )> = self
             .lights
             .iter()
-            .map(|l| (l.id, true, l.behavior_graph, l.script_params.clone()))
+            .map(|l| {
+                (
+                    l.id,
+                    true,
+                    l.behavior_graph.clone(),
+                    l.script_params.clone(),
+                )
+            })
             .collect();
         let group_assigned: Vec<(
             u64,
             bool,
-            Option<u64>,
+            Vec<u64>,
             std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
         )> = self
             .groups
             .iter()
-            .map(|g| (g.id, true, g.behavior_graph, g.script_params.clone()))
+            .map(|g| {
+                (
+                    g.id,
+                    true,
+                    g.behavior_graph.clone(),
+                    g.script_params.clone(),
+                )
+            })
             .collect();
-        for (id, enabled, uid, params) in assigned
+        for (id, enabled, uids, params) in assigned
             .into_iter()
             .chain(cam_assigned)
             .chain(light_assigned)
             .chain(group_assigned)
         {
-            let Some(uid) = uid else { continue };
             if !enabled {
                 continue;
             }
-            let Some(plan) = self.bg_plan(uid) else {
-                continue;
-            };
-            let Some(g) = self.behavior_graphs.get(&uid) else {
-                log::warn!("play: скрипт {uid} не загружен (сущность {id})");
-                continue;
-            };
-            self.play_bg.push(PlayBg {
-                entity: id,
-                graph_uid: uid,
-                rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
-                plan,
-            });
+            // Несколько скриптов на сущность — тикаются в порядке списка.
+            for uid in uids {
+                let Some(plan) = self.bg_plan(uid) else {
+                    continue;
+                };
+                let Some(g) = self.behavior_graphs.get(&uid) else {
+                    log::warn!("play: скрипт {uid} не загружен (сущность {id})");
+                    continue;
+                };
+                self.play_bg.push(PlayBg {
+                    entity: id,
+                    graph_uid: uid,
+                    rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
+                    plan,
+                });
+            }
         }
         if !self.play_bg.is_empty() {
             log::info!(
@@ -2508,7 +2540,7 @@ mod physics_children {
                 ..Default::default()
             }),
             ragdoll: false,
-            behavior_graph: None,
+            behavior_graph: Vec::new(),
             script_params: BTreeMap::new(),
             enabled: true,
             instance: MeshInstance {

@@ -187,7 +187,7 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
     }
     // Бейджи скриптов: имя графа, если задано, иначе путь ассета.
     for (i, o) in world.instances.iter().enumerate() {
-        let Some(uid) = o.behavior_graph else {
+        let Some(uid) = o.behavior_graph.first().copied() else {
             continue;
         };
         let name = world
@@ -1245,8 +1245,7 @@ mod tests {
         let meshes = std::sync::Arc::make_mut(&mut world.meshes);
         let mesh = meshes.push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
         world.instances[0].instance.mesh = mesh;
-        world.instances[0].instance.transform =
-            Mat4::from_translation(world.camera_target);
+        world.instances[0].instance.transform = Mat4::from_translation(world.camera_target);
         let mut session = crate::editor::test_session();
         session.selected = Some(0);
         // Кадр с экранным масштабом 150%: как у wint-интеграции —
@@ -1291,7 +1290,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(circles.len(), 1, "одна точка-сустав (корень — крест): {circles:?}");
+        assert_eq!(
+            circles.len(),
+            1,
+            "одна точка-сустав (корень — крест): {circles:?}"
+        );
         assert!(
             (circles[0] - want).length() < 0.05,
             "точка нарисована в {:?}, ожидалось (физ. px / ppp) {:?}",
@@ -1433,7 +1436,7 @@ mod tests {
     #[test]
     fn script_badge_names_graph_or_path() {
         let mut world = World::from_scene(&SceneData::demo());
-        world.instances[0].behavior_graph = Some(77);
+        world.instances[0].behavior_graph = vec![77];
         world
             .behavior_graph_paths
             .insert(77, "behaviors/spin.geb".into());
