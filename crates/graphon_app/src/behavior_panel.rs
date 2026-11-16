@@ -8,7 +8,7 @@
 
 use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
-use graphon_behavior::arrange::ArrangeNode;
+use graphon_behavior::arrange::{ArrangeEdge, ArrangeNode};
 
 use crate::behavior_graph::{
     bg_registry, run_graph_signature, BehaviorGraph, BgEdge, BgNode, BgNodeCategory, BgParamType,
@@ -888,12 +888,42 @@ fn body_ui(
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
         }
+        // Выделенные ноды snarl (box-select/shift-клик) — при ≥2 «Упорядочить»
+        // раскладывает только их. Хоткей — по физической клавише (раскладка).
+        let selected = egui_snarl::ui::get_selected_nodes(
+            ui.make_persistent_id("behavior_graph"),
+            ui.ctx(),
+        );
+        let sel_count = selected.len();
+        let arrange_key = ui.input(|i| {
+            i.modifiers.ctrl
+                && i.modifiers.shift
+                && i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            physical_key: Some(egui::Key::A),
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+        });
         if ui
             .button("Упорядочить")
-            .on_hover_text("Автоматически разложить ноды по слоям (слева направо)")
+            .on_hover_text(if sel_count >= 2 {
+                format!(
+                    "Автоматически разложить выделенные ноды ({sel_count}) по слоям (Ctrl+Shift+A)"
+                )
+            } else {
+                "Автоматически разложить ноды по слоям (слева направо, Ctrl+Shift+A)".to_owned()
+            })
             .clicked()
+            || arrange_key
         {
-            arrange_panel(panel, ui);
+            let subset = (sel_count >= 2)
+                .then(|| selected.iter().map(|id| id.0).collect::<Vec<usize>>());
+            arrange_panel(panel, ui, subset);
             *changed = true;
             *arranged = true;
         }
@@ -1150,42 +1180,162 @@ fn body_ui(
 /// графа была стабильна между кликами).
 const ARRANGE_SEED: u64 = 0x5157_4141_5245_4e47;
 
-/// Раскладка «Упорядочить»: размеры нод (измеренные, fallback — оценка из
-/// спеки) → ядро [`graphon_behavior::arrange`] → позиции в snarl с
-/// сохранением центра масс (вью не «прыгает»). Undo приходит бесплатно
-/// через снапшот-diff кадра (caller ставит `changed`).
-fn arrange_panel(panel: &mut PanelState, ui: &egui::Ui) {
+/// Раскладка «Упорядочить»: размеры/рёбра (с пин-в-пин сдвигами) → ядро
+/// [`graphon_behavior::arrange`] → позиции в snarl. `subset: None` — весь
+/// граф; `Some` — только выбранные ноды (остальные не двигаются), центр
+/// масс подмножества сохраняется. Undo приходит бесплатно через
+/// снапшот-diff кадра (caller ставит `changed`).
+fn arrange_panel(panel: &mut PanelState, ui: &egui::Ui, subset: Option<Vec<usize>>) {
     let sizes = arrange_node_sizes(panel, ui);
-    apply_arrange(panel, sizes);
+    let edges = arrange_edges(panel, ui);
+    apply_arrange(panel, sizes, edges, subset.as_deref());
 }
 
 /// Применить раскладку к панели (тестируемое ядро кнопки — без egui).
-fn apply_arrange(panel: &mut PanelState, sizes: Vec<ArrangeNode>) {
-    let total = sizes.len();
-    if total == 0 {
-        return;
-    }
-    let mean = |pts: &[[f32; 2]]| {
+/// Результат центрируется на прежний центр масс раскладываемого набора.
+fn apply_arrange(
+    panel: &mut PanelState,
+    sizes: Vec<ArrangeNode>,
+    edges: Vec<ArrangeEdge>,
+    subset: Option<&[usize]>,
+) {
+    let mean_of = |pts: &[[f32; 2]]| {
         let mut c = [0f32; 2];
         for p in pts {
             c[0] += p[0];
             c[1] += p[1];
         }
-        [c[0] / total as f32, c[1] / total as f32]
+        [
+            c[0] / pts.len().max(1) as f32,
+            c[1] / pts.len().max(1) as f32,
+        ]
     };
-    let before: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
-    let old_center = mean(&before);
-    let edges: Vec<(u32, u32)> = panel
+    let positions: Vec<[f32; 2]> = panel
+        .snarl
+        .nodes_pos()
+        .map(|(p, _)| [p.x, p.y])
+        .collect();
+    // Рабочий набор: весь граф или подмножество; write_back — пара
+    // (arena-индекс ноды, компактный индекс в раскладке).
+    let (work_sizes, work_edges, write_back): (
+        Vec<ArrangeNode>,
+        Vec<ArrangeEdge>,
+        Vec<(usize, usize)>,
+    ) = match subset {
+        None => (
+            sizes,
+            edges,
+            (0..positions.len()).map(|i| (i, i)).collect(),
+        ),
+        Some(ids) => {
+            if ids.len() < 2 {
+                return;
+            }
+            let remap: std::collections::HashMap<usize, u32> = ids
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| (i, k as u32))
+                .collect();
+            let sub_sizes: Vec<ArrangeNode> = ids.iter().map(|&i| sizes[i]).collect();
+            let sub_edges: Vec<ArrangeEdge> = edges
+                .iter()
+                .filter_map(|e| {
+                    match (
+                        remap.get(&(e.from as usize)),
+                        remap.get(&(e.to as usize)),
+                    ) {
+                        (Some(&a), Some(&b)) => Some(ArrangeEdge {
+                            from: a,
+                            to: b,
+                            shift: e.shift,
+                        }),
+                        _ => None,
+                    }
+                })
+                .collect();
+            (
+                sub_sizes,
+                sub_edges,
+                ids.iter().enumerate().map(|(k, &i)| (i, k)).collect(),
+            )
+        }
+    };
+    if work_sizes.is_empty() {
+        return;
+    }
+    let before: Vec<[f32; 2]> = write_back.iter().map(|&(i, _)| positions[i]).collect();
+    let old_center = mean_of(&before);
+    let out = graphon_behavior::arrange::arrange(&work_sizes, &work_edges, ARRANGE_SEED);
+    let new_center = mean_of(&out);
+    let shift = [old_center[0] - new_center[0], old_center[1] - new_center[1]];
+    let placed: std::collections::HashMap<usize, egui::Pos2> = write_back
+        .iter()
+        .map(|&(arena_i, k)| {
+            (
+                arena_i,
+                egui::pos2(out[k][0] + shift[0], out[k][1] + shift[1]),
+            )
+        })
+        .collect();
+    for (i, node) in panel.snarl.nodes_info_mut().enumerate() {
+        if let Some(&p) = placed.get(&i) {
+            node.pos = p;
+        }
+    }
+}
+
+/// Рёбра для раскладки с пин-в-пин сдвигами: `shift = y` пина-источника
+/// в его ноде − `y` пина-цели в его ноде (локальные координаты) — ребро
+/// ложится горизонтально. Без измеренной геометрии (свежий кадр, свёрнутая
+/// нода) — 0 (выравнивание по верху).
+fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
+    use graphon_behavior::arrange::ArrangeEdge as Ae;
+    let snarl_id = ui.make_persistent_id("behavior_graph");
+    // Тема: header_frame = node_frame (Frame::NONE) → margin нулевой.
+    let spacing_y = ui.spacing().item_spacing.y;
+    // Геометрия ноды из temp-data snarl: (заголовок, ряды входов, ряды выходов).
+    let geom = |idx: usize| -> Option<(f32, egui_snarl::ui::RowHeights, egui_snarl::ui::RowHeights)> {
+        let id = snarl_id.with(("snarl-node", egui_snarl::NodeId(idx)));
+        egui_snarl::ui::stored_node_rows(ui.ctx(), id)
+    };
+    // Локальный Y пина: заголовок + spacing + сумма внешних высот рядов до
+    // пина + половина его ряда. Внешняя высота ряда в Coil (дефолт
+    // node_layout панели) — max(in[k], out[k]).
+    let pin_y = |idx: usize, pin: usize, is_output: bool, open: bool| -> Option<f32> {
+        if !open {
+            return None;
+        }
+        let (header, in_rows, out_rows) = geom(idx)?;
+        let row_outer = |k: usize| -> f32 {
+            in_rows.get(k).copied().unwrap_or(0.0).max(out_rows.get(k).copied().unwrap_or(0.0))
+        };
+        let _ = is_output;
+        let mut y = header + spacing_y;
+        for k in 0..pin {
+            y += row_outer(k);
+        }
+        Some(y + row_outer(pin) / 2.0)
+    };
+    let open: Vec<bool> = panel.snarl.nodes_info().map(|n| n.open).collect();
+    let is_open = |i: usize| open.get(i).copied().unwrap_or(true);
+    panel
         .snarl
         .wires()
-        .map(|(f, t)| (f.node.0 as u32, t.node.0 as u32))
-        .collect();
-    let mut out = graphon_behavior::arrange::arrange(&sizes, &edges, ARRANGE_SEED);
-    let new_center = mean(&out);
-    let shift = [old_center[0] - new_center[0], old_center[1] - new_center[1]];
-    for (node, o) in panel.snarl.nodes_info_mut().zip(out.iter_mut()) {
-        node.pos = egui::pos2(o[0] + shift[0], o[1] + shift[1]);
-    }
+        .map(|(f, t)| {
+            let (fi, ti) = (f.node.0, t.node.0);
+            let from_y = pin_y(fi, f.output, true, is_open(fi));
+            let to_y = pin_y(ti, t.input, false, is_open(ti));
+            let shift = match (from_y, to_y) {
+                (Some(a), Some(b)) => a - b,
+                _ => 0.0,
+            };
+            Ae {
+                from: fi as u32,
+                to: ti as u32,
+                shift,
+            }
+        })
+        .collect()
 }
 
 /// Размеры нод для раскладки: измеренные из temp-data snarl (тот же
@@ -1506,7 +1656,16 @@ mod tests {
             .nodes_pos()
             .map(|(_, n)| estimate_node_size(&panel, n))
             .collect();
-        apply_arrange(&mut panel, sizes);
+        let edges: Vec<ArrangeEdge> = panel
+            .snarl
+            .wires()
+            .map(|(f, t)| ArrangeEdge {
+                from: f.node.0 as u32,
+                to: t.node.0 as u32,
+                shift: 0.0,
+            })
+            .collect();
+        apply_arrange(&mut panel, sizes, edges, None);
         let after: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
         assert_ne!(before, after, "позиции должны измениться");
         // Exec-цепочка 1→2→3 (арена 0,1,2) растёт по X.
@@ -1527,6 +1686,155 @@ mod tests {
         assert!(
             (cb[0] - ca[0]).abs() < 1e-3 && (cb[1] - ca[1]).abs() < 1e-3,
             "центр масс сдвинулся: {cb:?} -> {ca:?}"
+        );
+    }
+
+    /// Раскладка выделенного подмножества: двигаются только выбранные
+    /// ноды (связи внутри подмножества сохраняются), остальные стоят.
+    #[test]
+    fn arrange_selected_subset_moves_only_subset() {
+        let mut g = BehaviorGraph::new("выделение");
+        g.nodes = vec![
+            node_from_kind(BgNodeKind::OnStart, 1, [0.0, 0.0]),
+            node_from_kind(BgNodeKind::Delay { seconds: 0.1 }, 2, [500.0, 400.0]),
+            node_from_kind(BgNodeKind::Rotate, 3, [-300.0, 200.0]),
+            node_from_kind(BgNodeKind::Delay { seconds: 0.2 }, 4, [700.0, -500.0]),
+        ];
+        g.edges = vec![
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 4,
+                to_port: 0,
+            },
+        ];
+        let mut panel = PanelState::default();
+        panel.load_from(g, "");
+        let sizes: Vec<ArrangeNode> = panel
+            .snarl
+            .nodes_pos()
+            .map(|(_, n)| estimate_node_size(&panel, n))
+            .collect();
+        let edges: Vec<ArrangeEdge> = panel
+            .snarl
+            .wires()
+            .map(|(f, t)| ArrangeEdge {
+                from: f.node.0 as u32,
+                to: t.node.0 as u32,
+                shift: 0.0,
+            })
+            .collect();
+        let before: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
+        // Выделены ноды id 2 и 3 (арена 1 и 2); ребро 2→3 внутри подмножества.
+        apply_arrange(&mut panel, sizes, edges, Some(&[1, 2]));
+        let after: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
+        assert_eq!(before[0], after[0], "невыделенная нода (арена 0) сдвинулась");
+        assert_eq!(before[3], after[3], "невыделенная нода (арена 3) сдвинулась");
+        assert_ne!(before[1], after[1], "выделенная нода не переехала");
+        assert_ne!(before[2], after[2], "выделенная нода не переехала");
+        assert!(
+            after[2][0] > after[1][0],
+            "ребро внутри подмножества должно расти по X: {after:?}"
+        );
+    }
+
+    /// Ctrl+Shift+A в панели зовёт раскладку (физическая клавиша —
+    /// раскладка-независимо).
+    #[test]
+    fn arrange_hotkey_ctrl_shift_a() {
+        let mut session = crate::editor::test_session();
+        session.behavior_editor_open = true;
+        session.behavior_editor_docked = true;
+        session.behavior_editing = Some(String::new());
+        session.behavior_panel.loaded = Some(String::new());
+        let mut g = BehaviorGraph::new("хоткей");
+        g.nodes = vec![
+            node_from_kind(BgNodeKind::OnStart, 1, [900.0, 500.0]),
+            node_from_kind(BgNodeKind::Delay { seconds: 0.1 }, 2, [-400.0, 300.0]),
+            node_from_kind(BgNodeKind::Rotate, 3, [50.0, -800.0]),
+        ];
+        g.edges = vec![
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+        ];
+        session.behavior_panel.load_from(g, "");
+        let before: Vec<[f32; 2]> = session
+            .behavior_panel
+            .snarl
+            .nodes_pos()
+            .map(|(p, _)| [p.x, p.y])
+            .collect();
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let bindings = crate::input_map::InputBindings::new();
+        // Прогрев (снапшоты/размеры), затем кадр с хоткеем.
+        for pass in 0..2 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            if pass == 1 {
+                // egui держит модификаторы в InputState ТОЛЬКО из
+                // ModifiersChanged (как шлёт egui-winit) — Key-событие
+                // модификаторы не меняет.
+                raw.events.push(egui::Event::ModifiersChanged(egui::Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                }));
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        shift: true,
+                        ..Default::default()
+                    },
+                });
+            }
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::docked_ui(ui, &mut world, &mut session, &bindings);
+                });
+            });
+            full.textures_delta.clear();
+        }
+        let after: Vec<[f32; 2]> = session
+            .behavior_panel
+            .snarl
+            .nodes_pos()
+            .map(|(p, _)| [p.x, p.y])
+            .collect();
+        assert_ne!(before, after, "Ctrl+Shift+A не применил раскладку");
+        assert!(
+            after[0][0] < after[1][0] && after[1][0] < after[2][0],
+            "слои должны расти слева направо: {after:?}"
         );
     }
 
@@ -1560,12 +1868,16 @@ mod tests {
                 .enumerate()
                 .map(|(i, n)| (n.id, i as u32))
                 .collect();
-            let edges: Vec<(u32, u32)> = g
+            let edges: Vec<ArrangeEdge> = g
                 .edges
                 .iter()
                 .filter_map(|e| {
                     match (index.get(&e.from_node), index.get(&e.to_node)) {
-                        (Some(&a), Some(&b)) => Some((a, b)),
+                        (Some(&a), Some(&b)) => Some(ArrangeEdge {
+                            from: a,
+                            to: b,
+                            shift: 0.0,
+                        }),
                         _ => None,
                     }
                 })
@@ -1582,6 +1894,123 @@ mod tests {
             count += 1;
         }
         assert!(count > 0, "ни одного .geb в behaviors");
+    }
+
+    /// Страж качества раскладки: на fps_controller.geb (самый большой
+    /// граф проекта) число пересечений и суммарная вертикальная длина
+    /// рёбер не хуже записанного базлайна (храповик: значения обновлять
+    /// осознанно, при улучшении алгоритма).
+    #[test]
+    fn arrange_quality_baseline_fps_controller() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/behaviors/fps_controller.geb"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let g = crate::behavior_graph::load_geb_str(&text).unwrap();
+        let index: std::collections::HashMap<u64, u32> = g
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id, i as u32))
+            .collect();
+        let sizes: Vec<ArrangeNode> = g
+            .nodes
+            .iter()
+            .map(|_| ArrangeNode {
+                width: 150.0,
+                height: 60.0,
+            })
+            .collect();
+        let edges: Vec<ArrangeEdge> = g
+            .edges
+            .iter()
+            .filter_map(|e| match (index.get(&e.from_node), index.get(&e.to_node)) {
+                (Some(&a), Some(&b)) => Some(ArrangeEdge {
+                    from: a,
+                    to: b,
+                    shift: 0.0,
+                }),
+                _ => None,
+            })
+            .collect();
+        let pos = graphon_behavior::arrange::arrange(&sizes, &edges, 1);
+        // Столбец = общий центр X (x + width/2 одинаков внутри слоя).
+        let col = |i: usize| ((pos[i][0] + sizes[i].width / 2.0) * 2.0).round() as i64;
+        let mut order: Vec<u32> = (0..pos.len() as u32).collect();
+        order.sort_by(|&a, &b| {
+            col(a as usize)
+                .cmp(&col(b as usize))
+                .then(pos[a as usize][1].partial_cmp(&pos[b as usize][1]).unwrap())
+        });
+        let rank_of: std::collections::HashMap<u32, i64> = {
+            // Ранг = индекс уникального ключа столбца.
+            let mut keys: Vec<i64> = order.iter().map(|&i| col(i as usize)).collect();
+            keys.dedup();
+            order
+                .iter()
+                .map(|&i| (i, keys.iter().position(|&k| k == col(i as usize)).unwrap() as i64))
+                .collect()
+        };
+        let mut pos_in_col: std::collections::HashMap<u32, usize> =
+            std::collections::HashMap::new();
+        {
+            let mut by_col: std::collections::HashMap<i64, Vec<u32>> =
+                std::collections::HashMap::new();
+            for &i in &order {
+                by_col.entry(col(i as usize)).or_default().push(i);
+            }
+            for (_, mut nodes) in by_col {
+                nodes.sort_by(|&a, &b| {
+                    pos[a as usize][1].partial_cmp(&pos[b as usize][1]).unwrap()
+                });
+                for (k, i) in nodes.iter().enumerate() {
+                    pos_in_col.insert(*i, k);
+                }
+            }
+        }
+        // Пересечения: BIT-скан по пара соседних слоёв.
+        let mut crossings = 0u64;
+        let max_rank = rank_of.values().copied().max().unwrap_or(0);
+        for r in 0..max_rank {
+            let mut pairs: Vec<(usize, usize)> = edges
+                .iter()
+                .filter(|e| rank_of[&e.from] == r && rank_of[&e.to] == r + 1)
+                .map(|e| (pos_in_col[&e.from], pos_in_col[&e.to]))
+                .collect();
+            pairs.sort_unstable();
+            let width = pairs.iter().map(|&(_, b)| b).max().unwrap_or(0) + 1;
+            let mut bit = vec![0u64; width + 1];
+            for (_, pv) in pairs.iter().rev() {
+                let mut j = *pv;
+                while j > 0 {
+                    crossings += bit[j];
+                    j -= j & j.wrapping_neg();
+                }
+                j = *pv + 1;
+                while j < bit.len() {
+                    bit[j] += 1;
+                    j += j & j.wrapping_neg();
+                }
+            }
+        }
+        // Суммарная вертикальная длина рёбер.
+        let dy: f64 = edges
+            .iter()
+            .map(|e| (pos[e.from as usize][1] - pos[e.to as usize][1]).abs() as f64)
+            .sum();
+        eprintln!("fps_controller.geb arrange: crossings={crossings} dy={dy}");
+        // БАЗЛАЙН v2 (записан при вводе посадки пин-в-пин + transpose,
+        // равные условные размеры 150×60): обновлять только при
+        // осознанном улучшении алгоритма.
+        assert!(
+            crossings <= 18,
+            "пересечений {crossings} > базлайна 18 (регресс раскладки)"
+        );
+        assert!(
+            dy <= 3276.0,
+            "Σ|Δy| {dy} > базлайна 3276 (регресс раскладки)"
+        );
     }
 
     /// Кнопка «Упорядочить» в тулбаре панели видна — и в доке, и в

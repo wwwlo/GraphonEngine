@@ -23,6 +23,17 @@ pub struct ArrangeNode {
     pub height: f32,
 }
 
+/// Ребро для раскладки. `shift` — желаемый сдвиг цели относительно
+/// источника по Y (`y(to) = y(from) + shift`): посадка «пин в пин»
+/// (shift = y пина-источника в его ноде − y пина-цели в его ноде), 0 —
+/// выравнивание по верху нод.
+#[derive(Clone, Copy, Debug)]
+pub struct ArrangeEdge {
+    pub from: u32,
+    pub to: u32,
+    pub shift: f32,
+}
+
 /// Базовый зазор между слоями по X.
 const GAP_X: f32 = 56.0;
 /// Базовый зазор между нодами внутри слоя по Y.
@@ -35,7 +46,7 @@ const SIMPLEX_BASE_ITERS: usize = 50;
 /// Расставить ноды: вернуть новые позиции `[x, y]` (левый верхний угол),
 /// индекс в результате = индексу во входном срезе. Детерминировано при
 /// фиксированном `seed`.
-pub fn arrange(nodes: &[ArrangeNode], edges: &[(u32, u32)], seed: u64) -> Vec<[f32; 2]> {
+pub fn arrange(nodes: &[ArrangeNode], edges: &[ArrangeEdge], seed: u64) -> Vec<[f32; 2]> {
     let n = nodes.len();
     if n == 0 {
         return Vec::new();
@@ -44,18 +55,19 @@ pub fn arrange(nodes: &[ArrangeNode], edges: &[(u32, u32)], seed: u64) -> Vec<[f
     // 0. Слияние параллельных рёбер (вес = кратность), отсев петель.
     let mut merged: HashMap<(u32, u32), usize> = HashMap::new();
     let mut list: Vec<Edge> = Vec::new();
-    for &(a, b) in edges {
-        if a == b || a as usize >= n || b as usize >= n {
+    for e in edges {
+        if e.from == e.to || e.from as usize >= n || e.to as usize >= n {
             continue;
         }
-        match merged.get(&(a, b)) {
+        match merged.get(&(e.from, e.to)) {
             Some(&i) => list[i].weight += 1,
             None => {
-                merged.insert((a, b), list.len());
+                merged.insert((e.from, e.to), list.len());
                 list.push(Edge {
-                    from: a as usize,
-                    to: b as usize,
+                    from: e.from as usize,
+                    to: e.to as usize,
                     weight: 1,
+                    shift: e.shift,
                 });
             }
         }
@@ -109,6 +121,8 @@ struct Edge {
     from: usize,
     to: usize,
     weight: u32,
+    /// Желаемый сдвиг to относительно from по Y (пин-в-пин посадка).
+    shift: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +526,7 @@ fn build_layers(
     nodes: &[ArrangeNode],
     edges: &[Edge],
     ranks: &[i32],
-) -> (Vec<LNode>, Vec<(usize, usize)>, Vec<Vec<usize>>) {
+) -> (Vec<LNode>, Vec<(usize, usize, f32)>, Vec<Vec<usize>>) {
     let mut lnodes: Vec<LNode> = nodes
         .iter()
         .enumerate()
@@ -523,7 +537,9 @@ fn build_layers(
             real: Some(i),
         })
         .collect();
-    let mut ledges: Vec<(usize, usize)> = Vec::new();
+    // (from, to, shift): y(to) = y(from) + shift. Дамми-цепочка делит
+    // суммарный shift поровну между звеньями — итоговый сдвиг сохраняется.
+    let mut ledges: Vec<(usize, usize, f32)> = Vec::new();
     for e in edges {
         let gap = (ranks[e.to] - ranks[e.from]) as usize;
         // gap < 1 недостижим при корректном симплексе (ранги feasible);
@@ -532,8 +548,9 @@ fn build_layers(
             continue;
         }
         if gap == 1 {
-            ledges.push((e.from, e.to));
+            ledges.push((e.from, e.to, e.shift));
         } else {
+            let step = e.shift / gap as f32;
             let mut prev = e.from;
             for r in 1..gap {
                 let id = lnodes.len();
@@ -543,10 +560,10 @@ fn build_layers(
                     height: 0.0,
                     real: None,
                 });
-                ledges.push((prev, id));
+                ledges.push((prev, id, step));
                 prev = id;
             }
-            ledges.push((prev, e.to));
+            ledges.push((prev, e.to, step));
         }
     }
     let max_rank = ranks.iter().copied().max().unwrap_or(0);
@@ -564,7 +581,7 @@ fn build_layers(
 
 fn order_layers(
     layers: &[Vec<usize>],
-    ledges: &[(usize, usize)],
+    ledges: &[(usize, usize, f32)],
     seed: u64,
 ) -> Vec<usize> {
     let total = layers.iter().map(Vec::len).sum();
@@ -579,7 +596,7 @@ fn order_layers(
     };
     let mut adj = vec![Vec::<usize>::new(); total];
     let mut radj = vec![Vec::<usize>::new(); total];
-    for &(u, v) in ledges {
+    for &(u, v, _) in ledges {
         adj[u].push(v);
         radj[v].push(u);
     }
@@ -596,9 +613,10 @@ fn order_layers(
     let mut best = crossing_count(layers, &pos, ledges, &layer_of);
     for it in 0..SWEEP_ITERATIONS {
         let forward = it % 2 == 0;
-        sweep(
-            forward, layers, &mut pos, &adj, &radj, &mut rng,
-        );
+        sweep(forward, layers, &mut pos, &adj, &radj, &mut rng);
+        // Докручиваем локальным transpose — свипы сходятся к оптимуму,
+        // который соседняя перестановка ещё улучшает.
+        transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
         let c = crossing_count(layers, &pos, ledges, &layer_of);
         if c < best {
             best = c;
@@ -608,7 +626,89 @@ fn order_layers(
             break;
         }
     }
+    // Финальный transpose на лучшем порядке.
+    pos = best_pos.clone();
+    transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
+    if crossing_count(layers, &pos, ledges, &layer_of) < best {
+        best_pos = pos;
+    }
     best_pos
+}
+
+/// Локальные соседние перестановки в слоях: меняем пару соседей, если это
+/// уменьшает число пересечений их рёбер с обоими соседними слоями.
+fn transpose(
+    layers: &[Vec<usize>],
+    pos: &mut [usize],
+    ledges: &[(usize, usize, f32)],
+    layer_of: &[usize],
+    adj: &[Vec<usize>],
+    radj: &[Vec<usize>],
+) {
+    let _ = ledges;
+    for _ in 0..2 {
+        let mut improved = false;
+        for li in 0..layers.len() {
+            if layers[li].len() < 2 {
+                continue;
+            }
+            let mut ordered: Vec<usize> = layers[li].to_vec();
+            ordered.sort_by_key(|&v| pos[v]);
+            for w in 0..ordered.len() - 1 {
+                let (a, b) = (ordered[w], ordered[w + 1]);
+                let cur = pair_layer_crossings(a, b, layers, layer_of, adj, radj, pos);
+                let swapped = pair_layer_crossings(b, a, layers, layer_of, adj, radj, pos);
+                if swapped < cur {
+                    pos.swap(a, b);
+                    ordered.swap(w, w + 1);
+                    improved = true;
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+}
+
+/// Число пересечений рёбер `first` против рёбер `second` с соседними
+/// слоями (`first` слева от `second` в своём слое).
+fn pair_layer_crossings(
+    first: usize,
+    second: usize,
+    layers: &[Vec<usize>],
+    layer_of: &[usize],
+    adj: &[Vec<usize>],
+    radj: &[Vec<usize>],
+    pos: &[usize],
+) -> u64 {
+    let mut total = 0u64;
+    let li = layer_of[first];
+    for nl in [li.wrapping_sub(1), li + 1] {
+        if nl == li || nl >= layers.len() {
+            continue;
+        }
+        let mut pa = Vec::new();
+        let mut pb = Vec::new();
+        for &v in adj[first].iter().chain(radj[first].iter()) {
+            if layer_of[v] == nl {
+                pa.push(pos[v]);
+            }
+        }
+        for &v in adj[second].iter().chain(radj[second].iter()) {
+            if layer_of[v] == nl {
+                pb.push(pos[v]);
+            }
+        }
+        for &x in &pa {
+            for &y in &pb {
+                if x > y {
+                    total += 1;
+                }
+            }
+        }
+    }
+    total
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -702,15 +802,15 @@ fn interpolate_unknowns(keys: &mut [(usize, f64)]) {
 fn crossing_count(
     layers: &[Vec<usize>],
     pos: &[usize],
-    ledges: &[(usize, usize)],
+    ledges: &[(usize, usize, f32)],
     layer_of: &[usize],
 ) -> u64 {
     let mut total = 0u64;
     for i in 0..layers.len().saturating_sub(1) {
         let mut pairs: Vec<(usize, usize)> = ledges
             .iter()
-            .filter(|&&(u, v)| layer_of[u] == i && layer_of[v] == i + 1)
-            .map(|&(u, v)| (pos[u], pos[v]))
+            .filter(|&&(u, v, _)| layer_of[u] == i && layer_of[v] == i + 1)
+            .map(|&(u, v, _)| (pos[u], pos[v]))
             .collect();
         pairs.sort_unstable();
         // Число инверсий вторых координат = число пересечений.
@@ -735,8 +835,10 @@ fn crossing_count(
 // ---------------------------------------------------------------------------
 // Y: вертикальная компактификация Brandes–Köpf — выравнивание узла с
 // медианным соседом соседнего слоя в блоки; блоки ставятся вплотную снизу
-// (down) или сверху (up) с разделением GAP_Y. Возвращает (y, суммарный
-// |Δy| по рёбрам) — метрика выбора лучшего из 4 вариантов.
+// (down) или сверху (up) с разделением GAP_Y. Внутри блока участники
+// сдвинуты на offset[v] (посадка «пин в пин»: y(v) = y(root) + offset[v],
+// ребро (u→v, shift) хочет y(v) = y(u) + shift). Возвращает (y, метрика
+// Σ|y(u)+shift−y(v)|) — метрика выбора лучшего из 4 вариантов.
 // ---------------------------------------------------------------------------
 
 fn find_root(root: &[usize], mut v: usize) -> usize {
@@ -752,7 +854,7 @@ fn assign_y(
     tie_upper: bool,
     lnodes: &[LNode],
     layers: &[Vec<usize>],
-    ledges: &[(usize, usize)],
+    ledges: &[(usize, usize, f32)],
 ) -> (Vec<f32>, f64) {
     let total = lnodes.len();
     let mut pos = vec![0usize; total];
@@ -761,14 +863,16 @@ fn assign_y(
             pos[v] = i;
         }
     }
-    let mut adj = vec![Vec::<usize>::new(); total];
-    let mut radj = vec![Vec::<usize>::new(); total];
-    for &(u, v) in ledges {
-        adj[u].push(v);
-        radj[v].push(u);
+    // adj/radj с подписанными сдвигами: ребро (u,v,shift) — y(v) = y(u)+shift.
+    let mut adj = vec![Vec::<(usize, f32)>::new(); total];
+    let mut radj = vec![Vec::<(usize, f32)>::new(); total];
+    for &(u, v, shift) in ledges {
+        adj[u].push((v, shift));
+        radj[v].push((u, shift));
     }
     // Выравнивание: узел вступает в блок медианного соседа соседнего слоя.
     let mut root: Vec<usize> = (0..total).collect();
+    let mut offset = vec![0f32; total];
     let mut claimed = vec![false; total];
     let col_order: Vec<usize> = if down {
         (0..layers.len()).collect()
@@ -781,12 +885,12 @@ fn assign_y(
             continue;
         }
         for &v in &layers[li] {
-            let neighbors: &[usize] = if down { &radj[v] } else { &adj[v] };
+            let neighbors: &[(usize, f32)] = if down { &radj[v] } else { &adj[v] };
             if neighbors.is_empty() {
                 continue;
             }
-            let mut ns: Vec<usize> = neighbors.to_vec();
-            ns.sort_by_key(|&u| pos[u]);
+            let mut ns: Vec<(usize, f32)> = neighbors.to_vec();
+            ns.sort_by_key(|&(u, _)| pos[u]);
             let mid = ns.len() / 2;
             let median = if ns.len() % 2 == 1 {
                 mid
@@ -795,18 +899,19 @@ fn assign_y(
             } else {
                 mid - 1
             };
-            let m = ns[median];
+            let (m, shift) = ns[median];
             if !claimed[m] {
                 claimed[m] = true;
                 root[v] = find_root(&root, m);
+                // down: ребро m→v, y(v) = y(m) + shift;
+                // up: ребро v→m, y(v) = y(m) − shift.
+                offset[v] = offset[m] + if down { shift } else { -shift };
             }
         }
     }
-    // Разметка блоков. Down: нижняя граница (ставим вплотную снизу).
-    // Up: верхняя граница из рёбер + нижняя от разделения с предыдущим блоком.
-    // В колонке блок ровно из одного участника: идём по порядку слоя и
-    // поддерживаем нижнюю кромку предыдущего блока (независимо от того,
-    // размещён он здесь или в соседней колонке свипа).
+    // Разметка блоков. У блока один участник в колонке: y(v) = block_y +
+    // offset[v]. Down: нижняя граница (ставим вплотную снизу); up: верхняя
+    // из рёбер + пол от разделения с предыдущим блоком колонки.
     let mut y = vec![0f32; total];
     let mut block_y: HashMap<usize, f32> = HashMap::new();
     for &li in &col_order {
@@ -815,21 +920,21 @@ fn assign_y(
         for &v in &layers[li] {
             let r = find_root(&root, v);
             if let Some(&by) = block_y.get(&r) {
-                y[v] = by;
+                y[v] = by + offset[v];
             } else {
-                // Новый блок: его единственный участник в этой колонке — v.
                 let floor = if have_prev { prev_bottom + GAP_Y } else { 0.0 };
                 let bound = if down {
                     let mut b = floor;
-                    for &u in &radj[v] {
-                        b = b.max(y[u] + lnodes[u].height + GAP_Y);
+                    for &(u, shift) in &radj[v] {
+                        // block_y + offset[v] = y(u) + shift
+                        b = b.max(y[u] + shift - offset[v]);
                     }
                     b
                 } else {
-                    // Рёбра дают потолок; разделение с соседом — пол.
                     let mut upper = f32::MAX;
-                    for &w in &adj[v] {
-                        upper = upper.min(y[w] - GAP_Y - lnodes[v].height);
+                    for &(w, shift) in &adj[v] {
+                        // y(w) = block_y + offset[v] + shift
+                        upper = upper.min(y[w] - shift - offset[v]);
                     }
                     if upper == f32::MAX {
                         floor
@@ -838,23 +943,16 @@ fn assign_y(
                     }
                 };
                 block_y.insert(r, bound);
-                y[v] = bound;
+                y[v] = bound + offset[v];
             }
             prev_bottom = y[v] + lnodes[v].height;
             have_prev = true;
         }
     }
-    // Участники блоков вне первой встречи получают y корня.
-    for v in 0..total {
-        let r = find_root(&root, v);
-        if let Some(&by) = block_y.get(&r) {
-            y[v] = by;
-        }
-    }
-    // Метрика: суммарный |Δy| по рёбрам.
+    // Метрика: суммарное отклонение посадки по рёбрам.
     let metric: f64 = ledges
         .iter()
-        .map(|&(u, v)| (y[u] - y[v]).abs() as f64)
+        .map(|&(u, v, shift)| (y[u] + shift - y[v]).abs() as f64)
         .sum();
     (y, metric)
 }
@@ -868,7 +966,7 @@ fn assign_y(
 fn assign_x(
     lnodes: &[LNode],
     layers: &[Vec<usize>],
-    ledges: &[(usize, usize)],
+    ledges: &[(usize, usize, f32)],
     y: &[f32],
 ) -> Vec<f32> {
     let total = lnodes.len();
@@ -891,7 +989,7 @@ fn assign_x(
         if i + 1 < layers.len() {
             let tall = ledges
                 .iter()
-                .filter(|&&(u, v)| layer_of[u] == i && (y[u] - y[v]).abs() >= GAP_X * 3.0)
+                .filter(|&&(u, v, _)| layer_of[u] == i && (y[u] - y[v]).abs() >= GAP_X * 3.0)
                 .count();
             let gap = (1.0 + (tall as f32 / 4.0).min(2.0)) * GAP_X;
             cursor += slot + gap;
@@ -927,6 +1025,18 @@ mod tests {
         ArrangeNode { width: w, height: h }
     }
 
+    /// Рёбра без пин-сдвига (выравнивание по верху нод).
+    fn ae(pairs: &[(u32, u32)]) -> Vec<ArrangeEdge> {
+        pairs
+            .iter()
+            .map(|&(a, b)| ArrangeEdge {
+                from: a,
+                to: b,
+                shift: 0.0,
+            })
+            .collect()
+    }
+
     /// Позиции → слои по X с проверкой монотонности рангов вдоль рёбер.
     fn assert_layered(pos: &[[f32; 2]], edges: &[(u32, u32)]) {
         for &(a, b) in edges {
@@ -945,7 +1055,7 @@ mod tests {
     fn chain_layers_left_to_right() {
         let nodes = [square(100.0, 40.0); 4];
         let edges = [(0, 1), (1, 2), (2, 3)];
-        let pos = arrange(&nodes, &edges, 7);
+        let pos = arrange(&nodes, &ae(&edges), 7);
         assert_layered(&pos, &edges);
         // Цепочка выравнивается в одну «диагональ»: y не убывают.
         for w in pos.windows(2) {
@@ -957,7 +1067,7 @@ mod tests {
     fn diamond_has_no_crossings() {
         let nodes = [square(100.0, 40.0); 4];
         let edges = [(0, 1), (0, 2), (1, 3), (2, 3)];
-        let pos = arrange(&nodes, &edges, 1);
+        let pos = arrange(&nodes, &ae(&edges), 1);
         assert_layered(&pos, &edges);
         // В ромбе пересечений быть не должно: y(1) < y(2) или наоборот,
         // но рёбра не перекрещиваются при любом порядке — проверяем
@@ -970,7 +1080,7 @@ mod tests {
         // Два независимых пути, изначально «перекрещены» индексами.
         let nodes = [square(100.0, 40.0); 4];
         let edges = [(0, 3), (1, 2)];
-        let pos = arrange(&nodes, &edges, 3);
+        let pos = arrange(&nodes, &ae(&edges), 3);
         assert_layered(&pos, &edges);
         // Рёбра (0,3) и (1,2): 0 выше 1 ⇔ 3 выше 2.
         let straight = (pos[0][1] < pos[1][1]) == (pos[3][1] < pos[2][1]);
@@ -982,7 +1092,7 @@ mod tests {
         // while-образный цикл 0→1→2→0 с входом 3→0.
         let nodes = [square(100.0, 40.0); 4];
         let edges = [(0, 1), (1, 2), (2, 0), (3, 0)];
-        let pos = arrange(&nodes, &edges, 5);
+        let pos = arrange(&nodes, &ae(&edges), 5);
         // Раскладка не паникует и все ноды разнесены.
         for i in 0..4 {
             for j in (i + 1)..4 {
@@ -996,8 +1106,8 @@ mod tests {
     #[test]
     fn parallel_edges_merge_cleanly() {
         let nodes = [square(100.0, 40.0); 3];
-        let single = arrange(&nodes, &[(0, 2)], 9);
-        let multi = arrange(&nodes, &[(0, 2), (0, 2), (0, 2)], 9);
+        let single = arrange(&nodes, &ae(&[(0, 2)]), 9);
+        let multi = arrange(&nodes, &ae(&[(0, 2), (0, 2), (0, 2)]), 9);
         assert_eq!(single, multi);
     }
 
@@ -1005,8 +1115,8 @@ mod tests {
     fn deterministic_per_seed() {
         let nodes: Vec<_> = (0..8).map(|_| square(120.0, 50.0)).collect();
         let edges = [(0, 1), (0, 2), (1, 3), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 4)];
-        let a = arrange(&nodes, &edges, 42);
-        let b = arrange(&nodes, &edges, 42);
+        let a = arrange(&nodes, &ae(&edges), 42);
+        let b = arrange(&nodes, &ae(&edges), 42);
         assert_eq!(a, b);
     }
 
@@ -1014,7 +1124,7 @@ mod tests {
     fn no_overlap_within_columns() {
         let nodes: Vec<_> = (0..10).map(|_| square(140.0, 60.0)).collect();
         let edges = [(0, 2), (0, 3), (1, 3), (2, 4), (3, 4), (4, 5), (5, 6), (7, 8)];
-        let pos = arrange(&nodes, &edges, 11);
+        let pos = arrange(&nodes, &ae(&edges), 11);
         // Группируем по X (слои) и проверяем отсутствие наложения по Y.
         let mut by_x: Vec<(i32, Vec<usize>)> = Vec::new();
         for (i, p) in pos.iter().enumerate() {
@@ -1049,7 +1159,7 @@ mod tests {
         // ранги → краш редактора).
         let nodes = [square(100.0, 40.0); 4];
         let edges = [(0, 3), (1, 2), (2, 3)];
-        let pos = arrange(&nodes, &edges, 13);
+        let pos = arrange(&nodes, &ae(&edges), 13);
         for &(a, b) in &edges {
             assert!(
                 pos[a as usize][0] < pos[b as usize][0],
@@ -1073,7 +1183,7 @@ mod tests {
         for &(a, b) in &pairs {
             match list.iter_mut().find(|e| e.from == a && e.to == b) {
                 Some(e) => e.weight += 1,
-                None => list.push(Edge { from: a, to: b, weight: 1 }),
+                None => list.push(Edge { from: a, to: b, weight: 1, shift: 0.0 }),
             }
         }
         let ranks = rank_nodes(n, &list);
@@ -1115,6 +1225,7 @@ mod tests {
                                 from: a as usize,
                                 to: b as usize,
                                 weight: 1,
+                                shift: 0.0,
                             });
                         }
                     }
@@ -1130,7 +1241,7 @@ mod tests {
                     );
                 }
             }
-            let pos = arrange(&nodes, &edges, case as u64);
+            let pos = arrange(&nodes, &ae(&edges), case as u64);
             assert_eq!(pos.len(), n);
             for p in &pos {
                 assert!(p[0].is_finite() && p[1].is_finite(), "case {case}: {p:?}");
@@ -1139,12 +1250,53 @@ mod tests {
     }
 
     #[test]
+    fn pin_in_pin_alignment() {
+        // Ребро со сдвигом: потомок садится «пин в пин» —
+        // y(to) = y(from) + shift, слой (X) по-прежнему растёт.
+        let nodes = [square(100.0, 40.0); 2];
+        let edges = [ArrangeEdge {
+            from: 0,
+            to: 1,
+            shift: 25.0,
+        }];
+        let pos = arrange(&nodes, &edges, 3);
+        assert!(
+            (pos[1][1] - pos[0][1] - 25.0).abs() < 1e-3,
+            "пин-в-пин посадка: {pos:?}"
+        );
+        assert!(pos[0][0] < pos[1][0]);
+    }
+
+    #[test]
+    fn transpose_removes_local_crossing() {
+        // Двухслойный случай, где соседняя перестановка в правом слое
+        // убирает оба пересечения. Свипы его тоже находят, поэтому
+        // проверяем transpose напрямую на «застрявшем» порядке.
+        let layers: Vec<Vec<usize>> = vec![vec![0, 1], vec![2, 3]];
+        let ledges = vec![(0usize, 3usize, 0f32), (0, 2, 0.0), (1, 2, 0.0)];
+        let layer_of = vec![0, 0, 1, 1];
+        let mut pos = vec![0usize, 1, 0, 1]; // x(2) выше y(3) → 2 пересечения
+        let mut adj = vec![vec![], vec![], vec![], vec![]];
+        let mut radj = vec![vec![], vec![], vec![], vec![]];
+        for &(u, v, _) in &ledges {
+            adj[u].push(v);
+            radj[v].push(u);
+        }
+        transpose(&layers, &mut pos, &ledges, &layer_of, &adj, &radj);
+        assert_eq!(
+            crossing_count(&layers, &pos, &ledges, &layer_of),
+            0,
+            "transpose не убрал пересечения: {pos:?}"
+        );
+    }
+
+    #[test]
     fn keeps_center_of_mass_shape() {
         // Абсолютный сдвиг — забота вызывающего кода; проверяем, что
         // результат компактен (bbox разумного размера).
         let nodes: Vec<_> = (0..6).map(|_| square(100.0, 40.0)).collect();
         let edges = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)];
-        let pos = arrange(&nodes, &edges, 0);
+        let pos = arrange(&nodes, &ae(&edges), 0);
         let max_x = pos.iter().map(|p| p[0]).fold(0f32, f32::max);
         let max_y = pos.iter().map(|p| p[1]).fold(0f32, f32::max);
         assert!(max_x < 6.0 * (100.0 + GAP_X) * 1.5);

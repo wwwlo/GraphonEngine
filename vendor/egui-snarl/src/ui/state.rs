@@ -10,6 +10,7 @@ use crate::{InPinId, NodeId, OutPinId, Snarl};
 
 use super::{SnarlWidget, transform_matching_points};
 
+/// Saved heights of node pin rows (per-row outer heights, f32 each).
 pub type RowHeights = SmallVec<[f32; 8]>;
 
 /// Node UI state.
@@ -40,6 +41,21 @@ struct NodeData {
 /// без участия кадра snarl.
 pub fn stored_node_size(cx: &Context, id: Id) -> Option<Vec2> {
     cx.data(|d| d.get_temp::<NodeData>(id)).map(|data| data.size)
+}
+
+/// Сохранённые геометрия рядов пинов ноды из temp-data — для раскладки
+/// «пин в пин»: (высота заголовка, высоты рядов входов, высоты рядов
+/// выходов). Позиция пина k = заголовок + сумме высот рядов до k +
+/// половине высоты ряда k (см. `draw_inputs`/`draw_outputs`, режим Coil:
+/// внешняя высота ряда — max(in[k], out[k])).
+pub fn stored_node_rows(cx: &Context, id: Id) -> Option<(f32, RowHeights, RowHeights)> {
+    cx.data(|d| d.get_temp::<NodeData>(id)).map(|data| {
+        (
+            data.header_height,
+            data.input_heights,
+            data.output_heights,
+        )
+    })
 }
 
 impl NodeState {

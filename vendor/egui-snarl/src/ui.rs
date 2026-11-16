@@ -27,14 +27,14 @@ mod wire;
 
 use self::{
     pin::AnyPin,
-    state::{NewWires, NodeState, RowHeights, SnarlState},
+    state::{NewWires, NodeState, SnarlState},
     wire::{draw_wire, hit_wire, pick_wire_style},
 };
 
 pub use self::{
     background_pattern::{BackgroundPattern, Grid},
     pin::{AnyPins, PinInfo, PinShape, PinWireInfo, SnarlPin},
-    state::{get_selected_nodes, stored_node_size},
+    state::{get_selected_nodes, stored_node_rows, stored_node_size, RowHeights},
     viewer::SnarlViewer,
     wire::{WireLayer, WireStyle},
 };
