@@ -183,32 +183,37 @@ pub(crate) fn drop_payload(
                 Err(e) => log::warn!("материал «{rel}»: {e}"),
             }
         }
-        // Материал-инстанс (SG17b): тот же uid-механизм — extract резолвит
-        // цепочку .gsm до корневого графа, мердж оверрайдов едет в страницу.
+        // Материал-инстанс (SG17b): Unity-семантика общих материалов —
+        // дроп заворачивается в .gmat с шейдером = этой цепочкой .gsm
+        // (как дроп .gsg выше), а не оседает inline-ссылкой на объекте:
+        // значения живут в ассете, правки распространяются всем пользователям.
         AssetKind::MaterialInstance => {
             let Some(instance) = session.selected else {
                 log::info!("материал-инстанс назначается выделенному объекту — выделения нет");
                 return;
             };
+            let rel = new_material_asset(world, session, &drag.key);
+            if rel.is_empty() {
+                return;
+            }
             if let Some(surface) = session.selected_surface {
-                match world.load_material_instance(&drag.key) {
+                match world.load_material_asset(&rel) {
                     Ok(uid) => {
-                        session.assign_surface_shader(world, instance, surface, uid);
+                        session.assign_surface_material(world, instance, surface, uid);
                         log::info!(
-                            "материал «{}» назначен поверхности {surface} инстанса {instance}",
-                            drag.label
+                            "материал «{rel}» назначен поверхности {surface} инстанса {instance}"
                         );
                     }
-                    Err(e) => log::warn!("материал-инстанс «{}»: {e}", drag.label),
+                    Err(e) => log::warn!("материал «{rel}»: {e}"),
                 }
                 return;
             }
-            match world.load_material_instance(&drag.key) {
+            match world.load_material_asset(&rel) {
                 Ok(uid) => {
-                    session.assign_shader(world, instance, uid);
-                    log::info!("материал «{}» назначен инстансу {instance}", drag.label);
+                    session.assign_material(world, instance, uid);
+                    log::info!("материал «{rel}» назначен инстансу {instance}");
                 }
-                Err(e) => log::warn!("материал-инстанс «{}»: {e}", drag.label),
+                Err(e) => log::warn!("материал «{rel}»: {e}"),
             }
         }
         // Материал-ассет (43): назначение ссылкой — объект (или выбранная

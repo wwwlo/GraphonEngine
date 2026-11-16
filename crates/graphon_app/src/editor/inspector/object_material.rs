@@ -1197,6 +1197,12 @@ fn sg_params_asset_rows_ui(
     let mut dirty = false;
     for p in graph_params {
         let overridden = working.sg_params.contains_key(&p.name);
+        // Keyword форсит true на резолве — редактор значения бессилен;
+        // показываем задизейбленный флажок и тег (список Keywords — в окне
+        // материала, двойной клик по .gmat).
+        let keyworded = p.is_static
+            && working.keywords.contains(&p.name)
+            && matches!(p.default, SgParamValue::Bool(_));
         let mut value = working
             .sg_params
             .get(&p.name)
@@ -1222,7 +1228,14 @@ fn sg_params_asset_rows_ui(
                 sg_texture_thumb_ui(ui, session, t);
             }
             // SG22b: общий редактор значений (все типы + слайдер).
-            if crate::sg_blackboard::param_value_ui(
+            if keyworded {
+                let mut on = true;
+                ui.add_enabled(false, egui::Checkbox::without_text(&mut on))
+                    .on_hover_text(
+                        "Включён keyword’ом материала: значение форсится в true при резолве. Список Keywords — в окне материала (двойной клик по .gmat).",
+                    );
+                ui.weak("keyword");
+            } else if crate::sg_blackboard::param_value_ui(
                 ui,
                 egui::Id::new("sg_param_asset").with(&p.name),
                 &mut value,
@@ -1234,7 +1247,7 @@ fn sg_params_asset_rows_ui(
             ) {
                 edit = Some(value.clone());
             }
-            if overridden && ui.small_button("сброс").clicked() {
+            if overridden && !keyworded && ui.small_button("сброс").clicked() {
                 reset = true;
             }
         });

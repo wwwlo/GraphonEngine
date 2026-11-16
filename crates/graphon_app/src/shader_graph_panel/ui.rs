@@ -591,6 +591,7 @@ pub(crate) fn show_instance_core(
     let mut save_requested = false;
     let mut open_parent = false;
     let mut propagate: Option<(String, String, shader_graph::SgParamValue)> = None;
+    let mut propagate_mat: Option<(String, String, f32)> = None;
     let title = format!("{} — {} (.gsm)", crate::editor::WIN_SHADER_GRAPH, name);
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
         instance_body_ui(
@@ -605,6 +606,7 @@ pub(crate) fn show_instance_core(
             &mut save_requested,
             &mut open_parent,
             &mut propagate,
+            &mut propagate_mat,
         )
     });
     if open_parent {
@@ -623,6 +625,22 @@ pub(crate) fn show_instance_core(
                 }
                 save_instance(world, session, previews, rel);
                 log::info!("оверрайд «{key}» перенесён родителю {up_rel}");
+            }
+            Err(e) => {
+                log::warn!("пропагейт «{key}»: {e}");
+                session.add_toast(crate::toast::Kind::Error, format!("Пропагейт: {e}"));
+            }
+        }
+    }
+    // То же для кастомных параметров материального набора (42d).
+    if let Some((up_rel, key, value)) = propagate_mat {
+        match propagate_material_param_up(world, session, Some(previews), &up_rel, &key, value) {
+            Ok(()) => {
+                if let Some(inst) = session.shader_panel.instance.as_mut() {
+                    inst.material_params.remove(&key);
+                }
+                save_instance(world, session, previews, rel);
+                log::info!("параметр «{key}» перенесён родителю {up_rel}");
             }
             Err(e) => {
                 log::warn!("пропагейт «{key}»: {e}");
@@ -754,6 +772,12 @@ pub(crate) fn material_body_ui(
         let mut dirty_params = false;
         for p in &graph_params {
             let overridden = mat.sg_params.contains_key(&p.name);
+            // Keyword форсит true на резолве — редактор значения бессилен
+            // (любая правка молча перекроется); рисуем задизейбленный
+            // флажок и тег, редактирование — через список Keywords ниже.
+            let keyworded = p.is_static
+                && mat.keywords.contains(&p.name)
+                && matches!(p.default, shader_graph::SgParamValue::Bool(_));
             let mut value = mat
                 .sg_params
                 .get(&p.name)
@@ -763,7 +787,14 @@ pub(crate) fn material_body_ui(
                 ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
                 ui.label(&p.name);
                 // SG22b: общий редактор значений (все типы + слайдер).
-                if crate::sg_blackboard::param_value_ui(
+                if keyworded {
+                    let mut on = true;
+                    ui.add_enabled(false, egui::Checkbox::without_text(&mut on))
+                        .on_hover_text(
+                            "Включён keyword’ом материала: значение форсится в true при резолве, у материала свой вариант пайплайнов. Снимите keyword в списке ниже, чтобы редактировать.",
+                        );
+                    ui.weak("keyword");
+                } else if crate::sg_blackboard::param_value_ui(
                     ui,
                     egui::Id::new("gmat_param").with(&p.name),
                     &mut value,
@@ -776,14 +807,14 @@ pub(crate) fn material_body_ui(
                     mat.sg_params.insert(p.name.clone(), value);
                     dirty_params = true;
                 }
-                if overridden && ui.small_button("сброс").clicked() {
+                if overridden && !keyworded && ui.small_button("сброс").clicked() {
                     mat.sg_params.remove(&p.name);
                     dirty_params = true;
                 }
                 // Propagate-вверх (Unity Apply to Parent): значение уезжает
                 // родителю материала (.gsm — оверрайд, .gsg — дефолт
                 // параметра), локальный оверрайд снимается.
-                if overridden {
+                if overridden && !keyworded {
                     let parent_rel = mat
                         .shader
                         .as_ref()
@@ -817,6 +848,65 @@ pub(crate) fn material_body_ui(
             });
         }
         if dirty_params {
+            crate::editor::inspector::save_material_asset(world, session, rel, mat.clone());
+        }
+        ui.separator();
+    }
+
+    // Keywords (аналог [Toggle]/multi_compile у Unity): форсируют true у
+    // статических булевых параметров графа с этими именами; набор keywords
+    // выбирает вариант пайплайнов (statics_key). Гейт — назначен шейдер.
+    if mat.shader.is_some() {
+        ui.horizontal(|ui| {
+            ui.strong("Keywords");
+            ui.weak("(форсируют стат-bool графа)").on_hover_text(
+                "Аналог [Toggle]/multi_compile в Unity: каждый keyword принудительно включает статический булев параметр графа с тем же именем. Разные наборы — разные варианты пайплайнов; значение в таблице выше при этом блокируется.",
+            );
+        });
+        let mut removed: Option<String> = None;
+        for kw in mat.keywords.iter() {
+            ui.horizontal(|ui| {
+                ui.label(format!("«{kw}»"));
+                if ui.small_button("✕").on_hover_text("Убрать keyword").clicked() {
+                    removed = Some(kw.clone());
+                }
+            });
+        }
+        let kw_removed = removed.is_some();
+        if let Some(kw) = removed {
+            mat.keywords.remove(&kw);
+        }
+        // Ввод нового keyword'а — буфер в памяти egui (паттерн тегов проекта).
+        let buf_id = egui::Id::new(("mat_keywords_add", rel));
+        let mut buf = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<String>(buf_id).unwrap_or_default());
+        let mut added: Option<String> = None;
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut buf)
+                    .id(buf_id)
+                    .desired_width(160.0)
+                    .hint_text("имя стат-bool"),
+            );
+            let submit = ui.button("＋").clicked()
+                || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if submit && !buf.trim().is_empty() {
+                added = Some(buf.trim().to_string());
+            }
+        });
+        let kw_added = added.is_some();
+        match added {
+            Some(kw) => {
+                mat.keywords.insert(kw);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp::<String>(buf_id, String::new()));
+            }
+            None => {
+                ui.ctx().data_mut(|d| d.insert_temp::<String>(buf_id, buf));
+            }
+        }
+        if kw_removed || kw_added {
             crate::editor::inspector::save_material_asset(world, session, rel, mat.clone());
         }
         ui.separator();
@@ -868,6 +958,7 @@ pub(crate) fn instance_body_ui(
     save_requested: &mut bool,
     open_parent: &mut bool,
     propagate: &mut Option<(String, String, shader_graph::SgParamValue)>,
+    propagate_mat: &mut Option<(String, String, f32)>,
 ) {
     let InstanceBody {
         world,
@@ -1112,6 +1203,58 @@ pub(crate) fn instance_body_ui(
                     inst.params.remove(name);
                 }
             }
+        }
+        // Кастомные параметры материального набора (42d) — тот же явный
+        // список оверрайдов, что в инспекторе (•/сброс/↑), но из самого
+        // окна .gsm: без объекта в сцене значения цепочки не поправить.
+        // Правки уходят в рабочую копию и пишутся общим сохранением окна
+        // (как оверрайды params выше); «↑» — только .gsm-родителю (у
+        // корневого .gsg такой карты нет).
+        let mat_layout = world.custom_params.material.clone();
+        if !mat_layout.is_empty() {
+            ui.separator();
+            ui.label(egui::RichText::new("Кастомные параметры").weak());
+            for p in &mat_layout {
+                let overridden = inst.material_params.contains_key(&p.name);
+                let mut value = inst.material_params.get(&p.name).copied().unwrap_or(p.default);
+                let mut edit: Option<f32> = None;
+                let mut reset = false;
+                let mut up = false;
+                ui.horizontal(|ui| {
+                    ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+                    ui.label(&p.name);
+                    if crate::editor::inspector::custom_value_widget_ui(ui, p.kind, &mut value) {
+                        edit = Some(value);
+                    }
+                    if overridden && ui.small_button("сброс").clicked() {
+                        reset = true;
+                    }
+                    if overridden
+                        && inst.parent.path.ends_with(".gsm")
+                        && ui
+                            .small_button("↑")
+                            .on_hover_text(
+                                "Применить к родителю — значение уедет вверх, оверрайд снимется",
+                            )
+                            .clicked()
+                    {
+                        up = true;
+                    }
+                });
+                if up {
+                    *propagate_mat = Some((
+                        inst.parent.path.clone(),
+                        p.name.clone(),
+                        inst.material_params.get(&p.name).copied().unwrap_or(p.default),
+                    ));
+                } else if reset {
+                    inst.material_params.remove(&p.name);
+                } else if let Some(v) = edit {
+                    inst.material_params.insert(p.name.clone(), v);
+                }
+            }
+            ui.label("• — оверрайд этого .gsm; без маркера — значение родителя.")
+                .on_hover_text("Слои: дефолты layout'а < цепочка .gsm < объект/поверхность (42d)");
         }
         if let Some((src, err)) = &wgsl {
             ui.separator();

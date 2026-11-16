@@ -1586,6 +1586,106 @@ pub(crate) mod sg22i_material_files {
         });
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Дроп .gsm на объект (Unity-семантика общих материалов): заворачивается
+    /// в .gmat с шейдером = цепочка .gsm (как дроп .gsg), а не inline-ссылка
+    /// на объекте — значения живут в ассете и распространяются всем
+    /// пользователям материала.
+    #[test]
+    fn gsm_drop_creates_shared_gmat_and_assigns() {
+        let root =
+            std::env::temp_dir().join(format!("ge_gsm_drop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+        let gsg_rel = "shader_graphs/root.gsg";
+        std::fs::write(
+            root.join("assets").join(gsg_rel),
+            graphon_render::ShaderGraph::new_surface("root")
+                .to_gsg_string()
+                .unwrap(),
+        )
+        .unwrap();
+        let gsm_rel = "shader_graphs/rust.gsm";
+        let mut inst = crate::material_instance::MaterialInstance::new(
+            "rust",
+            0,
+            gsg_rel,
+        );
+        inst.params.insert(
+            "tint".to_string(),
+            graphon_render::shader_graph::SgParamValue::Scalar(0.9),
+        );
+        std::fs::write(
+            root.join("assets").join(gsm_rel),
+            inst.to_gsm_string().unwrap(),
+        )
+        .unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            // Родитель прогружен заранее — для перекрёстной проверки uid
+            // корня (в проде его поднимает сама цепочка при резолве).
+            let gsg_uid = world.load_shader_graph(gsg_rel).unwrap();
+            world.load_material_instance(gsm_rel).unwrap();
+            session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "cube");
+            session.selected = Some(world.instances.len() - 1);
+            session.selected_surface = None;
+            session.browser.panel_top = Some(600.0);
+
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::DragAndDrop::set_payload(
+                        ui.ctx(),
+                        DragAsset {
+                            key: gsm_rel.to_string(),
+                            label: "rust".into(),
+                            kind: AssetKind::MaterialInstance,
+                            rel: gsm_rel.into(),
+                        },
+                    );
+                    asset_ops::drop_payload(ui, &mut world, &mut session, Some(egui::pos2(300.0, 300.0)));
+                });
+            })
+            .textures_delta
+            .clear();
+
+            // Материал создан рядом с инстансом и назначен объекту.
+            assert!(
+                PathBuf::from(ROOT).join("shader_graphs/rust.gmat").exists(),
+                ".gmat создан дропом .gsm"
+            );
+            let uid = world
+                .material_asset_uid_of("shader_graphs/rust.gmat")
+                .expect("материал в мире");
+            let spawned = world.instances.last().unwrap();
+            assert_eq!(
+                spawned.instance.material_asset, uid,
+                "материал назначен объекту (а не inline shader)"
+            );
+            assert_eq!(
+                spawned.instance.material.shader, 0,
+                "inline-слот объекта чист — граф живёт в ассете"
+            );
+            // Шейдер материала — цепочка .gsm, резолвящаяся в корневой граф.
+            let resolved = world.resolve_material_asset(uid).expect("резолв");
+            let root_uid = world
+                .resolve_material(resolved.shader)
+                .expect("цепочка .gsm резолвится")
+                .root_uid;
+            assert_eq!(
+                root_uid, gsg_uid,
+                "корень цепочки — родительский граф"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
     /// SG17c-хвост: перенос/переименование родительского .gsg переписывает
     /// parent.path в ссылающихся .gsm (файл и мир), резолв по uid цел.
     #[test]

@@ -965,6 +965,44 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         for (k, v) in &mat.custom_params {
             material_params.insert(k.clone(), *v);
         }
+        // Keywords: принудительный true для статических булевых параметров
+        // корневого графа с совпавшими именами (аналог [Toggle] у Unity).
+        // Инъекция прямо в sg_params резолва: extract мерджит эту карту как
+        // обычные оверрайды, statics_key отличается автоматически — набор
+        // keywords выбирает вариант пайплайнов без отдельной оси. Явное
+        // значение в sg_params keyword перекрывает.
+        let mut sg_params = mat.sg_params.clone();
+        if !mat.keywords.is_empty() {
+            let root_uid = shader_uid.and_then(|s| {
+                if self.shader_graphs.contains_key(&s) {
+                    Some(s)
+                } else {
+                    self.resolve_material(s)
+                        .map(|r| r.root_uid)
+                        .filter(|u| *u != 0)
+                }
+            });
+            let mut matched = 0usize;
+            if let Some(r) = root_uid {
+                if let Some(g) = self.shader_graphs.get(&r) {
+                    for p in &g.params {
+                        if p.is_static
+                            && mat.keywords.contains(&p.name)
+                            && matches!(p.default, graphon_render::shader_graph::SgParamValue::Bool(_))
+                        {
+                            sg_params.insert(p.name.clone(), graphon_render::shader_graph::SgParamValue::Bool(true));
+                            matched += 1;
+                        }
+                    }
+                }
+            }
+            if matched != mat.keywords.len() {
+                log::warn!(
+                    "материал uid {uid}: {} keywords не совпали со стат-bool графа — игнорируются",
+                    mat.keywords.len() - matched
+                );
+            }
+        }
         let texture_layer = self.texture_layer(mat.texture.as_ref(), &self.textures);
         // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
         let texture_normal_layer =
@@ -999,7 +1037,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             forward: mat.forward,
             alpha_hashed: mat.alpha_hashed,
             shader: shader_uid.unwrap_or(0),
-            sg_params: mat.sg_params.clone(),
+            sg_params,
             material_params,
         })
     }
@@ -1890,6 +1928,105 @@ mod sg16_tests {
         assert!(entries[0].code.is_some(), "источник — текст файла");
         assert_eq!(entries[0].graph.kind, graphon_render::SgKind::Surface);
         assert_eq!(entries[0].params_key, 0, "параметров у raw нет");
+    }
+
+    /// Keywords (.gmat, аналог [Toggle]/multi_compile): имена статических
+    /// булевых параметров графа форсятся в true на резолве; набор keywords
+    /// даёт свой вариант пайплайнов (statics_key отличается без отдельной
+    /// оси). Чужие имена (динамический параметр, отсутствующий статик)
+    /// в sg_params резолва не попадают — страница не засоряется.
+    #[test]
+    fn gmat_keywords_force_static_bool_into_variant_axis() {
+        use graphon_render::shader_graph::{SgNodeKind, SgParam, SgParamValue};
+        let t = TempInst::new("kw_axis"); // песочница + root.gsg (перезапишем)
+        let mut g = graphon_render::ShaderGraph::new_surface("kw");
+        g.params.push(SgParam {
+            name: "use_detail".into(),
+            default: SgParamValue::Bool(false),
+            is_static: true,
+            range: None,
+            exposed: true,
+            options: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
+        g.params.push(SgParam {
+            name: "tint".into(),
+            default: SgParamValue::Scalar(0.5),
+            is_static: false,
+            range: None,
+            exposed: true,
+            options: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
+        g.nodes
+            .push(graphon_render::SgNode::new(2, [120.0, 40.0], SgNodeKind::ObjectAlbedo));
+        g.edges.push(graphon_render::shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        std::fs::write(t.root.join("root.gsg"), g.to_gsg_string().unwrap()).unwrap();
+
+        let mut world = empty_world();
+        let uid = world.load_shader_graph(&t.gsg).expect("граф загружен");
+        let write_mat = |world: &mut World, stem: &str, keywords: &[&str]| {
+            let mut m = crate::graphon_material::GraphonMaterial::new(stem);
+            m.shader = Some(GesRef {
+                uid,
+                path: t.gsg.clone(),
+            });
+            for k in keywords {
+                m.keywords.insert((*k).to_string());
+            }
+            let p = t.root.join(format!("{stem}.gmat"));
+            std::fs::write(&p, m.to_gmat_string().unwrap()).unwrap();
+            let abs = p.to_string_lossy().replace('\\', "/");
+            world.load_material_asset(&abs).unwrap()
+        };
+        let plain_uid = write_mat(&mut world, "plain", &[]);
+        let kw_uid = write_mat(&mut world, "kw", &["use_detail", "tint", "no_such_param"]);
+
+        let r_plain = world
+            .resolve_material_asset(plain_uid)
+            .expect("plain резолвится");
+        assert_eq!(
+            r_plain.sg_params.get("use_detail"),
+            None,
+            "без keywords статик не трогаем"
+        );
+        let r_kw = world.resolve_material_asset(kw_uid).expect("kw резолвится");
+        assert_eq!(
+            r_kw.sg_params.get("use_detail"),
+            Some(&SgParamValue::Bool(true)),
+            "keyword форсит стат-bool в true"
+        );
+        assert!(
+            !r_kw.sg_params.contains_key("tint")
+                && !r_kw.sg_params.contains_key("no_such_param"),
+            "чужие keywords в карту не попадают: страница и мерж не засоряются"
+        );
+
+        // Ось вариантов: одинаковый граф, разные keyword-наборы — разные
+        // стат-ключи записей кадра (точка входа регистрации вариантов).
+        let e_plain = world.sg_frame_entries(std::iter::once((uid, r_plain.sg_params)));
+        let e_kw = world.sg_frame_entries(std::iter::once((uid, r_kw.sg_params)));
+        assert_eq!(e_plain[0].statics.get("use_detail"), Some(&SgParamValue::Bool(false)));
+        assert_eq!(e_kw[0].statics.get("use_detail"), Some(&SgParamValue::Bool(true)));
+        let key_of = |e: &graphon_render::SgFrameGraph| {
+            graphon_render::ShaderGraph::static_hash_of(&e.statics)
+        };
+        assert_ne!(
+            key_of(&e_plain[0]),
+            key_of(&e_kw[0]),
+            "keywords разводят варианты пайплайнов"
+        );
     }
 
     /// Пост/compute-цепочки принимают .wgsl своего класса, чужой класс —

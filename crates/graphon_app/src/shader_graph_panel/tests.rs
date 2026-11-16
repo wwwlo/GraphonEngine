@@ -2810,6 +2810,13 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         world
             .shader_graph_paths
             .insert(gsg_uid, parent_rel.to_string());
+        // Кастомные параметры материального набора (42d): секция в окне
+        // инстанса — явный список оверрайдов цепочки без объекта в сцене.
+        world.custom_params.material = vec![crate::world::CustomParam {
+            name: "mat_p".into(),
+            kind: crate::world::ParamKind::F32,
+            default: 0.25,
+        }];
         let inst_uid: u64 = 0xF3AA_0000_0000_0002;
         world.material_instances.insert(inst_uid, inst.clone());
         world
@@ -2864,6 +2871,11 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             // Propagate-вверх (Unity Apply to Parent): «↑» у overridden-строки
             // (параметр «a» перекрыт инстансом).
             "↑".to_string(),
+            // 42d: кастомные параметры материального набора — секция в окне
+            // инстанса (явный список оверрайдов цепочки).
+            "Кастомные параметры".to_string(),
+            "mat_p".to_string(),
+            "• — оверрайд этого .gsm".to_string(),
         ] {
             let n = &needle;
             assert!(texts.iter().any(|t| t.contains(n)), "нет «{n}»: {texts:?}");
@@ -3582,6 +3594,102 @@ mod mat_hashed_guard {
         assert!(
             texts.iter().any(|t| t.contains("Hashed-альфа")),
             "плавающее окно: «Hashed-альфа» пропал в окне материала: {texts:?}"
+        );
+    }
+
+    /// Keywords в окне материала (аналог [Toggle] у Unity): секция списка
+    /// под параметрами графа, чип заданного keyword'а и тег «keyword» у
+    /// строки стат-bool (редактор значения заблокирован). Обе вариации
+    /// окна (док + плавающее).
+    #[test]
+    fn material_window_keywords_visible_both_variants() {
+        let rel = "shader_graphs/kw.gmat";
+        let gsg_rel = "shader_graphs/kw.gsg";
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some(rel.into());
+        session.shader_editor_open = true;
+        let mut world = crate::world::World::new();
+        let uid: u64 = 0xF3A9_0000_0000_0011;
+        world.material_paths.insert(uid, rel.into());
+        let g_uid: u64 = 0xF3A9_0000_0000_0012;
+        let mut g = graphon_render::ShaderGraph::new_surface("kw");
+        g.params.push(graphon_render::shader_graph::SgParam {
+            name: "use_detail".into(),
+            default: graphon_render::shader_graph::SgParamValue::Bool(false),
+            is_static: true,
+            range: None,
+            exposed: true,
+            options: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
+        world.shader_graphs.insert(g_uid, g);
+        world
+            .shader_graph_paths
+            .insert(g_uid, gsg_rel.to_string());
+        let mut mat = crate::graphon_material::GraphonMaterial::new("KW");
+        mat.shader = Some(crate::scene::GesRef {
+            uid: g_uid,
+            path: gsg_rel.into(),
+        });
+        mat.keywords.insert("use_detail".to_string());
+        world.materials.insert(uid, mat);
+
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   docked: bool|
+         -> Vec<String> {
+            session.shader_editor_open = true;
+            session.shader_editor_docked = docked;
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1400.0),
+                ));
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(1.0);
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::super::docked_ui(ui, world, session, &previews);
+                        } else {
+                            super::super::show(ui, world, session, &previews);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            texts
+        };
+        // Док-панель: секция, чип и тег keyword-строки.
+        let texts = run(&mut world, &mut session, true);
+        for needle in ["Keywords", "«use_detail»", "keyword"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал в окне материала: {texts:?}"
+            );
+        }
+        // Плавающее окно: секция списка присутствует.
+        let texts = run(&mut world, &mut session, false);
+        assert!(
+            texts.iter().any(|t| t.contains("Keywords")),
+            "плавающее окно: «Keywords» пропал в окне материала: {texts:?}"
         );
     }
 }

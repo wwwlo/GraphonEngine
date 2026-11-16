@@ -103,6 +103,14 @@ pub struct GraphonMaterial {
     /// Значения кастомных параметров материального набора (42d).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_params: BTreeMap<String, f32>,
+    /// Keyword-ось (аналог [Toggle]/multi_compile у Unity): имена статических
+    /// булевых параметров графа, которые этот материал принудительно
+    /// включает. Каждый набор keywords — свой вариант пайплайнов (ключ
+    /// варианта строится по статикам — отдельная ось не нужна); keyword
+    /// форсит true поверх явного значения в sg_params. Пустой список
+    /// не пишется.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub keywords: std::collections::BTreeSet<String>,
 }
 
 fn default_white3() -> [f32; 3] {
@@ -159,6 +167,7 @@ impl Default for GraphonMaterial {
             alpha_hashed: false,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
+            keywords: std::collections::BTreeSet::new(),
         }
     }
 }
