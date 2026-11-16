@@ -10,16 +10,81 @@ use crate::stage::FrameContext;
 
 /// LightBuffer — MRT0, сюда же аддитивно копится свет.
 pub const LIGHT_BUFFER_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-/// GBuffer0..2 — RGBA8.
-pub const GBUFFER_FORMATS: [TextureFormat; 3] = [
-    TextureFormat::Rgba8Unorm,
-    TextureFormat::Rgba8Unorm,
-    TextureFormat::Rgba8Unorm,
-];
 /// Глубина основного прохода.
 pub const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// Velocity-буфер — отключаемый, включается с TAA (Unigine).
 pub const VELOCITY_FORMAT: TextureFormat = TextureFormat::Rg16Float;
+
+/// Режим кодирования нормалей GBuffer1. Выбор — настройка редактора
+/// (RenderPrefs.gbuffer_normals), для игры значение константно на сессию.
+/// Численное значение варианта уходит в `frame.normals.x` (WGSL-ветвление
+/// в common.wgsl: g1_normal/g1_rough/pack_gbuffer1). В режимах 1/2 у
+/// GBuffer1 нет 8-битного канала под шероховатость (у Rg16 нет b/a, у
+/// RGB10A2 канал b занят z) — она пишется в GBuffer0.a (g0.a в режиме 0
+/// зарезервирован под запечённый AO). NB: Rg16Unorm как render-таргет в
+/// wgpu недоступен (RENDER_ATTACHMENT запрещён даже с TEXTURE_FORMAT_
+/// 16BIT_NORM) — режим 1 использует Rg16Float. Смена режима в рантайме —
+/// `FrameResources::ensure_gbuffer_normals_mode` (ребилд таргетов/пайплайнов
+/// по образцу ensure_shadow_atlas).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalsMode {
+    /// RGBA8 Unorm: oct RG + rough B (дефолт, ~0.9° у полюса).
+    #[default]
+    Rgba8Oct,
+    /// RG16 Float: oct RG (16+16 бит half-float, ~0.05°) — rough в GBuffer0.a.
+    /// NB: Rg16Unorm в wgpu не renderable по умолчанию (RENDER_ATTACHMENT
+    /// запрещён даже с фичей TEXTURE_FORMAT_16BIT_NORM). Обход из
+    /// Ahjo-Wgpu#15 (обе фичи: TEXTURE_FORMAT_16BIT_NORM +
+    /// TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES — тогда капы берутся из
+    /// backend'а) на нашем Vulkan-адаптере ПРОВЕРЕН и работает, но не
+    /// применён: фича глобально отключает портативную таблицу валидации
+    /// форматов ради ~10× worst-case нормалей, которые и так в 18 раз
+    /// точнее RGBA8. Менять только если замер покажет видимую разницу.
+    Rg16Oct,
+    /// RGB10A2 Unorm: XYZ·0.5+0.5 (10 бит/канал, ~0.36°) — rough в GBuffer0.a.
+    Rgb10a2Xyz,
+}
+
+impl NormalsMode {
+    /// Значение для `frame.normals.x` (WGSL сравнивает с 0.5/1.5).
+    pub fn frame_value(self) -> f32 {
+        match self {
+            NormalsMode::Rgba8Oct => 0.0,
+            NormalsMode::Rg16Oct => 1.0,
+            NormalsMode::Rgb10a2Xyz => 2.0,
+        }
+    }
+
+    /// Строковый ключ (editor_settings.yaml / RenderPrefs.gbuffer_normals).
+    pub fn as_key(self) -> &'static str {
+        match self {
+            NormalsMode::Rgba8Oct => "rgba8_oct",
+            NormalsMode::Rg16Oct => "rg16_oct",
+            NormalsMode::Rgb10a2Xyz => "rgb10a2_xyz",
+        }
+    }
+
+    /// Разбор ключа; неизвестная строка — None (преф не трогаем).
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "rgba8_oct" => Some(NormalsMode::Rgba8Oct),
+            "rg16_oct" => Some(NormalsMode::Rg16Oct),
+            "rgb10a2_xyz" => Some(NormalsMode::Rgb10a2Xyz),
+            _ => None,
+        }
+    }
+}
+
+/// GBuffer0..2 — форматы по режиму нормалей (GBuffer0/2 неизменны).
+pub fn gbuffer_formats(mode: NormalsMode) -> [TextureFormat; 3] {
+    let g1 = match mode {
+        NormalsMode::Rgba8Oct => TextureFormat::Rgba8Unorm,
+        NormalsMode::Rg16Oct => TextureFormat::Rg16Float,
+        NormalsMode::Rgb10a2Xyz => TextureFormat::Rgb10a2Unorm,
+    };
+    [TextureFormat::Rgba8Unorm, g1, TextureFormat::Rgba8Unorm]
+}
 
 /// Depth-only для alpha-test/сложных материалов (нативная глубина z/w —
 /// точнее для раннего z-reject; Unigine «Native Depth Pre-Pass»).
@@ -435,15 +500,32 @@ pub fn run(ctx: &mut FrameContext) {
 mod tests {
     use super::*;
 
-    /// Раскладка GBuffer — часть спецификации (§5).
+    /// Раскладка GBuffer — часть спецификации (§5). Дефолтный режим совпадает
+    /// с таблицей доки; режимы 1/2 меняют только формат GBuffer1 (кодировка
+    /// нормали) и уносят шероховатость в GBuffer0.a.
     #[test]
     fn gbuffer_layout_matches_spec() {
         assert_eq!(LIGHT_BUFFER_FORMAT, TextureFormat::Rgba16Float);
-        assert_eq!(GBUFFER_FORMATS.len(), 3);
-        assert!(GBUFFER_FORMATS
-            .iter()
-            .all(|f| *f == TextureFormat::Rgba8Unorm));
         assert_eq!(DEPTH_FORMAT, TextureFormat::Depth32Float);
         assert_eq!(VELOCITY_FORMAT, TextureFormat::Rg16Float);
+        let d = gbuffer_formats(NormalsMode::Rgba8Oct);
+        assert_eq!(d.len(), 3);
+        assert!(d.iter().all(|f| *f == TextureFormat::Rgba8Unorm));
+        assert_eq!(
+            gbuffer_formats(NormalsMode::Rg16Oct)[1],
+            TextureFormat::Rg16Float
+        );
+        assert_eq!(
+            gbuffer_formats(NormalsMode::Rgb10a2Xyz)[1],
+            TextureFormat::Rgb10a2Unorm
+        );
+        // GBuffer0/2 и roughness-релокация: в не-дефолтных режимах шероховатость
+        // пишется в g0.a (у GBuffer1 нет канала) — форматы 0/2 неизменны.
+        for mode in [NormalsMode::Rg16Oct, NormalsMode::Rgb10a2Xyz] {
+            let f = gbuffer_formats(mode);
+            assert_eq!(f[0], TextureFormat::Rgba8Unorm);
+            assert_eq!(f[2], TextureFormat::Rgba8Unorm);
+        }
+        assert_eq!(NormalsMode::default(), NormalsMode::Rgba8Oct);
     }
 }

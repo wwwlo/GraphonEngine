@@ -3289,9 +3289,14 @@ fn render_prefs_round_trip() {
     world.debug_view = DebugView::Unlit;
     world.taa_history_alpha = 0.42;
     world.pt_temporal_max_frames = 64.0;
+    world.normals_mode = graphon_render::passes::gbuffer::NormalsMode::Rg16Oct;
     let prefs = world.render_prefs();
     assert_eq!(prefs.gi_mode, "ssrtgi", "GI сериализуется ключом as_key");
     assert_eq!(prefs.debug_view, "unlit");
+    assert_eq!(
+        prefs.gbuffer_normals, "rg16_oct",
+        "режим нормалей сериализуется ключом as_key"
+    );
 
     let mut fresh = World::from_scene_in(&SceneData::empty(), &world.assets);
     assert!(fresh.shadows_enabled, "загрузка сцены сбросила в константы");
@@ -3301,18 +3306,24 @@ fn render_prefs_round_trip() {
     assert_eq!(fresh.debug_view, DebugView::Unlit);
     assert_eq!(fresh.taa_history_alpha, 0.42);
     assert_eq!(fresh.pt_temporal_max_frames, 64.0);
+    assert_eq!(
+        fresh.normals_mode,
+        graphon_render::passes::gbuffer::NormalsMode::Rg16Oct
+    );
 
     // Мусорные строки из чужой руки не ломают восстановление —
     // текущие значения остаются.
     let junk = crate::editor_settings::RenderPrefs {
         gi_mode: "нет такого".into(),
         debug_view: "тоже".into(),
+        gbuffer_normals: "тоже мимо".into(),
         ..crate::editor_settings::RenderPrefs::default()
     };
-    let (gi0, dv0) = (fresh.gi_mode, fresh.debug_view);
+    let (gi0, dv0, nm0) = (fresh.gi_mode, fresh.debug_view, fresh.normals_mode);
     fresh.apply_render_prefs(&junk);
     assert_eq!(fresh.gi_mode, gi0);
     assert_eq!(fresh.debug_view, dv0);
+    assert_eq!(fresh.normals_mode, nm0, "мусорный ключ режима нормалей не трогает текущий");
 }
 
 /// replace_with_scene: рендер-тоглы и ассет-база переживают замену

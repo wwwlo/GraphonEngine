@@ -338,10 +338,11 @@ fn hashed_alpha_threshold_is_interleaved_gradient() {
 }
 
 /// Э2 (v2 forward_lit): masked-заливка forward-региона пишет gbuffer1
-/// (oct-нормаль view + roughness) — иначе GTAO/normal-offset марша теней/
+/// (нормаль view, кодировка по режиму) — иначе GTAO/normal-offset марша теней/
 /// TAA-валидация читают на forward-пикселях ФОНОВУЮ нормаль (глубина верная
-/// с v1). gbuffer0/2 остаются фоновыми (перекрываются forward_lit), velocity
-/// и mask — с v1.
+/// с v1). gbuffer0/2 фоновые (перекрываются forward_lit) — КРОМЕ режимов
+/// нормалей RG16/RGB10A2: там шероховатость живёт в g0.a, fill обязан писать
+/// gbuffer0, иначе под forward-пикселями фоновое значение.
 #[test]
 fn forward_fill_writes_gbuffer1_normals() {
     let src = crate::shader_graph::MESH_FORWARD_FILL_WGSL;
@@ -350,15 +351,12 @@ fn forward_fill_writes_gbuffer1_normals() {
         "fs_forward_fill обязан выводить gbuffer1 (нормаль листвы для экранных эффектов)"
     );
     assert!(
-        src.contains("oct_encode(normalize(n_view))"),
-        "gbuffer1: oct-нормаль view, бит-в-бит формат mesh.wgsl fs_gbuffer"
+        src.contains("out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);"),
+        "gbuffer1: общий хелпер кодировки+дизера, бит-в-бит формат mesh.wgsl fs_gbuffer"
     );
-    assert!(
-        src.contains("hash12(in.pos.xy)"),
-        "gbuffer1: дизер ±½ LSB до квантования (спекулярные ступеньки, паритет fs_gbuffer)"
-    );
-    // Таргет-стейт: gbuffer1 (индекс 2) writable, gbuffer0/2 (1/3) пустые.
-    let targets = super::gbuffer_fill_target_states_normals();
+    // Дефолтный режим RGBA8: gbuffer1 (индекс 2) writable, gbuffer0/2 (1/3)
+    // пустые.
+    let targets = super::gbuffer_fill_target_states_normals(Default::default());
     assert!(
         targets[2].as_ref().unwrap().write_mask == ColorWrites::ALL,
         "gbuffer1 fill-таргет обязан быть writable"
@@ -367,6 +365,24 @@ fn forward_fill_writes_gbuffer1_normals() {
         assert!(
             targets[i].as_ref().unwrap().write_mask == ColorWrites::empty(),
             "gbuffer target {i}: fill не должен писать (фон перекрывается forward_lit)"
+        );
+    }
+    // Режимы RG16/RGB10A2: rough в g0.a — fill пишет и gbuffer0.
+    for mode in [
+        crate::passes::gbuffer::NormalsMode::Rg16Oct,
+        crate::passes::gbuffer::NormalsMode::Rgb10a2Xyz,
+    ] {
+        let targets = super::gbuffer_fill_target_states_normals(mode);
+        assert_eq!(
+            targets[1].as_ref().unwrap().write_mask,
+            ColorWrites::ALL,
+            "режим {mode:?}: fill обязан писать gbuffer0 (шероховатость в g0.a)"
+        );
+        assert_eq!(targets[2].as_ref().unwrap().write_mask, ColorWrites::ALL);
+        assert_eq!(
+            targets[3].as_ref().unwrap().write_mask,
+            ColorWrites::empty(),
+            "gbuffer2 fill не трогает в любом режиме"
         );
     }
 }

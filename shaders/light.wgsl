@@ -34,8 +34,8 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     let albedo = g0.rgb;
     // AO приходит из SSAO-пасса (фаза 2а); g0.a зарезервирован под запечённый AO.
     let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r, in.uv);
-    let n = oct_normal_world(g1.xy);
-    let rough = clamp(g1.z, 0.045, 1.0);
+    let n = g1_normal_world(g1);
+    let rough = g1_rough(g0, g1);
     let metal = g2.r;
     let f0 = mix(vec3f(0.04), albedo, metal);
     // Просвечивание (SG-T2): маска SSS из gbuffer2.a (forward-пасс берёт её

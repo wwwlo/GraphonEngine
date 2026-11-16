@@ -33,8 +33,10 @@ const F_METAL: u32 = 8u;
 
 struct GBufferOut {
     // light_buffer/velocity не пишутся (write_mask empty), MRT 6-таргетная.
-    // gbuffer0: альбедо — lerp(orig, текстура×tint / tint) по маске.
-    // gbuffer1: нормали (RG octa) + roughness (B) — лерп по флагам.
+    // gbuffer0: альбедо — lerp(orig, текстура×tint / tint) по маске; в
+    // режимах RG16/RGB10A2 канал a — шероховатость (у GBuffer1 нет своего).
+    // gbuffer1: нормали (кодировка по режиму frame.normals.x) + roughness
+    // (только режим RGBA8 — канал b) — лерп по флагам.
     // gbuffer2: металличность (R) — лерп по флагу, остальное из копии.
     // mask: R32U бит 0 — «аномальная поверхность» (Unigine: юзерские биты).
     @location(0) unused0: vec4f,
@@ -110,10 +112,12 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
         mr = textureSample(material_data_tex, material_sampler, uv, mr_layer);
     }
 
-    // Нормаль (GBuffer1.rg, octa в view-space): normal-карта в базисе бокса
-    // (X/Z оси модели, Y — нормаль) либо «мокрое пятно» к view-вертикали
-    // (octa от (0,0,1)); флаг сброшен — прежняя нормаль.
-    var n_enc = orig1.xy;
+    // Нормаль (GBuffer1, кодировка по режиму frame.normals.x): normal-карта
+    // в базисе бокса (X/Z оси модели, Y — нормаль) либо «мокрое пятно» к
+    // view-вертикали; флаг сброшен — прежнее значение проходит как есть
+    // (кодировка-агностично: копия в той же кодировке). Упаковка замены —
+    // pack_gbuffer1 (дизер ±½LSB, общий с mesh.wgsl), z/a сохраняем.
+    var n_out = orig1;
     if ((flags & F_NORMAL) != 0u) {
         let n_layer = i32(decal.layers.y);
         var n_world = decal.model[1].xyz;
@@ -127,20 +131,27 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
             n_world = tbn * map_n;
         }
         let n_view = normalize((frame.view * vec4f(normalize(n_world), 0.0)).xyz);
-        n_enc = oct_encode(n_view);
+        let packed = pack_gbuffer1(n_view, 0.0, in.pos.xy);
+        n_out = select(vec4f(packed.xy, orig1.z, orig1.a), vec4f(packed.rgb, orig1.a),
+                       frame.normals.x > 1.5);
     }
 
-    // Шероховатость (gbuffer1.b): scalar × G-канал MR-карты; флаг сброшен — orig.
+    // Шероховатость: scalar × G-канал MR-карты; флаг сброшен — orig. Канал
+    // источника/записи зависит от режима: RGBA8 — gbuffer1.b, режимы
+    // RG16/RGB10A2 — gbuffer0.a (у GBuffer1 нет канала под rough).
     let rough = decal.params.x * mr.g;
-    let rough_out = select(orig1.z, clamp(rough, 0.045, 1.0), (flags & F_ROUGH) != 0u);
+    let rough_src = select(orig1.z, orig0.a, frame.normals.x > 0.5);
+    let rough_out = select(rough_src, clamp(rough, 0.045, 1.0), (flags & F_ROUGH) != 0u);
 
     // Металличность (gbuffer2.r): B-канал MR-карты либо scalar; флаг сброшен — orig.
     let metal = select(decal.params.y, mr.b, mr_layer > 0);
     let metal_out = select(orig2.r, clamp(metal, 0.0, 1.0), (flags & F_METAL) != 0u);
 
     var out: GBufferOut;
-    out.gbuffer0 = vec4f(albedo, orig0.a);
-    out.gbuffer1 = vec4f(n_enc.x, n_enc.y, rough_out, orig1.a);
+    // g0.a: режим 0 — прежнее (зарезервирован под запечённый AO), режимы
+    // 1/2 — итоговая шероховатость.
+    out.gbuffer0 = vec4f(albedo, select(orig0.a, rough_out, frame.normals.x > 0.5));
+    out.gbuffer1 = select(vec4f(n_out.xy, rough_out, n_out.a), n_out, frame.normals.x > 0.5);
     out.gbuffer2 = vec4f(metal_out, orig2.g, orig2.b, orig2.a);
     out.mask = vec4u(1u);
     return out;

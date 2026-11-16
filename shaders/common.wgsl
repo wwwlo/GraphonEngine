@@ -74,6 +74,10 @@ struct Frame {
                           // тайла-каскада, px (тексель = 2·radius/w)
     debug_extra: vec4f,   // x/y = диапазон глубины вида атласа теней
                           // (mode 47): яркость = (depth−x)/(y−x)
+    normals: vec4f,       // x = режим кодирования нормалей GBuffer1
+                          // (0 = RGBA8 oct, 1 = RG16 oct, 2 = RGB10A2 XYZ;
+                          // в режимах 1/2 шероховатость живёт в GBuffer0.a) —
+                          // выбор в настройках редактора, для игры константа
 }
 
 struct PointLight {
@@ -244,6 +248,51 @@ fn oct_decode(enc: vec2f) -> vec3f {
 // Нормаль из GBuffer1.rg сразу в мир (частый паттерн эффектов).
 fn oct_normal_world(enc: vec2f) -> vec3f {
     return normalize((frame.inv_view * vec4f(oct_decode(enc), 0.0)).xyz);
+}
+
+// === Режимы кодирования нормалей GBuffer1 ====================================
+// frame.normals.x: 0 = RGBA8 oct (дефолт), 1 = RG16Float oct, 2 = Rgb10A2Unorm
+// XYZ·0.5+0.5. В режимах 1/2 у GBuffer1 нет 8-битного канала под шероховатость
+// (у Rg16 нет b/a, у RGB10A2 канал b занят z) — она пишется в GBuffer0.a;
+// g0.a в режиме 0 зарезервирован под запечённый AO (пишется 1.0).
+
+// Декод нормали из GBuffer1 (view-space, нормированная).
+fn g1_normal(g1: vec4f) -> vec3f {
+    if (frame.normals.x > 1.5) {
+        return normalize(g1.rgb * 2.0 - 1.0);
+    }
+    return oct_decode(g1.xy);
+}
+
+// Нормаль из GBuffer1 сразу в мир (частый паттерн эффектов).
+fn g1_normal_world(g1: vec4f) -> vec3f {
+    return normalize((frame.inv_view * vec4f(g1_normal(g1), 0.0)).xyz);
+}
+
+// Шероховатость: режим 0 — GBuffer1.b, режимы 1/2 — GBuffer0.a.
+fn g1_rough(g0: vec4f, g1: vec4f) -> f32 {
+    if (frame.normals.x > 0.5) {
+        return clamp(g0.a, 0.045, 1.0);
+    }
+    return clamp(g1.z, 0.045, 1.0);
+}
+
+// Упаковка GBuffer1 для писателей (mesh.wgsl и форвард-заливка): кодирование
+// нормали из view-пространства + дизер ±½LSB формата по координатам фрагмента
+// (тот же приём, что у текущего RGBA8-пути — превращает ступени квантования
+// в мелкий шум; делитель = амплитуда 1 LSB канала). pix — @builtin(position)
+// фрагмента. rough нужен только в режиме 0 (иначе живёт в GBuffer0.a);
+// в режиме 1 каналы b/a у таргета отсутствуют — записанные 0 отбрасываются.
+fn pack_gbuffer1(n_view: vec3f, rough: f32, pix: vec2f) -> vec4f {
+    if (frame.normals.x > 1.5) {
+        let d3 = vec3f(hash12(pix), hash12(pix + vec2f(17.0, 29.0)),
+                       hash12(pix + vec2f(41.0, 11.0)));
+        return vec4f(normalize(n_view) * 0.5 + vec3f(0.5) + (d3 - vec3f(0.5)) / 1023.0, 1.0);
+    }
+    let enc = oct_encode(normalize(n_view));
+    let scale = select(255.0, 65535.0, frame.normals.x > 0.5);
+    let dith = (vec2f(hash12(pix), hash12(pix + vec2f(17.0, 29.0))) - vec2f(0.5)) / scale;
+    return vec4f(enc + dith, rough, 1.0);
 }
 
 // === Глубина и реконструкция позиций ========================================

@@ -137,7 +137,7 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
 
     // Приёмник из главной глубины (NDC z уже [0,1] — см. common.wgsl).
     let world = world_pos(in.uv, depth);
-    let n = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).xy);
+    let n = g1_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0));
 
     // Выбор каскада — как в light.wgsl.
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;

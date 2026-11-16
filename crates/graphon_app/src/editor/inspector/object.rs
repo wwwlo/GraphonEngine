@@ -281,44 +281,8 @@ pub(crate) fn inspect_object(
     section_ui(ui, "obj_material", &surface_title, |ui| {
         material_section(ui, world, session, idx, &mut edits);
     });
-    // Активный шейдер: назначенный материал-ассет (43) определяет его,
-    // иначе — inline-шейдер поверхности (оверрайд или сидировка объектом).
-    let active_asset = edits
-        .surface
-        .as_ref()
-        .map(|(_, sm)| sm.material_asset)
-        .filter(|u| *u != 0);
-    let active_shader = active_asset
-        .and_then(|u| world.resolve_material_asset(u))
-        .map(|r| r.shader)
-        .filter(|s| *s != 0)
-        .unwrap_or_else(|| {
-            edits
-                .surface
-                .as_ref()
-                .map(|(_, sm)| sm.material.shader)
-                .unwrap_or(0)
-        });
-    // Свойства шейдера (Exposed Properties у Unity): exposed-параметры
-    // графа (+ инстанс .gsm — правки пишутся в ассет) одним фолдаутом.
-    // Заголовок показываем только при назначенном графе с параметрами
-    // (контекстная секция, как вкладки Unigine по выбору).
-    if !object_graph_params_live(world, session, active_shader).is_empty() {
-        section_ui(
-            ui,
-            "obj_sg_params",
-            "Свойства шейдера",
-            |ui| {
-                sg_params_section(ui, world, session, &mut edits, active_shader);
-                // Параметры инстанса (SG17c): назначен .gsm — подписью ниже.
-                if world.material_instances.contains_key(&active_shader) {
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Инстанс (.gsm)").weak());
-                    instance_params_section(ui, world, session, active_shader);
-                }
-            },
-        );
-    }
+    // Свойства шейдера живут внутри секции «Материал» — сразу под строкой
+    // «Шейдер:» (как в окне материала), отдельной секции нет.
     section_ui(
         ui,
         "obj_script",
@@ -1915,14 +1879,10 @@ nodes:
             pressed,
             modifiers: egui::Modifiers::default(),
         };
-        // Прогрев + кадр с метками: строка параметра «ступень» в секции
-        // «Свойства шейдера».
+        // Прогрев + кадр с метками: строка параметра «ступень» сразу под
+        // строкой «Шейдер:» (свойства слиты с пикером в секции «Материал»).
         frame(&mut world, &mut session, vec![]);
         let (texts, pos) = frame(&mut world, &mut session, vec![]);
-        assert!(
-            texts.iter().any(|t| t.contains("Свойства шейдера")),
-            "секция «Свойства шейдера» не в кадре: {texts:?}"
-        );
         let label = pos
             .iter()
             .find(|(t, _)| t == "ступень")
@@ -2119,18 +2079,20 @@ nodes:
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Страж видимости ассет-ветки «Свойств шейдера» (egui-layout-guard):
-    /// при назначенном .gmat строки параметров рисуются панелью «Параметры»
-    /// в ОБЕИХ вариантах (док + плавающее окно).
+    /// Страж слияния свойств шейдера с пикером (egui-layout-guard): при
+    /// назначенном .gmat строки параметров идут СРАЗУ ПОД строкой «Шейдер:»
+    /// (выше «Параметры поверхности») — как в окне материала. Проверяется
+    /// позиционно в ОБЕИХ вариантах (док + плавающее окно). Заголовка
+    /// «Свойства шейдера» больше нет — слито с секцией «Материал».
     #[test]
-    fn gmat_shader_params_visible_both_variants() {
+    fn gmat_shader_params_merged_under_shader_row_both_variants() {
         let (root, prev, _lock, _uid, _gsg_uid, mut world, mut session) =
             shared_material_fixture("guard");
         let ctx = egui::Context::default();
         let run = |world: &mut crate::world::World,
                    session: &mut crate::editor::EditorSession,
                    screen: egui::Vec2|
-         -> Vec<String> {
+         -> Vec<(String, egui::Pos2)> {
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
             raw.viewports
@@ -2151,20 +2113,35 @@ nodes:
             full.shapes
                 .iter()
                 .filter_map(|c| match &c.shape {
-                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos)),
                     _ => None,
                 })
                 .collect()
         };
+        // Позиционный инвариант слияния: метка параметра «ступень»
+        // (точное совпадение, не путь графа) ниже строки «Шейдер:» и
+        // выше заголовка «Параметры поверхности».
+        let check_merged = |texts: &[(String, egui::Pos2)], variant: &str| {
+            let y = |needle: &str| {
+                texts
+                    .iter()
+                    .find(|(t, _)| t == needle)
+                    .map(|(_, p)| p.y)
+                    .unwrap_or_else(|| panic!("{variant}: «{needle}» не в кадре: {texts:?}"))
+            };
+            let y_shader = y("Шейдер:");
+            let y_param = y("ступень");
+            let y_surface = y("Параметры поверхности");
+            assert!(
+                y_param > y_shader && y_param < y_surface,
+                "{variant}: параметр не между «Шейдер:» ({y_shader}) и «Параметры \
+                 поверхности» ({y_surface}): y_param={y_param}"
+            );
+        };
         // Док-панель.
         session.details.docked = true;
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
-        for needle in ["Свойства шейдера", "ступень"] {
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "док: «{needle}» пропал: {texts:?}"
-            );
-        }
+        check_merged(&texts, "док");
         // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
         // со второго.
         session.details.docked = false;
@@ -2174,14 +2151,113 @@ nodes:
         );
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
-        for needle in ["Свойства шейдера", "ступень"] {
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "плавающее окно: «{needle}» пропал: {texts:?}"
-            );
-        }
+        check_merged(&texts, "плавающее окно");
 
         std::env::set_current_dir(prev).unwrap();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Страж inline-ветки слитых свойств шейдера (egui-layout-guard):
+    /// поверхность с raw .gsg (без .gmat) рисует параметры сразу под
+    /// строкой «Шейдер:» — в обоих вариантах окна «Параметры».
+    #[test]
+    fn inline_shader_params_merged_under_shader_row_both_variants() {
+        let dir = std::env::temp_dir().join(format!("ge_inline_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gsg_path = dir.join("inline.gsg");
+        std::fs::write(
+            &gsg_path,
+            "version: 2\nkind: surface\nname: ступень\nparams:\n- name: ступень\n  default: 0\n  range: [0.0, 10.0]\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: param-scalar\n    name: ступень\n  - id: 2\n    pos: [10.0, 0.0]\n    kind: surface-output\nedges:\n  - { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }\n",
+        )
+        .unwrap();
+        let key = gsg_path.to_string_lossy().replace('\\', "/");
+
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'inline-guard' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        let suid = world.load_shader_graph(&key).unwrap();
+        let mut session = crate::editor::test_session();
+        // UI-путь назначения графа поверхности (как пикер в инспекторе):
+        // object-level assign не обновляет сидированный surface-оверрайд
+        // (модель 41b — «PBR-оверрайд» в «Поверхностях»).
+        session.assign_surface_shader(&mut world, 0, 0, suid);
+        session.details.open = true;
+        session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
+
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   screen: egui::Vec2|
+         -> Vec<(String, egui::Pos2)> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let check = |texts: &[(String, egui::Pos2)], variant: &str| {
+            let y = |needle: &str| {
+                texts
+                    .iter()
+                    .find(|(t, _)| t == needle)
+                    .map(|(_, p)| p.y)
+                    .unwrap_or_else(|| panic!("{variant}: «{needle}» не в кадре: {texts:?}"))
+            };
+            let y_shader = y("Шейдер:");
+            let y_param = y("ступень");
+            let y_surface = y("Параметры поверхности");
+            assert!(
+                y_param > y_shader && y_param < y_surface,
+                "{variant}: inline-параметр не между «Шейдер:» ({y_shader}) и «Параметры \
+                 поверхности» ({y_surface}): y_param={y_param}"
+            );
+        };
+        session.details.docked = true;
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+        check(&texts, "док");
+        session.details.docked = false;
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
+        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        check(&texts, "плавающее окно");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

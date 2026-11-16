@@ -217,6 +217,10 @@ impl Renderer {
                 target_format,
                 (internal.0.max(1), internal.1.max(1)),
                 size,
+                // Старт с дефолтным режимом нормалей: prepare первого кадра
+                // сверит его со снапшотом и при необходимости пересоберёт
+                // таргеты/пайплайны (ensure_gbuffer_normals_mode).
+                crate::passes::gbuffer::NormalsMode::default(),
             ),
             frame_index: 0,
             warned_instances: false,
@@ -621,6 +625,7 @@ impl Renderer {
             shadow_debug: false,
             shadow_debug_level: 0.0,
             debug_shadow_range: [0.0, 1.0],
+            normals_mode: crate::passes::gbuffer::NormalsMode::default(),
             shadows_enabled: false,
             lod_enabled: true,
             lod_bias: 0.0,
@@ -771,6 +776,18 @@ impl Renderer {
         // и группы; история теневого TAA гасится ключом ниже.
         self.resources
             .ensure_shadow_atlas(device, snapshot.shadows.validated().atlas_size());
+        // Режим кодирования нормалей GBuffer1 (настройка редактора; в игре
+        // константа): смена пересоздаёт gbuffer1 и gbuffer-семейство
+        // пайплайнов, гасит SG-кеши. История TAA/PT валидна — цветовые цепи
+        // не тронуты, сброс накопителей не нужен. GRAPHON_NORMALS_MODE
+        // (rgba8_oct/rg16_oct/rgb10a2_xyz) — отладочный форс поверх настроек
+        // (A/B без правки YAML, смок-проверка режимов).
+        let normals_mode = std::env::var("GRAPHON_NORMALS_MODE")
+            .ok()
+            .and_then(|v| crate::passes::gbuffer::NormalsMode::from_key(&v))
+            .unwrap_or(snapshot.normals_mode);
+        self.resources
+            .ensure_gbuffer_normals_mode(device, normals_mode);
 
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
             log::warn!(

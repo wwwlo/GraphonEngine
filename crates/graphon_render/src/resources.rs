@@ -274,7 +274,9 @@ fn sg_blend_state(b: crate::shader_graph::SgBlend) -> Option<BlendState> {
 }
 
 /// MRT-цели gbuffer-пайплайна (общие дефолтному пути и surface-вариантам).
-fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
+/// Форматы GBuffer — по режиму нормалей (gbuffer_formats).
+fn gbuffer_target_states(mode: gbuffer_spec::NormalsMode) -> [Option<ColorTargetState>; 6] {
+    let formats = gbuffer_spec::gbuffer_formats(mode);
     [
         Some(ColorTargetState {
             format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
@@ -282,17 +284,17 @@ fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
             write_mask: ColorWrites::ALL,
         }),
         Some(ColorTargetState {
-            format: gbuffer_spec::GBUFFER_FORMATS[0],
+            format: formats[0],
             blend: None,
             write_mask: ColorWrites::ALL,
         }),
         Some(ColorTargetState {
-            format: gbuffer_spec::GBUFFER_FORMATS[1],
+            format: formats[1],
             blend: None,
             write_mask: ColorWrites::ALL,
         }),
         Some(ColorTargetState {
-            format: gbuffer_spec::GBUFFER_FORMATS[2],
+            format: formats[2],
             blend: None,
             write_mask: ColorWrites::ALL,
         }),
@@ -314,8 +316,10 @@ fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
 /// velocity (TAA-репроекция) и mask (id-валидация истории); цветные таргеты
 /// gbuffer не трогаем — deferred-эффекты под forward-пикселями посчитают
 /// мусор, который forward-пасс перезапишет. Глубина пишется штатно.
-pub(crate) fn gbuffer_fill_target_states() -> [Option<ColorTargetState>; 6] {
-    let mut targets = gbuffer_target_states();
+pub(crate) fn gbuffer_fill_target_states(
+    mode: gbuffer_spec::NormalsMode,
+) -> [Option<ColorTargetState>; 6] {
+    let mut targets = gbuffer_target_states(mode);
     for t in &mut targets[..4] {
         if let Some(t) = t {
             t.write_mask = ColorWrites::empty();
@@ -325,16 +329,25 @@ pub(crate) fn gbuffer_fill_target_states() -> [Option<ColorTargetState>; 6] {
 }
 
 /// Цели masked-заливки С ЗАПИСЬЮ gbuffer1 (Э2 v2 forward_lit): таргет 2
-/// (oct-нормаль view + roughness) writable — GTAO, normal-offset марша теней
+/// (нормаль view + roughness) writable — GTAO, normal-offset марша теней
 /// и TAA-валидация читают нормаль листвы вместо фоновой (глубина верная с
-/// v1). gbuffer0/2 (1/3) остаются фоновыми: deferred-мусор под
-/// forward-пикселями по-прежнему перекрывается forward_lit. Только для
-/// forward fill-пайплайнов (default — mesh.wgsl fs_gbuffer, SG —
-/// mesh_forward_fill.wgsl fs_forward_fill).
-pub(crate) fn gbuffer_fill_target_states_normals() -> [Option<ColorTargetState>; 6] {
-    let mut targets = gbuffer_fill_target_states();
+/// v1). gbuffer0/2 (1/3) остаются фоновыми, КРОМЕ режимов RG16/RGB10A2:
+/// там шероховатость живёт в g0.a и fill обязан писать g0 (иначе под
+/// forward-пикселями — фоновое значение; WebGPU требует output на каждый
+/// writable attachment — он есть у fs_gbuffer/fs_forward_fill).
+/// Только для forward fill-пайплайнов (default — mesh.wgsl fs_gbuffer,
+/// SG — mesh_forward_fill.wgsl fs_forward_fill).
+pub(crate) fn gbuffer_fill_target_states_normals(
+    mode: gbuffer_spec::NormalsMode,
+) -> [Option<ColorTargetState>; 6] {
+    let mut targets = gbuffer_fill_target_states(mode);
     if let Some(t) = &mut targets[2] {
         t.write_mask = ColorWrites::ALL;
+    }
+    if mode != gbuffer_spec::NormalsMode::Rgba8Oct {
+        if let Some(t) = &mut targets[1] {
+            t.write_mask = ColorWrites::ALL;
+        }
     }
     targets
 }

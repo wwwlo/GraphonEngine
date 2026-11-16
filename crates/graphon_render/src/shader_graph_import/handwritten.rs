@@ -614,6 +614,10 @@ pub(crate) fn parse_fs_body(
             finals[3] = Some(bp_rhs(bp, e)?);
             continue;
         }
+        // gbuffer0: канонические финалы «vec4f(ALBEDO, 1.0)» (AO-резерв) и
+        // режим-осознанная форма «vec4f(ALBEDO, select(1.0, ROUGH, frame.
+        // normals.x > 0.5))» — select отбрасывается: общий хвост mesh.wgsl
+        // сам кладёт rough в g0.a вне зависимости от вида исходника.
         if let Some(e) = t
             .strip_prefix("out.gbuffer0 = vec4f(")
             .and_then(|r| r.strip_suffix(", 1.0);"))
@@ -621,9 +625,50 @@ pub(crate) fn parse_fs_body(
             finals[0] = Some(bp_rhs(bp, e)?);
             continue;
         }
-        // gbuffer1 = vec4f(oct_encode(NV), ROUGH, 1.0) — канонический вид
-        // нормали (view). NV: normalize(n_view) — шапка из let n_view;
+        if let Some(rest) = t
+            .strip_prefix("out.gbuffer0 = vec4f(")
+            .and_then(|r| r.strip_suffix("));"))
+        {
+            let parts = split_top_commas(rest);
+            if parts.len() != 2
+                || !parts[1].trim().starts_with("select(1.0,")
+                || !parts[1].trim().ends_with("frame.normals.x > 0.5)")
+            {
+                return line_err_fs(bp, t);
+            }
+            finals[0] = Some(bp_rhs(bp, parts[0].trim())?);
+            continue;
+        }
+        // gbuffer1: «vec4f(oct_encode(NV), ROUGH, 1.0)» или режим-осознанный
+        // «pack_gbuffer1(NV, ROUGH, in.pos.xy)» — общий хелпер кодировки+
+        // дизера (common.wgsl). NV: normalize(n_view) — шапка из let n_view;
         // (frame.view * vec4f(X, 0.0)).xyz (± normalize) — нормаль X.
+        if let Some(rest) = t
+            .strip_prefix("out.gbuffer1 = pack_gbuffer1(")
+            .and_then(|r| r.strip_suffix(");"))
+        {
+            let parts = split_top_commas(rest);
+            if parts.len() != 3 || parts[2].trim() != "in.pos.xy" {
+                return line_err_fs(bp, t);
+            }
+            let nv_trim = parts[0].trim();
+            if nv_trim != "n_view" && nv_trim != "normalize(n_view)" {
+                // Инлайн-форма: вытащить X из (frame.view * vec4f(X, 0.0)).xyz.
+                let inner = nv_trim
+                    .strip_prefix("normalize(")
+                    .and_then(|r| r.strip_suffix(')'))
+                    .unwrap_or(nv_trim);
+                let Some(x) = inner
+                    .strip_prefix("(frame.view * vec4f(")
+                    .and_then(|r| r.strip_suffix(", 0.0)).xyz"))
+                else {
+                    return line_err_fs(bp, t);
+                };
+                finals[4] = Some(bp_rhs(bp, x.trim())?);
+            }
+            finals[1] = Some(bp_rhs(bp, parts[1].trim())?);
+            continue;
+        }
         if let Some(rest) = t
             .strip_prefix("out.gbuffer1 = vec4f(")
             .and_then(|r| r.strip_suffix(", 1.0);"))

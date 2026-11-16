@@ -690,6 +690,16 @@ pub(crate) fn build_frame_uniform(
         range_max = range_min + 1.0;
     }
     v4(&mut u, range_min.clamp(0.0, 1.0), range_max.clamp(0.0, 1.0), 0.0, 0.0);
+    // normals: x = режим кодирования нормалей GBuffer1 (0/1/2, см.
+    // NormalsMode::frame_value) — WGSL хелперы common.wgsl ветвятся по нему.
+    // yzw — резерв.
+    v4(
+        &mut u,
+        snapshot.normals_mode.frame_value(),
+        0.0,
+        0.0,
+        0.0,
+    );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }

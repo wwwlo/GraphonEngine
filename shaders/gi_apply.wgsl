@@ -59,7 +59,7 @@ fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f 
             let w_depth = 1.0 - clamp(abs(linear_depth(d_tap) - z_c) / (0.15 * max(z_c, 0.5)), 0.0, 1.0);
 
             let g1_t = textureSampleLevel(g_normal_rough, linear_sampler, tap_uv, 0);
-            let n_t = oct_decode(g1_t.xy);
+            let n_t = g1_normal(g1_t);
             let w_lobe = pow(max(dot(n_c, n_t), 0.0), 2.0);
 
             let ao_t = textureSampleLevel(ssao_tex, linear_sampler, tap_uv, 0).r;
@@ -88,10 +88,11 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
         return vec4f(select(vec3f(0.0), color, mode < 15), 1.0);
     }
 
-    let albedo = textureSampleLevel(g_albedo, linear_sampler, in.uv, 0).rgb;
+    let g0 = textureSampleLevel(g_albedo, linear_sampler, in.uv, 0);
+    let albedo = g0.rgb;
     let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
-    let n_c = oct_decode(g1.xy);
-    let rough = clamp(g1.z, 0.045, 1.0);
+    let n_c = g1_normal(g1);
+    let rough = g1_rough(g0, g1);
     let ao = textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r;
 
     // Кастомное освещение (SG12): режим 2 (полный Unlit-ящик) гасит и GI.

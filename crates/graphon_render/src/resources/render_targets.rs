@@ -168,7 +168,9 @@ impl RenderTargets {
         target_format: TextureFormat,
         internal: (u32, u32),
         full: (u32, u32),
+        normals_mode: gbuffer_spec::NormalsMode,
     ) -> Self {
+        let gbuf_formats = gbuffer_spec::gbuffer_formats(normals_mode);
         let mut keep_alive = Vec::with_capacity(12);
         // Readback-миниатюры (RG-d): COPY_SRC у всех цветовых таргетов;
         // RefCell — make_at держит borrow до последнего вызова, прямые
@@ -224,41 +226,43 @@ impl RenderTargets {
         let (gbuffer0_tex, gbuffer0) = rt_texture(
             device,
             "gbuffer0",
-            gbuffer_spec::GBUFFER_FORMATS[0],
+            gbuf_formats[0],
             internal,
             TextureUsages::COPY_SRC,
         );
         readback_cell.borrow_mut().push((
             "gbuffer0".into(),
             gbuffer0_tex.clone(),
-            gbuffer_spec::GBUFFER_FORMATS[0],
+            gbuf_formats[0],
             internal,
         ));
         // GBuffer1 напрямую: нужна ручка текстуры для дампа нормалей.
+        // Формат зависит от режима кодирования нормалей (normals_mode):
+        // Rgba8Unorm | Rg16Unorm | Rgb10A2Unorm.
         let (gbuffer1_tex, gbuffer1) = rt_texture(
             device,
             "gbuffer1",
-            gbuffer_spec::GBUFFER_FORMATS[1],
+            gbuf_formats[1],
             internal,
             TextureUsages::COPY_SRC,
         );
         readback_cell.borrow_mut().push((
             "gbuffer1".into(),
             gbuffer1_tex.clone(),
-            gbuffer_spec::GBUFFER_FORMATS[1],
+            gbuf_formats[1],
             internal,
         ));
         let (gbuffer2_tex, gbuffer2) = rt_texture(
             device,
             "gbuffer2",
-            gbuffer_spec::GBUFFER_FORMATS[2],
+            gbuf_formats[2],
             internal,
             TextureUsages::COPY_SRC,
         );
         readback_cell.borrow_mut().push((
             "gbuffer2".into(),
             gbuffer2_tex.clone(),
-            gbuffer_spec::GBUFFER_FORMATS[2],
+            gbuf_formats[2],
             internal,
         ));
         // Копии GBuffer для декалей (50a): не рендер-таргеты — приёмник
@@ -274,7 +278,7 @@ impl RenderTargets {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: gbuffer_spec::GBUFFER_FORMATS[i],
+                format: gbuf_formats[i],
                 usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });

@@ -725,11 +725,11 @@ mod tests {
     fn wrong_fragment_output_is_reported() {
         let broken = STARTER_SURFACE
             .replace(
-                "    @location(2) gbuffer1: vec4f,   // окт-нормаль(view) + roughness",
-                "    @location(2) gbuffer1: vec3f,   // окт-нормаль(view) + roughness",
+                "    @location(2) gbuffer1: vec4f,   // нормаль(view, кодировка по режиму) + rough",
+                "    @location(2) gbuffer1: vec3f,   // нормаль(view, кодировка по режиму) + rough",
             )
             .replace(
-                "out.gbuffer1 = vec4f(oct_encode(n_view), 0.5, 1.0);",
+                "out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);",
                 "out.gbuffer1 = vec3f(0.5);",
             );
         let err = validate_shader_code(&broken).unwrap_err();

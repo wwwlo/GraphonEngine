@@ -647,7 +647,13 @@ impl FrameResources {
 
     pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) -> bool {
         if self.rt.size != internal || self.rt.full_size != full {
-            self.rt = RenderTargets::new(device, self.target_format, internal, full);
+            self.rt = RenderTargets::new(
+                device,
+                self.target_format,
+                internal,
+                full,
+                self.normals_mode,
+            );
             self.rebuild_post_groups(device);
             // Пирамида глубины пересоздана — кулл-группа биндит её вью.
             self.cull_group = Self::build_cull_group(
@@ -805,6 +811,79 @@ impl FrameResources {
         self.rebuild_rt_groups(device);
         // geometry_sg_group биндит атлас (b6/b7) — та же пересборка, что при
         // росте буферов кастомных параметров.
+        self.rebuild_geometry_sg_group(device);
+        true
+    }
+
+    /// Смена режима кодирования нормалей GBuffer1 (настройка редактора):
+    /// пересоздаёт gbuffer1 (текстура/вью/readback-миниатюра/копия декали),
+    /// gbuffer-семейство пайплайнов (gbuffer/fill/debug_override/decal —
+    /// таргет-форматы зашиты при создании) и гасит SG-кеши (surface-варианты
+    /// соберутся с новыми таргетами лениво). Шейдеры не перекомпилируются —
+    /// кодировка выбирается рантайм-ветвлением по frame.normals.x.
+    /// Возвращает true при пересоздании.
+    pub fn ensure_gbuffer_normals_mode(
+        &mut self,
+        device: &Device,
+        mode: gbuffer_spec::NormalsMode,
+    ) -> bool {
+        if self.normals_mode == mode {
+            return false;
+        }
+        log::info!("режим нормалей gbuffer: {:?} → {:?} (настройка редактора)", self.normals_mode, mode);
+        self.normals_mode = mode;
+        let formats = gbuffer_spec::gbuffer_formats(mode);
+        let internal = self.rt.size;
+        // gbuffer1: текстура + вью + readback-миниатюра.
+        let (tex, view) = rt_texture(
+            device,
+            "gbuffer1",
+            formats[1],
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        self.rt.gbuffer1_tex = tex.clone();
+        self.rt.gbuffer1 = view;
+        if let Some(e) = self.rt.readback.iter_mut().find(|e| e.0 == "gbuffer1") {
+            e.1 = tex;
+            e.2 = formats[1];
+        }
+        // Копия декали (источник copy_texture_to_texture — форматы совпадают).
+        let dtex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("decal copy gbuffer1"),
+            size: wgpu::Extent3d {
+                width: internal.0.max(1),
+                height: internal.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: formats[1],
+            usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let dview = dtex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.rt.decal_copies[1] = (dtex, dview);
+        // Пайплайны с таргет-форматами gbuffer1 (GeometryPipelines собирает их
+        // одним блоком — берём нужные семь, остальное выбрасываем: их таргеты
+        // от режима не зависят).
+        let layouts = Self::create_layouts(device);
+        let shaders = Self::create_shaders(device);
+        let geoms = super::frame_init::GeometryPipelines::create(device, &layouts, &shaders, mode);
+        self.gbuffer_pipeline = geoms.gbuffer_pipeline;
+        self.gbuffer_skinned_pipeline = geoms.gbuffer_skinned_pipeline;
+        self.gbuffer_fill_pipeline = geoms.gbuffer_fill_pipeline;
+        self.gbuffer_fill_skinned_pipeline = geoms.gbuffer_fill_skinned_pipeline;
+        self.debug_override_pipeline = geoms.debug_override_pipeline;
+        self.debug_override_skinned_pipeline = geoms.debug_override_skinned_pipeline;
+        self.decal_pipeline = geoms.decal_pipeline;
+        // SG-кеши: варианты (включая forward-пайплайны) пересобираются лениво
+        // с новыми таргет-стейтами (gbuffer_target_states(self.normals_mode)).
+        self.surface_variants.clear();
+        self.variant_hashes.clear();
+        // Группы с rt-видами (light/ssr/taa/… биндят gbuffer1).
+        self.rebuild_rt_groups(device);
         self.rebuild_geometry_sg_group(device);
         true
     }
@@ -1878,23 +1957,23 @@ impl FrameResources {
         // ВРЕМЕННАЯ диагностика: нормаль в альбедо для unlit-вью.
         let src = if std::env::var("GRAPHON_SG_DEBUG_NORMAL").as_deref() == Ok("1") {
             src.replace(
-                "out.gbuffer0 = vec4f(sg_albedo, 1.0);",
-                "out.gbuffer0 = vec4f(geom_n * 0.5 + vec3f(0.5), 1.0);",
+                "out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));",
+                "out.gbuffer0 = vec4f(geom_n * 0.5 + vec3f(0.5), select(1.0, rough, frame.normals.x > 0.5));",
             )
         } else if std::env::var("GRAPHON_SG_DEBUG_MARKER").as_deref() == Ok("1") {
             // Маркер: SG-вариант пишет в z-канал g1 значение 0.77 (197/255).
             src.replace(
-                "out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);",
                 "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), 0.77, 1.0);",
             )
         } else if std::env::var("GRAPHON_SG_DEBUG_GEOMN").as_deref() == Ok("1") {
             src.replace(
-                "out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);",
                 "out.gbuffer1 = vec4f(oct_encode(geom_n), clamp(sg_rough, 0.045, 1.0), 1.0);",
             )
         } else if std::env::var("GRAPHON_SG_DEBUG_NOOCT").as_deref() == Ok("1") {
             src.replace(
-                "out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);",
                 "out.gbuffer1 = vec4f(normalize(n_view) * 0.5 + vec3f(0.5), clamp(sg_rough, 0.045, 1.0), 1.0);",
             )
         } else {
@@ -2180,7 +2259,7 @@ impl FrameResources {
             bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
             immediate_size: 0,
         });
-        let targets = gbuffer_target_states();
+        let targets = gbuffer_target_states(self.normals_mode);
         let static_buffers = [Some(vertex_layout())];
         let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
         let make = |entry: &str, skinned: bool| {
@@ -2260,7 +2339,7 @@ impl FrameResources {
             ],
             immediate_size: 0,
         });
-        let fill_targets = gbuffer_fill_target_states_normals();
+        let fill_targets = gbuffer_fill_target_states_normals(self.normals_mode);
         let lit_targets = [Some(ColorTargetState {
             format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
             blend: None,

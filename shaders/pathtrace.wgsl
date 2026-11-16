@@ -467,7 +467,7 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3u) {
             let world = world_pos(uv, depth);
             let g0 = textureLoad(g_albedo_ao, vec2i(px), 0);
             let g1 = textureLoad(g_normal_rough, vec2i(px), 0);
-            let n = oct_normal_world(g1.xy);
+            let n = g1_normal_world(g1);
             radiance = indirect_term(world, n, g0.rgb, &rng);
         }
     }
@@ -507,7 +507,7 @@ fn cs_filter_atrous(px: vec2i, idx: u32, dims: vec2u) {
     }
     let z_c = linear_depth(depth_c);
     let alb_c = max(textureLoad(f_albedo_ao, px, 0).rgb, vec3f(0.02));
-    let n_c = oct_normal_world(textureLoad(f_normal_rough, px, 0).xy);
+    let n_c = g1_normal_world(textureLoad(f_normal_rough, px, 0));
     let term_c = clamp(filter_in[idx].rgb / alb_c, vec3f(0.0), vec3f(6.0));
     // Id-хэш центрального пикселя (биты 1..31 маски): тап по другому объекту
     // не примешиваем — усреднение радианса чужой поверхности размазывает
@@ -542,7 +542,7 @@ fn cs_filter_atrous(px: vec2i, idx: u32, dims: vec2u) {
                 continue; // тап по небу к геометрии не примешиваем
             }
             let w_depth = 1.0 - clamp(abs(linear_depth(d_t) - z_c) / (0.15 * z_c), 0.0, 1.0);
-            let n_t = oct_normal_world(textureLoad(f_normal_rough, q, 0).xy);
+                let n_t = g1_normal_world(textureLoad(f_normal_rough, q, 0));
             let w_norm = pow(max(dot(n_c, n_t), 0.0), 2.0);
             let w_id = select(0.0, 1.0, (textureLoad(g_mask, q, 0).x >> 1u) == id_c);
             let qidx = u32(q.y) * dims.x + u32(q.x);
@@ -586,7 +586,7 @@ fn cs_filter_display_atrous(px: vec2i, dims: vec2u) {
     }
     let z_c = linear_depth(depth_c);
     let alb_c = max(textureLoad(p_albedo_ao, px, 0).rgb, vec3f(0.02));
-    let n_c = oct_normal_world(textureLoad(p_normal_rough, px, 0).xy);
+    let n_c = g1_normal_world(textureLoad(p_normal_rough, px, 0));
     let term_c = clamp(in_c / alb_c, vec3f(0.0), vec3f(6.0));
 
     let step_i = i32(post_params.x);
@@ -604,7 +604,7 @@ fn cs_filter_display_atrous(px: vec2i, dims: vec2u) {
                 continue;
             }
             let w_depth = 1.0 - clamp(abs(linear_depth(d_t) - z_c) / (0.15 * z_c), 0.0, 1.0);
-            let n_t = oct_normal_world(textureLoad(p_normal_rough, q, 0).xy);
+            let n_t = g1_normal_world(textureLoad(p_normal_rough, q, 0));
             let w_norm = pow(max(dot(n_c, n_t), 0.0), 2.0);
             let alb_t = max(textureLoad(p_albedo_ao, q, 0).rgb, vec3f(0.02));
             let in_t = textureLoad(post_in, q, 0).rgb;
@@ -755,8 +755,8 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
                 // другая поверхность, истории там быть не может. Мелкие
                 // объекты (нормаль меняется > порога на пиксель) теряют
                 // историю — цена: чуть больше шума, призрака нет.
-                let n_here = oct_normal_world(textureLoad(g_normal_rough, px, 0).xy);
-                let n_prev = oct_normal_world(textureLoad(g_normal_rough, prev_px, 0).xy);
+                let n_here = g1_normal_world(textureLoad(g_normal_rough, px, 0));
+                let n_prev = g1_normal_world(textureLoad(g_normal_rough, prev_px, 0));
                 if (dot(n_here, n_prev) < PT_TEMPORAL_NORMAL_MIN) {
                     history_valid = false;
                 }

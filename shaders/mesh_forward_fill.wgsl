@@ -128,6 +128,11 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutForwa
 // fill-пайплайна с write_mask empty, gbuffer1 (2) writable — WebGPU требует
 // output на каждый writable attachment.
 struct ForwardFillOut {
+    // g0 пишется только в режимах RG16/RGB10A2: там шероховатость живёт в
+    // g0.a (у GBuffer1 нет своего канала — см. common.wgsl pack_gbuffer1), и
+    // fill обязан дать паритет main-view. WebGPU требует output на каждый
+    // writable attachment — таргет 1 writable только в этих режимах.
+    @location(1) gbuffer0: vec4f,
     @location(2) gbuffer1: vec4f,
     @location(4) velocity: vec4f,
     @location(5) mask: vec4u,
@@ -227,17 +232,17 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     }
 
     // gbuffer1 (Э2 v2): нормаль листвы для GTAO, normal-offset марша теней
-    // и TAA-валидации. Формат записи бит-в-бит mesh.wgsl fs_gbuffer: oct
-    // view-нормали + дизер ±½ LSB (спекулярные ступеньки квантования).
+    // и TAA-валидации. Формат записи бит-в-бит mesh.wgsl fs_gbuffer
+    // (pack_gbuffer1: кодировка + дизер ±½LSB по режиму frame.normals.x).
     // n_view определён телом материала: графовый блок — кодогенным эпилогом
     // TBN (SURFACE_EPILOGUE внутри маркеров), дефолтное тело — своим хвостом.
     // rough — реальная материала (контракт тела), паритет с main-view.
-    let enc = oct_encode(normalize(n_view));
-    let dith = (vec2f(hash12(in.pos.xy), hash12(in.pos.xy + vec2f(17.0, 29.0))) - vec2f(0.5)) / 255.0;
+    let rough = clamp(sg_rough, 0.045, 1.0);
     let ndc_now = in.clip_now.xy / in.clip_now.w;
     let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
     var out: ForwardFillOut;
-    out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);
+    out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));
+    out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     // Паритет с mesh.wgsl fs_gbuffer: бит 30 — hashed alpha (релаксация
     // TAA-валидации), бит 31 — forward-проход, id — биты 1..29 (>> 1u).

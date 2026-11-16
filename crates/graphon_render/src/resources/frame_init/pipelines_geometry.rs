@@ -28,7 +28,12 @@ pub(crate) struct GeometryPipelines {
 }
 
 impl GeometryPipelines {
-    pub(crate) fn create(device: &Device, layouts: &FrameLayouts, shaders: &FrameShaders) -> Self {
+    pub(crate) fn create(
+        device: &Device,
+        layouts: &FrameLayouts,
+        shaders: &FrameShaders,
+        normals_mode: gbuffer_spec::NormalsMode,
+    ) -> Self {
         let FrameLayouts {
             bgl_frame,
             bgl_geometry,
@@ -47,8 +52,8 @@ impl GeometryPipelines {
             ..
         } = shaders.clone();
 
-        let gbuffer_targets = gbuffer_target_states();
-        let gbuffer_fill_targets = gbuffer_fill_target_states_normals();
+        let gbuffer_targets = gbuffer_target_states(normals_mode);
+        let gbuffer_fill_targets = gbuffer_fill_target_states_normals(normals_mode);
 
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),
@@ -495,19 +500,20 @@ impl GeometryPipelines {
                         write_mask: ColorWrites::empty(),
                     }),
                     Some(ColorTargetState {
-                        format: gbuffer_spec::GBUFFER_FORMATS[0],
+                        format: gbuffer_spec::gbuffer_formats(normals_mode)[0],
                         blend: None,
                         write_mask: ColorWrites::ALL,
                     }),
-                    // gbuffer1: нормали (RG) + roughness (B), альфа не трогаем.
+                    // gbuffer1: нормали + roughness — кодировка по режиму
+                    // normals_mode (в RG16/RGB10A2 rough живёт в g0.a).
                     Some(ColorTargetState {
-                        format: gbuffer_spec::GBUFFER_FORMATS[1],
+                        format: gbuffer_spec::gbuffer_formats(normals_mode)[1],
                         blend: None,
                         write_mask: ColorWrites::ALL,
                     }),
                     // gbuffer2: металличность (R) — флагом; остальное из копии.
                     Some(ColorTargetState {
-                        format: gbuffer_spec::GBUFFER_FORMATS[2],
+                        format: gbuffer_spec::gbuffer_formats(normals_mode)[2],
                         blend: None,
                         write_mask: ColorWrites::ALL,
                     }),

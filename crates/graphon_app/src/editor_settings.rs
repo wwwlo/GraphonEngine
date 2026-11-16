@@ -424,6 +424,18 @@ pub struct RenderPrefs {
     /// оставляет текущий режим.
     #[serde(default = "default_debug_view")]
     pub debug_view: String,
+    /// Кодирование нормалей GBuffer1 — ключ NormalsMode::as_key
+    /// ("rgba8_oct"/"rg16_oct"/"rgb10a2_xyz"); неизвестная строка оставляет
+    /// текущий режим. Редакторская настройка: смена пересобирает таргеты/
+    /// пайплайны рендера (в игре значение константно на сессию).
+    #[serde(default = "default_gbuffer_normals")]
+    pub gbuffer_normals: String,
+}
+
+fn default_gbuffer_normals() -> String {
+    graphon_render::passes::gbuffer::NormalsMode::default()
+        .as_key()
+        .to_string()
 }
 
 fn default_gi_mode() -> String {
@@ -488,6 +500,7 @@ impl Default for RenderPrefs {
             gi_mode: default_gi_mode(),
             gi_accum_enabled: true,
             debug_view: default_debug_view(),
+            gbuffer_normals: default_gbuffer_normals(),
         }
     }
 }
@@ -854,6 +867,10 @@ mod tests {
             "лимит кадров PT — константа, не 0.0"
         );
         assert_eq!(prefs.render_scale, 1.0, "масштаб кадра — натив, не 0.0");
+        assert_eq!(
+            prefs.gbuffer_normals, "rgba8_oct",
+            "режим нормалей GBuffer1 — дефолт RGBA8 oct"
+        );
         assert!(prefs.dlaa_enabled, "DLAA — нога связки по умолчанию вкл");
         assert!(!prefs.smaa_enabled, "SMAA — отдельный морфологический AA, по умолчанию выкл");
         assert!(prefs.taa_enabled, "TAA — нога связки по умолчанию вкл");

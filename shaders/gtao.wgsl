@@ -84,7 +84,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Наддув приёмника к камере (эталон: viewspaceZ *= 0.99999) — убирает
     // само-затенение от неточности глубины в его же пикселе.
     p_view = p_view * 0.99999;
-    let n_view = oct_decode(textureLoad(g_normal_rough, pix, 0).xy);
+    let n_view = g1_normal(textureLoad(g_normal_rough, pix, 0));
 
     // Sticky-шум: угол первого среза от мировой позиции точки.
     let world = (frame.inv_view * vec4f(p_view, 1.0)).xyz;

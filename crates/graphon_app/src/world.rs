@@ -1448,6 +1448,11 @@ pub struct World {
     /// Диапазон глубины вида атласа теней (Shadow Range Min/Max Unity),
     /// [min, max] 0..1. Рендер-ручка ленты «Вид», не .ges.
     pub debug_shadow_range: [f32; 2],
+    /// Режим кодирования нормалей GBuffer1. Настройка редактора (ездеит
+    /// через RenderPrefs), для игры константа; ребилд ресурсов рендера по
+    /// изменению (ensure_gbuffer_normals_mode). Не сериализуется в .ges
+    /// как игровая механика — сериализуется как пресет сцены (как render_scale).
+    pub normals_mode: graphon_render::passes::gbuffer::NormalsMode,
     /// Тени от солнца (фототест: N — вкл/выкл; свет солнца не трогается).
     pub shadows_enabled: bool,
     /// Выбор LOD включён (49c): false — все инстансы рисуются уровнем 0.

@@ -12,6 +12,7 @@ impl FrameResources {
         target_format: TextureFormat,
         size: (u32, u32),
         full: (u32, u32),
+        normals_mode: crate::passes::gbuffer::NormalsMode,
         sky_env: &TextureView,
         sg_env: &TextureView,
         fog_noise: &TextureView,
@@ -174,7 +175,7 @@ impl FrameResources {
             &sg_preset_samplers,
         );
 
-        let rt = RenderTargets::new(device, target_format, size, full);
+        let rt = RenderTargets::new(device, target_format, size, full, normals_mode);
         // Кулл-группа биндит пирамиду глубины (окклюзионный тест cs_cull) —
         // собирается только после rt.
         let cull_group = Self::build_cull_group(
@@ -927,6 +928,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 4,
                     resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.gbuffer0),
                 },
             ],
         });

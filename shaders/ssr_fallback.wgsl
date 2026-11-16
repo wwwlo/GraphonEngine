@@ -67,7 +67,7 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
 
     let g1 = textureLoad(g_normal_rough, vec2i(pix), 0);
     let g2 = textureLoad(g_metal, vec2i(pix), 0);
-    let n = normalize(oct_decode(g1.xy));
+    let n = g1_normal(g1);
     let metal = g2.r;
     let f0 = mix(vec3f(0.04), vec3f(1.0), metal);
 

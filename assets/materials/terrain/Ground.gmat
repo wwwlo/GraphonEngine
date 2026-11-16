@@ -8,3 +8,5 @@ albedo:
 - 0.8
 roughness: 0.4
 checker: true
+params:
+  roughness: 0.6

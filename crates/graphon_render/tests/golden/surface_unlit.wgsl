@@ -233,15 +233,18 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
 
     var out: GBufferOut;
     out.light = vec4f(sg_emissive, 1.0);
-    out.gbuffer0 = vec4f(sg_albedo, 1.0);
-    // Oct-нормаль квантуется в RGBA8 (~0.9° у полюса) — на гладких
+    let rough = clamp(sg_rough, 0.045, 1.0);
+    // g0.a: в режиме 0 зарезервирован под запечённый AO (1.0); в режимах
+    // RG16/RGB10A2 у GBuffer1 нет канала под шероховатость — она здесь.
+    out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));
+    // Нормаль: oct квантуется в RGBA8 (~0.9° у полюса) — на гладких
     // поверхностях с медленным полем нормалей узкий лоб GGX (rough ≤ 0.5)
     // прорисовывает ячейки квантования полигональными ступенями. Дизер
-    // ±½ LSB (хэш по фрагменту) до квантования превращает ступени в мелкий
-    // шум — тот же приём, что у HDRP/Decima для 8-битных нормалей.
-    let enc = oct_encode(normalize(n_view));
-    let dith = (vec2f(hash12(in.pos.xy), hash12(in.pos.xy + vec2f(17.0, 29.0))) - vec2f(0.5)) / 255.0;
-    out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);
+    // ±½LSB формата (хэш по фрагменту, common.wgsl pack_gbuffer1) до
+    // квантования превращает ступени в мелкий шум — тот же приём, что у
+    // HDRP/Decima для 8-битных нормалей. Режимы 16/10-бит (настройки
+    // редактора): запас, при котором бэндинг перестаёт быть предметом.
+    out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);
     // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
     // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
     // Канал a — просвечивание (листва): маска SSS для backlight-термина

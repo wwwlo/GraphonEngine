@@ -807,6 +807,11 @@ pub struct RenderSnapshot {
     /// Shadow Range Min/Max Unity): яркость = (depth−min)/(max−min).
     /// [0, 1] = полный диапазон (прежний вид). Рендер-ручка, не .ges.
     pub debug_shadow_range: [f32; 2],
+    /// Режим кодирования нормалей GBuffer1 (настройка редактора; для игры
+    /// константа сессии). Меняет формат GBuffer1 и раскладку шероховатости
+    /// (в режимах 1/2 — GBuffer0.a). Ребилд ресурсов — по изменению значения
+    /// в сервисе рендера (ensure_gbuffer_normals_mode).
+    pub normals_mode: crate::passes::gbuffer::NormalsMode,
     /// Тени от солнца (фототест A/B: выкл = shadow-фактор 1, свет тот же).
     pub shadows_enabled: bool,
     /// Выбор LOD включён (49c): false — все инстансы рисуются уровнем 0.

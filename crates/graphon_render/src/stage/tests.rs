@@ -77,6 +77,7 @@ mod pt_scene_tests {
             forward_mask_debug: false,
             shadow_debug: false,
             debug_shadow_range: [0.0, 1.0],
+            normals_mode: crate::passes::gbuffer::NormalsMode::default(),
             shadow_debug_level: 0.0,
             shadows_enabled: true,
             lod_enabled: true,

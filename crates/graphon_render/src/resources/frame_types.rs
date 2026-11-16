@@ -317,6 +317,10 @@ pub struct FrameResources {
     #[allow(dead_code)]
     pub(crate) bgl_light: BindGroupLayout,
     pub(crate) bgl_forward_light: BindGroupLayout,
+    /// Режим кодирования нормалей GBuffer1 (выбор редактора, константа для
+    /// игры). Меняется через `ensure_gbuffer_normals_mode` — ребилд таргетов,
+    /// gbuffer-семейства пайплайнов и SG-кешей (образец ensure_shadow_atlas).
+    pub(crate) normals_mode: crate::passes::gbuffer::NormalsMode,
     pub(crate) bgl_sky: BindGroupLayout,
     pub(crate) bgl_composite: BindGroupLayout,
     pub(crate) bgl_bloom: BindGroupLayout,

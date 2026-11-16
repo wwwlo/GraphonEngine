@@ -89,7 +89,8 @@ pub fn bytes_per_pixel(format: wgpu::TextureFormat) -> Option<u32> {
         | wgpu::TextureFormat::Rgba8UnormSrgb
         | wgpu::TextureFormat::R32Uint
         | wgpu::TextureFormat::R32Float
-        | wgpu::TextureFormat::Depth32Float => Some(4),
+        | wgpu::TextureFormat::Depth32Float
+        | wgpu::TextureFormat::Rgb10a2Unorm => Some(4),
         wgpu::TextureFormat::Rg16Float => Some(4),
         wgpu::TextureFormat::R8Unorm => Some(1),
         _ => None,
@@ -153,6 +154,17 @@ pub fn decode(
                     let mag = (r * r + g * g).sqrt();
                     let v = (mag.clamp(0.0, 1.0) * 255.0) as u8;
                     Color32::from_rgb(0, v, v / 2)
+                }
+                // GBuffer1 в режиме RGB10A2 XYZ: показываем как есть —
+                // картинка читается (нормали view ≈ 0.5±0.5). Старшие 8
+                // бит каждого 10-битного поля (младшие два — шум дизера).
+                wgpu::TextureFormat::Rgb10a2Unorm => {
+                    let bits = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    Color32::from_rgb(
+                        ((bits >> 24) & 0xFF) as u8,
+                        ((bits >> 14) & 0xFF) as u8,
+                        ((bits >> 4) & 0xFF) as u8,
+                    )
                 }
                 wgpu::TextureFormat::R32Uint => {
                     let bits = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
@@ -339,6 +351,20 @@ mod tests {
         );
         assert_eq!(p0.g(), p0.r());
         assert_eq!(p1.b(), p1.r());
+    }
+
+    /// GBuffer1 в режиме RGB10A2 XYZ декодируется (миниатюра «Конвейера»
+    /// не пропадает молча при смене режима). RG16Float живёт общей веткой
+    /// velocity-формата.
+    #[test]
+    fn gbuffer1_rgb10a2_decodes() {
+        // Rgb10a2Unorm: r=1023, g=512, b=0 (bits 31..22/21..12/11..2).
+        let bits = (1023u32 << 22) | (512u32 << 12);
+        let img = decode(wgpu::TextureFormat::Rgb10a2Unorm, (1, 1), 4, &bits.to_le_bytes()).unwrap();
+        assert_eq!(img.pixels[0].r(), 255);
+        assert_eq!(img.pixels[0].g(), 128);
+        assert_eq!(img.pixels[0].b(), 0);
+        assert_eq!(bytes_per_pixel(wgpu::TextureFormat::Rgb10a2Unorm), Some(4));
     }
 
     /// Прореживание: 1024×2 → 256×1 (шаг 4), пиксели не переставлены.

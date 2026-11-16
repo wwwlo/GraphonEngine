@@ -415,6 +415,17 @@ pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
 
 // ─── Контекст-меню вьюпорта (этап 30d) ───────────────────────────────────
 
+/// Короткая подпись режима нормалей для ComboBox (полный текст — в
+/// hover-текст; длинная подпись раздувает скролл-колонку, см. egui-layout-
+/// guard, ловушка 2а).
+fn normals_mode_name(mode: graphon_render::passes::gbuffer::NormalsMode) -> &'static str {
+    match mode {
+        graphon_render::passes::gbuffer::NormalsMode::Rgba8Oct => "RGBA8 oct",
+        graphon_render::passes::gbuffer::NormalsMode::Rg16Oct => "RG16 oct (точные)",
+        graphon_render::passes::gbuffer::NormalsMode::Rgb10a2Xyz => "RGB10A2 XYZ",
+    }
+}
+
 /// Тело окна «GraphonEngine» под вертикальным скроллом: без него низ
 /// (рендер-ручки, пост/GI, статистика) недостижим ни в доке, ни в окне.
 pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
@@ -505,6 +516,47 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             {
                 world.render_scale = scale;
             }
+            // Кодирование нормалей GBuffer1: качество (дефолт RGBA8 oct —
+            // ~0.9° у полюса; RG16/RGB10A2 — точные режимы, шероховатость
+            // у них переезжает в GBuffer0.a). Живое применение — через
+            // snapshot: renderer_service дергает ensure_gbuffer_normals_mode
+            // (ребилд gbuffer1 и семейства пайплайнов). Настройка редактора:
+            // в игре режим константен на сессию.
+            let normals_resp = ui.horizontal(|ui| {
+                ui.label("Нормали GBuffer:");
+                let mut mode = world.normals_mode;
+                egui::ComboBox::from_id_salt("gbuffer_normals")
+                    .selected_text(normals_mode_name(mode))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut mode,
+                            graphon_render::passes::gbuffer::NormalsMode::Rgba8Oct,
+                            "RGBA8 oct",
+                        );
+                        ui.selectable_value(
+                            &mut mode,
+                            graphon_render::passes::gbuffer::NormalsMode::Rg16Oct,
+                            "RG16 oct (точные)",
+                        );
+                        ui.selectable_value(
+                            &mut mode,
+                            graphon_render::passes::gbuffer::NormalsMode::Rgb10a2Xyz,
+                            "RGB10A2 XYZ",
+                        );
+                    });
+                if mode != world.normals_mode {
+                    world.normals_mode = mode;
+                }
+            });
+            normals_resp
+            .response
+            .on_hover_text(
+                "Формат нормалей в GBuffer1: RGBA8 oct — дефолт (8 бит/канал, \
+                 дизер ±½LSB маскирует бэндинг); RG16 oct и RGB10A2 XYZ — \
+                 точные режимы (~0.004°/~0.36° против ~0.9°), для гладких \
+                 металлов и чистых отражений. Смена пересобирает таргеты и \
+                 пайплайны на лету; в игре не переключается.",
+            );
             ui.checkbox(&mut world.pt_denoise_enabled, "Денойз трассировщика (R)")
                 .on_hover_text("Пространственный à-trous фильтр свежего сэмпла path tracer'а");
             // Тоглы накопления сбрасывают семантику истории, поэтому
@@ -2368,6 +2420,7 @@ mod tests {
             "Сглаживание и денойз",
             "Вес истории",
             "Масштаб рендера",
+            "Нормали GBuffer",
             "Сигмы детектора истории",
         ] {
             assert!(
@@ -2409,6 +2462,7 @@ mod tests {
             "Сглаживание и денойз",
             "Вес истории",
             "Масштаб рендера",
+            "Нормали GBuffer",
             "Сигмы детектора истории",
         ] {
             assert!(

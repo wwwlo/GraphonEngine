@@ -7,7 +7,9 @@ mod pipelines_light;
 mod pipelines_post;
 mod pipelines_trace;
 use pipelines_shadow::ShadowPipelines;
-use pipelines_geometry::GeometryPipelines;
+// pub(crate): пересоздание gbuffer-семейства при смене режима нормалей
+// (ensure_gbuffer_normals_mode в ensure.rs).
+pub(crate) use pipelines_geometry::GeometryPipelines;
 use pipelines_editor::EditorPipelines;
 use pipelines_light::LightPipelines;
 use pipelines_post::PostPipelines;
@@ -89,6 +91,7 @@ impl FrameResources {
         target_format: TextureFormat,
         size: (u32, u32),
         full: (u32, u32),
+        normals_mode: crate::passes::gbuffer::NormalsMode,
     ) -> Self {
         let layouts = Self::create_layouts(device);
         // HDRI-небо: пустая 1×1 (процедурное небо) — ensure_sky_env заменит
@@ -182,7 +185,7 @@ impl FrameResources {
         });
         let blue_noise_view = blue_noise_tex.create_view(&TextureViewDescriptor::default());
         let shaders = Self::create_shaders(device);
-        let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format);
+        let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
         let buffers = Self::create_buffers(device, &layouts, size, &blue_noise_view);
         let groups = Self::build_groups(
             device,
@@ -191,6 +194,7 @@ impl FrameResources {
             target_format,
             size,
             full,
+            normals_mode,
             &sky_env_view,
             &sg_env_view,
             &fog_noise_view,
@@ -458,6 +462,7 @@ impl FrameResources {
             bgl_cull_compute,
             bgl_light,
             bgl_forward_light,
+            normals_mode,
             bgl_sky,
             bgl_composite,
             bgl_bloom,
@@ -1370,9 +1375,10 @@ impl FrameResources {
         layouts: &FrameLayouts,
         shaders: &FrameShaders,
         target_format: TextureFormat,
+        normals_mode: crate::passes::gbuffer::NormalsMode,
     ) -> FramePipelines {
         let shadow = ShadowPipelines::create(device, layouts, shaders);
-        let geometry = GeometryPipelines::create(device, layouts, shaders);
+        let geometry = GeometryPipelines::create(device, layouts, shaders, normals_mode);
         let editor = EditorPipelines::create(device, layouts, shaders);
         let light = LightPipelines::create(device, layouts, shaders);
         let post = PostPipelines::create(device, layouts, shaders, target_format);

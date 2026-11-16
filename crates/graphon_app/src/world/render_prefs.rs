@@ -43,6 +43,7 @@ impl World {
             gi_mode: self.gi_mode.as_key().to_string(),
             gi_accum_enabled: self.gi_accum_enabled,
             debug_view: self.debug_view.as_str().to_string(),
+            gbuffer_normals: self.normals_mode.as_key().to_string(),
         }
     }
 
@@ -101,6 +102,14 @@ impl World {
             .find(|v| v.as_str() == prefs.debug_view)
         {
             self.debug_view = v;
+        }
+        // Режим нормалей GBuffer1: неизвестный ключ (файл из будущей версии)
+        // оставляет текущий. Смена доезжает до рендера снапшотом —
+        // renderer_service дергает ensure_gbuffer_normals_mode.
+        if let Some(m) =
+            graphon_render::passes::gbuffer::NormalsMode::from_key(&prefs.gbuffer_normals)
+        {
+            self.normals_mode = m;
         }
     }
 }

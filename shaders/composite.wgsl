@@ -230,14 +230,18 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let v = clamp(1.0 - linear_depth(d) / frame.misc.y, 0.0, 1.0);
         color = vec3f(v);
     } else if (mode == 7) {
-        // normals (Геометрия): окта-нормали view (GBuffer1).
+        // normals (Геометрия): GBuffer1 в сыром виде (кодировка по режиму
+        // frame.normals.x: oct RG | XYZ·0.5+0.5).
         color = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 8) {
         // metal_f0 (Геометрия): metalness/f0/shading model (GBuffer2).
         color = textureSampleLevel(g_metal, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 20) {
-        // roughness (Геометрия, этап 34): шероховатость из GBuffer1.b.
-        color = vec3f(textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0).b);
+        // roughness (Геометрия, этап 34): шероховатость — GBuffer1.b в
+        // режиме RGBA8, GBuffer0.a в режимах RG16/RGB10A2 (g1_rough).
+        let g0 = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0);
+        let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
+        color = vec3f(g1_rough(g0, g1));
     } else if (mode == 21) {
         // specular_f0 (Геометрия, этап 34): F0 метал-воркфлоу — диэлектрик 0.04,
         // металл = альбедо (gbuffer2.g хранит только константу 0.04).

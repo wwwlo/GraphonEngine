@@ -89,8 +89,8 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
             let z_prev = linear_depth(d_prev);
             let vel_px = min(length(textureLoad(velocity_tex, pix, 0).xy * 0.5 * dims_f), 32.0);
             let tol = TAA_DEPTH_THR * z_here * (1.0 + vel_px);
-            let n_here = oct_normal_world(textureLoad(g_normal_rough, pix, 0).xy);
-            let n_prev = oct_normal_world(textureLoad(g_normal_rough, prev_px, 0).xy);
+            let n_here = g1_normal_world(textureLoad(g_normal_rough, pix, 0));
+            let n_prev = g1_normal_world(textureLoad(g_normal_rough, prev_px, 0));
             let id_here = textureLoad(g_mask, pix, 0).x >> 1u;
             let id_prev = textureLoad(taa_id_hist, prev_px, 0).x >> 1u;
             if (abs(z_prev - z_here) > tol

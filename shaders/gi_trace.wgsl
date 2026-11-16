@@ -389,7 +389,7 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         return vec4f(0.0); // небо GI не получает
     }
 
-    let n_world = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, full_uv, 0).xy);
+    let n_world = g1_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, full_uv, 0));
     let p_view = view_pos(full_uv, depth);
 
     // Режим ProbeVolume (APV этап 1): запечённый иррадианс объёма проб

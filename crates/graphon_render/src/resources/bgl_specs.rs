@@ -1532,6 +1532,9 @@ pub(super) fn bgl_ssr_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
+        // g0: шероховатость в режимах RG16/RGB10A2 живёт в g0.a (общий декод
+        // g1_rough; в режиме 0 не используется, но биндинг статичен).
+        color_tex_entry(5, true),
     ]
 }
 /// `bgl cas` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2131,7 +2134,7 @@ mod tests {
         ("bgl_decal", 4),
         ("bgl_fog_scatter", 12),
         ("bgl_fog_apply", 5),
-        ("bgl_ssr", 5),
+        ("bgl_ssr", 6),
         ("bgl_cas", 2),
         ("bgl_dlaa", 2),
         ("bgl_smaa_weights", 5),

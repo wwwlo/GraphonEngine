@@ -662,6 +662,32 @@ pub(crate) fn material_section(
                 return;
             }
         }
+        // ── Свойства шейдера (Exposed Properties у Unity): сразу под
+        // шапкой, как в окне материала (material_body_ui) — слито с
+        // пикером, отдельной секции нет. Активный шейдер — резолвнутый
+        // из назначенного .gmat или inline поверхности.
+        let active_shader = if sm.material_asset != 0 {
+            asset_shader
+        } else {
+            sm.material.shader
+        };
+        if !object_graph_params_live(world, session, active_shader).is_empty() {
+            ui.separator();
+            sg_params_section(
+                ui,
+                world,
+                session,
+                &mut sm,
+                &mut edits.dirty_surface,
+                active_shader,
+            );
+            // Параметры инстанса (SG17c): назначен .gsm — подписью ниже.
+            if world.material_instances.contains_key(&active_shader) {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Инстанс (.gsm)").weak());
+                instance_params_section(ui, world, session, active_shader);
+            }
+        }
         // ── ▾ Параметры поверхности (Surface Options у Unity) ──
         // .gmat правит ассет (рабочая копия), inline — оверрайд поверхности.
         // Тесселяция глушится при назначенном графе: рендер тесселирует
@@ -1023,11 +1049,18 @@ fn array_override_rows_ui(
     dirty
 }
 
+/// Свойства шейдера (Exposed Properties у Unity). Работает с рабочей
+/// копией поверхности вызывающего (material_section): inline-правки
+/// отмечаются `dirty_surface` и доезжают до edits.surface финальным
+/// синком секции; .gmat-ветка пишет в ассет сразу (все пользователи
+/// обновляются). Порядок раскладки — сразу под строкой «Шейдер:»,
+/// как в окне материала (material_body_ui).
 pub(crate) fn sg_params_section(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
-    edits: &mut ObjectEdits,
+    sm: &mut crate::world::SurfaceMat,
+    dirty_surface: &mut bool,
     shader: u64,
 ) {
     use graphon_render::shader_graph::SgParamValue;
@@ -1037,21 +1070,23 @@ pub(crate) fn sg_params_section(
     }
     // Чистый Unity (общие материалы): назначен .gmat — правки пишутся в
     // sg_params ассета (asset_rows ниже), все пользователи обновляются.
-    let asset_uid = edits
-        .surface
-        .as_ref()
-        .map(|(_, sm)| sm.material_asset)
-        .filter(|u| *u != 0);
-    if let Some(uid) = asset_uid {
-        sg_params_asset_rows_ui(ui, world, session, edits, shader, uid, &graph_params);
+    if sm.material_asset != 0 {
+        let uid = sm.material_asset;
+        sg_params_asset_rows_ui(
+            ui,
+            world,
+            session,
+            sm,
+            dirty_surface,
+            shader,
+            uid,
+            &graph_params,
+        );
         return;
     }
     // Оверрайды пишутся поверхности (41d): без оверрайда — сидировка,
     // apply материализует её вместе со значениями. Inline — единственный
     // адрес значений (общего ассета нет, как MPB у Unity).
-    let Some((_si, sm)) = edits.surface.as_mut() else {
-        return;
-    };
     // Фолбэк строки: у инстанса — мердж цепочки (SG17b), у обычного графа —
     // дефолты (пустая карта).
     let fallbacks = world
@@ -1069,7 +1104,7 @@ pub(crate) fn sg_params_section(
         if let Some(_n) = p.count {
             // Массив (42f): элементы — скалярные оверрайды name[j].
             if array_override_rows_ui(ui, p, &mut sm.sg_params) {
-                edits.dirty_surface = true;
+                *dirty_surface = true;
             }
             continue;
         }
@@ -1120,11 +1155,11 @@ pub(crate) fn sg_params_section(
         }
         if let Some(v) = edit {
             sm.sg_params.insert(p.name.clone(), v);
-            edits.dirty_surface = true;
+            *dirty_surface = true;
         }
         if reset {
             sm.sg_params.remove(&p.name);
-            edits.dirty_surface = true;
+            *dirty_surface = true;
         }
     }
 }
@@ -1141,7 +1176,8 @@ fn sg_params_asset_rows_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
-    edits: &mut ObjectEdits,
+    sm: &mut crate::world::SurfaceMat,
+    dirty_surface: &mut bool,
     shader: u64,
     uid: u64,
     graph_params: &[graphon_render::shader_graph::SgParam],
@@ -1233,11 +1269,7 @@ fn sg_params_asset_rows_ui(
     // Миграция: per-surface оверрайды, сделанные до Unity-модели, мержатся
     // поверх ассета и больше не редактируются построчно — снять можно
     // только здесь (объект снова следует общему материалу).
-    let stale = edits
-        .surface
-        .as_ref()
-        .map(|(_, sm)| sm.sg_params.len())
-        .unwrap_or(0);
+    let stale = sm.sg_params.len();
     if stale > 0 {
         ui.separator();
         ui.horizontal(|ui| {
@@ -1247,10 +1279,8 @@ fn sg_params_asset_rows_ui(
                 .on_hover_text("Старые per-object значения: объект снова следует общему материалу")
                 .clicked()
             {
-                if let Some((_, sm)) = edits.surface.as_mut() {
-                    sm.sg_params.clear();
-                }
-                edits.dirty_surface = true;
+                sm.sg_params.clear();
+                *dirty_surface = true;
             }
         });
     }

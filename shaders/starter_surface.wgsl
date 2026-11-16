@@ -81,8 +81,8 @@ fn vs_mesh_skinned(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
 
 struct GBufferOut {
     @location(0) light: vec4f,      // HDR: emissive
-    @location(1) gbuffer0: vec4f,   // albedo + AO
-    @location(2) gbuffer1: vec4f,   // окт-нормаль(view) + roughness
+    @location(1) gbuffer0: vec4f,   // albedo + AO (в режимах RG16/RGB10A2 — rough)
+    @location(2) gbuffer1: vec4f,   // нормаль(view, кодировка по режиму) + rough
     @location(3) gbuffer2: vec4f,   // metalness, f0, shading model
     @location(4) velocity: vec4f,   // NDC-дельта для TAA
     @location(5) mask: vec4u,       // биты пост-эффектов
@@ -105,8 +105,12 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
 
     var out: GBufferOut;
     out.light = vec4f(albedo * 0.05, 1.0);
-    out.gbuffer0 = vec4f(albedo, 1.0);
-    out.gbuffer1 = vec4f(oct_encode(n_view), 0.5, 1.0);
+    // Каноническая запись GBuffer0/1 (общая с mesh.wgsl): pack_gbuffer1
+    // кодирует нормаль и дизерит ±½LSB по режиму frame.normals.x, шероховатость
+    // в режимах RG16/RGB10A2 уходит в g0.a (у GBuffer1 нет своего канала).
+    let rough = 0.5;
+    out.gbuffer0 = vec4f(albedo, select(1.0, rough, frame.normals.x > 0.5));
+    out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);
     out.gbuffer2 = vec4f(0.0, 0.04, 0.0, 1.0);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     out.mask = vec4u(0u);

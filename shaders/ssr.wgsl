@@ -13,6 +13,9 @@
 @group(1) @binding(2) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(3) var g_metal: texture_2d<f32>;
 @group(1) @binding(4) var linear_sampler: sampler;
+// g0 нужен для шероховатости в режимах RG16/RGB10A2 (там она в g0.a —
+// общий декод g1_rough; в режиме 0 читается g1.b, g0 не используется).
+@group(1) @binding(5) var g_albedo_ao: texture_2d<f32>;
 
 struct SsOut {
     @location(0) color: vec4f,   // reflect = scene + отражение
@@ -35,14 +38,14 @@ fn fs_ssr(in: VsOut) -> SsOut {
     }
 
     let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
-    let rough = clamp(g1.z, 0.045, 1.0);
+    let rough = g1_rough(textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0), g1);
     if (rough > 0.35) {
         out.color = vec4f(color, 1.0);
         return out; // шероховатое не отражает
     }
 
     let p_view = view_pos(in.uv, depth);
-    let n_view = oct_decode(g1.xy);
+    let n_view = g1_normal(g1);
     let v_dir = normalize(-p_view);
     let r_dir = normalize(reflect(-v_dir, n_view));
     if (r_dir.z > -0.05) {
