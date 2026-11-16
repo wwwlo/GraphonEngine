@@ -4,9 +4,9 @@
 //!
 //! Проба — CPU-рейкаст по треугольникам процедурных мешей (`mesh::cpu_mesh`),
 //! то есть по той же геометрии, что рисует opaque-пасс: world-точка пробы
-//! обязана совпасть с картинкой. Иерархии трансформов и origin-shift в
-//! движке пока нет, поэтому absolute world всегда равна world — поле
-//! разойдётся с появлением parenting / camera-relative rendering.
+//! обязана совпасть с картинкой. Parenting (в т.ч. v2 — лист-родители)
+//! уже композиится в recompute_hierarchy, но absolute world пока равна
+//! world — поле разойдётся с появлением camera-relative rendering.
 
 use glam::{vec2, vec3, Vec3};
 use graphon_render::tri_bvh::TriHit;
@@ -21,9 +21,9 @@ pub struct CoordProbe {
     pub object_index: usize,
     /// Мировая позиция точки попадания.
     pub world: Vec3,
-    /// Абсолютно-мировая позиция: без иерархии/origin-shift совпадает с
-    /// `world`; хранится отдельно — поля обязаны разъехаться одновременно
-    /// с появлением родителей у трансформов.
+    /// Абсолютно-мировая позиция: parenting уже в иерархии, совпадает с
+    /// `world` до появления origin-shift (camera-relative rendering) —
+    /// поля обязаны разъехаться одновременно с ним.
     pub absolute_world: Vec3,
     /// Точка в локальном пространстве объекта (`inv_model × world`).
     pub object: Vec3,

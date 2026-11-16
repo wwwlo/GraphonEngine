@@ -96501,7 +96501,7 @@ nodes:
     scale:
     - 1.0
     - 1.0
-    - 0.99999815
+    - 0.9999981
   mesh:
     source:
       path: procedural:cube

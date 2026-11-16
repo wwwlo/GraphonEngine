@@ -2,6 +2,68 @@
 use super::*;
 
 /// Инспектор камеры (этап 21a): имя, трансформ, проекция, поведение Play.
+/// Имя сущности-родителя для комбобокса (v2: родителем может быть любой
+/// тип; декали — «Декаль {id}»).
+fn parent_name_of(world: &World, p: u64) -> String {
+    crate::editor::EditorSession::entity_slot_of_id(world, p)
+        .map(|slot| world.entity_name(slot))
+        .unwrap_or_else(|| format!("id {p}"))
+}
+
+/// Кандидаты-родители (v2): все сущности мира, кроме самой сущности.
+fn parent_candidates_ui(
+    ui: &mut egui::Ui,
+    world: &World,
+    self_id: u64,
+    current: Option<u64>,
+    new_parent: &mut Option<u64>,
+) {
+    if ui
+        .selectable_label(current.is_none(), "Без родителя")
+        .clicked()
+    {
+        *new_parent = None;
+    }
+    macro_rules! cand {
+        ($vec:ident) => {
+            for x in world.$vec.iter() {
+                if x.id == self_id {
+                    continue;
+                }
+                if ui
+                    .selectable_label(current == Some(x.id), &x.name)
+                    .clicked()
+                {
+                    *new_parent = Some(x.id);
+                }
+            }
+        };
+        ($vec:ident, decal) => {
+            for x in world.$vec.iter() {
+                if x.id == self_id {
+                    continue;
+                }
+                let label = format!("Декаль {}", x.id);
+                if ui
+                    .selectable_label(current == Some(x.id), &label)
+                    .clicked()
+                {
+                    *new_parent = Some(x.id);
+                }
+            }
+        };
+    }
+    cand!(instances);
+    cand!(groups);
+    cand!(cameras);
+    cand!(lights);
+    cand!(emitters);
+    cand!(particles);
+    cand!(decals, decal);
+    cand!(post_volumes);
+    cand!(fog_volume_nodes);
+}
+
 pub(crate) fn inspect_camera(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -57,53 +119,17 @@ pub(crate) fn inspect_camera(
             world.view_camera = if viewed { None } else { Some(before.id) };
         }
     });
-    // Родитель (35c): объект/пустышка или «Без родителя». Смена —
+    // Родитель (35c; v2 — любой тип): «Без родителя» или сущность. Смена —
     // set_parent_camera (мировая поза сохраняется, как attach у объектов).
     let parent_combo = egui::ComboBox::from_id_salt("cam_parent")
         .width(ui.available_width() - 74.0)
         .selected_text(match before.parent {
             None => "Без родителя".to_string(),
-            Some(p) => world
-                .instances
-                .iter()
-                .find(|o| o.id == p)
-                .map(|o| o.name.clone())
-                .or_else(|| {
-                    world
-                        .groups
-                        .iter()
-                        .find(|g| g.id == p)
-                        .map(|g| g.name.clone())
-                })
-                .unwrap_or_else(|| format!("id {p}")),
+            Some(p) => parent_name_of(world, p),
         });
     let mut new_parent = before.parent;
     parent_combo.show_ui(ui, |ui| {
-        if ui
-            .selectable_label(before.parent.is_none(), "Без родителя")
-            .clicked()
-        {
-            new_parent = None;
-        }
-        for o in world.instances.iter() {
-            if o.id == before.id {
-                continue;
-            }
-            if ui
-                .selectable_label(before.parent == Some(o.id), &o.name)
-                .clicked()
-            {
-                new_parent = Some(o.id);
-            }
-        }
-        for g in world.groups.iter() {
-            if ui
-                .selectable_label(before.parent == Some(g.id), &g.name)
-                .clicked()
-            {
-                new_parent = Some(g.id);
-            }
-        }
+        parent_candidates_ui(ui, world, before.id, before.parent, &mut new_parent);
     });
     if new_parent != before.parent {
         let _ = world.set_parent_camera(ci, new_parent);
@@ -272,7 +298,7 @@ pub(crate) fn inspect_camera(
         // ближайшего update): мир = мир_родителя × local.
         after.local = local;
         after.transform = world
-            .camera_parent_world_of(ci)
+            .entity_parent_world_of(after.parent, after.id)
             .map_or(local, |pw| pw * local);
     }
     if dirty_proj {
@@ -338,53 +364,17 @@ pub(crate) fn inspect_post_volume(
     type_id_rows_ui(ui, type_label_of(EntitySlot::PostVolume(vi)), before.id);
     ui.add_space(4.0);
 
-    // Родитель (лист иерархии): объект/пустышка или «Без родителя» —
-    // как у камеры, мировая поза сохраняется.
+    // Родитель (v2 — любой тип): «Без родителя» или сущность; мировая
+    // поза сохраняется.
     let parent_combo = egui::ComboBox::from_id_salt("postvol_parent")
         .width(ui.available_width() - 74.0)
         .selected_text(match before.parent {
             None => "Без родителя".to_string(),
-            Some(p) => world
-                .instances
-                .iter()
-                .find(|o| o.id == p)
-                .map(|o| o.name.clone())
-                .or_else(|| {
-                    world
-                        .groups
-                        .iter()
-                        .find(|g| g.id == p)
-                        .map(|g| g.name.clone())
-                })
-                .unwrap_or_else(|| format!("id {p}")),
+            Some(p) => parent_name_of(world, p),
         });
     let mut new_parent = before.parent;
     parent_combo.show_ui(ui, |ui| {
-        if ui
-            .selectable_label(before.parent.is_none(), "Без родителя")
-            .clicked()
-        {
-            new_parent = None;
-        }
-        for o in world.instances.iter() {
-            if o.id == before.id {
-                continue;
-            }
-            if ui
-                .selectable_label(before.parent == Some(o.id), &o.name)
-                .clicked()
-            {
-                new_parent = Some(o.id);
-            }
-        }
-        for g in world.groups.iter() {
-            if ui
-                .selectable_label(before.parent == Some(g.id), &g.name)
-                .clicked()
-            {
-                new_parent = Some(g.id);
-            }
-        }
+        parent_candidates_ui(ui, world, before.id, before.parent, &mut new_parent);
     });
     if new_parent != before.parent {
         let _ = world.set_parent_post_volume(vi, new_parent);
@@ -529,7 +519,7 @@ pub(crate) fn inspect_post_volume(
         // ближайшего update): мир = мир_родителя × local.
         after.local = local;
         after.transform = world
-            .leaf_parent_world_of(after.parent, after.id)
+            .entity_parent_world_of(after.parent, after.id)
             .map_or(local, |pw| pw * local);
     }
     if dirty_zone {
@@ -582,53 +572,17 @@ pub(crate) fn inspect_fog_volume(
     type_id_rows_ui(ui, type_label_of(EntitySlot::FogVolume(vi)), before.id);
     ui.add_space(4.0);
 
-    // Родитель (лист иерархии): объект/пустышка или «Без родителя» —
-    // как у пост-вольюма, мировая поза сохраняется.
+    // Родитель (v2 — любой тип): «Без родителя» или сущность; мировая
+    // поза сохраняется.
     let parent_combo = egui::ComboBox::from_id_salt("fogvol_parent")
         .width(ui.available_width() - 74.0)
         .selected_text(match before.parent {
             None => "Без родителя".to_string(),
-            Some(p) => world
-                .instances
-                .iter()
-                .find(|o| o.id == p)
-                .map(|o| o.name.clone())
-                .or_else(|| {
-                    world
-                        .groups
-                        .iter()
-                        .find(|g| g.id == p)
-                        .map(|g| g.name.clone())
-                })
-                .unwrap_or_else(|| format!("id {p}")),
+            Some(p) => parent_name_of(world, p),
         });
     let mut new_parent = before.parent;
     parent_combo.show_ui(ui, |ui| {
-        if ui
-            .selectable_label(before.parent.is_none(), "Без родителя")
-            .clicked()
-        {
-            new_parent = None;
-        }
-        for o in world.instances.iter() {
-            if o.id == before.id {
-                continue;
-            }
-            if ui
-                .selectable_label(before.parent == Some(o.id), &o.name)
-                .clicked()
-            {
-                new_parent = Some(o.id);
-            }
-        }
-        for g in world.groups.iter() {
-            if ui
-                .selectable_label(before.parent == Some(g.id), &g.name)
-                .clicked()
-            {
-                new_parent = Some(g.id);
-            }
-        }
+        parent_candidates_ui(ui, world, before.id, before.parent, &mut new_parent);
     });
     if new_parent != before.parent {
         let _ = world.set_parent_fog_volume(vi, new_parent);
@@ -697,7 +651,7 @@ pub(crate) fn inspect_fog_volume(
         let local = trs(pos, rot_rad, Vec3::ONE);
         after.local = local;
         after.transform = world
-            .leaf_parent_world_of(after.parent, after.id)
+            .entity_parent_world_of(after.parent, after.id)
             .map_or(local, |pw| pw * local);
     }
     if dirty_sphere {

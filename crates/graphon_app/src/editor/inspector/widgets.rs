@@ -93,7 +93,7 @@ pub(crate) fn multi_edit_of(
             let (p, r, _) = decompose_trs(c.transform);
             // У камеры нет масштаба.
             let mut after = c.clone();
-            after.transform = matrix(
+            let m = matrix(
                 p,
                 r,
                 Vec3::ONE,
@@ -102,6 +102,13 @@ pub(crate) fn multi_edit_of(
                     ..*t
                 },
             );
+            // Мировой → локаль родителя (v2: родитель любой сущности) —
+            // иначе следующий recompute вернул бы камеру по старому local.
+            after.local = match world.entity_parent_world_of(c.parent, c.id) {
+                Some(pw) => pw.inverse() * m,
+                None => m,
+            };
+            after.transform = m;
             Some((EntityValue::Camera(c.clone()), EntityValue::Camera(after)))
         }
         EntitySlot::Decal(i) => {

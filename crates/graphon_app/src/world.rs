@@ -1611,6 +1611,10 @@ pub struct World {
     /// сущности из keep (выделенные и их потомки на момент включения).
     /// Runtime-only; сцена грязной не становится.
     pub isolated: Option<std::collections::HashSet<u64>>,
+    /// Явный порядок детей иерархии (v2, см. scene::HierarchyOrder): из сцены
+    /// при загрузке, реордер в дереве пишет сюда; в .ges порядок уходит
+    /// вложенностью через to_ges.
+    pub child_order: crate::scene::HierarchyOrder,
 }
 
 /// Событие геймплея (этап 23, EventBus): шина живёт ОДИН кадр — её читает

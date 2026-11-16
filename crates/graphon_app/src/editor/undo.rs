@@ -331,6 +331,14 @@ pub(crate) enum Command {
         clip: graphon_render::anim::Clip,
         tags: Vec<String>,
     },
+    /// Порядок детей одного родителя (v2, реордер дерева): None — корни.
+    /// before/after — полный явный список (id; снимок после resolve —
+    /// undo/redo подменяет список целиком).
+    ChildOrder {
+        parent: Option<u64>,
+        before: Vec<u64>,
+        after: Vec<u64>,
+    },
 }
 
 // ─── Примитивы списков для структурных команд ────────────────────────────
@@ -440,10 +448,35 @@ pub(crate) fn apply_command(world: &mut World, cmd: &Command, undo: bool) -> Res
 
 /// Одиночная команда: семейства-обработчики пробуются по очереди.
 fn apply_single(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
-    apply_structural(world, cmd, undo)
+    apply_child_order(world, cmd, undo)
+        .or_else(|| apply_structural(world, cmd, undo))
         .or_else(|| apply_graph(world, cmd, undo))
         .or_else(|| apply_prefab(world, cmd, undo))
         .unwrap_or_else(|| apply_edit(world, cmd, undo))
+}
+
+/// Порядок детей одного родителя (v2): подмена списка целиком. Нюанс undo:
+/// если явной записи до жеста не было, undo оставляет запись со списком
+/// «фактического порядка» — чтение даёт тот же порядок, семантика та же.
+fn apply_child_order(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(), String>> {
+    let Command::ChildOrder {
+        parent,
+        before,
+        after,
+    } = cmd
+    else {
+        return None;
+    };
+    let list = if undo { before } else { after };
+    match parent {
+        Some(p) => {
+            world.child_order.by_parent.insert(*p, list.clone());
+        }
+        None => {
+            world.child_order.roots = list.clone();
+        }
+    }
+    Some(Ok(()))
 }
 
 /// Структурные команды (спавн/удаление с индексами). None — не её вариант.
@@ -2447,6 +2480,29 @@ impl EditorSession {
         }
     }
 
+    /// То же + порядок детей (v2): жест дропа «над/под строкой» при смене
+    /// родителя ест одной undo-записью — пачка правок оборачивается в Batch
+    /// вместе с ChildOrder (undo разворачивает в обратном порядке).
+    pub(crate) fn push_multi_edit_with_order(
+        &mut self,
+        world: &mut World,
+        edits: &[(EntitySlot, EntityValue, EntityValue)],
+        order: Command,
+    ) {
+        if edits.is_empty() {
+            self.push(order);
+            return;
+        }
+        self.push_multi_edit(world, edits);
+        let last = self.undo.pop();
+        match last {
+            Some(cmd) => self.push(Command::Batch {
+                cmds: vec![cmd, order],
+            }),
+            None => self.push(order),
+        }
+    }
+
     /// Отмена последней команды.
     pub fn undo(&mut self, world: &mut World) {
         let Some(cmd) = self.undo.pop() else {
@@ -2528,6 +2584,7 @@ fn batch_replace_after(c: &mut Command, after: EntityValue) {
 pub(crate) fn describe_command(cmd: &Command) -> String {
     use Command::*;
     match cmd {
+        ChildOrder { .. } => "Порядок детей иерархии".into(),
         Edit { .. } => "Правка объекта".into(),
         Light { .. } => "Правка света".into(),
         LightAdd { .. } => "Спавн света".into(),

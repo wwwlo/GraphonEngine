@@ -941,13 +941,11 @@ fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 );
             }
         }
+        // v2: родительство у сущностей ЛЮБОГО типа.
         let parented = anchor
-            .and_then(|slot| match slot {
-                crate::world::EntitySlot::Object(i) => world.instances.get(i).map(|o| o.parent),
-                crate::world::EntitySlot::Group(i) => world.groups.get(i).map(|g| g.parent),
-                _ => None,
-            })
-            .flatten()
+            .and_then(|slot| world.get_entity(slot))
+            .map(|v| v.id())
+            .and_then(|id| world.parent_of_id(id))
             .is_some();
         let detach_enabled = editable && parented;
         if rib_item(
@@ -968,7 +966,13 @@ fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 let res = match slot {
                     crate::world::EntitySlot::Object(i) => world.set_parent(i, None),
                     crate::world::EntitySlot::Group(i) => world.set_parent_group(i, None),
-                    _ => Ok(()),
+                    crate::world::EntitySlot::Camera(i) => world.set_parent_camera(i, None),
+                    crate::world::EntitySlot::Light(i) => world.set_parent_light(i, None),
+                    crate::world::EntitySlot::Emitter(i) => world.set_parent_emitter(i, None),
+                    crate::world::EntitySlot::Particles(i) => world.set_parent_particles(i, None),
+                    crate::world::EntitySlot::Decal(i) => world.set_parent_decal(i, None),
+                    crate::world::EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, None),
+                    crate::world::EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, None),
                 };
                 if let Err(e) = &res {
                     log::warn!("{e}");

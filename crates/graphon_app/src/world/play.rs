@@ -1727,7 +1727,11 @@ impl World {
                 let pos = c.transform.w_axis.truncate();
                 let rot = decompose_trs_of(&c.transform);
                 let world_m = trs(pos + delta, rot, Vec3::ONE);
-                let local = match self.camera_parent_world_of(idx) {
+                let (parent, cam_id) = match self.cameras.get(idx) {
+                    Some(c) => (c.parent, c.id),
+                    None => (None, 0),
+                };
+                let local = match self.entity_parent_world_of(parent, cam_id) {
                     Some(pw) => pw.inverse() * world_m,
                     None => world_m,
                 };
@@ -1796,7 +1800,11 @@ impl World {
                     degrees.z.to_radians(),
                 );
                 let world_m = trs(pos, rot, Vec3::ONE);
-                let local = match self.camera_parent_world_of(idx) {
+                let (parent, cam_id) = match self.cameras.get(idx) {
+                    Some(c) => (c.parent, c.id),
+                    None => (None, 0),
+                };
+                let local = match self.entity_parent_world_of(parent, cam_id) {
                     Some(pw) => pw.inverse() * world_m,
                     None => world_m,
                 };
@@ -1862,7 +1870,11 @@ impl World {
             Some(BgCamPose::Node(idx)) => {
                 let rot = decompose_trs_of(&self.cameras[idx].transform);
                 let world_m = trs(pos, rot, Vec3::ONE);
-                let local = match self.camera_parent_world_of(idx) {
+                let (parent, cam_id) = match self.cameras.get(idx) {
+                    Some(c) => (c.parent, c.id),
+                    None => (None, 0),
+                };
+                let local = match self.entity_parent_world_of(parent, cam_id) {
                     Some(pw) => pw.inverse() * world_m,
                     None => world_m,
                 };
@@ -2316,7 +2328,7 @@ impl World {
             // пустышки — в корни, листья (камеры/свет/звук) — detach.
             if let Some(li) = self.lights.iter().position(|l| l.id == id) {
                 self.lights.remove(li);
-                self.detach_leaf_children(id);
+                self.detach_children_of(id);
                 self.recompute_hierarchy();
                 self.touch();
                 return true;
@@ -2333,7 +2345,7 @@ impl World {
                         g.parent = None;
                     }
                 }
-                self.detach_leaf_children(id);
+                self.detach_children_of(id);
                 self.recompute_hierarchy();
                 self.touch();
                 return true;
@@ -2356,7 +2368,7 @@ impl World {
         }
         // Дети-листья (35a камеры, 39 свет/звук/частицы/декали): хозяин
         // удалён — в корни, мировая запекается.
-        self.detach_leaf_children(id);
+        self.detach_children_of(id);
         if let Some(phys) = self.play_physics.as_mut() {
             phys.remove_body(id);
         }
@@ -2453,7 +2465,11 @@ impl World {
             return;
         };
         let world_m = camera_basis(self.play_cam.pos, self.play_cam.yaw, self.play_cam.pitch);
-        let local = match self.camera_parent_world_of(idx) {
+        let (parent, cam_id) = match self.cameras.get(idx) {
+            Some(c) => (c.parent, c.id),
+            None => (None, 0),
+        };
+        let local = match self.entity_parent_world_of(parent, cam_id) {
             Some(pw) => pw.inverse() * world_m,
             None => world_m,
         };

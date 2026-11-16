@@ -32,6 +32,15 @@ use crate::world::{EntitySlot, EntityValue, World};
 const ROW_H: f32 = 20.0;
 const INDENT: f32 = 14.0;
 
+/// Зона дропа в строке (v2): верхняя треть — вставка НАД (соседом),
+/// средняя — ребёнком цели, нижняя — ПОД.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropMode {
+    Above,
+    Into,
+    Below,
+}
+
 /// Состояние панели «Иерархия» (живёт в EditorSession).
 #[derive(Default)]
 pub struct Outliner {
@@ -54,6 +63,9 @@ pub struct Outliner {
     expanded: HashSet<u64>,
     /// Цель дропа текущего драга: id наведённой строки.
     drop_target: Option<u64>,
+    /// Зона дропа в наведённой строке (v2: над/под = рядом, середина —
+    /// ребёнком).
+    drop_mode: Option<DropMode>,
     /// Инлайн-переименование: id редактируемой строки (F2/двойной клик).
     renaming: Option<u64>,
     /// Буфер строки переименования.
@@ -146,21 +158,6 @@ impl OutNode {
         }
     }
 
-    /// Лист иерархии: не может быть целью дропа (родителем — только
-    /// объект/пустышка, репарент-валидация мира). Живёт только в тестах.
-    #[cfg(test)]
-    fn is_leaf(self) -> bool {
-        matches!(
-            self,
-            OutNode::Camera(_)
-                | OutNode::Light(_)
-                | OutNode::Emitter(_)
-                | OutNode::Particles(_)
-                | OutNode::Decal(_)
-                | OutNode::PostVolume(_)
-                | OutNode::FogVolume(_)
-        )
-    }
 }
 
 /// Плоский список узлов дерева (объекты, затем пустышки).
@@ -172,8 +169,13 @@ struct FlatNode {
 
 /// Структура дерева: корни + дети по индексу плоского списка. Родство по
 /// стабильному id (этап 14a); сам себе родитель и цикл — корень (как в
-/// recompute_hierarchy). Чистая функция — тесты гоняют её без UI.
-fn build_tree(nodes: &[FlatNode]) -> (Vec<usize>, Vec<Vec<usize>>) {
+/// recompute_hierarchy). Явный порядок (v2): корни и дети сортируются по
+/// child_order сцены — id без записи остаются в порядке пулов. Чистая
+/// функция — тесты гоняют её без UI.
+fn build_tree(
+    nodes: &[FlatNode],
+    order: &crate::scene::HierarchyOrder,
+) -> (Vec<usize>, Vec<Vec<usize>>) {
     let n = nodes.len();
     let mut index_by_id: HashMap<u64, usize> = HashMap::with_capacity(n);
     for (i, nd) in nodes.iter().enumerate() {
@@ -216,6 +218,16 @@ fn build_tree(nodes: &[FlatNode]) -> (Vec<usize>, Vec<Vec<usize>>) {
         match p {
             Some(p) => children[p].push(i),
             None => roots.push(i),
+        }
+    }
+    // Явный порядок (v2): ранг в child_order; нет записи — стабильный
+    // порядок пулов в конце.
+    if !order.roots.is_empty() {
+        roots.sort_by_key(|&i| crate::scene::HierarchyOrder::rank_of(&order.roots, nodes[i].id));
+    }
+    for (pi, kids) in children.iter_mut().enumerate() {
+        if let Some(ord) = order.by_parent.get(&nodes[pi].id) {
+            kids.sort_by_key(|&i| crate::scene::HierarchyOrder::rank_of(ord, nodes[i].id));
         }
     }
     (roots, children)
@@ -268,15 +280,18 @@ fn build_name_map(world: &World) -> HashMap<u64, String> {
     m
 }
 
-/// Глубина сущности в иерархии (длина цепочки предков; гвард от циклов).
+/// Глубина сущности в иерархии (длина цепочки предков; visited-обход —
+/// данные-цикл не зацикливает, кап 64 снят).
 fn depth_of(world: &World, id: u64) -> usize {
     let mut d = 0;
     let mut cur = world.parent_of_id(id);
+    let mut seen: Vec<u64> = Vec::new();
     while let Some(x) = cur {
-        d += 1;
-        if d >= 64 {
+        if seen.contains(&x) {
             break;
         }
+        seen.push(x);
+        d += 1;
         cur = world.parent_of_id(x);
     }
     d
@@ -723,7 +738,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             parent: v.parent,
         });
     }
-    let (roots, children) = build_tree(&flat);
+    let (roots, children) = build_tree(&flat, &world.child_order);
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
     let names = build_name_map(world);
@@ -1211,8 +1226,9 @@ fn draw_node(
 }
 
 /// Драг строки (груз = узел), подсветка цели дропа, дроп и меню.
-/// Источник и цель — объект ИЛИ пустышка (этап 20). Драгнутый узел из
-/// выделения тащит ВСЁ выделение одной undo-записью (moved_ids).
+/// Источник и цель — сущность ЛЮБОГО типа (v2); верх/низ строки —
+/// перестановка рядом, середина — ребёнок. Драгнутый узел из выделения
+/// тащит ВСЁ выделение одной undo-записью (moved_ids).
 fn row_drag_and_menu(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1231,29 +1247,58 @@ fn row_drag_and_menu(
 
     let dragging = egui::DragAndDrop::payload::<OutNode>(ui.ctx()).map(|arc| *arc);
     if let Some(dragged) = dragging {
-        // Цель дропа — только структурные узлы: листья (камера, свет,
-        // звук, частицы, декаль) родителями быть не могут (39).
-        let can_host = matches!(node, OutNode::Object(_) | OutNode::Group(_));
-        if dragged != node && can_host && label.hovered() {
+        // v2: цель дропа — строка ЛЮБОГО типа (родителем может быть любая
+        // сущность). Верх/низ строки — перестановка рядом, середина — ребёнок.
+        if dragged != node && label.hovered() {
+            let mode = match label.hover_pos() {
+                Some(p) => drop_mode_of(label.rect, p.y),
+                None => DropMode::Into,
+            };
             // Единственная наведённая строка становится целью дропа.
             session.outliner.drop_target = Some(id);
-            ui.painter().rect_stroke(
-                label.rect,
-                2.0,
-                Stroke::new(2.0, ACCENT),
-                StrokeKind::Inside,
-            );
+            session.outliner.drop_mode = Some(mode);
+            match mode {
+                DropMode::Into => {
+                    ui.painter().rect_stroke(
+                        label.rect,
+                        2.0,
+                        Stroke::new(2.0, ACCENT),
+                        StrokeKind::Inside,
+                    );
+                }
+                m => {
+                    let y = match m {
+                        DropMode::Above => label.rect.top(),
+                        _ => label.rect.bottom(),
+                    };
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(label.rect.left(), y),
+                            egui::pos2(label.rect.right(), y),
+                        ],
+                        Stroke::new(2.0, ACCENT),
+                    );
+                }
+            }
         }
         // Release обрабатывает СТРОКА-ИСТОЧНИК (egui держит жест на ней):
         // цель — последняя наведённая строка; мимо строк — корень.
         // Пачка: драгнутый в выделении — переносим всё выделение.
         if dragged == node && label.drag_stopped() {
             let target = session.outliner.drop_target.take();
+            let mode = session.outliner.drop_mode.take();
             egui::DragAndDrop::clear_payload(ui.ctx());
             let ids = moved_ids(world, session, id);
             match target {
                 Some(tid) if tid != id => {
-                    reparent_many(world, session, &ids, Some(tid), names);
+                    drop_at(
+                        world,
+                        session,
+                        &ids,
+                        tid,
+                        mode.unwrap_or(DropMode::Into),
+                        names,
+                    );
                 }
                 _ => {
                     // Дроп мимо строк — открепление пачки в корень;
@@ -1351,12 +1396,9 @@ fn row_drag_and_menu(
             ui.close();
         }
         ui.separator();
-        // Цель «прикрепить» — любое выделение (объект или пустышка).
-        let sel_id = match (session.selected, session.selected_group) {
-            (Some(i), _) if i < world.instances.len() => Some(world.instances[i].id),
-            (None, Some(g)) if g < world.groups.len() => Some(world.groups[g].id),
-            _ => None,
-        };
+        // Цель «прикрепить» — якорь выделения ЛЮБОЙ сущности (v2: родителем
+        // может быть любой тип).
+        let sel_id = session.anchor_id(world);
         // Камера (35c): активная в Play и просмотр — темой меню.
         if let OutNode::Camera(ci) = node {
             let mut active = world.cameras[ci].active;
@@ -1424,16 +1466,14 @@ fn reparent_slot(world: &mut World, slot: EntitySlot, parent: Option<u64>) -> bo
     true
 }
 
-/// Репарентинг пачки одной undo-записью (push_multi_edit → Batch): каждый
-/// сдвинутый снимается до/после. Отказавшие (префаб-инстансы, циклы) —
-/// пропуск с логом, как в одиночном пути.
-fn reparent_many(
+/// Репарентинг пачки: снимки до/после, правки БЕЗ записи в историю
+/// (композиция с порядком детей — см. drop_at). Отказавшие (префаб-инстансы,
+/// циклы) — пропуск с логом, как в одиночном пути.
+fn reparent_collect(
     world: &mut World,
-    session: &mut EditorSession,
     ids: &[u64],
     parent: Option<u64>,
-    names: &HashMap<u64, String>,
-) {
+) -> Vec<(EntitySlot, EntityValue, EntityValue)> {
     let mut edits: Vec<(EntitySlot, EntityValue, EntityValue)> = Vec::new();
     for &moved in ids {
         let Some(slot) = EditorSession::entity_slot_of_id(world, moved) else {
@@ -1450,6 +1490,18 @@ fn reparent_many(
         };
         edits.push((slot, before, after));
     }
+    edits
+}
+
+/// Репарентинг пачки одной undo-записью (push_multi_edit → Batch).
+fn reparent_many(
+    world: &mut World,
+    session: &mut EditorSession,
+    ids: &[u64],
+    parent: Option<u64>,
+    names: &HashMap<u64, String>,
+) {
+    let edits = reparent_collect(world, ids, parent);
     if edits.is_empty() {
         return;
     }
@@ -1458,6 +1510,92 @@ fn reparent_many(
         .unwrap_or_else(|| "корень".to_string());
     log::info!("прикреплено {} узлов к «{target_name}»", edits.len());
     session.push_multi_edit(world, &edits);
+}
+
+/// Дроп пачки на строку-цель (v2): Into — ребёнком цели; Above/Below —
+/// соседом рядом (родитель цели сохраняется; у корня — в корень). Если
+/// родитель пачки не менялся — чистый реордер одной Command::ChildOrder;
+/// при смене родителя репарент и порядок едят одной undo-записью.
+fn drop_at(
+    world: &mut World,
+    session: &mut EditorSession,
+    ids: &[u64],
+    tid: u64,
+    mode: DropMode,
+    names: &HashMap<u64, String>,
+) {
+    let moved: Vec<u64> = ids.iter().copied().filter(|x| *x != tid).collect();
+    if moved.is_empty() {
+        return;
+    }
+    match mode {
+        DropMode::Into => reparent_many(world, session, &moved, Some(tid), names),
+        DropMode::Above | DropMode::Below => {
+            let parent = world.parent_of_id(tid);
+            let before = world.resolved_child_order(parent);
+            // Чистый реордер: вся пачка уже у родителя цели.
+            let edits = if moved
+                .iter()
+                .all(|x| world.parent_of_id(*x) == parent)
+            {
+                Vec::new()
+            } else {
+                reparent_collect(world, &moved, parent)
+            };
+            // Новый порядок: пачка убирается из списка и вставляется
+            // над/под целью.
+            let mut after = before.clone();
+            after.retain(|id| !moved.contains(id));
+            let pos = after.iter().position(|x| *x == tid).unwrap_or(after.len());
+            let at = match mode {
+                DropMode::Above => pos,
+                _ => pos + 1,
+            };
+            for (k, id) in moved.iter().enumerate() {
+                after.insert((at + k).min(after.len()), *id);
+            }
+            if before == after {
+                return;
+            }
+            // Порядок применяется в мир сразу (команда — запись для undo/redo).
+            match parent {
+                Some(p) => {
+                    world.child_order.by_parent.insert(p, after.clone());
+                }
+                None => {
+                    world.child_order.roots = after.clone();
+                }
+            }
+            world.touch();
+            let target_name = names
+                .get(&tid)
+                .cloned()
+                .unwrap_or_else(|| format!("id {tid}"));
+            log::info!("переставлено {} узлов у «{target_name}»", moved.len());
+            session.push_multi_edit_with_order(
+                world,
+                &edits,
+                crate::editor::Command::ChildOrder {
+                    parent,
+                    before,
+                    after,
+                },
+            );
+        }
+    }
+}
+
+/// Зона дропа по вертикали строки: верхняя треть — НАД, нижняя — ПОД,
+/// середина — ребёнком.
+fn drop_mode_of(rect: egui::Rect, y: f32) -> DropMode {
+    let t = ((y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+    if t < 0.34 {
+        DropMode::Above
+    } else if t > 0.66 {
+        DropMode::Below
+    } else {
+        DropMode::Into
+    }
 }
 
 /// Дроп на пустое место убран отдельным обработчиком: строка-источник
@@ -1755,7 +1893,7 @@ mod tests {
                 parent: o.parent,
             })
             .collect();
-        let (roots, children) = build_tree(&nodes);
+        let (roots, children) = build_tree(&nodes, &Default::default());
         assert_eq!(roots, vec![0, 1, 4], "сирота — корень");
         assert_eq!(children[1], vec![2]);
         assert_eq!(children[2], vec![3]);
@@ -1781,7 +1919,7 @@ mod tests {
                 parent: o.parent,
             })
             .collect();
-        let (roots, children) = build_tree(&nodes);
+        let (roots, children) = build_tree(&nodes, &Default::default());
         assert_eq!(roots, vec![0, 1, 2, 3]);
         assert!(children.iter().all(|c| c.is_empty()));
     }
@@ -1799,7 +1937,7 @@ mod tests {
                 parent: o.parent,
             })
             .collect();
-        let (roots, children) = build_tree(&nodes);
+        let (roots, children) = build_tree(&nodes, &Default::default());
         assert_eq!(roots, vec![0]);
         assert_eq!(children[0], vec![1]);
     }
@@ -1814,7 +1952,7 @@ mod tests {
     }
 
     /// Листья (39) строятся в дереве как дети: свет под объектом виден,
-    /// сирота — в корнях; листья помечены is_leaf (не цель дропа).
+    /// сирота — в корнях (v2: листья тоже принимают дроп — is_leaf снят).
     #[test]
     fn build_tree_includes_leaves() {
         let nodes = vec![
@@ -1839,11 +1977,9 @@ mod tests {
                 parent: Some(1),
             },
         ];
-        let (roots, children) = build_tree(&nodes);
+        let (roots, children) = build_tree(&nodes, &Default::default());
         assert_eq!(roots, vec![0, 2], "сирота-эмиттер — корень");
         assert_eq!(children[0], vec![1, 3], "свет и декаль под объектом");
-        assert!(OutNode::Light(0).is_leaf() && OutNode::Decal(0).is_leaf());
-        assert!(!OutNode::Object(0).is_leaf() && !OutNode::Group(0).is_leaf());
     }
 
     /// Страж (egui-layout-guard), оба варианта пары — док и плавающее
@@ -1984,7 +2120,7 @@ mod tests {
                 parent: o.parent,
             })
             .collect();
-        let (mut roots, children) = build_tree(&flat);
+        let (mut roots, children) = build_tree(&flat, &Default::default());
         let handles = vec![crate::editor::test_session().active_scene()];
 
         // Всё раскрыто: DFS даёт ids в исходном порядке (дети 1,2 внутри 0).
@@ -2251,5 +2387,128 @@ mod tests {
             script_params: Default::default(),
         });
         world.recompute_hierarchy();
+    }
+
+    /// Явный порядок (v2): дети родителя сортируются по child_order —
+    /// свет (пул позже объектов) с явным рангом раньше объекта; без записи
+    /// — фолбэк, порядок плоского списка.
+    #[test]
+    fn build_tree_orders_children_by_child_order() {
+        let nodes = vec![
+            FlatNode {
+                node: OutNode::Object(0),
+                id: 1,
+                parent: None,
+            },
+            FlatNode {
+                node: OutNode::Light(0),
+                id: 2,
+                parent: Some(1),
+            },
+            FlatNode {
+                node: OutNode::Object(1),
+                id: 3,
+                parent: Some(1),
+            },
+        ];
+        let mut order = crate::scene::HierarchyOrder::default();
+        order.by_parent.insert(1, vec![3, 2]);
+        let (roots, children) = build_tree(&nodes, &order);
+        assert_eq!(roots, vec![0]);
+        assert_eq!(children[0], vec![2, 1], "объект(id3) раньше света(id2)");
+        let (roots, children) = build_tree(&nodes, &Default::default());
+        assert_eq!(children[0], vec![1, 2], "фолбэк — порядок плоского списка");
+    }
+
+    /// Дроп «над строкой» (v2): чистый реордер корней — одна запись
+    /// ChildOrder; undo возвращает фактический порядок, redo применяет.
+    #[test]
+    fn drop_at_reorders_roots_and_undoes() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        let root_a = world
+            .instances
+            .iter()
+            .find(|o| o.parent.is_none())
+            .unwrap()
+            .id;
+        // Последний корень: перенос первого «над ним» точно меняет список.
+        let root_b = world
+            .instances
+            .iter()
+            .filter(|o| o.parent.is_none())
+            .last()
+            .unwrap()
+            .id;
+        assert_ne!(root_a, root_b);
+        let names = build_name_map(&world);
+        let before = world.resolved_child_order(None);
+        let hist = session.undo.len();
+
+        drop_at(&mut world, &mut session, &[root_a], root_b, DropMode::Above, &names);
+
+        let after = world.resolved_child_order(None);
+        let ia = after.iter().position(|x| *x == root_a).expect("A в списке");
+        let ib = after.iter().position(|x| *x == root_b).expect("B в списке");
+        assert_eq!(ia + 1, ib, "A встал над B");
+        assert_eq!(session.undo.len(), hist + 1, "одна запись истории");
+
+        session.undo(&mut world);
+        assert_eq!(
+            world.resolved_child_order(None),
+            before,
+            "undo вернул прежний порядок"
+        );
+        session.redo(&mut world);
+        let after = world.resolved_child_order(None);
+        let ia = after.iter().position(|x| *x == root_a).unwrap();
+        let ib = after.iter().position(|x| *x == root_b).unwrap();
+        assert_eq!(ia + 1, ib, "redo вернул перестановку");
+    }
+
+    /// Дроп «над» при смене родителя (v2): репарент + порядок одной
+    /// undo-записью (Batch), undo возвращает разом.
+    #[test]
+    fn drop_at_cross_parent_single_undo() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        session.add_group(&mut world, (10.0, 10.0));
+        let gid = world.groups.last().unwrap().id;
+        let root_a = world
+            .instances
+            .iter()
+            .find(|o| o.parent.is_none())
+            .unwrap()
+            .id;
+        let a_idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == root_a)
+            .unwrap();
+        // Ребёнок группы — цель дропа.
+        world.set_parent(1, Some(gid)).expect("объект под группой");
+        let child_id = world.instances[1].id;
+        let names = build_name_map(&world);
+        let hist = session.undo.len();
+
+        drop_at(&mut world, &mut session, &[root_a], child_id, DropMode::Above, &names);
+
+        assert_eq!(
+            world.instances[a_idx].parent,
+            Some(gid),
+            "репарент под группу"
+        );
+        assert_eq!(
+            world.resolved_child_order(Some(gid)).first(),
+            Some(&root_a),
+            "встал над прежним ребёнком"
+        );
+        assert_eq!(session.undo.len(), hist + 1, "репарент+порядок одной записью");
+
+        session.undo(&mut world);
+        assert_eq!(
+            world.instances[a_idx].parent, None,
+            "undo вернул корень разом"
+        );
     }
 }

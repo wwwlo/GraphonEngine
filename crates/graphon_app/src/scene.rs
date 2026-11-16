@@ -61,6 +61,7 @@ impl SceneData {
     /// пола — сетка редактора и небо. Настройки — дефолты.
     pub fn empty() -> Self {
         Self {
+            child_order: Default::default(),
             name: "Новая сцена".into(),
             camera: SceneCamera {
                 orbit_radius: 0.0,

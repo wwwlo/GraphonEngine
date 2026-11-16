@@ -555,6 +555,9 @@ impl World {
             prefab_links: std::collections::HashMap::new(),
             editor_hidden: std::collections::HashSet::new(),
             isolated: None,
+            // Явный порядок детей (v2): из сцены (вложенность .ges), реордер
+            // дерева пишет сюда же.
+            child_order: scene.child_order.clone(),
         };
         // Закрытый реестр тегов: ноды .geb с тегами вне словаря проекта
         // предупреждаются один раз за сессию (после сборки реестра графов).

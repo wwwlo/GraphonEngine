@@ -85,14 +85,18 @@ pub(crate) fn entity_menu(
         *chosen = true;
     }
     ui.separator();
-    // Прикрепление — как в аутлайнере: объекты и пустышки, цель под
-    // текущий якорь (или в корень).
+    // Прикрепление — как в аутлайнере: v2 — сущности ЛЮБОГО типа,
+    // цель под текущий якорь (или в корень).
     let node = match slot {
         EntitySlot::Object(i) => world.instances.get(i).map(|o| (o.id, o.parent)),
         EntitySlot::Group(i) => world.groups.get(i).map(|g| (g.id, g.parent)),
-        // Камера (35c): лист иерархии — прикрепляется, но не принимает детей.
         EntitySlot::Camera(i) => world.cameras.get(i).map(|c| (c.id, c.parent)),
-        _ => None,
+        EntitySlot::Light(i) => world.lights.get(i).map(|l| (l.id, l.parent)),
+        EntitySlot::Emitter(i) => world.emitters.get(i).map(|e| (e.id, e.parent)),
+        EntitySlot::Particles(i) => world.particles.get(i).map(|p| (p.id, p.parent)),
+        EntitySlot::Decal(i) => world.decals.get(i).map(|d| (d.id, d.parent)),
+        EntitySlot::PostVolume(i) => world.post_volumes.get(i).map(|v| (v.id, v.parent)),
+        EntitySlot::FogVolume(i) => world.fog_volume_nodes.get(i).map(|v| (v.id, v.parent)),
     };
     if let Some((id, parent)) = node {
         let anchor = session.anchor_id(world).filter(|a| *a != id);
@@ -107,7 +111,12 @@ pub(crate) fn entity_menu(
                 EntitySlot::Object(i) => world.set_parent(i, anchor),
                 EntitySlot::Group(i) => world.set_parent_group(i, anchor),
                 EntitySlot::Camera(i) => world.set_parent_camera(i, anchor),
-                _ => Ok(()),
+                EntitySlot::Light(i) => world.set_parent_light(i, anchor),
+                EntitySlot::Emitter(i) => world.set_parent_emitter(i, anchor),
+                EntitySlot::Particles(i) => world.set_parent_particles(i, anchor),
+                EntitySlot::Decal(i) => world.set_parent_decal(i, anchor),
+                EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, anchor),
+                EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, anchor),
             };
             if let Err(e) = &res {
                 log::warn!("{e}");
@@ -125,7 +134,13 @@ pub(crate) fn entity_menu(
             let res = match slot {
                 EntitySlot::Object(i) => world.set_parent(i, None),
                 EntitySlot::Group(i) => world.set_parent_group(i, None),
-                _ => Ok(()),
+                EntitySlot::Camera(i) => world.set_parent_camera(i, None),
+                EntitySlot::Light(i) => world.set_parent_light(i, None),
+                EntitySlot::Emitter(i) => world.set_parent_emitter(i, None),
+                EntitySlot::Particles(i) => world.set_parent_particles(i, None),
+                EntitySlot::Decal(i) => world.set_parent_decal(i, None),
+                EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, None),
+                EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, None),
             };
             if let Err(e) = &res {
                 log::warn!("{e}");

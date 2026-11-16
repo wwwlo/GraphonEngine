@@ -1154,7 +1154,7 @@ impl EditorSession {
     }
 
     /// Привязать якорь выделения к цели (ленты ribbon, этап 3 — режим
-    /// выбора цели). Объекты/пустышки/камеры (камера — лист иерархии).
+    /// выбора цели). v2: якорь и цель — сущности ЛЮБОГО типа.
     /// Ошибки и успех — тосты (фидбег вместо молчаливого не-действия);
     /// структурные правки parent в историю не пишутся — как в контекст-меню.
     pub fn attach_anchor_to(&mut self, world: &mut World, target: EntitySlot) {
@@ -1177,13 +1177,12 @@ impl EditorSession {
             EntitySlot::Object(i) => world.set_parent(i, Some(target_id)),
             EntitySlot::Group(i) => world.set_parent_group(i, Some(target_id)),
             EntitySlot::Camera(i) => world.set_parent_camera(i, Some(target_id)),
-            _ => {
-                self.add_toast(
-                    crate::toast::Kind::Warn,
-                    "К этой сущности привязка не нужна (лист иерархии)",
-                );
-                return;
-            }
+            EntitySlot::Light(i) => world.set_parent_light(i, Some(target_id)),
+            EntitySlot::Emitter(i) => world.set_parent_emitter(i, Some(target_id)),
+            EntitySlot::Particles(i) => world.set_parent_particles(i, Some(target_id)),
+            EntitySlot::Decal(i) => world.set_parent_decal(i, Some(target_id)),
+            EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, Some(target_id)),
+            EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, Some(target_id)),
         };
         match res {
             Ok(()) => {

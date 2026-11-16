@@ -219,6 +219,7 @@ impl SceneData {
         let hopper_id = 9;
 
         let mut scene = Self {
+            child_order: Default::default(),
             name: "Демо-сцена фазы 1".to_string(),
             custom_params: Default::default(),
             camera: SceneCamera {

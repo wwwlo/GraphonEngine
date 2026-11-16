@@ -1916,10 +1916,10 @@ fn camera_reparent_keeps_world_pose() {
     );
 }
 
-/// Камера — лист иерархии: родителем камеры не может стать никто
-/// (ни объект, ни другая камера).
+/// v2: камера — полноценный узел иерархии: объект под камерой и камера
+/// под камерой прикрепляются (мировые позы сохраняются).
 #[test]
-fn camera_cannot_be_parent() {
+fn camera_can_be_parent_v2() {
     let mut world = World::from_scene(&scene_with_camera());
     world.cameras.push(crate::world::CameraNode {
         tags: Vec::new(),
@@ -1941,11 +1941,84 @@ fn camera_cannot_be_parent() {
         script_params: std::collections::BTreeMap::new(),
     });
     let obj_idx = world.index_of_name("Глиняный куб").unwrap();
-    let err = world.set_parent(obj_idx, Some(200)).unwrap_err();
-    assert!(err.contains("родителем"), "{err}");
+    let before = world.instances[obj_idx].instance.transform;
+    world.set_parent(obj_idx, Some(200)).expect("объект под камерой");
     assert!(
-        world.set_parent_camera(1, Some(100)).is_err(),
-        "камера на камеру — отказ"
+        world.instances[obj_idx]
+            .instance
+            .transform
+            .abs_diff_eq(before, 1e-4),
+        "репарент под камеру сохранил мировую"
+    );
+    // Камера на камеру — тоже легальна (v2).
+    world.set_parent_camera(1, Some(100)).expect("камера на камеру");
+    assert_eq!(world.cameras[1].parent, Some(100));
+}
+
+/// v2: данные-цикл (собран руками, не через reparent) не вешает обходы
+/// видимости/потомков — гварды visited, капа 64 больше нет.
+#[test]
+fn cycle_safe_visibility_and_descendants_walks() {
+    let mut world = World::from_scene(&scene_with_camera());
+    let ids: Vec<u64> = world.instances.iter().map(|o| o.id).collect();
+    assert!(ids.len() >= 2, "в фикстуре достаточно объектов");
+    world.instances[0].parent = Some(ids[1]);
+    world.instances[1].parent = Some(ids[0]);
+    // Оба вызова завершаются (паника/зависание = фейл).
+    assert!(world.visible_in_editor(ids[0]));
+    let d = world.descendants_of(ids[0]);
+    assert_eq!(d, vec![ids[1]], "потомки цикла собираются без зацикливания");
+}
+
+/// v2: порядок детей и лист-родительство проходят .ges туда-обратно:
+/// свет-ребёнок под объектом сохраняет parent, явный порядок «свет раньше
+/// объекта» восстанавливается из вложенности файла.
+#[test]
+fn child_order_and_leaf_parent_round_trip_ges() {
+    let mut world = World::from_scene(&SceneData::demo());
+    let obj_id = world.instances[0].id;
+    let child_id = world.instances[1].id;
+    let light_idx = world.lights.len();
+    world.lights.push(crate::world::PointLight {
+        id: 706,
+        name: "свет порядка".into(),
+        parent: None,
+        local: glam::Mat4::IDENTITY,
+        transform: glam::Mat4::IDENTITY,
+        color: Vec3::ONE,
+        intensity: 1.0,
+        radius: 4.0,
+        pulse: 1.0,
+        spot: None,
+        cast_shadows: false,
+        ..Default::default()
+    });
+    world.recompute_hierarchy();
+    let light_id = world.lights[light_idx].id;
+    world.set_parent_light(light_idx, Some(obj_id)).expect("свет под объект");
+    world.set_parent(1, Some(obj_id)).expect("объект под объект");
+    // Явный порядок: свет ПЕРВЫМ (в пулах объекты идут раньше огней).
+    world.child_order.by_parent.insert(obj_id, vec![light_id, child_id]);
+
+    let scene = SceneData::from_world(&world);
+    let text = scene.to_ges_string(None).expect("to_ges");
+    let back = SceneData::from_ges_str(&text, &world.assets).expect("from_ges");
+
+    let back_light = back
+        .lights
+        .iter()
+        .find(|l| l.id == 706)
+        .expect("свет 706 в сцене после загрузки")
+        .parent
+        .clone();
+    assert_eq!(
+        back_light, Some(obj_id),
+        "лист-родитель пережил файл"
+    );
+    assert_eq!(
+        back.child_order.by_parent.get(&obj_id),
+        Some(&vec![light_id, child_id]),
+        "явный порядок детей пережил файл"
     );
 }
 

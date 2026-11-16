@@ -9,4 +9,4 @@ albedo:
 roughness: 0.4
 checker: true
 params:
-  roughness: 0.6
+  roughness: 0.7

@@ -440,6 +440,14 @@ impl SceneData {
     pub(crate) fn warn_references(&self) {
         let mut ids: HashSet<u64> = self.objects.iter().map(|o| o.id).collect();
         ids.extend(self.groups.iter().map(|g| g.id));
+        // v2: родителем может быть сущность ЛЮБОГО типа — их id тоже валидны.
+        ids.extend(self.cameras.iter().map(|c| c.id));
+        ids.extend(self.lights.iter().map(|l| l.id));
+        ids.extend(self.decals.iter().map(|d| d.id));
+        ids.extend(self.audio.iter().map(|a| a.id));
+        ids.extend(self.particles.iter().map(|p| p.id));
+        ids.extend(self.post_volumes.iter().map(|v| v.id));
+        ids.extend(self.fog_volumes.iter().map(|v| v.id));
         for o in &self.objects {
             if let Some(p) = o.parent {
                 if !ids.contains(&p) {
@@ -911,6 +919,10 @@ impl SceneData {
             nodes.push(node);
         }
 
+        // Явный порядок корней и детей (v2): стабильная сортировка по
+        // child_order — id без записи остаются в порядке сборки.
+        apply_hierarchy_order(&mut nodes, &self.child_order);
+
         GesDocument {
             scene: GesHeader {
                 version: GES_VERSION,
@@ -1068,6 +1080,7 @@ impl SceneData {
                 })
                 .collect(),
             exposure: doc.settings.exposure,
+            child_order: HierarchyOrder::default(),
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
             // после литерала: out.warnings ещё не существует).
             post_graphs: Vec::new(),
@@ -1160,6 +1173,9 @@ impl SceneData {
                 }
             }
         }
+        // Явный порядок детей (v2) — из вложенности файла, с ремапом
+        // перегенерированных id (child_order у out уже Default).
+        out.child_order = hierarchy_order_of_nodes(&doc.nodes, &remap);
         out.validate()?;
         Ok(out)
     }
@@ -1169,6 +1185,87 @@ impl SceneData {
 pub(crate) enum SceneNodeRef {
     Object(usize),
     Group(usize),
+}
+
+/// Явный порядок детей (v2) из дерева файла: roots — верхний уровень,
+/// by_parent — порядок children каждой ноды; ремап перегенерированных id
+/// применяется к ключам и значениям (порядок остаётся за окончательными id).
+/// Записи делаются ТОЛЬКО там, где порядок файла отличается от канонического
+/// порядка сборки to_ges (объекты → пустышки → камеры → пост → туман → свет
+/// → декали → звук → частицы): канонический порядок восстанавливается
+/// фолбэком, поэтому сцены без явной перестановки дают пустую запись —
+/// round-trip SceneData остаётся тождественным.
+pub(crate) fn hierarchy_order_of_nodes(
+    nodes: &[GesNode],
+    remap: &HashMap<u64, u64>,
+) -> HierarchyOrder {
+    fn remapped(map: &HashMap<u64, u64>, id: u64) -> u64 {
+        map.get(&id).copied().unwrap_or(id)
+    }
+    fn rank(kind: &GesKind) -> usize {
+        match kind {
+            GesKind::Mesh => 0,
+            GesKind::Group => 1,
+            GesKind::Camera => 2,
+            GesKind::PostVolume => 3,
+            GesKind::FogVolume => 4,
+            GesKind::Light => 5,
+            GesKind::Decal => 6,
+            GesKind::Audio => 7,
+            GesKind::Particles => 8,
+            GesKind::Instance => 9,
+        }
+    }
+    fn walk(
+        parent: Option<u64>,
+        list: &[GesNode],
+        order: &mut HierarchyOrder,
+        remap: &HashMap<u64, u64>,
+    ) {
+        let ids: Vec<u64> = list.iter().map(|n| remapped(remap, n.id)).collect();
+        let mut canonical: Vec<(usize, u64)> = list
+            .iter()
+            .map(|n| (rank(&n.kind), remapped(remap, n.id)))
+            .collect();
+        canonical.sort_by_key(|(r, _)| *r);
+        let canon_ids: Vec<u64> = canonical.into_iter().map(|(_, id)| id).collect();
+        if canon_ids != ids {
+            match parent {
+                Some(p) => {
+                    order.by_parent.insert(p, ids.clone());
+                }
+                None => {
+                    order.roots = ids.clone();
+                }
+            }
+        }
+        for n in list {
+            if !n.children.is_empty() {
+                walk(Some(remapped(remap, n.id)), &n.children, order, remap);
+            }
+        }
+    }
+    let mut order = HierarchyOrder::default();
+    walk(None, nodes, &mut order, remap);
+    order
+}
+
+/// Наложить явный порядок (v2) на собранное дерево: корни и дети каждой
+/// ноды сортируются стабильно по рангу в порядке — id без записи остаются
+/// в порядке сборки.
+pub(crate) fn apply_hierarchy_order(nodes: &mut Vec<GesNode>, order: &HierarchyOrder) {
+    if order.roots.len() > 1 {
+        nodes.sort_by_key(|n| HierarchyOrder::rank_of(&order.roots, n.id));
+    }
+    for n in nodes.iter_mut() {
+        if let Some(ord) = order.by_parent.get(&n.id) {
+            if ord.len() > 1 && n.children.len() > 1 {
+                n.children
+                    .sort_by_key(|c| HierarchyOrder::rank_of(ord, c.id));
+            }
+        }
+        apply_hierarchy_order(&mut n.children, order);
+    }
 }
 
 /// Рекурсивная нода дерева (to_ges): дети — объекты И пустышки с
@@ -2341,6 +2438,7 @@ impl SceneData {
         let parent_to =
             matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
         let mut added = Self {
+            child_order: Default::default(),
             name: String::new(),
             camera: SceneCamera {
                 orbit_radius: 0.0,

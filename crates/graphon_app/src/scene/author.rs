@@ -718,11 +718,28 @@ impl SceneData {
         s.physics
             .joints
             .retain(|j| ids.contains(&j.a) && ids.contains(&j.b));
+        // Порядок детей (v2): чистим по сету оставленных id.
+        s.child_order.roots.retain(|id| ids.contains(id));
+        s.child_order.by_parent.retain(|p, kids| {
+            let keep = ids.contains(p);
+            if keep {
+                kids.retain(|id| ids.contains(id));
+            }
+            keep
+        });
+        // v2: родителем может быть любой тип — их id тоже «известные».
         let known: std::collections::HashSet<u64> = s
             .objects
             .iter()
             .map(|o| o.id)
             .chain(s.groups.iter().map(|g| g.id))
+            .chain(s.cameras.iter().map(|c| c.id))
+            .chain(s.lights.iter().map(|l| l.id))
+            .chain(s.decals.iter().map(|d| d.id))
+            .chain(s.audio.iter().map(|a| a.id))
+            .chain(s.particles.iter().map(|p| p.id))
+            .chain(s.post_volumes.iter().map(|v| v.id))
+            .chain(s.fog_volumes.iter().map(|v| v.id))
             .collect();
         let fix = |parent: &mut Option<u64>| {
             if let Some(p) = parent {
@@ -794,6 +811,8 @@ impl SceneData {
         Self {
             name: world.scene_name.clone(),
             custom_params: ges_custom_params_of(&world.custom_params),
+            // Явный порядок детей (v2): из живого мира (реордер дерева).
+            child_order: world.child_order.clone(),
             camera: SceneCamera {
                 orbit_radius: trim_zero(orbit_radius),
                 height: trim_zero(height),
@@ -1121,6 +1140,7 @@ pub(crate) fn content_scene(
         compute_graphs: Vec::new(),
         compute_params: BTreeMap::new(),
         warnings: Vec::new(),
+        child_order: Default::default(),
     }
 }
 

@@ -321,39 +321,18 @@ pub(crate) struct GizmoDragPeer {
     pub(crate) world0: Mat4,
 }
 
-/// Цепочка предков сущности по id (объекты и пустышки; камеры — корни).
-/// Циклы в иерархии уже разрезает recompute_hierarchy — здесь просто стоп.
+/// Цепочка предков сущности по id (v2 — предки любого типа через
+/// parent_of_id). visited-проверка: данные-цикл не зацикливает (кап 64
+/// снят).
 pub(crate) fn ancestor_ids(world: &World, id: u64) -> Vec<u64> {
     let mut out = Vec::new();
-    let mut cur = world
-        .instances
-        .iter()
-        .find(|o| o.id == id)
-        .and_then(|o| o.parent)
-        .or_else(|| {
-            world
-                .groups
-                .iter()
-                .find(|g| g.id == id)
-                .and_then(|g| g.parent)
-        });
+    let mut cur = world.parent_of_id(id);
     while let Some(pid) = cur {
-        if out.contains(&pid) || out.len() > 64 {
+        if out.contains(&pid) {
             break;
         }
         out.push(pid);
-        cur = world
-            .instances
-            .iter()
-            .find(|o| o.id == pid)
-            .and_then(|o| o.parent)
-            .or_else(|| {
-                world
-                    .groups
-                    .iter()
-                    .find(|g| g.id == pid)
-                    .and_then(|g| g.parent)
-            });
+        cur = world.parent_of_id(pid);
     }
     out
 }

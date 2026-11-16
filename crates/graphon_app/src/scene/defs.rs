@@ -133,6 +133,36 @@ pub struct SceneData {
     pub warnings: Vec<String>,
     /// Кастомные параметры (42a): layout surface/material на проект.
     pub custom_params: GesCustomParams,
+    /// Явный порядок детей иерархии (v2): из вложенности .ges при чтении,
+    /// из мира — при from_world; to_ges раскладывает детей по нему.
+    pub child_order: HierarchyOrder,
+}
+
+/// Явный порядок детей иерархии (v2): порядок корней и порядок детей по
+/// каждому родителю — как в файле (вложенность) или как переставили
+/// перетаскиванием в дереве. Читается с фильтром: записи о
+/// несуществующих/переехавших id пропускаются, остальные дети остаются
+/// в порядке пулов. Прямой сериализации нет: в .ges порядок уходит
+/// вложенностью children (from_ges восстанавливает его при чтении).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HierarchyOrder {
+    /// Порядок корней (верхний уровень дерева).
+    pub roots: Vec<u64>,
+    /// Порядок детей по id родителя.
+    pub by_parent: std::collections::HashMap<u64, Vec<u64>>,
+}
+
+impl HierarchyOrder {
+    /// Записей нет — порядок не задаётся явно (фолбэк — порядок пулов).
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty() && self.by_parent.is_empty()
+    }
+
+    /// Ранг id в списке порядка: usize::MAX, если id в списке нет —
+    /// стабильная сортировка держит такие в конце, не трогая их порядок.
+    pub fn rank_of(list: &[u64], id: u64) -> usize {
+        list.iter().position(|x| *x == id).unwrap_or(usize::MAX)
+    }
 }
 
 /// Новый стабильный id сущности (реэкспорт реестра — единая точка).

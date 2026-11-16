@@ -159,6 +159,13 @@ impl World {
             );
         }
 
+        // Явный порядок детей (v2): аддитивные корни и дети дописываются
+        // (id уникальны мировым used-сетом — ремапа сущностей нет).
+        self.child_order.roots.extend(additive.child_order.roots);
+        for (p, kids) in additive.child_order.by_parent {
+            self.child_order.by_parent.entry(p).or_default().extend(kids);
+        }
+
         self.recompute_hierarchy();
         self.touch();
         ids
@@ -182,6 +189,16 @@ impl World {
             .retain(|j| !ids.contains(&j.a) && !ids.contains(&j.b));
         self.prefab_instances
             .retain(|p| !ids.contains(&p.instance_id));
+        // Порядок детей (v2): чистим по выжившим (stale-записи и так
+        // фильтруются на чтении — тут профилактика роста).
+        self.child_order.roots.retain(|id| !ids.contains(id));
+        self.child_order.by_parent.retain(|p, kids| {
+            let keep = !ids.contains(p);
+            if keep {
+                kids.retain(|id| !ids.contains(id));
+            }
+            keep
+        });
         self.rebuild_prefab_links();
         if let Some(cam) = self.view_camera {
             if ids.contains(&cam) {

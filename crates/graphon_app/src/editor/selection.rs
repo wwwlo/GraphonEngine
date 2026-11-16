@@ -240,7 +240,12 @@ impl EditorSession {
             let mut node = c.clone();
             node.id = crate::scene::new_scene_id();
             node.name = format!("{} (копия)", c.name);
-            node.transform = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            // Копия всегда в корень (как у прочих пулов): parent сбрасывается,
+            // local запекает сдвинутый мир — иначе следующий recompute
+            // вернул бы камеру в исходную позицию.
+            node.parent = None;
+            node.local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            node.transform = node.local;
             let new_idx = world.cameras.len();
             world.cameras.push(node.clone());
             world.touch();
@@ -680,7 +685,7 @@ impl EditorSession {
                     _ => None,
                 }
             }
-            // Объекты: дети (объекты и пустышки) отвязываются с запеканием
+            // Объекты: дети (любого типа, v2) отвязываются с запеканием
             // мирового трансформа — не прыгают.
             for i in pool(&slots, obj_of).into_iter().rev() {
                 if world.link_of(world.instances[i].id).is_some() {
@@ -691,19 +696,8 @@ impl EditorSession {
                     continue;
                 }
                 let id = world.instances[i].id;
-                for c in &mut world.instances {
-                    if c.parent == Some(id) {
-                        c.local = c.instance.transform;
-                        c.parent = None;
-                    }
-                }
-                for g in &mut world.groups {
-                    if g.parent == Some(id) {
-                        g.local = g.transform;
-                        g.parent = None;
-                    }
-                }
-                world.detach_leaf_children(id);
+                // Дети любого типа отвязываются с запеканием мира (v2).
+                world.detach_children_of(id);
                 let obj = world.instances.remove(i);
                 world.note_instance_removed(i);
                 cmds.push(Command::Delete { idx: i, obj });
@@ -711,28 +705,19 @@ impl EditorSession {
             // Пустышки: те же правила отвязки детей.
             for gi in pool(&slots, grp_of).into_iter().rev() {
                 let gid = world.groups[gi].id;
-                for c in &mut world.instances {
-                    if c.parent == Some(gid) {
-                        c.local = c.instance.transform;
-                        c.parent = None;
-                    }
-                }
-                for g in &mut world.groups {
-                    if g.parent == Some(gid) {
-                        g.local = g.transform;
-                        g.parent = None;
-                    }
-                }
-                world.detach_leaf_children(gid);
+                world.detach_children_of(gid);
                 let node = world.groups.remove(gi);
                 cmds.push(Command::GroupDelete { idx: gi, node });
             }
-            // Камеры и листья (39): детей не имеют — удаляются как есть.
+            // Камеры и листья (39): дети (v2 — могут быть) отвязываются
+            // с запеканием мира.
             for ci in pool(&slots, cam_of).into_iter().rev() {
+                world.detach_children_of(world.cameras[ci].id);
                 let node = world.cameras.remove(ci);
                 cmds.push(Command::CameraDelete { idx: ci, node });
             }
             for li in pool(&slots, light_of).into_iter().rev() {
+                world.detach_children_of(world.lights[li].id);
                 let node = world.lights.remove(li);
                 cmds.push(Command::LightDelete {
                     idx: li,
@@ -740,6 +725,7 @@ impl EditorSession {
                 });
             }
             for ei in pool(&slots, emitter_of).into_iter().rev() {
+                world.detach_children_of(world.emitters[ei].id);
                 let node = world.emitters.remove(ei);
                 cmds.push(Command::EmitterDelete {
                     idx: ei,
@@ -747,18 +733,22 @@ impl EditorSession {
                 });
             }
             for pi in pool(&slots, particles_of).into_iter().rev() {
+                world.detach_children_of(world.particles[pi].id);
                 let node = world.particles.remove(pi);
                 cmds.push(Command::ParticlesDelete { idx: pi, node });
             }
             for di in pool(&slots, decal_of).into_iter().rev() {
+                world.detach_children_of(world.decals[di].id);
                 let node = world.decals.remove(di);
                 cmds.push(Command::DecalDelete { idx: di, node });
             }
             for vi in pool(&slots, volume_of).into_iter().rev() {
+                world.detach_children_of(world.post_volumes[vi].id);
                 let node = world.post_volumes.remove(vi);
                 cmds.push(Command::PostVolumeDelete { idx: vi, node });
             }
             for vi in pool(&slots, fogvol_of).into_iter().rev() {
+                world.detach_children_of(world.fog_volume_nodes[vi].id);
                 let node = world.fog_volume_nodes.remove(vi);
                 cmds.push(Command::FogVolumeDelete { idx: vi, node });
             }
@@ -784,12 +774,13 @@ impl EditorSession {
             return;
         }
 
-        // Камера (этап 21): детей не имеет — удаляется как есть.
+        // Камера (этап 21): дети (v2 — могут быть) отвязываются с запеканием мира.
         if let Some(ci) = self.selected_camera.filter(|i| *i < world.cameras.len()) {
             let Some(node) = world.cameras.get(ci).cloned() else {
                 return;
             };
             let name = node.name.clone();
+            world.detach_children_of(node.id);
             world.cameras.remove(ci);
             world.touch();
             self.push(Command::CameraDelete { idx: ci, node });
@@ -798,12 +789,13 @@ impl EditorSession {
             log::info!("камера «{name}» удалена");
             return;
         }
-        // Листья (39): детей не имеют — удаляются как есть.
+        // Листья (39): дети (v2 — могут быть) отвязываются с запеканием мира.
         if let Some(li) = self.selected_light.filter(|i| *i < world.lights.len()) {
             let Some(node) = world.lights.get(li).cloned() else {
                 return;
             };
             let name = node.name.clone();
+            world.detach_children_of(node.id);
             world.lights.remove(li);
             world.touch();
             self.push(Command::LightDelete {
@@ -820,6 +812,7 @@ impl EditorSession {
                 return;
             };
             let name = node.name.clone();
+            world.detach_children_of(node.id);
             world.emitters.remove(ei);
             world.touch();
             self.push(Command::EmitterDelete {
@@ -839,6 +832,7 @@ impl EditorSession {
                 return;
             };
             let name = node.name.clone();
+            world.detach_children_of(node.id);
             world.particles.remove(pi);
             world.touch();
             self.push(Command::ParticlesDelete { idx: pi, node });
@@ -851,6 +845,7 @@ impl EditorSession {
             let Some(node) = world.decals.get(di).cloned() else {
                 return;
             };
+            world.detach_children_of(node.id);
             world.decals.remove(di);
             world.touch();
             self.push(Command::DecalDelete { idx: di, node });
@@ -859,7 +854,7 @@ impl EditorSession {
             log::info!("декаль удалена");
             return;
         }
-        // Пост-вольюм: детей не имеет — удаляется как есть.
+        // Пост-вольюм: дети (v2 — могут быть) отвязываются с запеканием мира.
         if let Some(vi) = self
             .selected_post_volume
             .filter(|i| *i < world.post_volumes.len())
@@ -868,6 +863,7 @@ impl EditorSession {
                 return;
             };
             let name = node.name.clone();
+            world.detach_children_of(node.id);
             world.post_volumes.remove(vi);
             world.touch();
             self.push(Command::PostVolumeDelete { idx: vi, node });
@@ -876,7 +872,7 @@ impl EditorSession {
             log::info!("пост-вольюм «{name}» удалён");
             return;
         }
-        // Туманный объём: детей не имеет — удаляется как есть.
+        // Туманный объём: дети (v2 — могут быть) отвязываются с запеканием мира.
         if let Some(vi) = self
             .selected_fog_volume
             .filter(|i| *i < world.fog_volume_nodes.len())
@@ -885,6 +881,7 @@ impl EditorSession {
                 return;
             };
             let name = node.name.clone();
+            world.detach_children_of(node.id);
             world.fog_volume_nodes.remove(vi);
             world.touch();
             self.push(Command::FogVolumeDelete { idx: vi, node });
@@ -919,7 +916,7 @@ impl EditorSession {
             for i in child_groups {
                 let _ = world.set_parent_group(i, None);
             }
-            world.detach_leaf_children(gid);
+            world.detach_children_of(gid);
             let Some(node) = world.groups.get(gi).cloned() else {
                 return;
             };
@@ -947,14 +944,9 @@ impl EditorSession {
         }
         self.gizmo_drag = None;
         let id = world.instances[idx].id;
-        // Дети удаляемого отвязываются от его id — ссылок по имени нет.
-        for c in &mut world.instances {
-            if c.parent == Some(id) {
-                c.local = c.instance.transform;
-                c.parent = None;
-            }
-        }
-        world.detach_leaf_children(id);
+        // Дети удаляемого (любого типа, v2) отвязываются от его id —
+        // мир запекается в local.
+        world.detach_children_of(id);
         let obj = world.instances.remove(idx);
         world.note_instance_removed(idx);
         self.push(Command::Delete { idx, obj });

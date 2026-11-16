@@ -3478,4 +3478,39 @@ mod tests {
             .truncate()
             .abs_diff_eq(vec3(5.0, 6.0, 7.0), 1e-5));
     }
+
+    /// Дубликат камеры (v2-сателлит): копия в корне, local запекает
+    /// сдвинутый мир — позиция не откатывается при recompute.
+    #[test]
+    fn duplicate_camera_keeps_world_pose() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let mut session = crate::editor::test_session();
+        session.add_camera(&mut world, (10.0, 10.0));
+        let ci = world.cameras.len() - 1;
+        session.select_entity_slot(&world, EntitySlot::Camera(ci));
+        let before = world.cameras[ci].transform.w_axis.truncate();
+        session.duplicate_selected(&mut world);
+        assert_eq!(
+            world.cameras.last().unwrap().parent,
+            None,
+            "копия в корне"
+        );
+        let expected = before + glam::vec3(0.6, 0.0, 0.6);
+        let copy_pos = world.cameras.last().unwrap().transform.w_axis.truncate();
+        assert!(
+            copy_pos.abs_diff_eq(expected, 1e-3),
+            "копия на месте (сдвиг 0.6 XZ): {copy_pos} vs {expected}"
+        );
+        // И после recompute — не откатывается.
+        world.recompute_hierarchy();
+        assert!(
+            world.cameras.last()
+                .unwrap()
+                .transform
+                .w_axis
+                .truncate()
+                .abs_diff_eq(expected, 1e-3),
+            "recompute не вернул копию в исходную позицию"
+        );
+    }
 }
