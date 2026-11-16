@@ -170,7 +170,7 @@ fn main() {
             "палитра скиннинга не активна ({} матриц)",
             snapshot.skin_palette.len()
         );
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {

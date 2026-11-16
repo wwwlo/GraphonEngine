@@ -54,7 +54,7 @@ fn snapshot_rgba(
     view: &wgpu::TextureView,
     target: &wgpu::Texture,
 ) -> Vec<u8> {
-    let commands = renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT));
+    let commands = renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false);
     queue.submit([commands]);
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("hashed_alpha readback"),

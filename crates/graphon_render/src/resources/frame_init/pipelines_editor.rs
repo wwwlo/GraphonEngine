@@ -82,7 +82,7 @@ impl EditorPipelines {
                 module: &outline_shader,
                 entry_point: Some("fs_outline_edge"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: Some(BlendState::ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
@@ -126,7 +126,7 @@ impl EditorPipelines {
                 module: &grid_shader,
                 entry_point: Some("fs_grid"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: Some(BlendState::ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
@@ -186,7 +186,7 @@ impl EditorPipelines {
                 module: &surface_flash_shader,
                 entry_point: Some("fs_surface_flash"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     // Аддитив по rgb (альфа кадра не трогаем) — как у света.
                     blend: Some(FrameResources::light_blend()),
                     write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,

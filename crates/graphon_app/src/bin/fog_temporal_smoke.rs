@@ -122,7 +122,7 @@ fn render_frame(
     buf: &wgpu::Buffer,
 ) -> Vec<u8> {
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT));
+    let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {

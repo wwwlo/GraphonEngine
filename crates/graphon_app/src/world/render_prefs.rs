@@ -39,6 +39,7 @@ impl World {
             pt_outlier_sigmas: self.pt_outlier_sigmas,
             particles_enabled: self.particles_enabled,
             vsync: self.vsync.key().to_string(),
+            output_depth: self.output_depth.key().to_string(),
             max_fps: self.max_fps,
             gi_mode: self.gi_mode.as_key().to_string(),
             gi_accum_enabled: self.gi_accum_enabled,
@@ -83,6 +84,9 @@ impl World {
         self.particles_enabled = prefs.particles_enabled;
         if let Some(v) = VSync::from_key(&prefs.vsync) {
             self.vsync = v;
+        }
+        if let Some(d) = graphon_gfx::OutputDepth::from_key(&prefs.output_depth) {
+            self.output_depth = d;
         }
         // Файл — граница доверия: слайдер клампит 0..=360, загрузчик — нет.
         // Мусор за диапазоном (1000, −5) и NaN клампятся; NaN вдобавок

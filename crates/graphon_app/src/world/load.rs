@@ -498,6 +498,7 @@ impl World {
             bg_trace: false,
             taa_enabled: true,
             vsync: VSync::EveryVBlank,
+            output_depth: graphon_gfx::OutputDepth::Auto,
             max_fps: 0.0,
             fog_enabled: true,
             ssr_enabled: true,

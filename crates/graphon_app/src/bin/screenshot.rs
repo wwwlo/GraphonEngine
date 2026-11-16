@@ -448,7 +448,7 @@ fn main() {
         world.update(1.0 / 60.0);
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         apply_grid(&mut snapshot, grid_spacing);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
         queue.submit([commands]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
@@ -550,7 +550,7 @@ fn main() {
                 }
             }
             let commands =
-                renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+                renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
             if i + 1 < frames {
                 queue.submit([commands]);
                 continue;

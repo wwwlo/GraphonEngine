@@ -5,7 +5,7 @@
 
 use super::*;
 
-use graphon_gfx::VSync;
+use graphon_gfx::{OutputDepth, VSync};
 
 /// Пин открепления поверх угла прикреплённой панели. rect None — панель не
 /// в доке, рисовать нечего. Кнопка рисуется в корневом слое (там же,
@@ -701,8 +701,10 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         });
     // Синхронизация и темп: vsync — свойство свопчейна рендер-потока
     // (дифф уходит Job::RenderSettings), max_fps — страховка для «Выкл».
-    // Без world.touch(): темп кадра контент сцены не мутирует.
-    egui::CollapsingHeader::new("Синхронизация")
+    // Глубина цвета — тоже свойство свопчейна: 10-битный Rgb10a2Unorm
+    // (гамма кодируется в шейдерах пост-стека) против классического
+    // 8-битного sRGB. Без world.touch(): темп кадра контент сцены не мутирует.
+    egui::CollapsingHeader::new("Синхронизация и вывод")
         .id_salt("vsync_settings")
         .default_open(true)
         .show(ui, |ui| {
@@ -716,6 +718,23 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                         }
                     });
             });
+            ui.horizontal(|ui| {
+                ui.label("Вывод");
+                egui::ComboBox::from_id_salt("output_depth_pick")
+                    .selected_text(world.output_depth.label())
+                    .show_ui(ui, |ui| {
+                        for d in [OutputDepth::Auto, OutputDepth::TenBit, OutputDepth::Srgb8] {
+                            ui.selectable_value(&mut world.output_depth, d, d.label());
+                        }
+                    });
+            })
+            .response
+            .on_hover_text(
+                "Глубина цвета свопчейна. «10 бит» (Rgb10a2Unorm) убирает \
+                 ступеньки в градиентах; sRGB-контракт кодируется в шейдерах \
+                 пост-стека, поэтому применение пересобирает таргеты рендера. \
+                 Не HDR10/PQ — цветовое пространство остаётся sRGB",
+            );
             let mut cap = world.max_fps;
             let cap_resp = ui
                 .add(egui::Slider::new(&mut cap, 0.0..=360.0).text("Лимит FPS (0 — выкл)"))
@@ -2468,6 +2487,98 @@ mod tests {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"
+            );
+        }
+    }
+
+    /// Страж секции «Синхронизация и вывод» панели «Мир» (10-битный вывод):
+    /// новая строка «Вывод» + хвост секции (лимит FPS) и секции ниже сгиба
+    /// (LOD, физика) — оба варианта окна. Регресс-образец: правка раскладки
+    /// секции молча режет хвост (egui-layout-guard, опорные подписи снизу).
+    #[test]
+    fn output_depth_row_visible_headless_both_variants() {
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let ctx = egui::Context::default();
+        // Cell: две прогонные closure берут время по очереди.
+        let t = std::cell::Cell::new(10.0f64);
+        // Док: CentralPanel + main_body_ui (как docked-панель «Мир»).
+        let run_docked = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 5000.0),
+            ));
+            t.set(t.get() + 0.05);
+            raw.time = Some(t.get());
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::main_body_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(x) => Some(x.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Плавающее окно: прогрев (sizing-пасс), пробуем со второго кадра.
+        let run_float = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 5000.0),
+            ));
+            t.set(t.get() + 0.05);
+            raw.time = Some(t.get());
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::main_float_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(x) => Some(x.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let anchors = [
+            "Синхронизация и вывод",
+            "Вывод",
+            "Авто (10 бит, если поддерживается)",
+            "Лимит FPS (0 — выкл)",
+            "LOD",
+            "Физика:",
+        ];
+        let docked = run_docked(&mut world, &mut session);
+        for needle in anchors {
+            assert!(
+                docked.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропала: {docked:?}"
+            );
+        }
+        // Плавающее окно: без явного размера egui запоминает высоту
+        // sizing-пасса и хвост секции оказывается ниже валика скролла
+        // (не обязан быть в shapes) — сидируем высокий rect, как будто
+        // пользователь когда-то растянул окно.
+        session.capture_float_rect(
+            crate::editor::WIN_MAIN,
+            egui::Rect::from_min_size(egui::pos2(8.0, 8.0), egui::vec2(460.0, 4900.0)),
+        );
+        let _warmup = run_float(&mut world, &mut session);
+        let floating = run_float(&mut world, &mut session);
+        for needle in anchors {
+            assert!(
+                floating.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропала: {floating:?}"
             );
         }
     }

@@ -83,7 +83,10 @@ impl TracePipelines {
                 entry_point: Some("fs_ssr"),
                 targets: &[
                     Some(ColorTargetState {
-                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        // reflect — ВСЕГДА RGBA16F: storage-запись BVH-
+                        // фолбэка (R11G11B10 storage не умеет), см.
+                        // RenderTargets::new и bgl_ssr_fallback.
+                        format: TextureFormat::Rgba16Float,
                         blend: None,
                         write_mask: ColorWrites::ALL,
                     }),

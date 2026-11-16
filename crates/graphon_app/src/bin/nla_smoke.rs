@@ -137,7 +137,7 @@ fn main() {
     let render = |world: &mut World, renderer: &mut Renderer| {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
         queue.submit([commands]);
         device
             .poll(wgpu::PollType::wait_indefinitely())

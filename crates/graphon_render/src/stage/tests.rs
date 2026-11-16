@@ -631,6 +631,8 @@ mod pt_scene_tests {
                 pt_denoise,
                 false,
                 false,
+                false,
+                false,
             )
         };
         // pt_temporal — последний vec4 (после shadows): 196..200 флоаты;
@@ -696,6 +698,8 @@ mod pt_scene_tests {
                 false,
                 reset,
                 false,
+                false,
+                false,
             )
         };
         // Смещение gi_accum: pt_temporal (196) + sky (200) → 204.
@@ -749,6 +753,8 @@ mod pt_scene_tests {
                 true,
                 false,
                 0,
+                false,
+                false,
                 false,
                 false,
                 false,
@@ -813,6 +819,8 @@ mod pt_scene_tests {
                 false,
                 true,
                 true,
+                false,
+                false,
                 false,
                 false,
             );

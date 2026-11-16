@@ -103,7 +103,7 @@ fn main() {
     for _ in 0..frames {
         world.update(1.0 / 60.0);
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
         queue.submit([commands]);
         alive.push(world.particle_stats().1);
     }
@@ -128,7 +128,7 @@ fn main() {
     world.particles_enabled = false;
     world.update(1.0 / 60.0);
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
     queue.submit([commands]);
     device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     let without_particles = read_rgba(&device, &queue, &target);

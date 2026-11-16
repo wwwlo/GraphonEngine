@@ -14,11 +14,42 @@
 
 @group(1) @binding(0) var src: texture_2d<f32>;
 @group(1) @binding(1) var src_sampler: sampler;
+// egui-оверлей UI: sRGB8-текстура (аппаратный decode при сэмпле), RGB —
+// premultiplied в линейном пространстве. Блендится в финальных писателях
+// свопчейна (fs_blit/fs_rcas) — раньше egui рисовал поверх кадра сам.
+@group(1) @binding(2) var overlay_tex: texture_2d<f32>;
 
 // === Нативный путь: обычная копия ==========================================
 
+// Финал записи в свопчейн: бленд оверлея (линейное пространство) + кодировка
+// sRGB по формату свопчейна. frame.output.x = 1 — не-sRGB свопчейн
+// (10-битный Rgb10a2Unorm): кодируем вручную; 0 — sRGB8: аппаратный sRGB-view
+// закодирует при записи, поэтому отдаём линейное значение. frame.output.y = 1
+// — кадр фототеста: оверлей UI пропускаем (фото без панелей). Кламп — паритет
+// аппаратному sRGB-энкоду (клэмпил при записи).
+fn output_final(lin: vec3f, uv: vec2f) -> vec4f {
+    var c = clamp(lin, vec3f(0.0), vec3f(1.0));
+    if (frame.output.y < 0.5) {
+        let ov = textureSampleLevel(overlay_tex, src_sampler, uv, 0.0);
+        c = clamp(ov.rgb + c * (1.0 - ov.a), vec3f(0.0), vec3f(1.0));
+    }
+    if (frame.output.x > 0.5) {
+        return vec4f(srgb_encode(c), 1.0);
+    }
+    return vec4f(c, 1.0);
+}
+
 @fragment
 fn fs_blit(in: VsOut) -> @location(0) vec4f {
+    // sharpened хранит РУЧНОЙ sRGB-энкод (ldr-таргет не-sRGB): декод в
+    // линейный перед блендом оверлея.
+    return output_final(srgb_decode(textureSample(src, src_sampler, in.uv).rgb), in.uv);
+}
+
+/// HDR-пасsthrough для SG-пост readback (post_b → light buffer): обе стороны
+/// линейные, без sRGB — НЕ использовать для вывода в свопчейн.
+@fragment
+fn fs_blit_linear(in: VsOut) -> @location(0) vec4f {
     return textureSample(src, src_sampler, in.uv);
 }
 
@@ -32,7 +63,9 @@ fn fs_blit(in: VsOut) -> @location(0) vec4f {
 
 fn easu_tap(base: vec2i, off: vec2i, dims: vec2u) -> vec3f {
     let c = clamp(base + off, vec2i(0), vec2i(dims) - vec2i(1));
-    return textureLoad(src, c, 0).rgb;
+    // src (sharpened) хранит ручной sRGB-энкод — декод в линейный, как раньше
+    // делал аппаратный sRGB-view.
+    return srgb_decode(textureLoad(src, c, 0).rgb);
 }
 
 // Накопление одного тапа: вес — приближение lanczos2 без sinc/sqrt.
@@ -183,7 +216,8 @@ fn fs_easu(in: VsOut) -> @location(0) vec4f {
     easu_accum(&aC, &aW, vec2f(0.0, 2.0) - pp, dir, len2, lob, clp, n);
 
     let pix = clamp(aC / aW, min4, max4);
-    return vec4f(pix, 1.0);
+    // upscaled — ldr-таргет с ручным sRGB-энкодом.
+    return vec4f(srgb_encode(pix), 1.0);
 }
 
 // === SSAA resolve: даунсэмпл внутреннего кадра (render_scale > 1) ==========
@@ -194,6 +228,9 @@ fn fs_easu(in: VsOut) -> @location(0) vec4f {
 fn fs_downsample(in: VsOut) -> @location(0) vec4f {
     let pp = (floor(in.pos.xy) + vec2f(0.5)) * frame.taa.yz - vec2f(0.5);
     let uv = (pp + vec2f(0.5)) / vec2f(textureDimensions(src));
+    // src/upscaled — ldr-таргеты с ручным sRGB-энкодом: копия «как есть»
+    // (декод∘энкод тождественны; фильтрация идёт в гамма-пространстве — для
+    // SSAA-resolve это штатно: стоило в прошлом аппаратному sRGB-декоду).
     return textureSample(src, src_sampler, uv);
 }
 
@@ -204,7 +241,9 @@ const FSR_RCAS_LIMIT: f32 = 0.25 - 1.0 / 16.0;
 
 fn rcas_load(coords: vec2i, dims: vec2u) -> vec3f {
     let c = clamp(coords, vec2i(0), vec2i(dims) - vec2i(1));
-    return textureLoad(src, c, 0).rgb;
+    // src (upscaled) хранит ручной sRGB-энкод — декод в линейный, как раньше
+    // делал аппаратный sRGB-view.
+    return srgb_decode(textureLoad(src, c, 0).rgb);
 }
 
 @fragment
@@ -240,5 +279,6 @@ fn fs_rcas(in: VsOut) -> @location(0) vec4f {
 
     let rcpL = 1.0 / (4.0 * lobe + 1.0);
     let pix = (lobe * (b + d + h + f) + e) * rcpL;
-    return vec4f(pix, 1.0);
+    // Пишем в свопчейн: бленд оверлея + кодирование по формату.
+    return output_final(pix, in.uv);
 }

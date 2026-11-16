@@ -281,6 +281,12 @@ impl FrameResources {
                     binding: 1,
                     resource: BindingResource::Sampler(&linear_sampler),
                 },
+                // fs_blit_linear оверлей не сэмплит — биндинг формальный
+                // (лейаут bgl_blit общий с финальным блитом).
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&rt.overlay),
+                },
             ],
         });
         // DLAA (порт GShade DLAA.fx): edge — src intermediate, fuse — src
@@ -1399,6 +1405,10 @@ impl FrameResources {
                     binding: 1,
                     resource: BindingResource::Sampler(linear),
                 },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.overlay),
+                },
             ],
         });
         let easu = device.create_bind_group(&BindGroupDescriptor {
@@ -1418,10 +1428,20 @@ impl FrameResources {
         let rcas = device.create_bind_group(&BindGroupDescriptor {
             label: Some("rcas group"),
             layout: rcas,
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: tex(&rt.upscaled),
-            }],
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.upscaled),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.overlay),
+                },
+            ],
         });
         let ssr_fallback_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("ssr fallback group"),
@@ -1543,6 +1563,12 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 1,
                     resource: BindingResource::Sampler(linear),
+                },
+                // bgl_blit общий с финальным блитом — оверлей формальный
+                // (passthrough fs_blit_linear/копия сцены его не сэмплят).
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.overlay),
                 },
             ],
         });
@@ -2804,6 +2830,12 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 1,
                     resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+                // bgl_blit общий с финальным блитом — оверлей формальный
+                // (fs_blit_linear его не сэмплит).
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&self.rt.overlay),
                 },
             ],
         });

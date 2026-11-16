@@ -65,6 +65,10 @@ pub struct Renderer {
     pub(crate) prev_scene_serial: u64,
     /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
     pub(crate) render_scale: f32,
+    /// Масштаб последнего кадра (эффективный — из снапшота, если валиден):
+    /// overlay_view опережающее пересоздаёт таргеты до paint_ui, чтобы
+    /// overlay не отставал от свопчейна на кадр при ресайзе/смене scale.
+    last_scale: f32,
     /// Время прошлого кадра (dt для адаптации автоэкспозиции).
     pub(crate) prev_time_s: f32,
     /// Гистерезис выбора LOD (49c): стабильный id объекта → уровень
@@ -250,6 +254,7 @@ impl Renderer {
             fog_prev_key: None,
             prev_scene_serial: 0,
             render_scale: scale,
+            last_scale: scale,
             prev_time_s: 0.0,
             preview: None,
             sg_preview: None,
@@ -270,6 +275,27 @@ impl Renderer {
         let mut report = self.pending_report.take()?;
         report.prep_ms = self.last_prep_ms;
         Some(report)
+    }
+
+    /// Вью egui-оверлея UI (sRGB8, полного размера): рендер-поток рисует в
+    /// него панели (paint_ui ДО renderer.render), финальный блит блендит
+    /// поверх кадра. Опережающе гонит `ensure_size` тем же размером/scale,
+    /// что получит следующий render(): overlay иначе отстаёт от свопчейна
+    /// на кадр при ресайзе/смене render scale (scissor egui шире таргета —
+    /// паника валидации). Возвращает клон вью — текстура может быть
+    /// пересоздана прямо в этом вызове.
+    pub fn overlay_view(&mut self, device: &wgpu::Device, target_size: (u32, u32)) -> wgpu::TextureView {
+        let scale = self.last_scale.clamp(0.25, 2.0);
+        let internal = (
+            ((target_size.0 as f32) * scale) as u32,
+            ((target_size.1 as f32) * scale) as u32,
+        );
+        self.resources.ensure_size(
+            device,
+            (internal.0.max(1), internal.1.max(1)),
+            target_size,
+        );
+        self.resources.rt.overlay.clone()
     }
 
     /// Число инстансов, отсечённых окклюзией в последнем отрендеренном
@@ -688,7 +714,7 @@ impl Renderer {
             post_graphs: Vec::new(),
         };
 
-        let commands = renderer.render(device, queue, &snapshot, target_view, (SIZE, SIZE));
+        let commands = renderer.render(device, queue, &snapshot, target_view, (SIZE, SIZE), false);
         queue.submit(Some(commands));
 
         // Readback 128² RGBA8: строка 512 Б — кратна требуемым 256 Б.
@@ -745,6 +771,7 @@ impl Renderer {
         snapshot: &RenderSnapshot,
         target: &TextureView,
         target_size: (u32, u32),
+        photo: bool,
     ) -> CommandBuffer {
         // Внутренний размер кадра: рендерим в scaled таргетах, blit (фаза 5)
         // выводит в свопчейн — < 1: FSR1 EASU+RCAS (апскейл); = 1: passthrough;
@@ -756,6 +783,7 @@ impl Renderer {
         } else {
             self.render_scale
         };
+        self.last_scale = scale;
         let internal_size = (
             ((target_size.0 as f32) * scale) as u32,
             ((target_size.1 as f32) * scale) as u32,
@@ -838,7 +866,15 @@ impl Renderer {
         }
         self.prev_shadow_key = shadow_key;
         let view_proj =
-            self.prepare_frame_uniforms(device, queue, snapshot, internal_size, target_size, &csm);
+            self.prepare_frame_uniforms(
+                device,
+                queue,
+                snapshot,
+                internal_size,
+                target_size,
+                &csm,
+                photo,
+            );
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
         self.last_prep_ms = prep_ms;
 

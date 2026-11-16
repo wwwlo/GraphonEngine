@@ -18,9 +18,10 @@
 //     предел поиска offset2 — в UV-размере пикселя (viewport.zwzw): в
 //     three.js resolution = 1/size, у нас .xxyy дал бы пиксели и while-поиск
 //     ушёл бы в ~32·W² итераций (GPU-TDR, surface status: Timeout);
-//   • гамма: чтение sRGB-view intermediate даёт линейный, sqrt возвращает в
-//     гамму (канонический SMAA метит в display-space), blend пишет x² — тот
-//     же трюк, что в dlaa.wgsl (линейный таргет примет sRGB-энкод на записи);
+//   • гамма: intermediate — ldr-таргет с ручным sRGB-энкодом, sqrt при
+//     чтении возвращает в гамму (канонический SMAA метит в display-space),
+//     blend кодирует результат назад (srgb_encode) — тот же трюк, что в
+//     dlaa.wgsl;
 //   • MAX_SEARCH_STEPS 32 / DIAG 16 / порог 0.05 — пресет Ultra; порог и
 //     corner rounding (0..100, дефолт 25) — из post.smaa;
 //   • знак post.smaa.x < 0 — debug-визуализация весов (паритет DLAA);
@@ -58,9 +59,9 @@ fn fs_smaa_edge(in: VsOut) -> @location(0) vec4f {
     let offset2 = in.uv.xyxy + px.xyxy * vec4f(-2.0, 0.0, 0.0, -2.0);
 
     // sqrt: sRGB-view отдаёт линейный, метрики SMAA — в гамма-пространстве.
-    let l = smaa_luma(sqrt(textureSampleLevel(color_tex, color_sampler, in.uv, 0.0).rgb));
-    let l_left = smaa_luma(sqrt(textureSampleLevel(color_tex, color_sampler, offset0.xy, 0.0).rgb));
-    let l_top = smaa_luma(sqrt(textureSampleLevel(color_tex, color_sampler, offset0.zw, 0.0).rgb));
+    let l = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, in.uv, 0.0).rgb)));
+    let l_left = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset0.xy, 0.0).rgb)));
+    let l_top = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset0.zw, 0.0).rgb)));
 
     let delta_left_top = abs(l - vec2f(l_left, l_top));
     var edges = step(vec2f(threshold), delta_left_top);
@@ -68,13 +69,13 @@ fn fs_smaa_edge(in: VsOut) -> @location(0) vec4f {
         discard;
     }
 
-    let l_right = smaa_luma(sqrt(textureSampleLevel(color_tex, color_sampler, offset1.xy, 0.0).rgb));
-    let l_bottom = smaa_luma(sqrt(textureSampleLevel(color_tex, color_sampler, offset1.zw, 0.0).rgb));
+    let l_right = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset1.xy, 0.0).rgb)));
+    let l_bottom = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset1.zw, 0.0).rgb)));
     let delta_right_bottom = abs(l - vec2f(l_right, l_bottom));
     var max_delta = max(delta_left_top, delta_right_bottom);
 
-    let l_leftleft = smaa_luma(sqrt(textureSampleLevel(color_tex, color_sampler, offset2.xy, 0.0).rgb));
-    let l_toptop = smaa_luma(sqrt(textureSampleLevel(color_tex, color_sampler, offset2.zw, 0.0).rgb));
+    let l_leftleft = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset2.xy, 0.0).rgb)));
+    let l_toptop = smaa_luma(sqrt(srgb_decode(textureSampleLevel(color_tex, color_sampler, offset2.zw, 0.0).rgb)));
     let delta_leftleft_toptop = abs(vec2f(l_left, l_top) - vec2f(l_leftleft, l_toptop));
     max_delta = max(max_delta, delta_leftleft_toptop);
     let final_delta = max(max_delta.x, max_delta.y);
@@ -404,11 +405,11 @@ fn fs_smaa_blend(in: VsOut) -> @location(0) vec4f {
     blending_weight /= dot(blending_weight, vec2f(1.0));
 
     let blending_coord = in.uv.xyxy + blending_offset * vec4f(px.x, px.y, -px.x, -px.y);
-    // Гамма-пространство (канонический SMAA): sqrt при чтении sRGB-view,
-    // x² перед записью в sRGB-view таргет.
-    let c1 = sqrt(textureSampleLevel(blend_color_tex, blend_sampler, blending_coord.xy, 0.0).rgb);
-    let c2 = sqrt(textureSampleLevel(blend_color_tex, blend_sampler, blending_coord.zw, 0.0).rgb);
+    // Гамма-пространство (канонический SMAA): sqrt на линейном после
+    // srgb_decode; запись — ручной sRGB-энкод в ldr-таргет smaa_output.
+    let c1 = sqrt(srgb_decode(textureSampleLevel(blend_color_tex, blend_sampler, blending_coord.xy, 0.0).rgb));
+    let c2 = sqrt(srgb_decode(textureSampleLevel(blend_color_tex, blend_sampler, blending_coord.zw, 0.0).rgb));
     let mixed = c1 * blending_weight.x + c2 * blending_weight.y;
-    let rgb = select(mixed * mixed, self_w.rgb, debug);
-    return vec4f(rgb, 1.0);
+    let rgb = select(mixed, self_w.rgb, debug);
+    return vec4f(srgb_encode(clamp(rgb, vec3f(0.0), vec3f(1.0))), 1.0);
 }

@@ -95,7 +95,7 @@ fn main() {
     for i in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let t0 = std::time::Instant::now();
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
         let encode_ms = t0.elapsed().as_secs_f32() * 1e3;
         queue.submit([commands]);
         renderer.service_gpu_timer(&device);
@@ -142,7 +142,7 @@ fn main() {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
         queue.submit([commands]);
         renderer.service_gpu_timer(&device);
         let report = report_slot

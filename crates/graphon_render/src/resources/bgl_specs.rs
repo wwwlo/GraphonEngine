@@ -1043,6 +1043,8 @@ pub(super) fn bgl_blit_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
+        // egui-оверлей UI (sRGB8): блендится финальным блитом (output_final).
+        color_tex_entry(2, true),
     ]
 }
 /// `bgl sg post` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1394,7 +1396,9 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
-                format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                // Формат froxel-тома фиксирован RGBA16F (storage-write,
+                // R11G11B10 не умеет) — см. resources::fog_volume.
+                format: TextureFormat::Rgba16Float,
                 view_dimension: TextureViewDimension::D3,
             },
             count: None,
@@ -1563,7 +1567,18 @@ pub(super) fn bgl_easu_entries() -> Vec<BindGroupLayoutEntry> {
 }
 /// `bgl rcas` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_rcas_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![color_tex_entry(0, true)]
+    vec![
+        color_tex_entry(0, true),
+        // egui-оверлей: fs_rcas блендит его в output_final (сэмплер + текстура;
+        // сэмплера в лейауте раньше не было — RCAS читал тапы textureLoad'ом).
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        color_tex_entry(2, true),
+    ]
 }
 /// `bgl shadow march` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_shadow_march_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1680,7 +1695,10 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
-                format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                // reflect: storage-write BVH-фолбэка — формат фиксирован
+                // RGBA16F (R11G11B10 storage не умеет); WGSL
+                // ssr_fallback.wgsl: texture_storage_2d<rgba16float, write>.
+                format: TextureFormat::Rgba16Float,
                 view_dimension: TextureViewDimension::D2,
             },
             count: None,
@@ -2119,7 +2137,7 @@ mod tests {
         ("bgl_composite", 21),
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
-        ("bgl_blit", 2),
+        ("bgl_blit", 3),
         ("bgl_sg_post", 6),
         ("bgl_gtao_main", 4),
         ("bgl_sao", 1),
@@ -2140,7 +2158,7 @@ mod tests {
         ("bgl_smaa_weights", 5),
         ("bgl_smaa_blend", 3),
         ("bgl_easu", 2),
-        ("bgl_rcas", 1),
+        ("bgl_rcas", 3),
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),

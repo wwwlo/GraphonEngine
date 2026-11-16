@@ -23,6 +23,12 @@
 @group(1) @binding(0) var src: texture_2d<f32>;
 @group(1) @binding(1) var src_sampler: sampler;
 
+/// Сэмпл intermediate: ldr-таргет с РУЧНЫМ sRGB-энкодом — декод в линейный
+/// (паритет прежнего аппаратного sRGB-view).
+fn dlaa_load(uv: vec2f) -> vec3f {
+    return srgb_decode(textureSampleLevel(src, src_sampler, uv, 0).rgb);
+}
+
 /// GShade LI(): luma для метрик рёбер.
 fn li(v: vec3f) -> f32 {
     return dot(v, vec3f(1.0 / 3.0));
@@ -39,17 +45,16 @@ fn sat_div(num: f32, den: f32) -> f32 {
 @fragment
 fn fs_dlaa_edge(in: VsOut) -> @location(0) vec4f {
     let px = vec2f(1.0) / vec2f(textureDimensions(src));
-    let c = textureSampleLevel(src, src_sampler, in.uv, 0);
-    let l = textureSampleLevel(src, src_sampler, in.uv + vec2f(-px.x, 0.0), 0);
-    let r = textureSampleLevel(src, src_sampler, in.uv + vec2f(px.x, 0.0), 0);
-    let u = textureSampleLevel(src, src_sampler, in.uv + vec2f(0.0, -px.y), 0);
-    let d = textureSampleLevel(src, src_sampler, in.uv + vec2f(0.0, px.y), 0);
+    let c = dlaa_load(in.uv);
+    let l = dlaa_load(in.uv + vec2f(-px.x, 0.0));
+    let r = dlaa_load(in.uv + vec2f(px.x, 0.0));
+    let u = dlaa_load(in.uv + vec2f(0.0, -px.y));
+    let d = dlaa_load(in.uv + vec2f(0.0, px.y));
     // Префильтр GShade: Laplacian креста × 4 в альфу.
-    let edges = 4.0 * abs((l.rgb + r.rgb + u.rgb + d.rgb) - 4.0 * c.rgb);
+    let edges = 4.0 * abs((l + r + u + d) - 4.0 * c);
     // sqrt = sRGB-энкод: вся математика fuse — в гамма-пространстве, как в
-    // GShade на бэкбуфере; fuse перед записью в sRGB-таргет вернёт
-    // линейный (x², аппроксимация sRGB-декода).
-    return vec4f(sqrt(max(c.rgb, vec3f(0.0))), clamp(li(edges), 0.0, 1.0));
+    // GShade на бэкбуфере.
+    return vec4f(sqrt(max(c, vec3f(0.0))), clamp(li(edges), 0.0, 1.0));
 }
 
 @fragment
@@ -136,7 +141,8 @@ fn fs_dlaa_fuse(in: VsOut) -> @location(0) vec4f {
     // Сила: |x| — фейд против центра; x < 0 — debug-маска жёлтым.
     let strength = clamp(abs(post.dlaa.x), 0.0, 1.0);
     dlaa = mix(center.rgb, dlaa, strength);
-    let lin = dlaa * dlaa; // гамма → линейный (sRGB-энкод на записи)
-    let rgb = select(lin, vec3f(1.0, 1.0, 0.0), post.dlaa.x < 0.0 && mask);
-    return vec4f(rgb, 1.0);
+    // Результат — гамма-цвет; intermediate — ldr-таргет с ручным sRGB-энкодом
+    // (кодирование раньше делал аппаратный sRGB-view записи).
+    let rgb = select(dlaa, vec3f(1.0, 1.0, 0.0), post.dlaa.x < 0.0 && mask);
+    return vec4f(srgb_encode(clamp(rgb, vec3f(0.0), vec3f(1.0))), 1.0);
 }

@@ -253,7 +253,7 @@ fn main() {
     // ── Шаг 4: 3D-кадр (финальная картинка). ──
     world.update(1.0 / 60.0);
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
     queue.submit([commands]);
     device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
 

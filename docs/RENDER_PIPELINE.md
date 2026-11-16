@@ -139,7 +139,7 @@ CPU-сторона extract (`World::blend_post_volumes`): волюмы с вес
 
 | Слот | Буфер | Формат | Содержимое |
 |---|---|---|---|
-| MRT0 | **LightBuffer** | RGBA16F | финальный HDR-цвет: emissive/небо пишутся уже в `gbuffer`, свет копится аддитивно (Flax) |
+| MRT0 | **LightBuffer** | RGBA16F / R11G11B10 | финальный HDR-цвет: emissive/небо пишутся уже в `gbuffer`, свет копится аддитивно (Flax). Формат — рантайм-выбор (`gbuffer::light_buffer_format`, init до первого Renderer): R11G11B10 (4 Б/пкс) при поддержке адаптером render+blend+filter, иначе RGBA16F. Тот же формат носят fogged, TAA ping-pong, пост-ping-pong, блум-пирамида, SSR-цепочка; альфа не используется (аддитивный свет пишет RGB-only) |
 | MRT1 | GBuffer0 | RGBA8 | RGB альбедо, A — резерв (1.0; запечённый AO). В режимах нормалей 1/2 канал A занят шероховатостью |
 | MRT2 | GBuffer1 | RGBA8 / RG16F / RGB10A2 | нормаль (view-space), кодировка по режиму `NormalsMode` (настройка редактора, common.wgsl `frame.normals.x`): 0 — oct RG8 + дизер ±½LSB (дефолт, ~0.9°); 1 — oct RG16**F**loat (~0.05°; Rg16Unorm нельзя — не renderable в wgpu); 2 — XYZ·0.5+0.5 10 бит/канал RGB10A2Unorm (~0.36°). В режиме 0: B шероховатость, A — 1.0; в режимах 1/2 своего канала под шероховатость нет (у Rg16 нет b/a, у RGB10A2 канал b занят z) — она пишется в GBuffer0.A |
 | MRT3 | GBuffer2 | RGBA8 | R металличность, G f0, B shading model: 0 — стандарт, 1 — кастомный прямой свет графа, 2 — без GI (SG12; RGBA8 unorm хранит [0,1] — код ×0.5), A — просвечивание листвы (маска SSS → backlight-термин light.wgsl) |
@@ -154,6 +154,24 @@ CPU-сторона extract (`World::blend_post_volumes`): волюмы с вес
 пайплайнов и SG-кешей; шейдеры не перекомпилируются — декод/кодировка
 ветвятся по `frame.normals.x` в хелперах common.wgsl: `g1_normal`,
 `g1_normal_world`, `g1_rough`, `pack_gbuffer1`). В игре режим константен.
+
+### Вывод: 10-битный свопчейн и ручной sRGB (2026-11-16)
+
+Формат свопчейна — настройка «Мир → Синхронизация и вывод → Вывод»
+(`graphon_gfx::OutputDepth`, `pick_output_format`): Auto/10 бит берут
+`Rgb10a2Unorm`, если он есть в capabilities поверхности, иначе фолбэк
+8-битный sRGB. У `Rgb10a2Unorm` нет sRGB-варианта, поэтому гамма-контракт
+LDR-цепочки перенесён в шейдеры (common.wgsl `srgb_encode`/`srgb_decode`):
+`intermediate`/`smaa_output`/`sharpened`/`upscaled` создаются в НЕ-sRGB
+формате (`resources::ldr_format_of` — Rgb10a2Unorm либо парный Unorm 8-бит),
+писатели кодируют перед store, читатели декодируют после sample (composite,
+dlaa, smaa, cas, easu, downsample). Финальный блит (`fs_blit`/`fs_rcas`)
+блендит egui-оверлей (отдельная sRGB8-текстура — egui-wgpu принимает только
+sRGB8) и кодирует по флагу `frame.output.x`: 1 — ручной encode (не-sRGB
+свопчейн), 0 — отдаёт линейное (аппаратный sRGB-view кодирует сам).
+`frame.output.y` — кадр фото: бленд оверлея подавлен (чистые фототесты).
+Это 10-битный SDR (sRGB), не HDR10/PQ — цветовое пространство свопчейна
+wgpu менять не умеет.
 
 ### Декали (этап 50)
 

@@ -40,6 +40,85 @@ pub fn timestamp_query_supported() -> bool {
     timestamp_query_state() == TimestampQueryState::Supported
 }
 
+/// Глубина цвета вывода (настройка «Вывод» редактора).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OutputDepth {
+    /// 10 бит/канал (`Rgb10a2Unorm`), если поверхность его поддерживает,
+    /// иначе классический 8-битный sRGB.
+    #[default]
+    Auto,
+    /// Принудительно 10 бит; поверхность без него — фолбэк на sRGB8
+    /// (реальный формат виден через `Gfx::surface_format`).
+    TenBit,
+    /// Классический 8-битный sRGB (первый is_srgb из capabilities).
+    Srgb8,
+}
+
+impl OutputDepth {
+    /// Ключ настройки (yaml-строка).
+    pub fn key(self) -> &'static str {
+        match self {
+            OutputDepth::Auto => "auto",
+            OutputDepth::TenBit => "10bit",
+            OutputDepth::Srgb8 => "srgb8",
+        }
+    }
+
+    /// Разбор ключа настройки; неизвестная строка — None, применяющий код
+    /// оставляет текущее значение (как VSync::from_key).
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "auto" => Some(OutputDepth::Auto),
+            "10bit" => Some(OutputDepth::TenBit),
+            "srgb8" => Some(OutputDepth::Srgb8),
+            _ => None,
+        }
+    }
+
+    /// Подпись для UI редактора.
+    pub fn label(self) -> &'static str {
+        match self {
+            OutputDepth::Auto => "Авто (10 бит, если поддерживается)",
+            OutputDepth::TenBit => "10 бит",
+            OutputDepth::Srgb8 => "8 бит sRGB",
+        }
+    }
+}
+
+/// Выбор формата свопчейна по политике глубины цвета и capabilities
+/// поверхности. `Rgb10a2Unorm` — единственный 10-битный формат вывода в
+/// wgpu; sRGB-варианта у него нет, поэтому гамма кодируется вручную в
+/// шейдерах пост-стека (encode/decode вокруг target_format-таргетов).
+pub fn pick_output_format(depth: OutputDepth, formats: &[TextureFormat]) -> TextureFormat {
+    let srgb8 = || formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(formats[0]);
+    match depth {
+        OutputDepth::Srgb8 => srgb8(),
+        OutputDepth::Auto | OutputDepth::TenBit => formats
+            .iter()
+            .copied()
+            .find(|f| *f == TextureFormat::Rgb10a2Unorm)
+            .unwrap_or_else(srgb8),
+    }
+}
+
+/// Выбор формата HDR-цепочки сцены (light buffer, TAA ping-pong, пост
+/// ping-pong, блум-пирамида, SSR): R11G11B10 — 4 Б/пкс против 8 у RGBA16F,
+/// если адаптер поддерживает render+blend+filter; иначе RGBA16F. Бленд
+/// обязателен — аддитивный накопитель света рендерится в light buffer.
+/// Фиксируется в `Gfx::new`; до первого `Renderer::new` уезжает в
+/// `graphon_render::passes::gbuffer::init_light_buffer_format`.
+pub fn pick_light_buffer_format(adapter: &wgpu::Adapter) -> TextureFormat {
+    let f = adapter.get_texture_format_features(TextureFormat::Rg11b10Ufloat);
+    let ok = f.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        && f.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
+        && f.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+    if ok {
+        TextureFormat::Rg11b10Ufloat
+    } else {
+        TextureFormat::Rgba16Float
+    }
+}
+
 /// Контекст GPU: устройство, очередь и свопчейн окна.
 pub struct Gfx {
     pub device: Device,
@@ -50,6 +129,13 @@ pub struct Gfx {
     /// Present-режимы, поддержанные поверхностью при создании (capabilities
     /// почти не меняются; [`Gfx::set_vsync`] выбирает из них без запроса).
     present_modes: Vec<wgpu::PresentMode>,
+    /// Форматы поверхности из capabilities (для [`Gfx::set_output_depth`]
+    /// без повторного запроса caps).
+    formats: Vec<TextureFormat>,
+    /// Формат HDR-цепочки сцены (`pick_light_buffer_format` по адаптеру):
+    /// R11G11B10 или RGBA16F. Рендер-поток передаёт его в
+    /// graphon_render при init (до первого Renderer::new).
+    pub light_buffer_format: TextureFormat,
 }
 
 /// Варианты вертикальной синхронизации (настройка «Синхронизация» редактора).
@@ -155,6 +241,7 @@ impl Gfx {
         surface: Surface<'static>,
         width: u32,
         height: u32,
+        output_depth: OutputDepth,
     ) -> Self {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -175,25 +262,34 @@ impl Gfx {
         );
         // Лимиты — desktop_limits(): 5-MRT GBuffer и 17 сэмпловых текстур
         // композита (см. док-комментарий функции).
+        // Фичи: TIMESTAMP_QUERY — по капам адаптера (см. выше);
+        // RG11B10UFLOAT_RENDERABLE — R11G11B10 как render-таргет HDR-цепочки
+        // сцены: строгий валидатор wgpu-core требует фичу даже когда
+        // бэкенд умеет формат (паттерн Ahjo-Wgpu#15: get_texture_format_
+        // features смотрит на ФИЧИ АДАПТЕРА, валидация пайплайна — на
+        // фичи УСТРОЙСТВА). Без фичи pick_light_buffer_format всё равно
+        // дал бы фолбэк RGBA16F — запрос лишь снимает ложный отказ.
+        let mut required_features = if timestamp_query {
+            wgpu::Features::TIMESTAMP_QUERY
+        } else {
+            wgpu::Features::empty()
+        };
+        if adapter
+            .features()
+            .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
+        {
+            required_features |= wgpu::Features::RG11B10UFLOAT_RENDERABLE;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("graphon device"),
-            required_features: if timestamp_query {
-                wgpu::Features::TIMESTAMP_QUERY
-            } else {
-                wgpu::Features::empty()
-            },
+            required_features,
             required_limits: desktop_limits(&adapter),
             ..Default::default()
         }))
         .expect("не удалось создать логическое устройство");
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+        let format = pick_output_format(output_depth, &caps.formats);
 
         // Базовую конфигурацию (color_space, alpha_mode и пр.) берём
         // дефолтную от поверхности, затем фиксируем свои инварианты.
@@ -216,6 +312,8 @@ impl Gfx {
             config,
             adapter_info,
             present_modes: caps.present_modes,
+            formats: caps.formats,
+            light_buffer_format: pick_light_buffer_format(&adapter),
         }
     }
 
@@ -256,7 +354,21 @@ impl Gfx {
         mode
     }
 
-    /// Формат свопчейна (sRGB).
+    /// Смена глубины цвета на живом свопчейне: пересборка format и
+    /// configure() (как `set_vsync`). Возвращает фактически установленный
+    /// формат — вызывающий код сверяет его с прежним: смена формата требует
+    /// пересоздания таргетов/пост-пайплайнов рендера (target_format
+    /// проброшен в их создание).
+    pub fn set_output_depth(&mut self, depth: OutputDepth) -> TextureFormat {
+        let format = pick_output_format(depth, &self.formats);
+        if self.config.format != format {
+            self.config.format = format;
+            self.surface.configure(&self.device, &self.config);
+        }
+        format
+    }
+
+    /// Формат свопчейна (sRGB8 либо Rgb10a2Unorm по выбору `OutputDepth`).
     pub fn surface_format(&self) -> TextureFormat {
         self.config.format
     }
@@ -336,5 +448,50 @@ mod tests {
             assert_eq!(VSync::from_key(v.key()), Some(v));
         }
         assert_eq!(VSync::from_key("adaptive"), None);
+    }
+
+    /// Auto/TenBit берут Rgb10a2Unorm, только если он есть в capabilities;
+    /// иначе фолбэк на первый sRGB. Srgb8 игнорирует 10-битный формат.
+    #[test]
+    fn pick_output_format_prefers_rgb10a2_when_available() {
+        let srgb = [TextureFormat::Bgra8UnormSrgb];
+        assert_eq!(
+            pick_output_format(OutputDepth::Auto, &srgb),
+            TextureFormat::Bgra8UnormSrgb
+        );
+        assert_eq!(
+            pick_output_format(OutputDepth::TenBit, &srgb),
+            TextureFormat::Bgra8UnormSrgb
+        );
+        assert_eq!(
+            pick_output_format(OutputDepth::Srgb8, &srgb),
+            TextureFormat::Bgra8UnormSrgb
+        );
+
+        let with10 = [
+            TextureFormat::Bgra8UnormSrgb,
+            TextureFormat::Rgb10a2Unorm,
+        ];
+        assert_eq!(
+            pick_output_format(OutputDepth::Auto, &with10),
+            TextureFormat::Rgb10a2Unorm
+        );
+        assert_eq!(
+            pick_output_format(OutputDepth::TenBit, &with10),
+            TextureFormat::Rgb10a2Unorm
+        );
+        assert_eq!(
+            pick_output_format(OutputDepth::Srgb8, &with10),
+            TextureFormat::Bgra8UnormSrgb
+        );
+    }
+
+    /// Ключи OutputDepth — замкнутый набор (аналог VSync).
+    #[test]
+    fn output_depth_key_round_trip() {
+        for v in [OutputDepth::Auto, OutputDepth::TenBit, OutputDepth::Srgb8] {
+            assert_eq!(OutputDepth::from_key(v.key()), Some(v));
+        }
+        assert_eq!(OutputDepth::from_key("hdr10"), None);
     }
 }

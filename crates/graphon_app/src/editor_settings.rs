@@ -408,6 +408,11 @@ pub struct RenderPrefs {
     /// текущее значение.
     #[serde(default = "default_vsync")]
     pub vsync: String,
+    /// Глубина цвета вывода — ключ graphon_gfx::OutputDepth::key
+    /// ("auto"/"10bit"/"srgb8"); неизвестная строка оставляет текущее
+    /// значение. Смена пересобирает таргеты/пост-пайплайны рендера.
+    #[serde(default = "default_output_depth")]
+    pub output_depth: String,
     /// Лимитер FPS рендер-потока, кадров/с; 0 — без лимита (нужен при
     /// vsync «Выкл» — иначе цикл рендер-потока уходит в разгон).
     #[serde(default)]
@@ -462,6 +467,10 @@ fn default_vsync() -> String {
     "every_vblank".to_string()
 }
 
+fn default_output_depth() -> String {
+    graphon_gfx::OutputDepth::Auto.key().to_string()
+}
+
 fn default_debug_view() -> String {
     "final".to_string()
 }
@@ -496,6 +505,7 @@ impl Default for RenderPrefs {
             pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,
             particles_enabled: true,
             vsync: default_vsync(),
+            output_depth: default_output_depth(),
             max_fps: 0.0,
             gi_mode: default_gi_mode(),
             gi_accum_enabled: true,

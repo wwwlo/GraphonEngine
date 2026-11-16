@@ -108,7 +108,7 @@ fn render_series(
     let mut frame = Vec::new();
     for _ in 0..FRAMES {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT));
+        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -317,7 +317,7 @@ fn main() {
         let mut world_demo = World::new();
         world_demo.update(1.0 / 60.0);
         let snap = world_demo.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let cmds = renderer.render(&device, &queue, &snap, &target_view, (WIDTH, HEIGHT));
+        let cmds = renderer.render(&device, &queue, &snap, &target_view, (WIDTH, HEIGHT), false);
         queue.submit([cmds]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }

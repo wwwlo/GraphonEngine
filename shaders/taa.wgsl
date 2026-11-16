@@ -121,5 +121,5 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
     let clamped = clamp(hist.rgb, min_c - vec3f(0.02), max_c + vec3f(0.02));
     hist = vec4f(clamped, hist.a);
 
-    return vec4f(mix(hist.rgb, cur.rgb, alpha), cur.a);
+    return vec4f(mix(hist.rgb, cur.rgb, alpha), 1.0);
 }

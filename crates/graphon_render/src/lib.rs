@@ -274,11 +274,11 @@ mod tests {
     /// Frame-uniform: смещения и размер побайтно согласованы со шейдерами.
     /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev + taa + fog + post + shadows
     /// + pt_temporal + sky + gi_accum + shadow_params + gtao + sao + viewport
-    /// + globals (42e, 4 vec4) + shadow_extra + debug_extra + normals = 252
-    /// флоата = 1008 байт.
+    /// + globals (42e, 4 vec4) + shadow_extra + debug_extra + normals + output
+    /// (ручной sRGB финального блита) = 256 флоатов = 1024 байта.
     #[test]
     fn frame_uniform_size_matches_shader_layout() {
-        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 16 + 4 + 4 + 4;
+        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 16 + 4 + 4 + 4 + 4;
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
     }
 

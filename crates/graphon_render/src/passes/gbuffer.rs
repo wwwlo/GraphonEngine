@@ -9,7 +9,33 @@ use crate::resources::{self, CullRegion};
 use crate::stage::FrameContext;
 
 /// LightBuffer — MRT0, сюда же аддитивно копится свет.
-pub const LIGHT_BUFFER_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+///
+/// Раньше была константой RGBA16F; теперь значение выбирается на старте
+/// (`init_light_buffer_format`, выбор — `graphon_gfx::pick_light_buffer_format`
+/// по капам адаптера): R11G11B10 — 4 Б/пкс против 8 у RGBA16F на всей
+/// HDR-цепочке (light buffer, TAA ping-pong, пост-ping-pong, блум-пирамида,
+/// SSR), фолбэк RGBA16F, если адаптер не умеет render+blend+filter. Альфа
+/// буфера не используется (write_mask аддитивного света RGB-only, пост-
+/// шейдеры читают .rgb) — формат без альфы встаёт без переписывания.
+/// Точность: 5-битная мантисса (~0.3% относительной ошибки) — TAA-история
+/// и блум чуть шумнее, осознанный трейдофф экономии памяти/бандвичта.
+/// Читается только при создании таргетов/пайплайнов — смена на живом
+/// устройстве не предусмотрена (как target_format). До init — RGBA16F
+/// (смоуки/тесты без полного Gfx).
+static LIGHT_BUFFER_FORMAT: std::sync::OnceLock<TextureFormat> = std::sync::OnceLock::new();
+
+/// Фиксация формата HDR-цепочки на старте процесса (до первого Renderer::new).
+/// Повторный вызов — panic: смена формата на лету не предусмотрена.
+pub fn init_light_buffer_format(format: TextureFormat) {
+    LIGHT_BUFFER_FORMAT
+        .set(format)
+        .expect("init_light_buffer_format: уже инициализирован");
+}
+
+/// Формат HDR-цепочки сцены (см. static выше). До init — RGBA16F.
+pub fn light_buffer_format() -> TextureFormat {
+    *LIGHT_BUFFER_FORMAT.get().unwrap_or(&TextureFormat::Rgba16Float)
+}
 /// Глубина основного прохода.
 pub const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// Velocity-буфер — отключаемый, включается с TAA (Unigine).
@@ -505,7 +531,12 @@ mod tests {
     /// нормали) и уносят шероховатость в GBuffer0.a.
     #[test]
     fn gbuffer_layout_matches_spec() {
-        assert_eq!(LIGHT_BUFFER_FORMAT, TextureFormat::Rgba16Float);
+        // HDR-формат рантайм-выбор (R11G11B10/RGBA16F) — здесь только
+        // инвариант «один из двух»; без init — RGBA16F.
+        assert!(matches!(
+            light_buffer_format(),
+            TextureFormat::Rgba16Float | TextureFormat::Rg11b10Ufloat
+        ));
         assert_eq!(DEPTH_FORMAT, TextureFormat::Depth32Float);
         assert_eq!(VELOCITY_FORMAT, TextureFormat::Rg16Float);
         let d = gbuffer_formats(NormalsMode::Rgba8Oct);

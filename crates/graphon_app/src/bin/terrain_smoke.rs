@@ -193,6 +193,7 @@ fn main() {
             &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
             &view,
             (WIDTH, HEIGHT),
+        false,
         );
         queue.submit([commands]);
     }

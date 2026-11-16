@@ -239,7 +239,7 @@ struct App {
     last_title: String,
     /// Настройки вывода, уже отправленные рендер-потоку: дифф против
     /// world.vsync/max_fps — Job::RenderSettings летит только при расхождении.
-    sent_render_settings: Option<(graphon_gfx::VSync, f32)>,
+    sent_render_settings: Option<(graphon_gfx::VSync, graphon_gfx::OutputDepth, f32)>,
     /// Режим (Б1): редактор или плеер.
     mode: Mode,
     /// Конфиг плеера (Б5): fullscreen/разрешение/vsync/лимит FPS из player.cfg.
@@ -671,15 +671,16 @@ impl App {
         // Настройки редактора: периодического сохранения больше нет —
         // файл пишется один раз при закрытии (CloseRequested/Esc).
 
-        // Vsync/лимит FPS — свойство свопчейна рендер-потока: летит
-        // отдельным Job при расхождении с отправленным (не в снапшоте
+        // Vsync/глубина цвета/лимит FPS — свойство свопчейна рендер-потока:
+        // летит отдельным Job при расхождении с отправленным (не в снапшоте
         // кадра). Первый кадр отправляет стартовые значения из настроек.
-        let output = (self.world.vsync, self.world.max_fps);
+        let output = (self.world.vsync, self.world.output_depth, self.world.max_fps);
         if self.sent_render_settings != Some(output) {
             if let Some(render) = &self.render {
                 render.send(Job::RenderSettings {
                     vsync: output.0,
-                    max_fps: output.1,
+                    output_depth: output.1,
+                    max_fps: output.2,
                 });
                 self.sent_render_settings = Some(output);
             }

@@ -67,7 +67,7 @@ impl LightPipelines {
                 module: &light_shader,
                 entry_point: Some("fs_deferred_light"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: Some(additive),
                     write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
                 })],
@@ -91,7 +91,7 @@ impl LightPipelines {
                 module: &sky_shader,
                 entry_point: Some("fs_sky"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -224,7 +224,7 @@ impl LightPipelines {
                 module: &fog_apply_shader,
                 entry_point: Some("fs_fog_apply"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -250,7 +250,7 @@ impl LightPipelines {
                 module: &indirect_apply_shader,
                 entry_point: Some("fs_indirect_apply"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: Some(additive),
                     write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
                 })],
@@ -276,7 +276,7 @@ impl LightPipelines {
                 module: &blit_shader,
                 entry_point: Some("fs_blit"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -300,7 +300,7 @@ impl LightPipelines {
                 module: &gi_trace_shader,
                 entry_point: Some("fs_gi_trace"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -324,7 +324,7 @@ impl LightPipelines {
                 module: &gi_apply_shader,
                 entry_point: Some("fs_gi_apply"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],

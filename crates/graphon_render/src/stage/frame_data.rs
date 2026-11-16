@@ -407,6 +407,8 @@ pub(crate) fn build_frame_uniform(
     pt_denoise: bool,
     gi_reset: bool,
     forward_mask_debug: bool,
+    manual_srgb: bool,
+    photo: bool,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize);
     pub(crate) fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -697,6 +699,18 @@ pub(crate) fn build_frame_uniform(
         &mut u,
         snapshot.normals_mode.frame_value(),
         0.0,
+        0.0,
+        0.0,
+    );
+    // output: x = ручной sRGB-энкод финального блита — 1, когда свопчейн
+    // не-sRGB (10-битный Rgb10a2Unorm; encode в fs_blit/fs_rcas), 0 у sRGB8
+    // (аппаратный sRGB-view кодирует при записи). y = кадр фототеста:
+    // финальный блит пропускает бленд egui-оверлея — фото без панелей.
+    // zw — резерв.
+    v4(
+        &mut u,
+        if manual_srgb { 1.0 } else { 0.0 },
+        if photo { 1.0 } else { 0.0 },
         0.0,
         0.0,
     );

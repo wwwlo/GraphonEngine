@@ -83,7 +83,7 @@ fn main() {
         input.end_frame();
         let (vfov, vnear, vfar) = world.view_params();
         let snapshot = world.extract(aspect, vfov, vnear, vfar);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
         queue.submit([commands]);
         last_commands = Some(i);
     }

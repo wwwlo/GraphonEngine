@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use winit::window::Window;
 
-use graphon_gfx::{Gfx, VSync};
+use graphon_gfx::{Gfx, OutputDepth, VSync};
 use graphon_render::mesh::MeshId;
 use graphon_render::{RenderSnapshot, Renderer};
 
@@ -35,10 +35,15 @@ pub enum Job {
     },
     /// Окно изменило размер.
     Resize(u32, u32),
-    /// Настройки вывода: режим vsync и лимитер FPS. Свойство свопчейна
-    /// рендер-потока — летит отдельным заданием (не в снапшоте кадра),
-    /// смена применяется через [`Gfx::set_vsync`].
-    RenderSettings { vsync: VSync, max_fps: f32 },
+    /// Настройки вывода: режим vsync, глубина цвета и лимитер FPS. Свойство
+    /// свопчейна рендер-потока — летит отдельным заданием (не в снапшоте
+    /// кадра), смена применяется через [`Gfx::set_vsync`] /
+    /// [`Gfx::set_output_depth`].
+    RenderSettings {
+        vsync: VSync,
+        output_depth: OutputDepth,
+        max_fps: f32,
+    },
     /// Завершение.
     Exit,
 }
@@ -118,6 +123,7 @@ enum Pending<S> {
     Resize(u32, u32),
     RenderSettings {
         vsync: VSync,
+        output_depth: OutputDepth,
         max_fps: f32,
     },
     Frame {
@@ -134,7 +140,15 @@ enum Pending<S> {
 fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
     match job {
         Job::Resize(w, h) => Pending::Resize(w, h),
-        Job::RenderSettings { vsync, max_fps } => Pending::RenderSettings { vsync, max_fps },
+        Job::RenderSettings {
+            vsync,
+            output_depth,
+            max_fps,
+        } => Pending::RenderSettings {
+            vsync,
+            output_depth,
+            max_fps,
+        },
         Job::Exit => Pending::Exit,
         Job::Frame {
             snapshot,
@@ -167,7 +181,7 @@ struct FrameJob<S> {
 /// Итог слияния очереди за одно пробуждение рендер-потока.
 struct Batch<S> {
     resize: Option<(u32, u32)>,
-    render_settings: Option<(VSync, f32)>,
+    render_settings: Option<(VSync, OutputDepth, f32)>,
     frame: Option<FrameJob<S>>,
     exit: bool,
 }
@@ -187,8 +201,12 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
     for job in std::iter::once(first).chain(rest.into_iter()) {
         match job {
             Pending::Resize(w, h) => batch.resize = Some((w, h)),
-            Pending::RenderSettings { vsync, max_fps } => {
-                batch.render_settings = Some((vsync, max_fps));
+            Pending::RenderSettings {
+                vsync,
+                output_depth,
+                max_fps,
+            } => {
+                batch.render_settings = Some((vsync, output_depth, max_fps));
             }
             Pending::Exit => {
                 batch.exit = true;
@@ -505,7 +523,16 @@ fn run(
     // один раз на запуск (эффект — со следующего запуска процесса).
     #[cfg(windows)]
     crate::nvapi_perf::prefer_maximum_performance();
-    let mut gfx = Gfx::new(instance, surface, initial.0, initial.1);
+    let mut gfx = Gfx::new(instance, surface, initial.0, initial.1, OutputDepth::default());
+    // HDR-цепочка сцены (light buffer/TAA/пост/bloom): формат выбрал адаптер
+    // (R11G11B10 при поддержке blend, иначе RGBA16F). Фиксируем до первого
+    // Renderer::new — таргеты и пайплайны читают его при создании.
+    graphon_render::passes::gbuffer::init_light_buffer_format(gfx.light_buffer_format);
+    log::info!(
+        "вывод: свопчейн {:?}, HDR-цепочка {:?}",
+        gfx.surface_format(),
+        gfx.light_buffer_format
+    );
     let mut pacing = OutputPacing::new();
     // Момент последнего перезаказа redraw по вотчдогу (rate-limit,
     // см. [`WATCHDOG_RETRY`]).
@@ -516,11 +543,13 @@ fn run(
     // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
     // render и present давала призраков с encode/submit = 0).
     // Оверлей панели редактора (этап 2): low-level рендерер egui-wgpu.
-    // Формат — формат свопчейна (sRGB): внутри он выбирает entry point с
-    // конверсией гамма→линейное, аппаратный sRGB-таргет кодирует обратно.
+    // Формат — ВСЕГДА Bgra8UnormSrgb: egui-wgpu поддерживает только sRGB8
+    // таргеты (паника на прочих), а свопчейн теперь может быть 10-битным
+    // Rgb10a2Unorm. egui рисует в отдельную overlay-текстуру (полного
+    // размера), финальный блит сцены блендит её поверх кадра (output_final).
     let mut egui_renderer = egui_wgpu::Renderer::new(
         &gfx.device,
-        gfx.surface_format(),
+        wgpu::TextureFormat::Bgra8UnormSrgb,
         egui_wgpu::RendererOptions::default(),
     );
 
@@ -599,10 +628,28 @@ fn run(
         if let Some((w, h)) = batch.resize {
             gfx.resize(w, h);
         }
-        if let Some((vsync, max_fps)) = batch.render_settings {
+        if let Some((vsync, output_depth, max_fps)) = batch.render_settings {
             let mode = gfx.set_vsync(vsync);
             if vsync == VSync::Off && mode == wgpu::PresentMode::Fifo {
                 log::info!("vsync «Выкл»: Immediate не поддержан, остаёмся на Fifo");
+            }
+            // Глубина цвета: смена формата свопчейна устаревает таргеты и
+            // пост-пайплайны рендера (target_format проброшен в их создание) —
+            // пересоздаём Renderer целиком (истории TAA/PT сбрасываются,
+            // как при старте; переключение — редкое ручное действие).
+            let prev_format = gfx.surface_format();
+            let format = gfx.set_output_depth(output_depth);
+            if output_depth == OutputDepth::TenBit && format != wgpu::TextureFormat::Rgb10a2Unorm {
+                log::warn!("вывод «10 бит»: Rgb10a2Unorm не поддержан поверхностью, фолбэк на {format:?}");
+            }
+            if format != prev_format {
+                log::info!("формат свопчейна: {prev_format:?} → {format:?} — пересоздание рендера");
+                renderer = Renderer::new(
+                    &gfx.device,
+                    format,
+                    (gfx.config.width, gfx.config.height),
+                    render_scale,
+                );
             }
             pacing.vsync = vsync;
             pacing.max_fps = max_fps;
@@ -684,10 +731,31 @@ fn run(
         let target = frame.texture.create_view(&Default::default());
 
         let size = (gfx.config.width, gfx.config.height);
+        // Оверлей панелей рисуем ДО кодирования сцены: финальный блит
+        // (blit_to_swapchain) сэмплит overlay-текстуру и блендит поверх
+        // кадра. Submission'ы одной очереди исполняются по порядку — overlay
+        // к моменту блита готов. egui-таргет sRGB8 вне зависимости от
+        // формата свопчейна (egui-wgpu паникует на не-sRGB8). Размер —
+        // полный (оверлей вне зависимости от render scale).
+        if let Some(ui) = ui {
+            let overlay = renderer.overlay_view(&gfx.device, size);
+            paint_ui(&mut egui_renderer, &gfx, &overlay, size, ui);
+        }
+
         // Аспект извлечён на главном потоке от размера окна — он
         // масштаб-инвариантен (внутренние таргеты той же пропорции).
         let t0 = Instant::now();
-        let commands = renderer.render(&gfx.device, &gfx.queue, &snapshot, &target, size);
+        // Фото — кадр без бленда оверлея (frame.output.y): фототесты
+        // получают чистую картинку без панелей. Показанный кадр в этот
+        // раз пропускает UI на один кадр — незаметно (фото редки).
+        let commands = renderer.render(
+            &gfx.device,
+            &gfx.queue,
+            &snapshot,
+            &target,
+            size,
+            photo.is_some(),
+        );
         let encode_frame_ms = t0.elapsed().as_secs_f32() * 1e3;
         encode_ms += encode_frame_ms;
         encode_n += 1;
@@ -718,20 +786,11 @@ fn run(
         crate::rt_preview::service(&gfx, &renderer, &rt_preview);
         // Фото — копия показанного кадра (финальный композит с CAS).
         // Копия обязана уйти в очередь до present: после present
-        // текстура свопчейна невалидна. Копия идёт ДО оверлея egui —
-        // фототесты получают чистый кадр без панели.
+        // текстура свопчейна невалидна. Оверлей в кадре фото подавлен
+        // флагом frame.output.y — фототесты получают чистый кадр без панелей.
         if let Some(path) = photo {
-            let bgra = matches!(
-                gfx.surface_format(),
-                wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm
-            );
-            capture_png(&gfx.device, &gfx.queue, &frame.texture, size, bgra, &path);
-        }
-        // Оверлей панели редактора: рисуется ПОСЛЕ submit'а сцены —
-        // submission'ы одной очереди исполняются по порядку, UI
-        // ложится поверх кадра (LoadOp::Load, без очистки).
-        if let Some(ui) = ui {
-            paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
+            let encoding = SwapEncoding::of(gfx.surface_format());
+            capture_png(&gfx.device, &gfx.queue, &frame.texture, size, encoding, &path);
         }
         // Окно могло свернуться, пока кадр кодировался: present на
         // иконном окне блокируется DXGI-окклюзией и восстановлением
@@ -742,7 +801,7 @@ fn run(
             gfx.queue.present(frame);
             pacing.on_present();
         }
-        // Хвост кадра (submit сцены + оверлей UI + present) — для профайлера.
+        // Хвост кадра (submit сцены + present) — для профайлера.
         let submit_ms = t_submit.elapsed().as_secs_f32() * 1e3;
 
         // 3D-превью мешей Content Browser (этап 9c): не более двух
@@ -887,14 +946,16 @@ fn paint_ui_deltas(renderer: &mut egui_wgpu::Renderer, gfx: &Gfx, ui: &mut UiFra
     ui.textures_delta.clear();
 }
 
-/// Отрисовка примитивов панели редактора поверх кадра (этап 2). Текстуры
-/// (атлас шрифтов) обновляются через очередь сразу, вершины/индексы и
-/// render pass идут одним encoder'ом; submit выполняет вызывающий код —
-/// после submit'а сцены, до present (порядок = UI поверх картинки).
+/// Отрисовка примитивов панели редактора в overlay-текстуру (этап 2).
+/// Текстуры (атлас шрифтов) обновляются через очередь сразу, вершины/индексы
+/// и render pass идут одним encoder'ом; submit выполняет вызывающий код —
+/// ДО кодирования сцены: финальный блит блендит overlay поверх кадра.
+/// Формат таргета — всегда sRGB8 (Bgra8UnormSrgb): egui-wgpu не принимает
+/// 10-битный свопчейн.
 fn paint_ui(
     renderer: &mut egui_wgpu::Renderer,
     gfx: &Gfx,
-    target: &wgpu::TextureView,
+    overlay: &wgpu::TextureView,
     size: (u32, u32),
     mut ui: UiFrame,
 ) {
@@ -919,13 +980,14 @@ fn paint_ui(
         &ui.primitives,
         &screen,
     );
-    // LoadOp::Load — не очищаем кадр, рисуем поверх сцены. forget_lifetime:
-    // render() egui-wgpu требует RenderPass<'static> (ресурсы держит сам).
+    // LoadOp::Load — содержимое оверлея персистентно (egui перерисовывает
+    // изменённые регионы поверх прошлого кадра). forget_lifetime: render()
+    // egui-wgpu требует RenderPass<'static> (ресурсы держит сам).
     let mut rpass = encoder
         .begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("egui overlay"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
+                view: overlay,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
@@ -946,6 +1008,45 @@ fn paint_ui(
     gfx.queue.submit(cmds);
 }
 
+/// Пиксельная раскладка формата свопчейна на выходе capture_png: порядок
+/// байт каналов и упаковка (для 10-битного Rgb10a2Unorm — распаковка).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SwapEncoding {
+    /// BGRA-порядок байт (8-битный sRGB/UNORM свопчейн): своп B↔R.
+    Bgra,
+    /// RGBA-порядок байт (8-битный): как есть.
+    Rgba,
+    /// 10-битный Rgb10a2Unorm: u32 LE, R — биты 20..29, G — 10..19, B — 0..9.
+    Rgb10a2,
+}
+
+impl SwapEncoding {
+    fn of(format: wgpu::TextureFormat) -> Self {
+        match format {
+            wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm => {
+                SwapEncoding::Bgra
+            }
+            wgpu::TextureFormat::Rgb10a2Unorm => SwapEncoding::Rgb10a2,
+            _ => SwapEncoding::Rgba,
+        }
+    }
+}
+
+/// Распаковать строку пикселей Rgb10a2Unorm (4 байта/пиксель, u32 LE) в
+/// RGBA8. Раскладка — Vulkan A2B10G10R10_PACK32/WebGPU rgb10a2-unorm:
+/// R = биты 0..9, G = 10..19, B = 20..29, A = 30..31 (R — в МЛАДШИХ
+/// битах). Канал квантуется старшими 8 из 10 бит (PNG 8 бит/канал,
+/// «как показано»).
+fn unpack_rgb10a2_row(src: &[u8], dst: &mut [u8]) {
+    for (px, out) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+        out[0] = ((v >> 2) & 0xFF) as u8; // R: биты 2..9
+        out[1] = ((v >> 12) & 0xFF) as u8; // G: биты 12..19
+        out[2] = ((v >> 22) & 0xFF) as u8; // B: биты 22..29
+        out[3] = 0xFF;
+    }
+}
+
 /// Захват кадра в PNG (фототест теней): копия текстуры свопчейна в буфер,
 /// выгрузка на CPU и запись файла. Блокирует рендер-поток на время сохранения
 /// — фото редки (клавиши P/T), пропуск одного кадра не виден.
@@ -954,7 +1055,7 @@ fn capture_png(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     size: (u32, u32),
-    bgra: bool,
+    encoding: SwapEncoding,
     path: &std::path::Path,
 ) {
     let (w, h) = (size.0 as usize, size.1 as usize);
@@ -1002,16 +1103,36 @@ fn capture_png(
     rx.recv().expect("map callback").expect("map failed");
     let data = readback.slice(..).get_mapped_range().expect("map failed");
 
-    // Снятие выравнивания строк + BGRA → RGBA.
+    // Снятие выравнивания строк + приведение к RGBA8 по формату свопчейна.
     let mut rgba = vec![0u8; row * h];
-    for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
-        dst.copy_from_slice(&src[..row]);
-    }
-    drop(data);
-    readback.unmap();
-    if bgra {
-        for px in rgba.chunks_exact_mut(4) {
-            px.swap(0, 2);
+    match encoding {
+        SwapEncoding::Bgra => {
+            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
+                dst.copy_from_slice(&src[..row]);
+            }
+            drop(data);
+            readback.unmap();
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        SwapEncoding::Rgba => {
+            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
+                dst.copy_from_slice(&src[..row]);
+            }
+            drop(data);
+            readback.unmap();
+        }
+        SwapEncoding::Rgb10a2 => {
+            // 10-битный формат: та же 4-байтовая ячейка — копия построчно
+            // работает, пиксели распаковываем в RGBA8.
+            let mut packed = vec![0u8; row];
+            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
+                packed.copy_from_slice(&src[..row]);
+                unpack_rgb10a2_row(&packed, dst);
+            }
+            drop(data);
+            readback.unmap();
         }
     }
 
@@ -1032,6 +1153,45 @@ fn capture_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Распаковка Rgb10a2Unorm: раскладка A2B10G10R10 (R — младшие биты);
+    /// канал квантуется в u8 старшими 8 из 10 бит.
+    #[test]
+    fn unpack_rgb10a2_layout_and_scale() {
+        // R=0x3FF (биты 0..9), G=0x155 (биты 10..19), B=0.
+        let v = 0x3FFu32 | (0x155 << 10);
+        let src = v.to_le_bytes();
+        let mut dst = [0u8; 4];
+        unpack_rgb10a2_row(&src, &mut dst);
+        assert_eq!(dst, [0xFF, 0x55, 0x00, 0xFF], "0x3FF→0xFF, 0x155→0x55 (старшие 8 бит)");
+
+        // Все нули → чёрный непрозрачный; альфа в битах 30..31 не лезет в RGB.
+        let src = [0u8; 4];
+        let mut dst = [1u8; 4];
+        unpack_rgb10a2_row(&src, &mut dst);
+        assert_eq!(dst, [0, 0, 0, 0xFF]);
+    }
+
+    /// SwapEncoding::of различает BGRA/RGBA/10-битный форматы свопчейна.
+    #[test]
+    fn swap_encoding_of_formats() {
+        assert_eq!(
+            SwapEncoding::of(wgpu::TextureFormat::Bgra8UnormSrgb),
+            SwapEncoding::Bgra
+        );
+        assert_eq!(
+            SwapEncoding::of(wgpu::TextureFormat::Bgra8Unorm),
+            SwapEncoding::Bgra
+        );
+        assert_eq!(
+            SwapEncoding::of(wgpu::TextureFormat::Rgb10a2Unorm),
+            SwapEncoding::Rgb10a2
+        );
+        assert_eq!(
+            SwapEncoding::of(wgpu::TextureFormat::Rgba8UnormSrgb),
+            SwapEncoding::Rgba
+        );
+    }
 
     fn fr(snapshot: i32, photo: Option<&str>, ui: bool, previews: &[(u32, &str)]) -> Pending<i32> {
         Pending::Frame {
@@ -1148,17 +1308,22 @@ mod tests {
         let batch = coalesce::<i32>(
             Pending::RenderSettings {
                 vsync: VSync::Off,
+                output_depth: OutputDepth::Auto,
                 max_fps: 60.0,
             },
             [
                 Pending::RenderSettings {
                     vsync: VSync::HalfVBlank,
+                    output_depth: OutputDepth::TenBit,
                     max_fps: 0.0,
                 },
                 Pending::Resize(10, 10),
             ],
         );
-        assert_eq!(batch.render_settings, Some((VSync::HalfVBlank, 0.0)));
+        assert_eq!(
+            batch.render_settings,
+            Some((VSync::HalfVBlank, OutputDepth::TenBit, 0.0))
+        );
         assert_eq!(batch.resize, Some((10, 10)));
         assert!(batch.frame.is_none());
     }

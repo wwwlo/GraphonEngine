@@ -78,6 +78,11 @@ struct Frame {
                           // (0 = RGBA8 oct, 1 = RG16 oct, 2 = RGB10A2 XYZ;
                           // в режимах 1/2 шероховатость живёт в GBuffer0.a) —
                           // выбор в настройках редактора, для игры константа
+    output: vec4f,        // вывод кадра: x = ручной sRGB-энкод финального
+                          // блита (1 = свопчейн не-sRGB, Rgb10a2Unorm 10 бит;
+                          // 0 = sRGB8 — аппаратный sRGB-view кодирует сам);
+                          // y = кадр фототеста (финальный блит без оверлея UI);
+                          // zw — резерв
 }
 
 struct PointLight {
@@ -475,6 +480,23 @@ fn tonemap_aces(color: vec3f) -> vec3f {
     var c = ACES_IN * color;
     c = rrt_odt_fit(c);
     return clamp(ACES_OUT * c, vec3f(0.0), vec3f(1.0));
+}
+
+// === sRGB-EOTF (ручная замена аппаратного sRGB-view) ========================
+// 10-битный вывод (Rgb10a2Unorm) не имеет sRGB-варианта формата: записывающие
+// пассы кодируют перед store (encode), читающие — после textureSample
+// (decode). Формулы — точный IEC 61966-2.1, как у аппаратного sRGB-view.
+
+fn srgb_encode(c: vec3f) -> vec3f {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(c, vec3f(1.0 / 2.4)) - vec3f(0.055);
+    return select(hi, lo, c <= vec3f(0.0031308));
+}
+
+fn srgb_decode(c: vec3f) -> vec3f {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3f(0.055)) / 1.055, vec3f(2.4));
+    return select(hi, lo, c <= vec3f(0.04045));
 }
 
 // Грейд после тонмапа (нейтраль sat=1, contrast=1, temp=0 — без изменений).

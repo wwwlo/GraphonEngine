@@ -1195,7 +1195,7 @@ impl FrameResources {
                 module: &module,
                 entry_point: Some(&free.graph.entry),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: Some(Self::light_blend()),
                     write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
                 })],
@@ -2341,7 +2341,7 @@ impl FrameResources {
         });
         let fill_targets = gbuffer_fill_target_states_normals(self.normals_mode);
         let lit_targets = [Some(ColorTargetState {
-            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            format: gbuffer_spec::light_buffer_format(),
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -2586,7 +2586,7 @@ impl FrameResources {
                 module,
                 entry_point: Some("fs_glass"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     // SG27f: блендинг из настроек графа (стекло historically
                     // без бленда — refraction со scene copy; альфа/аддитив —
                     // свечения и полупрозрачность). shortcut: бленд-графы в
@@ -2631,7 +2631,7 @@ impl FrameResources {
             immediate_size: 0,
         });
         let targets = [Some(ColorTargetState {
-            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            format: gbuffer_spec::light_buffer_format(),
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -2659,8 +2659,10 @@ impl FrameResources {
     }
 
     /// Sky-бейк: тот же fullscreen-контракт, что у пост-пайплайна (лейаут
-    /// [bgl_frame, bgl_sg_post], target LIGHT_BUFFER_FORMAT = формат бейка),
-    /// но entry шаблона sky_graph.wgsl.
+    /// [bgl_frame, bgl_sg_post]), но entry шаблона sky_graph.wgsl. Таргет —
+    /// ВСЕГДА RGBA16F: бейк идёт в sky_env-текстуру (equirect-окружение),
+    /// а не в HDR-цепочку сцены (light_buffer_format — выбор формата
+    /// сцены, к sky_env отношения не имеет).
     pub(crate) fn build_sky_bake_pipeline(
         &self,
         device: &Device,
@@ -2673,7 +2675,7 @@ impl FrameResources {
             immediate_size: 0,
         });
         let targets = [Some(ColorTargetState {
-            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            format: TextureFormat::Rgba16Float,
             blend: None,
             write_mask: ColorWrites::ALL,
         })];

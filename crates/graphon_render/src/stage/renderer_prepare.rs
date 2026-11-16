@@ -56,6 +56,7 @@ impl Renderer {
         internal_size: (u32, u32),
         target_size: (u32, u32),
         csm: &[crate::csm::Cascade],
+        photo: bool,
     ) -> Mat4 {
         let num_lights = snapshot.lights.len().min(MAX_POINT_LIGHTS) as u32;
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
@@ -67,6 +68,7 @@ impl Renderer {
             aspect,
             num_lights,
             csm,
+            photo,
         );
         // SMAA 1x: area/search LUT — как blue-noise (ленивая заливка queue;
         // у Texture нет mapped_at_creation). Официальные текстуры SMAA 2.8
@@ -322,6 +324,7 @@ impl Renderer {
         aspect: f32,
         num_lights: u32,
         csm: &[crate::csm::Cascade],
+        photo: bool,
     ) -> Mat4 {
         let cam = &snapshot.camera;
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
@@ -396,6 +399,10 @@ impl Renderer {
             snapshot.pt_denoise_enabled,
             gi_reset,
             snapshot.forward_mask_debug,
+            // Ручной sRGB финального блита: нужен, когда свопчейн не-sRGB
+            // (10-битный Rgb10a2Unorm).
+            !self.resources.target_format.is_srgb(),
+            photo,
         );
         if self.frame_index == 0 {
             log::info!(

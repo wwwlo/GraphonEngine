@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use glam::{vec3, Mat4, Vec3};
 
-use graphon_gfx::VSync;
+use graphon_gfx::{OutputDepth, VSync};
 use graphon_render::anim::{
     AnimCurveFired, AnimEventFired, AnimationController, LayerMode, LayeredAnimator, SyncGroups,
 };
@@ -1502,6 +1502,10 @@ pub struct World {
     /// Режим вертикальной синхронизации. Свойство свопчейна рендер-потока:
     /// отсюда дифф уезжает заданием Job::RenderSettings (main.rs, кадр).
     pub vsync: VSync,
+    /// Глубина цвета вывода (10-битный Rgb10a2Unorm vs 8-битный sRGB).
+    /// Тоже свойство свопчейна — тот же Job::RenderSettings; смена формата
+    /// пересобирает таргеты/пост-пайплайны рендера (target_format).
+    pub output_depth: OutputDepth,
     /// Лимитер FPS рендер-потока (0 — без лимита); страховка темпа для
     /// vsync «Выкл» — без него цикл рендер-потока уходит в разгон.
     pub max_fps: f32,

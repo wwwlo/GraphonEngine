@@ -65,6 +65,11 @@ pub struct RenderTargets {
     pub sharpened: TextureView,
     /// Апскейл полного размера (фаза 5: выход FSR EASU, вход RCAS).
     pub upscaled: TextureView,
+    /// egui-оверлей UI полного размера (sRGB8): пишет egui-wgpu (paint_ui),
+    /// финальный блит (fs_blit/fs_rcas, output_final) сэмплит и блендит
+    /// поверх кадра. Отдельная текстура, т.к. egui-wgpu паникует на
+    /// не-sRGB8 форматах свопчейна (10-битный Rgb10a2Unorm).
+    pub overlay: TextureView,
     /// Маска SSR-промахов для BVH-фолбэка (фаза 5c).
     pub ssr_miss: TextureView,
     /// Мягкие тени Tiny Glade (фаза 5b): сырой марч и ping-pong истории.
@@ -110,7 +115,9 @@ pub struct RenderTargets {
     /// TAA ping-pong (RGBA16F ×2).
     pub taa_a: TextureView,
     pub taa_b: TextureView,
-    /// Промежуточный sRGB-таргет композита (читается blit-стадией).
+    /// Промежуточный таргет композита: sRGB-энкод вручную (fs_composite),
+    /// хранит гамма-значения в не-sRGB формате (ldr_format_of) — читает
+    /// blit-стадия (с ручным srgb_decode в шейдере).
     pub intermediate: TextureView,
     /// Шейдер-графы (SG4): ping-pong цепочки пост-эффектов; последний граф
     /// пишет light_buffer, эти двое — промежуточные шаги.
@@ -127,8 +134,8 @@ pub struct RenderTargets {
     /// вертикальная), пишет fs_smaa_weights. Rgba8Unorm.
     pub smaa_weights: TextureView,
     /// SMAA 1x: выход neighborhood blending (fs_smaa_blend). Как
-    /// intermediate — target_format со sRGB-view: читает CAS вместо
-    /// intermediate, когда SMAA включён.
+    /// intermediate — ldr_format_of с ручным sRGB-энкодом: читает CAS
+    /// вместо intermediate, когда SMAA включён.
     pub smaa_output: TextureView,
     /// Bloom (пост-стек Beautify): пирамида даунсемплов ½…1/32 (down[0] —
     /// самый широкий) и прогрессивный апсемпл 1/16…½ (up[0] — самый узкий,
@@ -171,6 +178,10 @@ impl RenderTargets {
         normals_mode: gbuffer_spec::NormalsMode,
     ) -> Self {
         let gbuf_formats = gbuffer_spec::gbuffer_formats(normals_mode);
+        // LDR-цепочка (intermediate/smaa_output/sharpened/upscaled): sRGB
+        // кодируется вручную в шейдерах — таргеты в НЕ-sRGB формате
+        // (ldr_format_of), иначе аппаратный sRGB-view задвоил бы энкод.
+        let ldr = crate::resources::ldr_format_of(target_format);
         let mut keep_alive = Vec::with_capacity(12);
         // Readback-миниатюры (RG-d): COPY_SRC у всех цветовых таргетов;
         // RefCell — make_at держит borrow до последнего вызова, прямые
@@ -193,7 +204,7 @@ impl RenderTargets {
             let div = 1u32 << i;
             make_at(
                 &format!("bloom d{i}"),
-                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gbuffer_spec::light_buffer_format(),
                 (half.0 / div, half.1 / div),
             )
         });
@@ -201,13 +212,13 @@ impl RenderTargets {
             let div = 1u32 << (BLOOM_UP_LEVELS - 1 - j);
             make_at(
                 &format!("bloom u{}", BLOOM_UP_LEVELS - 1 - j),
-                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gbuffer_spec::light_buffer_format(),
                 (half.0 / div, half.1 / div),
             )
         });
         let flares = make_at(
             "lens flares",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            gbuffer_spec::light_buffer_format(),
             (half.0 / 2, half.1 / 2),
         );
         // SAO (второй AO): расчёт + блюр V/H — фрагментные фуллскрин-пассы
@@ -221,7 +232,7 @@ impl RenderTargets {
         let sao_b = make_at("sao b", TextureFormat::Rgba8Unorm, sao_half);
         let sao = make_at("sao", TextureFormat::Rgba8Unorm, sao_half);
         let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
-        let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let light_buffer = make("light buffer", gbuffer_spec::light_buffer_format());
         // GBuffer0 напрямую: нужна ручка текстуры как источник копии декалей.
         let (gbuffer0_tex, gbuffer0) = rt_texture(
             device,
@@ -360,20 +371,20 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
-        let fogged = make("fogged", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let fogged = make("fogged", gbuffer_spec::light_buffer_format());
         // Маска выделения редактора (контур Unity-стиля): заливка
         // выделенных инстансов, поверх — поиск края (passes/outline.rs).
         let selection_mask = make("selection mask", TextureFormat::R8Unorm);
-        let taa_a = make("taa a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
-        let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
-        let intermediate = make("intermediate", target_format);
-        let post_a = make("post graph a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
-        let post_b = make("post graph b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let taa_a = make("taa a", gbuffer_spec::light_buffer_format());
+        let taa_b = make("taa b", gbuffer_spec::light_buffer_format());
+        let intermediate = make("intermediate", ldr);
+        let post_a = make("post graph a", gbuffer_spec::light_buffer_format());
+        let post_b = make("post graph b", gbuffer_spec::light_buffer_format());
         let dlaa = make("dlaa", TextureFormat::Rgba8Unorm);
         let smaa_edges = make("smaa edges", TextureFormat::Rgba8Unorm);
         let smaa_weights = make("smaa weights", TextureFormat::Rgba8Unorm);
-        let smaa_output = make("smaa output", target_format);
-        let sharpened = make("sharpened", target_format);
+        let smaa_output = make("smaa output", ldr);
+        let sharpened = make("sharpened", ldr);
         let ssr_miss = make("ssr miss", TextureFormat::R8Unorm);
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
         let shadow_hist_a = make("shadow hist a", TextureFormat::R8Unorm);
@@ -405,7 +416,9 @@ impl RenderTargets {
             TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         );
         // Апскейл-таргет — полного размера окна (фаза 5, FSR EASU).
-        let upscaled = make_at("upscaled", target_format, full);
+        let upscaled = make_at("upscaled", ldr, full);
+        // egui-оверлей — полного размера, всегда sRGB8 (egui-wgpu).
+        let overlay = make_at("egui overlay", TextureFormat::Bgra8UnormSrgb, full);
         readback_cell.borrow_mut().push((
             "pt display".into(),
             pt_display_tex.clone(),
@@ -463,17 +476,19 @@ impl RenderTargets {
         );
         // (сырой сэмпл кадра живёт буфером pt_sample в FrameResources)
         // reflect: рендер-таргет SSR и storage-запись BVH-фолбэка (фаза 5c).
+        // Формат — ВСЕГДА RGBA16F: storage-write (BVH-фолбэк), R11G11B10
+        // не умеет; вне выбора формата HDR-цепочки (light_buffer_format).
         let (reflect_tex, reflect) = rt_texture(
             device,
             "reflect",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            TextureFormat::Rgba16Float,
             internal,
             TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         );
         readback_cell.borrow_mut().push((
             "reflect".into(),
             reflect_tex.clone(),
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            TextureFormat::Rgba16Float,
             internal,
         ));
         keep_alive.push(reflect_tex);
@@ -481,14 +496,14 @@ impl RenderTargets {
         let (scene_color_tex, scene_color) = rt_texture(
             device,
             "scene color",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            gbuffer_spec::light_buffer_format(),
             internal,
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         );
         readback_cell.borrow_mut().push((
             "scene color".into(),
             scene_color_tex.clone(),
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            gbuffer_spec::light_buffer_format(),
             internal,
         ));
         keep_alive.push(scene_color_tex);
@@ -502,7 +517,7 @@ impl RenderTargets {
             let (gi_tex, gi_view) = rt_texture(
                 device,
                 "gi irradiance",
-                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gbuffer_spec::light_buffer_format(),
                 gi_size,
                 TextureUsages::COPY_SRC,
             );
@@ -510,27 +525,27 @@ impl RenderTargets {
             let (hist_tex, hist_view) = rt_texture(
                 device,
                 "gi history",
-                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gbuffer_spec::light_buffer_format(),
                 gi_size,
                 TextureUsages::COPY_DST,
             );
             let (ap_tex, ap_view) = rt_texture(
                 device,
                 "gi applied",
-                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gbuffer_spec::light_buffer_format(),
                 internal,
                 TextureUsages::COPY_SRC,
             );
             readback_cell.borrow_mut().push((
                 "gi irradiance".into(),
                 gi_tex.clone(),
-                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gbuffer_spec::light_buffer_format(),
                 gi_size,
             ));
             readback_cell.borrow_mut().push((
                 "gi applied".into(),
                 ap_tex.clone(),
-                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gbuffer_spec::light_buffer_format(),
                 internal,
             ));
             keep_alive.push(gi_tex.clone());
@@ -632,6 +647,7 @@ impl RenderTargets {
             depth_pyramid_levels,
             sharpened,
             upscaled,
+            overlay,
             ssr_miss,
             shadow_vis,
             shadow_hist_a,

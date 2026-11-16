@@ -203,6 +203,21 @@ fn rt_texture(
     (texture, view)
 }
 
+/// Формат offscreen LDR-цепочки пост-стека (intermediate/smaa_output/
+/// sharpened/upscaled). sRGB-энкод в цепочке делается ВРУЧНУЮ в шейдерах
+/// (common.wgsl: srgb_encode/srgb_decode), поэтому таргеты создаются в
+/// не-sRGB формате — аппаратный sRGB-view иначе задвоил бы энкод. Финальный
+/// блит в свопчейн ветвится по `frame.output.x`: не-sRGB свопчейн (10-битный
+/// Rgb10a2Unorm) получает ручной encode, sRGB8 — отдаёт линейное значение
+/// (аппаратный view закодирует при записи).
+pub fn ldr_format_of(target_format: TextureFormat) -> TextureFormat {
+    match target_format {
+        TextureFormat::Bgra8UnormSrgb => TextureFormat::Bgra8Unorm,
+        TextureFormat::Rgba8UnormSrgb => TextureFormat::Rgba8Unorm,
+        other => other,
+    }
+}
+
 /// 3D-текстура froxel-объёма тумана.
 fn fog_volume(
     device: &Device,
@@ -224,7 +239,10 @@ fn fog_volume(
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D3,
-        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+        // Формат — ВСЕГДА RGBA16F: тома пишутся storage-write (fog_scatter),
+        // а R11G11B10 storage не умеет. Вне HDR-цепочки сцены — см.
+        // gbuffer::light_buffer_format (рантайм-выбор формата цепочки).
+        format: TextureFormat::Rgba16Float,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
         view_formats: &[],
     });
@@ -279,7 +297,7 @@ fn gbuffer_target_states(mode: gbuffer_spec::NormalsMode) -> [Option<ColorTarget
     let formats = gbuffer_spec::gbuffer_formats(mode);
     [
         Some(ColorTargetState {
-            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            format: gbuffer_spec::light_buffer_format(),
             blend: None,
             write_mask: ColorWrites::ALL,
         }),

@@ -186,7 +186,7 @@ impl GeometryPipelines {
         // фрагменте (shading.wgsl) поверх gi_applied. Глубина read-only,
         // LessEqual: заливка gbuffer уже записала точную глубину инстансов.
         let fwd_targets = [Some(ColorTargetState {
-            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            format: gbuffer_spec::light_buffer_format(),
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -353,7 +353,7 @@ impl GeometryPipelines {
                 module: &debug_wireframe_shader,
                 entry_point: Some("fs_wireframe"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -385,7 +385,7 @@ impl GeometryPipelines {
         });
 
         let overdraw_targets = &[Some(ColorTargetState {
-            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            format: gbuffer_spec::light_buffer_format(),
             blend: overdraw_blend,
             write_mask: ColorWrites::ALL,
         })];
@@ -458,7 +458,7 @@ impl GeometryPipelines {
                     module: &debug_wireframe_shader,
                     entry_point: Some("fs_wireframe"),
                     targets: &[Some(ColorTargetState {
-                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        format: gbuffer_spec::light_buffer_format(),
                         blend: None,
                         write_mask: ColorWrites::ALL,
                     })],
@@ -495,7 +495,7 @@ impl GeometryPipelines {
                     // MRT0 light_buffer — декали его не пишут, но пасс связан
                     // с 6-таргетным фреймбуфером.
                     Some(ColorTargetState {
-                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        format: gbuffer_spec::light_buffer_format(),
                         blend: None,
                         write_mask: ColorWrites::empty(),
                     }),
@@ -562,7 +562,7 @@ impl GeometryPipelines {
                 module: &glass_shader,
                 entry_point: Some("fs_glass"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -622,7 +622,7 @@ impl GeometryPipelines {
                     module: &particle_shader,
                     entry_point: Some("fs_particles"),
                     targets: &[Some(ColorTargetState {
-                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        format: gbuffer_spec::light_buffer_format(),
                         blend: Some(blend),
                         write_mask: writes,
                     })],

@@ -49,7 +49,10 @@ impl PostPipelines {
             bgl_rcas,
             ..
         } = layouts.clone();
-        let FrameShaders {
+        // LDR-цепочка пишет в не-sRGB таргеты (ручной sRGB-энкод в шейдерах);
+// свопчейн (blit/rcas) — в target_format.
+let ldr = crate::resources::ldr_format_of(target_format);
+let FrameShaders {
             blit_shader,
             bloom_shader,
             cas_shader,
@@ -74,7 +77,7 @@ impl PostPipelines {
                 module: &composite_shader,
                 entry_point: Some("fs_composite"),
                 targets: &[Some(ColorTargetState {
-                    format: target_format,
+                    format: ldr,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -88,7 +91,7 @@ impl PostPipelines {
         });
 
         let post_blit_targets = [Some(ColorTargetState {
-            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            format: gbuffer_spec::light_buffer_format(),
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -102,7 +105,9 @@ impl PostPipelines {
             vertex: fullscreen_vertex_state(&blit_shader),
             fragment: Some(FragmentState {
                 module: &blit_shader,
-                entry_point: Some("fs_blit"),
+                // Чистый passthrough: читает/пишет HDR-линейный свет
+                // (fs_blit кодирует sRGB — только для LDR-вывода в свопчейн).
+                entry_point: Some("fs_blit_linear"),
                 targets: &post_blit_targets,
                 compilation_options: Default::default(),
             }),
@@ -148,7 +153,7 @@ impl PostPipelines {
                 module: &taa_shader,
                 entry_point: Some("fs_taa"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -162,14 +167,18 @@ impl PostPipelines {
         });
 
         // Bloom (Beautify): bright-pass + даунсемпл и прогрессивный апсемпл.
+        // Таргеты — локальная переменная: с рантайн-форматом (вызов
+        // light_buffer_format()) литерал массива теряет rvalue static
+        // promotion и замыкание не может вернуть ссылку на временный.
+        let bloom_targets = [Some(ColorTargetState {
+            format: gbuffer_spec::light_buffer_format(),
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
         let bloom_fragment = |entry: &'static str| FragmentState {
             module: &bloom_shader,
             entry_point: Some(entry),
-            targets: &[Some(ColorTargetState {
-                format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })],
+            targets: &bloom_targets,
             compilation_options: Default::default(),
         };
 
@@ -243,7 +252,7 @@ impl PostPipelines {
                 module: &dof_shader,
                 entry_point: Some("fs_dof"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -294,7 +303,7 @@ impl PostPipelines {
                 module: &dlaa_shader,
                 entry_point: Some("fs_dlaa_fuse"),
                 targets: &[Some(ColorTargetState {
-                    format: target_format,
+                    format: ldr,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -371,7 +380,7 @@ impl PostPipelines {
                 module: &smaa_shader,
                 entry_point: Some("fs_smaa_blend"),
                 targets: &[Some(ColorTargetState {
-                    format: target_format,
+                    format: ldr,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -396,7 +405,7 @@ impl PostPipelines {
                 module: &flares_shader,
                 entry_point: Some("fs_flares"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: gbuffer_spec::light_buffer_format(),
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -420,7 +429,7 @@ impl PostPipelines {
                 module: &cas_shader,
                 entry_point: Some("fs_cas"),
                 targets: &[Some(ColorTargetState {
-                    format: target_format,
+                    format: ldr,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -446,7 +455,7 @@ impl PostPipelines {
                 module: &blit_shader,
                 entry_point: Some("fs_easu"),
                 targets: &[Some(ColorTargetState {
-                    format: target_format,
+                    format: ldr,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -496,7 +505,7 @@ impl PostPipelines {
                 module: &blit_shader,
                 entry_point: Some("fs_downsample"),
                 targets: &[Some(ColorTargetState {
-                    format: target_format,
+                    format: ldr,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],

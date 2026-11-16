@@ -375,5 +375,5 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             in.uv,
         );
     }
-    return vec4f(color, 1.0);
+    return vec4f(srgb_encode(clamp(color, vec3f(0.0), vec3f(1.0))), 1.0);
 }
