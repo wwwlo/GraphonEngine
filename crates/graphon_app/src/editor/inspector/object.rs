@@ -1408,6 +1408,7 @@ nodes:
             "Встроенный PBR",
             "Карта альбедо:",
             "Карта emissive:",
+            "Создать материал",
         ];
         // Док-панель.
         session.details.docked = true;
@@ -1427,7 +1428,8 @@ nodes:
         );
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
-        for needle in ["Параметры поверхности", "Тесселяция", "Карта emissive:"]
+        for needle in
+            ["Параметры поверхности", "Тесселяция", "Карта emissive:", "Создать материал"]
         {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -1787,6 +1789,397 @@ nodes:
             world.shader_uid_of("shader_graphs/rust.gsg").unwrap(),
             "граф зарезолвлен после смены"
         );
+
+        std::env::set_current_dir(prev).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Фикстура «общие материалы»: temp-CWD + .gsg с exposed-параметром
+    /// «ступень» (слайдер 0..10) + .gmat со ссылкой на граф. Возвращает
+    /// (root, прежний CWD, замок CWD на весь тест, uid материала, uid графа,
+    /// мир, сессия) — материал назначен обоим объектам сцены, выделен первый.
+    #[allow(clippy::type_complexity)]
+    fn shared_material_fixture(
+        tag: &str,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::sync::MutexGuard<'static, ()>,
+        u64,
+        u64,
+        crate::world::World,
+        crate::editor::EditorSession,
+    ) {
+        let root = std::env::temp_dir().join(format!("ge_mat_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+        let gsg = "version: 2\nkind: surface\nname: ступень\nparams:\n- name: ступень\n  default: 0\n  range: [0.0, 10.0]\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: param-scalar\n    name: ступень\n  - id: 2\n    pos: [10.0, 0.0]\n    kind: surface-output\nedges:\n  - { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }\n";
+        std::fs::write(root.join("assets/shader_graphs/ступень.gsg"), gsg).unwrap();
+        let mut m = crate::graphon_material::GraphonMaterial::new("M");
+        m.shader = Some(crate::scene::GesRef {
+            uid: 0,
+            path: "shader_graphs/ступень.gsg".into(),
+        });
+        std::fs::write(
+            root.join("assets/materials/M.gmat"),
+            m.to_gmat_string().unwrap(),
+        )
+        .unwrap();
+
+        let _lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'общий-материал' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+  - id: 2
+    name: Б
+    mesh:
+      source: { path: procedural:cube }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        let uid = world
+            .load_material_asset("materials/M.gmat")
+            .expect("материал прогружен");
+        let gsg_uid = world
+            .shader_uid_of("shader_graphs/ступень.gsg")
+            .expect("граф прогружен");
+        session.assign_material(&mut world, 0, uid);
+        session.assign_material(&mut world, 1, uid);
+        session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
+        (root, prev, _lock, uid, gsg_uid, world, session)
+    }
+
+    /// Чистый Unity (общие материалы): правка значения «Свойств шейдера»
+    /// на одном объекте с назначенным .gmat пишется в sg_params АССЕТА —
+    /// второй пользователь того же материала получает новое значение
+    /// страницей рисуемой секции, файл .gmat обновлён на диске.
+    #[test]
+    fn gmat_param_edit_propagates_to_asset_and_users() {
+        let (root, prev, _lock, uid, gsg_uid, mut world, mut session) =
+            shared_material_fixture("prop");
+
+        let ctx = egui::Context::default();
+        let mut frame = |world: &mut crate::world::World,
+                         session: &mut crate::editor::EditorSession,
+                         events: Vec<egui::Event>|
+         -> (Vec<String>, Vec<(String, egui::Pos2)>) {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1400.0),
+            ));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::details::docked_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            let texts: Vec<(String, egui::Pos2)> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos)),
+                    _ => None,
+                })
+                .collect();
+            (texts.iter().map(|(t, _)| t.clone()).collect(), texts)
+        };
+        let click = |pressed: bool, p: egui::Pos2| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        // Прогрев + кадр с метками: строка параметра «ступень» в секции
+        // «Свойства шейдера».
+        frame(&mut world, &mut session, vec![]);
+        let (texts, pos) = frame(&mut world, &mut session, vec![]);
+        assert!(
+            texts.iter().any(|t| t.contains("Свойства шейдера")),
+            "секция «Свойства шейдера» не в кадре: {texts:?}"
+        );
+        let label = pos
+            .iter()
+            .find(|(t, _)| t == "ступень")
+            .map(|(_, p)| *p)
+            .unwrap_or_else(|| panic!("строка параметра «ступень» не в кадре: {texts:?}"));
+        // Ползунок правее метки на той же строке; значение внутри него.
+        let handle = pos
+            .iter()
+            .find(|(t, p)| t == "0.00" && p.x > label.x && (p.y - label.y).abs() < 14.0)
+            .map(|(_, p)| *p)
+            .unwrap_or_else(|| panic!("ползунок не найден правее метки: {texts:?}"));
+        // Драг вправо: пресс → ведение → релиз (разными кадрами).
+        frame(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerMoved(handle), click(true, handle)],
+        );
+        for dx in [40.0, 80.0, 120.0, 160.0, 200.0] {
+            frame(
+                &mut world,
+                &mut session,
+                vec![egui::Event::PointerMoved(egui::pos2(
+                    handle.x + dx,
+                    handle.y,
+                ))],
+            );
+        }
+        frame(
+            &mut world,
+            &mut session,
+            vec![click(
+                false,
+                egui::pos2(handle.x + 200.0, handle.y),
+            )],
+        );
+        frame(&mut world, &mut session, vec![]);
+
+        // Ассет получил значение: мир, резолв (вход extract), диск.
+        let value = world
+            .materials
+            .get(&uid)
+            .and_then(|m| m.sg_params.get("ступень"))
+            .cloned()
+            .expect("параметр записан в ассет");
+        match value {
+            graphon_render::shader_graph::SgParamValue::Scalar(x) => {
+                assert!(x > 5.0, "драг вправо должен заметно поднять значение: {x}")
+            }
+            other => panic!("ожидали Scalar, получено {other:?}"),
+        }
+        let resolved = world.resolve_material_asset(uid).expect("резолв ассета");
+        assert_eq!(
+            resolved.sg_params.get("ступень"),
+            Some(&value),
+            "резолв несёт новое значение"
+        );
+        let on_disk = std::fs::read_to_string(root.join("assets/materials/M.gmat")).unwrap();
+        assert!(
+            on_disk.contains("ступень"),
+            ".gmat не обновлён на диске: {on_disk}"
+        );
+
+        // Распространение: секция ВТОРОГО объекта (без своих оверрайдов)
+        // рисует страницу ассета с новым значением.
+        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+        let entry = snap
+            .surface_graphs
+            .iter()
+            .find(|g| g.uid == gsg_uid && g.params_page[0] > 5.0)
+            .expect("страница графа со значением ассета");
+        assert_eq!(
+            snap.instances[1].material.sg_params_key, entry.params_key,
+            "второй объект рисует страницу нового значения"
+        );
+
+        std::env::set_current_dir(prev).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Конвертация inline → ассет: кнопка «Создать материал» в инспекторе
+    /// создаёт .gmat из значений поверхности (alpha_cutoff едет в ассет) и
+    /// назначает её — поверхность больше не имеет per-object значений.
+    #[test]
+    fn inline_create_material_button_converts_surface() {
+        let root = std::env::temp_dir().join(format!("ge_mat_conv_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+
+        let _lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'конверт' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+      material: { alpha_cutoff: 0.5 }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
+        assert_eq!(world.instances[0].instance.material_asset, 0, "inline");
+
+        let ctx = egui::Context::default();
+        let mut frame = |world: &mut crate::world::World,
+                         session: &mut crate::editor::EditorSession,
+                         events: Vec<egui::Event>|
+         -> (Vec<String>, Vec<(String, egui::Pos2)>) {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1400.0),
+            ));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::details::docked_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            let texts: Vec<(String, egui::Pos2)> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos)),
+                    _ => None,
+                })
+                .collect();
+            (texts.iter().map(|(t, _)| t.clone()).collect(), texts)
+        };
+        let click = |pressed: bool, p: egui::Pos2| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut world, &mut session, vec![]);
+        let (texts, pos) = frame(&mut world, &mut session, vec![]);
+        let btn = pos
+            .iter()
+            .find(|(t, _)| t == "Создать материал")
+            .map(|(_, p)| *p)
+            .unwrap_or_else(|| panic!("кнопка «Создать материал» не в кадре: {texts:?}"));
+        frame(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerMoved(btn), click(true, btn)],
+        );
+        frame(&mut world, &mut session, vec![click(false, btn)]);
+        frame(&mut world, &mut session, vec![]);
+
+        // Ассет создан из inline-значений и назначен поверхности.
+        let on_disk =
+            std::fs::read_to_string(root.join("assets/materials/А.gmat")).expect(".gmat создан");
+        assert!(
+            on_disk.contains("alpha_cutoff"),
+            "inline-значение переехало в ассет: {on_disk}"
+        );
+        let sm = world.instances[0]
+            .instance
+            .surface_mats
+            .get(&0)
+            .expect("поверхность получила ассет");
+        assert_ne!(sm.material_asset, 0, "материал назначен");
+        let uid = sm.material_asset;
+        let mat = world.materials.get(&uid).expect("ассет в мире");
+        assert!(
+            (mat.alpha_cutoff - 0.5).abs() < 1e-5,
+            "срез альфы переехал в ассет: {}",
+            mat.alpha_cutoff
+        );
+        assert!(sm.sg_params.is_empty(), "per-object значения очищены");
+
+        std::env::set_current_dir(prev).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Страж видимости ассет-ветки «Свойств шейдера» (egui-layout-guard):
+    /// при назначенном .gmat строки параметров рисуются панелью «Параметры»
+    /// в ОБЕИХ вариантах (док + плавающее окно).
+    #[test]
+    fn gmat_shader_params_visible_both_variants() {
+        let (root, prev, _lock, _uid, _gsg_uid, mut world, mut session) =
+            shared_material_fixture("guard");
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   screen: egui::Vec2|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Док-панель.
+        session.details.docked = true;
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+        for needle in ["Свойства шейдера", "ступень"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго.
+        session.details.docked = false;
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
+        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        for needle in ["Свойства шейдера", "ступень"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
 
         std::env::set_current_dir(prev).unwrap();
         let _ = std::fs::remove_dir_all(&root);

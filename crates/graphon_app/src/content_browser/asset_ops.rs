@@ -1220,14 +1220,32 @@ pub(crate) fn new_material_asset_default(world: &mut World, session: &mut Editor
     new_material_asset_at(world, session, dir, "Новый материал", None);
 }
 
-/// Ядро создания .gmat: <stem>.gmat в dir, шейдер — ссылка на ассет
-/// (None = встроенный PBR), прогрузка, обновление браузера. Возвращает rel.
+/// Создать .gmat с дефолтными значениями: <stem>.gmat в dir, шейдер —
+/// ссылка на ассет (None = встроенный PBR). Возвращает rel.
 pub(crate) fn new_material_asset_at(
     world: &mut World,
     session: &mut EditorSession,
     dir: &str,
     stem: &str,
     shader_rel: Option<&str>,
+) -> String {
+    let mut mat = crate::graphon_material::GraphonMaterial::new(stem);
+    mat.shader = shader_rel.map(|path| crate::scene::GesRef {
+        uid: 0,
+        path: path.to_string(),
+    });
+    write_material_asset(world, session, dir, stem, mat)
+}
+
+/// Записать готовый материал в dir/<stem>.gmat (уникальное имя — при
+/// коллизии stem_1…stem_999), прогрузка, обновление браузера. Возвращает
+/// rel ("" — свободных имён нет/запись не удалась).
+pub(crate) fn write_material_asset(
+    world: &mut World,
+    session: &mut EditorSession,
+    dir: &str,
+    stem: &str,
+    mat: crate::graphon_material::GraphonMaterial,
 ) -> String {
     let root = PathBuf::from(ROOT);
     let mut rel = String::new();
@@ -1255,11 +1273,6 @@ pub(crate) fn new_material_asset_at(
         );
         return rel;
     }
-    let mut mat = crate::graphon_material::GraphonMaterial::new(stem);
-    mat.shader = shader_rel.map(|path| crate::scene::GesRef {
-        uid: 0,
-        path: path.to_string(),
-    });
     let Ok(text) = mat.to_gmat_string() else {
         log::warn!("создание {rel}: не согласуется");
         session.add_toast(crate::toast::Kind::Error, "Материал не согласуется");

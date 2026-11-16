@@ -131,6 +131,13 @@ impl TextureLibrary {
         self.push_base(name, base, chain)
     }
 
+    /// Путь (ключ) текстуры по слою библиотеки: None — слой вне диапазона.
+    /// Служебные слои (0 — белый, 1 — missing) дают имена «white»/
+    /// «engine:missing» — фильтрует вызывающий.
+    pub fn name_of_layer(&self, layer: u32) -> Option<&str> {
+        self.assets.get(layer as usize).map(|a| a.name.as_str())
+    }
+
     /// Замена содержимого слоя на месте (этап 15c, реимпорт): слой и имя
     /// стабильны — материалы не ремапятся, рендер перезаливает слой по
     /// новому поколению. false — индекс вне библиотеки.

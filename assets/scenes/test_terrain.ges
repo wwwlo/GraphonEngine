@@ -69,7 +69,7 @@ settings:
     bias: 0.09
     intensity: 0.6
   occlusion:
-    enabled: true
+    enabled: false
     frames: 2
     margin: 0.0055
     mip_bias: -0.2
@@ -81,7 +81,7 @@ settings:
     - 3.5
     - 10.2
     - 25.0
-    cascade_size: 256
+    cascade_size: 2048
     depth_bias: 0.35
     normal_bias: 1.05
     soft_shadows: true
@@ -149,7 +149,6 @@ nodes:
       uid: 1830891797232941634
       path: meshes/Terrain/terrain.blend#_Terrain.004
     transparent: false
-    cast_shadows: false
     material:
       albedo:
       - 1.0
@@ -95755,7 +95754,7 @@ nodes:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
         params:
-          roughness: 0.5
+          roughness: 0.7
 - id: 2675740596468733049
   name: _Terrain.010
   kind: mesh
@@ -96496,13 +96495,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.107698835
-    rot_y: 0.0115383165
+    rot_x: 0.10769884
+    rot_y: 0.011538318
     rot_z: 0.21325336
     scale:
     - 1.0
     - 1.0
-    - 0.9999984
+    - 0.9999983
   mesh:
     source:
       path: procedural:cube
@@ -96519,7 +96518,7 @@ nodes:
       transmission: 0.0
       ior: 1.5
       material:
-        uid: 16271769505180982623
+        uid: 2364573635007130594
         path: materials/Default.gmat
     surfaces:
     - index: 0
@@ -96536,7 +96535,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
         material:
-          uid: 16271769505180982623
+          uid: 2364573635007130594
           path: materials/Default.gmat
 - id: 11105881705478282549
   name: Туманный объём 1
