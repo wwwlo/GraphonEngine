@@ -7,6 +7,13 @@
 //!   for Drawing Directed Graphs», IEEE TSE 19(3), 1993 (feasible tree,
 //!   cut values, обмены рёбер);
 //! - уменьшение пересечений барицентрическими свипами — Eades, Wormald 1994;
+//! - добивка порядка просеиванием (sifting) — Matuszewski, Schönfeld,
+//!   Molitor, «Using Sifting for k-Layer Straightline Crossing
+//!   Minimization», GD 1999 (нода проходит все позиции слоя, перестановка
+//!   со следующим соседом меняет пересечения только на парах их рёбер);
+//! - устранение наложений нод — Gansner, Hu, «Efficient, Proximity-
+//!   Preserving Node Overlap Removal», JGAA 14(1), 2010 (минимально-
+//!   смещающие проекции на линеаризованные ограничения наложения);
 //! - вертикальная компактификация выравниванием в блоки — Brandes, Köpf,
 //!   «Fast and Simple Horizontal Coordinate Assignment», 2002.
 //!
@@ -75,7 +82,12 @@ pub fn arrange(nodes: &[ArrangeNode], edges: &[ArrangeEdge], seed: u64) -> Vec<[
 
     // 1–2. Разрыв циклов (в графах есть while-обратные рёбра) + ранкинг.
     break_cycles(n, &mut list);
-    let ranks = rank_nodes(n, &list);
+    let simplex_ranks = rank_nodes(n, &list);
+    // 2b. Кроссинг-осознанный ранкинг: переназначение слоёв с фидбеком от
+    //     числа пересечений (network simplex минимизирует длину рёбер, а не
+    //     пересечения — фаза добирает разницу там, где ордеринг в фиксирован-
+    //     ных слоях уперся в плато).
+    let ranks = rerank_by_crossings(nodes, &list, seed, &simplex_ranks);
 
     // 3. Слоистый граф: дамми-цепочки на рёбрах длиной > 1 слоя.
     let (lnodes, ledges, layers) = build_layers(nodes, &list, &ranks);
@@ -101,16 +113,50 @@ pub fn arrange(nodes: &[ArrangeNode], edges: &[ArrangeEdge], seed: u64) -> Vec<[
             best_y = i;
         }
     }
-    let y = &ys[best_y].0;
+    // 5b. Жёсткая связка Y с оптимизированным порядком: Y внутри слоя
+    // обязан расти в порядке pos. Иначе наложённые ноды (BK склеивает
+    // блоки при равных offset'ах) разведёт пост-процесс в произвольном
+    // порядке, и видимые пересечения перестанут совпадать с теми, что
+    // оптимизировались. Зазор минимальный (1 px): каскад от проталкивания
+    // длинных стеков не должен раздувать Σ|Δy|; эстетический GAP_Y и так
+    // даёт BK между блоками. Цена — посадка пин-в-пин ломается ровно там,
+    // где без этого наложение (пересечения — метрика первичнее).
+    let mut y = ys[best_y].0.clone();
+    for layer in &layers {
+        let mut bottom: Option<f32> = None;
+        for &v in layer {
+            if let Some(b) = bottom {
+                y[v] = y[v].max(b + 1.0);
+            }
+            bottom = Some(y[v] + lnodes[v].height);
+        }
+    }
 
     // 6. X: послойный свип с зазором, растущим у «пересекающих» рёбер.
-    let x = assign_x(&lnodes, &layers, &ledges, y);
+    let x = assign_x(&lnodes, &layers, &ledges, &y);
 
     // 7. Позиции реальных нод.
     let mut out = vec![[0.0; 2]; n];
     for (i, node) in lnodes.iter().enumerate() {
         if let Some(real) = node.real {
             out[real] = [x[i], y[i]];
+        }
+    }
+
+    // 8. Страховка от наложений: склейка блоков Brandes–Köpf может наложить
+    //    ноды одного слоя (общий корень блока, близкие offset'ы). Слои при
+    //    этом не трогаются: x-диапазоны слоев дизъюнктны с зазором, центры
+    //    нод слоя совпадают по X → сдвиги строго вертикальны, инвариант
+    //    «ранг растёт вдоль ребра» сохраняется.
+    {
+        let mut centers: Vec<[f32; 2]> = out
+            .iter()
+            .enumerate()
+            .map(|(i, p)| [p[0] + nodes[i].width / 2.0, p[1] + nodes[i].height / 2.0])
+            .collect();
+        remove_overlaps(nodes, &mut centers, 0.0);
+        for (i, c) in centers.iter().enumerate() {
+            out[i] = [c[0] - nodes[i].width / 2.0, c[1] - nodes[i].height / 2.0];
         }
     }
     out
@@ -510,6 +556,256 @@ fn rank_nodes(n: usize, edges: &[Edge]) -> Vec<i32> {
 }
 
 // ---------------------------------------------------------------------------
+// Кроссинг-осознанный ранкинг: локальный поиск по feasible-рангам с фидбеком
+// от числа пересечений. Network simplex минимизирует суммарную длину рёбер
+// и не видит пересечений; исследование на графах проекта (стенд arrange::
+// research) показало: переназначение слоёв участников пересечений снимает на
+// fps_controller.geb 7→5 пересечений, на прочих 12 графах проекта — no-op.
+// Метод — iterated local search (Lourenço, Martin, Stützle 2003, де-факто
+// стандарт выхода за плато локальных спусков):
+//   1. спуск «первое улучшение» по всем нодам (кандидаты — подъём/опускание
+//      до топологической границы и подтягивания к концам инцидентных рёбер);
+//   2. серия пинков: 2 случайные «горячие» ноды (участники текущих
+//      пересечений) сдвигаются на случайный допустимый ранг, затем спуск
+//      только по горячим нодам; принимается лучший локальный оптимум;
+//   3. добивка полным спуском по всем нодам.
+// Оракул — усечённый бюджет упорядочивания (4 рестарта × 8 свипов; при
+// (2,4) те же 5 пересечений, но dy хуже на ~8% — грубый оракул выбирает
+// более косую траекторию равной кроссинговости), общий бюджет
+// MAX_PROBE_EVALS; финал подтверждается ПОЛНЫМ бюджетом — без подтверждения
+// остаются ранги симплекса (страховка от шума дешёвого оракула). Всё
+// детерминировано при фиксированном seed (пинки — через Rng(seed)).
+// Исследованный потолок: на fps_controller.geb ни размер пинков (64),
+// ни точность оракула ниже 5 не опускают — 5 это плато соседства
+// «одна нода ± пинки», дальше только коррелированные ходы/ILP.
+// shortcut: MAX_PROBE_EVALS и PERTURBATIONS фиксированы — на графах крупнее
+// сотни нод резать по времени (сначала пинки, потом бюджет спуска).
+// ---------------------------------------------------------------------------
+
+/// Число пересечений слоистого графа по данным рангам; бюджет упорядочивания
+/// явный — поиск ходит усечённым, продакшен-фазы полным.
+fn crossings_with_budget(
+    nodes: &[ArrangeNode],
+    edges: &[Edge],
+    ranks: &[i32],
+    seed: u64,
+    restarts: usize,
+    sweep: usize,
+) -> u64 {
+    let (_lnodes, ledges, layers) = build_layers(nodes, edges, ranks);
+    let total: usize = layers.iter().map(Vec::len).sum();
+    let mut layer_of = vec![0usize; total];
+    for (i, layer) in layers.iter().enumerate() {
+        for &v in layer {
+            layer_of[v] = i;
+        }
+    }
+    let pos = order_layers_budget(&layers, &ledges, seed, restarts, sweep);
+    crossing_count(&layers, &pos, &ledges, &layer_of)
+}
+
+/// Нижняя топологическая граница ранга v (max предков + 1).
+fn rank_floor(edges: &[Edge], ranks: &[i32], v: usize) -> i32 {
+    let mut floor = 0;
+    for e in edges {
+        if e.to == v {
+            floor = floor.max(ranks[e.from] + 1);
+        }
+    }
+    floor
+}
+
+/// Верхняя топологическая граница ранга v (min потомков − 1). Лист без
+/// потомков неподвижен: i32::MAX улетел бы в build_layers как max_rank и
+/// раздул бы вектор слоёв до 2 млрд элементов (выловлено по 49-гигабайтному
+/// взлёту RSS исследовательского стенда).
+fn rank_ceil(edges: &[Edge], ranks: &[i32], v: usize) -> i32 {
+    let mut ceil = i32::MAX;
+    for e in edges {
+        if e.from == v {
+            ceil = ceil.min(ranks[e.to] - 1);
+        }
+    }
+    if ceil == i32::MAX {
+        ranks[v]
+    } else {
+        ceil
+    }
+}
+
+/// Кандидаты нового ранга ноды: до топологической границы и к концам
+/// инцидентных рёбер (целевые len=1); недопустимые (вне floor..ceil) отсеяны.
+fn rank_candidates(edges: &[Edge], ranks: &[i32], v: usize) -> Vec<i32> {
+    let mut out = Vec::new();
+    let floor = rank_floor(edges, ranks, v);
+    let ceil = rank_ceil(edges, ranks, v);
+    if ranks[v] > floor {
+        out.push(floor);
+        out.push(ranks[v] - 1);
+    }
+    if ranks[v] < ceil {
+        out.push(ceil);
+        out.push(ranks[v] + 1);
+    }
+    for e in edges {
+        if e.to == v {
+            let r = ranks[e.from] + 1;
+            if r < ranks[v] && r >= floor && !out.contains(&r) {
+                out.push(r);
+            }
+        } else if e.from == v {
+            let r = ranks[e.to] - 1;
+            if r > ranks[v] && r <= ceil && !out.contains(&r) {
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
+/// Ноды, инцидентные хотя бы одной пересекающейся паре рёбер (по оракулу
+/// усечённого бюджета). Пусто ⇔ раскладка без пересечений.
+fn hot_nodes(nodes: &[ArrangeNode], edges: &[Edge], ranks: &[i32], seed: u64) -> Vec<usize> {
+    let (lnodes, ledges, layers) = build_layers(nodes, edges, ranks);
+    let total: usize = layers.iter().map(Vec::len).sum();
+    let mut layer_of = vec![0usize; total];
+    for (i, layer) in layers.iter().enumerate() {
+        for &v in layer {
+            layer_of[v] = i;
+        }
+    }
+    let pos = order_layers_budget(&layers, &ledges, seed, 4, 8);
+    let mut hot = vec![false; nodes.len()];
+    for li in 0..layers.len().saturating_sub(1) {
+        let mut pairs: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for &(u, v, _) in &ledges {
+            if layer_of[u] == li && layer_of[v] == li + 1 {
+                pairs.push((pos[u], pos[v], u, v));
+            }
+        }
+        for a in 0..pairs.len() {
+            for b in (a + 1)..pairs.len() {
+                let (pa1, pv1, u1, v1) = pairs[a];
+                let (pa2, pv2, u2, v2) = pairs[b];
+                if (pa1 < pa2 && pv1 > pv2) || (pa1 > pa2 && pv1 < pv2) {
+                    for x in [u1, v1, u2, v2] {
+                        if let Some(r) = lnodes[x].real {
+                            hot[r] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (0..nodes.len()).filter(|&i| hot[i]).collect()
+}
+
+/// Спуск «первое улучшение» по списку нод; жуёт общий бюджет оценок.
+fn descend(
+    nodes: &[ArrangeNode],
+    edges: &[Edge],
+    seed: u64,
+    mut ranks: Vec<i32>,
+    mut cur: u64,
+    allowed: &[usize],
+    budget: &mut usize,
+) -> (Vec<i32>, u64) {
+    loop {
+        if *budget == 0 {
+            break;
+        }
+        let mut taken: Option<(usize, i32, u64)> = None;
+        'scan: for &v in allowed {
+            for cand in rank_candidates(edges, &ranks, v) {
+                let mut trial = ranks.clone();
+                trial[v] = cand;
+                let c = crossings_with_budget(nodes, edges, &trial, seed, 4, 8);
+                *budget -= 1;
+                if c < cur {
+                    taken = Some((v, cand, c));
+                    break 'scan;
+                }
+                if *budget == 0 {
+                    break 'scan;
+                }
+            }
+        }
+        match taken {
+            Some((v, cand, c)) => {
+                ranks[v] = cand;
+                cur = c;
+            }
+            None => break,
+        }
+    }
+    (ranks, cur)
+}
+
+/// Переназначить слои с фидбеком от числа пересечений (ILS). Возвращает
+/// ранги симплекса, если поиск не дал подтверждённого полным бюджетом
+/// улучшения.
+fn rerank_by_crossings(
+    nodes: &[ArrangeNode],
+    edges: &[Edge],
+    seed: u64,
+    simplex: &[i32],
+) -> Vec<i32> {
+    let n = nodes.len();
+    if n < 2 || edges.is_empty() {
+        return simplex.to_vec();
+    }
+    const MAX_PROBE_EVALS: usize = 1500;
+    const PERTURBATIONS: usize = 8;
+    let mut budget = MAX_PROBE_EVALS;
+    let all: Vec<usize> = (0..n).collect();
+    let start = crossings_with_budget(nodes, edges, simplex, seed, 4, 8);
+    budget -= 1;
+    let (mut best, mut best_c) =
+        descend(nodes, edges, seed, simplex.to_vec(), start, &all, &mut budget);
+    // Пинки по горячим нодам вокруг лучшего найденного оптимума.
+    let mut rng = Rng(seed ^ 0x1CE5_EED);
+    for _ in 0..PERTURBATIONS {
+        if budget == 0 {
+            break;
+        }
+        let hot = hot_nodes(nodes, edges, &best, seed);
+        if hot.len() < 2 {
+            break;
+        }
+        let mut kick = best.clone();
+        for _ in 0..2 {
+            let v = hot[(rng.next() % hot.len() as u64) as usize];
+            let cands = rank_candidates(edges, &kick, v);
+            if cands.is_empty() {
+                continue;
+            }
+            let cand = cands[(rng.next() % cands.len() as u64) as usize];
+            kick[v] = cand;
+        }
+        let kc = crossings_with_budget(nodes, edges, &kick, seed, 4, 8);
+        budget = budget.saturating_sub(1);
+        let (nr, nc) = descend(nodes, edges, seed, kick, kc, &hot, &mut budget);
+        if nc < best_c {
+            best = nr;
+            best_c = nc;
+        }
+    }
+    // Добивка полным соседством: пинки могли открыть улучшения в «холодных»
+    // нодах, спуск по горячим их не увидел.
+    let (final_ranks, _) = descend(nodes, edges, seed, best.clone(), best_c, &all, &mut budget);
+    best = final_ranks;
+    // Подтверждение полным бюджетом: шум дешёвого оракула мог увести в
+    // точку, где полное упорядочивание не лучше симплекса.
+    if crossings_with_budget(nodes, edges, &best, seed, 16, SWEEP_ITERATIONS)
+        < crossings_with_budget(nodes, edges, simplex, seed, 16, SWEEP_ITERATIONS)
+    {
+        best
+    } else {
+        simplex.to_vec()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Слоистый граф: дамми-цепочки на длинных рёбрах.
 // ---------------------------------------------------------------------------
 
@@ -584,6 +880,21 @@ fn order_layers(
     ledges: &[(usize, usize, f32)],
     seed: u64,
 ) -> Vec<usize> {
+    order_layers_budget(layers, ledges, seed, 16, SWEEP_ITERATIONS)
+}
+
+/// order_layers с явным бюджетом: `restarts` запусков свипов по
+/// `sweep_iters` итераций. Полный arrange() крутит (16, 24); усечённый
+/// бюджет используется исследовательским стендом кроссинг-ранкинга как
+/// дешёвый оракул для перебора рангов (финальная оценка кандидата всё
+/// равно полным бюджетом).
+fn order_layers_budget(
+    layers: &[Vec<usize>],
+    ledges: &[(usize, usize, f32)],
+    seed: u64,
+    restarts: usize,
+    sweep_iters: usize,
+) -> Vec<usize> {
     let total = layers.iter().map(Vec::len).sum();
     let layer_of = {
         let mut v = vec![0usize; total];
@@ -601,33 +912,57 @@ fn order_layers(
         radj[v].push(u);
     }
 
-    let mut pos = vec![0usize; total];
-    for layer in layers {
-        for (i, &v) in layer.iter().enumerate() {
-            pos[v] = i;
+    let identity = {
+        let mut pos = vec![0usize; total];
+        for layer in layers {
+            for (i, &v) in layer.iter().enumerate() {
+                pos[v] = i;
+            }
         }
-    }
+        pos
+    };
 
-    let mut rng = Rng(seed);
-    let mut best_pos = pos.clone();
-    let mut best = crossing_count(layers, &pos, ledges, &layer_of);
-    for it in 0..SWEEP_ITERATIONS {
-        let forward = it % 2 == 0;
-        sweep(forward, layers, &mut pos, &adj, &radj, &mut rng);
-        // Докручиваем локальным transpose — свипы сходятся к оптимуму,
-        // который соседняя перестановка ещё улучшает.
-        transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
-        let c = crossing_count(layers, &pos, ledges, &layer_of);
-        if c < best {
-            best = c;
-            best_pos = pos.clone();
-        }
-        if c == 0 {
-            break;
+    // Параллельно: джиттер равных барицентров разводит свипы по разным
+    // локальным оптимумам — Gutwenger–Mutzel (GD 2004) фиксируют большой
+    // разброс случайных эвристик (на fps_controller, 116 нод: 6…54
+    // пересечений по сидам при том же бюджете). restarts запусков с
+    // разными сидами, берём лучший порядок. Цена — ×restarts только фазы
+    // упорядочивания (ранкинг и слои общие), на канвасе редактора это
+    // единицы миллисекунд; срез при росте графов — крутить restarts
+    // параллельно или урезать по бюджету времени.
+    let mut best_pos = identity.clone();
+    let mut best = crossing_count(layers, &identity, ledges, &layer_of);
+    'restarts: for restart in 0..restarts {
+        let mut pos = identity.clone();
+        let mut rng = Rng(seed.wrapping_add(restart as u64));
+        for it in 0..sweep_iters {
+            let forward = it % 2 == 0;
+            sweep(forward, layers, &mut pos, &adj, &radj, &mut rng);
+            // Докручиваем локальным transpose — свипы сходятся к оптимуму,
+            // который соседняя перестановка ещё улучшает.
+            transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
+            // Добивка sifting'ом: ноды «перепрыгивают» через несколько
+            // позиций туда, куда transpose шаг за шагом подняться не может.
+            sifting_pass(forward, layers, &mut pos, &layer_of, &adj, &radj);
+            transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
+            let c = crossing_count(layers, &pos, ledges, &layer_of);
+            if c < best {
+                best = c;
+                best_pos = pos.clone();
+            }
+            if c == 0 {
+                break 'restarts;
+            }
         }
     }
-    // Финальный transpose на лучшем порядке.
-    pos = best_pos.clone();
+    // Финальная полировка лучшего порядка: transpose → sifting в обе
+    // стороны → transpose.
+    let mut pos = best_pos.clone();
+    transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
+    sifting_pass(true, layers, &mut pos, &layer_of, &adj, &radj);
+    transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
+    sifting_pass(false, layers, &mut pos, &layer_of, &adj, &radj);
+    transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
     transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
     if crossing_count(layers, &pos, ledges, &layer_of) < best {
         best_pos = pos;
@@ -709,6 +1044,151 @@ fn pair_layer_crossings(
         }
     }
     total
+}
+
+// ---------------------------------------------------------------------------
+// Sifting (Matuszewski, Schönfeld, Molitor 1999): односторонние проходы —
+// для каждого слоя при зафиксированном соседнем слое каждая нода v слоя
+// «просеивается» через все его позиции. Перестановка v со следующим соседом
+// w меняет число пересечений только на парах рёбер (v, w): все прочие пары
+// либо неподвижны, либо меняют обе координаты согласованно. delta обмена
+// (v опускается под w): |Nv|·|Nw| − 2·c_gt − eq, где Nv, Nw — позиции
+// соседей в зафиксированном слое, c_gt — пары (a ∈ Nv, b ∈ Nw) с a > b
+// до обмена, eq — пары с общей позицией (такие рёбра не пересекаются ни
+// в одном порядке). Стоимость прохода — O(Σ_k |L_k|² · d²); shortcut:
+// соседние позиции пересчитываются заново за O(d²) на шаг — при десятках
+// нод в слое редактора это миллионы операций на «Упорядочить», апгрейдить
+// при росте слоёв за сотню нод (префиксные суммы по позициям соседних
+// слоёв).
+//
+// Просеивание двустороннее (GE): вклад ноды считается сразу против ОБОИХ
+// соседних слоёв — дельта обмена v и w складывается из левой и правой
+// сторон. Краевые слои вырождаются в односторонний случай.
+// ---------------------------------------------------------------------------
+
+/// Соседи ноды в соседних слоях: (позиции слева в li−1, позиции справа
+/// в li+1). Отсутствующая сторона — пустой список.
+#[allow(clippy::too_many_arguments)]
+fn side_neighbors(
+    u: usize,
+    li: usize,
+    layer_count: usize,
+    layer_of: &[usize],
+    adj: &[Vec<usize>],
+    radj: &[Vec<usize>],
+    pos: &[usize],
+) -> (Vec<usize>, Vec<usize>) {
+    let left = if li > 0 {
+        let fixed = li - 1;
+        radj[u]
+            .iter()
+            .copied()
+            .filter(|&x| layer_of[x] == fixed)
+            .map(|x| pos[x])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let right = if li + 1 < layer_count {
+        let fixed = li + 1;
+        adj[u]
+            .iter()
+            .copied()
+            .filter(|&x| layer_of[x] == fixed)
+            .map(|x| pos[x])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (left, right)
+}
+
+/// Дельта числа пересечений пары (v, w) на одной стороне при обмене
+/// (v опускается под w): |Nv|·|Nw| − 2·c_gt − eq.
+fn side_delta(a: &[usize], b: &[usize]) -> i64 {
+    let mut c_gt = 0i64;
+    let mut eq = 0i64;
+    for &pa in a {
+        for &pb in b {
+            if pa > pb {
+                c_gt += 1;
+            } else if pa == pb {
+                eq += 1;
+            }
+        }
+    }
+    a.len() as i64 * b.len() as i64 - 2 * c_gt - eq
+}
+
+/// Просеять ноду v через все позиции слоя; `order` — живой порядок слоя
+/// (без фиктивных выборок, просто текущая перестановка), `pos` — позиции
+/// всех нод в их слоях. При равенстве минимумов нода остаётся на месте.
+#[allow(clippy::too_many_arguments)]
+fn sift_node(
+    v: usize,
+    order: &mut Vec<usize>,
+    pos: &mut [usize],
+    layer_of: &[usize],
+    adj: &[Vec<usize>],
+    radj: &[Vec<usize>],
+    li: usize,
+    layer_count: usize,
+) {
+    let (lv, rv) = side_neighbors(v, li, layer_count, layer_of, adj, radj, pos);
+    if lv.is_empty() && rv.is_empty() {
+        // Рёбер к соседним слоям нет: вклад v постоянен, двигать бессмысленно.
+        return;
+    }
+    let orig = pos[v];
+    order.remove(orig);
+    // cross(v @ slot 0) = 0: пары считаются по нижней ноде, выше v никого.
+    let mut best_cross = 0i64;
+    let mut best_slot = 0usize;
+    let mut cur = 0i64;
+    let mut orig_cross = 0i64;
+    for (j, &w) in order.iter().enumerate() {
+        let (lw, rw) = side_neighbors(w, li, layer_count, layer_of, adj, radj, pos);
+        cur += side_delta(&lv, &lw) + side_delta(&rv, &rw);
+        if j + 1 == orig {
+            orig_cross = cur;
+        }
+        if cur < best_cross {
+            best_cross = cur;
+            best_slot = j + 1;
+        }
+    }
+    // Равный минимум в исходной позиции — не двигаем (стабильность).
+    if orig_cross <= best_cross {
+        best_slot = orig;
+    }
+    order.insert(best_slot, v);
+    for (slot, &u) in order.iter().enumerate() {
+        pos[u] = slot;
+    }
+}
+
+fn sifting_pass(
+    forward: bool,
+    layers: &[Vec<usize>],
+    pos: &mut [usize],
+    layer_of: &[usize],
+    adj: &[Vec<usize>],
+    radj: &[Vec<usize>],
+) {
+    let range: Vec<usize> = if forward {
+        (0..layers.len()).collect()
+    } else {
+        (0..layers.len()).rev().collect()
+    };
+    for li in range {
+        let mut order: Vec<usize> = layers[li].to_vec();
+        order.sort_by_key(|&v| pos[v]);
+        // Снимок множества: каждая нода слоя просеивается ровно раз,
+        // порядок обхода — позиции на момент начала прохода по слою.
+        for v in order.clone() {
+            sift_node(v, &mut order, pos, layer_of, adj, radj, li, layers.len());
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -996,6 +1476,154 @@ fn assign_x(
         }
     }
     x
+}
+
+// ---------------------------------------------------------------------------
+// Устранение наложений нод — Gansner, Hu, «Efficient, Proximity-Preserving
+// Node Overlap Removal», JGAA 14(1), 2010. Центры нод связаны осязаемыми
+// ограничениями (p_v − p_u)·n ≥ sep_uv: n — единичный вектор между центрами,
+// sep_uv = h_u(n) + h_v(n) — сумма проекционных радиусов прямоугольников
+// (h = (w·|nx| + h·|ny|)/2, опорная функция суммы Минковского). Выполненное
+// ограничение гарантирует отсутствие наложения пары: точка за пределами
+// опоры выпуклой оболочки Минковского не лежит в ней. Ограничения
+// удовлетворяются проекциями с минимумом суммарной работы: каждая сторона
+// сдвигается на половину недовода вдоль n — это решение min Σ|p − q|².
+// Внешний цикл перестраивает ограничения (релаксация двигает ноды, новые
+// пары могут наложиться), пока наложения не исчезнут.
+// shortcut: поиск наложенных пар — все-ко-всем O(n²) вместо триангуляции
+// Делоне из статьи (там — O(n) рёбер близости): при n ≲ 500 нод канваса
+// это ≤ 125k проверок (микросекунды); апгрейд — Bowyer–Watson DT при
+// росте графов за тысячу нод.
+// ---------------------------------------------------------------------------
+
+/// Ограничение наложения пары: (p_v − p_u)·n ≥ sep.
+struct OlapConstraint {
+    u: usize,
+    v: usize,
+    nx: f64,
+    ny: f64,
+    sep: f64,
+}
+
+/// Половинные размеры нод с учётом зазора `pad` (не наложение ⇔ центры
+/// разнесены по X или Y не меньше суммы половинных размеров).
+fn half_sizes(nodes: &[ArrangeNode], pad: f32) -> Vec<[f64; 2]> {
+    nodes
+        .iter()
+        .map(|nd| [(nd.width.max(1.0) + pad) as f64 / 2.0, (nd.height.max(1.0) + pad) as f64 / 2.0])
+        .collect()
+}
+
+/// Все наложенные пары → линеаризованные ограничения по текущим центрам.
+fn olap_constraints(p: &[[f64; 2]], half: &[[f64; 2]]) -> Vec<OlapConstraint> {
+    let mut cons = Vec::new();
+    for u in 0..p.len() {
+        for v in (u + 1)..p.len() {
+            let (hu, hv) = (half[u], half[v]);
+            let dx = (p[v][0] - p[u][0]).abs();
+            let dy = (p[v][1] - p[u][1]).abs();
+            if dx >= hu[0] + hv[0] || dy >= hu[1] + hv[1] {
+                continue; // не наложены — по этой оси или обеих
+            }
+            let mut nx = p[v][0] - p[u][0];
+            let mut ny = p[v][1] - p[u][1];
+            let len = nx.hypot(ny);
+            if len < 1e-9 {
+                // Совпавшие центры: детерминированное ВЕРТИКАЛЬНОЕ
+                // направление — в раскладке arrange наложения живут внутри
+                // слоя (центры по X совпадают), горизонтальный сдвиг
+                // вытащил бы ноду в соседний слой.
+                nx = 0.0;
+                ny = 1.0;
+            } else {
+                nx /= len;
+                ny /= len;
+            }
+            // Опорная функция суммы Минковского по направлению n.
+            let sep = hu[0] * nx.abs() + hu[1] * ny.abs()
+                + hv[0] * nx.abs() + hv[1] * ny.abs();
+            cons.push(OlapConstraint { u, v, nx, ny, sep });
+        }
+    }
+    cons
+}
+
+/// Проекционная релаксация: гашение недоводов (p_v − p_u)·n ≥ sep попарно
+/// сдвигом обеих сторон на deficit/2 вдоль n (равные веса: симметрично и
+/// детерминированно; взвешивание по площади — апгрейд из статьи).
+fn olap_relax(p: &mut [[f64; 2]], cons: &[OlapConstraint]) {
+    const RELAX_ITERS: usize = 64;
+    for _ in 0..RELAX_ITERS {
+        let mut moved = false;
+        for c in cons {
+            let d = (p[c.v][0] - p[c.u][0]) * c.nx + (p[c.v][1] - p[c.u][1]) * c.ny;
+            let deficit = c.sep - d;
+            if deficit > 1e-9 {
+                let half_move = deficit / 2.0;
+                p[c.u][0] -= half_move * c.nx;
+                p[c.u][1] -= half_move * c.ny;
+                p[c.v][0] += half_move * c.nx;
+                p[c.v][1] += half_move * c.ny;
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+/// Убрать наложения прямоугольных нод, сместив центры минимально.
+/// `pad` — дополнительный зазор в единицах канваса (0 — вплотную).
+/// Работает как no-op, если наложений нет. Детерминировано.
+pub fn remove_overlaps(nodes: &[ArrangeNode], centers: &mut [[f32; 2]], pad: f32) {
+    let n = nodes.len();
+    if n < 2 || centers.len() != n {
+        return;
+    }
+    let half = half_sizes(nodes, pad);
+    let mut p: Vec<[f64; 2]> = centers.iter().map(|c| [c[0] as f64, c[1] as f64]).collect();
+    // Конфликтующие ограничения (нода зажата между двумя) сходятся
+    // попеременными проекциями геометрически: дефицит ~×0.5 за две
+    // внешние итерации, поэтому бюджет итераций большой + отслеживание
+    // лучшего состояния — выдача никогда не хуже входной раскладки.
+    const OUTER_ITERS: usize = 64;
+    let mut best_p = p.clone();
+    let mut best_deficit = f64::INFINITY;
+    for _ in 0..OUTER_ITERS {
+        let cons = olap_constraints(&p, &half);
+        let deficit: f64 = cons
+            .iter()
+            .map(|c| {
+                let d = (p[c.v][0] - p[c.u][0]) * c.nx + (p[c.v][1] - p[c.u][1]) * c.ny;
+                (c.sep - d).max(0.0)
+            })
+            .sum();
+        if deficit < best_deficit {
+            best_deficit = deficit;
+            best_p = p.clone();
+        }
+        if cons.is_empty() {
+            break;
+        }
+        olap_relax(&mut p, &cons);
+    }
+    // Финальное состояние после последней релаксации — тоже кандидат.
+    let cons = olap_constraints(&p, &half);
+    let deficit: f64 = cons
+        .iter()
+        .map(|c| {
+            let d = (p[c.v][0] - p[c.u][0]) * c.nx + (p[c.v][1] - p[c.u][1]) * c.ny;
+            (c.sep - d).max(0.0)
+        })
+        .sum();
+    if deficit < best_deficit {
+        best_p = p;
+    }
+    for (c, dst) in centers.iter_mut().enumerate() {
+        dst[0] = best_p[c][0] as f32;
+        dst[1] = best_p[c][1] as f32;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1291,6 +1919,138 @@ mod tests {
     }
 
     #[test]
+    fn sifting_pass_untangles_multi_position_jump() {
+        // Фиксированный слой [0,1], подвижный [2,3,4]; стартовый порядок
+        // (2,3,4) даёт 2 пересечения. Выигрыш даёт перестановка, где нода
+        // «перепрыгивает» через несколько позиций — sifting её находит.
+        let layers: Vec<Vec<usize>> = vec![vec![0, 1], vec![2, 3, 4]];
+        let ledges = vec![(0usize, 3usize, 0f32), (0, 4, 0.0), (1, 2, 0.0)];
+        let layer_of = vec![0, 0, 1, 1, 1];
+        let mut pos = vec![0usize, 1, 0, 1, 2];
+        let mut adj = vec![vec![], vec![], vec![], vec![], vec![]];
+        let mut radj = vec![vec![], vec![], vec![], vec![], vec![]];
+        for &(u, v, _) in &ledges {
+            adj[u].push(v);
+            radj[v].push(u);
+        }
+        assert_eq!(crossing_count(&layers, &pos, &ledges, &layer_of), 2);
+        sifting_pass(true, &layers, &mut pos, &layer_of, &adj, &radj);
+        assert_eq!(
+            crossing_count(&layers, &pos, &ledges, &layer_of),
+            0,
+            "sifting не убрал пересечения: {pos:?}"
+        );
+    }
+
+    #[test]
+    fn sifting_keeps_optimal_layout() {
+        // Обратный порядок (4,3,2) уже оптимален (0 пересечений): sifting
+        // обязан не ухудшить раскладку (равные минимумы → нода на месте).
+        let layers: Vec<Vec<usize>> = vec![vec![0, 1], vec![2, 3, 4]];
+        let ledges = vec![(0usize, 3usize, 0f32), (0, 4, 0.0), (1, 2, 0.0)];
+        let layer_of = vec![0, 0, 1, 1, 1];
+        let mut pos = vec![0usize, 1, 2, 1, 0];
+        let mut adj = vec![vec![], vec![], vec![], vec![], vec![]];
+        let mut radj = vec![vec![], vec![], vec![], vec![], vec![]];
+        for &(u, v, _) in &ledges {
+            adj[u].push(v);
+            radj[v].push(u);
+        }
+        assert_eq!(crossing_count(&layers, &pos, &ledges, &layer_of), 0);
+        sifting_pass(true, &layers, &mut pos, &layer_of, &adj, &radj);
+        assert_eq!(
+            crossing_count(&layers, &pos, &ledges, &layer_of),
+            0,
+            "sifting ухудшил оптимальный порядок: {pos:?}"
+        );
+    }
+
+    #[test]
+    fn overlap_removal_minimum_work_pair() {
+        // Две одинаковые ноды, перекрытие по вертикали на 30 (центры на
+        // расстоянии 10, нужно 40): каждая сдвигается ровно на 15 —
+        // минимум суммарной работы, направление строго вертикальное.
+        let nodes = [square(100.0, 40.0), square(100.0, 40.0)];
+        let mut centers = [[50.0, 20.0], [50.0, 30.0]];
+        remove_overlaps(&nodes, &mut centers, 0.0);
+        assert_eq!(centers[0], [50.0, 5.0]);
+        assert_eq!(centers[1], [50.0, 45.0]);
+    }
+
+    #[test]
+    fn overlap_removal_coincident_centers_split_vertically() {
+        // Совпавшие центры: детерминированный вертикальный разъезд ровно
+        // на сумму половинных высот (горизонтальный сдвиг вытащил бы
+        // ноду из слоя — arrange кладёт наложения внутрь слоёв).
+        let nodes = [square(100.0, 40.0), square(100.0, 40.0)];
+        let mut centers = [[50.0, 50.0], [50.0, 50.0]];
+        remove_overlaps(&nodes, &mut centers, 0.0);
+        assert_eq!(centers[0], [50.0, 30.0]);
+        assert_eq!(centers[1], [50.0, 70.0]);
+    }
+
+    #[test]
+    fn overlap_removal_noop_when_clean() {
+        // Наложений нет — позиции бит-в-бит сохраняются (Gansner–Hu —
+        // «minimum work»: работа ноль).
+        let nodes = [square(100.0, 40.0), square(100.0, 40.0), square(60.0, 60.0)];
+        let mut centers = [[0.0, 0.0], [200.0, 0.0], [0.0, 200.0]];
+        let before = centers;
+        remove_overlaps(&nodes, &mut centers, 0.0);
+        assert_eq!(centers, before);
+    }
+
+    #[test]
+    fn arrange_output_has_no_overlaps_fuzz() {
+        // Случайные графы с разными размерами нод и пин-сдвигами:
+        // пост-процессинг Gansner–Hu обязан гарантировать нулевое число
+        // наложений прямоугольников в выдаче arrange.
+        let mut rng = Rng(0x0B_A11_5EED);
+        for case in 0..300 {
+            let n = 2 + (rng.next() % 12) as usize;
+            let m = rng.next() % 24;
+            let nodes: Vec<_> = (0..n)
+                .map(|_| {
+                    let w = 60.0 + (rng.next() % 160) as f32;
+                    let h = 30.0 + (rng.next() % 90) as f32;
+                    square(w, h)
+                })
+                .collect();
+            let mut edges = Vec::new();
+            for _ in 0..m {
+                let a = (rng.next() % n as u64) as u32;
+                let b = (rng.next() % n as u64) as u32;
+                if a == b {
+                    continue;
+                }
+                let shift = ((rng.next() % 80) as f32) - 40.0;
+                edges.push(ArrangeEdge { from: a, to: b, shift });
+            }
+            let pos = arrange(&nodes, &edges, case as u64);
+            // Прямоугольники из выдачи (левый верх + размер). Наложение —
+            // только положительная площадь пересечения; касание по кромке
+            // (нулевая площадь) допустимо, как в no_overlap_within_columns.
+            let rects: Vec<(f32, f32, f32, f32)> = pos
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p[0], p[1], nodes[i].width, nodes[i].height))
+                .collect();
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    let (ax, ay, aw, ah) = rects[i];
+                    let (bx, by, bw, bh) = rects[j];
+                    let ix = (ax + aw).min(bx + bw) - ax.max(bx);
+                    let iy = (ay + ah).min(by + bh) - ay.max(by);
+                    assert!(
+                        ix <= 0.05 || iy <= 0.05,
+                        "case {case}: ноды {i} и {j} наложены (пересечение {ix:.1}×{iy:.1})\nrects: {rects:?}\nedges: {edges:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn keeps_center_of_mass_shape() {
         // Абсолютный сдвиг — забота вызывающего кода; проверяем, что
         // результат компактен (bbox разумного размера).
@@ -1301,5 +2061,67 @@ mod tests {
         let max_y = pos.iter().map(|p| p[1]).fold(0f32, f32::max);
         assert!(max_x < 6.0 * (100.0 + GAP_X) * 1.5);
         assert!(max_y < 6.0 * (40.0 + GAP_Y) * 3.0);
+    }
+
+    #[test]
+    fn rank_candidates_respect_topology() {
+        // Кандидаты рангов сидят внутри топологических границ; листья
+        // без потомков неподвижны (регресс-репр: i32::MAX-ранг листа
+        // взрывал build_layers вектором слоёв на 2 млрд элементов).
+        let mut list: Vec<Edge> = Vec::new();
+        for &(a, b) in &[(0usize, 1usize), (0, 2), (1, 3), (2, 3)] {
+            list.push(Edge { from: a, to: b, weight: 1, shift: 0.0 });
+        }
+        let ranks = rank_nodes(4, &list);
+        for v in 0..4 {
+            let floor = rank_floor(&list, &ranks, v);
+            let ceil = rank_ceil(&list, &ranks, v);
+            assert!(floor <= ranks[v] && ranks[v] <= ceil, "нода {v}: ранг вне границ");
+            for cand in rank_candidates(&list, &ranks, v) {
+                assert!(
+                    cand >= floor && cand <= ceil,
+                    "нода {v}: кандидат {cand} вне [{floor}, {ceil}]"
+                );
+            }
+        }
+        // Лист (только входящие): ранг неподвижен.
+        let list2: Vec<Edge> = vec![Edge { from: 0, to: 1, weight: 1, shift: 0.0 }];
+        let ranks2 = rank_nodes(2, &list2);
+        assert_eq!(rank_ceil(&list2, &ranks2, 1), ranks2[1], "лист подвижен");
+    }
+
+    #[test]
+    fn rerank_never_worsens_crossings() {
+        // Контракт подтверждения полным бюджетом: на случайных графах
+        // rerank_by_crossings не ухудшает число пересечений относительно
+        // рангов чистого network simplex.
+        let mut rng = Rng(0x5EED_5EED);
+        for case in 0..40 {
+            let n = 5 + (rng.next() % 10) as usize;
+            let m = 6 + rng.next() % 20;
+            let mut list: Vec<Edge> = Vec::new();
+            for _ in 0..m {
+                let a = (rng.next() % n as u64) as usize;
+                let b = (rng.next() % n as u64) as usize;
+                if a == b {
+                    continue;
+                }
+                match list.iter_mut().find(|e| e.from == a && e.to == b) {
+                    Some(e) => e.weight += 1,
+                    None => list.push(Edge { from: a, to: b, weight: 1, shift: 0.0 }),
+                }
+            }
+            break_cycles(n, &mut list);
+            let nodes: Vec<_> = (0..n).map(|_| square(100.0, 40.0)).collect();
+            let simplex = rank_nodes(n, &list);
+            let tuned = rerank_by_crossings(&nodes, &list, case as u64 + 1, &simplex);
+            // Feasibility сохранена.
+            for e in &list {
+                assert!(tuned[e.to] > tuned[e.from], "case {case}: недопустимый ранг");
+            }
+            let before = crossings_with_budget(&nodes, &list, &simplex, case as u64 + 1, 4, 8);
+            let after = crossings_with_budget(&nodes, &list, &tuned, case as u64 + 1, 4, 8);
+            assert!(after <= before, "case {case}: rerank ухудшил {before}→{after}");
+        }
     }
 }

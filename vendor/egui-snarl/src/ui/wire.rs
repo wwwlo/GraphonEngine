@@ -1,9 +1,12 @@
 use core::f32;
 
 use ahash::HashMap;
-use egui::{Context, Id, Pos2, Rect, Shape, Stroke, Ui, cache::CacheTrait, pos2};
+use egui::{
+    Context, Id, Pos2, Rect, Shape, Stroke, Ui, cache::CacheTrait, epaint::QuadraticBezierShape,
+    pos2, vec2,
+};
 
-use crate::{InPinId, OutPinId};
+use crate::{InPinId, NodeId, OutPinId};
 
 const MAX_CURVE_SAMPLES: usize = 100;
 
@@ -242,6 +245,8 @@ pub fn draw_wire(
     mut stroke: Stroke,
     threshold: f32,
     style: WireStyle,
+    obstacles: &[(NodeId, Rect)],
+    skip: [NodeId; 2],
 ) {
     if !ui.is_visible() {
         return;
@@ -250,6 +255,22 @@ pub fn draw_wire(
     if stroke.width < 1.0 {
         stroke.color = stroke.color.gamma_multiply(stroke.width);
         stroke.width = 1.0;
+    }
+
+    // GE: детур вокруг тел нод. Хорда свободна — путь без изменений.
+    if matches!(style, WireStyle::Bezier3 | WireStyle::Bezier5) {
+        if let Some(way) = route_wire(from, to, obstacles, skip, stroke.width * 0.5 + 2.0) {
+            let bb = way.iter().fold(Rect::NOTHING, |mut bb, &p| {
+                bb.min = bb.min.min(p);
+                bb.max = bb.max.max(p);
+                bb
+            })
+            .expand2(vec2(stroke.width, stroke.width));
+            if ui.is_rect_visible(bb) {
+                draw_detour(shapes, &way, stroke);
+            }
+            return;
+        }
     }
 
     let frame_size = adjust_frame_size(frame_size, upscale, downscale, from, to);
@@ -298,7 +319,27 @@ pub fn hit_wire(
     pos: Pos2,
     hit_threshold: f32,
     style: WireStyle,
+    obstacles: &[(NodeId, Rect)],
+    skip: [NodeId; 2],
 ) -> bool {
+    // GE: хит-тест по детуру — той же геометрии, что рисование.
+    if matches!(style, WireStyle::Bezier3 | WireStyle::Bezier5) {
+        if let Some(way) = route_wire(from, to, obstacles, skip, hit_threshold * 0.5 + 2.0) {
+            let bb = way.iter().fold(Rect::NOTHING, |mut bb, &p| {
+                bb.min = bb.min.min(p);
+                bb.max = bb.max.max(p);
+                bb
+            })
+            .expand2(vec2(hit_threshold, hit_threshold));
+            if !bb.contains(pos) {
+                return false;
+            }
+            return way
+                .windows(2)
+                .any(|w| dist_point_seg(pos, w[0], w[1]) <= hit_threshold);
+        }
+    }
+
     let frame_size = adjust_frame_size(frame_size, upscale, downscale, from, to);
 
     let args = WireArgs {
@@ -343,6 +384,186 @@ fn bezier_arc_length_upper_bound(points: &[Pos2]) -> f32 {
         size += (points[i] - points[i - 1]).length();
     }
     size
+}
+
+// ---------------------------------------------------------------------------
+// Обход тел нод (GE-патч): детур провода вокруг препятствий — идея
+// libavoid/Wybrow (orthogonal connector routing): хорда порт→порт не
+// рубит чужие ноды, а огибает их. Хорда тестируется на пересечение с
+// телами; при пересечении детур строится через угол объединённого bbox
+// препятствий и сглаживается цепочкой квадратичных Безье (кривая через
+// точки с непрерывной касательной). Хорда свободна — рисование и
+// хит-тест идут прежним путём (быстрый путь без изменений).
+// shortcut: кандидаты в waypoints — 4 угла bbox одним изгибом; вертикаль-
+// ная хорда сквозь широкое препятствие (провод «вверх/вниз» через
+// колонку нод) ими не обходится — тогда None (прямой провод, как раньше).
+// Апгрейд — канальный роутинг/A* по visibility graph в духе libavoid.
+// ---------------------------------------------------------------------------
+
+/// Точка строго внутри прямоугольника (кромка не считается — детур
+/// допустимо гулять по углам/кромкам препятствий).
+fn strictly_inside(p: Pos2, r: Rect) -> bool {
+    r.min.x < p.x && p.x < r.max.x && r.min.y < p.y && p.y < r.max.y
+}
+
+/// Отрезок ab пересекает внутренность прямоугольника r (включая попадание
+/// концов строго внутрь; скольжение вдоль кромки — не пересечение).
+fn seg_hits_rect(a: Pos2, b: Pos2, r: Rect) -> bool {
+    if strictly_inside(a, r) || strictly_inside(b, r) {
+        return true;
+    }
+    let c = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    for e in 0..4 {
+        if segs_cross(a, b, c[e], c[(e + 1) % 4]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Отрезки p1p2 и p3p4 пересекаются «внутренним» образом: концы по разные
+/// стороны друг друга. Касания и попадания концов на кромку (side == 0)
+/// пересечением не считаются — waypoints детура по построению сидят на
+/// углах препятствий и обязаны проходить чисто.
+fn segs_cross(p1: Pos2, p2: Pos2, p3: Pos2, p4: Pos2) -> bool {
+    const EPS: f32 = 1e-4;
+    fn side(a: Pos2, b: Pos2, c: Pos2) -> i32 {
+        let v = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if v > EPS {
+            1
+        } else if v < -EPS {
+            -1
+        } else {
+            0
+        }
+    }
+    let d1 = side(p3, p4, p1);
+    let d2 = side(p3, p4, p2);
+    let d3 = side(p1, p2, p3);
+    let d4 = side(p1, p2, p4);
+    d1 != 0 && d2 != 0 && d1 != d2 && d3 != 0 && d4 != 0 && d3 != d4
+}
+
+fn dist_point_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq < 1e-12 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
+}
+
+/// Waypoints детура [from, …, to] или None. None означает «рисовать как
+/// раньше» — либо хорда свободна, либо обойти не вышло (детур обязан не
+/// ухудшать картинку). `skip` — ноды-концы провода: их тела не препятствия.
+///
+/// Кандидаты — детуры через углы объединённого bbox блокирующих
+/// прямоугольников: четыре L (один угол) и четыре U (пара углов на одной
+/// стороне: канал над/под или сбоку). L хватает для задевания краём, U —
+/// для хорды, секущей препятствие; лучший кандидат — минимум пересечений,
+/// при равенстве — короче. Множество препятствий растёт от хордовых до
+/// всех, во что уперся очередной кандидат.
+/// shortcut: обход одним изгибом вокруг bbox, а не кратчайший путь во
+/// взвешенном видимостном графе (libavoid): каналы в духе «между двумя
+/// плотными рядами нод» могут быть пропущены — тогда None (прямой провод).
+fn route_wire(
+    from: Pos2,
+    to: Pos2,
+    obstacles: &[(NodeId, Rect)],
+    skip: [NodeId; 2],
+    margin: f32,
+) -> Option<Vec<Pos2>> {
+    let rects: Vec<Rect> = obstacles
+        .iter()
+        .filter(|(id, _)| !skip.contains(id))
+        .map(|(_, r)| r.expand2(vec2(margin, margin)))
+        .collect();
+
+    // Хорда свободна — детур не нужен.
+    if !rects.iter().any(|&r| seg_hits_rect(from, to, r)) {
+        return None;
+    }
+
+    const MAX_ROUNDS: usize = 4;
+    let mut blocked: Vec<Rect> = rects
+        .iter()
+        .copied()
+        .filter(|&r| seg_hits_rect(from, to, r))
+        .collect();
+    for _ in 0..MAX_ROUNDS {
+        let mut bb = blocked[0];
+        for &r in &blocked[1..] {
+            bb = bb.union(r);
+        }
+        let corners = [
+            bb.left_top(),
+            bb.right_top(),
+            bb.right_bottom(),
+            bb.left_bottom(),
+        ];
+        // L: from → угол → to; U: from → угол → угол → to (пары по сторонам).
+        let mut candidates: Vec<Vec<Pos2>> =
+            corners.iter().map(|&c| vec![from, c, to]).collect();
+        for &(a, b) in &[(0usize, 1usize), (3, 2), (0, 3), (1, 2)] {
+            candidates.push(vec![from, corners[a], corners[b], to]);
+        }
+        // Лучший кандидат: минимум пересечений, при равенстве — короче.
+        let mut best: Option<(usize, f32, Vec<Pos2>)> = None;
+        for way in candidates {
+            let hits = rects
+                .iter()
+                .filter(|&&r| way.windows(2).any(|w| seg_hits_rect(w[0], w[1], r)))
+                .count();
+            let len = way
+                .windows(2)
+                .map(|w| (w[1] - w[0]).length())
+                .sum::<f32>();
+            if best.as_ref().map_or(true, |&(bh, bl, _)| {
+                hits < bh || (hits == bh && len < bl)
+            }) {
+                best = Some((hits, len, way));
+            }
+        }
+        let (hits, _, way) = best?;
+        if hits == 0 {
+            return Some(way);
+        }
+        // Расширяем множество тем, во что уперся лучший кандидат.
+        for &r in &rects {
+            if !blocked.contains(&r) && way.windows(2).any(|w| seg_hits_rect(w[0], w[1], r)) {
+                blocked.push(r);
+            }
+        }
+    }
+    None
+}
+
+/// Сглаженный проход по waypoints: квадратичные Безье через середины
+/// сегментов (кривая через все точки, касательная непрерывна) + прямой
+/// добор в последнюю точку.
+fn draw_detour(shapes: &mut Vec<Shape>, waypoints: &[Pos2], stroke: Stroke) {
+    if waypoints.len() < 2 {
+        return;
+    }
+    if waypoints.len() == 2 {
+        shapes.push(Shape::line_segment([waypoints[0], waypoints[1]], stroke));
+        return;
+    }
+    let mut current = waypoints[0];
+    for i in 1..waypoints.len() - 1 {
+        let mid = waypoints[i].lerp(waypoints[i + 1], 0.5);
+        shapes.push(Shape::QuadraticBezier(
+            QuadraticBezierShape::from_points_stroke(
+                [current, waypoints[i], mid],
+                false,
+                egui::Color32::TRANSPARENT,
+                stroke,
+            ),
+        ));
+        current = mid;
+    }
+    shapes.push(Shape::line_segment([current, *waypoints.last().unwrap()], stroke));
 }
 
 fn bezier_hit_samples_number(points: &[Pos2], threshold: f32) -> usize {
@@ -1327,4 +1548,124 @@ fn lower_bound(min: usize, max: usize, f: impl Fn(usize) -> bool) -> usize {
     //     }
     // }
     // max
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(pos2(x, y), vec2(w, h))
+    }
+
+    /// Ни один сегмент ломаной не пересекает прямоугольник.
+    fn assert_waypoints_clear(way: &[Pos2], r: Rect, margin: f32) {
+        let grown = r.expand2(vec2(margin, margin));
+        for w in way.windows(2) {
+            assert!(
+                !seg_hits_rect(w[0], w[1], grown),
+                "сегмент {:?}—{:?} пересекает {grown:?}",
+                w[0],
+                w[1]
+            );
+        }
+    }
+
+    #[test]
+    fn free_chord_needs_no_detour() {
+        let obstacles = [(NodeId(0), rect(0.0, 0.0, 100.0, 100.0))];
+        assert_eq!(
+            route_wire(
+                pos2(200.0, 50.0),
+                pos2(400.0, 50.0),
+                &obstacles,
+                [NodeId(9), NodeId(8)],
+                2.0,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn blocking_rect_gets_detoured() {
+        // Горизонтальная хорда сквозь ноду: детур огибает препятствие
+        // U-образно (канал с ближней стороны тела).
+        let obstacles = [(NodeId(0), rect(0.0, 0.0, 100.0, 100.0))];
+        let way = route_wire(
+            pos2(-50.0, 50.0),
+            pos2(150.0, 50.0),
+            &obstacles,
+            [NodeId(9), NodeId(8)],
+            2.0,
+        )
+        .expect("детур построен");
+        assert_eq!(way.len(), 4, "U-детур: from, угол, угол, to: {way:?}");
+        assert_eq!(way[0], pos2(-50.0, 50.0));
+        assert_eq!(way[3], pos2(150.0, 50.0));
+        assert_waypoints_clear(&way, rect(0.0, 0.0, 100.0, 100.0), 2.0);
+    }
+
+    #[test]
+    fn detour_prefers_shorter_side() {
+        // Препятствие свешено вниз от хорды: короткий обход — сверху.
+        let obstacles = [(NodeId(0), rect(20.0, 44.0, 60.0, 56.0))];
+        let way = route_wire(
+            pos2(-50.0, 50.0),
+            pos2(150.0, 50.0),
+            &obstacles,
+            [NodeId(9), NodeId(8)],
+            2.0,
+        )
+        .expect("детур построен");
+        assert!(
+            way[1].y < 44.0,
+            "детур должен идти сверху (короче), угол: {:?}",
+            way[1]
+        );
+        assert_waypoints_clear(&way, rect(20.0, 44.0, 60.0, 56.0), 2.0);
+    }
+
+    #[test]
+    fn endpoint_nodes_are_not_obstacles() {
+        // Тела нод-концов провода препятствиями не считаются: хорда от
+        // пина до пина начинается/кончается внутри своих нод — детур не нужен.
+        let obstacles = [
+            (NodeId(0), rect(0.0, 0.0, 100.0, 100.0)),
+            (NodeId(1), rect(200.0, 0.0, 100.0, 100.0)),
+        ];
+        assert_eq!(
+            route_wire(
+                pos2(50.0, 50.0),
+                pos2(250.0, 50.0),
+                &obstacles,
+                [NodeId(0), NodeId(1)],
+                2.0,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn vertical_chord_gets_side_channel() {
+        // Вертикальная хорда сквозь широкое препятствие: одноугловым
+        // детуром не обойти — нужен канал сбоку (U через левую сторону).
+        let obstacles = [
+            (NodeId(0), rect(0.0, 0.0, 30.0, 200.0)),
+            (NodeId(1), rect(60.0, 0.0, 30.0, 200.0)),
+        ];
+        let way = route_wire(
+            pos2(15.0, -50.0),
+            pos2(15.0, 250.0),
+            &obstacles,
+            [NodeId(9), NodeId(8)],
+            2.0,
+        )
+        .expect("U-детур сбоку построен");
+        assert_eq!(way.len(), 4, "U-детур: from, угол, угол, to: {way:?}");
+        assert!(
+            way[1].x < 0.0 && way[2].x < 0.0,
+            "канал должен идти слева от тела: {way:?}"
+        );
+        assert_waypoints_clear(&way, rect(0.0, 0.0, 30.0, 200.0), 2.0);
+    }
 }

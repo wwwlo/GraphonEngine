@@ -1072,6 +1072,8 @@ where
 
     let mut nodes_bb = Rect::NOTHING;
     let mut node_rects = Vec::new();
+    // GE: тела всех нод — препятствия для обхода проводов.
+    let mut wire_obstacles: Vec<(NodeId, Rect)> = Vec::new();
 
     for node_idx in draw_order {
         if !snarl.nodes.contains(node_idx.0) {
@@ -1105,6 +1107,7 @@ where
             drag_released |= response.drag_released;
 
             nodes_bb = nodes_bb.union(response.final_rect);
+            wire_obstacles.push((node_idx, response.final_rect));
             if rect_selection_ended.is_some() {
                 node_rects.push((node_idx, response.final_rect));
             }
@@ -1145,6 +1148,8 @@ where
                     latest_pos,
                     wire_width.max(2.0),
                     pick_wire_style(from_r.wire_style, to_r.wire_style),
+                    &wire_obstacles,
+                    [wire.out_pin.node, wire.in_pin.node],
                 );
 
                 if wire_hit {
@@ -1182,6 +1187,8 @@ where
             Stroke::new(draw_width, color),
             wire_threshold,
             pick_wire_style(from_r.wire_style, to_r.wire_style),
+            &wire_obstacles,
+            [wire.out_pin.node, wire.in_pin.node],
         );
     }
 
@@ -1349,6 +1356,8 @@ where
                     Stroke::new(wire_width, to_r.wire_color),
                     wire_threshold,
                     to_r.wire_style,
+                    &[],
+                    [NodeId(usize::MAX); 2],
                 );
             }
         }
@@ -1369,6 +1378,8 @@ where
                     Stroke::new(wire_width, from_r.wire_color),
                     wire_threshold,
                     from_r.wire_style,
+                    &[],
+                    [NodeId(usize::MAX); 2],
                 );
             }
         }
