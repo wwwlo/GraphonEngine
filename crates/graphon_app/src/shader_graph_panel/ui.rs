@@ -762,6 +762,25 @@ pub(crate) fn material_body_ui(
         }
         None => None,
     };
+    // Класс графа против прозрачности ассета: рендер молча роняет такой
+    // граф (graph_applies — объект рисуется встроенным PBR); маркер
+    // вместо тишины. Объектная прозрачность в окне ассета не видна —
+    // проверка по флагу материала.
+    if let Some(r) = root_uid {
+        if let Some(kind) = world.shader_kind_of(r) {
+            if !world.graph_applies(r, mat.transparent) {
+                ui.colored_label(
+                    crate::sg_blackboard::WARN_ORANGE,
+                    format!(
+                        "Граф не применяется: класс {kind:?} не подходит под прозрачность материала (рендер даст встроенный PBR)"
+                    ),
+                )
+                .on_hover_text(
+                    "Surface-графы рисуют непрозрачные поверхности, Glass — прозрачные. Совпадение проверяется с прозрачностью объекта ИЛИ материала — если объект прозрачный, этот граф всё равно не применится.",
+                );
+            }
+        }
+    }
     let graph_params: Vec<_> = root_uid
         .and_then(|r| world.shader_graphs.get(&r))
         .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())

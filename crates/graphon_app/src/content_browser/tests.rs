@@ -1786,6 +1786,111 @@ pub(crate) mod sg22i_material_files {
         });
     }
 
+    /// Rename .gsg переписывает прямые слоты шейдера в .ges (путь-строка
+    /// без uid): без ретаргета следующая загрузка сцены давала бы
+    /// MISSING_SHADER_UID и розовый PBR-фолбэк. Оба слота — объектный и
+    /// поверхностный. Мир не трогаем: живые инстансы держат uid.
+    #[test]
+    fn ges_shader_slots_retargeted_on_shader_rename() {
+        use std::path::Path;
+        let sandbox =
+            std::env::temp_dir().join(format!("graphon_ges_retarget_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(sandbox.join("assets/shader_graphs")).unwrap();
+        std::fs::create_dir_all(sandbox.join("assets/scenes")).unwrap();
+        with_cwd(&sandbox, || {
+            let g = graphon_render::ShaderGraph::new_surface("граф");
+            let gsg_rel = "shader_graphs/gr.gsg";
+            std::fs::write(format!("assets/{gsg_rel}"), g.to_gsg_string().unwrap()).unwrap();
+            // Сцена с двумя объектами: объектный слот шейдера и слот
+            // поверхности (41b).
+            let scene = crate::scene::SceneData::from_ges_str(
+                concat!(
+                    "scene: { version: 1, name: 'ретаргет' }\n",
+                    "settings:\n",
+                    "  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }\n",
+                    "  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }\n",
+                    "  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }\n",
+                    "nodes:\n",
+                    "  - id: 1\n",
+                    "    name: А\n",
+                    "    mesh:\n",
+                    "      source: { path: procedural:cube }\n",
+                    "      material:\n",
+                    "        shader: { uid: 0, path: shader_graphs/gr.gsg }\n",
+                    "  - id: 2\n",
+                    "    name: Б\n",
+                    "    mesh:\n",
+                    "      source: { path: procedural:cube }\n",
+                    "      surfaces:\n",
+                    "        - index: 0\n",
+                    "          name: корпус\n",
+                    "          material:\n",
+                    "            shader: { uid: 0, path: shader_graphs/gr.gsg }\n",
+                ),
+                &crate::asset_ids::AssetRegistry::empty(),
+            )
+            .expect("сцена разбирается");
+            let ges_rel = "scenes/s.ges";
+            std::fs::write(
+                format!("assets/{ges_rel}"),
+                scene.to_ges_string(None).unwrap(),
+            )
+            .unwrap();
+            let mut world = crate::world::World::new();
+            world.load_shader_graph(gsg_rel).expect("граф грузится");
+
+            // Rename на диске + ретаргет (индекс строится лениво внутри).
+            std::fs::rename(format!("assets/{gsg_rel}"), format!("assets/shader_graphs/mv.gsg"))
+                .unwrap();
+            let mut session = crate::editor::test_session();
+            session.refs_dirty = true;
+            crate::content_browser::retarget_instance_parents_in(
+                Path::new("assets"),
+                &mut world,
+                &mut session,
+                gsg_rel,
+                "shader_graphs/mv.gsg",
+                false,
+            );
+
+            // Оба слота сцены переписаны; чужие пути не тронуты.
+            let text = std::fs::read_to_string(format!("assets/{ges_rel}")).unwrap();
+            assert!(
+                text.contains("shader_graphs/mv.gsg"),
+                "слоты шейдера переписаны: {text}"
+            );
+            assert!(
+                !text.contains("shader_graphs/gr.gsg"),
+                "протухшего пути не осталось: {text}"
+            );
+            // Сцена с новым путем перечитывается без MISSING_SHADER_UID:
+            // шейдер резолвится в прежний uid (по .meta, переехавшему с
+            // файлом — контракт rename в браузере).
+            std::fs::rename(
+                format!("assets/{gsg_rel}.meta"),
+                format!("assets/shader_graphs/mv.gsg.meta"),
+            )
+            .unwrap();
+            world.rescan_assets();
+            let scene_rel = crate::scene::SceneData::from_ges_str(
+                &std::fs::read_to_string(format!("assets/{ges_rel}")).unwrap(),
+                &crate::asset_ids::AssetRegistry::empty(),
+            )
+            .expect("сцена с новым путем разбирается");
+            assert_eq!(
+                scene_rel.objects[0].material.shader.as_deref(),
+                Some("assets/shader_graphs/mv.gsg"),
+                "объектный слот — новый путь (asset_key с префиксом)"
+            );
+            assert_eq!(
+                scene_rel.objects[1].surfaces[0].material.shader.as_deref(),
+                Some("assets/shader_graphs/mv.gsg"),
+                "поверхностный слот — новый путь"
+            );
+        });
+    }
+
     /// Пропагейт оверрайда вверх (Unity Apply to Parent): значение уезжает
     /// в params .gsm-родителя, локальный ключ листа снят; второй ребёнок
     /// родителя наследует перенесённое значение; корень цепочки цел.

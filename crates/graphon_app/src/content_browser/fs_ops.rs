@@ -358,8 +358,15 @@ pub(crate) fn retarget_instance_parents_in(
     new_rel: &str,
     is_dir: bool,
 ) {
-    if !(old_rel.ends_with(".gsg") || is_dir) {
-        return; // ретаргетят только родители-графы
+    // Ретаргетят родителей-графы и прямые слоты шейдера в .ges/.gesp
+    // (путь-строка без uid — после rename протухает, MISSING_SHADER_UID
+    // при загрузке сцены).
+    if !(old_rel.ends_with(".gsg")
+        || old_rel.ends_with(".gsm")
+        || old_rel.ends_with(".wgsl")
+        || is_dir)
+    {
+        return;
     }
     if session.refs_dirty {
         session.refs = crate::refs_index::RefsIndex::build(root);
@@ -400,6 +407,10 @@ pub(crate) fn retarget_instance_parents_in(
     let dir_old = format!("{old_rel}/");
     let dir_new = format!("{new_rel}/");
     for user in users {
+        if user.ends_with(".ges") || user.ends_with(".gesp") {
+            retarget_scene_shader_slots(root, &user, old_rel, new_rel, &dir_old, &dir_new);
+            continue;
+        }
         if !user.ends_with(".gsm") {
             continue;
         }
@@ -433,6 +444,80 @@ pub(crate) fn retarget_instance_parents_in(
         }
         log::info!("ретаргет {user}: родитель → {}", inst.parent.path);
     }
+}
+
+/// Замена пути в слоте шейдера: точное совпадение или префикс папки
+/// (перенос каталога). true — путь переписан. Слот может хранить путь с
+/// префиксом «assets/» (так пишет to_ges) — префикс сохраняем.
+fn retarget_shader_slot(p: &mut String, old_rel: &str, new_rel: &str, dir_old: &str, dir_new: &str) -> bool {
+    let (prefixed, bare) = match p.strip_prefix("assets/") {
+        Some(b) => (true, b.to_string()),
+        None => (false, p.clone()),
+    };
+    let new_bare = if bare == old_rel {
+        Some(new_rel.to_string())
+    } else if let Some(tail) = bare.strip_prefix(dir_old) {
+        Some(format!("{dir_new}{tail}"))
+    } else {
+        None
+    };
+    match new_bare {
+        Some(nb) => {
+            *p = if prefixed { format!("assets/{nb}") } else { nb };
+            true
+        }
+        None => false,
+    }
+}
+
+/// Ретаргет прямых слотов шейдера в .ges/.gesp при rename графа: сцена
+/// хранит путь-строку (без uid), иначе следующая загрузка даёт
+/// MISSING_SHADER_UID и розовый PBR-фолбэк. Сериализация — путь редактора
+/// (to_ges_string(None), тот же при сохранении сцены). Живой мир не трогаем:
+/// инстансы держат шейдер по uid, рендер сессии rename не ломает.
+fn retarget_scene_shader_slots(
+    root: &Path,
+    user: &str,
+    old_rel: &str,
+    new_rel: &str,
+    dir_old: &str,
+    dir_new: &str,
+) {
+    let path = root.join(user);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut scene) =
+        crate::scene::SceneData::from_ges_str(&text, &crate::asset_ids::AssetRegistry::empty())
+    else {
+        log::warn!("ретаргет {user}: сцена не разбирается — слоты шейдера не переписаны");
+        return;
+    };
+    let mut changed = false;
+    for o in &mut scene.objects {
+        if let Some(s) = &mut o.material.shader {
+            changed |= retarget_shader_slot(s, old_rel, new_rel, dir_old, dir_new);
+        }
+        for sf in &mut o.surfaces {
+            if let Some(s) = &mut sf.material.shader {
+                changed |= retarget_shader_slot(s, old_rel, new_rel, dir_old, dir_new);
+            }
+        }
+    }
+    if !changed {
+        return;
+    }
+    let Ok(after) = scene.to_ges_string(None) else {
+        return;
+    };
+    if after == text {
+        return;
+    }
+    if let Err(e) = std::fs::write(&path, &after) {
+        log::warn!("ретаргет {user}: {e}");
+        return;
+    }
+    log::info!("ретаргет {user}: слоты шейдера → {new_rel}");
 }
 
 /// Реакция на дисковое изменение переноса/переименования: свежий реестр

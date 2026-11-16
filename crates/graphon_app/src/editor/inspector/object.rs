@@ -2157,6 +2157,129 @@ nodes:
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Маркер рассогласования класса графа и прозрачности поверхности:
+    /// glass-граф на непрозрачном объекте рендер молча роняет
+    /// (graph_applies) — инспектор обязан показать предупреждение; у
+    /// совпавшего класса маркера нет. Оба варианта окна «Параметры».
+    #[test]
+    fn class_mismatch_shows_warning_marker_both_variants() {
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'mismatch-guard' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+  - id: 2
+    name: Б
+    mesh:
+      source: { path: procedural:cube }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        // Прямая регистрация (без диска): glass-граф и surface-граф.
+        let mut glass = graphon_render::ShaderGraph::new_surface("стекло");
+        glass.kind = graphon_render::SgKind::Glass;
+        let glass_uid: u64 = 0xF3B1_0000_0000_0001;
+        world.shader_graphs.insert(glass_uid, glass);
+        world
+            .shader_graph_paths
+            .insert(glass_uid, "shader_graphs/glass.gsg".into());
+        let surf_uid: u64 = 0xF3B1_0000_0000_0002;
+        world.shader_graphs.insert(
+            surf_uid,
+            graphon_render::ShaderGraph::new_surface("опак"),
+        );
+        world
+            .shader_graph_paths
+            .insert(surf_uid, "shader_graphs/surf.gsg".into());
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        // Объект 0 — glass на непрозрачном (маркер), объект 1 — surface
+        // (маркера нет). Назначение — UI-путь (сидированный оверрайд 41b).
+        session.assign_surface_shader(&mut world, 0, 0, glass_uid);
+        session.assign_surface_shader(&mut world, 1, 0, surf_uid);
+
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   docked: bool|
+         -> Vec<String> {
+            session.details.docked = docked;
+            let mut texts = Vec::new();
+            // Два кадра: первый прогон нового плавающего окна —
+            // sizing-пасс (шейпов нет, ловушка egui-layout-guard №3).
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    // Плавающее окно не ограничено доком — даём высоту
+                    // под весь инспектор, чтобы хвост (материал) не ушёл
+                    // за валик скролла.
+                    if docked {
+                        egui::vec2(1600.0, 1400.0)
+                    } else {
+                        egui::vec2(1600.0, 5000.0)
+                    },
+                ));
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(1.0);
+                let float = !docked;
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if float {
+                            crate::details::float_ui(ui, world, session);
+                        } else {
+                            crate::details::docked_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            texts
+        };
+        let needle = "Граф не применяется";
+        // Плавающему окну размер задаётся из сохранённого rect (экран не
+        // ограничивает) — как в gmat-страже: высота под весь инспектор.
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
+        for docked in [true, false] {
+            session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
+            let texts = run(&mut world, &mut session, docked);
+            let variant = if docked { "док" } else { "плавающее окно" };
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "{variant}: маркер рассогласования класса не показан: {texts:?}"
+            );
+            // Контроль: surface-граф на непрозрачном — маркера нет.
+            session.select_entity_slot(&world, crate::editor::EntitySlot::Object(1));
+            let texts = run(&mut world, &mut session, docked);
+            assert!(
+                !texts.iter().any(|t| t.contains(needle)),
+                "{variant}: маркер есть у совпавшего класса: {texts:?}"
+            );
+        }
+    }
+
     /// Страж inline-ветки слитых свойств шейдера (egui-layout-guard):
     /// поверхность с raw .gsg (без .gmat) рисует параметры сразу под
     /// строкой «Шейдер:» — в обоих вариантах окна «Параметры».
