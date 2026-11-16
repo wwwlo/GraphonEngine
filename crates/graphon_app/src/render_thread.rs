@@ -740,6 +740,11 @@ fn run(
         if let Some(ui) = ui {
             let overlay = renderer.overlay_view(&gfx.device, size);
             paint_ui(&mut egui_renderer, &gfx, &overlay, size, ui);
+        } else {
+            // Кадр без UI (захваченная камера/плеер): оверлей чистим,
+            // иначе прошлый UI остался бы поверх сцены.
+            let overlay = renderer.overlay_view(&gfx.device, size);
+            clear_overlay(&gfx, &overlay);
         }
 
         // Аспект извлечён на главном потоке от размера окна — он
@@ -952,6 +957,11 @@ fn paint_ui_deltas(renderer: &mut egui_wgpu::Renderer, gfx: &Gfx, ui: &mut UiFra
 /// ДО кодирования сцены: финальный блит блендит overlay поверх кадра.
 /// Формат таргета — всегда sRGB8 (Bgra8UnormSrgb): egui-wgpu не принимает
 /// 10-битный свопчейн.
+/// Каждый кадр оверлей очищается в прозрачный (LoadOp::Clear): egui
+/// перерисовывает ТОЛЬКО свои виджеты, а область вокруг них (фон вьюпорта)
+/// в прошлом пути каждый кадр перезаписывала сцена. С LoadOp::Load там
+/// оставалось старое содержимое — «призраки» панелей/гизмо на местах,
+/// которые UI уже покинул (баг «призрак интерфейса»).
 fn paint_ui(
     renderer: &mut egui_wgpu::Renderer,
     gfx: &Gfx,
@@ -960,9 +970,6 @@ fn paint_ui(
     mut ui: UiFrame,
 ) {
     paint_ui_deltas(renderer, gfx, &mut ui);
-    if ui.primitives.is_empty() {
-        return;
-    }
 
     let screen = egui_wgpu::ScreenDescriptor {
         size_in_pixels: [size.0, size.1],
@@ -973,16 +980,21 @@ fn paint_ui(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("egui overlay"),
         });
-    let user_cmds = renderer.update_buffers(
-        &gfx.device,
-        &gfx.queue,
-        &mut encoder,
-        &ui.primitives,
-        &screen,
-    );
-    // LoadOp::Load — содержимое оверлея персистентно (egui перерисовывает
-    // изменённые регионы поверх прошлого кадра). forget_lifetime: render()
-    // egui-wgpu требует RenderPass<'static> (ресурсы держит сам).
+    let user_cmds = if ui.primitives.is_empty() {
+        // Кадр без примитивов: оверлей всё равно очищаем (иначе прошлый
+        // UI остался бы «висеть» поверх сцены до следующей отрисовки).
+        Vec::new()
+    } else {
+        renderer.update_buffers(
+            &gfx.device,
+            &gfx.queue,
+            &mut encoder,
+            &ui.primitives,
+            &screen,
+        )
+    };
+    // forget_lifetime: render() egui-wgpu требует RenderPass<'static>
+    // (ресурсы держит сам).
     let mut rpass = encoder
         .begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("egui overlay"),
@@ -990,7 +1002,7 @@ fn paint_ui(
                 view: overlay,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
                 depth_slice: None,
@@ -1006,6 +1018,36 @@ fn paint_ui(
     let mut cmds = user_cmds;
     cmds.push(encoder.finish());
     gfx.queue.submit(cmds);
+}
+
+/// Очистка overlay-текстуры в прозрачный (кадры без UiFrame: захваченная
+/// камера, плеер). Иначе последний отрисованный UI «висел» бы поверх сцены,
+/// пока примитивы снова не придут (призрак интерфейса).
+fn clear_overlay(gfx: &Gfx, overlay: &wgpu::TextureView) {
+    let mut encoder = gfx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("egui overlay clear"),
+        });
+    {
+        let _rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("egui overlay clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: overlay,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+    gfx.queue.submit([encoder.finish()]);
 }
 
 /// Пиксельная раскладка формата свопчейна на выходе capture_png: порядок
