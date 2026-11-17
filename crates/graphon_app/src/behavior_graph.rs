@@ -46,12 +46,15 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
     static REGISTRY: OnceLock<Arc<BgNodeRegistry>> = OnceLock::new();
     REGISTRY
         .get_or_init(|| {
-            // Ядро (generic + host-прокси) + домен app (бой/навигация).
+            // Ядро (generic + host-прокси) + домен app (бой/навигация/UI).
             let mut r = graphon_behavior::core_registry();
             for def in combat_defs() {
                 r.register(def);
             }
             for def in nav_defs() {
+                r.register(def);
+            }
+            for def in ui_defs() {
                 r.register(def);
             }
             Arc::new(r)
@@ -63,6 +66,7 @@ mod combat;
 mod exec;
 mod migrate;
 mod nav;
+mod ui;
 
 #[cfg(test)]
 mod combat_tests;
@@ -72,6 +76,7 @@ mod tests;
 pub use combat::{combat_defs, deal_damage, segment_trs, spread_dir, WeaponState};
 pub use exec::load_asset;
 pub use nav::{nav_defs, MoveToPathState};
+pub use ui::ui_defs;
 
 #[cfg(test)]
 pub use v1_fixtures::*;

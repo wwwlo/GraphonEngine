@@ -704,6 +704,7 @@ impl Renderer {
         internal_size: (u32, u32),
         render_scale: f32,
         encoder: &mut CommandEncoder,
+        queue: &wgpu::Queue,
         scene_changed: bool,
     ) {
         // Число граней считает та же чистая функция, что и CPU-запись кадра.
@@ -716,6 +717,7 @@ impl Renderer {
             encoder,
             resources: &mut self.resources,
             snapshot,
+            queue,
             target,
             target_size: internal_size,
             render_scale,

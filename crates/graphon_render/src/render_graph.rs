@@ -216,6 +216,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "smaa_weights" => ("SMAA weights", PassCategory::Post),
         "smaa_blend" => ("SMAA blend", PassCategory::Post),
         "cas_sharpen" => ("CAS", PassCategory::Post),
+        "ui_overlay" => ("Игровой UI", PassCategory::Output),
         "blit_to_swapchain" => ("Вывод", PassCategory::Output),
         other => (other, PassCategory::Geometry),
     }
@@ -560,6 +561,15 @@ fn build_topology() -> Topology {
         ResourceNode {
             id: "upscaled",
             title: "FSR EASU (полный)",
+            format: "sRGB8",
+            size_hint: "полный",
+            internal: false,
+        },
+        // Игровой UI (спайк Этапа 0, docs/ui.md): пишет стадия ui_overlay,
+        // читает блит вывода (ui_tex, binding 3 bgl_blit).
+        ResourceNode {
+            id: "ui overlay",
+            title: "Игровой UI (оверлей)",
             format: "sRGB8",
             size_hint: "полный",
             internal: false,
@@ -923,6 +933,13 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "cas_sharpen", "sharpened");
+    w(&mut topo, "ui_overlay", "ui overlay");
+    r(
+        &mut topo,
+        "blit_to_swapchain",
+        "ui overlay",
+        EdgeKind::SameFrame,
+    );
     r(
         &mut topo,
         "blit_to_swapchain",

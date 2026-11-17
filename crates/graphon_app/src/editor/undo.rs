@@ -117,6 +117,14 @@ pub(crate) enum Command {
         before: String,
         after: String,
     },
+    /// Правка игрового UI (Этап 2, docs/ui.md): снапшоты YAML-текста .gui.
+    /// Применение — пересборка рантайма активного документа (без диска;
+    /// файл пишет кнопка «Сохранить» панели).
+    UiDocument {
+        rel: String,
+        before: String,
+        after: String,
+    },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
     EmitterAdd { idx: usize, emitter: AudioEmitter },
     /// Удаление эмиттера (этап 39, дерево «Иерархии»).
@@ -668,6 +676,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
         *cmd,
         Command::ShaderGraph { .. }
             | Command::BehaviorGraph { .. }
+            | Command::UiDocument { .. }
             | Command::MaterialInstance { .. }
             | Command::MaterialAsset { .. }
     );
@@ -689,6 +698,21 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref after,
             } => {
                 world.store_behavior_graph(rel, if undo { before } else { after })?;
+            }
+            Command::UiDocument {
+                ref rel,
+                ref before,
+                ref after,
+            } => {
+                // Активный документ сцены — пересборка рантайма из текста;
+                // чужой .gui мир не держит, команда — no-op.
+                if world.ui_doc.as_deref() == Some(rel.as_str()) {
+                    crate::world::ui::load_ui_doc_from_str(
+                        world,
+                        rel,
+                        if undo { before } else { after },
+                    )?;
+                }
             }
             Command::MaterialInstance {
                 ref rel,
@@ -1906,6 +1930,24 @@ impl EditorSession {
         );
     }
 
+    /// Правка игрового UI с merge подряд идущих правок одного .gui
+    /// (Этап 2): драг оффсетов/полей сливается в одну команду.
+    pub(crate) fn push_ui_document(&mut self, rel: String, before: String, after: String) {
+        self.merge_push(
+            |c| matches!(c, Command::UiDocument { rel: last_rel, .. } if *last_rel == rel),
+            |c| {
+                if let Command::UiDocument { after: last_after, .. } = c {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::UiDocument {
+                rel: rel.clone(),
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
     /// Правка материала-инстанса с merge подряд идущих правок одного .gsm
     /// (SG17c): ползунки оверрайдов сливаются в одну команду.
     pub(crate) fn push_material_instance(&mut self, rel: String, before: String, after: String) {
@@ -2606,6 +2648,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         MaterialInstance { .. } => "Правка материала .gsm".into(),
         MaterialAsset { .. } => "Правка материала .gmat".into(),
         BehaviorGraph { .. } => "Правка визуального скрипта".into(),
+        UiDocument { .. } => "Правка интерфейса".into(),
         Particles { .. } => "Правка частиц".into(),
         ParticlesAdd { .. } => "Спавн частиц".into(),
         ParticlesDelete { .. } => "Удаление частиц".into(),

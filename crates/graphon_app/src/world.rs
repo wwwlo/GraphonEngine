@@ -43,6 +43,7 @@ mod prefabs;
 pub mod probe_volume;
 pub(crate) mod ragdoll;
 mod render_prefs;
+pub(crate) mod ui;
 mod view_filter;
 
 pub(crate) use assets::*;
@@ -1116,6 +1117,19 @@ impl NlaPlayback {
     }
 }
 
+/// Маршрутизация ввода между игрой и UI (Этап 1, docs/ui.md; per-canvas
+/// режимы — с компонентом Canvas, Этап 3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiInputMode {
+    /// Ввод получает только игра.
+    Game,
+    /// UI поглощает попадания, промахи доходят до игры.
+    #[default]
+    Ui,
+    /// И UI, и игра получают ввод.
+    GameAndUi,
+}
+
 /// Игровой мир: симуляция.
 pub struct World {
     /// Имя сцены (из файла/демо) — панель и заголовок редактора.
@@ -1587,6 +1601,15 @@ pub struct World {
     pub navmesh: Option<std::sync::Arc<crate::nav::NavMeshData>>,
     /// rel-путь .genav для записи в .ges (как sky_env.rel).
     pub navmesh_rel: Option<String>,
+    /// Игровой UI (Этап 1, docs/ui.md): rel-путь `.gui` канваса уровня
+    /// (копия SceneData.ui_doc) и рантайм документа. RefCell: extract(&self)
+    /// печёт кадр (bake) в снапшот, ввод и свойства — из обработчиков app.
+    pub ui_doc: Option<String>,
+    pub ui: std::cell::RefCell<Option<graphon_ui::UiRuntime>>,
+    /// Маршрутизация ввода: Game — UI не получает; Ui — попадания
+    /// поглощаются; GameAndUi — оба (Этап 1: поле ручное, сериализация
+    /// и per-canvas режимы — с компонентом Canvas, Этап 3).
+    pub ui_input_mode: UiInputMode,
     /// Объёмы световых проб сцены (APV этап 2): именованный список — у
     /// каждого своя геометрия сетки, параметры бейка и запечённые данные
     /// (.gepv через rel). Рендер конкатенирует SH всех вольюмов в один
@@ -1792,6 +1815,39 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    /// Игровой UI (Этап 1, docs/ui.md): запись свойства элемента канваса
+    /// (ноды ui-set-*). BgValue → UiValue по типам (цвета через .geb —
+    /// волной data-binding/дизайнера).
+    fn ui_set_property(
+        &mut self,
+        path: &str,
+        value: crate::behavior_graph::BgValue,
+    ) -> Result<(), String> {
+        let value = match value {
+            crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiValue::F32(v),
+            crate::behavior_graph::BgValue::Str(v) => graphon_ui::UiValue::Str(v),
+            crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiValue::Bool(v),
+            other => return Err(format!("UI-свойство: тип {other:?} не поддержан")),
+        };
+        let mut ui = self.ui.borrow_mut();
+        let rt = ui.as_mut().ok_or("UI-документ не загружен")?;
+        rt.set_property(path, value)
+    }
+
+    fn ui_get_property(&self, path: &str) -> Option<crate::behavior_graph::BgValue> {
+        let ui = self.ui.borrow();
+        let rt = ui.as_ref()?;
+        match rt.get_property(path) {
+            Ok(graphon_ui::UiValue::F32(v)) => Some(crate::behavior_graph::BgValue::F32(v)),
+            Ok(graphon_ui::UiValue::Str(v)) => Some(crate::behavior_graph::BgValue::Str(v)),
+            Ok(graphon_ui::UiValue::Bool(v)) => Some(crate::behavior_graph::BgValue::Bool(v)),
+            Ok(graphon_ui::UiValue::Color(c)) => Some(crate::behavior_graph::BgValue::Vec3([
+                c[0], c[1], c[2],
+            ])),
+            Err(_) => None,
+        }
+    }
+
     /// Событие ядра → шина кадра (та же, что у World::post_event — видна
     /// тикам следующих сущностей кадра). Поле-в-поле паритет с GameEvent
     /// (бой публикует Damage/Death через хост: deal_damage в ядре).

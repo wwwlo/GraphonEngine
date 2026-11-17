@@ -25,6 +25,7 @@ graphon_render = { version = "0.1.0", path = "../graphon_render" }
 graphon_audio = { version = "0.1.0", path = "../graphon_audio" }
 graphon_physics = { version = "0.1.0", path = "../graphon_physics" }
 graphon_behavior = { version = "0.1.0", path = "../graphon_behavior" }
+graphon_ui = { version = "0.1.0", path = "../graphon_ui" }
 log = "0.4.34"
 notify = "8.0.0"
 png = "0.18.1"

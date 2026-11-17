@@ -1,0 +1,160 @@
+//! Домен behavior-графов «Игровой UI» (Этап 1, docs/ui.md): запись/чтение
+//! свойств элементов канваса. Значения — через data-пины (динамика из
+//! графа); путь — параметром. События UI приходят шиной: EV_UI_CLICK/
+//! EV_UI_HOVER ловятся обычной нодой «При событии» по имени (фильтр).
+
+use graphon_behavior::{
+    data_in, data_out, exec_port, BgNode, BgNodeCategory, BgNodeDef, BgParamDefault,
+    BgParamSpec, BgParamType, BgPort, BgType, BgValue, EvalCx, ExecCx,
+};
+
+pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
+    vec![
+        std::sync::Arc::new(UiSetText),
+        std::sync::Arc::new(UiSetNumber),
+        std::sync::Arc::new(UiGetText),
+        std::sync::Arc::new(UiGetNumber),
+    ]
+}
+
+const SET_PORTS: &[BgPort] = &[exec_port("пуск"), data_in("значение", BgValue::Str(String::new()))];
+const SET_NUM_PORTS: &[BgPort] = &[exec_port("пуск"), data_in("значение", BgValue::F32(0.0))];
+const SET_OUT: &[BgPort] = &[exec_port("далее")];
+const GET_PORTS: &[BgPort] = &[];
+const GET_TEXT_OUT: &[BgPort] = &[data_out("текст", BgType::Str)];
+const GET_NUM_OUT: &[BgPort] = &[data_out("число", BgType::F32)];
+
+fn path_param() -> &'static [BgParamSpec] {
+    const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+        "path",
+        BgParamType::Str,
+        BgParamDefault::Str("title.text.value"),
+    )
+    .with_label("путь")
+    .with_hint("элемент.компонент.поле")];
+    P
+}
+
+/// Записать строковое свойство элемента UI.
+pub struct UiSetText;
+
+impl BgNodeDef for UiSetText {
+    fn kind_id(&self) -> &'static str {
+        "ui-set-text"
+    }
+    fn title(&self) -> &'static str {
+        "UI: текст свойства"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_PORTS
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        path_param()
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let value = cx.eval_in_str(1);
+        let path = node.param_str_or("path", "title.text.value");
+        if let Err(e) = cx.host.ui_set_property(&path, BgValue::Str(value)) {
+            log::warn!("ui-set-text «{path}»: {e}");
+        }
+        cx.next();
+    }
+}
+
+/// Записать числовое свойство элемента UI (progress_bar.value, text.size…).
+pub struct UiSetNumber;
+
+impl BgNodeDef for UiSetNumber {
+    fn kind_id(&self) -> &'static str {
+        "ui-set-number"
+    }
+    fn title(&self) -> &'static str {
+        "UI: число свойства"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_NUM_PORTS
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        path_param()
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let value = cx.eval_in_f32(1);
+        let path = node.param_str_or("path", "progress.value");
+        if let Err(e) = cx.host.ui_set_property(&path, BgValue::F32(value)) {
+            log::warn!("ui-set-number «{path}»: {e}");
+        }
+        cx.next();
+    }
+}
+
+/// Прочитать строковое свойство элемента UI.
+pub struct UiGetText;
+
+impl BgNodeDef for UiGetText {
+    fn kind_id(&self) -> &'static str {
+        "ui-get-text"
+    }
+    fn title(&self) -> &'static str {
+        "UI: прочитать текст"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        GET_PORTS
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        GET_TEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        path_param()
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let path = node.param_str_or("path", "title.text.value");
+        cx.host.ui_get_property(&path)
+    }
+}
+
+/// Прочитать числовое свойство элемента UI.
+pub struct UiGetNumber;
+
+impl BgNodeDef for UiGetNumber {
+    fn kind_id(&self) -> &'static str {
+        "ui-get-number"
+    }
+    fn title(&self) -> &'static str {
+        "UI: прочитать число"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        GET_PORTS
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        GET_NUM_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        path_param()
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let path = node.param_str_or("path", "progress.value");
+        match cx.host.ui_get_property(&path) {
+            Some(BgValue::F32(v)) => Some(BgValue::F32(v)),
+            // Str с числом (например подпись кнопки с цифрой) — пропускаем.
+            _ => None,
+        }
+    }
+}

@@ -42,6 +42,7 @@ pub mod probe;
 pub mod probe_panel;
 pub mod probes;
 pub mod profiler_panel;
+pub mod ui_panel;
 pub mod project;
 pub mod rails;
 pub mod refs_index;

@@ -223,6 +223,7 @@ impl FrameResources {
             bgl_sky,
             bgl_composite,
             bgl_blit,
+            bgl_ui: _,
             bgl_sg_post,
             bgl_gtao_main,
             bgl_gtao_denoise,
@@ -294,6 +295,7 @@ impl FrameResources {
             composite_pipeline,
             post_blit_pipeline,
             blit_pipeline,
+            ui_pipeline,
             gtao_main_pipeline,
             gtao_denoise_pipeline,
             gtao_denoise_final_pipeline,
@@ -368,6 +370,12 @@ impl FrameResources {
             particle_buffer,
             particle_params_buffer,
             particle_vertex_buffer,
+            ui_atlas_tex,
+            ui_atlas_view,
+            ui_sampler,
+            ui_group,
+            ui_vertex_buffer,
+            ui_index_buffer,
             pt_accum_a,
             pt_accum_b,
             pt_sq_a,
@@ -554,6 +562,7 @@ impl FrameResources {
             smaa_blend_pipeline,
             flares_pipeline,
             blit_pipeline,
+            ui_pipeline,
             gtao_main_pipeline,
             gtao_denoise_pipeline,
             gtao_denoise_final_pipeline,
@@ -623,6 +632,12 @@ impl FrameResources {
             particle_capacity: PARTICLE_INITIAL_CAPACITY,
             particle_params_buffer,
             particle_vertex_buffer,
+            ui_atlas_tex,
+            ui_atlas_view,
+            ui_sampler,
+            ui_group,
+            ui_vertex_buffer,
+            ui_index_buffer,
             ssr_miss_buffer,
             pt_accum_a,
             pt_accum_b,
@@ -822,6 +837,11 @@ impl FrameResources {
         let bgl_blit = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl blit"),
             entries: &bgl_blit_entries(),
+        });
+        // Игровой UI (Этап 1, docs/ui.md): атлас + сэмплер пасса ui_overlay.
+        let bgl_ui = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl ui"),
+            entries: &bgl_ui_entries(),
         });
 
         // Шейдер-графы (SG4): входы пост-пасса — цвет, глубина, сэмплер,
@@ -1087,6 +1107,7 @@ impl FrameResources {
             bgl_sky,
             bgl_composite,
             bgl_blit,
+            bgl_ui,
             bgl_sg_post,
             bgl_gtao_main,
             bgl_gtao_denoise,
@@ -1171,6 +1192,11 @@ impl FrameResources {
             device,
             "blit.wgsl",
             include_str!("../../../../shaders/blit.wgsl"),
+        );
+        let ui_shader = shader(
+            device,
+            "ui.wgsl",
+            include_str!("../../../../shaders/ui.wgsl"),
         );
         let gtao_shader = shader(
             device,
@@ -1324,6 +1350,7 @@ impl FrameResources {
         );
         FrameShaders {
             blit_shader,
+            ui_shader,
             bloom_shader,
             cas_shader,
             composite_shader,
@@ -1391,6 +1418,67 @@ impl FrameResources {
             module: &shaders.tessellate_shader,
             entry_point: Some("cs_tessellate"),
             compilation_options: Default::default(),
+            cache: None,
+        });
+        // Игровой UI (Этап 1, docs/ui.md): квады из атласа (глифы/заливки)
+        // с tint; premultiply в fs_ui, бленд ONE/ONE_MINUS_SRC_ALPHA.
+        let ui_pipeline_layout = pipeline_layout(device, &[Some(&layouts.bgl_ui)]);
+        let ui_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("ui overlay"),
+            layout: Some(&ui_pipeline_layout),
+            vertex: VertexState {
+                module: &shaders.ui_shader,
+                entry_point: Some("vs_ui"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: 32,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[
+                        VertexAttribute {
+                            offset: 0,
+                            shader_location: 0,
+                            format: VertexFormat::Float32x2,
+                        },
+                        VertexAttribute {
+                            offset: 8,
+                            shader_location: 1,
+                            format: VertexFormat::Float32x2,
+                        },
+                        VertexAttribute {
+                            offset: 16,
+                            shader_location: 2,
+                            format: VertexFormat::Float32x4,
+                        },
+                    ],
+                })],
+            },
+            fragment: Some(FragmentState {
+                module: &shaders.ui_shader,
+                entry_point: Some("fs_ui"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Bgra8UnormSrgb,
+                    // Premultiply в fs_ui; бленд как у egui-оверлея
+                    // (ONE / ONE_MINUS_SRC_ALPHA).
+                    blend: Some(BlendState {
+                        color: BlendComponent {
+                            src_factor: BlendFactor::One,
+                            dst_factor: BlendFactor::OneMinusSrcAlpha,
+                            operation: BlendOperation::Add,
+                        },
+                        alpha: BlendComponent {
+                            src_factor: BlendFactor::One,
+                            dst_factor: BlendFactor::OneMinusSrcAlpha,
+                            operation: BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
             cache: None,
         });
         FramePipelines {
@@ -1476,6 +1564,7 @@ impl FrameResources {
             surface_flash_vertex_buffer: editor.surface_flash_vertex_buffer,
             surface_flash_vertex_capacity: editor.surface_flash_vertex_capacity,
             tessellate_pipeline,
+            ui_pipeline,
         }
     }
 
@@ -1500,6 +1589,7 @@ impl FrameResources {
             bgl_shadow_cull,
             // Декальная группа собирается в build_rt_groups (с копиями GBuffer).
             bgl_decal: _,
+            bgl_ui,
             ..
         } = layouts.clone();
         // --- Uniform-буферы и группы --------------------------------------
@@ -1674,6 +1764,62 @@ impl FrameResources {
                 usage: BufferUsages::VERTEX,
             })
         };
+        // Игровой UI (Этап 1, docs/ui.md): атлас (фиксированный, ресайз-неза-
+        // висим), сэмплер, группа и динамические буферы кадра. Ёмкости —
+        // passes/ui.rs (UI_VERT_CAP/UI_IDX_CAP): shortcut фикс-размера,
+        // апгрейд — растущие буферы по образу частиц.
+        let (ui_atlas_tex, ui_atlas_view) = {
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some("ui atlas"),
+                size: Extent3d {
+                    width: crate::passes::ui::ATLAS_TEX_SIZE,
+                    height: crate::passes::ui::ATLAS_TEX_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            (tex, view)
+        };
+        let ui_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("ui sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let ui_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ui group"),
+            layout: &bgl_ui,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&ui_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&ui_sampler),
+                },
+            ],
+        });
+        let ui_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("ui vertices"),
+            size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ui_index_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("ui indices"),
+            size: (crate::passes::ui::UI_IDX_CAP * 4) as u64,
+            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Накопители path tracer'а: слот на пиксель (rgb-сумма, счётчик).
         // Два буфера — ping-pong истории (см. pt_accum_a/b).
         let pt_accum_a = device.create_buffer(&BufferDescriptor {
@@ -2075,6 +2221,12 @@ impl FrameResources {
             particle_buffer,
             particle_params_buffer,
             particle_vertex_buffer,
+            ui_atlas_tex,
+            ui_atlas_view,
+            ui_sampler,
+            ui_group,
+            ui_vertex_buffer,
+            ui_index_buffer,
             pt_accum_a,
             pt_accum_b,
             pt_sq_a,

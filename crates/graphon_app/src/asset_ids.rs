@@ -69,6 +69,9 @@ pub enum MetaKind {
     DecalMaterial,
     /// Визуальный скрипт (.geb, этап 23b): узловой граф поведения.
     BehaviorGraph,
+    /// Игровой UI (.gui, Этап 2 docs/ui.md): дерево элементов + компоненты
+    /// (LyShine-модель); дизайнер — панель «Интерфейс», рантайм — UiRuntime.
+    UiDocument,
     /// Исходник шейдера (.wgsl, SG14b): источник «Импорта как граф»;
     /// вотчер перегенерирует соседний .gsg при правке.
     ShaderCode,
@@ -126,6 +129,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gmat" => Some(MetaKind::Material),
         "gdm" => Some(MetaKind::DecalMaterial),
         "geb" => Some(MetaKind::BehaviorGraph),
+        "gui" => Some(MetaKind::UiDocument),
         "wgsl" => Some(MetaKind::ShaderCode),
         "gsf" => Some(MetaKind::ShaderFunction),
         "gecv" => Some(MetaKind::Curve),

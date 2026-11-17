@@ -1589,6 +1589,36 @@ impl World {
         let mut events: Vec<GameEvent> = std::mem::take(&mut self.play_events);
         let mut bg_events: Vec<crate::behavior_graph::BgEvent> =
             events.iter().map(bg_event_of).collect();
+        // Игровой UI (Этап 1, docs/ui.md): события кадра (клики/hover) — в
+        // ту же шину .geb; ловятся нодой «При событии» по EV_UI_*.
+        {
+            let ui_events: Vec<graphon_ui::UiEvent> = self
+                .ui
+                .borrow_mut()
+                .as_mut()
+                .map(|rt| rt.take_events())
+                .unwrap_or_default();
+            for ev in ui_events {
+                let name = match ev.kind {
+                    graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
+                    graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
+                };
+                let mut data = std::collections::BTreeMap::new();
+                data.insert(
+                    "path".to_string(),
+                    crate::behavior_graph::BgValue::Str(ev.path),
+                );
+                if let Some(v) = ev.value {
+                    data.insert("value".to_string(), crate::behavior_graph::BgValue::Str(v));
+                }
+                bg_events.push(crate::behavior_graph::BgEvent {
+                    name: name.to_string(),
+                    sender: 0,
+                    target: 0,
+                    data,
+                });
+            }
+        }
         for entity in entities {
             let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
                 continue;

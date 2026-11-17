@@ -283,6 +283,21 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
             let exec = Stroke::new(1.2 * k.max(0.8), crate::theme::PIN_EXEC);
             p.line_segment([ev, act], exec);
         }
+        AssetKind::UiDocument => {
+            // Окно интерфейса: рамка + заголовок + квадрат контента.
+            let frame = Stroke::new(1.2 * k.max(0.7), Color32::from_rgb(0x8a, 0x9a, 0xb0));
+            let win = Rect::from_center_size(c, vec2(10.0 * k, 8.0 * k));
+            p.rect_stroke(win, 0.8, frame, StrokeKind::Inside);
+            p.line_segment(
+                [win.left_top() + vec2(0.0, 2.2 * k), win.right_top() + vec2(0.0, 2.2 * k)],
+                frame,
+            );
+            p.rect_filled(
+                Rect::from_center_size(c + vec2(0.0, 1.4 * k), vec2(5.0 * k, 3.2 * k)),
+                0.6,
+                Color32::from_rgb(0x5a, 0x8a, 0x6a),
+            );
+        }
         AssetKind::Curve => {
             // Мини-ломаная с точками-ключами (та же грамматика, что у
             // превью пикеров частиц).
@@ -496,6 +511,29 @@ pub(crate) fn paint_behavior_big(p: &egui::Painter, rect: Rect) {
     p.line_segment([b, b + vec2(-6.0, 4.0)], exec);
     node(ev, Color32::from_rgb(0xc0, 0x50, 0x48));
     node(act, Color32::from_rgb(0x6a, 0x9a, 0xd0));
+}
+
+/// Иконка .gui (большая, для тайла): окно с заголовком и панелью-кнопкой.
+pub(crate) fn paint_ui_big(p: &egui::Painter, rect: Rect) {
+    let win = rect.shrink(rect.width().min(rect.height()) * 0.16);
+    let accent = crate::theme::ACCENT;
+    let stroke = Stroke::new(1.5, Color32::from_rgb(0x8a, 0x9a, 0xb0));
+    p.rect_stroke(win, 4.0, stroke, StrokeKind::Middle);
+    let title_h = win.height() * 0.22;
+    p.line_segment(
+        [win.left_top() + vec2(0.0, title_h), win.right_top() + vec2(0.0, title_h)],
+        stroke,
+    );
+    let btn = Rect::from_center_size(
+        win.center() + vec2(0.0, title_h * 0.5),
+        vec2(win.width() * 0.44, win.height() * 0.26),
+    );
+    p.rect_filled(btn, 3.0, accent.gamma_multiply(0.85));
+    let dot = Rect::from_center_size(
+        win.left_top() + vec2(win.width() * 0.14, title_h * 0.5),
+        egui::vec2(title_h * 0.34, title_h * 0.34),
+    );
+    p.rect_filled(dot, 2.0, Color32::from_rgb(0x6a, 0x9a, 0xd0));
 }
 
 pub(crate) fn paint_sound_big(p: &egui::Painter, rect: Rect) {

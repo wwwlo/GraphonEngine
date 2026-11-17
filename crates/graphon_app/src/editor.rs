@@ -85,6 +85,8 @@ pub const WIN_OUTLINER: &str = "Иерархия";
 pub const WIN_PARTICLES: &str = "Частицы";
 pub const WIN_SHADER_GRAPH: &str = "Шейдер-граф";
 pub const WIN_BEHAVIOR: &str = "Визуальный скрипт";
+/// Дизайнер игрового UI (Этап 2, docs/ui.md).
+pub const WIN_UI: &str = "Интерфейс";
 pub const WIN_BRUSH: &str = "Кисть";
 pub const WIN_SCATTER: &str = "Расселение";
 pub const WIN_SETTINGS: &str = "Настройки";
@@ -145,6 +147,10 @@ pub fn test_session() -> EditorSession {
         shader_editing: None,
         shader_panel: Default::default(),
         behavior_panel: Default::default(),
+        ui_panel: Default::default(),
+        ui_editor_open: false,
+        ui_editing: None,
+        ui_editor_docked: false,
         behavior_editor_open: false,
         particles_rect: None,
         curve_editor_open: false,

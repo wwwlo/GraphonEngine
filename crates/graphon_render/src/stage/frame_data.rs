@@ -11,6 +11,9 @@ pub struct FrameContext<'a> {
     pub encoder: &'a mut CommandEncoder,
     pub resources: &'a mut FrameResources,
     pub snapshot: &'a RenderSnapshot,
+    /// Очередь устройства: пасс ui_overlay пишет дельты атласа и VB/IB
+    /// (write_texture/write_buffer вне render-pass'а).
+    pub queue: &'a wgpu::Queue,
     /// Целевой view свопчейна/offscreen (пишет последняя стадия).
     pub target: &'a TextureView,
     pub target_size: (u32, u32),
@@ -339,6 +342,12 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "cas_sharpen",
             run: crate::passes::post::run_cas,
+        },
+        // Игровой UI (спайк Этапа 0, docs/ui.md): тестовые квады →
+        // rt.ui_overlay; финальный блит блендит текстуру в вывод.
+        Stage {
+            name: "ui_overlay",
+            run: crate::passes::ui::run,
         },
         Stage {
             name: "blit_to_swapchain",

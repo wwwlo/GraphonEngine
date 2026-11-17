@@ -110,6 +110,14 @@ impl EditorUi {
                 } else {
                     None
                 },
+                ui_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("ui"),
+                ui_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("ui") {
+                    Some(String::new())
+                } else {
+                    None
+                },
+                ui_panel: Default::default(),
+                ui_editor_docked: false,
                 behavior_sound_preview: Vec::new(),
                 play_snapshot: None,
                 scene_path: String::new(),
@@ -294,6 +302,25 @@ impl EditorUi {
             ..
         } = event
         {
+            // СКМ на холстах шейдер-графа и дизайнера UI — пан канваса
+            // (Blender/Unity): ноды/виджеты egui драг не отдают, пан считаем
+            // сами по rect'у канваса прошлого кадра.
+            let over_ui_canvas = self.session.ui_editor_open
+                && self.session.ui_panel.canvas_rect.is_some_and(|r| {
+                    r.contains(
+                        self.ctx
+                            .input(|i| i.pointer.latest_pos())
+                            .unwrap_or_default(),
+                    )
+                });
+            if over_ui_canvas || self.session.ui_panel.mmb_down {
+                let down = matches!(btn, winit::event::ElementState::Pressed);
+                self.session.ui_panel.mmb_down = down;
+                if !down {
+                    self.session.ui_panel.mmb_last = None;
+                }
+                return true;
+            }
             let panel = &mut self.session.shader_panel;
             let over_canvas = self.session.shader_editor_open
                 && panel.canvas_view.is_some_and(|(_, r)| {
@@ -621,6 +648,7 @@ impl EditorUi {
             let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
             let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session, &*input);
+            let ui_editor_rect = crate::ui_panel::docked_ui(ctx, world, session);
             let profiler_rect = profiler_docked_ui(ctx, session);
             let audio_mixer_rect = crate::audio_mixer::docked_ui(ctx, world, session);
             let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
@@ -645,6 +673,7 @@ impl EditorUi {
                 particles_rect,
                 shader_rect,
                 behavior_rect,
+                ui_editor_rect,
                 profiler_rect,
                 audio_mixer_rect,
                 curve_rect,
@@ -743,6 +772,14 @@ impl EditorUi {
             );
             undock_pin_ui(
                 ctx,
+                "pin_ui_editor_dock",
+                ui_editor_rect,
+                24.0,
+                crate::editor::WIN_UI,
+                &mut session.ui_editor_docked,
+            );
+            undock_pin_ui(
+                ctx,
                 "pin_profiler_dock",
                 profiler_rect,
                 24.0,
@@ -816,6 +853,8 @@ impl EditorUi {
             // пре/пост-логика сохранения общая.
             crate::shader_graph_panel::show(ctx, world, session, &previews);
             crate::behavior_panel::show(ctx, world, session, &*input);
+            // Дизайнер игрового UI (Этап 2, docs/ui.md): пара док/окно.
+            crate::ui_panel::show(ctx, world, session);
             // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
             crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
             // Профайлер: история кадров, графики CPU/GPU-таймингов.

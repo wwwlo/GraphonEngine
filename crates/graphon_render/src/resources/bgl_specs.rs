@@ -1045,6 +1045,8 @@ pub(super) fn bgl_blit_entries() -> Vec<BindGroupLayoutEntry> {
         },
         // egui-оверлей UI (sRGB8): блендится финальным блитом (output_final).
         color_tex_entry(2, true),
+        // Игровой UI (ui overlay, sRGB8): блендится там же, до egui-оверлея.
+        color_tex_entry(3, true),
     ]
 }
 /// `bgl sg post` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1578,6 +1580,20 @@ pub(super) fn bgl_rcas_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         color_tex_entry(2, true),
+        // Игровой UI: fs_rcas блендит его в output_final до egui-оверлея.
+        color_tex_entry(3, true),
+    ]
+}
+/// `bgl ui` — атлас UI + сэмплер (пасс ui_overlay, Этап 1 docs/ui.md).
+pub(super) fn bgl_ui_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
     ]
 }
 /// `bgl shadow march` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2079,6 +2095,7 @@ mod tests {
             "bgl_depth_pyramid_seed" => bgl_depth_pyramid_seed_entries(),
             "bgl_depth_pyramid_down" => bgl_depth_pyramid_down_entries(),
             "bgl_blit" => bgl_blit_entries(),
+            "bgl_ui" => bgl_ui_entries(),
             "bgl_sg_post" => bgl_sg_post_entries(),
             "bgl_gtao_main" => bgl_gtao_main_entries(),
             "bgl_gtao_denoise" => bgl_gtao_denoise_entries(),
@@ -2137,7 +2154,8 @@ mod tests {
         ("bgl_composite", 21),
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
-        ("bgl_blit", 3),
+        ("bgl_blit", 4),
+        ("bgl_ui", 2),
         ("bgl_sg_post", 6),
         ("bgl_gtao_main", 4),
         ("bgl_sao", 1),
@@ -2158,7 +2176,7 @@ mod tests {
         ("bgl_smaa_weights", 5),
         ("bgl_smaa_blend", 3),
         ("bgl_easu", 2),
-        ("bgl_rcas", 3),
+        ("bgl_rcas", 4),
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),

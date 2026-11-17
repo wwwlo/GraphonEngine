@@ -4939,3 +4939,85 @@ fn delete_instances_rebalances_animator_slots() {
     );
     world.update(1.0 / 60.0);
 }
+
+/// Игровой UI (Этап 1, docs/ui.md): мост BgHost ↔ UiRuntime — ноды
+/// ui-set-*/ui-get-* пишут и читают свойства документа на живом мире.
+#[test]
+fn ui_host_set_get_property() {
+    use crate::behavior_graph::BgHost;
+    let doc: graphon_ui::UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: title
+    components:
+      - text: { value: "old" }
+  - name: bar
+    components:
+      - progress_bar: { value: 0.1 }
+"#,
+    )
+    .unwrap();
+    let mut fonts = graphon_ui::CosmicFonts::new();
+    let font_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/roboto-regular.ttf"
+    );
+    fonts
+        .add_font("default", std::fs::read(font_path).unwrap())
+        .unwrap();
+    let world = World::from_scene(&crate::scene::tests::scene_with_camera());
+    *world.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(doc, fonts));
+    let mut world = world;
+
+    world
+        .ui_set_property("title.text.value", crate::behavior_graph::BgValue::Str("new".into()))
+        .expect("set text");
+    world
+        .ui_set_property("bar.progress_bar.value", crate::behavior_graph::BgValue::F32(0.9))
+        .expect("set number");
+    assert!(world.ui_set_property("ghost.text.value", crate::behavior_graph::BgValue::Str("x".into())).is_err());
+
+    assert_eq!(
+        world.ui_get_property("title.text.value"),
+        Some(crate::behavior_graph::BgValue::Str("new".into()))
+    );
+    assert_eq!(
+        world.ui_get_property("bar.progress_bar.value"),
+        Some(crate::behavior_graph::BgValue::F32(0.9))
+    );
+    assert_eq!(world.ui_get_property("ghost.text.value"), None);
+}
+
+/// События UI кадра уходят в шину .geb (EV_UI_* с data.path/value).
+#[test]
+fn ui_events_ride_play_bus() {
+    let doc: graphon_ui::UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 40] }
+    components:
+      - button: { text: "Пуск" }
+"#,
+    )
+    .unwrap();
+    let world = World::from_scene(&crate::scene::tests::scene_with_camera());
+    *world.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(doc, graphon_ui::CosmicFonts::new()));
+    let mut world = world;
+    world.playing = true;
+
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(50.0, 20.0);
+        rt.on_mouse_button(0, true, 50.0, 20.0);
+        rt.on_mouse_button(0, false, 50.0, 20.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    // Тик разошёл события по сущностям и закончился; в мире не осталось
+    // недранированных событий UI (шина — артефакт тика).
+    assert!(world.ui.borrow_mut().as_mut().unwrap().take_events().is_empty());
+}

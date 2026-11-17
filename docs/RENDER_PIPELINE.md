@@ -120,6 +120,7 @@ wgpu не имеет include-механизма, поэтому в `resources.rs
 | 12c | `dlaa_edge` + `dlaa_fuse` | DLAA (Directionally Localized AA, порт GShade DLAA.fx): префильтр с силой края в альфе → короткое+длинное ребро, направленный бленд. Гейт world.dlaa_enabled (сила 0); знак < 0 — debug-маска. GRAPHON_DLAA/DLAA_DEBUG/DLAA_STRENGTH | **этап пост-стека** |
 | 12d | `smaa_edge` + `smaa_weights` + `smaa_blend` | SMAA 1x (Subpixel Morphological AA, порт SMAA.h v2.8): luma edge detection (LCA ×2) → рёбра; площади паттернов по area/search LUT (диагонали, corner rounding) → веса; neighborhood blending → `smaa_output` (CAS читает его вместо intermediate). Пресет Ultra (порог 0.05, поиск 32/16); не-каноническая сила бленда 0..2 (1 = каноника). Гейт world.smaa_enabled (порог 0); знак < 0 — debug-весов. GRAPHON_SMAA/SMAA_DEBUG/SMAA_THRESHOLD/SMAA_STRENGTH | **этап пост-стека** |
 | 13 | `cas_sharpen` | Contrast Adaptive Sharpening (Flax); при апскейле в ноль — шарпит RCAS после EASU | **фаза 3** (FSR-связка — фаза 5) |
+| 13b | `ui_overlay` | Игровой UI (спайк Этапа 0, docs/ui.md): тестовые квады → `ui overlay` (sRGB8, полный размер); финальный блит сэмплит как `ui_tex` и блендит premultiplied **до** egui-оверлея (игровой UI под интерфейсом редактора в PIE); кадр фото без UI | **Этап 0 UI** |
 | 14 | `blit_to_swapchain` | Вывод в свопчейн; при scale<1 — FSR 1.0: EASU в `upscaled` полного размера + RCAS в вывод | **фаза 1** (FSR — фаза 5) |
 
 **Локальные пост-вольюмы (UE PostProcessVolume):** нода `kind: post_volume` в

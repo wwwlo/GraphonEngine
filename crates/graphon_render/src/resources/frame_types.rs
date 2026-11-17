@@ -436,6 +436,8 @@ pub struct FrameResources {
     pub sky_pipeline: RenderPipeline,
     pub composite_pipeline: RenderPipeline,
     pub blit_pipeline: RenderPipeline,
+    /// Игровой UI (Этап 1, docs/ui.md): квады из атласа (глифы/заливки).
+    pub ui_pipeline: RenderPipeline,
     /// GTAO (XeGTAO-подобный): интеграл + денойз ×2 (compute, full-res).
     pub gtao_main_pipeline: ComputePipeline,
     pub gtao_denoise_pipeline: ComputePipeline,
@@ -606,6 +608,15 @@ pub struct FrameResources {
     /// слоты + SG_POST_PARAM_PAGES под пост-цепочку. Статичен по размеру.
     pub graph_params_buffer: Buffer,
     pub particle_vertex_buffer: Buffer,
+    /// UI-атлас и динамические буферы игрового UI (Этап 1, docs/ui.md).
+    /// Атлас фиксированного размера — ресайз-независим, группа собирается
+    /// один раз в new(). Буферы фиксированной ёмкости (passes/ui.rs).
+    pub ui_atlas_tex: Texture,
+    pub ui_atlas_view: TextureView,
+    pub ui_sampler: Sampler,
+    pub ui_group: BindGroup,
+    pub ui_vertex_buffer: Buffer,
+    pub ui_index_buffer: Buffer,
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
     pub(crate) frame_mesh_count: u64,
@@ -814,6 +825,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_sky: BindGroupLayout,
     pub(crate) bgl_composite: BindGroupLayout,
     pub(crate) bgl_blit: BindGroupLayout,
+    pub(crate) bgl_ui: BindGroupLayout,
     pub(crate) bgl_sg_post: BindGroupLayout,
     pub(crate) bgl_gtao_main: BindGroupLayout,
     pub(crate) bgl_gtao_denoise: BindGroupLayout,
@@ -859,6 +871,7 @@ pub(crate) struct FrameLayouts {
 #[derive(Clone)]
 pub(crate) struct FrameShaders {
     pub(crate) blit_shader: wgpu::ShaderModule,
+    pub(crate) ui_shader: wgpu::ShaderModule,
     pub(crate) bloom_shader: wgpu::ShaderModule,
     pub(crate) cas_shader: wgpu::ShaderModule,
     pub(crate) composite_shader: wgpu::ShaderModule,
@@ -934,6 +947,7 @@ pub(crate) struct FramePipelines {
     pub(crate) composite_pipeline: RenderPipeline,
     pub(crate) post_blit_pipeline: RenderPipeline,
     pub(crate) blit_pipeline: RenderPipeline,
+    pub(crate) ui_pipeline: RenderPipeline,
     pub(crate) gtao_main_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
@@ -1027,6 +1041,12 @@ pub(crate) struct FrameBuffers {
     pub(crate) particle_buffer: Buffer,
     pub(crate) particle_params_buffer: Buffer,
     pub(crate) particle_vertex_buffer: Buffer,
+    pub(crate) ui_atlas_tex: Texture,
+    pub(crate) ui_atlas_view: TextureView,
+    pub(crate) ui_sampler: Sampler,
+    pub(crate) ui_group: BindGroup,
+    pub(crate) ui_vertex_buffer: Buffer,
+    pub(crate) ui_index_buffer: Buffer,
     pub(crate) pt_accum_a: Buffer,
     pub(crate) pt_accum_b: Buffer,
     pub(crate) pt_sq_a: Buffer,

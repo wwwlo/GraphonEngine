@@ -743,6 +743,10 @@ impl World {
             instances: instance_snaps,
             skin_palette,
             particles_enabled: self.particles_enabled,
+            // Игровой UI (Этап 1, docs/ui.md): испечённый кадр — рантайм
+            // под RefCell, extract &self. Пустых документов нет: None —
+            // пасс скипает.
+            ui: self.ui.borrow_mut().as_mut().map(|rt| rt.bake()),
             // Редакторская видимость: дро скрытых систем вырезается
             // (симуляция идёт — включение обратно мгновенное).
             particles: {

@@ -112,6 +112,11 @@ pub struct UiPrefs {
     pub shader_editor_open: bool,
     #[serde(default)]
     pub behavior_editor_open: bool,
+    /// Дизайнер игрового UI (.gui, Этап 2): открытость и прикрепление.
+    #[serde(default)]
+    pub ui_editor_open: bool,
+    #[serde(default)]
+    pub ui_editor_docked: bool,
     /// Окно «Профайлер» (история кадров, CPU/GPU-тайминги): открытость и
     /// прикрепление (смоук-хук GRAPHON_PANEL=profiler сильше настроек).
     #[serde(default)]
@@ -232,6 +237,8 @@ impl Default for UiPrefs {
             particles_open: false,
             shader_editor_open: false,
             behavior_editor_open: false,
+            ui_editor_open: false,
+            ui_editor_docked: false,
             profiler_open: false,
             profiler_docked: false,
             audio_mixer_open: false,

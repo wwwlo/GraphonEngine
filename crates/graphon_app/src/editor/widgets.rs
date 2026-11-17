@@ -234,6 +234,31 @@ pub(crate) fn paint_behavior_icon(p: &egui::Painter, rect: egui::Rect, active: b
     p.circle_filled(egui::pos2(c.x + 6.5, c.y), 2.0, color);
 }
 
+/// «Интерфейс» (дизайнер UI, Этап 2): окно с заголовком и кнопкой.
+pub(crate) fn paint_ui_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active {
+        WINDOW_TOGGLE_ACCENT
+    } else {
+        WINDOW_TOGGLE_GHOST
+    };
+    let c = rect.center();
+    let win = egui::Rect::from_center_size(c, egui::vec2(13.0, 11.0));
+    let stroke = egui::Stroke::new(1.4, color);
+    p.rect_stroke(win, 2.0, stroke, egui::StrokeKind::Inside);
+    p.line_segment(
+        [
+            egui::pos2(win.left(), c.y - 2.0),
+            egui::pos2(win.right(), c.y - 2.0),
+        ],
+        stroke,
+    );
+    p.rect_filled(
+        egui::Rect::from_center_size(egui::pos2(c.x, c.y + 2.5), egui::vec2(7.0, 3.5)),
+        1.5,
+        color,
+    );
+}
+
 /// «Анимация»: кадр плёнки с треугольником плейбека.
 pub(crate) fn paint_anim_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
     let color = if active {

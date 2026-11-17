@@ -56,6 +56,7 @@ pub mod passes {
     pub mod surface_flash;
     pub mod taa;
     pub mod tessellate;
+    pub mod ui;
     pub mod volumetric_fog;
     pub mod wireframe;
 }
@@ -155,6 +156,7 @@ mod tests {
                 "smaa_weights",
                 "smaa_blend",
                 "cas_sharpen",
+                "ui_overlay",
                 "blit_to_swapchain",
             ]
         );

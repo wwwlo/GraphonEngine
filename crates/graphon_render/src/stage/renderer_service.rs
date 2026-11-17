@@ -284,8 +284,7 @@ impl Renderer {
     /// на кадр при ресайзе/смене render scale (scissor egui шире таргета —
     /// паника валидации). Возвращает клон вью — текстура может быть
     /// пересоздана прямо в этом вызове.
-    pub fn overlay_view(&mut self, device: &wgpu::Device, target_size: (u32, u32)) -> wgpu::TextureView {
-        let scale = self.last_scale.clamp(0.25, 2.0);
+    pub fn overlay_view(&mut self, device: &wgpu::Device, target_size: (u32, u32)) -> wgpu::TextureView {        let scale = self.last_scale.clamp(0.25, 2.0);
         let internal = (
             ((target_size.0 as f32) * scale) as u32,
             ((target_size.1 as f32) * scale) as u32,
@@ -594,6 +593,7 @@ impl Renderer {
         material.shader = uid;
         let snapshot = RenderSnapshot {
             reset_history: false,
+            ui: None,
             compute_graphs: Vec::new(),
             sky_graph: None,
             fn_graphs: Vec::new(),
@@ -888,7 +888,7 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("graphon frame"),
         });
-        self.encode_stages(snapshot, target, internal_size, scale, &mut encoder, scene_changed);
+        self.encode_stages(snapshot, target, internal_size, scale, &mut encoder, queue, scene_changed);
         // Периодический расклад кадра: CPU-подготовка (там write_buffer,
         // который может блокироваться на занятой очереди) против стадий.
         if self.frame_index % 120 == 0 {

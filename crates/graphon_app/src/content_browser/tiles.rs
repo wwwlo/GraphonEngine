@@ -422,6 +422,7 @@ pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Material => "Материал",
         AssetKind::DecalMaterial => "Материал декали",
         AssetKind::BehaviorGraph => "Визуальный скрипт",
+        AssetKind::UiDocument => "Интерфейс",
         AssetKind::ShaderCode => "Шейдер (wgsl)",
         AssetKind::ShaderFunction => "Шейдер-функция",
         AssetKind::Curve => "Кривая",
@@ -541,6 +542,7 @@ pub(crate) fn entry_tiles(
         // назначить выделенной декали.
         AssetKind::DecalMaterial => decal_material_tile(ui, world, session, e),
         AssetKind::BehaviorGraph => behavior_graph_tile(ui, world, session, e),
+        AssetKind::UiDocument => ui_doc_tile(ui, world, session, e),
         AssetKind::Skeleton => skeleton_tile(ui, world, session, e),
         // Клипы анимации (.gean, AN1): данные скиновых мешей — вливаются
         // в скин при его загрузке (merge по имени скелета), не спавнятся.
@@ -1259,6 +1261,33 @@ fn behavior_graph_tile(
     if resp.double_clicked() {
         session.behavior_editing = Some(rel.clone());
         session.behavior_editor_open = true;
+    }
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
+}
+
+/// Игровой UI (.gui, Этап 2): двойной клик — дизайнер «Интерфейс».
+fn ui_doc_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetEntry,
+) {
+    let rel = e.rel.clone();
+    let resp = tile_frame(
+        ui,
+        session,
+        e.kind,
+        (e.size, e.modified),
+        &rel,
+        &e.name,
+        rel.clone(),
+        |p, r| {
+            paint_ui_big(p, r);
+        },
+    );
+    if resp.double_clicked() {
+        session.ui_editing = Some(rel.clone());
+        session.ui_editor_open = true;
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }

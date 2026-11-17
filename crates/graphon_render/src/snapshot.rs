@@ -783,6 +783,9 @@ pub struct RenderSnapshot {
     pub particles: ParticleFrame,
     /// Частицы включены (A/B-фототесты GRAPHON_PARTICLES=0).
     pub particles_enabled: bool,
+    /// Игровой UI (Этап 1, docs/ui.md): испечённый кадр из UiRuntime — None,
+    /// когда документ не задан (пасс ui_overlay скипает).
+    pub ui: Option<graphon_ui::RenderFrame>,
     pub decals: Vec<DecalSnapshot>,
     pub sun: Option<DirectionalSnapshot>,
     pub ambient_sky: Vec3,

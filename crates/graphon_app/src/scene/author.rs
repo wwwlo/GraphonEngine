@@ -795,6 +795,7 @@ impl SceneData {
         self.sky_graph_rel = src.sky_graph_rel.clone();
         self.sky_env_intensity = src.sky_env_intensity;
         self.navmesh_rel = src.navmesh_rel.clone();
+        self.ui_doc = src.ui_doc.clone();
         self.probe_volumes = src.probe_volumes.clone();
         self.fog_volumes = src.fog_volumes.clone();
         self.exposure = src.exposure;
@@ -970,6 +971,7 @@ impl SceneData {
             sky_graph_rel: world.sky_graph.as_ref().map(|g| g.rel.clone()),
             sky_env_intensity: trim_zero(world.sky_env_intensity),
             navmesh_rel: world.navmesh_rel.clone(),
+            ui_doc: world.ui_doc.clone(),
             probe_volumes: world
                 .probe_volumes
                 .iter()
@@ -1132,6 +1134,7 @@ pub(crate) fn content_scene(
         sky_graph_rel: None,
         sky_env_intensity: 1.0,
         navmesh_rel: None,
+        ui_doc: None,
         probe_volumes: Vec::new(),
         fog_volumes: Vec::new(),
         exposure: 1.0,

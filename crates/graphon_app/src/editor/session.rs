@@ -210,6 +210,12 @@ pub struct EditorSession {
     /// Редактор визуальных скриптов (23b): открыт ли и какой ассет (.geb rel).
     pub behavior_editor_open: bool,
     pub behavior_editing: Option<String>,
+    /// Дизайнер игрового UI (Этап 2, docs/ui.md): открыт ли и какой
+    /// ассет (.gui rel; пустая строка — новый несохранённый документ).
+    pub ui_editor_open: bool,
+    pub ui_editing: Option<String>,
+    /// Стейт дизайнера UI (канвас, выделение, рантайм-документ).
+    pub ui_panel: crate::ui_panel::PanelState,
     /// Очередь запросов превью трим-региона из панели поведения
     /// (waveform-трим): (ключ буфера, start, end) секунд. App дренит её
     /// раз в кадр в AudioSystem::toggle_preview_region (рядом с браузерными).
@@ -350,6 +356,7 @@ pub struct EditorSession {
     pub particles_docked: bool,
     pub shader_editor_docked: bool,
     pub behavior_editor_docked: bool,
+    pub ui_editor_docked: bool,
     /// Сетка земли (этап 24a): показ в редакторе и шаг — он же шаг снапа
     /// переноса (Ctrl). В Play сетка не рисуется.
     pub show_grid: bool,
@@ -1001,6 +1008,8 @@ impl EditorSession {
             particles_open: self.particles_open,
             shader_editor_open: self.shader_editor_open,
             behavior_editor_open: self.behavior_editor_open,
+            ui_editor_open: self.ui_editor_open,
+            ui_editor_docked: self.ui_editor_docked,
             profiler_open: self.profiler_open,
             profiler_docked: self.profiler_docked,
             audio_mixer_open: self.audio_mixer_open,
@@ -1123,6 +1132,8 @@ impl EditorSession {
             self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;
+            self.ui_editor_open = ui.ui_editor_open;
+            self.ui_editor_docked = ui.ui_editor_docked;
         }
         self.show_grid = vp.show_grid;
         self.grid_step = vp.grid_step;

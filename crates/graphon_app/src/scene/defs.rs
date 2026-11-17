@@ -108,6 +108,10 @@ pub struct SceneData {
     /// Навмеш (.genav): rel-путь запечённой сетки. Декод — при загрузке
     /// сцены (world/load.rs), в редакторе и Play одинаково.
     pub navmesh_rel: Option<String>,
+    /// Игровой UI (Этап 1, docs/ui.md): rel-путь `.gui`-документа канваса
+    /// уровня. None — UI нет; рантайм (шрифты+раскладка) собирается при
+    /// загрузке сцены.
+    pub ui_doc: Option<String>,
     /// Объёмы световых проб (APV этап 2): именованный список — у каждого
     /// своя сетка, параметры бейка и запечённый .gepv. Пусто — запечённого
     /// GI нет.
@@ -746,6 +750,9 @@ pub struct GesSettings {
     pub sky_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sky_graph: Option<String>,
+    /// Игровой UI: rel-путь `.gui` (settings.ui_doc).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_doc: Option<String>,
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub sky_intensity: f32,
     /// ЛЕГАСИ (APV этап 1), читается из старых .ges: единственный объём

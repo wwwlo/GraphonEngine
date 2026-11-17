@@ -50,6 +50,8 @@ pub enum BgNodeCategory {
     Sound,
     /// Бой: урон/здоровье, оружие, преследование, ragdoll.
     Combat,
+    /// Игровой UI: свойства элементов канваса (Этап 1, docs/ui.md).
+    Ui,
     /// Данные: константы, чтение мира, ввод.
     Data,
     /// Математика.
@@ -67,13 +69,14 @@ impl BgNodeCategory {
             BgNodeCategory::Anim => "Анимация",
             BgNodeCategory::Sound => "Звук",
             BgNodeCategory::Combat => "Бой",
+            BgNodeCategory::Ui => "Интерфейс",
             BgNodeCategory::Data => "Данные",
             BgNodeCategory::Math => "Математика",
         }
     }
 
     /// Порядок категорий в палитре.
-    pub const ALL: [BgNodeCategory; 9] = [
+    pub const ALL: [BgNodeCategory; 10] = [
         BgNodeCategory::Events,
         BgNodeCategory::Flow,
         BgNodeCategory::Actions,
@@ -81,6 +84,7 @@ impl BgNodeCategory {
         BgNodeCategory::Anim,
         BgNodeCategory::Sound,
         BgNodeCategory::Combat,
+        BgNodeCategory::Ui,
         BgNodeCategory::Data,
         BgNodeCategory::Math,
     ];

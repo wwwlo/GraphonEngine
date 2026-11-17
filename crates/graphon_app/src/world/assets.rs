@@ -329,6 +329,15 @@ impl World {
                 .load_material_asset(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // Игровой UI (.gui, Этап 2): активный документ сцены
+            // пересобирает рантайм; чужой — только запись в базе.
+            Some(crate::content_browser::AssetKind::UiDocument) => {
+                super::ui::reload_ui_doc_if_active(self, rel)
+                    .map_err(|e| format!("реимпорт {rel}: {e}"))?;
+                self.refresh_asset_record_in(root, rel)
+                    .map(|_| ())
+                    .ok_or_else(|| format!("реимпорт {rel}: файл не читается"))
+            }
             // Граф-функция (SG19): перезагрузка .gsf — тело в снапшоте
             // кадра обновится, потребитель пересоберётся по structure_key.
             Some(crate::content_browser::AssetKind::ShaderFunction) => self

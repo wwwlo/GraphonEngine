@@ -1,0 +1,433 @@
+//! Модель `.gui`: документ, элементы, компоненты (см. docs/ui.md).
+//! YAML через serde_yaml_ng: `- panel: { color: [...] }` — экстерно-тегged
+//! варианты (default serde), поля — snake_case.
+
+use serde::{Deserialize, Serialize};
+
+/// Документ `.gui` (версия 1): плоское дерево элементов.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiDocument {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    /// Порядок вектора = z-порядок рисования (родитель рисуется раньше детей
+    /// при условии, что лежит раньше в векторе — конвенция авторов документа).
+    pub elements: Vec<UiElement>,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+impl UiDocument {
+    /// Индекс элемента по имени (имена уникальны — путь свойств строится
+    /// по ним; повторы грузим, но runtime использует первый).
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.elements.iter().position(|e| e.name == name)
+    }
+
+    /// Добавить элемент (дизайнер панели `.gui`). Имя — уникальное на
+    /// основе `base` («panel» → «panel», «panel_2», …). Возвращает имя.
+    pub fn add_element(&mut self, parent: Option<&str>, base: &str) -> String {
+        let mut name = base.to_string();
+        let mut n = 2;
+        while self.find(&name).is_some() {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        self.elements.push(UiElement {
+            name: name.clone(),
+            parent: parent.map(str::to_string),
+            visible: true,
+            transform: Transform2D::default(),
+            components: Vec::new(),
+        });
+        name
+    }
+
+    /// Удалить элемент и всё поддерево. false — нет такого элемента.
+    pub fn remove_element(&mut self, name: &str) -> bool {
+        if self.find(name).is_none() {
+            return false;
+        }
+        let mut kill = vec![name.to_string()];
+        while let Some(n) = kill.pop() {
+            let children: Vec<String> = self
+                .elements
+                .iter()
+                .filter(|e| e.parent.as_deref() == Some(n.as_str()))
+                .map(|e| e.name.clone())
+                .collect();
+            kill.extend(children);
+            self.elements.retain(|e| e.name != n);
+        }
+        true
+    }
+
+    /// Переименовать элемент; ссылки parent детей едут за ним. Err — имя
+    /// занято или элемента нет.
+    pub fn rename_element(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if new.is_empty() {
+            return Err("пустое имя".into());
+        }
+        if self.find(new).is_some() {
+            return Err(format!("имя «{new}» уже занято"));
+        }
+        let idx = self
+            .find(old)
+            .ok_or_else(|| format!("элемента «{old}» нет"))?;
+        self.elements[idx].name = new.to_string();
+        for e in &mut self.elements {
+            if e.parent.as_deref() == Some(old) {
+                e.parent = Some(new.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Переподчинить элемент (None — сделать корнем). Отказ при цикле
+    /// (новый родитель внутри поддерева элемента) или отсутствии сторон.
+    pub fn reparent(&mut self, name: &str, new_parent: Option<&str>) -> Result<(), String> {
+        if self.find(name).is_none() {
+            return Err(format!("элемента «{name}» нет"));
+        }
+        if let Some(p) = new_parent {
+            if self.find(p).is_none() {
+                return Err(format!("родителя «{p}» нет"));
+            }
+            // Цикл: новый родитель лежит внутри поддерева элемента.
+            let mut cur = Some(p.to_string());
+            while let Some(c) = cur {
+                if c == name {
+                    return Err("цикл: родитель внутри поддерева элемента".into());
+                }
+                cur = self
+                    .elements
+                    .iter()
+                    .find(|e| e.name == c)
+                    .and_then(|e| e.parent.clone());
+            }
+        }
+        let idx = self.find(name).expect("проверено выше");
+        self.elements[idx].parent = new_parent.map(str::to_string);
+        Ok(())
+    }
+}
+
+/// Элемент: трансформа + набор компонентов-данных.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiElement {
+    pub name: String,
+    /// Родитель по имени; None — корень (anchors от viewport).
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub transform: Transform2D,
+    #[serde(default)]
+    pub components: Vec<Component>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Transform2D (LyShine UiTransform2d): anchors нормированы к родителю
+/// (viewport для корней), offsets в пикселях [left, top, right, bottom]
+/// (y-down конвенция) — край бокса = anchor-точка + offset. min==max —
+/// якорь-точка: ширина = offsets[2]-offsets[0], высота = offsets[3]-
+/// offsets[1]. pivot зарезервирован (Этап 1 не участвует в математике).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transform2D {
+    #[serde(default)]
+    pub anchor_min: [f32; 2],
+    #[serde(default)]
+    pub anchor_max: [f32; 2],
+    #[serde(default)]
+    pub offsets: [f32; 4],
+    #[serde(default)]
+    pub pivot: [f32; 2],
+}
+
+impl Default for Transform2D {
+    fn default() -> Self {
+        Self {
+            anchor_min: [0.0, 0.0],
+            anchor_max: [0.0, 0.0],
+            offsets: [0.0; 4],
+            pivot: [0.0, 0.0],
+        }
+    }
+}
+
+/// Компоненты-данные. Варианты добавляются без версионирования формата:
+/// поля только с дефолтами.
+///
+/// Сериализация — одиночная map `имя_варианта: {поля}` (serde_yaml_ng
+/// требует YAML-теги для enum'ов — вручную через Value, чтобы авторы
+/// документов писали `- panel: { color: [...] }` без `!`-тегов).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Component {
+    /// Корневой маркер канваса (Этап 1 — no-op; в Этапе 3/4 — world-space,
+    /// размеры в мировых единицах).
+    Canvas(Canvas),
+    Panel(Panel),
+    Text(Text),
+    Button(Button),
+    ProgressBar(ProgressBar),
+    LayoutBox(LayoutBox),
+    /// Обрезает детей (и себя) по своему rect — scissor в батчах.
+    ClipRect(ClipRect),
+}
+
+impl serde::Serialize for Component {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let (name, value) = match self {
+            Component::Canvas(c) => ("canvas", serde_yaml_ng::to_value(c)),
+            Component::Panel(c) => ("panel", serde_yaml_ng::to_value(c)),
+            Component::Text(c) => ("text", serde_yaml_ng::to_value(c)),
+            Component::Button(c) => ("button", serde_yaml_ng::to_value(c)),
+            Component::ProgressBar(c) => ("progress_bar", serde_yaml_ng::to_value(c)),
+            Component::LayoutBox(c) => ("layout_box", serde_yaml_ng::to_value(c)),
+            Component::ClipRect(c) => ("clip_rect", serde_yaml_ng::to_value(c)),
+        };
+        let value = value.map_err(serde::ser::Error::custom)?;
+        let mut m = s.serialize_map(Some(1))?;
+        m.serialize_entry(name, &value)?;
+        m.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Component {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Component;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("map с одним ключом — именем компонента")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Component, A::Error> {
+                let (name, value): (String, serde_yaml_ng::Value) = a
+                    .next_entry()?
+                    .ok_or_else(|| A::Error::custom("пустой компонент"))?;
+                fn from_value<T: serde::de::DeserializeOwned>(
+                    v: &serde_yaml_ng::Value,
+                ) -> Result<T, String> {
+                    serde_yaml_ng::from_value(v.clone()).map_err(|e| format!("{e}"))
+                }
+                let c = match name.as_str() {
+                    "canvas" => Component::Canvas(from_value(&value).map_err(A::Error::custom)?),
+                    "panel" => Component::Panel(from_value(&value).map_err(A::Error::custom)?),
+                    "text" => Component::Text(from_value(&value).map_err(A::Error::custom)?),
+                    "button" => Component::Button(from_value(&value).map_err(A::Error::custom)?),
+                    "progress_bar" => {
+                        Component::ProgressBar(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "layout_box" => {
+                        Component::LayoutBox(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "clip_rect" => {
+                        Component::ClipRect(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    other => {
+                        return Err(A::Error::custom(format!(
+                            "неизвестный компонент '{other}'"
+                        )))
+                    }
+                };
+                if a.next_entry::<String, serde_yaml_ng::Value>()?.is_some() {
+                    return Err(A::Error::custom(
+                        "компонент — ровно одна map: имя + поля",
+                    ));
+                }
+                Ok(c)
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Canvas {}
+
+/// Цветная панель (частный случай Image с заливкой).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Panel {
+    #[serde(default = "default_panel_color")]
+    pub color: [f32; 4],
+}
+
+fn default_panel_color() -> [f32; 4] {
+    [0.08, 0.08, 0.10, 0.9]
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            color: default_panel_color(),
+        }
+    }
+}
+
+/// Многострочный текст (shaping — cosmic-text).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Text {
+    /// Ключ шрифта: rel-путь без расширения относительно assets/fonts
+    /// (загрузка — app-сторона). "default" — первый загруженный.
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "default_white")]
+    pub color: [f32; 4],
+    #[serde(default)]
+    pub align: TextAlign,
+    /// Перенос по ширине rect (иначе — одна линия, ширина по содержимому).
+    #[serde(default)]
+    pub wrap: bool,
+}
+
+fn default_font() -> String {
+    "default".into()
+}
+fn default_text_size() -> f32 {
+    16.0
+}
+fn default_white() -> [f32; 4] {
+    [1.0; 4]
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            font: default_font(),
+            size: default_text_size(),
+            value: String::new(),
+            color: default_white(),
+            align: TextAlign::default(),
+            wrap: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// Кнопка: фон с визуальными состояниями + подпись (монолитный вариант —
+/// композиция с дочерним Text при необходимости всегда возможна).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Button {
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_normal")]
+    pub normal: [f32; 4],
+    #[serde(default = "default_hover")]
+    pub hover: [f32; 4],
+    #[serde(default = "default_pressed")]
+    pub pressed: [f32; 4],
+    #[serde(default = "default_white")]
+    pub text_color: [f32; 4],
+}
+
+fn default_normal() -> [f32; 4] {
+    [0.16, 0.16, 0.19, 1.0]
+}
+fn default_hover() -> [f32; 4] {
+    [0.22, 0.22, 0.26, 1.0]
+}
+fn default_pressed() -> [f32; 4] {
+    [0.10, 0.10, 0.12, 1.0]
+}
+
+impl Default for Button {
+    fn default() -> Self {
+        Self {
+            font: default_font(),
+            size: default_text_size(),
+            text: String::new(),
+            normal: default_normal(),
+            hover: default_hover(),
+            pressed: default_pressed(),
+            text_color: default_white(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProgressBar {
+    #[serde(default)]
+    pub value: f32,
+    #[serde(default = "default_fill")]
+    pub fill: [f32; 4],
+    #[serde(default = "default_back")]
+    pub back: [f32; 4],
+}
+
+fn default_fill() -> [f32; 4] {
+    [0.30, 0.75, 0.30, 1.0]
+}
+fn default_back() -> [f32; 4] {
+    [0.10, 0.10, 0.12, 1.0]
+}
+
+impl Default for ProgressBar {
+    fn default() -> Self {
+        Self {
+            value: 0.0,
+            fill: default_fill(),
+            back: default_back(),
+        }
+    }
+}
+
+/// Контейнер раскладки. Правила (docs/ui.md): дети со вложенными anchors/
+/// offsets кладутся явно; дети-«точки» (anchor min==max, offsets [0,0,w,h])
+/// раскладываются: Vertical — столбец сверху вниз, Horizontal — строка,
+/// Stack — все поверх друг друга (размер контейнера). Cross-axis: ширина
+/// ребёнка = measured, если >0, иначе вся зона.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayoutBox {
+    #[serde(default)]
+    pub kind: LayoutKind,
+    #[serde(default)]
+    pub spacing: f32,
+    /// [left, bottom, right, top] — внутренние отступы зоны раскладки.
+    #[serde(default)]
+    pub padding: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutKind {
+    #[default]
+    Vertical,
+    Horizontal,
+    Stack,
+}
+
+impl Default for LayoutBox {
+    fn default() -> Self {
+        Self {
+            kind: LayoutKind::Vertical,
+            spacing: 0.0,
+            padding: [0.0; 4],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipRect {}

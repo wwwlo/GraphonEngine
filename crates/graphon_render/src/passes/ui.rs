@@ -1,0 +1,138 @@
+//! `ui_overlay` — игровой UI (Этап 1, docs/ui.md).
+//!
+//! Рисует кадр из `snapshot.ui` ([`graphon_ui::RenderFrame`]): дельты атласа
+//! уходят в `ui overlay`-текстуру через queue.write_texture, вершины/индексы
+//! (px) конвертируются в NDC и пишутся в динамические буферы, batches
+//! рисуются со scissor. Premultiplied-бленд пайплайна; очистка таргета —
+//! LoadOp::Clear(TRANSPARENT) каждый кадр (урок «призрака интерфейса»:
+//! рантайм перерисывает содержимое с нуля, персистентность не переносить).
+//!
+//! shortcut: VB/IB фиксированной ёмкости (UI_VERT_CAP/UI_IDX_CAP) — превышение
+//! режет кадр с WARN в лог; апгрейд — растущие буферы по образу частиц.
+
+use crate::stage::FrameContext;
+
+/// Ёмкость вершинного/индексного буферов UI (см. frame_init).
+pub const UI_VERT_CAP: usize = 65536;
+pub const UI_IDX_CAP: usize = 131072;
+
+/// Сторона текстуры UI-атласа, px. Равна `graphon_ui::UiRuntime::ATLAS_SIZE`
+/// (ядро аллоцирует слоты под эти габариты) — менять только в паре.
+pub const ATLAS_TEX_SIZE: u32 = 2048;
+
+pub fn run(ctx: &mut FrameContext) {
+    let Some(frame) = ctx.snapshot.ui.as_ref() else {
+        ctx.note_skip("нет UI-документа");
+        return;
+    };
+    if frame.verts.is_empty() || frame.batches.is_empty() {
+        ctx.note_skip("UI пуст");
+        return;
+    }
+    if frame.verts.len() > UI_VERT_CAP || frame.indices.len() > UI_IDX_CAP {
+        ctx.note_skip("UI превысил ёмкость буферов");
+        log::warn!(
+            "ui_overlay: кадр не влез ({} verts / {} idx, cap {}/{})",
+            frame.verts.len(),
+            frame.indices.len(),
+            UI_VERT_CAP,
+            UI_IDX_CAP
+        );
+        return;
+    }
+    ctx.note_pass("ui overlay");
+
+    // Дельты атласа: глифы/спрайты, растеризованные рантаймом с прошлого
+    // применения. write_texture — очередная запись, к render-pass'у не
+    // относится.
+    for d in &frame.deltas {
+        ctx.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &ctx.resources.ui_atlas_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: d.rect[0],
+                    y: d.rect[1],
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &d.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(d.rect[2] * 4),
+                rows_per_image: Some(d.rect[3]),
+            },
+            wgpu::Extent3d {
+                width: d.rect[2],
+                height: d.rect[3],
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    // px → NDC (y вниз → вверх) и упаковка в буферы. UI рисуется в
+    // ui_overlay ПОЛНОГО размера (вне render scale) — конверсия и scissor
+    // по rt.full_size, не по target_size (internal может быть ×2 при SSAA).
+    let (w, h) = (
+        ctx.resources.rt.full_size.0 as f32,
+        ctx.resources.rt.full_size.1 as f32,
+    );
+    let mut verts = vec![0.0f32; frame.verts.len() * 8];
+    for (i, v) in frame.verts.iter().enumerate() {
+        let o = i * 8;
+        verts[o] = (v.pos[0] / w) * 2.0 - 1.0;
+        verts[o + 1] = 1.0 - (v.pos[1] / h) * 2.0;
+        verts[o + 2] = v.uv[0];
+        verts[o + 3] = v.uv[1];
+        verts[o + 4..o + 8].copy_from_slice(&v.color);
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4)
+    };
+    ctx.queue
+        .write_buffer(&ctx.resources.ui_vertex_buffer, 0, bytes);
+    let idx_bytes = unsafe {
+        std::slice::from_raw_parts(
+            frame.indices.as_ptr().cast::<u8>(),
+            frame.indices.len() * 4,
+        )
+    };
+    ctx.queue
+        .write_buffer(&ctx.resources.ui_index_buffer, 0, idx_bytes);
+
+    let rt = &ctx.resources.rt;
+    let stamp = ctx.gpu_stamp();
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("ui overlay"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.ui_overlay,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.resources.ui_pipeline);
+    pass.set_bind_group(0, &ctx.resources.ui_group, &[]);
+    pass.set_vertex_buffer(0, ctx.resources.ui_vertex_buffer.slice(..));
+    pass.set_index_buffer(
+        ctx.resources.ui_index_buffer.slice(..),
+        wgpu::IndexFormat::Uint32,
+    );
+    let (tw, th) = ctx.resources.rt.full_size;
+    for b in &frame.batches {
+        let (sx, sy, sw, sh) = match b.scissor {
+            Some(s) => (s[0], s[1], s[2].max(1), s[3].max(1)),
+            None => (0, 0, tw, th),
+        };
+        pass.set_scissor_rect(sx.min(tw - 1), sy.min(th - 1), sw.min(tw - sx), sh.min(th - sy));
+        pass.draw_indexed(b.start..b.start + b.count, 0, 0..1);
+    }
+}

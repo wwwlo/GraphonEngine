@@ -536,6 +536,9 @@ impl World {
             sky_graph: None,
             navmesh: None,
             navmesh_rel: None,
+            ui_doc: scene.ui_doc.clone(),
+            ui: std::cell::RefCell::new(None),
+            ui_input_mode: super::UiInputMode::default(),
             probe_volumes: scene
                 .probe_volumes
                 .iter()
@@ -626,6 +629,14 @@ impl World {
         if let Some(rel) = &scene.navmesh_rel {
             if let Err(e) = world.load_navmesh(rel) {
                 log::warn!("навмеш «{rel}»: {e}");
+            }
+        }
+        // Игровой UI (Этап 1, docs/ui.md): .gui-документ уровня → рантайм
+        // (шрифты из assets/fonts, «default» → roboto-regular.ttf). Рендерит
+        // и в редакторе (смок без Play), интерактивен в Play.
+        if let Some(rel) = &scene.ui_doc {
+            if let Err(e) = super::ui::load_ui_doc(&mut world, rel) {
+                log::warn!("UI-документ «{rel}»: {e}");
             }
         }
         // Объёмы световых проб (.gepv): геометрия сеток уже в мире (поле

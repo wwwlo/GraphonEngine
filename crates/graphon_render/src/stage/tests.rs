@@ -30,6 +30,7 @@ mod pt_scene_tests {
         };
         RenderSnapshot {
             reset_history: false,
+            ui: None,
             time_s: 0.0,
             compute_graphs: Vec::new(),
             sky_graph: None,

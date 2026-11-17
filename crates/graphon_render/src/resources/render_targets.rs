@@ -70,6 +70,11 @@ pub struct RenderTargets {
     /// поверх кадра. Отдельная текстура, т.к. egui-wgpu паникует на
     /// не-sRGB8 форматах свопчейна (10-битный Rgb10a2Unorm).
     pub overlay: TextureView,
+    /// Игровой UI (спайк Этапа 0, docs/ui.md): таргет пасса ui_overlay.
+    /// Та же механика, что у egui-оверлея: полный размер, sRGB8, чистится
+    /// Clear(TRANSPARENT) каждый кадр; финальный блит сэмплит как ui_tex
+    /// (binding 3 bgl_blit) и блендит ДО egui-оверлея.
+    pub ui_overlay: TextureView,
     /// Маска SSR-промахов для BVH-фолбэка (фаза 5c).
     pub ssr_miss: TextureView,
     /// Мягкие тени Tiny Glade (фаза 5b): сырой марч и ping-pong истории.
@@ -419,6 +424,8 @@ impl RenderTargets {
         let upscaled = make_at("upscaled", ldr, full);
         // egui-оверлей — полного размера, всегда sRGB8 (egui-wgpu).
         let overlay = make_at("egui overlay", TextureFormat::Bgra8UnormSrgb, full);
+        // Игровой UI — тот же формат и размер (docs/ui.md).
+        let ui_overlay = make_at("ui overlay", TextureFormat::Bgra8UnormSrgb, full);
         readback_cell.borrow_mut().push((
             "pt display".into(),
             pt_display_tex.clone(),
@@ -648,6 +655,7 @@ impl RenderTargets {
             sharpened,
             upscaled,
             overlay,
+            ui_overlay,
             ssr_miss,
             shadow_vis,
             shadow_hist_a,

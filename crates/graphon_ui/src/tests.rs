@@ -1,0 +1,340 @@
+//! Тесты ядра graphon_ui. Текстовые тесты грузят реальный шрифт из
+//! assets/fonts (путь через CARGO_MANIFEST_DIR — без chdir/CWD).
+
+use crate::model::*;
+use crate::*;
+
+fn vp() -> [f32; 2] {
+    [1280.0, 720.0]
+}
+
+/// Документ-хелпер: VBox-корень + точечные дети из замера.
+fn doc_vbox() -> UiDocument {
+    serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: root
+    transform: { anchor_min: [0, 0], anchor_max: [1, 1], offsets: [10, 10, -10, -10] }
+    components:
+      - layout_box: { kind: vertical, spacing: 4, padding: [8, 8, 8, 8] }
+  - name: a
+    parent: root
+  - name: b
+    parent: root
+"#,
+    )
+    .unwrap()
+}
+
+/// Мутации документа (дизайнер панели `.gui`): уникальные имена, удаление
+/// поддерева, rename с перелинковкой детей, reparent с защитой от цикла.
+#[test]
+fn document_mutations() {
+    let mut doc = doc_vbox();
+    let a = doc.add_element(Some("root"), "panel");
+    assert_eq!(a, "panel");
+    let a2 = doc.add_element(Some("root"), "panel");
+    assert_eq!(a2, "panel_2", "имя второго элемента уникализировано");
+    let child = doc.add_element(Some("panel"), "label");
+
+    // rename: дети едут за родителем.
+    doc.rename_element("panel", "hp_panel").unwrap();
+    assert!(doc.find("panel").is_none());
+    assert_eq!(
+        doc.elements[doc.find(&child).unwrap()].parent.as_deref(),
+        Some("hp_panel")
+    );
+    assert!(doc.rename_element("hp_panel", "label").is_err(), "занято");
+
+    // reparent: цикл отклонён (root внутри поддерева label? нет — наоборот).
+    assert!(doc.reparent("root", Some(&child)).is_err(), "цикл");
+    doc.reparent(&child, Some("root")).unwrap();
+    assert_eq!(
+        doc.elements[doc.find(&child).unwrap()].parent.as_deref(),
+        Some("root")
+    );
+
+    // remove: поддерево уходит целиком.
+    assert!(doc.remove_element("panel_2"));
+    assert!(doc.find("panel_2").is_none());
+    assert!(!doc.remove_element("нет_такого"));
+}
+
+#[test]
+fn serde_roundtrip() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: hud
+    transform: { anchor_min: [0, 0], anchor_max: [1, 1], offsets: [40, 40, -40, -40] }
+    components:
+      - canvas: {}
+  - name: title
+    parent: hud
+    components:
+      - text: { font: default, size: 24, value: "Привет", color: [1, 1, 0, 1], align: center }
+  - name: btn
+    parent: hud
+    components:
+      - button: { text: "Старт", normal: [0.2, 0.2, 0.2, 1] }
+  - name: hp
+    parent: hud
+    components:
+      - progress_bar: { value: 0.5 }
+  - name: clip
+    parent: hud
+    components:
+      - clip_rect: {}
+"#,
+    )
+    .unwrap();
+    let y = serde_yaml_ng::to_string(&doc).unwrap();
+    let doc2: UiDocument = serde_yaml_ng::from_str(&y).unwrap();
+    assert_eq!(doc, doc2);
+    assert_eq!(doc.elements.len(), 5);
+}
+
+#[test]
+fn anchors_offsets_and_auto_size() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: full
+    transform: { anchor_min: [0, 0], anchor_max: [1, 1], offsets: [10, 20, -30, -40] }
+  - name: point
+    transform: { anchor_min: [1, 1], anchor_max: [1, 1], offsets: [-100, -50, 0, 0] }
+  - name: auto
+    transform: { anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], offsets: [0, 0, 0, 0] }
+"#,
+    )
+    .unwrap();
+    let mut measure = |_: &UiDocument, i: usize| {
+        if doc.elements[i].name == "auto" {
+            [80.0, 24.0]
+        } else {
+            [0.0; 2]
+        }
+    };
+    let laid = layout::layout(&doc, vp(), &mut measure);
+    let r = |n: &str| laid.rects[doc.find(n).unwrap()].rect;
+    // full: viewport [10, 20, 1280-30, 720-40]
+    assert_eq!(r("full"), UiRect { x: 10.0, y: 20.0, w: 1240.0, h: 660.0 });
+    // point: правый нижний угол, ширина 100 (off_r-off_l), высота 50
+    assert_eq!(r("point"), UiRect { x: 1180.0, y: 670.0, w: 100.0, h: 50.0 });
+    // auto: точечный якорь в центре, размер из measure
+    assert_eq!(r("auto"), UiRect { x: 640.0, y: 360.0, w: 80.0, h: 24.0 });
+}
+
+#[test]
+fn layout_box_vertical_stacks_children() {
+    let doc = doc_vbox();
+    let mut measure = |_: &UiDocument, _: usize| [100.0f32, 20.0];
+    let laid = layout::layout(&doc, vp(), &mut measure);
+    let r = |n: &str| laid.rects[doc.find(n).unwrap()].rect;
+    // root: viewport + offsets [10,10,-10,-10]
+    assert_eq!(r("root"), UiRect { x: 10.0, y: 10.0, w: 1260.0, h: 700.0 });
+    // зона = root − padding(8): y от 18; a: 100x20 (stretch width! content[0]>0 → min(100, zone))
+    assert_eq!(r("a"), UiRect { x: 18.0, y: 18.0, w: 100.0, h: 20.0 });
+    // b: ниже с spacing 4
+    assert_eq!(r("b"), UiRect { x: 18.0, y: 42.0, w: 100.0, h: 20.0 });
+}
+
+#[test]
+fn batcher_splits_by_scissor_and_opaque_first() {
+    let mut b = batch::BatchBuilder::new();
+    let white = [0.0, 0.0, 1.0 / 2048.0, 1.0 / 2048.0];
+    let clip = UiRect { x: 4.0, y: 4.0, w: 10.0, h: 10.0 };
+    b.push(UiRect { x: 0.0, y: 0.0, w: 5.0, h: 5.0 }, white, [1.0, 1.0, 1.0, 1.0], None);
+    b.push(UiRect { x: 0.0, y: 6.0, w: 5.0, h: 5.0 }, white, [1.0, 0.0, 0.0, 0.5], Some(clip));
+    b.push(UiRect { x: 0.0, y: 12.0, w: 5.0, h: 5.0 }, white, [0.0, 1.0, 0.0, 0.5], Some(clip));
+    b.push(UiRect { x: 0.0, y: 18.0, w: 5.0, h: 5.0 }, white, [0.0, 0.0, 1.0, 1.0], None);
+    let frame = b.build(Vec::new());
+    assert_eq!(frame.verts.len(), 16);
+    assert_eq!(frame.indices.len(), 24);
+    // opaque первыми; два opaque с одинаковым scissor (None) мерджатся в
+    // один batch, прозрачные под scissor — второй.
+    assert_eq!(frame.batches.len(), 2);
+    assert_eq!(frame.batches[0].scissor, None);
+    assert_eq!(frame.batches[0].count, 12);
+    assert_eq!(frame.batches[1].scissor, Some([4, 4, 10, 10]));
+    assert_eq!(frame.batches[1].count, 12);
+}
+
+fn test_font_bytes() -> Vec<u8> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/roboto-regular.ttf"
+    );
+    std::fs::read(path).expect("assets/fonts/roboto-regular.ttf (jsdelivr, Apache-2.0)")
+}
+
+fn runtime_with_font(doc: UiDocument) -> UiRuntime {
+    let mut fonts = CosmicFonts::new();
+    fonts.add_font("default", test_font_bytes()).unwrap();
+    let mut rt = UiRuntime::new(doc, fonts);
+    rt.set_viewport(vp());
+    rt
+}
+
+#[test]
+fn button_click_event_and_hover() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 220, 140] }
+    components:
+      - button: { text: "Пуск" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Промах — ничего не происходит.
+    rt.on_mouse_move(50.0, 50.0);
+    rt.on_mouse_button(0, true, 50.0, 50.0);
+    rt.on_mouse_button(0, false, 50.0, 50.0);
+    assert!(rt.take_events().is_empty());
+    // Наведение + клик внутри.
+    rt.on_mouse_move(150.0, 120.0);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    let ev = rt.take_events();
+    assert_eq!(ev.len(), 2);
+    assert_eq!(ev[0].kind, UiEventKind::Hover);
+    assert_eq!(ev[0].path, "btn");
+    assert_eq!(ev[1].kind, UiEventKind::Click);
+    assert_eq!(ev[1].value.as_deref(), Some("Пуск"));
+    // Нажали внутри, отпустили снаружи — не клик.
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 500.0, 500.0);
+    assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
+}
+
+#[test]
+fn click_respects_clip_rect() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: clip
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 100] }
+    components:
+      - clip_rect: {}
+  - name: btn
+    parent: clip
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [50, 50, 250, 150] }
+    components:
+      - button: { text: "X" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Кнопка пересекает границу clip: внутри clip-часть кликабельна.
+    rt.on_mouse_move(75.0, 75.0);
+    rt.on_mouse_button(0, true, 75.0, 75.0);
+    rt.on_mouse_button(0, false, 75.0, 75.0);
+    assert!(rt
+        .take_events()
+        .iter()
+        .any(|e| e.kind == UiEventKind::Click && e.path == "btn"));
+    // За пределами clip (но внутри rect кнопки) — не кликабельна.
+    rt.on_mouse_move(150.0, 75.0);
+    rt.on_mouse_button(0, true, 150.0, 75.0);
+    rt.on_mouse_button(0, false, 150.0, 75.0);
+    assert!(rt
+        .take_events()
+        .iter()
+        .all(|e| e.kind != UiEventKind::Click));
+}
+
+#[test]
+fn set_property_relabels_and_rebakes() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 0, 0] }
+    components:
+      - text: { value: "HP 100" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let before = rt.bake();
+    assert!(!before.verts.is_empty());
+    rt.set_property("label.text.value", UiValue::Str("HP 42".into()))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("label.text.value").unwrap(),
+        UiValue::Str("HP 42".into())
+    );
+    let after = rt.bake();
+    // Количество глиф-квадов изменилось (100 → 42, другая ширина).
+    assert_ne!(before.verts.len(), after.verts.len());
+    // Промах поля — ошибка без паники.
+    assert!(rt.set_property("label.text.nope", UiValue::F32(1.0)).is_err());
+    assert!(rt.set_property("ghost.text.value", UiValue::Str("x".into())).is_err());
+}
+
+#[test]
+fn bake_produces_atlas_deltas_for_glyphs() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: t
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 0, 0] }
+    components:
+      - text: { value: "Hello" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let frame = rt.bake();
+    // Глифы растеризованы → дельты в кадре; второй bake — без новых дельт.
+    assert!(!frame.deltas.is_empty());
+    assert!(!frame.batches.is_empty());
+    let frame2 = rt.bake();
+    assert!(frame2.deltas.is_empty());
+}
+
+#[test]
+fn progress_bar_value_clamped() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: bar
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 20] }
+    components:
+      - progress_bar: { value: 2.0 }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let frame = rt.bake();
+    // back + fill (backfill value>1 → кламп 1.0): 2 квада.
+    assert_eq!(frame.verts.len(), 8);
+    rt.set_property("bar.progress_bar.value", UiValue::F32(-1.0))
+        .unwrap();
+    let frame = rt.bake();
+    // value<=0 — только back.
+    assert_eq!(frame.verts.len(), 4);
+}
+
+#[test]
+fn text_layout_measures_with_real_font() {
+    let mut fonts = CosmicFonts::new();
+    fonts.add_font("default", test_font_bytes()).unwrap();
+    let l = fonts.layout("default", 16.0, "Hello", None);
+    assert_eq!(l.glyphs.len(), 5);
+    assert!(l.width > 10.0);
+    assert!(l.height > 10.0, "высота строки: {}", l.height);
+    let r = fonts.rasterize(l.glyphs[0].cache_key).expect("растр глифа");
+    assert!(r.w > 0 && r.h > 0 && r.rgba.len() == (r.w * r.h * 4) as usize);
+}

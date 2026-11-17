@@ -738,6 +738,10 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
         AssetKind::ShaderFunction => {}
         // Визуальный скрипт (23b): компиляция ленивая, в start_play.
         AssetKind::BehaviorGraph => {}
+        // Игровой UI (.gui): на сущности не назначается (канвас сцены —
+        // настройка ui_doc); активный документ подхватывает правку
+        // вотчером (reimport_asset → reload_ui_doc_if_active).
+        AssetKind::UiDocument => {}
         // Кривая/градиент (.gecv): данные без загрузки — пикер частиц
         // догружает лениво (load_curve_asset).
         AssetKind::Curve => {}

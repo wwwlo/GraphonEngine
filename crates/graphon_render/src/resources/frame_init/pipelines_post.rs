@@ -36,6 +36,7 @@ impl PostPipelines {
             bgl_frame_compute,
             bgl_composite,
             bgl_blit,
+            bgl_ui,
             bgl_taa,
             bgl_bloom,
             bgl_exposure,

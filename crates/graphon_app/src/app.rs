@@ -585,6 +585,11 @@ impl App {
 
         let size = window.inner_size();
         let aspect = size.width as f32 / size.height.max(1) as f32;
+        // Игровой UI (Этап 1, docs/ui.md): viewport в px для раскладки
+        // (physical, y вниз — та же система, что у rect'ов элементов).
+        if let Some(ui) = self.world.ui.borrow_mut().as_mut() {
+            ui.set_viewport([size.width as f32, size.height as f32]);
+        }
 
         // Вотчер ассетов (этап 15d): пачка затихших событий → реимпорт
         // изменившихся ассетов на месте / структурный рескан, до сборки UI —
@@ -1259,6 +1264,40 @@ impl ApplicationHandler for App {
             );
             if consumed {
                 return;
+            }
+        }
+        // Игровой UI (Этап 1, docs/ui.md): ввод Play — маршрутизация по
+        // режиму мира. Редактор событие не съел; UI при mode Ui поглощает
+        // попадания (игра их не получает), GameAndUi — оба получают.
+        if self.world.playing && self.world.ui.borrow().is_some() {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    if let Some(ui) = self.world.ui.borrow_mut().as_mut() {
+                        ui.on_mouse_move(position.x as f32, position.y as f32);
+                    }
+                }
+                WindowEvent::MouseInput { button, state, .. } => {
+                    use winit::event::MouseButton as Mb;
+                    let btn = match button {
+                        Mb::Left => 0u8,
+                        Mb::Right => 1,
+                        Mb::Middle => 2,
+                        _ => u8::MAX,
+                    };
+                    if btn != u8::MAX {
+                        if let (Some((x, y)), Some(ui)) =
+                            (self.cursor_pos, self.world.ui.borrow_mut().as_mut())
+                        {
+                            let (x, y) = (x as f32, y as f32);
+                            let hit = ui.hit_test(x, y);
+                            ui.on_mouse_button(btn, state.is_pressed(), x, y);
+                            if self.world.ui_input_mode == crate::world::UiInputMode::Ui && hit {
+                                return;
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         match event {

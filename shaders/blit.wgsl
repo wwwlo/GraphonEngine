@@ -18,6 +18,10 @@
 // premultiplied в линейном пространстве. Блендится в финальных писателях
 // свопчейна (fs_blit/fs_rcas) — раньше egui рисовал поверх кадра сам.
 @group(1) @binding(2) var overlay_tex: texture_2d<f32>;
+// Игровой UI (спайк Этапа 0, docs/ui.md): та же семантика, что у egui-
+// оверлея (sRGB8, premultiplied). Блендится ДО overlay_tex — игровой UI
+// оказывается под интерфейсом редактора в PIE.
+@group(1) @binding(3) var ui_tex: texture_2d<f32>;
 
 // === Нативный путь: обычная копия ==========================================
 
@@ -25,11 +29,12 @@
 // sRGB по формату свопчейна. frame.output.x = 1 — не-sRGB свопчейн
 // (10-битный Rgb10a2Unorm): кодируем вручную; 0 — sRGB8: аппаратный sRGB-view
 // закодирует при записи, поэтому отдаём линейное значение. frame.output.y = 1
-// — кадр фототеста: оверлей UI пропускаем (фото без панелей). Кламп — паритет
-// аппаратному sRGB-энкоду (клэмпил при записи).
+// — кадр фототеста: оверлеи UI (игровой + egui) пропускаем — фото без панелей.
 fn output_final(lin: vec3f, uv: vec2f) -> vec4f {
     var c = clamp(lin, vec3f(0.0), vec3f(1.0));
     if (frame.output.y < 0.5) {
+        let ui = textureSampleLevel(ui_tex, src_sampler, uv, 0.0);
+        c = clamp(ui.rgb + c * (1.0 - ui.a), vec3f(0.0), vec3f(1.0));
         let ov = textureSampleLevel(overlay_tex, src_sampler, uv, 0.0);
         c = clamp(ov.rgb + c * (1.0 - ov.a), vec3f(0.0), vec3f(1.0));
     }

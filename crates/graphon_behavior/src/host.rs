@@ -21,6 +21,11 @@ pub const EV_MACHINE_FINISHED: &str = "machine-finished";
 pub const EV_MACHINE_ANIM_EVENT: &str = "machine-anim-event";
 /// Маркер записи машины (data: entry, marker).
 pub const EV_MACHINE_MARKER: &str = "machine-marker";
+/// Клик по элементу игрового UI (Этап 1, docs/ui.md): sender 0 (система),
+/// target 0 (всем), data: path — имя элемента, value — подпись кнопки.
+pub const EV_UI_CLICK: &str = "ui-click";
+/// Наведение указателя на интерактивный элемент UI (data: path).
+pub const EV_UI_HOVER: &str = "ui-hover";
 
 /// Событие кадра в терминах ядра — обобщённое: имя + отправитель +
 /// адресат + карта значений. Домен — в имени и ключах карты (конвенция
@@ -317,6 +322,19 @@ pub trait BgHost {
         exclude: u64,
     ) -> Option<BgRayHit> {
         let _ = (origin, dir, max_dist, exclude);
+        None
+    }
+
+    // ─── Игровой UI (Этап 1, docs/ui.md; домен app, ноды ui-*) ───────────
+
+    /// Установить свойство элемента UI — путь "элемент.компонент.поле".
+    /// Дефолт: UI у хоста нет.
+    fn ui_set_property(&mut self, _path: &str, _value: BgValue) -> Result<(), String> {
+        Err("игровой UI недоступен".to_string())
+    }
+
+    /// Прочитать свойство элемента UI.
+    fn ui_get_property(&self, _path: &str) -> Option<BgValue> {
         None
     }
 

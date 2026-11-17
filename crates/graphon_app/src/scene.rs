@@ -100,6 +100,7 @@ impl SceneData {
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
             navmesh_rel: None,
+            ui_doc: None,
             probe_volumes: Vec::new(),
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
@@ -114,7 +115,7 @@ impl SceneData {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_yaml_ng::Value;
 
@@ -3643,6 +3644,36 @@ color_over_lifetime:
         assert!(
             !back.objects.iter().any(|o| o.id == child_id),
             "ребёнок удалён каскадом"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ui_doc_tests {
+    use super::*;
+    use crate::asset_ids::AssetRegistry;
+
+    /// settings.ui_doc: запись только не-None, round-trip бит-в-бит
+    /// (игровой UI, Этап 1 docs/ui.md).
+    #[test]
+    fn ui_doc_round_trip() {
+        let mut scene = tests::scene_with_camera();
+        // Демо-сцена нарочно несёт ui_doc (смок UI из коробки) — сбрасываем
+        // для проверки дефолтного пропуска ключа.
+        scene.ui_doc = None;
+        assert!(!scene
+            .to_ges_string(None)
+            .unwrap()
+            .contains("ui_doc:"), "дефолт не пишется");
+        scene.ui_doc = Some("ui/demo.gui".to_string());
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("ui_doc: ui/demo.gui"), "{text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.ui_doc.as_deref(), Some("ui/demo.gui"));
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
         );
     }
 }

@@ -134,6 +134,7 @@ pub struct KindFilters {
     pub material: bool,
     /// Визуальные скрипты (.geb, этап 23b).
     pub behavior: bool,
+    pub ui: bool,
     /// Кривые/градиенты (.gecv).
     pub curve: bool,
     /// Карты ввода (.geim).
@@ -158,6 +159,7 @@ impl Default for KindFilters {
             shader: true,
             material: true,
             behavior: true,
+            ui: true,
             curve: true,
             input_map: true,
             navmesh: true,
@@ -185,6 +187,7 @@ impl KindFilters {
             | AssetKind::ShaderFunction => self.shader,
             AssetKind::Material | AssetKind::DecalMaterial => self.material,
         AssetKind::BehaviorGraph => self.behavior,
+        AssetKind::UiDocument => self.ui,
         AssetKind::Curve => self.curve,
         AssetKind::InputMap => self.input_map,
             AssetKind::NavMesh => self.navmesh,
@@ -286,6 +289,9 @@ pub enum AssetKind {
     /// Визуальный скрипт .geb (этап 23b): двойной клик — редактор скрипта,
     /// драг на выделенный объект — назначить сущности.
     BehaviorGraph,
+    /// Игровой UI .gui (Этап 2, docs/ui.md): двойной клик — дизайнер
+    /// «Интерфейс»; рантайм читает ссылку из настроек сцены (ui_doc).
+    UiDocument,
     /// Исходник шейдера .wgsl (SG14b): «Импорт как граф» → соседний .gsg.
     ShaderCode,
     /// Граф-функция .gsf (SG19): тело `fn sg_fn_*`, вызывается нодой
@@ -433,6 +439,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gmat" => Some(AssetKind::Material),
         "gdm" => Some(AssetKind::DecalMaterial),
         "geb" => Some(AssetKind::BehaviorGraph),
+        "gui" => Some(AssetKind::UiDocument),
         "wgsl" => Some(AssetKind::ShaderCode),
         "gsf" => Some(AssetKind::ShaderFunction),
         "gecv" => Some(AssetKind::Curve),
@@ -461,6 +468,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         | AssetKind::MaterialInstance
         | AssetKind::ShaderFunction => "shader_graphs",
         AssetKind::BehaviorGraph => "behaviors",
+        AssetKind::UiDocument => "ui",
         AssetKind::Curve => "curves",
         AssetKind::InputMap => "input",
         // Запечённые сетки (55): одна на сцену, кладётся запеканием.

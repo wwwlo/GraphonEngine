@@ -37,6 +37,7 @@ impl Default for GesNode {
 /// живут в сценах; значения как у house.gesp, чтобы файл был валидным .ges).
 fn template_settings() -> GesSettings {
     GesSettings {
+        ui_doc: None,
         compute_graphs: Vec::new(),
         compute_params: BTreeMap::new(),
         custom_params: Default::default(),

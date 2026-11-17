@@ -1857,6 +1857,18 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
             session.behavior_editing = Some(String::new());
         }
     }
+    if toggle(
+        ui,
+        session.ui_editor_open,
+        crate::editor::WIN_UI,
+        &crate::editor::widgets::paint_ui_icon,
+    ) {
+        session.ui_editor_open = !session.ui_editor_open;
+        if session.ui_editor_open && session.ui_editing.is_none() {
+            // Без ассета — новый документ UI.
+            session.ui_editing = Some(String::new());
+        }
+    }
     if toggle(ui, session.anim_open, WIN_ANIM, &paint_anim_icon) {
         session.anim_open = !session.anim_open;
     }
