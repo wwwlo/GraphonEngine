@@ -244,6 +244,11 @@ struct App {
     mode: Mode,
     /// Конфиг плеера (Б5): fullscreen/разрешение/vsync/лимит FPS из player.cfg.
     player_cfg: PlayerCfg,
+    /// Геймпад-навигация UI (Этап 4.9): gilrs. None — бэкенд не поднялся
+    /// (нет геймпад-драйвера): навигация просто неактивна, warn при старте.
+    gilrs: Option<gilrs::Gilrs>,
+    /// Состояние повтора левого стика (квантование 8-way + автоповтор).
+    pad_stick: pad_nav::PadStick,
 }
 
 impl App {
@@ -358,6 +363,14 @@ impl App {
             player_cfg,
             last_title: String::new(),
             sent_render_settings: None,
+            gilrs: match gilrs::Gilrs::new() {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    log::warn!("геймпад (gilrs): {e} — геймпад-навигация UI неактивна");
+                    None
+                }
+            },
+            pad_stick: pad_nav::PadStick::new(),
         };
         // Активная карта ввода из project.gproj (None — встроенный дефолт).
         app.input
@@ -515,6 +528,39 @@ impl App {
                 let look = &mut self.input.manager.state_mut().look;
                 look.0 += dx as f32;
                 look.1 += dy as f32;
+            }
+            // Геймпад-навигация UI (Этап 4.9): gilrs-события кадра → UiNavKey,
+            // общий путь с клавиатурой (ui_nav_dispatch). Игра геймпад пока
+            // не читает — поглощение только в режиме Ui (как у клавиатуры).
+            // Оси копятся за кадр и применяются одним пакетом после событий:
+            // квантование + автоповтор — в PadStick (иначе дробный поток
+            // AxisChanged дёргал бы фокус на каждый тик).
+            if self.world.ui.borrow().is_some() {
+                let mut stick = (0.0f32, 0.0f32);
+                if let Some(g) = self.gilrs.as_mut() {
+                    // gilrs 0.11: next_event сам обновляет состояние —
+                    // отдельного update() у Gilrs нет.
+                    while let Some(ev) = g.next_event() {
+                        match ev.event {
+                            gilrs::EventType::ButtonPressed(b, _)
+                            | gilrs::EventType::ButtonRepeated(b, _) => {
+                                if let Some(nav) = pad_nav::pad_button_nav(b) {
+                                    ui_nav_dispatch(&mut self.world, nav);
+                                }
+                            }
+                            gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickX, v, _) => {
+                                stick.0 = v
+                            }
+                            gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickY, v, _) => {
+                                stick.1 = v
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some(nav) = self.pad_stick.feed(stick.0, stick.1, now) {
+                    ui_nav_dispatch(&mut self.world, nav);
+                }
             }
             self.world.play_update(self.input.manager.state(), dt);
             self.input.manager.end_frame();
@@ -1373,27 +1419,11 @@ impl ApplicationHandler for App {
                 if self.world.playing {
                     // Клавиатурная навигация UI (Этап 4.4, docs/ui.md):
                     // Tab/стрелки двигают фокус по кнопкам, Enter/Space
-                    // активируют. Режим Ui — навигация съедается целиком
-                    // (игра ввода не видит); GameAndUi — UI играет параллельно
-                    // без поглощения, а активация без фокуса не съедает
-                    // пробел (он — клавиша игры).
+                    // активируют. Общий путь с геймпадом — ui_nav_dispatch.
                     if pressed {
                         if let Some(nav) = ui_nav_key(&physical_key, self.mods.shift_key()) {
-                            let mut ui = self.world.ui.borrow_mut();
-                            if let Some(rt) = ui.as_mut() {
-                                let activate = matches!(
-                                    nav,
-                                    graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
-                                );
-                                if !(activate && !rt.has_focus()) {
-                                    rt.on_key(nav);
-                                    if self.world.ui_input_mode
-                                        == crate::world::UiInputMode::Ui
-                                    {
-                                        drop(ui);
-                                        return;
-                                    }
-                                }
+                            if ui_nav_dispatch(&mut self.world, nav) {
+                                return;
                             }
                         }
                     }
@@ -1843,6 +1873,113 @@ mod tests {
     }
 }
 
+/// Общий путь навигационной клавиши UI (Этап 4.4/4.9: клавиатура и геймпад
+/// идут сюда одинаково). Поглощение по режиму: Ui — навигация съедается
+/// целиком (игра ввода не видит); GameAndUi — параллельно без поглощения,
+/// активация без фокуса не съедается (пробел/Enter — клавиши игры). true —
+/// вызывающему делать return.
+fn ui_nav_dispatch(world: &mut World, nav: graphon_ui::UiNavKey) -> bool {
+    let mut ui = world.ui.borrow_mut();
+    if let Some(rt) = ui.as_mut() {
+        let activate = matches!(
+            nav,
+            graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
+        );
+        if !(activate && !rt.has_focus()) {
+            rt.on_key(nav);
+            if world.ui_input_mode == crate::world::UiInputMode::Ui {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Геймпад-навигация UI (Этап 4.9): gilrs → UiNavKey. Кнопки: DPad — стрелки,
+/// South (A/Cross) — Enter (подтвердить). Левый стик — 8-way: квантование
+/// по порогу 0.5 (доминантная ось), автоповтор своим таймером (у осей в
+/// gilrs повторов нет — ButtonRepeated только у кнопок). Полный геймпад-
+/// инпут (оси в InputState, триггеры, rumble) — отдельной задачей.
+mod pad_nav {
+    use graphon_ui::UiNavKey;
+    use std::time::{Duration, Instant};
+
+    /// Задержка/период автоповтора стика (как у клавиатурных повторов ОС).
+    const REPEAT_DELAY: Duration = Duration::from_millis(400);
+    const REPEAT_RATE: Duration = Duration::from_millis(120);
+    /// Порог квантования стика; ниже — мёртвая зона.
+    const THRESHOLD: f32 = 0.5;
+
+    /// Кнопка геймпада → клавиша навигации. East/North/Start не маппим:
+    /// «отмена/меню» — конвенции игры, в навигацию UI не входят.
+    pub(super) fn pad_button_nav(b: gilrs::Button) -> Option<UiNavKey> {
+        Some(match b {
+            gilrs::Button::DPadUp => UiNavKey::ArrowUp,
+            gilrs::Button::DPadDown => UiNavKey::ArrowDown,
+            gilrs::Button::DPadLeft => UiNavKey::ArrowLeft,
+            gilrs::Button::DPadRight => UiNavKey::ArrowRight,
+            gilrs::Button::South => UiNavKey::Enter,
+            _ => return None,
+        })
+    }
+
+    /// Квантование стика в 8-way: доминантная ось выше порога; диагональ
+    /// отдаёт одну клавишу (доминантную) — простое поведение без циклов.
+    fn stick_dir(x: f32, y: f32) -> Option<UiNavKey> {
+        if x.abs() < THRESHOLD && y.abs() < THRESHOLD {
+            return None;
+        }
+        Some(if x.abs() >= y.abs() {
+            if x > 0.0 {
+                UiNavKey::ArrowRight
+            } else {
+                UiNavKey::ArrowLeft
+            }
+        // gilrs: +Y стика — вниз (как у геймпадов).
+        } else if y > 0.0 {
+            UiNavKey::ArrowDown
+        } else {
+            UiNavKey::ArrowUp
+        })
+    }
+
+    /// Состояние повтора стика: смена направления — немедленный «выстрел»,
+    /// удержание — повторы по таймеру, провал в мёртвую зону — сброс.
+    pub(super) struct PadStick {
+        held: Option<UiNavKey>,
+        next_repeat: Instant,
+    }
+
+    impl PadStick {
+        pub(super) fn new() -> Self {
+            Self {
+                held: None,
+                next_repeat: Instant::now(),
+            }
+        }
+
+        /// Some — навигация к этому вызову; None — тишина/мёртвая зона.
+        pub(super) fn feed(&mut self, x: f32, y: f32, now: Instant) -> Option<UiNavKey> {
+            match stick_dir(x, y) {
+                Some(d) if self.held != Some(d) => {
+                    self.held = Some(d);
+                    self.next_repeat = now + REPEAT_DELAY;
+                    Some(d)
+                }
+                Some(d) if now >= self.next_repeat => {
+                    self.next_repeat = now + REPEAT_RATE;
+                    Some(d)
+                }
+                Some(_) => None,
+                None => {
+                    self.held = None;
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// Маппинг физических клавиш на клавиши навигации UI (Этап 4.4): раскладка
 /// не важна (PhysicalKey, как у игрового ввода); Shift+Tab — назад.
 fn ui_nav_key(physical: &PhysicalKey, shift: bool) -> Option<graphon_ui::UiNavKey> {
@@ -1850,7 +1987,7 @@ fn ui_nav_key(physical: &PhysicalKey, shift: bool) -> Option<graphon_ui::UiNavKe
     let PhysicalKey::Code(code) = physical else {
         return None;
     };
-    Some(match code {
+        Some(match code {
         KeyCode::Tab => {
             if shift {
                 graphon_ui::UiNavKey::BackTab
@@ -1866,4 +2003,49 @@ fn ui_nav_key(physical: &PhysicalKey, shift: bool) -> Option<graphon_ui::UiNavKe
         KeyCode::Space => graphon_ui::UiNavKey::Space,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod pad_nav_tests {
+    use super::pad_nav::*;
+    use graphon_ui::UiNavKey as K;
+
+    /// DPad — стрелки, South — Enter; прочие кнопки (East/Start/триггеры) —
+    /// не навигация (конвенции игры, 4.9).
+    #[test]
+    fn pad_button_maps_to_nav_keys() {
+        assert_eq!(pad_button_nav(gilrs::Button::DPadUp), Some(K::ArrowUp));
+        assert_eq!(pad_button_nav(gilrs::Button::DPadDown), Some(K::ArrowDown));
+        assert_eq!(pad_button_nav(gilrs::Button::DPadLeft), Some(K::ArrowLeft));
+        assert_eq!(pad_button_nav(gilrs::Button::DPadRight), Some(K::ArrowRight));
+        assert_eq!(pad_button_nav(gilrs::Button::South), Some(K::Enter));
+        assert_eq!(pad_button_nav(gilrs::Button::East), None);
+        assert_eq!(pad_button_nav(gilrs::Button::Start), None);
+        assert_eq!(pad_button_nav(gilrs::Button::LeftTrigger), None);
+    }
+
+    /// Стик: порог 0.5, доминантная ось; +Y — вниз (конвенция геймпадов);
+    /// мёртвая зона молчит.
+    #[test]
+    fn stick_quantizes_dominant_axis() {
+        let mut s = PadStick::new();
+        let t0 = std::time::Instant::now();
+        assert_eq!(s.feed(0.0, 0.0, t0), None, "центр — тишина");
+        assert_eq!(s.feed(0.4, 0.0, t0), None, "ниже порога — тишина");
+        assert_eq!(s.feed(0.6, 0.0, t0), Some(K::ArrowRight));
+        assert_eq!(s.feed(0.6, -0.9, t0), Some(K::ArrowUp), "смена направления — сразу");
+        // Удержание: до задержки повтора — тишина.
+        assert_eq!(s.feed(0.6, -0.9, t0 + std::time::Duration::from_millis(100)), None);
+        // После задержки — повтор, далее по периоду.
+        let t1 = t0 + std::time::Duration::from_millis(420);
+        assert_eq!(s.feed(0.6, -0.9, t1), Some(K::ArrowUp));
+        assert_eq!(s.feed(0.6, -0.9, t1 + std::time::Duration::from_millis(60)), None);
+        assert_eq!(
+            s.feed(0.6, -0.9, t1 + std::time::Duration::from_millis(130)),
+            Some(K::ArrowUp)
+        );
+        // Провал в мёртвую зону сбрасывает удержание.
+        assert_eq!(s.feed(0.0, 0.0, t1 + std::time::Duration::from_millis(200)), None);
+        assert_eq!(s.feed(0.0, 0.8, t1 + std::time::Duration::from_millis(210)), Some(K::ArrowDown));
+    }
 }

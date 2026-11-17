@@ -15,6 +15,9 @@ egui-wgpu = "0.36.2"
 egui-winit = "0.36.2"
 env_logger = "0.11.11"
 exr = "1.73"
+# Геймпад-навигация UI (Этап 4.9): gilrs → UiNavKey. Полный инпут-стек
+# (оси в InputState, триггеры, rumble) — отдельной задачей.
+gilrs = "0.11"
 # Декод .hdr (Radiance RGBE) для неба: default-features off — только кодек
 # hdr; сам image уже в дереве через exr, новых зависимостей не добавляет.
 image = { version = "0.25", default-features = false, features = ["hdr"] }
