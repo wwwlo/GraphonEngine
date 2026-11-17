@@ -140,7 +140,7 @@ GameAndUi — UI играет параллельно без поглощения
 (+keyboard_focus_click_reaches_graph: Tab→Enter → EV_UI_CLICK → граф
 меняет label — путь событий идентичен мыши).
 
-## Этап 4 — волна 4.5: loop/ping-pong анимаций (СДЕЛАН 11-17, не закоммичено)
+## Этап 4 — волна 4.5: loop/ping-pong анимаций (СДЕЛАН 11-17, закоммичено 7211dff)
 
 `UiAnim.mode: AnimPlayMode` (once — дефолт, не пишется; loop; ping_pong —
 snake_case serde). Тик: loop — часы по модулю duration, ping_pong —
@@ -150,6 +150,21 @@ snake_case serde). Тик: loop — часы по модулю duration, ping_po
 
 Тесты: graphon_ui 22 (+ui_anim_play_modes — YAML mode, фазы loop 1.4→0.4,
 ping_pong 1.5→0.5/2.5→0.5, once прежний зажим). app 1090 не изменился.
+
+## Этап 4 — волна 4.6: easing + события по оси анимаций (СДЕЛАН 11-17, не закоммичено)
+
+Easing на ключах (`ease:` на сегмент к следующему ключу; linear дефолт не
+пишется; ease_in/ease_out — квадратичные, ease_in_out — smoothstep, step —
+дискретный переход). События оси: `events: [{t, name}]` в UiAnim — в момент
+прохода уходят в шину .geb как EV_UI_ANIM_EVENT (data.path = имя события,
+data.value = имя анимации; «При событии» ловит по имени, target = сущность
+канваса). Стрельба по фазам: loop — каждый цикл, ping_pong — на обоих
+проходах (пересечение offset + k·period ∈ тику).
+
+Тесты: graphon_ui 24 (+ui_anim_easing_shapes_interpolation: ease_out выше
+линейной, step держит ключ; +ui_anim_events_fire_on_axis: once/loop/
+ping_pong стрельба), app 1091 (+ui_anim_event_reaches_graph: ось → шина →
+«При событии» → смена label).
 
 ## Этап 3 — компонент Canvas на сущности (СДЕЛАН 11-17, закоммичено 0728e01)
 

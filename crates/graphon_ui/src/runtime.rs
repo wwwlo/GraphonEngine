@@ -26,6 +26,9 @@ pub enum UiEventKind {
     Hover,
     /// Отпускание ЛКМ над тем же элементом, что и нажатие.
     Click,
+    /// Событие по оси анимации (Этап 4.6): path — имя события,
+    /// value — имя анимации.
+    AnimEvent,
 }
 
 /// Типизированное значение свойства (app конвертирует BgValue ↔ UiValue).
@@ -301,7 +304,9 @@ impl UiRuntime {
         }
     }
 
-    /// Тик UI-анимаций: двигает часы, сэмплирует ключи и пишет свойства.
+    /// Тик UI-анимаций: двигает часы, сэмплирует ключи и пишет свойства;
+    /// события по оси (Этап 4.6) пересекшие интервал тика уходят в events
+    /// (UiEventKind::AnimEvent, path = имя события, value = имя анимации).
     /// Режимы (Этап 4.5): once — снятие с активных по концу; loop — часы
     /// по модулю duration; ping_pong — треугольная волна туда-обратно.
     pub fn tick_anims(&mut self, dt: f32) {
@@ -310,10 +315,18 @@ impl UiRuntime {
         }
         let running = std::mem::take(&mut self.active_anims);
         for mut active in running {
+            let t0 = active.time;
             active.time += dt;
-            let (name, duration, tracks, mode) = {
+            let t1 = active.time;
+            let (name, duration, tracks, mode, anim_events) = {
                 let a = &self.doc.animations[active.anim];
-                (a.name.clone(), a.duration, a.tracks.clone(), a.mode)
+                (
+                    a.name.clone(),
+                    a.duration,
+                    a.tracks.clone(),
+                    a.mode,
+                    a.events.clone(),
+                )
             };
             // Фаза сэмпла: t ∈ [0, duration] (для ping_pong — в обратную сторону).
             let dur = duration.max(1e-6);
@@ -335,6 +348,15 @@ impl UiRuntime {
                 };
                 if let Err(e) = self.set_property(&track.path, value) {
                     self.warn_once("anim-track", &format!("анимация «{name}»: {e}"));
+                }
+            }
+            for ev in &anim_events {
+                if anim_event_crossed(ev.t, t0, t1, dur, mode) {
+                    self.events.push(UiEvent {
+                        kind: UiEventKind::AnimEvent,
+                        path: ev.name.clone(),
+                        value: Some(name.clone()),
+                    });
                 }
             }
             let done = active.time >= dur;
@@ -538,9 +560,9 @@ fn button_label(e: &UiElement) -> Option<String> {
     })
 }
 
-/// Сэмпл трека в момент t (Этап 4.3): зажим крайними ключами, линейная
-/// интерполяция между соседями (F32 и Color по компонентам). Ключей < 1 —
-/// None.
+/// Сэмпл трека в момент t (Этап 4.3/4.6): зажим крайними ключами,
+/// интерполяция между соседями по easing ключа (F32 и Color по компонентам;
+/// step — дискретный переход на следующем ключе). Ключей < 1 — None.
 fn sample_track(track: &AnimTrack, t: f32) -> Option<UiValue> {
     let keys = &track.keys;
     let first = keys.first()?;
@@ -556,11 +578,57 @@ fn sample_track(track: &AnimTrack, t: f32) -> Option<UiValue> {
         if t <= next.t {
             let span = next.t - prev.t;
             let f = if span > 1e-6 { (t - prev.t) / span } else { 1.0 };
+            let f = apply_ease(prev.ease, f);
             return Some(lerp_value(prev.value, next.value, f));
         }
         prev = next;
     }
     Some(key_value(last.value))
+}
+
+/// Easing-функция (Этап 4.6): квадратичные + smoothstep; step — 0 до
+/// конца сегмента (дискретный переход).
+fn apply_ease(ease: AnimEase, f: f32) -> f32 {
+    match ease {
+        AnimEase::Linear => f,
+        AnimEase::EaseIn => f * f,
+        AnimEase::EaseOut => 1.0 - (1.0 - f) * (1.0 - f),
+        AnimEase::EaseInOut => {
+            // smoothstep
+            f * f * (3.0 - 2.0 * f)
+        }
+        AnimEase::Step => 0.0,
+    }
+}
+
+/// Прошло ли событие оси (время e_t) интервал тика [t0, t1) с учётом
+/// режима (Этап 4.6): once — прямое пересечение; loop — период duration;
+/// ping_pong — период 2·duration, событие стреляет на прямом проходе
+/// (e_t) и на обратном (2d − e_t).
+fn anim_event_crossed(e_t: f32, t0: f32, t1: f32, dur: f32, mode: AnimPlayMode) -> bool {
+    if t1 <= t0 {
+        return false;
+    }
+    let hits = |offset: f32, period: f32| -> bool {
+        // offset + k·period ∈ [t0, t1)
+        let k0 = ((t0 - offset) / period).ceil();
+        for k in [k0, k0 + 1.0] {
+            let t = offset + k * period;
+            if t >= t0 && t < t1 {
+                return true;
+            }
+        }
+        false
+    };
+    match mode {
+        AnimPlayMode::Once => e_t >= t0 && e_t < t1,
+        AnimPlayMode::Loop => hits(e_t, dur),
+        AnimPlayMode::PingPong => {
+            hits(e_t, dur * 2.0)
+                || (dur - e_t).abs() > 1e-6 && hits(dur * 2.0 - e_t, dur * 2.0)
+                || (dur - e_t).abs() > 1e-6 && hits(e_t + dur, dur * 2.0)
+        }
+    }
 }
 
 fn key_value(v: AnimValue) -> UiValue {

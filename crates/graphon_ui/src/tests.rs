@@ -645,3 +645,133 @@ animations:
     );
     rt.play_anim("spin").unwrap();
 }
+
+/// Easing сегментов (Этап 4.6): ease_out выше линейной в начале сегмента,
+/// step держит значение прежнего ключа до следующего.
+#[test]
+fn ui_anim_easing_shapes_interpolation() {
+    let gui = r#"
+version: 1
+elements:
+  - name: bar
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 40] }
+    components:
+      - progress_bar: { value: 0.0 }
+animations:
+  - name: out
+    duration: 1.0
+    tracks:
+      - path: bar.progress_bar.value
+        keys:
+          - { t: 0.0, value: 0.0, ease: ease_out }
+          - { t: 1.0, value: 1.0 }
+  - name: steps
+    duration: 1.0
+    tracks:
+      - path: bar.progress_bar.value
+        keys:
+          - { t: 0.0, value: 0.0, ease: step }
+          - { t: 1.0, value: 1.0 }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    assert_eq!(
+        doc.animations[0].tracks[0].keys[0].ease,
+        crate::AnimEase::EaseOut
+    );
+    let mut rt = runtime_with_font(doc);
+    let read = |rt: &UiRuntime| -> f32 {
+        match rt.get_property("bar.progress_bar.value") {
+            Ok(crate::UiValue::F32(v)) => v,
+            other => panic!("value: {other:?}"),
+        }
+    };
+    rt.play_anim("out").unwrap();
+    rt.tick_anims(0.25);
+    let v = read(&rt);
+    assert!(
+        v > 0.4 && v < 0.45,
+        "ease_out на четверти сегмента далеко впереди линейной: {v}"
+    );
+    rt.stop_anim("out");
+    rt.play_anim("steps").unwrap();
+    rt.tick_anims(0.9);
+    assert_eq!(
+        read(&rt),
+        0.0,
+        "step держит прежний ключ до следующего"
+    );
+    rt.tick_anims(0.2); // за t=1.0
+    assert_eq!(read(&rt), 1.0, "после ключа — новое значение");
+}
+
+/// События по оси анимации (Этап 4.6): once стреляет при проходе времени,
+/// loop — каждый цикл, ping_pong — на обратном проходе тоже. Событие —
+/// UiEventKind::AnimEvent, path = имя события, value = имя анимации.
+#[test]
+fn ui_anim_events_fire_on_axis() {
+    let gui = r#"
+version: 1
+elements:
+  - name: bar
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 40] }
+    components:
+      - progress_bar: { value: 0.0 }
+animations:
+  - name: once_anim
+    duration: 1.0
+    events: [{ t: 0.5, name: "hit" }]
+    tracks:
+      - path: bar.progress_bar.value
+        keys: [{ t: 0.0, value: 0.0 }, { t: 1.0, value: 1.0 }]
+  - name: loop_anim
+    duration: 1.0
+    mode: loop
+    events: [{ t: 0.5, name: "tick" }]
+    tracks:
+      - path: bar.progress_bar.value
+        keys: [{ t: 0.0, value: 0.0 }, { t: 1.0, value: 1.0 }]
+  - name: pp_anim
+    duration: 1.0
+    mode: ping_pong
+    events: [{ t: 0.5, name: "swing" }]
+    tracks:
+      - path: bar.progress_bar.value
+        keys: [{ t: 0.0, value: 0.0 }, { t: 1.0, value: 1.0 }]
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    let mut rt = runtime_with_font(doc);
+
+    // once: событие на t=0.5 — один раз.
+    rt.play_anim("once_anim").unwrap();
+    rt.tick_anims(0.4);
+    assert!(rt.take_events().is_empty(), "до t=0.5 — тишина");
+    rt.tick_anims(0.2); // 0.4 → 0.6 — проход
+    let ev = rt.take_events();
+    assert_eq!(ev.len(), 1, "одно событие за проход: {ev:?}");
+    assert_eq!(ev[0].kind, UiEventKind::AnimEvent);
+    assert_eq!(ev[0].path, "hit");
+    assert_eq!(ev[0].value.as_deref(), Some("once_anim"));
+    rt.tick_anims(0.5);
+    assert!(
+        rt.take_events().is_empty(),
+        "once — событие не повторяется"
+    );
+
+    // loop: каждый цикл. 1.4 → 1.6 — проход 0.5 второго круга.
+    rt.play_anim("loop_anim").unwrap();
+    rt.tick_anims(1.6);
+    let ev = rt.take_events();
+    assert!(
+        ev.iter().any(|e| e.path == "tick"),
+        "loop стреляет каждый цикл: {ev:?}"
+    );
+
+    // ping_pong: на обратном проходе тоже (t=1.5 — фаза 0.5 в обратную).
+    rt.play_anim("pp_anim").unwrap();
+    rt.tick_anims(1.5);
+    let ev = rt.take_events();
+    assert!(
+        ev.iter().any(|e| e.path == "swing"),
+        "ping_pong стреляет на обратном проходе: {ev:?}"
+    );
+}

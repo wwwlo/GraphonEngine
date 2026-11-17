@@ -1622,6 +1622,10 @@ impl World {
                 let name = match ev.kind {
                     graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
                     graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
+                    // Событие оси анимации (Этап 4.6): path — имя события.
+                    graphon_ui::UiEventKind::AnimEvent => {
+                        graphon_behavior::EV_UI_ANIM_EVENT
+                    }
                 };
                 let (target, path) = match ev.path.split_once('/') {
                     Some((head, rest)) if head.starts_with('#') => {

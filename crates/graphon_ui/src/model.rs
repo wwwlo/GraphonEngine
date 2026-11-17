@@ -186,11 +186,41 @@ pub enum AnimValue {
     Color([f32; 4]),
 }
 
+/// Easing сегмента между ключами (Этап 4.6): как именно интерполируется
+/// значение от этого ключа к следующему. Linear — дефолт, не пишется.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimEase {
+    #[default]
+    Linear,
+    /// Квадратичный разгон.
+    EaseIn,
+    /// Квадратичное торможение.
+    EaseOut,
+    /// Разгон + торможение (smoothstep).
+    EaseInOut,
+    /// Дискретный переход к следующему ключу на его t.
+    Step,
+}
+
 /// Ключ трека: время от старта анимации (с) и значение.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimKey {
     pub t: f32,
     pub value: AnimValue,
+    /// Easing сегмента к СЛЕДУЮЩЕМУ ключу (Этап 4.6). Linear — дефолт.
+    #[serde(default)]
+    pub ease: AnimEase,
+}
+
+/// Событие анимации (Этап 4.6): именованная метка на временной оси —
+/// в момент прохода уходит в шину .geb как EV_UI_ANIM_EVENT (data.path =
+/// имя события). В loop стреляет каждый цикл, в ping_pong — на обоих
+/// проходах.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimKeyEvent {
+    pub t: f32,
+    pub name: String,
 }
 
 /// Трек: путь свойства («элемент.компонент.поле») + отсортированные ключи.
@@ -214,8 +244,8 @@ pub enum AnimPlayMode {
 }
 
 /// UI-анимация: именованный набор треков с длительностью. Проигрывание —
-/// см. UiRuntime::play_anim/tick_anims; линейная интерполяция между ключами,
-/// зажим крайними.
+/// см. UiRuntime::play_anim/tick_anims; интерполяция по easing ключей
+/// (дефолт линейная), зажим крайними.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiAnim {
     pub name: String,
@@ -223,6 +253,9 @@ pub struct UiAnim {
     pub duration: f32,
     #[serde(default)]
     pub tracks: Vec<AnimTrack>,
+    /// События по временной оси (Этап 4.6) — см. AnimKeyEvent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<AnimKeyEvent>,
     /// Режим проигрывания (Этап 4.5): once — снять с активных по концу.
     #[serde(default)]
     pub mode: AnimPlayMode,

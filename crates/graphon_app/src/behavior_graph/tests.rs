@@ -5870,3 +5870,98 @@ elements:
         "клик с клавиатуры дошёл до графа через шину"
     );
 }
+
+/// События оси UI-анимации (Этап 4.6) сквозняком: анимация канваса со
+/// `events: [{t, name}]` стреляет EV_UI_ANIM_EVENT в шину — «При событии»
+/// на сущности ловит по имени и меняет label.
+#[test]
+fn ui_anim_event_reaches_graph() {
+    let gui = r#"
+version: 1
+elements:
+  - name: bar
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 40] }
+    components:
+      - progress_bar: { value: 0.0 }
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 60, 200, 90] }
+    components:
+      - text: { value: "до" }
+animations:
+  - name: fill
+    duration: 1.0
+    events: [{ t: 0.5, name: "half" }]
+    tracks:
+      - path: bar.progress_bar.value
+        keys: [{ t: 0.0, value: 0.0 }, { t: 1.0, value: 1.0 }]
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/anim_ev.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+    });
+    world.apply_ui_source_str("ui/anim_ev.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("событие оси");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-event".into(),
+            params: std::collections::BTreeMap::from([(
+                "event".to_string(),
+                BgParamValue::Str("ui-anim-event".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [320.0, 0.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("половина".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 4,
+            pos: [0.0, 160.0],
+            kind: "on-start".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+        BgNode {
+            id: 5,
+            pos: [160.0, 160.0],
+            kind: "ui-play-anim".into(),
+            params: std::collections::BTreeMap::from([(
+                "anim".to_string(),
+                BgParamValue::Str("fill".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(4, 0, 5, 0)];
+    attach_graph(&mut world, obj_id, &g);
+
+    // Тик графов стартует анимацию; update(0.6) пересекает ось на t=0.5.
+    world.play_bg_tick(1.0 / 60.0);
+    world.update(0.6);
+    world.play_bg_tick(1.0 / 60.0);
+
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert_eq!(
+        rt.get_property(&format!("#{obj_id}/label.text.value")),
+        Ok(graphon_ui::UiValue::Str("половина".into())),
+        "EV_UI_ANIM_EVENT дошёл до графа через шину"
+    );
+}

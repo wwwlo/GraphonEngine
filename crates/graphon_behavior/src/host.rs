@@ -26,6 +26,9 @@ pub const EV_MACHINE_MARKER: &str = "machine-marker";
 pub const EV_UI_CLICK: &str = "ui-click";
 /// Наведение указателя на интерактивный элемент UI (data: path).
 pub const EV_UI_HOVER: &str = "ui-hover";
+/// Событие по временной оси UI-анимации (Этап 4.6): data.path — имя
+/// события из `events:` анимации, data.value — имя анимации.
+pub const EV_UI_ANIM_EVENT: &str = "ui-anim-event";
 
 /// Событие кадра в терминах ядра — обобщённое: имя + отправитель +
 /// адресат + карта значений. Домен — в имени и ключах карты (конвенция
