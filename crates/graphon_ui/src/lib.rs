@@ -23,7 +23,7 @@ pub use batch::{RenderBatch, RenderFrame, UiVertex};
 pub use layout::{ElementLayout, LayoutResult, UiRect};
 pub use model::*;
 pub use render::{rasterize, UiView};
-pub use runtime::{UiEvent, UiEventKind, UiRuntime, UiValue};
+pub use runtime::{UiEvent, UiEventKind, UiNavKey, UiRuntime, UiValue};
 pub use text::CosmicFonts;
 
 #[cfg(test)]

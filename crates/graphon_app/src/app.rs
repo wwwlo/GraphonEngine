@@ -1371,6 +1371,32 @@ impl ApplicationHandler for App {
                 // важна), из хоткеев живут только Esc/F1/F5. Редакторские
                 // Ctrl-команды и пауза по Space мимо — Ctrl это приседание.
                 if self.world.playing {
+                    // Клавиатурная навигация UI (Этап 4.4, docs/ui.md):
+                    // Tab/стрелки двигают фокус по кнопкам, Enter/Space
+                    // активируют. Режим Ui — навигация съедается целиком
+                    // (игра ввода не видит); GameAndUi — UI играет параллельно
+                    // без поглощения, а активация без фокуса не съедает
+                    // пробел (он — клавиша игры).
+                    if pressed {
+                        if let Some(nav) = ui_nav_key(&physical_key, self.mods.shift_key()) {
+                            let mut ui = self.world.ui.borrow_mut();
+                            if let Some(rt) = ui.as_mut() {
+                                let activate = matches!(
+                                    nav,
+                                    graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
+                                );
+                                if !(activate && !rt.has_focus()) {
+                                    rt.on_key(nav);
+                                    if self.world.ui_input_mode
+                                        == crate::world::UiInputMode::Ui
+                                    {
+                                        drop(ui);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     self.play_key(pressed, physical_key, &key);
                     return;
                 }
@@ -1815,4 +1841,29 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
+}
+
+/// Маппинг физических клавиш на клавиши навигации UI (Этап 4.4): раскладка
+/// не важна (PhysicalKey, как у игрового ввода); Shift+Tab — назад.
+fn ui_nav_key(physical: &PhysicalKey, shift: bool) -> Option<graphon_ui::UiNavKey> {
+    use winit::keyboard::KeyCode;
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
+    Some(match code {
+        KeyCode::Tab => {
+            if shift {
+                graphon_ui::UiNavKey::BackTab
+            } else {
+                graphon_ui::UiNavKey::Tab
+            }
+        }
+        KeyCode::ArrowDown => graphon_ui::UiNavKey::ArrowDown,
+        KeyCode::ArrowUp => graphon_ui::UiNavKey::ArrowUp,
+        KeyCode::ArrowLeft => graphon_ui::UiNavKey::ArrowLeft,
+        KeyCode::ArrowRight => graphon_ui::UiNavKey::ArrowRight,
+        KeyCode::Enter | KeyCode::NumpadEnter => graphon_ui::UiNavKey::Enter,
+        KeyCode::Space => graphon_ui::UiNavKey::Space,
+        _ => return None,
+    })
 }

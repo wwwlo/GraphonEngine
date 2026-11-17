@@ -37,6 +37,20 @@ pub enum UiValue {
     Color([f32; 4]),
 }
 
+/// Клавиши навигации фокусом (Этап 4.4). Хост маппит физические клавиши/
+/// геймпад-кнопки на этот enum; ядро не знает раскладок.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiNavKey {
+    Tab,
+    BackTab,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Enter,
+    Space,
+}
+
 pub struct UiRuntime {
     doc: UiDocument,
     fonts: CosmicFonts,
@@ -45,6 +59,9 @@ pub struct UiRuntime {
     laid: Option<LayoutResult>,
     hover: Option<usize>,
     pressed: Option<usize>,
+    /// Фокус клавиатурной навигации (Этап 4.4) — индекс кнопки; мышь его
+    /// снимает (движение указателя) — hover важнее фокуса.
+    focus: Option<usize>,
     events: Vec<UiEvent>,
     /// Играющие UI-анимации (Этап 4.3): индекс в doc.animations + время.
     active_anims: Vec<ActiveAnim>,
@@ -70,6 +87,7 @@ impl UiRuntime {
             laid: None,
             hover: None,
             pressed: None,
+            focus: None,
             events: Vec::new(),
             active_anims: Vec::new(),
             warned: HashMap::new(),
@@ -136,6 +154,11 @@ impl UiRuntime {
         let hit = self.hit([x, y]);
         if hit != self.hover {
             self.hover = hit;
+            // Мышь важнее клавиатурного фокуса: указатель ушёл с кнопки —
+            // фокус снимается (иначе две кнопки подсвечены).
+            if hit.is_some() {
+                self.focus = None;
+            }
             if let Some(i) = hit {
                 self.events.push(UiEvent {
                     kind: UiEventKind::Hover,
@@ -165,6 +188,80 @@ impl UiRuntime {
                 });
             }
             self.pressed = None;
+        }
+    }
+
+    /// Клавиатурная навигация фокусом (Этап 4.4; основа геймпад-навигации):
+    /// Tab/стрелки двигают фокус по видимым кнопкам (порядок вектора =
+    /// порядок табуляции), Enter/Space активируют (событие Click). Мышь
+    /// сохраняет приоритет: движение указателя снимает фокус. Возвращает
+    /// true, если клавиша съедена UI.
+    pub fn on_key(&mut self, key: UiNavKey) -> bool {
+        self.ensure_layout();
+        match key {
+            UiNavKey::Tab | UiNavKey::ArrowDown | UiNavKey::ArrowRight => {
+                self.move_focus(1);
+                true
+            }
+            UiNavKey::BackTab | UiNavKey::ArrowUp | UiNavKey::ArrowLeft => {
+                self.move_focus(-1);
+                true
+            }
+            UiNavKey::Enter | UiNavKey::Space => {
+                if let Some(i) = self.focus {
+                    self.events.push(UiEvent {
+                        kind: UiEventKind::Click,
+                        path: self.doc.elements[i].name.clone(),
+                        value: button_label(&self.doc.elements[i]),
+                    });
+                }
+                true
+            }
+        }
+    }
+
+    /// Есть ли фокус (кнопка подсвечена клавиатурой) — хост решает,
+    /// активировать ли Enter/Space: без фокуса пробел остаётся игре.
+    pub fn has_focus(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    /// Есть ли фокусируемые (Button) элементы — хост решает, маршрутизировать
+    /// ли клавиатуру в UI (в режиме GameAndUi не отбираем клавиши у игры,
+    /// если табулировать нечего).
+    pub fn has_focusable(&mut self) -> bool {
+        self.ensure_layout();
+        self.doc.elements.iter().enumerate().any(|(i, e)| {
+            e.visible && is_button(&self.doc.elements[i])
+        })
+    }
+
+    /// Следующая/предыдущая видимая кнопка по порядку документа (цикл).
+    fn move_focus(&mut self, dir: isize) {
+        let count = self.doc.elements.len();
+        if count == 0 {
+            return;
+        }
+        let start = match self.focus {
+            Some(i) => i as isize,
+            None => {
+                // С нуля фокус идёт на первую (dir=1) или последнюю (dir=-1).
+                if dir > 0 {
+                    -1
+                } else {
+                    count as isize
+                }
+            }
+        };
+        let mut idx = start;
+        for _ in 0..count {
+            idx = (idx + dir).rem_euclid(count as isize);
+            let i = idx as usize;
+            let e = &self.doc.elements[i];
+            if e.visible && is_button(e) {
+                self.focus = Some(i);
+                return;
+            }
         }
     }
 
@@ -494,7 +591,7 @@ fn emit_component(
         Component::Button(b) => {
             let color = match hover_state(rt, el) {
                 HoverState::Pressed => b.pressed,
-                HoverState::Hovered => b.hover,
+                HoverState::Hovered | HoverState::Focused => b.hover,
                 HoverState::None => b.normal,
             };
             builder.push(rect, white, color, clip);
@@ -523,6 +620,14 @@ enum HoverState {
     None,
     Hovered,
     Pressed,
+    /// Фокус клавиатурной навигации (Этап 4.4) — подсветка как hover.
+    Focused,
+}
+
+fn is_button(e: &UiElement) -> bool {
+    e.components
+        .iter()
+        .any(|c| matches!(c, Component::Button(_)))
 }
 
 fn hover_state(rt: &UiRuntime, el: &UiElement) -> HoverState {
@@ -536,6 +641,8 @@ fn hover_state(rt: &UiRuntime, el: &UiElement) -> HoverState {
         HoverState::Pressed
     } else if rt.hover == Some(i) {
         HoverState::Hovered
+    } else if rt.focus == Some(i) {
+        HoverState::Focused
     } else {
         HoverState::None
     }

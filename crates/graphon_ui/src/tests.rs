@@ -513,3 +513,58 @@ animations:
         "сэмпл по префиксному пути"
     );
 }
+
+/// Клавиатурная навигация фокусом (Этап 4.4): Tab/стрелки двигают фокус
+/// по кнопкам (цикл по порядку документа), Enter/Space активируют
+/// (событие Click), мышь снимает фокус.
+#[test]
+fn keyboard_focus_navigates_and_activates() {
+    let mut rt = runtime_with_font(doc_vbox());
+    // Две кнопки в документ (после VBox-корня и точечных a/b).
+    rt.doc_mut().add_element(None, "ok");
+    rt.doc_mut().add_element(None, "cancel");
+    for el in rt.doc_mut().elements.iter_mut() {
+        if el.name == "ok" || el.name == "cancel" {
+            el.components.push(Component::Button(Button::default()));
+        }
+    }
+    rt.set_viewport([800.0, 600.0]);
+
+    // Первая Tab — фокус на первой кнопке по порядку документа.
+    assert!(rt.on_key(crate::UiNavKey::Tab));
+    rt.on_key(crate::UiNavKey::Enter);
+    let ev = rt.take_events();
+    assert!(
+        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "ok"),
+        "Enter на фокусе — Click по первой кнопке: {ev:?}"
+    );
+    // Следующая Tab — вторая кнопка; BackTab — обратно (цикл).
+    rt.on_key(crate::UiNavKey::Tab);
+    rt.on_key(crate::UiNavKey::Space);
+    let ev = rt.take_events();
+    assert!(
+        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "cancel"),
+        "Space активирует вторую кнопку: {ev:?}"
+    );
+    rt.on_key(crate::UiNavKey::BackTab);
+    rt.on_key(crate::UiNavKey::Enter);
+    let ev = rt.take_events();
+    assert!(
+        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "ok"),
+        "BackTab вернул фокус на первую: {ev:?}"
+    );
+    // Стрелки тоже двигают; мышь снимает фокус (hover важнее).
+    rt.on_key(crate::UiNavKey::ArrowRight);
+    assert!(rt.has_focus());
+    rt.on_mouse_move(1.0, 1.0);
+    assert!(!rt.has_focus(), "движение мыши сняло фокус");
+    // Enter без фокуса — Click не создаётся (hover-событие мыши тут ни при чём).
+    rt.take_events();
+    rt.on_key(crate::UiNavKey::Enter);
+    let ev = rt.take_events();
+    assert!(
+        !ev.iter().any(|e| e.kind == UiEventKind::Click),
+        "активация без фокуса молчит: {ev:?}"
+    );
+    assert!(rt.has_focusable());
+}
