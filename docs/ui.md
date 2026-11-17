@@ -123,7 +123,7 @@ World::update (те же часы, что у аниматоров; пауза з
 (+ui_anim_plays_from_graph: OnStart → ui-play-anim → update(0.5) середина
 трека → update(0.6) финал).
 
-## Этап 4 — волна 4.4: клавиатурная навигация фокусом (СДЕЛАН 11-17, не закоммичено)
+## Этап 4 — волна 4.4: клавиатурная навигация фокусом (СДЕЛАН 11-17, закоммичено fc0b649)
 
 Основа геймпад-навигации (геймпад маппится на те же UiNavKey, когда
 появится ввод геймпада). Ядро: `UiRuntime::focus` + `on_key(UiNavKey)` —
@@ -139,6 +139,17 @@ GameAndUi — UI играет параллельно без поглощения
 Тесты: graphon_ui 21 (+keyboard_focus_navigates_and_activates), app 1090
 (+keyboard_focus_click_reaches_graph: Tab→Enter → EV_UI_CLICK → граф
 меняет label — путь событий идентичен мыши).
+
+## Этап 4 — волна 4.5: loop/ping-pong анимаций (СДЕЛАН 11-17, не закоммичено)
+
+`UiAnim.mode: AnimPlayMode` (once — дефолт, не пишется; loop; ping_pong —
+snake_case serde). Тик: loop — часы по модулю duration, ping_pong —
+треугольная волна (cycle % 2d, вторая половина развёрнута). Циклические
+анимации не снимаются с активных сами — только stop/rebuild (stop_play).
+Сэмпл-фаза всегда в [0, duration] — ключи зажимаются как раньше.
+
+Тесты: graphon_ui 22 (+ui_anim_play_modes — YAML mode, фазы loop 1.4→0.4,
+ping_pong 1.5→0.5/2.5→0.5, once прежний зажим). app 1090 не изменился.
 
 ## Этап 3 — компонент Canvas на сущности (СДЕЛАН 11-17, закоммичено 0728e01)
 

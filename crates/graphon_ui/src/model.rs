@@ -201,9 +201,21 @@ pub struct AnimTrack {
     pub keys: Vec<AnimKey>,
 }
 
+/// Режим проигрывания UI-анимации (Этап 4.5): однократно, по кругу
+/// (спиннеры/мигание) или туда-обратно (пульсация). Once — дефолт и не
+/// пишется в файл (сцены волн 4.3 без mode читаются как раньше).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimPlayMode {
+    #[default]
+    Once,
+    Loop,
+    PingPong,
+}
+
 /// UI-анимация: именованный набор треков с длительностью. Проигрывание —
 /// см. UiRuntime::play_anim/tick_anims; линейная интерполяция между ключами,
-/// зажим крайними. Однократная (loop — отложен).
+/// зажим крайними.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiAnim {
     pub name: String,
@@ -211,6 +223,9 @@ pub struct UiAnim {
     pub duration: f32,
     #[serde(default)]
     pub tracks: Vec<AnimTrack>,
+    /// Режим проигрывания (Этап 4.5): once — снять с активных по концу.
+    #[serde(default)]
+    pub mode: AnimPlayMode,
 }
 
 fn default_anim_duration() -> f32 {

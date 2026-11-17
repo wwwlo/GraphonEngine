@@ -568,3 +568,80 @@ fn keyboard_focus_navigates_and_activates() {
     );
     assert!(rt.has_focusable());
 }
+
+/// Режимы проигрывания (Этап 4.5): once снимается с активных, loop крутит
+/// по модулю duration, ping_pong разворачивается туда-обратно.
+#[test]
+fn ui_anim_play_modes() {
+    let gui = r#"
+version: 1
+elements:
+  - name: spinner
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 40] }
+    components:
+      - progress_bar: { value: 0.0 }
+animations:
+  - name: spin
+    duration: 1.0
+    mode: loop
+    tracks:
+      - path: spinner.progress_bar.value
+        keys: [{ t: 0.0, value: 0.0 }, { t: 1.0, value: 1.0 }]
+  - name: pulse
+    duration: 1.0
+    mode: ping_pong
+    tracks:
+      - path: spinner.progress_bar.value
+        keys: [{ t: 0.0, value: 0.0 }, { t: 1.0, value: 1.0 }]
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    assert_eq!(doc.animations[0].mode, crate::AnimPlayMode::Loop);
+    assert_eq!(doc.animations[1].mode, crate::AnimPlayMode::PingPong);
+    let mut rt = runtime_with_font(doc);
+
+    // loop: t=1.4 → фаза 0.4.
+    rt.play_anim("spin").unwrap();
+    rt.tick_anims(1.4);
+    let v = match rt.get_property("spinner.progress_bar.value") {
+        Ok(crate::UiValue::F32(v)) => v,
+        other => panic!("loop: {other:?}"),
+    };
+    assert!(
+        (v - 0.4).abs() < 1e-5,
+        "loop: время по модулю duration — фаза 0.4: {v}"
+    );
+    // Циклическая анимация осталась активной (рестарт невозможен без stop —
+    // play_anim на играющей loop просто сбрасывает время; это ок).
+    rt.stop_anim("spin");
+
+    // ping_pong: t=1.5 → обратная фаза 0.5; t=2.5 → фаза 0.5 (второй проход).
+    rt.play_anim("pulse").unwrap();
+    rt.tick_anims(1.5);
+    let v = match rt.get_property("spinner.progress_bar.value") {
+        Ok(crate::UiValue::F32(v)) => v,
+        other => panic!("pingpong 1.5: {other:?}"),
+    };
+    assert!(
+        (v - 0.5).abs() < 1e-5,
+        "ping_pong на t=1.5 разворачивается: фаза 0.5: {v}"
+    );
+    rt.tick_anims(1.0); // суммарно 2.5 → цикл 2.0 → обратный проход 0.5
+    let v = match rt.get_property("spinner.progress_bar.value") {
+        Ok(crate::UiValue::F32(v)) => v,
+        other => panic!("pingpong 2.5: {other:?}"),
+    };
+    assert!(
+        (v - 0.5).abs() < 1e-5,
+        "ping_pong на t=2.5 — второй проход, фаза 0.5: {v}"
+    );
+    // once (без mode) — прежнее поведение: финальный ключ, анимация снята.
+    rt.doc_mut().animations[0].mode = crate::AnimPlayMode::Once;
+    rt.play_anim("spin").unwrap();
+    rt.tick_anims(5.0);
+    assert_eq!(
+        rt.get_property("spinner.progress_bar.value"),
+        Ok(crate::UiValue::F32(1.0)),
+        "once — зажим финальным ключом"
+    );
+    rt.play_anim("spin").unwrap();
+}

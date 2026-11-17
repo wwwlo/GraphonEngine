@@ -302,8 +302,8 @@ impl UiRuntime {
     }
 
     /// Тик UI-анимаций: двигает часы, сэмплирует ключи и пишет свойства.
-    /// Зажим крайними ключами вне диапазона; по достижении duration
-    /// трек удаляется из активных (однократное проигрывание).
+    /// Режимы (Этап 4.5): once — снятие с активных по концу; loop — часы
+    /// по модулю duration; ping_pong — треугольная волна туда-обратно.
     pub fn tick_anims(&mut self, dt: f32) {
         if self.active_anims.is_empty() {
             return;
@@ -311,20 +311,46 @@ impl UiRuntime {
         let running = std::mem::take(&mut self.active_anims);
         for mut active in running {
             active.time += dt;
-            let (name, duration, tracks) = {
+            let (name, duration, tracks, mode) = {
                 let a = &self.doc.animations[active.anim];
-                (a.name.clone(), a.duration, a.tracks.clone())
+                (a.name.clone(), a.duration, a.tracks.clone(), a.mode)
+            };
+            // Фаза сэмпла: t ∈ [0, duration] (для ping_pong — в обратную сторону).
+            let dur = duration.max(1e-6);
+            let sample_t = match mode {
+                AnimPlayMode::Once => active.time.min(dur),
+                AnimPlayMode::Loop => active.time.rem_euclid(dur),
+                AnimPlayMode::PingPong => {
+                    let cycle = active.time.rem_euclid(dur * 2.0);
+                    if cycle <= dur {
+                        cycle
+                    } else {
+                        dur * 2.0 - cycle
+                    }
+                }
             };
             for track in &tracks {
-                let Some(value) = sample_track(track, active.time) else {
+                let Some(value) = sample_track(track, sample_t) else {
                     continue;
                 };
                 if let Err(e) = self.set_property(&track.path, value) {
                     self.warn_once("anim-track", &format!("анимация «{name}»: {e}"));
                 }
             }
-            if active.time < duration.max(1e-6) {
-                self.active_anims.push(active);
+            let done = active.time >= dur;
+            match mode {
+                AnimPlayMode::Once => {
+                    if !done {
+                        self.active_anims.push(active);
+                    }
+                }
+                AnimPlayMode::Loop | AnimPlayMode::PingPong => {
+                    // duration <= 0 не завершает циклические режимы (защита
+                    // от вырожденного деления — крутимся с минимальной фазой).
+                    if duration > 1e-6 || !done {
+                        self.active_anims.push(active);
+                    }
+                }
             }
         }
     }
