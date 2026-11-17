@@ -732,19 +732,30 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
     let _ = rt.take_events(); // события превью — не для шины
 
-    // Растр. Размер капнут по длинной стороне: без капа зум 4× давал
-    // 7680×4320 ≈ 132 МБ, и TextureHandle::set выгружал её целиком каждый
-    // кадр — выше лимита текстуры адаптера (4096–8192) был вылет.
-    // shortcut: битмап растёт до капа, дальше растягивается (мыло на
-    // экстремальном зуме); гизмо/интерактив точны — они векторные.
-    // Апгрейд — tile/clip растера по видимой области канваса.
-    const MAX_RASTER_SIDE: f32 = 4096.0;
+    // Растр — только ВИДИМОЙ области канваса в полном зуме: размер вывода
+    // ограничен rect'ом канваса (~экран), зум хоть ×32 — чёткость битмапа
+    // не падает и лимит текстуры адаптера недостижим (раньше растили весь
+    // дизайн 1920×1080·зум: зум 4× = 7680×4320 ≈ 132 МБ/кадр в set() →
+    // вылет; кап 4096 лечил вылет, но давал мыло при приближении).
     rt.set_viewport(DESIGN_RES);
     let frame = rt.bake();
-    let raster_zoom = panel.zoom.min(MAX_RASTER_SIDE / DESIGN_RES[0]);
+    let design_rect = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(DESIGN_RES[0], DESIGN_RES[1]),
+    );
+    // Видимый кусок дизайна (дизайн-координаты).
+    let vis_min = egui::Pos2::new(
+        (canvas_rect.min.x - panel.origin.x) / panel.zoom,
+        (canvas_rect.min.y - panel.origin.y) / panel.zoom,
+    );
+    let vis_max = egui::Pos2::new(
+        (canvas_rect.max.x - panel.origin.x) / panel.zoom,
+        (canvas_rect.max.y - panel.origin.y) / panel.zoom,
+    );
+    let visible = design_rect.intersect(egui::Rect::from_min_max(vis_min, vis_max));
     let size = [
-        ((DESIGN_RES[0] * raster_zoom).round() as u32).max(1),
-        ((DESIGN_RES[1] * raster_zoom).round() as u32).max(1),
+        ((visible.width() * panel.zoom).ceil() as u32).max(1),
+        ((visible.height() * panel.zoom).ceil() as u32).max(1),
     ];
     let need_new = panel.tex.as_ref().map(|t| t.1) != Some(size);
     if need_new {
@@ -759,6 +770,7 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     panel
         .raster_buf
         .resize(size[0] as usize * size[1] as usize * 4, 0);
+    // offset вида: дизайн-точка visible.min → пиксель (0,0) вывода.
     graphon_ui::rasterize(
         &frame,
         rt.atlas().image(),
@@ -766,8 +778,8 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         &mut panel.raster_buf,
         size,
         graphon_ui::UiView {
-            scale: raster_zoom,
-            offset: [0.0, 0.0],
+            scale: panel.zoom,
+            offset: [-visible.min.x * panel.zoom, -visible.min.y * panel.zoom],
         },
     );
     if let Some((tex, _)) = &panel.tex {
@@ -779,13 +791,10 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             ),
             egui::TextureOptions::LINEAR,
         );
-        // Виджет — по полному зуму (за пределами капа битмап тянется).
+        // Виджет — ровно видимый кусок дизайна.
         let img_rect = egui::Rect::from_min_size(
-            panel.origin,
-            egui::vec2(
-                DESIGN_RES[0] * panel.zoom,
-                DESIGN_RES[1] * panel.zoom,
-            ),
+            panel.origin + visible.min.to_vec2() * panel.zoom,
+            egui::vec2(size[0] as f32, size[1] as f32),
         );
         ui.painter().with_clip_rect(canvas_rect).image(
             tex.id(),
