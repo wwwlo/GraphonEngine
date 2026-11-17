@@ -355,6 +355,7 @@ mod canvas_section_guard {
         world.instances[0].canvas = Some(crate::scene::SceneCanvas {
             doc: "ui/demo.gui".into(),
             order: 0,
+            bindings: Vec::new(),
         });
         session.select_entity_slot(&world, EntitySlot::Object(0));
         let ctx = egui::Context::default();
@@ -390,11 +391,14 @@ mod canvas_section_guard {
                 })
                 .collect()
         };
-        // Док-панель: заголовок секции + строка пикера + хинт снизу.
+        // Док-панель: заголовок секции + строка пикера + хинт + блок
+        // биндингов (Этап 4.2: «+ биндинг» — нижняя опора секции).
         for needle in [
             "Игровой UI",
             "канвас",
             "события и свойства канваса адресуют эту сущность",
+            "биндинги: переменная графа → свойство",
+            "+ биндинг",
         ] {
             let texts = run(&mut world, &mut session);
             assert!(
@@ -411,7 +415,8 @@ mod canvas_section_guard {
             egui::Rect::from_min_size(egui::pos2(80.0, 40.0), egui::vec2(420.0, 1300.0)),
         );
         let _ = run(&mut world, &mut session);
-        for needle in ["канвас", "события и свойства канваса адресуют эту сущность"] {
+        for needle in ["канвас", "события и свойства канваса адресуют эту сущность"]
+        {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -427,6 +432,7 @@ mod canvas_section_guard {
             canvas: Some(crate::scene::SceneCanvas {
                 doc: "ui/demo.gui".into(),
                 order: 0,
+                bindings: Vec::new(),
             }),
             ..Default::default()
         });
@@ -451,6 +457,7 @@ mod canvas_section_guard {
             canvas: Some(crate::scene::SceneCanvas {
                 doc: "ui/demo.gui".into(),
                 order: 1,
+                bindings: Vec::new(),
             }),
         });
         for (slot, label) in [
@@ -460,7 +467,10 @@ mod canvas_section_guard {
             session.details.docked = true;
             session.select_entity_slot(&world, slot);
             let texts = run(&mut world, &mut session);
-            for needle in ["Игровой UI", "события и свойства канваса адресуют эту сущность"] {
+            for needle in [
+                "Игровой UI",
+                "события и свойства канваса адресуют эту сущность",
+            ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "{label} (док): «{needle}» пропал: {texts:?}"

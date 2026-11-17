@@ -545,6 +545,7 @@ impl World {
             ui_doc: scene.ui_doc.clone(),
             ui: std::cell::RefCell::new(None),
             ui_src: std::collections::BTreeMap::new(),
+            ui_binding_cache: std::collections::HashMap::new(),
             ui_input_mode: super::UiInputMode::default(),
             probe_volumes: scene
                 .probe_volumes

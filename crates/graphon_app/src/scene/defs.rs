@@ -2225,10 +2225,27 @@ pub struct GesCanvas {
     /// 0 не пишется — сцены Этапа 3 без order остаются без нового ключа.
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub order: i32,
+    /// Data-binding (Этап 4, волна 4.2): переменные графа → свойства
+    /// элементов. Пусто — не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<CanvasBinding>,
 }
 
 pub(crate) fn is_zero_i32(v: &i32) -> bool {
     *v == 0
+}
+
+/// Data-binding (Этап 4): декларативный мост «переменная графа сущности →
+/// свойство элемента её канваса» — HP-бары/счётчики без нод ui-set-*.
+/// `path` — «элемент.компонент.поле» внутри документа канваса (префикс
+/// `#<id>/` ставит синхронизатор). Значение читается каждый кадр после
+/// тиков графов; тип BgValue конвертируется в UiValue по типу.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CanvasBinding {
+    /// Имя переменной графа сущности-носителя («hp», «score»…).
+    pub var: String,
+    /// Путь свойства («bar.progress_bar.value», «title.text.value»…).
+    pub path: String,
 }
 
 /// Игровой UI канваса — авторская модель (Этап 3/4): rel-путь .gui +
@@ -2239,6 +2256,8 @@ pub struct SceneCanvas {
     pub doc: String,
     /// Порядок перекрытия: выше — выше в z (при равных — по id сущности).
     pub order: i32,
+    /// Data-binding — как в файле, см. [`CanvasBinding`].
+    pub bindings: Vec<CanvasBinding>,
 }
 
 impl Default for SceneCanvas {
@@ -2246,6 +2265,7 @@ impl Default for SceneCanvas {
         Self {
             doc: String::new(),
             order: 0,
+            bindings: Vec::new(),
         }
     }
 }

@@ -127,11 +127,92 @@ impl World {
         }
         if mega.elements.is_empty() {
             *self.ui.borrow_mut() = None;
+            self.ui_binding_cache.clear();
             return;
         }
         let fonts = collect_fonts(&mega);
         let runtime = graphon_ui::UiRuntime::new(mega, fonts);
         *self.ui.borrow_mut() = Some(runtime);
+        // Рантайм пересобран — кеш data-binding неактуален (свежая
+        // синхронизация следующим тиком; починенные пути оживут).
+        self.ui_binding_cache.clear();
+    }
+
+    /// Data-binding (Этап 4, волна 4.2): переменные графов сущностей →
+    /// свойства элементов их канвасов. Вызывается в конце play_bg_tick —
+    /// после тиков графов, чтобы читать записанные ими переменные. Запись
+    /// идёт только при изменении значения (кеш); ошибки пути — WARN с
+    /// кешированием (не спамит каждый кадр; чистится в rebuild_ui).
+    pub(crate) fn sync_ui_bindings(&mut self) {
+        if self.ui.borrow().is_none() {
+            return;
+        }
+        let mut canvases: Vec<(u64, Vec<(String, String)>)> = Vec::new();
+        let mut collect =
+            |id: u64, c: &crate::scene::SceneCanvas, out: &mut Vec<(u64, Vec<(String, String)>)>| {
+                if !c.bindings.is_empty() {
+                    out.push((
+                        id,
+                        c.bindings
+                            .iter()
+                            .map(|b| (b.var.clone(), b.path.clone()))
+                            .collect(),
+                    ));
+                }
+            };
+        for o in &self.instances {
+            if let Some(c) = &o.canvas {
+                collect(o.id, c, &mut canvases);
+            }
+        }
+        for g in &self.groups {
+            if let Some(c) = &g.canvas {
+                collect(g.id, c, &mut canvases);
+            }
+        }
+        for c in &self.cameras {
+            if let Some(k) = &c.canvas {
+                collect(c.id, k, &mut canvases);
+            }
+        }
+        for (id, binds) in canvases {
+            for (var, path) in binds {
+                let Some(value) = self.bg_var(id, &var) else {
+                    continue; // нет графа/переменной — свойство не трогаем
+                };
+                let key = (id, var.clone());
+                if self.ui_binding_cache.get(&key) == Some(&value) {
+                    continue;
+                }
+                let full = format!("#{id}/{path}");
+                let converted = match &value {
+                    crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiValue::F32(*v),
+                    crate::behavior_graph::BgValue::Str(v) => {
+                        graphon_ui::UiValue::Str(v.clone())
+                    }
+                    crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiValue::Bool(*v),
+                    crate::behavior_graph::BgValue::Vec3(v) => {
+                        graphon_ui::UiValue::Color([v[0], v[1], v[2], 1.0])
+                    }
+                    other => {
+                        log::warn!("биндинг UI «{var}»→«{path}» (канвас #{id}): тип {other:?} не поддержан");
+                        self.ui_binding_cache.insert(key, value);
+                        continue;
+                    }
+                };
+                let written = {
+                    let mut ui = self.ui.borrow_mut();
+                    let Some(rt) = ui.as_mut() else {
+                        return;
+                    };
+                    rt.set_property(&full, converted).is_ok()
+                };
+                if !written {
+                    log::warn!("биндинг UI «{var}»→«{path}» (канвас #{id}): элемент/поле не найдены");
+                }
+                self.ui_binding_cache.insert(key, value);
+            }
+        }
     }
 }
 

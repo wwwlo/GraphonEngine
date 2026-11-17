@@ -335,8 +335,13 @@ pub(crate) fn drop_payload(
             let canvas = crate::scene::SceneCanvas {
                 doc: drag.key.clone(),
                 order: 0,
+                bindings: Vec::new(),
             };
-            match (session.selected, session.selected_group, session.selected_camera) {
+            match (
+                session.selected,
+                session.selected_group,
+                session.selected_camera,
+            ) {
                 (Some(i), _, _) => {
                     let slot = crate::world::EntitySlot::Object(i);
                     let before_v = world.get_entity(slot);

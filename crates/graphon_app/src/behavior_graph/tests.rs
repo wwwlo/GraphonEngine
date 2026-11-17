@@ -3052,6 +3052,7 @@ elements:
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         doc: "ui/test_click.gui".into(),
         order: 0,
+        bindings: Vec::new(),
     });
     world.apply_ui_source_str("ui/test_click.gui", gui).unwrap();
     world.playing = true;
@@ -3148,6 +3149,7 @@ elements:
         canvas: Some(crate::scene::SceneCanvas {
             doc: "ui/test_group.gui".into(),
             order: 0,
+            bindings: Vec::new(),
         }),
         ..Default::default()
     });
@@ -3222,6 +3224,7 @@ elements:
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         doc: "ui/order_a.gui".into(),
         order: 5,
+        bindings: Vec::new(),
     });
     let other = 8888u64;
     world.instances.push(crate::world::WorldObject {
@@ -3230,6 +3233,7 @@ elements:
         canvas: Some(crate::scene::SceneCanvas {
             doc: "ui/order_b.gui".into(),
             order: -1,
+            bindings: Vec::new(),
         }),
         ..world.instances[0].clone()
     });
@@ -3239,8 +3243,12 @@ elements:
     let ui = world.ui.borrow();
     let rt = ui.as_ref().unwrap();
     let doc = rt.doc();
-    let low = doc.find(&format!("#{obj_id}/mark")).expect("канвас order 5");
-    let high = doc.find(&format!("#{other}/mark")).expect("канвас order -1");
+    let low = doc
+        .find(&format!("#{obj_id}/mark"))
+        .expect("канвас order 5");
+    let high = doc
+        .find(&format!("#{other}/mark"))
+        .expect("канвас order -1");
     assert!(
         high < low,
         "канвас с order -1 мержится раньше (ниже в z), order 5 — выше: {high} vs {low}"
@@ -3249,6 +3257,69 @@ elements:
     let root_low = doc.find(&format!("#{obj_id}")).unwrap();
     let root_high = doc.find(&format!("#{other}")).unwrap();
     assert!(root_high < root_low);
+}
+
+/// Data-binding (Этап 4, волна 4.2): переменная графа → свойство элемента
+/// канваса без единой ноды ui-set-* — HP-бар декларативно. Синхронизатор
+/// пишет значение в конце play_bg_tick (после тиков графов).
+#[test]
+fn canvas_binding_syncs_var_to_property() {
+    let gui = r#"
+version: 1
+elements:
+  - name: bar
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 24] }
+    components:
+      - progress_bar: { value: 0.0 }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/bind.gui".into(),
+        order: 0,
+        bindings: vec![crate::scene::CanvasBinding {
+            var: "hp".into(),
+            path: "bar.progress_bar.value".into(),
+        }],
+    });
+    world.apply_ui_source_str("ui/bind.gui", gui).unwrap();
+    world.playing = true;
+
+    // Граф: переменная «hp»; OnStart пишет в неё 0.42.
+    let mut g = BehaviorGraph::new("hp");
+    g.vars = vec![BgVar {
+        name: "hp".into(),
+        value: BgValue::F32(1.0),
+    }];
+    g.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnStart),
+        n(2, 160.0, 0.0, BgNodeKind::SetVar {
+            var: "hp".into(),
+        }),
+        n(3, 320.0, 0.0, BgNodeKind::ConstantScalar { value: 0.42 }),
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    let read = |world: &World| -> f32 {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        match rt.get_property(&format!("#{obj_id}/bar.progress_bar.value")) {
+            Ok(graphon_ui::UiValue::F32(v)) => v,
+            other => panic!("progress.value: {other:?}"),
+        }
+    };
+    assert_eq!(read(&world), 0.0, "до тика — исходное значение");
+    world.play_bg_tick(1.0 / 60.0);
+    assert!(
+        (read(&world) - 0.42).abs() < 1e-6,
+        "после тика биндинг перенёс переменную в progress_bar"
+    );
+    // Кеш: повторный тик без изменения переменной не трогает свойство.
+    world.play_bg_tick(1.0 / 60.0);
+    assert!((read(&world) - 0.42).abs() < 1e-6);
+    // Стоп: рантайм пересобран — значение вернулось к исходному.
+    world.stop_play();
+    assert_eq!(read(&world), 0.0, "stop_play сбросил рантайм");
 }
 
 /// Граф жертвы: переменная «hp» + запись полученного урона («got»)

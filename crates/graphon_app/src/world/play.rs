@@ -1684,6 +1684,9 @@ impl World {
         for id in std::mem::take(&mut self.play_remove) {
             self.remove_gameplay_object(id);
         }
+        // Data-binding (Этап 4.2): переменные графов → свойства канвасов —
+        // после всех тиков, читаем записанное ими.
+        self.sync_ui_bindings();
         self.play_events.clear();
     }
 

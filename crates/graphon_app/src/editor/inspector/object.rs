@@ -245,6 +245,7 @@ pub(crate) fn canvas_section_ui(
                 *canvas = Some(crate::scene::SceneCanvas {
                     doc: picked,
                     order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
+                    bindings: Vec::new(),
                 });
                 *dirty = true;
             }
@@ -266,6 +267,49 @@ pub(crate) fn canvas_section_ui(
                 }
             });
             ui.small("события и свойства канваса адресуют эту сущность");
+            // Data-binding (Этап 4.2): переменная графа → свойство элемента.
+            // Синхронизатор пишет в Play после тиков; одна строка — одна
+            // пара. Пустой var/path игнорируются синхронизатором.
+            ui.separator();
+            ui.small("биндинги: переменная графа → свойство");
+            let mut remove: Option<usize> = None;
+            for (i, b) in c.bindings.iter_mut().enumerate() {
+                let row = ui.horizontal(|ui| {
+                    let mut var = b.var.clone();
+                    let mut path = b.path.clone();
+                    let v = ui
+                        .add_sized([110.0, 18.0], egui::TextEdit::singleline(&mut var))
+                        .changed();
+                    ui.label("→");
+                    let p = ui
+                        .add_sized([180.0, 18.0], egui::TextEdit::singleline(&mut path))
+                        .changed();
+                    if v {
+                        b.var = var;
+                    }
+                    if p {
+                        b.path = path;
+                    }
+                    v || p
+                });
+                if row.inner {
+                    *dirty = true;
+                }
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            }
+            if let Some(i) = remove {
+                c.bindings.remove(i);
+                *dirty = true;
+            }
+            if ui.small_button("+ биндинг").clicked() {
+                c.bindings.push(crate::scene::CanvasBinding {
+                    var: "hp".into(),
+                    path: "bar.progress_bar.value".into(),
+                });
+                *dirty = true;
+            }
         } else {
             ui.small("нет (пикер выше или DnD .gui из браузера на сущность)");
         }

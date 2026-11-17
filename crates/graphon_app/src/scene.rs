@@ -3741,15 +3741,22 @@ mod ui_doc_tests {
     fn object_canvas_round_trip() {
         let mut scene = tests::scene_with_camera();
         assert!(
-            !scene
-                .to_ges_string(None)
-                .unwrap()
-                .contains("canvas:"),
+            !scene.to_ges_string(None).unwrap().contains("canvas:"),
             "дефолт (без канваса) не пишется — golden/старые сцены не трогаем"
         );
         scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
             doc: "ui/hud.gui".into(),
             order: 5,
+            bindings: vec![
+                crate::scene::CanvasBinding {
+                    var: "hp".into(),
+                    path: "bar.progress_bar.value".into(),
+                },
+                crate::scene::CanvasBinding {
+                    var: "title".into(),
+                    path: "title.text.value".into(),
+                },
+            ],
         });
         scene.groups.push(crate::scene::SceneGroup {
             id: 991,
@@ -3766,11 +3773,13 @@ mod ui_doc_tests {
             canvas: Some(crate::scene::SceneCanvas {
                 doc: "ui/menu.gui".into(),
                 order: -1,
+                bindings: Vec::new(),
             }),
         });
         scene.cameras[0].canvas = Some(crate::scene::SceneCanvas {
             doc: "ui/cam.gui".into(),
             order: 0,
+            bindings: Vec::new(),
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("canvas:"), "{text}");
@@ -3783,9 +3792,22 @@ mod ui_doc_tests {
         );
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(
-            back.objects[0].canvas.as_ref().map(|c| (c.doc.as_str(), c.order)),
+            back.objects[0]
+                .canvas
+                .as_ref()
+                .map(|c| (c.doc.as_str(), c.order)),
             Some(("assets/ui/hud.gui", 5)),
             "канвас объекта вернулся из .ges (assets/-префикс читателя — паритет behavior_graph)"
+        );
+        assert_eq!(
+            back.objects[0].canvas.as_ref().map(|c| c.bindings.len()),
+            Some(2),
+            "биндинги вернулись из .ges"
+        );
+        assert_eq!(
+            back.objects[0].canvas.as_ref().unwrap().bindings[0]
+                .var,
+            "hp"
         );
         let group = back.groups.iter().find(|g| g.id == 991).expect("пустышка");
         assert_eq!(
