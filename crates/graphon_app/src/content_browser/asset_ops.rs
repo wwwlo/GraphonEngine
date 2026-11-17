@@ -328,16 +328,20 @@ pub(crate) fn drop_payload(
                 drag.label
             );
         }
-        // Игровой UI (Этап 3, docs/ui.md): канвас объекта — назначить
-        // выделенному объекту (только объекты; пикер — в инспекторе объекта).
-        // Рантайм пересобирается мержем документа с префиксом `#<id>/`.
+        // Игровой UI (Этап 3/4, docs/ui.md): канвас сущности — назначить
+        // выделенному объекту/пустышке/камере (пикер — в инспекторе; order
+        // там же). Рантайм пересобирается мержем с префиксом `#<id>/`.
         AssetKind::UiDocument => {
-            match session.selected {
-                Some(i) => {
+            let canvas = crate::scene::SceneCanvas {
+                doc: drag.key.clone(),
+                order: 0,
+            };
+            match (session.selected, session.selected_group, session.selected_camera) {
+                (Some(i), _, _) => {
                     let slot = crate::world::EntitySlot::Object(i);
                     let before_v = world.get_entity(slot);
                     if let Some(o) = world.instances.get_mut(i) {
-                        o.canvas = Some(drag.key.clone());
+                        o.canvas = Some(canvas.clone());
                     }
                     world.touch();
                     world.rebuild_ui();
@@ -346,8 +350,34 @@ pub(crate) fn drop_payload(
                     }
                     log::info!("канвас «{}» назначен объекту", drag.label);
                 }
-                None => log::info!(
-                    "канвас «{}» назначается выделенному объекту — объект не выделен",
+                (None, Some(gi), _) => {
+                    let slot = crate::world::EntitySlot::Group(gi);
+                    let before_v = world.get_entity(slot);
+                    if let Some(g) = world.groups.get_mut(gi) {
+                        g.canvas = Some(canvas.clone());
+                    }
+                    world.touch();
+                    world.rebuild_ui();
+                    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                        session.push_entity_edit(world, slot, b, a);
+                    }
+                    log::info!("канвас «{}» назначен пустышке", drag.label);
+                }
+                (None, None, Some(ci)) => {
+                    let slot = crate::world::EntitySlot::Camera(ci);
+                    let before_v = world.get_entity(slot);
+                    if let Some(c) = world.cameras.get_mut(ci) {
+                        c.canvas = Some(canvas);
+                    }
+                    world.touch();
+                    world.rebuild_ui();
+                    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                        session.push_entity_edit(world, slot, b, a);
+                    }
+                    log::info!("канвас «{}» назначен камере", drag.label);
+                }
+                (None, None, None) => log::info!(
+                    "канвас «{}» назначается выделенной сущности — выделения нет",
                     drag.label
                 ),
             }

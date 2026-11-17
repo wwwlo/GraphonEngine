@@ -63,6 +63,7 @@ fn main() {
         parent: None,
         behavior_graph: Vec::new(),
         script_params: Default::default(),
+        canvas: None,
     });
     let material = SceneMaterial {
         albedo: [0.42, 0.47, 0.32],

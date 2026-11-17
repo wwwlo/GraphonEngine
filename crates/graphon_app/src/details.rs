@@ -664,6 +664,7 @@ nodes:
             active: false,
             behavior_graph: Vec::new(),
             script_params: Default::default(),
+            canvas: None,
         });
         let frame_texts = |world: &mut crate::world::World,
                            session: &mut crate::editor::EditorSession,

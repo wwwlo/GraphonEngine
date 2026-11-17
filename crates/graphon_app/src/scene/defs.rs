@@ -221,7 +221,7 @@ pub struct SceneObject {
     /// Игровой UI канваса (Этап 3, docs/ui.md): rel-путь .gui; None —
     /// канваса нет. Мир мержит документ в рантайм UI с префиксом `#<id>/`;
     /// события/свойства канваса адресуются сущности-носителю.
-    pub canvas: Option<String>,
+    pub canvas: Option<SceneCanvas>,
     /// Оверрайд стартовых значений переменных скрипта (этап 34d): имя
     /// переменной → значение. Пишутся только отличия от ассета .geb.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
@@ -299,6 +299,8 @@ pub struct SceneGroup {
     pub behavior_graph: Vec<String>,
     /// Параметры скрипта — как у объектов.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+    /// Игровой UI канваса (Этап 4): как у объектов.
+    pub canvas: Option<SceneCanvas>,
 }
 
 /// Камера сцены (этап 21a): позиция + Эйлеров поворот (YXZ) — куда смотрит
@@ -339,6 +341,8 @@ pub struct SceneCameraNode {
     pub behavior_graph: Vec<String>,
     /// Параметры скрипта — как у объектов.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+    /// Игровой UI канваса (Этап 4): как у объектов.
+    pub canvas: Option<SceneCanvas>,
 }
 
 /// Пост-вольюм сцены (локальный пост): бокс-зона (масштаб = полные
@@ -2217,6 +2221,33 @@ pub struct GesRef {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesCanvas {
     pub doc: GesRef,
+    /// Порядок перекрытия канвасов (Этап 4): выше order — выше в z.
+    /// 0 не пишется — сцены Этапа 3 без order остаются без нового ключа.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub order: i32,
+}
+
+pub(crate) fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
+}
+
+/// Игровой UI канваса — авторская модель (Этап 3/4): rel-путь .gui +
+/// порядок перекрытия. `doc` в памяти после чтения .ges несёт assets/-
+/// префикс (паритет behavior_graph), писатель его снимает.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneCanvas {
+    pub doc: String,
+    /// Порядок перекрытия: выше — выше в z (при равных — по id сущности).
+    pub order: i32,
+}
+
+impl Default for SceneCanvas {
+    fn default() -> Self {
+        Self {
+            doc: String::new(),
+            order: 0,
+        }
+    }
 }
 
 pub(crate) fn is_zero_u(v: &u64) -> bool {

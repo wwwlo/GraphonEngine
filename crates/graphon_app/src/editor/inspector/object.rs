@@ -50,7 +50,7 @@ pub(crate) struct ObjectEdits {
     pub(crate) dirty_grass: bool,
     /// Игровой UI канваса (Этап 3): rel-путь .gui; None — компонента нет.
     /// Рабочая копия для пикера; назначение пересобирает рантайм UI мира.
-    pub(crate) canvas: Option<String>,
+    pub(crate) canvas: Option<crate::scene::SceneCanvas>,
     pub(crate) dirty_canvas: bool,
 }
 
@@ -202,6 +202,76 @@ impl ObjectEdits {
     }
 }
 
+/// Список .gui-ассетов (пикер канваса): сортированные rel-ключи.
+pub(crate) fn gui_assets_of(world: &World) -> Vec<String> {
+    let mut guis: Vec<String> = world
+        .asset_db
+        .by_rel
+        .keys()
+        .filter(|r| r.to_ascii_lowercase().ends_with(".gui"))
+        .cloned()
+        .collect();
+    guis.sort();
+    guis
+}
+
+/// Секция «Игровой UI» (Этап 3/4) — переиспользуемый виджет: пикер .gui,
+/// «Снять», порядок перекрытия. `dirty` выставляется при любой правке;
+/// применение и rebuild рантайма — на вызывающей стороне (объект — через
+/// ObjectEdits::apply, пустышка/камера — напрямую с entity-правкой).
+pub(crate) fn canvas_section_ui(
+    ui: &mut egui::Ui,
+    guis: &[String],
+    canvas: &mut Option<crate::scene::SceneCanvas>,
+    dirty: &mut bool,
+) {
+    section_ui(ui, "node_canvas", "Игровой UI", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("канвас");
+            let current = canvas.as_ref().map(|c| c.doc.clone()).unwrap_or_default();
+            let mut picked = current.clone();
+            egui::ComboBox::from_id_salt("node_canvas_pick")
+                .selected_text(if current.is_empty() {
+                    "нет".to_string()
+                } else {
+                    current.clone()
+                })
+                .show_ui(ui, |ui| {
+                    for rel in guis {
+                        ui.selectable_value(&mut picked, rel.clone(), rel);
+                    }
+                });
+            if picked != current {
+                *canvas = Some(crate::scene::SceneCanvas {
+                    doc: picked,
+                    order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
+                });
+                *dirty = true;
+            }
+            if canvas.is_some() && ui.small_button("Снять").clicked() {
+                *canvas = None;
+                *dirty = true;
+            }
+        });
+        if let Some(c) = canvas {
+            ui.horizontal(|ui| {
+                ui.label("порядок");
+                let mut order = c.order;
+                if ui
+                    .add(egui::DragValue::new(&mut order).speed(1).prefix("z: "))
+                    .changed()
+                {
+                    c.order = order;
+                    *dirty = true;
+                }
+            });
+            ui.small("события и свойства канваса адресуют эту сущность");
+        } else {
+            ui.small("нет (пикер выше или DnD .gui из браузера на сущность)");
+        }
+    });
+}
+
 /// Инспектор объекта: правки собираются на локальных копиях секциями,
 /// применяются одним &mut-заёмом мира ([`ObjectEdits::apply`]).
 pub(crate) fn inspect_object(
@@ -306,49 +376,13 @@ pub(crate) fn inspect_object(
             script_behaviors_section(ui, world, session, idx, &mut edits);
         },
     );
-    // Игровой UI (Этап 3, docs/ui.md): канвас объекта — .gui-документ,
-    // мержится в единый рантайм UI мира с префиксом `#<id>/имя`. Назначение
-    // — пикером здесь или DnD .gui из браузера на объект; события канваса
-    // адресуют эту сущность, ноды ui-set-* графа на ней пишут в её канвас.
-    section_ui(ui, "obj_canvas", "Игровой UI", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("канвас");
-            let current = edits.canvas.clone().unwrap_or_default();
-            let mut picked = current.clone();
-            egui::ComboBox::from_id_salt("obj_canvas_pick")
-                .selected_text(if current.is_empty() {
-                    "нет".to_string()
-                } else {
-                    current.clone()
-                })
-                .show_ui(ui, |ui| {
-                    let mut guis: Vec<String> = world
-                        .asset_db
-                        .by_rel
-                        .keys()
-                        .filter(|r| r.to_ascii_lowercase().ends_with(".gui"))
-                        .cloned()
-                        .collect();
-                    guis.sort();
-                    for rel in guis {
-                        ui.selectable_value(&mut picked, rel.clone(), rel);
-                    }
-                });
-            if picked != current {
-                edits.canvas = if picked.is_empty() { None } else { Some(picked) };
-                edits.dirty_canvas = true;
-            }
-            if edits.canvas.is_some() && ui.small_button("Снять").clicked() {
-                edits.canvas = None;
-                edits.dirty_canvas = true;
-            }
-        });
-        if edits.canvas.is_some() {
-            ui.small("события и свойства канваса адресуют эту сущность");
-        } else {
-            ui.small("нет (пикер выше или DnD .gui из браузера на объект)");
-        }
-    });
+    // Игровой UI (Этап 3/4, docs/ui.md): канвас объекта — .gui-документ,
+    // мержится в единый рантайм UI мира с префиксом `#<id>/имя`; order
+    // решает перекрытие канвасов. Назначение — пикером или DnD .gui из
+    // браузера на объект; события канваса адресуют эту сущность, ноды
+    // ui-set-* графа на ней пишут в её канвас.
+    let guis = gui_assets_of(world);
+    canvas_section_ui(ui, &guis, &mut edits.canvas, &mut edits.dirty_canvas);
     // Боевой слой (этап 45): теги скриптов/AI. Здоровье здесь не живёт —
     // после перевода боя на переменные графа это переменная «hp» в .geb
     // (секция «Скрипт и поведения» → параметры). Теги — чипы из словаря

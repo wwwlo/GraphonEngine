@@ -658,7 +658,10 @@ impl SceneData {
                 instance: None,
                 children: Vec::new(),
 
-                canvas: None,
+                canvas: c.canvas.as_ref().map(|k| crate::scene::GesCanvas {
+                    doc: asset_ref(&k.doc, assets),
+                    order: k.order,
+                }),
             };
             let mut node = Some(node);
             if let Some(pid) = c.parent.filter(|p| *p != c.id) {
@@ -1335,8 +1338,9 @@ pub(crate) fn tree_node(
                     .iter()
                     .map(|t| asset_ref(t, assets))
                     .collect(),
-                canvas: o.canvas.as_ref().map(|rel| crate::scene::GesCanvas {
-                    doc: asset_ref(rel, assets),
+                canvas: o.canvas.as_ref().map(|c| crate::scene::GesCanvas {
+                    doc: asset_ref(&c.doc, assets),
+                    order: c.order,
                 }),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
@@ -1438,7 +1442,10 @@ pub(crate) fn tree_node(
                 layer: 0,
                 children,
 
-                canvas: None,
+                canvas: g.canvas.as_ref().map(|c| crate::scene::GesCanvas {
+                    doc: asset_ref(&c.doc, assets),
+                    order: c.order,
+                }),
             }
         }
     }
@@ -1578,6 +1585,10 @@ pub(crate) fn walk_nodes(
                         .map(|t| asset_key_into(reg, t, &mut out.warnings))
                         .collect(),
                     script_params: n.script_params.clone(),
+                    canvas: n.canvas.as_ref().map(|c| crate::scene::SceneCanvas {
+                        doc: asset_key_into(reg, &c.doc, &mut out.warnings),
+                        order: c.order,
+                    }),
                 });
                 walk_nodes(
                     &n.children,
@@ -1640,7 +1651,10 @@ pub(crate) fn walk_nodes(
                     canvas: n
                         .canvas
                         .as_ref()
-                        .map(|c| asset_key_into(reg, &c.doc, &mut out.warnings)),
+                        .map(|c| crate::scene::SceneCanvas {
+                            doc: asset_key_into(reg, &c.doc, &mut out.warnings),
+                            order: c.order,
+                        }),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
                     animation_nla: n.animation_nla.clone(),
@@ -1888,6 +1902,10 @@ pub(crate) fn walk_nodes(
                         .map(|t| asset_key_into(reg, t, &mut out.warnings))
                         .collect(),
                     script_params: n.script_params.clone(),
+                    canvas: n.canvas.as_ref().map(|c| crate::scene::SceneCanvas {
+                        doc: asset_key_into(reg, &c.doc, &mut out.warnings),
+                        order: c.order,
+                    }),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }

@@ -498,7 +498,7 @@ pub struct WorldObject {
     /// Игровой UI канваса (Этап 3, docs/ui.md): rel-путь .gui из
     /// SceneObject.canvas; None — канваса нет. Документ мержится в
     /// единый рантайм UI мира с префиксом `#<id>/` (world/ui.rs rebuild_ui).
-    pub canvas: Option<String>,
+    pub canvas: Option<crate::scene::SceneCanvas>,
     /// Оверрайд стартовых значений переменных скрипта (34d) на инстансе.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Видимость (этап 24c): false — не рендерится (extract фильтрует),
@@ -545,6 +545,8 @@ pub struct GroupNode {
     pub behavior_graph: Vec<u64>,
     /// Оверрайд стартовых значений переменных скрипта (34d-паттерн).
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+    /// Игровой UI канваса (Этап 4): как у объектов (world/ui.rs rebuild_ui).
+    pub canvas: Option<crate::scene::SceneCanvas>,
 }
 
 impl Default for GroupNode {
@@ -559,6 +561,7 @@ impl Default for GroupNode {
             prev_transform: Mat4::IDENTITY,
             behavior_graph: Vec::new(),
             script_params: Default::default(),
+            canvas: None,
         }
     }
 }
@@ -617,6 +620,8 @@ pub struct CameraNode {
     pub behavior_graph: Vec<u64>,
     /// Параметры скрипта (BgRuntime) — как у объектов.
     pub script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
+    /// Игровой UI канваса (Этап 4): как у объектов (world/ui.rs rebuild_ui).
+    pub canvas: Option<crate::scene::SceneCanvas>,
 }
 
 /// Поза игровой камеры в Play (этап 21c): yaw/pitch как у свободной камеры
@@ -1842,12 +1847,7 @@ impl crate::behavior_graph::BgHost for World {
             other => return Err(format!("UI-свойство: тип {other:?} не поддержан")),
         };
         let full_path;
-        let path = if entity != 0
-            && self
-                .instances
-                .iter()
-                .any(|o| o.id == entity && o.canvas.is_some())
-        {
+        let path = if entity != 0 && self.canvas_of(entity).is_some() {
             full_path = format!("#{entity}/{path}");
             full_path.as_str()
         } else {
@@ -1860,12 +1860,7 @@ impl crate::behavior_graph::BgHost for World {
 
     fn ui_get_property(&self, entity: u64, path: &str) -> Option<crate::behavior_graph::BgValue> {
         let full_path;
-        let path = if entity != 0
-            && self
-                .instances
-                .iter()
-                .any(|o| o.id == entity && o.canvas.is_some())
-        {
+        let path = if entity != 0 && self.canvas_of(entity).is_some() {
             full_path = format!("#{entity}/{path}");
             full_path.as_str()
         } else {

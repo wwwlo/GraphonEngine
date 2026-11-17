@@ -565,6 +565,7 @@ impl SceneData {
                 // скриптами объектов).
                 behavior_graph: Vec::new(),
                 script_params: c.script_params.clone(),
+                canvas: c.canvas.clone(),
             })
             .collect()
     }
@@ -1571,6 +1572,7 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
         parent: g.parent,
         behavior_graph: behavior_keys_of(world, &g.behavior_graph),
         script_params: g.script_params.clone(),
+        canvas: g.canvas.clone(),
     })
 }
 
@@ -1734,6 +1736,7 @@ pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
         active: c.active,
         behavior_graph: Vec::new(), // uid → путь дописывает from_world (нужен world)
         script_params: c.script_params.clone(),
+        canvas: c.canvas.clone(),
     }
 }
 

@@ -274,6 +274,7 @@ impl World {
                 prev_transform: world_local,
                 behavior_graph: uids,
                 script_params: g.script_params.clone(),
+                canvas: g.canvas.clone(),
             });
         }
         let root_entity = match root_entity {
@@ -912,7 +913,7 @@ impl World {
                 enabled: t.enabled,
                 grass: t.grass.clone(),
 
-                canvas: None,
+                canvas: t.canvas.clone(),
             }));
         }
         if let Some(t) = inst
@@ -947,6 +948,7 @@ impl World {
                     .filter_map(|p| self.behavior_uid_of(p))
                     .collect(),
                 script_params: t.script_params.clone(),
+                canvas: t.canvas.clone(),
             }));
         }
         if let Some(t) = inst

@@ -27,6 +27,7 @@ impl EditorSession {
             prev_transform: trs(pos, Vec3::ZERO, Vec3::ONE),
             behavior_graph: Vec::new(),
             script_params: Default::default(),
+            canvas: None,
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
@@ -76,6 +77,7 @@ impl EditorSession {
             active: false,
             behavior_graph: Vec::new(),
             script_params: BTreeMap::new(),
+            canvas: None,
         };
         let idx = world.cameras.len();
         world.cameras.push(node.clone());

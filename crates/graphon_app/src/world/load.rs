@@ -294,6 +294,7 @@ impl World {
                                 .map(|(_, uid, _, _)| *uid)
                                 .collect(),
                             script_params: g.script_params.clone(),
+                            canvas: g.canvas.clone(),
                         }
                     })
                     .collect();

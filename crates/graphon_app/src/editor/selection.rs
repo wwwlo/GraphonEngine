@@ -136,6 +136,7 @@ impl EditorSession {
                 // Копия анимированной пустышки несёт свой скрипт.
                 behavior_graph: g.behavior_graph.clone(),
                 script_params: g.script_params.clone(),
+                canvas: None,
             };
             let new_idx = world.groups.len();
             world.groups.push(node.clone());
@@ -493,6 +494,7 @@ impl EditorSession {
                         prev_transform: local,
                         behavior_graph: uids,
                         script_params: g.script_params.clone(),
+                        canvas: None,
                     };
                     let idx = world.groups.len();
                     world.groups.push(node.clone());
@@ -524,6 +526,7 @@ impl EditorSession {
                         active: false,
                         behavior_graph: Vec::new(),
                         script_params: BTreeMap::new(),
+                        canvas: None,
                     };
                     let idx = world.cameras.len();
                     world.cameras.push(node.clone());

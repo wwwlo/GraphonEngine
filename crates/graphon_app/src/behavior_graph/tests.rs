@@ -3049,7 +3049,10 @@ elements:
       - text: { value: "до" }
 "#;
     let (mut world, obj_id) = world_with_object();
-    world.instances[0].canvas = Some("ui/test_click.gui".into());
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/test_click.gui".into(),
+        order: 0,
+    });
     world.apply_ui_source_str("ui/test_click.gui", gui).unwrap();
     world.playing = true;
 
@@ -3106,6 +3109,146 @@ elements:
     );
     // Глобального «label» нет — путь без префикса не резолвится.
     assert!(rt.get_property("label.text.value").is_err());
+    drop(ui);
+
+    // Этап 4: стоп Play сбрасывает мутации рантайма (пересбор из ui_src) —
+    // label возвращается к исходному «до».
+    world.stop_play();
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert_eq!(
+        rt.get_property(&format!("#{obj_id}/label.text.value")),
+        Ok(graphon_ui::UiValue::Str("до".into())),
+        "после стопа рантайм пересобран из ui_src — мутации графа сброшены"
+    );
+}
+
+/// Канвас на пустышке (Этап 4): тот же сквозной путь, что у объекта —
+/// клик по кнопке канваса группы ловит «При событии» графа на самой
+/// пустышке (target = id группы), ui-set-text пишет в её канвас.
+#[test]
+fn canvas_click_through_group_relabels() {
+    let gui = r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 40] }
+    components:
+      - button: { text: "Пуск" }
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 60, 200, 90] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, _) = world_with_object();
+    let gid = 7777u64;
+    world.groups.push(crate::world::GroupNode {
+        id: gid,
+        name: "меню".into(),
+        canvas: Some(crate::scene::SceneCanvas {
+            doc: "ui/test_group.gui".into(),
+            order: 0,
+        }),
+        ..Default::default()
+    });
+    world.apply_ui_source_str("ui/test_group.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("клик → текст (пустышка)");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-event".into(),
+            params: std::collections::BTreeMap::from([(
+                "event".to_string(),
+                BgParamValue::Str("ui-click".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [320.0, 0.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("после".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    attach_graph(&mut world, gid, &g);
+
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(50.0, 20.0);
+        rt.on_mouse_button(0, true, 50.0, 20.0);
+        rt.on_mouse_button(0, false, 50.0, 20.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert_eq!(
+        rt.get_property(&format!("#{gid}/label.text.value")),
+        Ok(graphon_ui::UiValue::Str("после".into())),
+        "ui-set-text графа пустышки пишет в её канвас"
+    );
+}
+
+/// Порядок перекрытия канвасов (Этап 4): rebuild_ui мержит канвасы по
+/// (order, id) — выше order выше в z (позже в векторе элементов).
+#[test]
+fn canvas_order_sorts_merged_document() {
+    let gui = r#"
+version: 1
+elements:
+  - name: mark
+    components:
+      - text: { value: "x" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    // Второй объект с МЕНЬШИМ order (должен перекрывать первый).
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/order_a.gui".into(),
+        order: 5,
+    });
+    let other = 8888u64;
+    world.instances.push(crate::world::WorldObject {
+        id: other,
+        name: "верхний".into(),
+        canvas: Some(crate::scene::SceneCanvas {
+            doc: "ui/order_b.gui".into(),
+            order: -1,
+        }),
+        ..world.instances[0].clone()
+    });
+    world.apply_ui_source_str("ui/order_a.gui", gui).unwrap();
+    world.apply_ui_source_str("ui/order_b.gui", gui).unwrap();
+
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    let doc = rt.doc();
+    let low = doc.find(&format!("#{obj_id}/mark")).expect("канвас order 5");
+    let high = doc.find(&format!("#{other}/mark")).expect("канвас order -1");
+    assert!(
+        high < low,
+        "канвас с order -1 мержится раньше (ниже в z), order 5 — выше: {high} vs {low}"
+    );
+    // Synthetic root'ы в том же порядке.
+    let root_low = doc.find(&format!("#{obj_id}")).unwrap();
+    let root_high = doc.find(&format!("#{other}")).unwrap();
+    assert!(root_high < root_low);
 }
 
 /// Граф жертвы: переменная «hp» + запись полученного урона («got»)

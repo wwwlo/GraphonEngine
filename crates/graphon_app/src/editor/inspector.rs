@@ -25,6 +25,8 @@ pub(crate) fn inspect_group(
     let mut dirty_transform = false;
     let mut tags = before.tags.clone();
     let mut dirty_tags = false;
+    let mut canvas = before.canvas.clone();
+    let mut dirty_canvas = false;
 
     // Сущность префаб-инстанса: бейдж + revert (тот же механизм, что у
     // объектов — слоты обобщены).
@@ -67,9 +69,15 @@ pub(crate) fn inspect_group(
     }
 
     node_script_section_ui(ui, world, session, EntitySlot::Group(gi));
+    // Игровой UI (Этап 4): канвас пустышки — как у объектов (префикс `#<id>/`,
+    // события адресуют пустышку, ui-set-* графа на ней пишет в её канвас).
+    {
+        let guis = super::inspector::gui_assets_of(world);
+        super::inspector::canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
+    }
     dirty_tags = tags_edit_section(ui, world, &mut tags);
 
-    if !dirty_name && !dirty_transform && !dirty_tags {
+    if !dirty_name && !dirty_transform && !dirty_tags && !dirty_canvas {
         return;
     }
     let mut after = before.clone();
@@ -78,6 +86,9 @@ pub(crate) fn inspect_group(
     }
     if dirty_tags {
         after.tags = tags;
+    }
+    if dirty_canvas {
+        after.canvas = canvas;
     }
     if dirty_transform {
         let rot_rad = vec3(
@@ -100,6 +111,11 @@ pub(crate) fn inspect_group(
         world.tag_version += 1;
     }
     world.set_entity(slot, EntityValue::Group(after.clone()));
+    if dirty_canvas {
+        // Состав/порядок канвасов сцены изменился — единый рантайм
+        // пересобирается целиком (world/ui.rs rebuild_ui).
+        world.rebuild_ui();
+    }
     world.recompute_hierarchy();
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Group(after));

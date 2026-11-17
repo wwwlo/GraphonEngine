@@ -15,6 +15,42 @@ fn fonts_root() -> std::path::PathBuf {
 }
 
 impl World {
+    /// Канвас сущности (Этап 4): компонент Canvas живёт на объекте,
+    /// пустышке или камере. Some — есть, писать/читать свойства с префиксом
+    /// `#<id>/`; None — сущность адресует глобальный UI сцены.
+    pub(crate) fn canvas_of(&self, entity: u64) -> Option<&crate::scene::SceneCanvas> {
+        self.instances
+            .iter()
+            .find(|o| o.id == entity)
+            .and_then(|o| o.canvas.as_ref())
+            .or_else(|| {
+                self.groups
+                    .iter()
+                    .find(|g| g.id == entity)
+                    .and_then(|g| g.canvas.as_ref())
+            })
+            .or_else(|| {
+                self.cameras
+                    .iter()
+                    .find(|c| c.id == entity)
+                    .and_then(|c| c.canvas.as_ref())
+            })
+    }
+
+    /// Есть ли среди канвасов сущностей документ `rel` (объекты/пустышки/
+    /// камеры) — фильтр реимпорта .gui вотчером.
+    pub(crate) fn canvas_of_any(&self, rel: &str) -> bool {
+        let hit = |c: &crate::scene::SceneCanvas| c.doc == rel;
+        self.instances
+            .iter()
+            .any(|e| e.canvas.as_ref().is_some_and(hit))
+            || self.groups.iter().any(|e| e.canvas.as_ref().is_some_and(hit))
+            || self
+                .cameras
+                .iter()
+                .any(|e| e.canvas.as_ref().is_some_and(hit))
+    }
+
     /// Догрузить UI-источник с диска и пересобрать рантайм.
     pub fn load_ui_source(&mut self, rel: &str) -> Result<(), String> {
         let path = Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
@@ -38,9 +74,10 @@ impl World {
     }
 
     /// Собрать единый рантайм UI мира из ui_src: глобальный документ
-    /// (world.ui_doc) первым, затем канвасы объектов с компонентом Canvas
-    /// в порядке возрастания id (позже смержен — выше в z-порядке, ввод
-    /// адресует верхний). Битый/отсутствующий канвас — WARN и пропуск,
+    /// (world.ui_doc) первым, затем канвасы сущностей (объекты, пустышки,
+    /// камеры) в порядке (order, id) — Этап 4: order решает перекрытие,
+    /// при равных — id (стабильно). Позже смержен — выше в z-порядке, ввод
+    /// адресует верхний. Битый/отсутствующий канвас — WARN и пропуск,
     /// остальное рисуется.
     pub(crate) fn rebuild_ui(&mut self) {
         let mut mega = graphon_ui::UiDocument {
@@ -55,13 +92,30 @@ impl World {
                 None => log::warn!("UI-документ «{rel}» не загружен — пропуск"),
             }
         }
-        let mut canvases: Vec<(u64, String)> = self
+        let mut canvases: Vec<(i32, u64, String)> = Vec::new();
+        for (order, id, doc) in self
             .instances
             .iter()
-            .filter_map(|o| o.canvas.as_ref().map(|c| (o.id, c.clone())))
-            .collect();
-        canvases.sort_by_key(|(id, _)| *id);
-        for (id, rel) in canvases {
+            .filter_map(|o| o.canvas.as_ref().map(|c| (c.order, o.id, c.doc.clone())))
+        {
+            canvases.push((order, id, doc));
+        }
+        for (order, id, doc) in self
+            .groups
+            .iter()
+            .filter_map(|g| g.canvas.as_ref().map(|c| (c.order, g.id, c.doc.clone())))
+        {
+            canvases.push((order, id, doc));
+        }
+        for (order, id, doc) in self
+            .cameras
+            .iter()
+            .filter_map(|c| c.canvas.as_ref().map(|k| (k.order, c.id, k.doc.clone())))
+        {
+            canvases.push((order, id, doc));
+        }
+        canvases.sort_by_key(|(order, id, _)| (*order, *id));
+        for (_, id, rel) in canvases {
             match self.ui_src.get(&rel) {
                 Some(doc) => {
                     if let Err(e) = mega.append_prefixed(&format!("#{id}/"), doc) {
@@ -89,18 +143,29 @@ pub fn load_ui_doc(world: &mut World, rel: &str) -> Result<(), String> {
 }
 
 /// Загрузить все UI-источники сцены: глобальный документ + канвасы
-/// объектов. Точка входа из загрузчика мира (world/load.rs).
+/// сущностей (объекты, пустышки, камеры). Точка входа из загрузчика мира
+/// (world/load.rs).
 pub fn load_scene_ui(world: &mut World) {
     if let Some(rel) = world.ui_doc.clone() {
         if let Err(e) = world.load_ui_source(&rel) {
             log::warn!("UI-документ «{rel}»: {e}");
         }
     }
-    let canvas_rels: Vec<String> = world
+    let mut canvas_rels: Vec<String> = Vec::new();
+    let mut collect = |c: &crate::scene::SceneCanvas| {
+        if !canvas_rels.contains(&c.doc) {
+            canvas_rels.push(c.doc.clone());
+        }
+    };
+    for c in world
         .instances
         .iter()
-        .filter_map(|o| o.canvas.clone())
-        .collect();
+        .filter_map(|e| e.canvas.as_ref())
+        .chain(world.groups.iter().filter_map(|e| e.canvas.as_ref()))
+        .chain(world.cameras.iter().filter_map(|e| e.canvas.as_ref()))
+    {
+        collect(c);
+    }
     for rel in canvas_rels {
         if let Err(e) = world.load_ui_source(&rel) {
             log::warn!("канвас «{rel}»: {e}");
@@ -113,8 +178,7 @@ pub fn load_scene_ui(world: &mut World) {
 /// (сохранение из дизайнера и правки вотчера чужого .gui не трогают мир).
 /// Этап 3: актуален и для .gui канвасов объектов — реимпорт их ловит.
 pub fn reload_ui_doc_if_active(world: &mut World, rel: &str) -> Result<(), String> {
-    let is_active = world.ui_doc.as_deref() == Some(rel)
-        || world.instances.iter().any(|o| o.canvas.as_deref() == Some(rel));
+    let is_active = world.ui_doc.as_deref() == Some(rel) || world.canvas_of_any(rel);
     if !is_active {
         return Ok(());
     }

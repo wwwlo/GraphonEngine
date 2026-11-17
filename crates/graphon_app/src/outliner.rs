@@ -2386,6 +2386,7 @@ mod tests {
             tags: Vec::new(),
             behavior_graph: Vec::new(),
             script_params: Default::default(),
+            canvas: None,
         });
         world.recompute_hierarchy();
     }

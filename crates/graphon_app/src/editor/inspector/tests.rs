@@ -352,7 +352,10 @@ mod canvas_section_guard {
         let mut session = crate::editor::test_session();
         session.details.open = true;
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
-        world.instances[0].canvas = Some("ui/demo.gui".into());
+        world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+            doc: "ui/demo.gui".into(),
+            order: 0,
+        });
         session.select_entity_slot(&world, EntitySlot::Object(0));
         let ctx = egui::Context::default();
         let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
@@ -414,6 +417,55 @@ mod canvas_section_guard {
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропал: {texts:?}"
             );
+        }
+
+        // Этап 4: та же секция у пустышки и камеры (canvas — на всех типах
+        // сущностей; опоры — заголовок и нижний хинт при назначенном канвасе).
+        world.groups.push(crate::world::GroupNode {
+            id: crate::scene::new_scene_id(),
+            name: "меню-группа".into(),
+            canvas: Some(crate::scene::SceneCanvas {
+                doc: "ui/demo.gui".into(),
+                order: 0,
+            }),
+            ..Default::default()
+        });
+        world.cameras.push(crate::world::CameraNode {
+            tags: Vec::new(),
+            id: crate::scene::new_scene_id(),
+            name: "HUD-камера".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            transform: glam::Mat4::IDENTITY,
+            fov: 50.0,
+            near: 0.1,
+            far: 80.0,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+            fly: false,
+            speed: 6.0,
+            sensitivity: 2.2,
+            active: false,
+            behavior_graph: Vec::new(),
+            script_params: Default::default(),
+            canvas: Some(crate::scene::SceneCanvas {
+                doc: "ui/demo.gui".into(),
+                order: 1,
+            }),
+        });
+        for (slot, label) in [
+            (EntitySlot::Group(0), "пустышка"),
+            (EntitySlot::Camera(0), "камера"),
+        ] {
+            session.details.docked = true;
+            session.select_entity_slot(&world, slot);
+            let texts = run(&mut world, &mut session);
+            for needle in ["Игровой UI", "события и свойства канваса адресуют эту сущность"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "{label} (док): «{needle}» пропал: {texts:?}"
+                );
+            }
         }
     }
 }

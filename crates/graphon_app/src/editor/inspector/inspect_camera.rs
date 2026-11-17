@@ -278,12 +278,29 @@ pub(crate) fn inspect_camera(
 
     let mut tags = before.tags.clone();
     let tags_dirty = tags_edit_section(ui, world, &mut tags);
-    if !dirty_name && !dirty_transform && !dirty_proj && !dirty_fly && !dirty_script && !tags_dirty
+    // Игровой UI (Этап 4): канвас камеры — как у объектов (HUD на камеру;
+    // префикс `#<id>/`, события адресуют камеру).
+    let mut canvas = before.canvas.clone();
+    let mut dirty_canvas = false;
+    {
+        let guis = super::inspector::gui_assets_of(world);
+        super::inspector::canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
+    }
+    if !dirty_name
+        && !dirty_transform
+        && !dirty_proj
+        && !dirty_fly
+        && !dirty_script
+        && !tags_dirty
+        && !dirty_canvas
     {
         return;
     }
     let mut after = before.clone();
     after.tags = tags;
+    if dirty_canvas {
+        after.canvas = canvas;
+    }
     if dirty_name {
         after.name = name_edit;
     }
@@ -326,6 +343,11 @@ pub(crate) fn inspect_camera(
         world.tag_version += 1;
     }
     world.set_entity(slot, EntityValue::Camera(after.clone()));
+    if dirty_canvas {
+        // Состав/порядок канвасов сцены изменился — единый рантайм
+        // пересобирается целиком (world/ui.rs rebuild_ui).
+        world.rebuild_ui();
+    }
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Camera(after));
 }

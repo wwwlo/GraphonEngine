@@ -704,11 +704,12 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref before,
                 ref after,
             } => {
-                // Активный документ сцены или канвас объекта — пересборка
-                // рантайма из текста; чужой .gui мир не держит, команда —
-                // no-op (паритет reimport-arm, world/assets.rs).
-                let known = world.ui_doc.as_deref() == Some(rel.as_str())
-                    || world.instances.iter().any(|o| o.canvas.as_deref() == Some(rel.as_str()));
+                // Активный документ сцены или канвас сущности (объект/
+                // пустышка/камера) — пересборка рантайма из текста; чужой
+                // .gui мир не держит, команда — no-op (паритет reimport-arm,
+                // world/assets.rs).
+                let known =
+                    world.ui_doc.as_deref() == Some(rel.as_str()) || world.canvas_of_any(rel);
                 if known {
                     world.apply_ui_source_str(rel, if undo { before } else { after })?;
                 }

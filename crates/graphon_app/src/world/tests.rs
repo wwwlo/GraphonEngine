@@ -571,6 +571,7 @@ fn scene_with_camera() -> SceneData {
         active: false,
         behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
+        canvas: None,
     });
     s
 }
@@ -1647,6 +1648,7 @@ fn behavior_follow_camera_drives_play_cam() {
         active: false,
         behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
+        canvas: None,
     });
     let mut world = World::from_scene(&s);
     // follow-граф за глиняным кубом (id 2).
@@ -1764,6 +1766,7 @@ fn play_manual_look_survives_camera_scripts() {
         active: false,
         behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
+        canvas: None,
     });
     let mut world = World::from_scene(&s);
     // follow-граф за глиняным кубом (id 2) — как в test_play.
@@ -1977,6 +1980,7 @@ fn camera_can_be_parent_v2() {
         active: false,
         behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
+        canvas: None,
     });
     let obj_idx = world.index_of_name("Глиняный куб").unwrap();
     let before = world.instances[obj_idx].instance.transform;
@@ -2095,6 +2099,7 @@ fn active_camera_selection_and_exclusive_flag() {
         active: true,
         behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
+        canvas: None,
     });
     let mut world = World::from_scene(&s);
     assert_eq!(

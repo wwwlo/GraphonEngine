@@ -734,6 +734,7 @@ scatter:
             active: false,
             behavior_graph: Vec::new(),
             script_params: std::collections::BTreeMap::new(),
+            canvas: None,
         });
         s
     }
@@ -776,6 +777,7 @@ scatter:
             active: false,
             behavior_graph: Vec::new(),
             script_params: std::collections::BTreeMap::new(),
+            canvas: None,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(!text.contains("fly:"), "fly=false не пишется: {text}");
@@ -809,6 +811,7 @@ scatter:
             active: false,
             behavior_graph: Vec::new(),
             script_params: std::collections::BTreeMap::new(),
+            canvas: None,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(
@@ -3732,7 +3735,8 @@ mod ui_doc_tests {
     }
 
     /// Компонент Canvas объекта (Этап 3, docs/ui.md): пишется только
-    /// не-None, round-trip бит-в-бит, писатель детерминирован.
+    /// не-None, round-trip бит-в-бит, писатель детерминирован. Этап 4:
+    /// order пишется только не-0; канвас живёт и на пустышках/камерах.
     #[test]
     fn object_canvas_round_trip() {
         let mut scene = tests::scene_with_camera();
@@ -3743,15 +3747,59 @@ mod ui_doc_tests {
                 .contains("canvas:"),
             "дефолт (без канваса) не пишется — golden/старые сцены не трогаем"
         );
-        scene.objects[0].canvas = Some("ui/hud.gui".to_string());
+        scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
+            doc: "ui/hud.gui".into(),
+            order: 5,
+        });
+        scene.groups.push(crate::scene::SceneGroup {
+            id: 991,
+            name: "HUD-группа".into(),
+            tags: Vec::new(),
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            parent: None,
+            behavior_graph: Vec::new(),
+            script_params: Default::default(),
+            canvas: Some(crate::scene::SceneCanvas {
+                doc: "ui/menu.gui".into(),
+                order: -1,
+            }),
+        });
+        scene.cameras[0].canvas = Some(crate::scene::SceneCanvas {
+            doc: "ui/cam.gui".into(),
+            order: 0,
+        });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("canvas:"), "{text}");
         assert!(text.contains("path: ui/hud.gui"), "{text}");
+        assert!(text.contains("path: ui/menu.gui"), "{text}");
+        assert!(text.contains("path: ui/cam.gui"), "{text}");
+        assert!(
+            text.contains("order: 5") && text.contains("order: -1"),
+            "order пишется только не-0: {text}"
+        );
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(
-            back.objects[0].canvas.as_deref(),
-            Some("assets/ui/hud.gui"),
+            back.objects[0].canvas.as_ref().map(|c| (c.doc.as_str(), c.order)),
+            Some(("assets/ui/hud.gui", 5)),
             "канвас объекта вернулся из .ges (assets/-префикс читателя — паритет behavior_graph)"
+        );
+        let group = back.groups.iter().find(|g| g.id == 991).expect("пустышка");
+        assert_eq!(
+            group.canvas.as_ref().map(|c| (c.doc.as_str(), c.order)),
+            Some(("assets/ui/menu.gui", -1)),
+            "канвас пустышки вернулся"
+        );
+        assert_eq!(
+            back.cameras[0]
+                .canvas
+                .as_ref()
+                .map(|c| (c.doc.as_str(), c.order)),
+            Some(("assets/ui/cam.gui", 0)),
+            "канвас камеры вернулся (order 0 по умолчанию)"
         );
         assert!(
             back.objects[1].canvas.is_none(),
