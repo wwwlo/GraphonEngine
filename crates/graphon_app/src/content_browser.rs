@@ -570,7 +570,7 @@ mod tiles;
 mod icons;
 mod import_params;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use fs_ops::*;
 pub use asset_ops::*;

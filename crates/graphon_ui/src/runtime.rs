@@ -144,6 +144,12 @@ impl UiRuntime {
         &self.atlas
     }
 
+    /// Мутабельный доступ к атласу: app грузит картинки Image/NineSlice
+    /// (Этап 4.7) после rebuild_ui.
+    pub fn atlas_mut(&mut self) -> &mut Atlas {
+        &mut self.atlas
+    }
+
     pub fn set_viewport(&mut self, vp: [f32; 2]) {
         if self.vp != vp {
             self.vp = vp;
@@ -480,6 +486,7 @@ impl UiRuntime {
         }
         let doc = &self.doc;
         let fonts = &mut self.fonts;
+        let atlas = &self.atlas;
         let mut measure = |doc: &UiDocument, i: usize| -> [f32; 2] {
             let mut size = [0.0f32; 2];
             for c in &doc.elements[i].components {
@@ -493,6 +500,21 @@ impl UiRuntime {
                         let l = fonts.layout(&b.font, b.size, &b.text, None);
                         size[0] = size[0].max(l.width + 24.0);
                         size[1] = size[1].max(l.height + 14.0);
+                    }
+                    // Точечные картинки меряются в натуральный размер слота
+                    // (пока app не загрузил файл — [0,0], раскладка уходит в
+                    // stretch-фолбэк, как у прочих неизмеримых).
+                    Component::Image(im) if !im.texture.is_empty() => {
+                        if let Some([w, h]) = atlas.image_size(&im.texture) {
+                            size[0] = size[0].max(w);
+                            size[1] = size[1].max(h);
+                        }
+                    }
+                    Component::NineSlice(ns) if !ns.texture.is_empty() => {
+                        if let Some([w, h]) = atlas.image_size(&ns.texture) {
+                            size[0] = size[0].max(w);
+                            size[1] = size[1].max(h);
+                        }
                     }
                     _ => {}
                 }
@@ -705,7 +727,109 @@ fn emit_component(
             };
             emit_glyphs(rt, builder, &layout, [dx, rect.y], t.color, clip);
         }
+        Component::Image(img) => {
+            if img.texture.is_empty() {
+                return;
+            }
+            let key = AtlasKey::Image(img.texture.clone());
+            match rt.atlas.uv(&key) {
+                Some(uv) => builder.push(rect, uv, img.color, clip),
+                None => rt.warn_once(
+                    "ui-image-not-loaded",
+                    &format!(
+                        "UI-картинка «{}» не в атласе (загружает app при rebuild_ui)",
+                        img.texture
+                    ),
+                ),
+            }
+        }
+        Component::NineSlice(ns) => {
+            if ns.texture.is_empty() {
+                return;
+            }
+            let Some(slot) = rt.atlas.image_rect(&ns.texture) else {
+                rt.warn_once(
+                    "ui-image-not-loaded",
+                    &format!(
+                        "UI-картинка «{}» не в атласе (загружает app при rebuild_ui)",
+                        ns.texture
+                    ),
+                );
+                return;
+            };
+            emit_nine_slice(rt, builder, rect, slot, ns, clip);
+        }
         Component::Canvas(_) | Component::LayoutBox(_) | Component::ClipRect(_) => {}
+    }
+}
+
+/// Сетка 3×3 nine-slice (Этап 4.7): углы 1:1 в px исходника, рёбра/центр
+/// растянуты на остаток rect'а. Insets, не влезающие в rect по сумме,
+/// сжимаются пропорционально (fit_edges) — без наложения углов.
+fn emit_nine_slice(
+    rt: &UiRuntime,
+    builder: &mut BatchBuilder,
+    rect: UiRect,
+    slot: crate::atlas::AtlasRect,
+    ns: &NineSlice,
+    clip: Option<UiRect>,
+) {
+    let (sw, sh) = (slot.w, slot.h);
+    let [il, it, ir, ib] = ns.insets;
+    let (dl, dr) = fit_edges(il, ir, rect.w);
+    let (dt, db) = fit_edges(it, ib, rect.h);
+    // Dest-точки сетки.
+    let dx = [
+        rect.x,
+        rect.x + dl,
+        rect.x + rect.w - dr,
+        rect.x + rect.w,
+    ];
+    let dy = [
+        rect.y,
+        rect.y + dt,
+        rect.y + rect.h - db,
+        rect.y + rect.h,
+    ];
+    // Source-точки (px внутри слота); s1 <= s2 — иначе центр «переворачивается».
+    let sx1 = il.max(0.0).min(sw);
+    let sx2 = (sw - ir.max(0.0)).max(sx1).min(sw);
+    let sy1 = it.max(0.0).min(sh);
+    let sy2 = (sh - ib.max(0.0)).max(sy1).min(sh);
+    let sx = [0.0, sx1, sx2, sw];
+    let sy = [0.0, sy1, sy2, sh];
+    for j in 0..3 {
+        for i in 0..3 {
+            let d = UiRect {
+                x: dx[i],
+                y: dy[j],
+                w: dx[i + 1] - dx[i],
+                h: dy[j + 1] - dy[j],
+            };
+            if d.w <= 0.0 || d.h <= 0.0 {
+                continue;
+            }
+            let s = crate::atlas::AtlasRect {
+                x: slot.x + sx[i],
+                y: slot.y + sy[j],
+                w: sx[i + 1] - sx[i],
+                h: sy[j + 1] - sy[j],
+            };
+            builder.push(d, rt.atlas.uv_rect(s), ns.color, clip);
+        }
+    }
+}
+
+/// Insets одной оси, влезающие в total: как есть; не влезают — пропорциональный
+/// сжим кромок (центр не отрицателен).
+fn fit_edges(a: f32, b: f32, total: f32) -> (f32, f32) {
+    let a = a.max(0.0);
+    let b = b.max(0.0);
+    if a + b <= total {
+        (a, b)
+    } else {
+        let k = total / (a + b);
+        (a * k, b * k)
     }
 }
 
@@ -758,7 +882,7 @@ fn emit_glyphs(
         if rt.atlas.uv(&key).is_none() {
             match rt.fonts.rasterize(g.cache_key) {
                 Some(r) => {
-                    let _ = rt.atlas.glyph_slot(key, r.w, r.h, Some(r.rgba));
+                    let _ = rt.atlas.glyph_slot(key.clone(), r.w, r.h, Some(r.rgba));
                 }
                 None => {
                     rt.warn_once("glyph-raster", "UI-текст: глиф не растеризовался");
@@ -865,6 +989,12 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "fill" => color_field!(&mut b.fill),
             "back" => color_field!(&mut b.back),
         }),
+        ("image", Component::Image(b)) => field!(b, {
+            "color" => color_field!(&mut b.color),
+        }),
+        ("nine_slice", Component::NineSlice(b)) => field!(b, {
+            "color" => color_field!(&mut b.color),
+        }),
         _ => false,
     }
 }
@@ -896,6 +1026,14 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "value" => Some(UiValue::F32(b.value)),
             "fill" => Some(UiValue::Color(b.fill)),
             "back" => Some(UiValue::Color(b.back)),
+            _ => None,
+        },
+        ("image", Component::Image(b)) => match field {
+            "color" => Some(UiValue::Color(b.color)),
+            _ => None,
+        },
+        ("nine_slice", Component::NineSlice(b)) => match field {
+            "color" => Some(UiValue::Color(b.color)),
             _ => None,
         },
         _ => None,

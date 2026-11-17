@@ -10,13 +10,15 @@
 use etagere::AtlasAllocator;
 use std::collections::HashMap;
 
-/// Ключ слота атласа.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Ключ слота атласа. Не Copy — картинка ключается строкой-путём.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AtlasKey {
     /// Белый пиксель 1×1 (заливки квадов).
     White,
     /// Глиф: cache_key cosmic-text (шрифт + глиф + кегль + субпиксельный бин).
     Glyph(u64),
+    /// Картинка (Этап 4.7): rel-путь ассета (грузит app-сторона).
+    Image(String),
 }
 
 /// Прямоугольник слота в атласе, px.
@@ -139,6 +141,24 @@ impl Atlas {
         Some(rect)
     }
 
+    /// Слот картинки (Этап 4.7): тот же путь, что у глифа, ключ — rel-путь
+    /// ассета. Повторный вызов с тем же rel — кэш-хит.
+    pub fn image_slot(&mut self, rel: &str, w: u32, h: u32, rgba: Vec<u8>) -> Option<AtlasRect> {
+        self.glyph_slot(AtlasKey::Image(rel.to_string()), w, h, Some(rgba))
+    }
+
+    /// px-rect слота картинки (для nine-slice — сетка 3×3 по insets внутри
+    /// этого rect'а).
+    pub fn image_rect(&self, rel: &str) -> Option<AtlasRect> {
+        self.slots.get(&AtlasKey::Image(rel.to_string())).copied()
+    }
+
+    /// Натуральный размер загруженной картинки (px) — для measure точечных
+    /// Image/NineSlice-элементов.
+    pub fn image_size(&self, rel: &str) -> Option<[f32; 2]> {
+        self.image_rect(rel).map(|r| [r.w, r.h])
+    }
+
     /// CPU-образ атласа (RGBA8, size×size) — растеризатор канваса дизайнера.
     pub fn image(&self) -> &[u8] {
         &self.img
@@ -146,10 +166,14 @@ impl Atlas {
 
     /// UV-rect слота (если аллоцирован).
     pub fn uv(&self, key: &AtlasKey) -> Option<[f32; 4]> {
-        self.slots.get(key).map(|r| {
-            let s = self.uv_scale;
-            [r.x * s, r.y * s, (r.x + r.w) * s, (r.y + r.h) * s]
-        })
+        self.slots.get(key).map(|r| self.uv_rect(*r))
+    }
+
+    /// UV-rect произвольного px-прямоугольника атласа (сетка 3×3 nine-slice
+    /// режется на sub-rect'ы слота).
+    pub fn uv_rect(&self, r: AtlasRect) -> [f32; 4] {
+        let s = self.uv_scale;
+        [r.x * s, r.y * s, (r.x + r.w) * s, (r.y + r.h) * s]
     }
 
     /// Забрать накопленные дельты (вызывает render-пасс после записи).

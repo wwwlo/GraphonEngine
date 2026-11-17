@@ -1101,6 +1101,8 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::Text(_) => "Text",
         graphon_ui::Component::Button(_) => "Button",
         graphon_ui::Component::ProgressBar(_) => "ProgressBar",
+        graphon_ui::Component::Image(_) => "Image",
+        graphon_ui::Component::NineSlice(_) => "NineSlice",
         graphon_ui::Component::LayoutBox(_) => "LayoutBox",
         graphon_ui::Component::ClipRect(_) => "ClipRect",
     }
@@ -1123,6 +1125,15 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
         out.push((
             "ProgressBar",
             graphon_ui::Component::ProgressBar(graphon_ui::ProgressBar::default()),
+        ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::Image(_))) {
+        out.push(("Image", graphon_ui::Component::Image(graphon_ui::Image::default())));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::NineSlice(_))) {
+        out.push((
+            "NineSlice",
+            graphon_ui::Component::NineSlice(graphon_ui::NineSlice::default()),
         ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::LayoutBox(_))) {
@@ -1225,6 +1236,38 @@ fn component_editor(
             ui.horizontal(|ui| {
                 ui.label("Фон");
                 changed |= crate::sg_blackboard::color_edit_linear(ui, &mut pb.back);
+            });
+        }
+        graphon_ui::Component::Image(im) => {
+            ui.horizontal(|ui| {
+                ui.label("Текстура");
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut im.texture).desired_width(180.0))
+                    .changed();
+            });
+            ui.weak("путь от assets/ (png): ui/icon.png");
+            ui.horizontal(|ui| {
+                ui.label("Тинт");
+                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut im.color);
+            });
+        }
+        graphon_ui::Component::NineSlice(ns) => {
+            ui.horizontal(|ui| {
+                ui.label("Текстура");
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut ns.texture).desired_width(180.0))
+                    .changed();
+            });
+            ui.weak("путь от assets/ (png): ui/frame.png");
+            ui.horizontal(|ui| {
+                ui.label("Кромки");
+                for v in &mut ns.insets {
+                    changed |= ui.add(egui::DragValue::new(v).speed(0.5).range(0.0..=512.0)).changed();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Тинт");
+                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut ns.color);
             });
         }
         graphon_ui::Component::LayoutBox(lb) => {
@@ -1376,6 +1419,57 @@ mod tests {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "поле «{needle}» пропало из инспектора: {texts:?}"
+            );
+        }
+
+        // Этап 4.7: редакторы Image/NineSlice — самые длинные секции
+        // инспектора (текстура + тинт / текстура + кромки + тинт). Хвост
+        // «Кромки» — опора нижнего сгиба. Док — нижняя панель 440 px: хвост
+        // под валиком по определению (паритет Этапа 2), полную длину гоняет
+        // только плавающее окно — ему высокий persist-rect (ловушка №7).
+        {
+            let rt = session.ui_panel.runtime.as_mut().unwrap();
+            let idx = rt.doc().find("button").unwrap();
+            rt.doc_mut().elements[idx].components.extend([
+                graphon_ui::Component::Image(graphon_ui::Image::default()),
+                graphon_ui::Component::NineSlice(graphon_ui::NineSlice::default()),
+            ]);
+            rt.invalidate();
+        }
+        session.float_rects.insert(
+            format!("{} — {}", crate::editor::WIN_UI, "новый"),
+            [8.0, 8.0, 1100.0, 1300.0],
+        );
+        // Свой прогон: экран 1400 высотой, иначе окно упрётся в потолок
+        // (ловушка №7 — окно клэмпится к screen_rect каждый кадр).
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1400.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let _ = run(&mut session, &mut world);
+        let texts = run(&mut session, &mut world);
+        for needle in ["Image", "Текстура", "NineSlice", "Кромки"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "поле «{needle}» пропало из инспектора (4.7): {texts:?}"
             );
         }
     }

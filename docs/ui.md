@@ -166,6 +166,45 @@ data.value = имя анимации; «При событии» ловит по 
 ping_pong стрельба), app 1091 (+ui_anim_event_reaches_graph: ось → шина →
 «При событии» → смена label).
 
+## Этап 4 — волна 4.7: Image + NineSlice (СДЕЛАН 11-17)
+
+Компоненты картинок в UI-атласе. `image: { texture, color }` — квад слота +
+тинт; `nine_slice: { texture, insets: [l,t,r,b] (px исходника), color }` —
+сетка 3×3: углы 1:1 в px, рёбра/центр растянуты; insets, не влезающие в rect
+по сумме, сжимаются пропорционально (fit_edges — углы не налезают). Точечные
+элементы меряются в натуральный размер слота (пустые offsets → auto-size).
+
+Загрузка: путь — от `assets/` (паритет ключей шрифтов; не assets/-префикс
+читателя .ges — .gui читают как написано). `rebuild_ui` собирает уникальные
+rel из мега-документа, декодит PNG (`gltf::decode_png_rgba_bytes`, png 0.18
+уже в app) и кладёт в атлас ДО первой раскладки (`Atlas::image_slot`, ключ
+`AtlasKey::Image(rel)`); битый файл — WARN, квад не печётся. `set_property`
+покрывает `image.color`/`nine_slice.color` (текстуру из графа менять нельзя —
+нужна загрузка файла; insets — только дизайнер, UiValue без vec4).
+
+Дизайнер: редакторы в component_editor (текстура + тинт / текстура + кромки +
+тинт), добавление через «＋ Компонент». Страж
+ui_panel_inspector_component_fields_visible расширен: хвост «Кромки» — опора
+нижнего сгиба; полную длину гоняет только плавающее окно (док — нижняя
+панель 440 px, хвост под валиком по определению), окну — persist-rect
+1100×1300 на экране 1400 (ловушка №7: окно клэмпится к screen_rect).
+
+Тесты: graphon_ui 27 (+image_component_roundtrip_and_quad_uv: round-trip,
+квад после invalidate при поздней загрузке слота, auto-size 8×6;
++nine_slice_bakes_nine_quads_with_inset_uvs: сетка {0,10,90,100}×{0,8,52,60},
+4 UV-грани по оси; +nine_slice_insets_shrink_to_fit: 10+10>12 → кромки по 6),
+app 1092 (+ui_image_loads_into_atlas_on_rebuild: rebuild_ui грузит PNG в
+атлас и печёт квад; битый путь — без слота; тест под cwd-гардами CWD_LOCK +
+set_current_dir в корень воркспейса — параллельные cwd-тесты крутят каталог
+процесса, load_ui_image резолвит assets относительно cwd).
+
+### Открыто (Этап 4, следующие волны)
+
+- локализация (@key → словарь assets/ui/loc/<lang>.yaml), геймпад-навигация
+  (gilrs → UiNavKey), world-space Canvas, damage-skip кадра.
+- native-texture канвас дизайнера (отложено — CPU-растр 60 fps, риски
+  register_native_texture).
+
 ## Этап 3 — компонент Canvas на сущности (СДЕЛАН 11-17, закоммичено 0728e01)
 
 Модель: `SceneObject.canvas: Option<String>` (rel-путь `.gui`) → в файле
@@ -201,8 +240,6 @@ headless_both_variants` (док + плавающее окно; экран 1400 �
 
 ### Открыто (Этап 4)
 
-- Canvas на камерах/группах/огнях (схема та же — поле + ветки convert/load).
-- Сортировка канвасов (order у компонента), world-space Canvas.
 - Мутации UI, сделанные в Play, после Stop не откатываются (паритет Этапа 1,
   снимок мира UI не касается) — пересбор в stop_play, если станет мешать.
 

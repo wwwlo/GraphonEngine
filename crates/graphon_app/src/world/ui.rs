@@ -131,8 +131,42 @@ impl World {
             self.ui_binding_cache.clear();
             return;
         }
+        // Картинки Image/NineSlice (Этап 4.7): уникальные rel-пути из
+        // мега-документа → декодинг PNG → слоты UI-атласа. Пути —
+        // относительно assets/ (как ключи шрифтов). Битый файл — WARN,
+        // квад не печётся (ядро предупреждает разово).
+        let mut image_rels: Vec<String> = Vec::new();
+        for el in &mega.elements {
+            for c in &el.components {
+                let rel = match c {
+                    graphon_ui::Component::Image(im) if !im.texture.is_empty() => {
+                        Some(im.texture.as_str())
+                    }
+                    graphon_ui::Component::NineSlice(ns) if !ns.texture.is_empty() => {
+                        Some(ns.texture.as_str())
+                    }
+                    _ => None,
+                };
+                if let Some(rel) = rel {
+                    if !image_rels.iter().any(|r| r == rel) {
+                        image_rels.push(rel.to_string());
+                    }
+                }
+            }
+        }
         let fonts = collect_fonts(&mega);
-        let runtime = graphon_ui::UiRuntime::new(mega, fonts);
+        let mut runtime = graphon_ui::UiRuntime::new(mega, fonts);
+        for rel in image_rels {
+            match load_ui_image(&rel) {
+                Ok((rgba, w, h)) => {
+                    if runtime.atlas_mut().image_slot(&rel, w, h, rgba).is_none() {
+                        log::warn!("UI-картинка «{rel}» не влезла в атлас {size}²",
+                            size = graphon_ui::UiRuntime::ATLAS_SIZE);
+                    }
+                }
+                Err(e) => log::warn!("UI-картинка «{rel}»: {e}"),
+            }
+        }
         *self.ui.borrow_mut() = Some(runtime);
         // Рантайм пересобран — кеш data-binding неактуален (свежая
         // синхронизация следующим тиком; починенные пути оживут).
@@ -265,6 +299,14 @@ pub fn reload_ui_doc_if_active(world: &mut World, rel: &str) -> Result<(), Strin
         return Ok(());
     }
     world.load_ui_source(rel)
+}
+
+/// Прочитать и декодировать PNG картинки UI (assets-root). Возвращает
+/// (RGBA8, w, h) — как ожидает `UiRuntime::image_slot`.
+fn load_ui_image(rel: &str) -> Result<(Vec<u8>, u32, u32), String> {
+    let path = Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::gltf::decode_png_rgba_bytes(&bytes)
 }
 
 /// Собрать шрифты документа: уникальные ключи Text/Button → fontdb.

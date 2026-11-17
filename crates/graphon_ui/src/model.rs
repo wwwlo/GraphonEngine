@@ -327,6 +327,11 @@ pub enum Component {
     Text(Text),
     Button(Button),
     ProgressBar(ProgressBar),
+    /// Картинка из атласа (Этап 4.7): rel-путь ассета грузит app-сторона,
+    /// ядро рисует слот 1:1 + тинт.
+    Image(Image),
+    /// Рамка 3×3: углы 1:1 в px исходника, рёбра/центр растянуты.
+    NineSlice(NineSlice),
     LayoutBox(LayoutBox),
     /// Обрезает детей (и себя) по своему rect — scissor в батчах.
     ClipRect(ClipRect),
@@ -341,6 +346,8 @@ impl serde::Serialize for Component {
             Component::Text(c) => ("text", serde_yaml_ng::to_value(c)),
             Component::Button(c) => ("button", serde_yaml_ng::to_value(c)),
             Component::ProgressBar(c) => ("progress_bar", serde_yaml_ng::to_value(c)),
+            Component::Image(c) => ("image", serde_yaml_ng::to_value(c)),
+            Component::NineSlice(c) => ("nine_slice", serde_yaml_ng::to_value(c)),
             Component::LayoutBox(c) => ("layout_box", serde_yaml_ng::to_value(c)),
             Component::ClipRect(c) => ("clip_rect", serde_yaml_ng::to_value(c)),
         };
@@ -376,6 +383,10 @@ impl<'de> serde::Deserialize<'de> for Component {
                     "button" => Component::Button(from_value(&value).map_err(A::Error::custom)?),
                     "progress_bar" => {
                         Component::ProgressBar(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "image" => Component::Image(from_value(&value).map_err(A::Error::custom)?),
+                    "nine_slice" => {
+                        Component::NineSlice(from_value(&value).map_err(A::Error::custom)?)
                     }
                     "layout_box" => {
                         Component::LayoutBox(from_value(&value).map_err(A::Error::custom)?)
@@ -542,6 +553,53 @@ impl Default for ProgressBar {
             value: 0.0,
             fill: default_fill(),
             back: default_back(),
+        }
+    }
+}
+
+/// Картинка из UI-атласа (Этап 4.7). `texture` — rel-путь ассета (загрузка и
+/// декодинг — app-сторона, ядро получает готовый RGBA через `image_slot`).
+/// Точечный элемент меряется в натуральный размер картинки (пока слот не
+/// загружен — [0,0], раскладка уходит в stretch-фолбэк).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    #[serde(default)]
+    pub texture: String,
+    #[serde(default = "default_white")]
+    pub color: [f32; 4],
+}
+
+impl Default for Image {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            color: default_white(),
+        }
+    }
+}
+
+/// Рамка 3×3 (Этап 4.7): углы рисуются 1:1 в px исходника, рёбра и центр
+/// растягиваются. `insets` — [left, top, right, bottom] в px исходника.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NineSlice {
+    #[serde(default)]
+    pub texture: String,
+    #[serde(default = "default_nine_insets")]
+    pub insets: [f32; 4],
+    #[serde(default = "default_white")]
+    pub color: [f32; 4],
+}
+
+fn default_nine_insets() -> [f32; 4] {
+    [12.0; 4]
+}
+
+impl Default for NineSlice {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            insets: default_nine_insets(),
+            color: default_white(),
         }
     }
 }

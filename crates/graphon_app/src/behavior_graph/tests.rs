@@ -3322,6 +3322,110 @@ elements:
     assert_eq!(read(&world), 0.0, "stop_play сбросил рантайм");
 }
 
+/// Image (Этап 4.7): rebuild_ui грузит PNG из assets в UI-атлас, квад печётся
+/// со слотом UV; битый путь — квад молча пропускается (WARN разово).
+#[test]
+fn ui_image_loads_into_atlas_on_rebuild() {
+    // cwd-гарда: load_ui_image резолвит assets относительно cwd, параллельные
+    // cwd-тесты (sg22i) крутят каталог процесса — берём общий замок и корень
+    // воркспейса (CWD_LOCK из content_browser, паттерн test-infra-cwd).
+    let _lock = crate::content_browser::tests::sg22i_material_files::CWD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let prev = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&root).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ui_image_loads_into_atlas_on_rebuild_body();
+    }));
+    let _ = std::env::set_current_dir(prev);
+    result.unwrap();
+}
+
+fn ui_image_loads_into_atlas_on_rebuild_body() {
+    // Минимальный PNG 4×3 на диске (assets-root), уникальное имя волны.
+    let rel = "ui/__test_img47.png";
+    let path = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+    {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, 4, 3);
+        enc.set_color(png::ColorType::Rgba);
+        let mut writer = enc.write_header().unwrap();
+        writer
+            .write_image_data(&vec![255u8; 4 * 3 * 4])
+            .unwrap();
+        writer.finish().unwrap();
+        std::fs::write(&path, &out).unwrap();
+    }
+    let gui = r#"
+version: 1
+elements:
+  - name: pic
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 40, 30] }
+    components:
+      - image: { texture: "ui/__test_img47.png" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/img47.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+    });
+    world.apply_ui_source_str("ui/img47.gui", gui).unwrap();
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        assert!(
+            rt.atlas()
+                .uv(&graphon_ui::AtlasKey::Image("ui/__test_img47.png".into()))
+                .is_some(),
+            "rebuild_ui загрузил PNG в атлас"
+        );
+        // vp ставит рендер-путь; в тесте — руками (без vp bake пуст).
+        rt.set_viewport([1920.0, 1080.0]);
+        let frame = rt.bake();
+        // Мир несёт и глобальный demo-документ — ищем квад по точным позициям
+        // rect'а канвасной картинки (0,0)-(40,30) и UV внутри её слота.
+        let uv = rt
+            .atlas()
+            .uv(&graphon_ui::AtlasKey::Image("ui/__test_img47.png".into()))
+            .unwrap();
+        let in_rect = |v: &graphon_ui::UiVertex| {
+            (v.pos == [0.0, 0.0] || v.pos == [40.0, 0.0] || v.pos == [40.0, 30.0] || v.pos == [0.0, 30.0])
+                && v.uv[0] >= uv[0]
+                && v.uv[0] <= uv[2]
+                && v.uv[1] >= uv[1]
+                && v.uv[1] <= uv[3]
+        };
+        let n = frame.verts.iter().filter(|v| in_rect(v)).count();
+        assert_eq!(n, 4, "один квад картинки канваса #{obj_id}");
+    }
+    // Битая картинка: рантайм пересобран, слот не аллоцирован, квада нет
+    // (глобальный demo-документ в кадре остаётся — сравниваем с ним).
+    let gui_bad = gui.replace("ui/__test_img47.png", "ui/__nope47.png");
+    world.apply_ui_source_str("ui/img47.gui", &gui_bad).unwrap();
+    let (n_all, n_bad) = {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([1920.0, 1080.0]);
+        let frame = rt.bake();
+        (
+            frame.verts.len(),
+            rt.atlas()
+                .uv(&graphon_ui::AtlasKey::Image("ui/__nope47.png".into()))
+                .is_some(),
+        )
+    };
+    assert!(n_all > 0, "глобальный документ мира рисуется");
+    assert!(!n_bad, "битая картинка не аллоцировала слот");
+    // png + подхваченный watcher'ом sidecar .meta (тест без редактора).
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("png.meta"));
+}
+
 /// Граф жертвы: переменная «hp» + запись полученного урона («got»)
 /// через OnDamageTaken + деспавн через OnDeath → Destroy.
 fn victim_graph(hp: f32) -> BehaviorGraph {

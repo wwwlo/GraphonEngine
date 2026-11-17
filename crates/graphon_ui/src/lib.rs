@@ -7,8 +7,8 @@
 //! GPU-часть живёт в graphon_render (пасс `ui_overlay`).
 //!
 //! Этап 1 (docs/ui.md): Panel/Text/Button/ProgressBar/LayoutBox(V/H/Stack)/
-//! ClipRect. Image/NineSlice/CheckBox/Slider — следующие волны (Image ждёт
-//! доставку текстур рендера в атлас, дизайнер — Этап 2).
+//! ClipRect; Этап 4.7 — Image/NineSlice (картинки в атласе, грузит app).
+//! CheckBox/Slider — следующие волны.
 
 mod atlas;
 mod batch;

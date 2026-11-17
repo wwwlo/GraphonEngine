@@ -775,3 +775,142 @@ animations:
         "ping_pong стреляет на обратном проходе: {ev:?}"
     );
 }
+
+/// Image (Этап 4.7): round-trip сериализации, точечный замер в натуральный
+/// размер слота, квад с UV слота и тинтом; без загрузки квад не печётся.
+#[test]
+fn image_component_roundtrip_and_quad_uv() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: pic
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 0, 0] }
+    components:
+      - image: { texture: "ui/icon.png", color: [1, 0, 0, 1] }
+"#,
+    )
+    .unwrap();
+    // Round-trip новых компонентов.
+    let yaml = serde_yaml_ng::to_string(&doc).unwrap();
+    let back: UiDocument = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert_eq!(doc, back);
+
+    let mut rt = runtime_with_font(doc);
+    // Слот не загружен — квада нет (раскладка меряет 0×0, walk пропускает).
+    assert!(rt.bake().verts.is_empty());
+    rt.atlas_mut()
+        .image_slot("ui/icon.png", 8, 6, vec![255u8; 8 * 6 * 4]);
+    // Поздняя загрузка: раскладка уже считалась без слота — пересчитать
+    // (в app слоты грузятся rebuild_ui ДО первого bake, invalidate не нужен).
+    rt.invalidate();
+    let frame = rt.bake();
+    assert_eq!(frame.verts.len(), 4, "один квад картинки");
+    // UV квада — слот натурального размера (8×6 в атласе 2048²): уникальные
+    // грани по каждой оси различаются ровно на размер слота.
+    let s = 1.0 / UiRuntime::ATLAS_SIZE as f32;
+    let us: std::collections::BTreeSet<i32> = frame
+        .verts
+        .iter()
+        .map(|v| (v.uv[0] * 1e6).round() as i32)
+        .collect();
+    let vs: std::collections::BTreeSet<i32> = frame
+        .verts
+        .iter()
+        .map(|v| (v.uv[1] * 1e6).round() as i32)
+        .collect();
+    assert_eq!(us.len(), 2);
+    assert_eq!(vs.len(), 2);
+    let span = |set: &std::collections::BTreeSet<i32>| {
+        (*set.iter().next_back().unwrap() - *set.iter().next().unwrap()) as f32 / 1e6
+    };
+    assert!((span(&us) - 8.0 * s).abs() < 2e-6, "ширина UV = слот");
+    assert!((span(&vs) - 6.0 * s).abs() < 2e-6, "высота UV = слот");
+    for v in &frame.verts {
+        assert_eq!(v.color, [1.0, 0.0, 0.0, 1.0], "тинт из компонента");
+    }
+    // Measure: пустые offsets (w=h=0) → auto-size в натуральный размер слота.
+    let idx = rt.doc().find("pic").unwrap();
+    let rect = rt.layout_rect(idx).unwrap();
+    assert_eq!(
+        [rect.x, rect.y, rect.w, rect.h],
+        [10.0, 10.0, 8.0, 6.0],
+        "точечный Image меряется в натуральный размер картинки"
+    );
+}
+
+/// NineSlice (Этап 4.7): сетка 3×3 с insets — углы 1:1 в px, UV по сетке.
+#[test]
+fn nine_slice_bakes_nine_quads_with_inset_uvs() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: frame
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 60] }
+    components:
+      - nine_slice: { texture: "ui/f.png", insets: [10, 8, 10, 8] }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.atlas_mut()
+        .image_slot("ui/f.png", 30, 20, vec![200u8; 30 * 20 * 4]);
+    let frame = rt.bake();
+    assert_eq!(frame.verts.len(), 36, "9 квадов сетки");
+    assert_eq!(frame.indices.len(), 54);
+    // Dest-сетка: колонки {0,10,90,100}, строки {0,8,52,60}.
+    let xs: std::collections::BTreeSet<i32> = frame
+        .verts
+        .iter()
+        .map(|v| v.pos[0] as i32)
+        .collect();
+    assert_eq!(xs, [0, 10, 90, 100].into_iter().collect());
+    let ys: std::collections::BTreeSet<i32> = frame
+        .verts
+        .iter()
+        .map(|v| v.pos[1] as i32)
+        .collect();
+    assert_eq!(ys, [0, 8, 52, 60].into_iter().collect());
+    // UV: 4 уникальные грани по каждой оси (сетка 3×3 внутри слота).
+    let us: std::collections::BTreeSet<i32> = frame
+        .verts
+        .iter()
+        .map(|v| (v.uv[0] * 1e6).round() as i32)
+        .collect();
+    assert_eq!(us.len(), 4);
+    let vs: std::collections::BTreeSet<i32> = frame
+        .verts
+        .iter()
+        .map(|v| (v.uv[1] * 1e6).round() as i32)
+        .collect();
+    assert_eq!(vs.len(), 4);
+}
+
+/// Insets, не влезающие в rect по сумме, сжимаются пропорционально —
+/// углы не налезают друг на друга.
+#[test]
+fn nine_slice_insets_shrink_to_fit() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: s
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 12, 12] }
+    components:
+      - nine_slice: { texture: "ui/s.png", insets: [10, 10, 10, 10] }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.atlas_mut()
+        .image_slot("ui/s.png", 40, 40, vec![128u8; 40 * 40 * 4]);
+    let frame = rt.bake();
+    // 10+10 > 12 → кромки по 6, центр 0. Грани: {0, 6, 6, 12}.
+    let xs: std::collections::BTreeSet<i32> = frame
+        .verts
+        .iter()
+        .map(|v| v.pos[0] as i32)
+        .collect();
+    assert_eq!(xs, [0, 6, 12].into_iter().collect(), "центр схлопнулся");
+}
