@@ -46,8 +46,15 @@ pub struct UiRuntime {
     hover: Option<usize>,
     pressed: Option<usize>,
     events: Vec<UiEvent>,
+    /// Играющие UI-анимации (Этап 4.3): индекс в doc.animations + время.
+    active_anims: Vec<ActiveAnim>,
     /// Повторяющиеся диагностические предупреждения — один раз.
     warned: HashMap<&'static str, bool>,
+}
+
+struct ActiveAnim {
+    anim: usize,
+    time: f32,
 }
 
 impl UiRuntime {
@@ -64,6 +71,7 @@ impl UiRuntime {
             hover: None,
             pressed: None,
             events: Vec::new(),
+            active_anims: Vec::new(),
             warned: HashMap::new(),
         }
     }
@@ -170,6 +178,58 @@ impl UiRuntime {
     /// Забрать события кадра (вызывает тик мира до формирования шины).
     pub fn take_events(&mut self) -> Vec<UiEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Запустить UI-анимацию по имени (Этап 4.3). Имя — уже в пространстве
+    /// документа (у канвасов мега-документа с префиксом `#<id>/`; глобальные
+    /// — как есть). Уже играющая — рестарт с нуля. Err — нет анимации.
+    pub fn play_anim(&mut self, name: &str) -> Result<(), String> {
+        let idx = self
+            .doc
+            .animations
+            .iter()
+            .position(|a| a.name == name)
+            .ok_or_else(|| format!("анимация UI «{name}» не найдена"))?;
+        match self.active_anims.iter_mut().find(|a| a.anim == idx) {
+            Some(active) => active.time = 0.0,
+            None => self.active_anims.push(ActiveAnim { anim: idx, time: 0.0 }),
+        }
+        Ok(())
+    }
+
+    /// Остановить играющую анимацию (значения остаются на текущем сэмпле).
+    pub fn stop_anim(&mut self, name: &str) {
+        if let Some(idx) = self.doc.animations.iter().position(|a| a.name == name) {
+            self.active_anims.retain(|a| a.anim != idx);
+        }
+    }
+
+    /// Тик UI-анимаций: двигает часы, сэмплирует ключи и пишет свойства.
+    /// Зажим крайними ключами вне диапазона; по достижении duration
+    /// трек удаляется из активных (однократное проигрывание).
+    pub fn tick_anims(&mut self, dt: f32) {
+        if self.active_anims.is_empty() {
+            return;
+        }
+        let running = std::mem::take(&mut self.active_anims);
+        for mut active in running {
+            active.time += dt;
+            let (name, duration, tracks) = {
+                let a = &self.doc.animations[active.anim];
+                (a.name.clone(), a.duration, a.tracks.clone())
+            };
+            for track in &tracks {
+                let Some(value) = sample_track(track, active.time) else {
+                    continue;
+                };
+                if let Err(e) = self.set_property(&track.path, value) {
+                    self.warn_once("anim-track", &format!("анимация «{name}»: {e}"));
+                }
+            }
+            if active.time < duration.max(1e-6) {
+                self.active_anims.push(active);
+            }
+        }
     }
 
     /// Установить свойство: путь "элемент.компонент.поле"
@@ -353,6 +413,52 @@ fn button_label(e: &UiElement) -> Option<String> {
         Component::Button(b) => Some(b.text.clone()),
         _ => None,
     })
+}
+
+/// Сэмпл трека в момент t (Этап 4.3): зажим крайними ключами, линейная
+/// интерполяция между соседями (F32 и Color по компонентам). Ключей < 1 —
+/// None.
+fn sample_track(track: &AnimTrack, t: f32) -> Option<UiValue> {
+    let keys = &track.keys;
+    let first = keys.first()?;
+    if keys.len() == 1 || t <= first.t {
+        return Some(key_value(first.value));
+    }
+    let last = keys.last().expect("len > 1");
+    if t >= last.t {
+        return Some(key_value(last.value));
+    }
+    let mut prev = first;
+    for next in &keys[1..] {
+        if t <= next.t {
+            let span = next.t - prev.t;
+            let f = if span > 1e-6 { (t - prev.t) / span } else { 1.0 };
+            return Some(lerp_value(prev.value, next.value, f));
+        }
+        prev = next;
+    }
+    Some(key_value(last.value))
+}
+
+fn key_value(v: AnimValue) -> UiValue {
+    match v {
+        AnimValue::F32(v) => UiValue::F32(v),
+        AnimValue::Color(c) => UiValue::Color(c),
+    }
+}
+
+fn lerp_value(a: AnimValue, b: AnimValue, f: f32) -> UiValue {
+    match (a, b) {
+        (AnimValue::F32(a), AnimValue::F32(b)) => UiValue::F32(a + (b - a) * f),
+        (AnimValue::Color(a), AnimValue::Color(b)) => UiValue::Color([
+            a[0] + (b[0] - a[0]) * f,
+            a[1] + (b[1] - a[1]) * f,
+            a[2] + (b[2] - a[2]) * f,
+            a[3] + (b[3] - a[3]) * f,
+        ]),
+        // Разнотипные ключи на треке — некорректный документ: прыжок к b.
+        (_, b) => key_value(b),
+    }
 }
 
 /// Глиф → квады: растр в атласе (растеризация по промаху), tint — цвет текста.

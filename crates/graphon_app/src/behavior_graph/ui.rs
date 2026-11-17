@@ -16,6 +16,8 @@ pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
         std::sync::Arc::new(UiSetNumber),
         std::sync::Arc::new(UiGetText),
         std::sync::Arc::new(UiGetNumber),
+        std::sync::Arc::new(UiPlayAnim),
+        std::sync::Arc::new(UiStopAnim),
     ]
 }
 
@@ -161,5 +163,79 @@ impl BgNodeDef for UiGetNumber {
             // Str с числом (например подпись кнопки с цифрой) — пропускаем.
             _ => None,
         }
+    }
+}
+
+/// Параметр имени анимации (Этап 4.3).
+fn anim_param() -> &'static [BgParamSpec] {
+    const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+        "anim",
+        BgParamType::Str,
+        BgParamDefault::Str("fade_in"),
+    )
+    .with_label("анимация")
+    .with_hint("имя из .gui (animations:) канваса этой сущности")];
+    P
+}
+
+/// Запустить UI-анимацию канваса (ключи по свойствам, docs/ui.md Этап 4.3).
+pub struct UiPlayAnim;
+
+impl BgNodeDef for UiPlayAnim {
+    fn kind_id(&self) -> &'static str {
+        "ui-play-anim"
+    }
+    fn title(&self) -> &'static str {
+        "UI: анимация"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        const P: &[BgPort] = &[exec_port("пуск")];
+        P
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        anim_param()
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let name = node.param_str_or("anim", "fade_in");
+        if let Err(e) = cx.host.ui_play_anim(cx.self_id, &name) {
+            log::warn!("ui-play-anim «{name}»: {e}");
+        }
+        cx.next();
+    }
+}
+
+/// Остановить UI-анимацию (значения остаются на текущем сэмпле).
+pub struct UiStopAnim;
+
+impl BgNodeDef for UiStopAnim {
+    fn kind_id(&self) -> &'static str {
+        "ui-stop-anim"
+    }
+    fn title(&self) -> &'static str {
+        "UI: стоп анимации"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        const P: &[BgPort] = &[exec_port("пуск")];
+        P
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        anim_param()
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let name = node.param_str_or("anim", "fade_in");
+        cx.host.ui_stop_anim(cx.self_id, &name);
+        cx.next();
     }
 }

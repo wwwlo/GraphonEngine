@@ -5716,3 +5716,79 @@ fn format_bg_value_short() {
     );
     assert_eq!(format_bg_value(&BgValue::Entity(42)), "#42");
 }
+
+/// UI-анимации (Этап 4.3) сквозняком: граф на сущности с канвасом —
+/// OnStart → «UI: анимация» (fade_in); мировой update двигает часы,
+/// ключи интерполируются в свойство элемента.
+#[test]
+fn ui_anim_plays_from_graph() {
+    let gui = r#"
+version: 1
+elements:
+  - name: bar
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 24] }
+    components:
+      - progress_bar: { value: 0.0 }
+animations:
+  - name: fill
+    duration: 1.0
+    tracks:
+      - path: bar.progress_bar.value
+        keys:
+          - { t: 0.0, value: 0.0 }
+          - { t: 1.0, value: 1.0 }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/anim.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+    });
+    world.apply_ui_source_str("ui/anim.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("старт → анимация");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-start".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-play-anim".into(),
+            params: std::collections::BTreeMap::from([(
+                "anim".to_string(),
+                BgParamValue::Str("fill".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0)];
+    attach_graph(&mut world, obj_id, &g);
+
+    let read = |world: &World| -> f32 {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        match rt.get_property(&format!("#{obj_id}/bar.progress_bar.value")) {
+            Ok(graphon_ui::UiValue::F32(v)) => v,
+            other => panic!("progress.value: {other:?}"),
+        }
+    };
+    // Первый тик графов запускает анимацию (play_anim при OnStart).
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(read(&world), 0.0, "анимация на старте — первый ключ");
+    // Мировые часы (World::update — то же место, что у аниматоров).
+    world.update(0.5);
+    let mid = read(&world);
+    assert!(
+        mid > 0.4 && mid < 0.6,
+        "после update(0.5) значение по середине трека: {mid}"
+    );
+    world.update(0.6);
+    assert!(
+        (read(&world) - 1.0).abs() < 1e-6,
+        "после update(0.6) анимация доиграла до финального ключа"
+    );
+}

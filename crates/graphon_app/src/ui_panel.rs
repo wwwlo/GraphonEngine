@@ -110,6 +110,7 @@ fn blank_doc() -> graphon_ui::UiDocument {
             },
             components: vec![graphon_ui::Component::Canvas(graphon_ui::Canvas {})],
         }],
+        animations: Vec::new(),
     }
 }
 

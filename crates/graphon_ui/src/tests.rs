@@ -92,7 +92,8 @@ fn append_prefixed_merges_canvas_document() {
     let mut other = UiDocument {
         version: 1,
         elements: Vec::new(),
-    };
+        animations: Vec::new(),
+};
     other.add_element(None, "12/root");
     assert!(mega.append_prefixed("#", &other).is_err());
     assert_eq!(mega.elements.len(), n);
@@ -105,7 +106,8 @@ fn append_prefixed_two_canvases() {
     let mut mega = UiDocument {
         version: 1,
         elements: Vec::new(),
-    };
+        animations: Vec::new(),
+};
     let c1 = doc_vbox();
     let c2 = doc_vbox();
     mega.append_prefixed("#7/", &c1).unwrap();
@@ -124,11 +126,13 @@ fn append_prefixed_empty_canvas() {
     let mut mega = UiDocument {
         version: 1,
         elements: Vec::new(),
-    };
+        animations: Vec::new(),
+};
     let empty = UiDocument {
         version: 1,
         elements: Vec::new(),
-    };
+        animations: Vec::new(),
+};
     mega.append_prefixed("#3/", &empty).unwrap();
     assert_eq!(mega.elements.len(), 1);
     assert!(mega.find("#3").is_some());
@@ -410,4 +414,102 @@ fn text_layout_measures_with_real_font() {
     assert!(l.height > 10.0, "высота строки: {}", l.height);
     let r = fonts.rasterize(l.glyphs[0].cache_key).expect("растр глифа");
     assert!(r.w > 0 && r.h > 0 && r.rgba.len() == (r.w * r.h * 4) as usize);
+}
+
+/// UI-анимации (Этап 4.3): сэмпл трека (зажим, линейный lerp F32/Color),
+/// play/tick/stop, префиксование имён и треков при мерже канваса.
+#[test]
+fn ui_anims_sample_play_and_merge() {
+    let gui = r#"
+version: 1
+elements:
+  - name: panel
+    components:
+      - panel: { color: [0, 0, 0, 0] }
+  - name: title
+    components:
+      - text: { value: "x", size: 10 }
+animations:
+  - name: fade_in
+    duration: 1.0
+    tracks:
+      - path: panel.panel.color
+        keys:
+          - { t: 0.0, value: [0, 0, 0, 0] }
+          - { t: 1.0, value: [0, 0, 0, 1] }
+      - path: title.text.size
+        keys:
+          - { t: 0.0, value: 10.0 }
+          - { t: 0.5, value: 20.0 }
+          - { t: 1.0, value: 5.0 }
+"#;
+    let mut doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    assert_eq!(doc.animations.len(), 1);
+    assert_eq!(doc.animations[0].tracks.len(), 2, "round-trip YAML анимаций");
+
+    let mut rt = runtime_with_font(doc.clone());
+    // Зажим крайними ключами и lerp.
+    rt.tick_anims(0.0);
+    assert_eq!(
+        rt.get_property("title.text.size"),
+        Ok(crate::UiValue::F32(10.0))
+    );
+    // Запуск.
+    rt.play_anim("fade_in").unwrap();
+    rt.tick_anims(0.25);
+    assert!(
+        (match rt.get_property("title.text.size") {
+            Ok(crate::UiValue::F32(v)) => v,
+            other => panic!("size: {other:?}"),
+        } - 15.0)
+            .abs()
+            < 1e-6,
+        "lerp f32 по ключам 10→20→5 на t=0.25: 15"
+    );
+    let color = match rt.get_property("panel.panel.color") {
+        Ok(crate::UiValue::Color(c)) => c,
+        other => panic!("color: {other:?}"),
+    };
+    assert!(
+        (color[3] - 0.25).abs() < 1e-6,
+        "lerp color по альфе на t=0.25: 0.25"
+    );
+    // Доигрывание: после duration анимация снята, значение — финальный ключ.
+    rt.tick_anims(0.8);
+    assert_eq!(
+        rt.get_property("title.text.size"),
+        Ok(crate::UiValue::F32(5.0)),
+        "финальный ключ"
+    );
+    assert!(
+        rt.play_anim("fade_in").is_ok(),
+        "рестарт после завершения — снова доступна"
+    );
+    rt.stop_anim("fade_in");
+    assert!(
+        rt.play_anim("no_such").is_err(),
+        "неизвестная анимация — Err"
+    );
+
+    // Мерж: имя и треки получают префикс `#<id>/`.
+    let mut mega = UiDocument {
+        version: 1,
+        elements: Vec::new(),
+        animations: Vec::new(),
+    };
+    mega.append_prefixed("#7/", &doc).unwrap();
+    let anim = mega.animations.iter().find(|a| a.name == "#7/fade_in").expect("префикс имени");
+    assert!(
+        anim.tracks.iter().any(|t| t.path == "#7/panel.panel.color"),
+        "префикс путей треков"
+    );
+    // Играет под префиксным именем и пишет по префиксному пути.
+    let mut rt = runtime_with_font(mega);
+    rt.play_anim("#7/fade_in").unwrap();
+    rt.tick_anims(0.5);
+    assert_eq!(
+        rt.get_property("#7/title.text.size"),
+        Ok(crate::UiValue::F32(20.0)),
+        "сэмпл по префиксному пути"
+    );
 }

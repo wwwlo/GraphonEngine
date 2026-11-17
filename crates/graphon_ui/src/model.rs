@@ -12,6 +12,11 @@ pub struct UiDocument {
     /// Порядок вектора = z-порядок рисования (родитель рисуется раньше детей
     /// при условии, что лежит раньше в векторе — конвенция авторов документа).
     pub elements: Vec<UiElement>,
+    /// UI-анимации (Этап 4.3): ключи по свойствам элементов. Пусто — не
+    /// пишется; в мега-документе мира имена и треки несут префикс `#<id>/`
+    /// (см. append_prefixed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<UiAnim>,
 }
 
 fn default_version() -> u32 {
@@ -156,8 +161,60 @@ impl UiDocument {
             });
             self.elements.push(el);
         }
+        // Анимации канваса едут с тем же префиксом: имя — `#<id>/<имя>`
+        // (уникально в мега-документе), пути треков — `#<id>/<путь>`
+        // (элемент-первый-сегмент уже переименован выше).
+        for a in &doc.animations {
+            let mut anim = a.clone();
+            anim.name = format!("{prefix}{}", a.name);
+            for t in &mut anim.tracks {
+                t.path = format!("{prefix}{}", t.path);
+            }
+            self.animations.push(anim);
+        }
         Ok(())
     }
+}
+
+/// Значение ключа UI-анимации (Этап 4.3): число (value/size/spacing) или
+/// цвет [r,g,b,a]. Untagged — как BgValue: число читается как F32, seq из
+/// 4 — как Color.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AnimValue {
+    F32(f32),
+    Color([f32; 4]),
+}
+
+/// Ключ трека: время от старта анимации (с) и значение.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimKey {
+    pub t: f32,
+    pub value: AnimValue,
+}
+
+/// Трек: путь свойства («элемент.компонент.поле») + отсортированные ключи.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimTrack {
+    pub path: String,
+    #[serde(default)]
+    pub keys: Vec<AnimKey>,
+}
+
+/// UI-анимация: именованный набор треков с длительностью. Проигрывание —
+/// см. UiRuntime::play_anim/tick_anims; линейная интерполяция между ключами,
+/// зажим крайними. Однократная (loop — отложен).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiAnim {
+    pub name: String,
+    #[serde(default = "default_anim_duration")]
+    pub duration: f32,
+    #[serde(default)]
+    pub tracks: Vec<AnimTrack>,
+}
+
+fn default_anim_duration() -> f32 {
+    1.0
 }
 
 /// Элемент: трансформа + набор компонентов-данных.

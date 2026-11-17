@@ -83,7 +83,8 @@ impl World {
         let mut mega = graphon_ui::UiDocument {
             version: 1,
             elements: Vec::new(),
-        };
+            animations: Vec::new(),
+};
         if let Some(rel) = self.ui_doc.clone() {
             match self.ui_src.get(&rel) {
                 Some(doc) => {

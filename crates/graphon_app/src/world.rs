@@ -1887,6 +1887,36 @@ impl crate::behavior_graph::BgHost for World {
         }
     }
 
+    /// UI-анимации (Этап 4.3): имя анимации из документа канваса сущности
+    /// маршрутизируется с префиксом `#<id>/` (как элементы при мерже);
+    /// без канваса — глобальный UI сцены.
+    fn ui_play_anim(&mut self, entity: u64, name: &str) -> Result<(), String> {
+        let full;
+        let name = if entity != 0 && self.canvas_of(entity).is_some() {
+            full = format!("#{entity}/{name}");
+            full.as_str()
+        } else {
+            name
+        };
+        let mut ui = self.ui.borrow_mut();
+        let rt = ui.as_mut().ok_or("UI-документ не загружен")?;
+        rt.play_anim(name)
+    }
+
+    fn ui_stop_anim(&mut self, entity: u64, name: &str) {
+        let full;
+        let name = if entity != 0 && self.canvas_of(entity).is_some() {
+            full = format!("#{entity}/{name}");
+            full.as_str()
+        } else {
+            name
+        };
+        let mut ui = self.ui.borrow_mut();
+        if let Some(rt) = ui.as_mut() {
+            rt.stop_anim(name);
+        }
+    }
+
     /// Событие ядра → шина кадра (та же, что у World::post_event — видна
     /// тикам следующих сущностей кадра). Поле-в-поле паритет с GameEvent
     /// (бой публикует Damage/Death через хост: deal_damage в ядре).
