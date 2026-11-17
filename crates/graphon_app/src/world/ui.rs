@@ -131,6 +131,34 @@ impl World {
             self.ui_binding_cache.clear();
             return;
         }
+        // Локализация (Этап 4.8): '@key' в Text/Button резолвится по словарю
+        // assets/ui/loc/<ui_lang>.yaml (flat map ключ→строка). Проход ДО
+        // сборки шрифтов/рантайма: шейпится уже переведённая строка. Нет
+        // ключа/словаря — WARN разово на rebuild, ключ остаётся как есть.
+        let loc = load_loc_table(&self.ui_lang);
+        for el in &mut mega.elements {
+            for c in &mut el.components {
+                let text = match c {
+                    graphon_ui::Component::Text(t) if t.value.starts_with('@') => {
+                        Some(&mut t.value)
+                    }
+                    graphon_ui::Component::Button(b) if b.text.starts_with('@') => {
+                        Some(&mut b.text)
+                    }
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    let key = text[1..].trim();
+                    match loc.get(key) {
+                        Some(s) => *text = s.clone(),
+                        None => log::warn!(
+                            "локаль UI «{key}» (язык «{}») не найдена — оставлен ключ",
+                            self.ui_lang
+                        ),
+                    }
+                }
+            }
+        }
         // Картинки Image/NineSlice (Этап 4.7): уникальные rel-пути из
         // мега-документа → декодинг PNG → слоты UI-атласа. Пути —
         // относительно assets/ (как ключи шрифтов). Битый файл — WARN,
@@ -301,12 +329,42 @@ pub fn reload_ui_doc_if_active(world: &mut World, rel: &str) -> Result<(), Strin
     world.load_ui_source(rel)
 }
 
+/// Корень assets для загрузок UI (картинки, словари локали). В тестах —
+/// абсолютный путь от CARGO_MANIFEST_DIR: процессный cwd крутят параллельные
+/// cwd-тесты (ловушка test-infra-cwd), UI-загрузки не должны от них зависеть
+/// (иначе чужой chdir ломает rebuild_ui и флакает соседние UI-тесты).
+pub(crate) fn ui_assets_root() -> std::path::PathBuf {
+    #[cfg(test)]
+    {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    }
+    #[cfg(not(test))]
+    {
+        Path::new(crate::asset_ids::ASSETS_ROOT).to_path_buf()
+    }
+}
+
 /// Прочитать и декодировать PNG картинки UI (assets-root). Возвращает
 /// (RGBA8, w, h) — как ожидает `UiRuntime::image_slot`.
 fn load_ui_image(rel: &str) -> Result<(Vec<u8>, u32, u32), String> {
-    let path = Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+    let path = ui_assets_root().join(rel);
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     crate::gltf::decode_png_rgba_bytes(&bytes)
+}
+
+/// Словарь локализации UI (Этап 4.8): `assets/ui/loc/<lang>.yaml`, flat map
+/// ключ→строка. Отсутствующий файл — пустая таблица (сцена без словарей —
+/// норма: '@key' останутся ключами, WARN сработает на резолве).
+fn load_loc_table(lang: &str) -> std::collections::HashMap<String, String> {
+    let rel = format!("ui/loc/{lang}.yaml");
+    let path = ui_assets_root().join(&rel);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return std::collections::HashMap::new();
+    };
+    serde_yaml_ng::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!("словарь локали UI «{rel}»: разбор: {e}");
+        std::collections::HashMap::new()
+    })
 }
 
 /// Собрать шрифты документа: уникальные ключи Text/Button → fontdb.

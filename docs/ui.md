@@ -198,10 +198,35 @@ app 1092 (+ui_image_loads_into_atlas_on_rebuild: rebuild_ui грузит PNG в
 set_current_dir в корень воркспейса — параллельные cwd-тесты крутят каталог
 процесса, load_ui_image резолвит assets относительно cwd).
 
+## Этап 4 — волна 4.8: локализация UI (СДЕЛАН 11-17)
+
+`SceneData.ui_lang` (дефолт "ru", в .ges не пишется) — код языка словаря
+`assets/ui/loc/<lang>.yaml` (flat map ключ→строка, serde_yaml_ng).
+`rebuild_ui` после мержа мега-документа проходит Text.value/Button.text:
+значение с '@' резолвится по словарю (проход ДО сборки шрифтов — шейпится
+переведённая строка); нет ключа/словаря — WARN раз на rebuild, ключ
+остаётся. Секция «Интерфейс» в инспекторе «Мира» («Язык UI»): правка
+мутирует world.ui_lang + touch + rebuild (undo нет — паритет секции
+«Небо»); страж `ui_lang_section_visible_headless_both_variants` (панель
+«Сведения» при выделенном узле «Мир», док-экран 4000 — список секций
+длиннее стража тумана, опоры «Язык UI»+«Полномочия» снизу сгиба).
+
+Рефактор загрузок UI (кровью флака): `ui_assets_root()` — в cfg(test)
+абсолютный путь от CARGO_MANIFEST_DIR, в проде — относительный assets.
+Тесты 4.7/4.8 сняты с chdir+CWD_LOCK: chdir-тесты флакали соседние UI-тесты
+(чужой cwd ломал загрузку demo.gui → рантайм без элементов). Ловушка
+test-infra-cwd дополнена: новые UI-загрузки обязаны идти через
+ui_assets_root, не через голый ASSETS_ROOT.
+
+Тесты: app 1095 (+ui_lang_round_trip: дефолт не пишется/en round-trip/
+старый .ges без поля → ru; +ui_loc_resolves_at_keys_on_rebuild: словарь на
+диске → резолв @start/@quit, @missing остаётся, смена словаря + rebuild →
+новые строки), страж секции — оба варианта окна.
+
 ### Открыто (Этап 4, следующие волны)
 
-- локализация (@key → словарь assets/ui/loc/<lang>.yaml), геймпад-навигация
-  (gilrs → UiNavKey), world-space Canvas, damage-skip кадра.
+- геймпад-навигация (gilrs → UiNavKey), world-space Canvas, damage-skip
+  кадра.
 - native-texture канвас дизайнера (отложено — CPU-растр 60 fps, риски
   register_native_texture).
 

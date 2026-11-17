@@ -1614,6 +1614,9 @@ pub struct World {
     /// (копия SceneData.ui_doc) и рантайм документа. RefCell: extract(&self)
     /// печёт кадр (bake) в снапшот, ввод и свойства — из обработчиков app.
     pub ui_doc: Option<String>,
+    /// Язык локализации UI (Этап 4.8, копия SceneData.ui_lang): rebuild_ui
+    /// резолвит `@key` в Text/Button по словарю `assets/ui/loc/<ui_lang>.yaml`.
+    pub ui_lang: String,
     pub ui: std::cell::RefCell<Option<graphon_ui::UiRuntime>>,
     /// UI-источники мира (Этап 3): распарсенные документы по rel-путям —
     /// глобальный (ui_doc) и канвасы объектов (WorldObject.canvas).

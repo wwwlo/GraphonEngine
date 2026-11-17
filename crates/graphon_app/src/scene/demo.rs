@@ -222,6 +222,7 @@ impl SceneData {
 
         let mut scene = Self {
             ui_doc: Some("ui/demo.gui".to_string()),
+            ui_lang: crate::scene::default_ui_lang(),
             child_order: Default::default(),
             name: "Демо-сцена фазы 1".to_string(),
             custom_params: Default::default(),

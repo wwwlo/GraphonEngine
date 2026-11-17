@@ -566,6 +566,30 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_audio(settings_before, world.audio.clone());
         }
     });
+    // Локализация UI (Этап 4.8): код языка — словарь assets/ui/loc/<lang>.yaml
+    // резолвит '@key' в Text/Button при rebuild_ui. Правка пересобирает
+    // рантайм (строки резолвятся заново); undo нет (паритет секции «Небо»).
+    section_ui(ui, "world_ui_lang", "Интерфейс", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Язык UI");
+            let mut lang = world.ui_lang.clone();
+            if ui
+                .add(egui::TextEdit::singleline(&mut lang).desired_width(60.0))
+                .changed()
+            {
+                lang = lang.trim().to_string();
+                if lang.is_empty() {
+                    lang = crate::scene::default_ui_lang();
+                }
+                if lang != world.ui_lang {
+                    world.ui_lang = lang;
+                    world.touch();
+                    world.rebuild_ui();
+                }
+            }
+        });
+        ui.small("Словарь — assets/ui/loc/<язык>.yaml; '@ключ' в текстах.");
+    });
     ui.add_space(4.0);
     ui.small("Полномочия «Мира» — сцена целиком; отдельные источники —");
     ui.small("свет/эмиттеры в «Иерархии».");
@@ -581,3 +605,91 @@ pub(crate) fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    /// Секция «Интерфейс» (Этап 4.8, язык локализации UI): развёрнута по
+    /// умолчанию — строка «Язык UI» обязана быть в кадре под скроллом в обоих
+    /// вариантах окна (egui-layout-guard). Опоры снизу сгиба: «Язык UI»
+    /// (конец секции) + «Полномочия» (подписи после секции, самый низ).
+    #[test]
+    fn ui_lang_section_visible_headless_both_variants() {
+        fn probe(full: &mut egui::FullOutput) -> Vec<String> {
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        let mut session = crate::editor::test_session();
+        session.main_open = true;
+        // Секции мира — только при выделенном узле «Мир» (details.rs).
+        session.selected_world = true;
+        let mut world = crate::world::World::new();
+
+        // Док-вариант, высокий экран — секции без скролла (4000: список
+        // секций мира длиннее «Тумана» из стража тумана — «Интерфейс» в
+        // самом хвосте).
+        session.main_docked = true;
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 4000.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::details::docked_ui(ui, world, session);
+                });
+            });
+            probe(&mut full)
+        };
+        let texts = run(&mut world, &mut session);
+        for needle in ["Интерфейс", "Язык UI", "Полномочия"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропала: {texts:?}"
+            );
+        }
+
+        // Плавающее окно: sizing-пасс + высокий persist-rect (ловушка №7).
+        session.details.open = true;
+        session.details.docked = false;
+        session
+            .float_rects
+            .insert(
+                crate::editor::WIN_DETAILS.to_string(),
+                [8.0, 8.0, 700.0, 4000.0],
+            );
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 5000.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::details::float_ui(ui, world, session);
+                });
+            });
+            probe(&mut full)
+        };
+        let _warmup = run(&mut world, &mut session);
+        let texts = run(&mut world, &mut session);
+        for needle in ["Интерфейс", "Язык UI", "Полномочия"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропала: {texts:?}"
+            );
+        }
+    }
+}

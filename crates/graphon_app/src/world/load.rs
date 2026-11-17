@@ -543,6 +543,7 @@ impl World {
             navmesh: None,
             navmesh_rel: None,
             ui_doc: scene.ui_doc.clone(),
+            ui_lang: scene.ui_lang.clone(),
             ui: std::cell::RefCell::new(None),
             ui_src: std::collections::BTreeMap::new(),
             ui_binding_cache: std::collections::HashMap::new(),

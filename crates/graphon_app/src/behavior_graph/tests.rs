@@ -3326,29 +3326,10 @@ elements:
 /// со слотом UV; битый путь — квад молча пропускается (WARN разово).
 #[test]
 fn ui_image_loads_into_atlas_on_rebuild() {
-    // cwd-гарда: load_ui_image резолвит assets относительно cwd, параллельные
-    // cwd-тесты (sg22i) крутят каталог процесса — берём общий замок и корень
-    // воркспейса (CWD_LOCK из content_browser, паттерн test-infra-cwd).
-    let _lock = crate::content_browser::tests::sg22i_material_files::CWD_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap();
-    let prev = std::env::current_dir().unwrap();
-    std::env::set_current_dir(&root).unwrap();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ui_image_loads_into_atlas_on_rebuild_body();
-    }));
-    let _ = std::env::set_current_dir(prev);
-    result.unwrap();
-}
-
-fn ui_image_loads_into_atlas_on_rebuild_body() {
-    // Минимальный PNG 4×3 на диске (assets-root), уникальное имя волны.
+    // Минимальный PNG 4×3 на диске (assets-root — абсолютный в тестах,
+    // не зависит от cwd процесса), уникальное имя волны.
     let rel = "ui/__test_img47.png";
-    let path = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+    let path = crate::world::ui::ui_assets_root().join(rel);
     {
         let mut out = Vec::new();
         let mut enc = png::Encoder::new(&mut out, 4, 3);
@@ -3403,27 +3384,88 @@ elements:
         let n = frame.verts.iter().filter(|v| in_rect(v)).count();
         assert_eq!(n, 4, "один квад картинки канваса #{obj_id}");
     }
-    // Битая картинка: рантайм пересобран, слот не аллоцирован, квада нет
-    // (глобальный demo-документ в кадре остаётся — сравниваем с ним).
+    // Битая картинка: рантайм пересобран (элемент канваса на месте), слот
+    // не аллоцирован — квада картинки нет.
     let gui_bad = gui.replace("ui/__test_img47.png", "ui/__nope47.png");
     world.apply_ui_source_str("ui/img47.gui", &gui_bad).unwrap();
-    let (n_all, n_bad) = {
+    let (pic_ok, n_bad) = {
         let mut ui = world.ui.borrow_mut();
         let rt = ui.as_mut().unwrap();
         rt.set_viewport([1920.0, 1080.0]);
-        let frame = rt.bake();
+        let _ = rt.bake();
         (
-            frame.verts.len(),
+            rt.doc().find(&format!("#{obj_id}/pic")).is_some(),
             rt.atlas()
                 .uv(&graphon_ui::AtlasKey::Image("ui/__nope47.png".into()))
                 .is_some(),
         )
     };
-    assert!(n_all > 0, "глобальный документ мира рисуется");
+    assert!(pic_ok, "рантайм пересобран с элементом канваса");
     assert!(!n_bad, "битая картинка не аллоцировала слот");
     // png + подхваченный watcher'ом sidecar .meta (тест без редактора).
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("png.meta"));
+}
+
+/// Локализация UI (Этап 4.8): rebuild_ui резолвит '@key' в Text/Button по
+/// словарю assets/ui/loc/<ui_lang>.yaml; неизвестный ключ остаётся ключом.
+#[test]
+fn ui_loc_resolves_at_keys_on_rebuild() {
+    // Словарь на диске (assets-root — абсолютный в тестах, не зависит от cwd).
+    let dict_rel = "ui/loc/__test47.yaml";
+    let dict_path = crate::world::ui::ui_assets_root().join(dict_rel);
+    std::fs::create_dir_all(dict_path.parent().unwrap()).unwrap();
+    std::fs::write(&dict_path, "start: Начать
+quit: Выход
+").unwrap();
+    let gui = r#"
+version: 1
+elements:
+  - name: t
+    components:
+      - text: { value: "@start" }
+  - name: b
+    components:
+      - button: { text: "@quit" }
+  - name: u
+    components:
+      - text: { value: "@missing" }
+"#;
+    let (mut world, _obj) = world_with_object();
+    world.ui_doc = Some("ui/loc47.gui".into());
+    world.ui_lang = "__test47".into();
+    world.apply_ui_source_str("ui/loc47.gui", gui).unwrap();
+    {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        assert_eq!(
+            rt.get_property("t.text.value").unwrap(),
+            graphon_ui::UiValue::Str("Начать".into())
+        );
+        assert_eq!(
+            rt.get_property("b.button.text").unwrap(),
+            graphon_ui::UiValue::Str("Выход".into())
+        );
+        assert_eq!(
+            rt.get_property("u.text.value").unwrap(),
+            graphon_ui::UiValue::Str("@missing".into()),
+            "неизвестный ключ остаётся ключом"
+        );
+    }
+    // Смена языка → пересбор с новым словарём.
+    std::fs::write(&dict_path, "start: Start
+quit: Quit
+").unwrap();
+    world.rebuild_ui();
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert_eq!(
+        rt.get_property("t.text.value").unwrap(),
+        graphon_ui::UiValue::Str("Start".into())
+    );
+    drop(ui);
+    let _ = std::fs::remove_file(&dict_path);
+    let _ = std::fs::remove_file(dict_path.with_extension("yaml.meta"));
 }
 
 /// Граф жертвы: переменная «hp» + запись полученного урона («got»)

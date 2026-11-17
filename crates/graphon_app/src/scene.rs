@@ -61,6 +61,7 @@ impl SceneData {
         Self {
             child_order: Default::default(),
             name: "Новая сцена".into(),
+            ui_lang: default_ui_lang(),
             camera: SceneCamera {
                 orbit_radius: 0.0,
                 height: 0.0,
@@ -3832,5 +3833,33 @@ mod ui_doc_tests {
             back.to_ges_string(None).unwrap(),
             "писатель детерминирован"
         );
+    }
+
+    /// settings.ui_lang (Этап 4.8): дефолт "ru" не пишется, не-дефолт
+    /// round-trip'ится; чтение старого .ges без поля даёт "ru".
+    #[test]
+    fn ui_lang_round_trip() {
+        let mut scene = tests::scene_with_camera();
+        assert!(
+            !scene
+                .to_ges_string(None)
+                .unwrap()
+                .contains("ui_lang:"),
+            "дефолт ru не пишется"
+        );
+        scene.ui_lang = "en".to_string();
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("ui_lang: en"), "{text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.ui_lang, "en");
+        // Старый файл без поля → дефолт (строка выкинута целиком).
+        let legacy: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("ui_lang:"))
+            .collect::<Vec<_>>()
+            .join("
+");
+        let old = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
+        assert_eq!(old.ui_lang, "ru");
     }
 }

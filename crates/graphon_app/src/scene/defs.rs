@@ -112,6 +112,9 @@ pub struct SceneData {
     /// уровня. None — UI нет; рантайм (шрифты+раскладка) собирается при
     /// загрузке сцены.
     pub ui_doc: Option<String>,
+    /// Язык локализации UI (Этап 4.8): словарь `assets/ui/loc/<ui_lang>.yaml`
+    /// резолвит `@key` в Text/Button при rebuild_ui. Дефолт "ru".
+    pub ui_lang: String,
     /// Объёмы световых проб (APV этап 2): именованный список — у каждого
     /// своя сетка, параметры бейка и запечённый .gepv. Пусто — запечённого
     /// GI нет.
@@ -761,6 +764,10 @@ pub struct GesSettings {
     /// Игровой UI: rel-путь `.gui` (settings.ui_doc).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_doc: Option<String>,
+    /// Локализация UI (Этап 4.8): код языка — словарь `assets/ui/loc/<lang>.yaml`
+    /// резолвит `@key` в Text/Button. Дефолт "ru" — в .ges не пишется.
+    #[serde(default = "default_ui_lang", skip_serializing_if = "is_default_ui_lang")]
+    pub ui_lang: String,
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub sky_intensity: f32,
     /// ЛЕГАСИ (APV этап 1), читается из старых .ges: единственный объём
@@ -2233,6 +2240,14 @@ pub struct GesCanvas {
 
 pub(crate) fn is_zero_i32(v: &i32) -> bool {
     *v == 0
+}
+
+pub(crate) fn default_ui_lang() -> String {
+    "ru".to_string()
+}
+
+pub(crate) fn is_default_ui_lang(v: &str) -> bool {
+    v == "ru"
 }
 
 /// Data-binding (Этап 4): декларативный мост «переменная графа сущности →

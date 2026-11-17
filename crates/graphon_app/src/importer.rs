@@ -38,6 +38,7 @@ impl Default for GesNode {
 fn template_settings() -> GesSettings {
     GesSettings {
         ui_doc: None,
+        ui_lang: crate::scene::default_ui_lang(),
         compute_graphs: Vec::new(),
         compute_params: BTreeMap::new(),
         custom_params: Default::default(),
