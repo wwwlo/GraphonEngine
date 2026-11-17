@@ -1855,6 +1855,7 @@ mod tests {
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: Vec::new(),
+            canvas: None,
             enabled: true,
             instance: MeshInstance {
                 lod_override: None,

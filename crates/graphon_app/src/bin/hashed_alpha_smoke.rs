@@ -78,14 +78,20 @@ fn snapshot_rgba(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).expect("приёмник жив");
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map");
     let mapped = readback.slice(..).get_mapped_range().expect("range");
     let mut out = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
@@ -160,9 +166,14 @@ fn dilate1(mask: &[bool]) -> Vec<bool> {
                 continue;
             }
             for (dx, dy) in [
-                (-1, -1), (0, -1), (1, -1),
-                (-1, 0),           (1, 0),
-                (-1, 1),  (0, 1),  (1, 1),
+                (-1, -1),
+                (0, -1),
+                (1, -1),
+                (-1, 0),
+                (1, 0),
+                (-1, 1),
+                (0, 1),
+                (1, 1),
             ] {
                 let (nx, ny) = (x + dx, y + dy);
                 if nx >= 0 && nx < w as i64 && ny >= 0 && ny < h as i64 {
@@ -175,8 +186,7 @@ fn dilate1(mask: &[bool]) -> Vec<bool> {
 }
 
 fn luma_at(rgba: &[u8], i: usize) -> i32 {
-    (rgba[4 * i] as i32 * 299 + rgba[4 * i + 1] as i32 * 587 + rgba[4 * i + 2] as i32 * 114)
-        / 1000
+    (rgba[4 * i] as i32 * 299 + rgba[4 * i + 1] as i32 * 587 + rgba[4 * i + 2] as i32 * 114) / 1000
 }
 
 /// «Жёсткие ступеньки» в окрестности полосы: соседние пары (право/низ) с
@@ -270,7 +280,10 @@ fn main() {
     let blend = resolve_asset_path("assets/test_opasity/tree.blend");
     let glb = graphon_app::blend::ensure_glb(&blend).expect("конверсия tree.blend");
     let mats = mesh_materials(&glb, "tree");
-    assert!(!mats.is_empty(), "tree.blend: меши с материалами не найдены");
+    assert!(
+        !mats.is_empty(),
+        "tree.blend: меши с материалами не найдены"
+    );
     for m in &mats {
         log::info!(
             "меш «{}»: albedo={:?} rough={:.2} cutoff={:.2} tex={:?}",
@@ -306,9 +319,16 @@ fn main() {
         .expect("поверхность листвы (текстура leaves)");
     let leaf_mat = &src.surfaces[leaf];
     assert!(leaf_mat.texture.is_some(), "листва с текстурой");
-    let cutoff = if leaf_mat.alpha_cutoff > 0.0 { leaf_mat.alpha_cutoff } else { 0.5 };
+    let cutoff = if leaf_mat.alpha_cutoff > 0.0 {
+        leaf_mat.alpha_cutoff
+    } else {
+        0.5
+    };
     let mesh_ref = format!("file:assets/test_opasity/tree.blend#{}", src.mesh);
-    let mesh_ref = mesh_ref.strip_suffix("_LOD0").unwrap_or(&mesh_ref).to_string();
+    let mesh_ref = mesh_ref
+        .strip_suffix("_LOD0")
+        .unwrap_or(&mesh_ref)
+        .to_string();
     log::info!("сажаем «{mesh_ref}», листва = поверхность #{leaf} (порог {cutoff})");
 
     // ── Шаг 2: сцена — ОДНО дерево, deferred + hashed (ранее невозможно). ──
@@ -367,6 +387,8 @@ fn main() {
             params: Default::default(),
         }],
         layer: 0,
+
+        canvas: None,
     });
 
     // ── Шаг 3: реальный пайплайн загрузки — флаги доезжают до мира. ──
@@ -385,7 +407,10 @@ fn main() {
             .material;
         assert_eq!(m.alpha_cutoff, cutoff, "порог фикстуры");
         assert!(!m.forward, "отложенный путь");
-        assert!(m.alpha_hashed, "hashed-флаг пережил from_scene (to_material)");
+        assert!(
+            m.alpha_hashed,
+            "hashed-флаг пережил from_scene (to_material)"
+        );
         assert_ne!(m.texture, 0, "текстура листвы подтянулась");
     }
 
@@ -419,7 +444,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hashed_alpha target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -547,11 +576,9 @@ fn main() {
     for i in 0..8 {
         world.update(1.0 / 60.0);
         if i == 7 {
-            let mut snapshot =
-                world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+            let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
             snapshot.debug_view = graphon_render::DebugView::ShadowVis;
-            let rgba =
-                snapshot_rgba(&snapshot, &device, &queue, &mut renderer, &view, &target);
+            let rgba = snapshot_rgba(&snapshot, &device, &queue, &mut renderer, &view, &target);
             save_png(&dir.join("shadow_vis.png"), &rgba);
             shadow_frame = Some(rgba);
         } else {
@@ -569,11 +596,27 @@ fn main() {
     let eye_far = glam::vec3(13.0, 9.0, 17.0);
     let look_crown = glam::vec3(0.0, 6.0, 0.0);
     let (motion_diff_on, flips_on) = motion_series(
-        &mut world, &device, &queue, &mut renderer, &view, &target, eye_far, look_crown, 0.03,
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        eye_far,
+        look_crown,
+        0.03,
     );
     world.taa_enabled = false;
     let (motion_diff_off, flips_off) = motion_series(
-        &mut world, &device, &queue, &mut renderer, &view, &target, eye_far, look_crown, 0.03,
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        eye_far,
+        look_crown,
+        0.03,
     );
     log::info!(
         "(ж) моторика: дельта со TAA {motion_diff_on:.3}/255 vs без {motion_diff_off:.3}/255; \
@@ -593,13 +636,29 @@ fn main() {
     set_leaf(&mut world, idx, leaf, true, cutoff, false);
     world.taa_enabled = true;
     let (near_diff_on, near_flips_on) = motion_series(
-        &mut world, &device, &queue, &mut renderer, &view, &target, eye_near, look_near, 0.015,
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        eye_near,
+        look_near,
+        0.015,
     );
     let near_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
     save_png(&dir.join("near_hashed.png"), &near_frame);
     world.taa_enabled = false;
     let (near_diff_off, near_flips_off) = motion_series(
-        &mut world, &device, &queue, &mut renderer, &view, &target, eye_near, look_near, 0.015,
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        eye_near,
+        look_near,
+        0.015,
     );
     // Затухание: камера стоит в конечной точке дрейфа, TAA снова вкл,
     // прогрев истории (6 кадров), затем межкадровая дельта.
@@ -676,7 +735,9 @@ fn main() {
     log::info!("(л) render scale 1.5×: diff к нативу {d_ssaa:.3}/255");
     world.render_scale = 1.0;
 
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
 
     // ── Шаг 5: метрики. Покрытие — через область среза: пиксели, которых
     // нет относительно «срез выключен». Паритет hashed/cutoff — те же
@@ -768,9 +829,7 @@ fn main() {
     let steps_off = hard_steps(&dlaa_off_frame, &band);
     let steps_on = hard_steps(&dlaa_on_frame, &band);
     let interior = mean_diff_outside(&dlaa_off_frame, &dlaa_on_frame, &band);
-    log::info!(
-        "(з) DLAA: жёстких ступенек {steps_off} → {steps_on}, интерьер {interior:.3}/255"
-    );
+    log::info!("(з) DLAA: жёстких ступенек {steps_off} → {steps_on}, интерьер {interior:.3}/255");
     assert!(
         steps_on < steps_off / 2,
         "DLAA не сгладил силуэт: ступенек {steps_on} ≥ половины от {steps_off}"

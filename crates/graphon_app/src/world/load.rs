@@ -238,6 +238,11 @@ impl World {
                             .find(|o| o.id == id)
                             .map(|o| o.script_params.clone())
                             .unwrap_or_default(),
+                        canvas: scene
+                            .objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .and_then(|o| o.canvas.clone()),
                         enabled,
                         tags,
                         layer,
@@ -538,6 +543,7 @@ impl World {
             navmesh_rel: None,
             ui_doc: scene.ui_doc.clone(),
             ui: std::cell::RefCell::new(None),
+            ui_src: std::collections::BTreeMap::new(),
             ui_input_mode: super::UiInputMode::default(),
             probe_volumes: scene
                 .probe_volumes
@@ -631,14 +637,11 @@ impl World {
                 log::warn!("навмеш «{rel}»: {e}");
             }
         }
-        // Игровой UI (Этап 1, docs/ui.md): .gui-документ уровня → рантайм
-        // (шрифты из assets/fonts, «default» → roboto-regular.ttf). Рендерит
-        // и в редакторе (смок без Play), интерактивен в Play.
-        if let Some(rel) = &scene.ui_doc {
-            if let Err(e) = super::ui::load_ui_doc(&mut world, rel) {
-                log::warn!("UI-документ «{rel}»: {e}");
-            }
-        }
+        // Игровой UI (Этап 1+3, docs/ui.md): .gui-документ уровня и канвасы
+        // объектов с компонентом Canvas → единый рантайм (мега-документ,
+        // world/ui.rs; шрифты из assets/fonts, «default» → roboto-regular.ttf).
+        // Рендерит и в редакторе (смок без Play), интерактивен в Play.
+        super::ui::load_scene_ui(&mut world);
         // Объёмы световых проб (.gepv): геометрия сеток уже в мире (поле
         // выше), декод запечённых SH + валидности — тот же путь, что у
         // навмеша: ассет на вольюм, живёт и в редакторе (оверлей), и

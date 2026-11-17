@@ -35,9 +35,7 @@ use graphon_render::snapshot::{
 use graphon_render::textures::TextureLibrary;
 
 use crate::asset_ids::AssetRegistry;
-use crate::particles::{
-    CurveKey, EmitterShape, GradientKey, MinMaxColor, ParticleParams,
-};
+use crate::particles::{CurveKey, EmitterShape, GradientKey, MinMaxColor, ParticleParams};
 use crate::world::{
     trs, AudioEmitter, DecalNode, EntityId, MeshInstance, ParticlesNode, PointLight, World,
 };
@@ -45,8 +43,8 @@ use crate::world::{
 mod author;
 mod convert;
 mod defs;
-mod patch;
 mod demo;
+mod patch;
 
 // Публичные типы (SceneData, Ges*) — прежние пути crate::scene::*;
 // pub(crate)-глобы дают соседям внутренние хелперы (author_*, trim_zero…).
@@ -199,10 +197,7 @@ pub(crate) mod tests {
             path: "anims/монтаж.genla".into(),
         });
         let text = scene.to_ges_string(None).unwrap();
-        assert!(
-            text.contains("animation_nla:"),
-            "ссылка записана: {text}"
-        );
+        assert!(text.contains("animation_nla:"), "ссылка записана: {text}");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(
             back.objects[0].animation_nla, scene.objects[0].animation_nla,
@@ -215,7 +210,10 @@ pub(crate) mod tests {
         );
         // Без назначения — ключа нет.
         let plain = scene_with_camera().to_ges_string(None).unwrap();
-        assert!(!plain.contains("animation_nla"), "дефолт не пишется: {plain}");
+        assert!(
+            !plain.contains("animation_nla"),
+            "дефолт не пишется: {plain}"
+        );
     }
 
     /// Расселение травы (Э1): поле с точками пишется под `grass:`,
@@ -271,8 +269,7 @@ pub(crate) mod tests {
     #[test]
     fn scatter_round_trip_and_skip() {
         use crate::scene::{
-            GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType,
-            SceneScatterVariant,
+            GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType, SceneScatterVariant,
         };
         let mut scene = scene_with_camera();
         scene.objects[0].scatter = Some(SceneScatterHost {
@@ -362,7 +359,10 @@ pub(crate) mod tests {
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("scatter:"), "ключ записан: {text}");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.objects[0].scatter, scene.objects[0].scatter, "бит-в-бит");
+        assert_eq!(
+            back.objects[0].scatter, scene.objects[0].scatter,
+            "бит-в-бит"
+        );
         assert_eq!(
             text,
             back.to_ges_string(None).unwrap(),
@@ -404,8 +404,14 @@ pub(crate) mod tests {
             z_offset_max: 0.9,
         };
         let text = serde_yaml_ng::to_string(&ty).unwrap();
-        assert!(text.contains("z_offset_min: 0.3"), "ненулевой мин пишется: {text}");
-        assert!(text.contains("z_offset_max: 0.9"), "ненулевой макс пишется: {text}");
+        assert!(
+            text.contains("z_offset_min: 0.3"),
+            "ненулевой мин пишется: {text}"
+        );
+        assert!(
+            text.contains("z_offset_max: 0.9"),
+            "ненулевой макс пишется: {text}"
+        );
         let back: crate::scene::GesScatterType = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!((back.z_offset_min, back.z_offset_max), (0.3, 0.9));
         // Легаси: полей нет — дефолт 0/0.
@@ -809,7 +815,10 @@ scatter:
             text.contains("orthographic"),
             "вид проекции пишется: {text}"
         );
-        assert!(text.contains("ortho_size: 12.5"), "ortho_size пишется: {text}");
+        assert!(
+            text.contains("ortho_size: 12.5"),
+            "ortho_size пишется: {text}"
+        );
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.cameras, scene.cameras, "round-trip без потерь");
     }
@@ -818,9 +827,8 @@ scatter:
     /// (все .ges до ортографии) грузится перспективой с дефолтным ortho_size.
     #[test]
     fn ges_camera_missing_projection_migrates_to_perspective() {
-        let g: GesCamera =
-            serde_yaml_ng::from_str("{ fov: 60.0, near: 0.2, far: 100.0 }")
-                .expect("старый payload камеры");
+        let g: GesCamera = serde_yaml_ng::from_str("{ fov: 60.0, near: 0.2, far: 100.0 }")
+            .expect("старый payload камеры");
         assert_eq!(g.projection, CamProjection::Perspective);
         assert_eq!(g.ortho_size, DEFAULT_CAM_ORTHO_SIZE);
     }
@@ -864,8 +872,8 @@ settings:
     density: 0.1
 nodes: []
 "#;
-        let scene = SceneData::from_ges_str(yaml, &AssetRegistry::empty())
-            .expect("легаси-сцена читается");
+        let scene =
+            SceneData::from_ges_str(yaml, &AssetRegistry::empty()).expect("легаси-сцена читается");
         assert_eq!(scene.fog_volumes.len(), 2, "оба объёма мигрировали");
         let v = &scene.fog_volumes[0];
         assert_eq!(v.pos, [3.4, 0.6, 2.6], "center → pos ноды");
@@ -936,7 +944,11 @@ nodes: []
         assert_eq!(back_cam.id, scene.cameras[0].id);
         assert_eq!(back_cam.script_params, scene.cameras[0].script_params);
         assert!(back_cam.active);
-        let path = back_cam.behavior_graph.first().map(String::as_str).unwrap_or_default();
+        let path = back_cam
+            .behavior_graph
+            .first()
+            .map(String::as_str)
+            .unwrap_or_default();
         assert!(
             path.ends_with("behaviors/follow_player.geb"),
             "ссылка испорчена: {path}"
@@ -1103,6 +1115,8 @@ nodes: []
             tags: vec!["target".into(), "enemy".into()],
             surfaces: Vec::new(),
             layer: 0,
+
+            canvas: None,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("tags:"), "теги пишутся: {text}");
@@ -1180,7 +1194,10 @@ nodes:
         assert_eq!(scene.post_volumes[0].tags, vec!["zone.boss".to_string()]);
         let text = scene.to_ges_string(None).unwrap();
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.lights[0].tags, scene.lights[0].tags, "round-trip света");
+        assert_eq!(
+            back.lights[0].tags, scene.lights[0].tags,
+            "round-trip света"
+        );
         assert_eq!(back.cameras[0].tags, scene.cameras[0].tags);
         assert_eq!(back.groups[0].tags, scene.groups[0].tags);
         assert_eq!(back.decals[0].tags, scene.decals[0].tags);
@@ -1248,6 +1265,8 @@ nodes:
             tags: Vec::new(),
             surfaces: Vec::new(),
             layer: 3,
+
+            canvas: None,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("layer: 3"), "слой пишется: {text}");
@@ -1311,6 +1330,8 @@ nodes:
             tags: Vec::new(),
             surfaces: Vec::new(),
             layer: 0,
+
+            canvas: None,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(
@@ -1780,11 +1801,20 @@ nodes:
         assert!((world.fog.noise_strength - 0.6).abs() < 1e-6);
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
         assert_eq!(snap.fog.bands.len(), 2);
-        assert_eq!(snap.fog.bands[0].kind, graphon_render::snapshot::FogBandKind::River);
-        assert_eq!(snap.fog.bands[1].kind, graphon_render::snapshot::FogBandKind::Layer);
+        assert_eq!(
+            snap.fog.bands[0].kind,
+            graphon_render::snapshot::FogBandKind::River
+        );
+        assert_eq!(
+            snap.fog.bands[1].kind,
+            graphon_render::snapshot::FogBandKind::Layer
+        );
         assert!((snap.fog.height_falloff - 0.35).abs() < 1e-6);
         // Шум: пиксели не декодируются без файла, но rel-путь миром хранится.
-        assert!(world.fog_noise.is_none() || world.fog_noise.as_ref().unwrap().rel.ends_with("noise.png"));
+        assert!(
+            world.fog_noise.is_none()
+                || world.fog_noise.as_ref().unwrap().rel.ends_with("noise.png")
+        );
     }
 
     /// Карта высот (лента «рельеф» + маска реки): rel-путь, трансформ
@@ -1805,7 +1835,10 @@ nodes:
             softness: 2.0,
         }];
         let text = s.to_ges_string(None).unwrap();
-        assert!(text.contains("heightmap: textures/hm.png"), "карта в settings");
+        assert!(
+            text.contains("heightmap: textures/hm.png"),
+            "карта в settings"
+        );
         assert!(text.contains("kind: terrain"), "лента рельефа в settings");
         assert!(text.contains("heightmap_height: 10"), "высота рельефа");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
@@ -1909,7 +1942,10 @@ nodes:
             blur_radius: f32::NAN,
         };
         let v = garbage.validated();
-        assert_eq!(v.cascades, graphon_render::draw_list::SHADOW_CASCADES as u32);
+        assert_eq!(
+            v.cascades,
+            graphon_render::draw_list::SHADOW_CASCADES as u32
+        );
         assert!(v.max_distance.is_finite() && v.max_distance >= 1.0);
         assert!(v.splits[0] < v.splits[1] && v.splits[1] < v.splits[2]);
         assert!(v.splits[2] <= v.max_distance);
@@ -1917,7 +1953,10 @@ nodes:
         assert!(v.depth_bias.is_finite() && v.normal_bias >= 0.0);
         assert_eq!(v.blur_radius, 2.0);
         // near_pad: NaN → дефолт ручки, живые значения клампятся 0..=256.
-        assert_eq!(v.near_pad, graphon_render::snapshot::DEFAULT_SHADOW_NEAR_PAD);
+        assert_eq!(
+            v.near_pad,
+            graphon_render::snapshot::DEFAULT_SHADOW_NEAR_PAD
+        );
         let clamped = ShadowSettings {
             near_pad: 1000.0,
             ..ShadowSettings::default()
@@ -1935,7 +1974,13 @@ nodes:
     /// на максимуме).
     #[test]
     fn cascade_size_snaps_to_nearest_power_of_two() {
-        for (raw, want) in [(128, 128), (200, 256), (3000, 2048), (4000, 4096), (8192, 4096)] {
+        for (raw, want) in [
+            (128, 128),
+            (200, 256),
+            (3000, 2048),
+            (4000, 4096),
+            (8192, 4096),
+        ] {
             let s = ShadowSettings {
                 cascade_size: raw,
                 ..ShadowSettings::default()
@@ -1970,7 +2015,10 @@ nodes:
         assert_eq!(d_sponza[0], d_terrain[0], "{d_sponza:?} vs {d_terrain:?}");
         assert_eq!(d_sponza[1], d_terrain[1]);
         assert_eq!(d_sponza[2], d_terrain[2]);
-        assert!((d_sponza[0] - 7.0).abs() < 1e-4, "7 м исказились: {d_sponza:?}");
+        assert!(
+            (d_sponza[0] - 7.0).abs() < 1e-4,
+            "7 м исказились: {d_sponza:?}"
+        );
         // Последняя граница = min(max_distance, far).
         assert!((d_sponza[3] - 80.0).abs() < 1e-4, "{d_sponza:?}");
         assert!((d_terrain[3] - 80.0).abs() < 1e-4, "{d_terrain:?}");
@@ -2059,7 +2107,10 @@ nodes:
             }],
         });
         let text = s.to_ges_string(None).unwrap();
-        assert!(text.contains("probe_volumes:"), "список вольюмов в settings");
+        assert!(
+            text.contains("probe_volumes:"),
+            "список вольюмов в settings"
+        );
         // Дефолтная плотность (1.0) в .ges не пишется, боксы — пишутся.
         assert!(!text.contains("density:"), "дефолт плотности не пишется");
         assert!(
@@ -2737,8 +2788,8 @@ nodes:
                 tags: Vec::new(),
                 animation: None,
                 animation_nla: None,
-            animation_machine: None,
-            skeleton: None,
+                animation_machine: None,
+                skeleton: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -2749,8 +2800,8 @@ nodes:
                     params: BTreeMap::new(),
                     material: None,
                     alpha_cutoff: 0.0,
-            forward: false,
-            alpha_hashed: false,
+                    forward: false,
+                    alpha_hashed: false,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -2772,6 +2823,8 @@ nodes:
                 parent: None,
                 surfaces: Vec::new(),
                 layer: 0,
+
+                canvas: None,
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор объектов ловится");
@@ -2968,8 +3021,7 @@ nodes:
         let library = MeshLibrary::procedural();
         let instances = scene.to_instances(&library, &textures, &textures_data);
         assert_eq!(
-            instances[0].3.material.texture,
-            2,
+            instances[0].3.material.texture, 2,
             "слой сетки (0-1 — зарезервированные)"
         );
 
@@ -3324,8 +3376,8 @@ color_over_lifetime:
                 tags: Vec::new(),
                 animation: None,
                 animation_nla: None,
-            animation_machine: None,
-            skeleton: None,
+                animation_machine: None,
+                skeleton: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -3336,8 +3388,8 @@ color_over_lifetime:
                     params: BTreeMap::new(),
                     material: None,
                     alpha_cutoff: 0.0,
-            forward: false,
-            alpha_hashed: false,
+                    forward: false,
+                    alpha_hashed: false,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -3359,6 +3411,8 @@ color_over_lifetime:
                 parent: None,
                 surfaces: Vec::new(),
                 layer: 0,
+
+                canvas: None,
             }],
             Vec::new(),
             Vec::new(),
@@ -3661,15 +3715,48 @@ mod ui_doc_tests {
         // Демо-сцена нарочно несёт ui_doc (смок UI из коробки) — сбрасываем
         // для проверки дефолтного пропуска ключа.
         scene.ui_doc = None;
-        assert!(!scene
-            .to_ges_string(None)
-            .unwrap()
-            .contains("ui_doc:"), "дефолт не пишется");
+        assert!(
+            !scene.to_ges_string(None).unwrap().contains("ui_doc:"),
+            "дефолт не пишется"
+        );
         scene.ui_doc = Some("ui/demo.gui".to_string());
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("ui_doc: ui/demo.gui"), "{text}");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.ui_doc.as_deref(), Some("ui/demo.gui"));
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+    }
+
+    /// Компонент Canvas объекта (Этап 3, docs/ui.md): пишется только
+    /// не-None, round-trip бит-в-бит, писатель детерминирован.
+    #[test]
+    fn object_canvas_round_trip() {
+        let mut scene = tests::scene_with_camera();
+        assert!(
+            !scene
+                .to_ges_string(None)
+                .unwrap()
+                .contains("canvas:"),
+            "дефолт (без канваса) не пишется — golden/старые сцены не трогаем"
+        );
+        scene.objects[0].canvas = Some("ui/hud.gui".to_string());
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("canvas:"), "{text}");
+        assert!(text.contains("path: ui/hud.gui"), "{text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            back.objects[0].canvas.as_deref(),
+            Some("assets/ui/hud.gui"),
+            "канвас объекта вернулся из .ges (assets/-префикс читателя — паритет behavior_graph)"
+        );
+        assert!(
+            back.objects[1].canvas.is_none(),
+            "у прочих объектов канваса нет"
+        );
         assert_eq!(
             text,
             back.to_ges_string(None).unwrap(),

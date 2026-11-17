@@ -77,14 +77,20 @@ fn snapshot_rgba(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).expect("приёмник жив");
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map");
     let mapped = readback.slice(..).get_mapped_range().expect("range");
     let mut out = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
@@ -130,7 +136,10 @@ fn main() {
     let blend = resolve_asset_path("assets/test_opasity/tree.blend");
     let glb = graphon_app::blend::ensure_glb(&blend).expect("конверсия tree.blend");
     let mats = mesh_materials(&glb, "tree");
-    assert!(!mats.is_empty(), "tree.blend: меши с материалами не найдены");
+    assert!(
+        !mats.is_empty(),
+        "tree.blend: меши с материалами не найдены"
+    );
     for m in &mats {
         log::info!(
             "меш «{}»: albedo={:?} rough={:.2} cutoff={:.2} forward={} tex={:?}",
@@ -151,7 +160,10 @@ fn main() {
     // Дерево сажаем по БАЗОВОМУ ключу группы (без «_LODk»): так пикер
     // браузера отдаёт LOD-группу, авто-LOD выбирает уровень по дистанции.
     let mesh_ref = format!("file:assets/test_opasity/tree.blend#{}", mats[pick].mesh);
-    let mesh_ref = mesh_ref.strip_suffix("_LOD0").unwrap_or(&mesh_ref).to_string();
+    let mesh_ref = mesh_ref
+        .strip_suffix("_LOD0")
+        .unwrap_or(&mesh_ref)
+        .to_string();
     log::info!("сажаем «{mesh_ref}»");
 
     // ── Шаг 2: сцена — плоскость-хост + слой расселения (материал НЕ задан). ──
@@ -200,6 +212,8 @@ fn main() {
         tags: Vec::new(),
         surfaces: Vec::new(),
         layer: 0,
+
+        canvas: None,
     };
     let mut points = Vec::new();
     for iz in -1..=1 {
@@ -225,38 +239,40 @@ fn main() {
     // GRAPHON_SCATTER_AB=0 (default) — без объекта: чистое поле рассеяния.
     if std::env::var("GRAPHON_SCATTER_AB").ok().as_deref() == Some("1") {
         scene.objects.push(SceneObject {
-        grass: None,
-        scatter: None,
-        id: new_scene_id(),
-        name: "дерево-объект".into(),
-        mesh: mesh_ref.clone(),
-        // Рядом с рассеянным деревом (24, 0, 0) — для A/B кадра.
-        pos: [26.5, 0.0, 2.0],
-        rot_x: 0.0,
-        rot_y: 0.0,
-        rot_z: 0.0,
-        scale: [1.0; 3],
-        material: SceneMaterial {
-            albedo: [0.6, 0.5, 0.4],
-            roughness: 0.9,
-            ..Default::default()
-        },
-        transparent: false,
-        physics: None,
-        ragdoll: false,
-        behavior_graph: Vec::new(),
-        script_params: Default::default(),
-        enabled: true,
-        cast_shadows: true,
-        lod_override: None,
-        animation: None,
-        animation_nla: None,
-        animation_machine: None,
-        skeleton: None,
-        parent: None,
-        tags: Vec::new(),
-        surfaces: Vec::new(),
-        layer: 0,
+            grass: None,
+            scatter: None,
+            id: new_scene_id(),
+            name: "дерево-объект".into(),
+            mesh: mesh_ref.clone(),
+            // Рядом с рассеянным деревом (24, 0, 0) — для A/B кадра.
+            pos: [26.5, 0.0, 2.0],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            material: SceneMaterial {
+                albedo: [0.6, 0.5, 0.4],
+                roughness: 0.9,
+                ..Default::default()
+            },
+            transparent: false,
+            physics: None,
+            ragdoll: false,
+            behavior_graph: Vec::new(),
+            script_params: Default::default(),
+            enabled: true,
+            cast_shadows: true,
+            lod_override: None,
+            animation: None,
+            animation_nla: None,
+            animation_machine: None,
+            skeleton: None,
+            parent: None,
+            tags: Vec::new(),
+            surfaces: Vec::new(),
+            layer: 0,
+
+            canvas: None,
         });
     }
     host.scatter = Some(SceneScatterHost {
@@ -285,7 +301,10 @@ fn main() {
             z_offset_min: 0.0,
             z_offset_max: 0.0,
         }],
-        layers: vec![GesScatterLayer { type_index: 0, points }],
+        layers: vec![GesScatterLayer {
+            type_index: 0,
+            points,
+        }],
     });
     scene.objects.push(host);
 
@@ -307,7 +326,10 @@ fn main() {
         .expect("хост «поле» в мире");
     let ty = &world.instances[host_idx].scatter.as_ref().unwrap().types[0];
     let tree_mesh = ty.variants[0].mesh;
-    log::info!("tree MeshId={tree_mesh:?} key={}", world.meshes.name_of(tree_mesh));
+    log::info!(
+        "tree MeshId={tree_mesh:?} key={}",
+        world.meshes.name_of(tree_mesh)
+    );
     {
         let a = world.meshes.asset(tree_mesh);
         let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -353,7 +375,14 @@ fn main() {
         resolved.texture_normal
     );
     assert!(
-        (resolved.albedo - glam::vec3(mats[pick].albedo[0], mats[pick].albedo[1], mats[pick].albedo[2])).length() < 1e-4,
+        (resolved.albedo
+            - glam::vec3(
+                mats[pick].albedo[0],
+                mats[pick].albedo[1],
+                mats[pick].albedo[2]
+            ))
+        .length()
+            < 1e-4,
         "альбедо снимка = альбедо источника"
     );
     assert_eq!(
@@ -363,13 +392,27 @@ fn main() {
     // Общий extract-.gmat подтянулся (правка материала — на всех
     // пользователей разом, как в Unity/Unreal).
     let uid = ty.variants[0].material_asset;
-    assert!(uid != 0, "extract-.gmat рядом с мешем подтянулся в тип слоя");
-    log::info!("material_asset uid={uid} path={:?}", world.material_paths.get(&uid));
+    assert!(
+        uid != 0,
+        "extract-.gmat рядом с мешем подтянулся в тип слоя"
+    );
+    log::info!(
+        "material_asset uid={uid} path={:?}",
+        world.material_paths.get(&uid)
+    );
     // Диагностика кадра: инстансы дерева попадают в снапшот и кадр.
     {
         let snap = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let trees = snap.instances.iter().filter(|i| i.mesh == tree_mesh).count();
-        log::info!("снапшот: инстансов всего {}, деревьев {}", snap.instances.len(), trees);
+        let trees = snap
+            .instances
+            .iter()
+            .filter(|i| i.mesh == tree_mesh)
+            .count();
+        log::info!(
+            "снапшот: инстансов всего {}, деревьев {}",
+            snap.instances.len(),
+            trees
+        );
         assert!(trees >= 9, "9 рассеянных деревьев в кадре (факт {trees})");
         let p = snap
             .instances
@@ -379,7 +422,13 @@ fn main() {
         log::info!("первая позиция дерева: {p:?}");
         // Матрицы рассеянных инстансов: позиция должна быть (±24, 0, ±24),
         // масштаб осей — ~1 (scale типа 0.8–1.2), НЕ масштаб хоста (40).
-        for (k, i) in snap.instances.iter().filter(|i| i.mesh == tree_mesh).take(3).enumerate() {
+        for (k, i) in snap
+            .instances
+            .iter()
+            .filter(|i| i.mesh == tree_mesh)
+            .take(3)
+            .enumerate()
+        {
             let sx = i.model.x_axis.truncate().length();
             let sy = i.model.y_axis.truncate().length();
             let sz = i.model.z_axis.truncate().length();
@@ -409,7 +458,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("scatter_camera target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -432,9 +485,25 @@ fn main() {
     pose(&mut control, 0.6, 14.0, 4.0);
     for _ in 0..8 {
         control.update(1.0 / 60.0);
-        let _ = render_rgba(&mut control, &device, &queue, &mut renderer, &view, &target, true);
+        let _ = render_rgba(
+            &mut control,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
     }
-    let rgba = render_rgba(&mut control, &device, &queue, &mut renderer, &view, &target, true);
+    let rgba = render_rgba(
+        &mut control,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        true,
+    );
     save_png(&dir.join("control_demo.png"), &rgba);
     log::info!("контроль demo сохранён");
     drop(control);
@@ -449,7 +518,15 @@ fn main() {
     pose(&mut world, 0.6, 45.0, 12.0);
     for i in 0..14 {
         world.update(1.0 / 60.0);
-        let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+        let rgba = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
         if i == 3 {
             // Ранний кадр: LOD-буферы дальних деревьев ещё холодные —
             // если здесь гигантские карты, а в static_last (прогрет) нет —
@@ -466,7 +543,10 @@ fn main() {
         if i == 13 {
             save_png(&dir.join("static_last.png"), &rgba);
             shots.push(("static".into(), rgba));
-            log::info!("статика: худшая межкадровая дельта {:.3}/255", flicker_worst);
+            log::info!(
+                "статика: худшая межкадровая дельта {:.3}/255",
+                flicker_worst
+            );
         }
     }
 
@@ -479,14 +559,24 @@ fn main() {
         let dist = 45.0 - 4.0 * (k * std::f32::consts::PI).sin();
         pose(&mut world, yaw, dist, 4.0);
         world.update(1.0 / 60.0);
-        let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+        let rgba = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
         if let Some((si, tag)) = stops.iter().find(|(si, _)| *si == i) {
             save_png(&dir.join(format!("orbit_{tag}.png")), &rgba);
             log::info!("orbit кадр {tag} (i={si}) сохранён");
             shots.push((tag.to_string(), rgba));
         }
     }
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
 
     // ── Шаг 4б: A/B крупный план — рассеянное дерево (24,0,0) против
     // объектного (26.5,0,2): геометрия и материал должны читаться
@@ -494,9 +584,25 @@ fn main() {
     world.set_free_camera(glam::vec3(25.0, 9.0, 30.0), glam::vec3(25.3, 6.0, 1.0));
     for _ in 0..6 {
         world.update(1.0 / 60.0);
-        let _ = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+        let _ = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
     }
-    let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+    let rgba = render_rgba(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        true,
+    );
     save_png(&dir.join("ab_compare.png"), &rgba);
     log::info!("A/B кадр сохранён");
 
@@ -505,9 +611,25 @@ fn main() {
     world.set_free_camera(glam::vec3(30.0, 5.0, 8.0), glam::vec3(24.0, 4.0, 0.0));
     for _ in 0..6 {
         world.update(1.0 / 60.0);
-        let _ = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+        let _ = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
     }
-    let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+    let rgba = render_rgba(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        true,
+    );
     save_png(&dir.join("scatter_closeup.png"), &rgba);
     log::info!("крупный план рассеянного дерева сохранён");
 
@@ -517,9 +639,25 @@ fn main() {
     pose(&mut world, 0.6, 45.0, 12.0);
     for _ in 0..4 {
         world.update(1.0 / 60.0);
-        let _ = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, false);
+        let _ = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            false,
+        );
     }
-    let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, false);
+    let rgba = render_rgba(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        false,
+    );
     save_png(&dir.join("diag_lod0.png"), &rgba);
     log::info!("диагностический кадр LOD0 сохранён");
 
@@ -550,9 +688,25 @@ fn main() {
     world.set_free_camera(glam::vec3(24.0, 30.0, 0.001), glam::vec3(24.0, 0.0, 0.0));
     for _ in 0..4 {
         world.update(1.0 / 60.0);
-        let _ = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+        let _ = render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+            true,
+        );
     }
-    let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target, true);
+    let rgba = render_rgba(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        true,
+    );
     save_png(&dir.join("diag_topdown.png"), &rgba);
     log::info!("диагностический кадр сверху сохранён");
 

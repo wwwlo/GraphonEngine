@@ -1832,7 +1832,9 @@ mod tests {
         assert_eq!(world.instances[0].behavior_graph, vec![7, 9]);
         assert_eq!(session.undo.len(), 1, "правки одной сущности слились");
         session.undo(&mut world);
-        assert_eq!(world.instances[0].behavior_graph, Vec::<u64>::new(),
+        assert_eq!(
+            world.instances[0].behavior_graph,
+            Vec::<u64>::new(),
             "undo вернул исходное «нет скрипта»"
         );
         session.redo(&mut world);
@@ -2468,6 +2470,8 @@ mod tests {
             tags: Vec::new(),
             layer: 0,
             surfaces: Vec::new(),
+
+            canvas: None,
         };
         let child = SceneObject {
             grass: None,
@@ -2497,6 +2501,8 @@ mod tests {
             tags: Vec::new(),
             layer: 0,
             surfaces: Vec::new(),
+
+            canvas: None,
         };
         let lamp = crate::scene::SceneLight {
             id: 103,
@@ -2645,6 +2651,8 @@ mod tests {
             post_volume: None,
             instance: None,
             children: Vec::new(),
+
+            canvas: None,
         };
         let patches = vec![
             GesPatch::Set {
@@ -3496,11 +3504,7 @@ mod tests {
         session.select_entity_slot(&world, EntitySlot::Camera(ci));
         let before = world.cameras[ci].transform.w_axis.truncate();
         session.duplicate_selected(&mut world);
-        assert_eq!(
-            world.cameras.last().unwrap().parent,
-            None,
-            "копия в корне"
-        );
+        assert_eq!(world.cameras.last().unwrap().parent, None, "копия в корне");
         let expected = before + glam::vec3(0.6, 0.0, 0.6);
         let copy_pos = world.cameras.last().unwrap().transform.w_axis.truncate();
         assert!(
@@ -3510,7 +3514,9 @@ mod tests {
         // И после recompute — не откатывается.
         world.recompute_hierarchy();
         assert!(
-            world.cameras.last()
+            world
+                .cameras
+                .last()
                 .unwrap()
                 .transform
                 .w_axis

@@ -1,11 +1,13 @@
 //! Домен behavior-графов «Игровой UI» (Этап 1, docs/ui.md): запись/чтение
 //! свойств элементов канваса. Значения — через data-пины (динамика из
-//! графа); путь — параметром. События UI приходят шиной: EV_UI_CLICK/
-//! EV_UI_HOVER ловятся обычной нодой «При событии» по имени (фильтр).
+//! графа); путь — параметром. Хост адресует канвас своей сущности (Этап 3:
+//! у носителя с компонентом Canvas) либо глобальный UI сцены. События UI
+//! приходят шиной: EV_UI_CLICK/EV_UI_HOVER ловятся обычной нодой
+//! «При событии» по имени (фильтр), адрес — target сущности канваса.
 
 use graphon_behavior::{
-    data_in, data_out, exec_port, BgNode, BgNodeCategory, BgNodeDef, BgParamDefault,
-    BgParamSpec, BgParamType, BgPort, BgType, BgValue, EvalCx, ExecCx,
+    data_in, data_out, exec_port, BgNode, BgNodeCategory, BgNodeDef, BgParamDefault, BgParamSpec,
+    BgParamType, BgPort, BgType, BgValue, EvalCx, ExecCx,
 };
 
 pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
@@ -17,7 +19,10 @@ pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
     ]
 }
 
-const SET_PORTS: &[BgPort] = &[exec_port("пуск"), data_in("значение", BgValue::Str(String::new()))];
+const SET_PORTS: &[BgPort] = &[
+    exec_port("пуск"),
+    data_in("значение", BgValue::Str(String::new())),
+];
 const SET_NUM_PORTS: &[BgPort] = &[exec_port("пуск"), data_in("значение", BgValue::F32(0.0))];
 const SET_OUT: &[BgPort] = &[exec_port("далее")];
 const GET_PORTS: &[BgPort] = &[];
@@ -60,7 +65,7 @@ impl BgNodeDef for UiSetText {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_str(1);
         let path = node.param_str_or("path", "title.text.value");
-        if let Err(e) = cx.host.ui_set_property(&path, BgValue::Str(value)) {
+        if let Err(e) = cx.host.ui_set_property(cx.self_id, &path, BgValue::Str(value)) {
             log::warn!("ui-set-text «{path}»: {e}");
         }
         cx.next();
@@ -92,7 +97,7 @@ impl BgNodeDef for UiSetNumber {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_f32(1);
         let path = node.param_str_or("path", "progress.value");
-        if let Err(e) = cx.host.ui_set_property(&path, BgValue::F32(value)) {
+        if let Err(e) = cx.host.ui_set_property(cx.self_id, &path, BgValue::F32(value)) {
             log::warn!("ui-set-number «{path}»: {e}");
         }
         cx.next();
@@ -123,7 +128,7 @@ impl BgNodeDef for UiGetText {
     }
     fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let path = node.param_str_or("path", "title.text.value");
-        cx.host.ui_get_property(&path)
+        cx.host.ui_get_property(cx.self_id, &path)
     }
 }
 
@@ -151,7 +156,7 @@ impl BgNodeDef for UiGetNumber {
     }
     fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let path = node.param_str_or("path", "progress.value");
-        match cx.host.ui_get_property(&path) {
+        match cx.host.ui_get_property(cx.self_id, &path) {
             Some(BgValue::F32(v)) => Some(BgValue::F32(v)),
             // Str с числом (например подпись кнопки с цифрой) — пропускаем.
             _ => None,

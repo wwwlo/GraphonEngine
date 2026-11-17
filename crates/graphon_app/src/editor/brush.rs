@@ -751,6 +751,8 @@ mod tests {
             behavior_graph: Vec::new(),
             script_params: std::collections::BTreeMap::new(),
             enabled: true,
+
+            canvas: None,
         });
     }
 

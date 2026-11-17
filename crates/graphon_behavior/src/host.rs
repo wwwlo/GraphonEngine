@@ -328,13 +328,20 @@ pub trait BgHost {
     // ─── Игровой UI (Этап 1, docs/ui.md; домен app, ноды ui-*) ───────────
 
     /// Установить свойство элемента UI — путь "элемент.компонент.поле".
+    /// `entity` — сущность-носитель скрипта: у хоста с канвас-компонентом
+    /// (Этап 3) адресует канвас сущности, иначе глобальный UI сцены.
     /// Дефолт: UI у хоста нет.
-    fn ui_set_property(&mut self, _path: &str, _value: BgValue) -> Result<(), String> {
+    fn ui_set_property(
+        &mut self,
+        _entity: u64,
+        _path: &str,
+        _value: BgValue,
+    ) -> Result<(), String> {
         Err("игровой UI недоступен".to_string())
     }
 
-    /// Прочитать свойство элемента UI.
-    fn ui_get_property(&self, _path: &str) -> Option<BgValue> {
+    /// Прочитать свойство элемента UI (маршрутизация — как в ui_set_property).
+    fn ui_get_property(&self, _entity: u64, _path: &str) -> Option<BgValue> {
         None
     }
 

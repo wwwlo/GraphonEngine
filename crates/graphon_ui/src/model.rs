@@ -111,6 +111,53 @@ impl UiDocument {
         self.elements[idx].parent = new_parent.map(str::to_string);
         Ok(())
     }
+
+    /// Мерж «канваса сущности» (Этап 3, docs/ui.md): все элементы `doc`
+    /// переименовываются с префиксом (`#<id>/имя`), корни подвешиваются к
+    /// synthetic-root-элементу с именем-префиксом без «/», растянутому на
+    /// весь viewport. Пути событий и set_properties канваса адресуются этими
+    /// именами (app отрезает префикс при маршрутизации в шину .geb). Err —
+    /// конфликт имён с уже лежащими в self: канвас пропускается целиком,
+    /// app логирует и рисует остальное.
+    pub fn append_prefixed(&mut self, prefix: &str, doc: &UiDocument) -> Result<(), String> {
+        let root_name = prefix.trim_end_matches('/');
+        if root_name.is_empty() {
+            return Err("пустой префикс канваса".into());
+        }
+        if self.find(root_name).is_some() {
+            return Err(format!("имя «{root_name}» уже занято"));
+        }
+        for e in &doc.elements {
+            let renamed = format!("{prefix}{}", e.name);
+            if self.find(&renamed).is_some() {
+                return Err(format!("имя «{renamed}» уже занято"));
+            }
+        }
+        // Synthetic root: anchors 0..1, offsets 0 — весь экран. Компонентов
+        // нет: дети позиционируются своими anchors от его rect.
+        self.elements.push(UiElement {
+            name: root_name.to_string(),
+            parent: None,
+            visible: true,
+            transform: Transform2D {
+                anchor_min: [0.0, 0.0],
+                anchor_max: [1.0, 1.0],
+                offsets: [0.0; 4],
+                pivot: [0.0, 0.0],
+            },
+            components: Vec::new(),
+        });
+        for e in &doc.elements {
+            let mut el = e.clone();
+            el.name = format!("{prefix}{}", e.name);
+            el.parent = Some(match e.parent.as_deref() {
+                Some(p) => format!("{prefix}{p}"),
+                None => root_name.to_string(),
+            });
+            self.elements.push(el);
+        }
+        Ok(())
+    }
 }
 
 /// Элемент: трансформа + набор компонентов-данных.

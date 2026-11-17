@@ -77,7 +77,10 @@ fn parse_args() -> Result<Args, String> {
         world_min: None,
     };
     while let Some(flag) = it.next() {
-        let mut val = |what: &str| it.next().ok_or_else(|| format!("{flag}: нет значения ({what})"));
+        let mut val = |what: &str| {
+            it.next()
+                .ok_or_else(|| format!("{flag}: нет значения ({what})"))
+        };
         match flag.as_str() {
             "--name" => a.name = val("имя")?,
             "--out" => a.out = PathBuf::from(val("папка")?),
@@ -123,8 +126,10 @@ fn load_heightmap(path: &Path, height_scale: f32) -> Result<(usize, usize, Vec<f
             let img = image::open(path).map_err(|e| format!("{path:?}: {e}"))?;
             let luma = img.to_luma16();
             let (w, h) = (luma.width() as usize, luma.height() as usize);
-            let heights: Vec<f32> =
-                luma.pixels().map(|p| p.0[0] as f32 / 65535.0 * height_scale).collect();
+            let heights: Vec<f32> = luma
+                .pixels()
+                .map(|p| p.0[0] as f32 / 65535.0 * height_scale)
+                .collect();
             Ok((w, h, heights))
         }
         "exr" => {
@@ -173,16 +178,21 @@ fn run() -> Result<String, String> {
     let (nx, nz, heights) = load_heightmap(&a.heightmap, a.height_scale)?;
     // Шаг сетки: покрыть span по X; Z — тем же шагом (пиксели квадратные).
     let step = a.span / (nx - 1) as f32;
-    let world_min = a.world_min.unwrap_or([-0.5 * a.span, -0.5 * (nz - 1) as f32 * step]);
+    let world_min = a
+        .world_min
+        .unwrap_or([-0.5 * a.span, -0.5 * (nz - 1) as f32 * step]);
     let grid = HeightGrid::new(nx, nz, world_min, step, heights)?;
-    let skirt = if a.skirt >= 0.0 { a.skirt } else { a.tile / 10.0 };
+    let skirt = if a.skirt >= 0.0 {
+        a.skirt
+    } else {
+        a.tile / 10.0
+    };
     let uv_scale = a.uv_per_tile / a.tile;
 
     // Ссылка из сцены — относительно assets/ (как у test_foliage).
     let out_str = a.out.to_string_lossy().replace('\\', "/");
     let rel_dir = out_str.strip_prefix("assets/").unwrap_or(&out_str);
-    std::fs::create_dir_all(&a.out)
-        .map_err(|e| format!("папка {}: {e}", a.out.display()))?;
+    std::fs::create_dir_all(&a.out).map_err(|e| format!("папка {}: {e}", a.out.display()))?;
 
     // Раскладка тайлов: крайние неполные — clamp размера (сетка сэмплятся
     // непрерывно, стык по мировым координатам сохраняется).
@@ -301,6 +311,8 @@ fn run() -> Result<String, String> {
                 tags: Vec::new(),
                 surfaces: Vec::new(),
                 layer: 0,
+
+                canvas: None,
             });
             written += 1;
         }
@@ -321,8 +333,7 @@ fn run() -> Result<String, String> {
 
     let ges = scene.to_ges_string(None)?;
     let ges_path = a.out.join(format!("{}_terrain.ges", a.name));
-    std::fs::write(&ges_path, &ges)
-        .map_err(|e| format!("запись {}: {e}", ges_path.display()))?;
+    std::fs::write(&ges_path, &ges).map_err(|e| format!("запись {}: {e}", ges_path.display()))?;
     Ok(format!(
         "терраин «{}»: {} тайлов {}×{} м (res {}, {} LOD, юбка {} м) → {}\n\
          скелет сцены: {} (мерж аддитивом через вкладку «Сцены»)",

@@ -704,14 +704,13 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref before,
                 ref after,
             } => {
-                // Активный документ сцены — пересборка рантайма из текста;
-                // чужой .gui мир не держит, команда — no-op.
-                if world.ui_doc.as_deref() == Some(rel.as_str()) {
-                    crate::world::ui::load_ui_doc_from_str(
-                        world,
-                        rel,
-                        if undo { before } else { after },
-                    )?;
+                // Активный документ сцены или канвас объекта — пересборка
+                // рантайма из текста; чужой .gui мир не держит, команда —
+                // no-op (паритет reimport-arm, world/assets.rs).
+                let known = world.ui_doc.as_deref() == Some(rel.as_str())
+                    || world.instances.iter().any(|o| o.canvas.as_deref() == Some(rel.as_str()));
+                if known {
+                    world.apply_ui_source_str(rel, if undo { before } else { after })?;
                 }
             }
             Command::MaterialInstance {
@@ -1936,7 +1935,10 @@ impl EditorSession {
         self.merge_push(
             |c| matches!(c, Command::UiDocument { rel: last_rel, .. } if *last_rel == rel),
             |c| {
-                if let Command::UiDocument { after: last_after, .. } = c {
+                if let Command::UiDocument {
+                    after: last_after, ..
+                } = c
+                {
                     *last_after = after.clone();
                 }
             },

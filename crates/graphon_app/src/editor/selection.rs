@@ -462,6 +462,8 @@ impl EditorSession {
                                 .collect(),
                             morph_weights: Vec::new(),
                         },
+
+                        canvas: None,
                     });
                     cmds.push(Command::Add {
                         idx,

@@ -498,6 +498,8 @@ impl EditorSession {
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: Vec::new(),
             enabled: true,
+
+            canvas: None,
         };
         let idx = world.instances.len();
         world.instances.push(obj.clone());

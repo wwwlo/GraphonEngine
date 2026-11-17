@@ -277,6 +277,8 @@ impl World {
                     surface_params: std::collections::BTreeMap::new(),
                     morph_weights: Vec::new(),
                 },
+
+                canvas: None,
             });
             placed += 1;
         }

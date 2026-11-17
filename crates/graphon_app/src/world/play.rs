@@ -762,6 +762,8 @@ impl World {
                 surface_params: std::collections::BTreeMap::new(),
                 morph_weights: Vec::new(),
             },
+
+            canvas: None,
         };
         if let (Some(phys), Some(params)) = (self.play_physics.as_mut(), obj.physics) {
             phys.add_body(id, &params, transform);
@@ -1591,6 +1593,10 @@ impl World {
             events.iter().map(bg_event_of).collect();
         // Игровой UI (Этап 1, docs/ui.md): события кадра (клики/hover) — в
         // ту же шину .geb; ловятся нодой «При событии» по EV_UI_*.
+        // Этап 3: путь с префиксом `#<id>/` — событие канваса сущности:
+        // target — сущность-носитель (на ней «При событии» его ловит,
+        // чужие графы с target-фильтром отсекают), путь в data — без
+        // префикса (паритет глобального UI).
         {
             let ui_events: Vec<graphon_ui::UiEvent> = self
                 .ui
@@ -1603,18 +1609,21 @@ impl World {
                     graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
                     graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
                 };
+                let (target, path) = match ev.path.split_once('/') {
+                    Some((head, rest)) if head.starts_with('#') => {
+                        (head[1..].parse::<u64>().unwrap_or(0), rest.to_string())
+                    }
+                    _ => (0u64, ev.path),
+                };
                 let mut data = std::collections::BTreeMap::new();
-                data.insert(
-                    "path".to_string(),
-                    crate::behavior_graph::BgValue::Str(ev.path),
-                );
+                data.insert("path".to_string(), crate::behavior_graph::BgValue::Str(path));
                 if let Some(v) = ev.value {
                     data.insert("value".to_string(), crate::behavior_graph::BgValue::Str(v));
                 }
                 bg_events.push(crate::behavior_graph::BgEvent {
                     name: name.to_string(),
                     sender: 0,
-                    target: 0,
+                    target,
                     data,
                 });
             }
@@ -2604,6 +2613,8 @@ mod physics_children {
                 surface_params: BTreeMap::new(),
                 morph_weights: Vec::new(),
             },
+
+            canvas: None,
         }
     }
 

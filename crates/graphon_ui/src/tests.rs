@@ -61,6 +61,79 @@ fn document_mutations() {
     assert!(!doc.remove_element("нет_такого"));
 }
 
+/// Мерж канваса сущности (Этап 3): префиксные имена, synthetic-root на
+/// весь экран, перелинковка parent'ов, конфликт имён отклоняет целиком.
+#[test]
+fn append_prefixed_merges_canvas_document() {
+    let mut mega = doc_vbox();
+    let mut canvas_doc = doc_vbox();
+    canvas_doc.add_element(Some("root"), "btn");
+
+    mega.append_prefixed("#12/", &canvas_doc).unwrap();
+
+    // Synthetic root на весь экран, имени-префикса без «/».
+    let r = mega.find("#12").expect("synthetic root");
+    assert_eq!(mega.elements[r].parent, None);
+    assert_eq!(mega.elements[r].transform.anchor_max, [1.0, 1.0]);
+    // Корни канваса подвешены к synthetic root, дети — к переименованным.
+    let root12 = mega.find("#12/root").unwrap();
+    assert_eq!(mega.elements[root12].parent.as_deref(), Some("#12"));
+    let btn = mega.find("#12/btn").unwrap();
+    assert_eq!(mega.elements[btn].parent.as_deref(), Some("#12/root"));
+    // Исходные имена не тронуты.
+    assert!(mega.find("root").is_some());
+    assert!(mega.find("btn").is_none());
+
+    // Конфликт: тот же канвас второй раз — Err, документ не меняется.
+    let n = mega.elements.len();
+    assert!(mega.append_prefixed("#12/", &canvas_doc).is_err());
+    assert_eq!(mega.elements.len(), n, "при конфликте мерж атомарен");
+    // Пересечение с чужим префиксом: «#» + «12/root» = «#12/root» (занято).
+    let mut other = UiDocument {
+        version: 1,
+        elements: Vec::new(),
+    };
+    other.add_element(None, "12/root");
+    assert!(mega.append_prefixed("#", &other).is_err());
+    assert_eq!(mega.elements.len(), n);
+}
+
+/// Мерж двух канвасов: z-порядок = порядку мержа (позже — выше), имена
+/// не пересекаются.
+#[test]
+fn append_prefixed_two_canvases() {
+    let mut mega = UiDocument {
+        version: 1,
+        elements: Vec::new(),
+    };
+    let c1 = doc_vbox();
+    let c2 = doc_vbox();
+    mega.append_prefixed("#7/", &c1).unwrap();
+    mega.append_prefixed("#9/", &c2).unwrap();
+    assert!(mega.find("#7/root").is_some());
+    assert!(mega.find("#9/root").is_some());
+    assert!(
+        mega.find("#7/root").unwrap() < mega.find("#9/root").unwrap(),
+        "канвас #7 рисуется раньше #9 (раньше смержан — ниже)"
+    );
+}
+
+/// Канвас с пустым документом: только synthetic root — валидно.
+#[test]
+fn append_prefixed_empty_canvas() {
+    let mut mega = UiDocument {
+        version: 1,
+        elements: Vec::new(),
+    };
+    let empty = UiDocument {
+        version: 1,
+        elements: Vec::new(),
+    };
+    mega.append_prefixed("#3/", &empty).unwrap();
+    assert_eq!(mega.elements.len(), 1);
+    assert!(mega.find("#3").is_some());
+}
+
 #[test]
 fn serde_roundtrip() {
     let doc: UiDocument = serde_yaml_ng::from_str(

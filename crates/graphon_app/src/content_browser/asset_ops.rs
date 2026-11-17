@@ -328,6 +328,30 @@ pub(crate) fn drop_payload(
                 drag.label
             );
         }
+        // Игровой UI (Этап 3, docs/ui.md): канвас объекта — назначить
+        // выделенному объекту (только объекты; пикер — в инспекторе объекта).
+        // Рантайм пересобирается мержем документа с префиксом `#<id>/`.
+        AssetKind::UiDocument => {
+            match session.selected {
+                Some(i) => {
+                    let slot = crate::world::EntitySlot::Object(i);
+                    let before_v = world.get_entity(slot);
+                    if let Some(o) = world.instances.get_mut(i) {
+                        o.canvas = Some(drag.key.clone());
+                    }
+                    world.touch();
+                    world.rebuild_ui();
+                    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                        session.push_entity_edit(world, slot, b, a);
+                    }
+                    log::info!("канвас «{}» назначен объекту", drag.label);
+                }
+                None => log::info!(
+                    "канвас «{}» назначается выделенному объекту — объект не выделен",
+                    drag.label
+                ),
+            }
+        }
         // Текстура на выделенную декаль (50c): слот её .gdm (свободный:
         // albedo → normal → mr), без материала — новый .gdm в assets/decals/.
         // Без выделенной декали — прежний спавн меша с текстурой.
@@ -563,7 +587,11 @@ pub(crate) fn texture_thumb(
 
 /// Двойной клик по PNG: слой в материал выделенному. Неимпортированную
 /// текстуру импортируем в библиотеку на месте.
-pub(crate) fn assign_texture_to_selected(world: &mut World, session: &mut EditorSession, rel: &str) {
+pub(crate) fn assign_texture_to_selected(
+    world: &mut World,
+    session: &mut EditorSession,
+    rel: &str,
+) {
     let name = format!("{ROOT}/{rel}");
     let layer = match world.textures.id_of(&name) {
         Some(layer) => layer,
@@ -1210,7 +1238,11 @@ pub(crate) fn new_material_instance(
 /// Создать материал-ассет (43) рядом с шейдером: <stem>.gmat с шейдером =
 /// uid+путь источника (.gsg или .gsm), прогрузка, обновление браузера.
 /// Возвращает rel.
-pub(crate) fn new_material_asset(world: &mut World, session: &mut EditorSession, shader_rel: &str) -> String {
+pub(crate) fn new_material_asset(
+    world: &mut World,
+    session: &mut EditorSession,
+    shader_rel: &str,
+) -> String {
     let dir = match shader_rel.rfind('/') {
         Some(i) => &shader_rel[..i],
         None => "",
@@ -1225,7 +1257,11 @@ pub(crate) fn new_material_asset(world: &mut World, session: &mut EditorSession,
 /// «Создать материал» (Unity Create > Material): одиночный .gmat в папке
 /// со встроенным PBR (shader = None — аналог Lit по умолчанию); шейдер-
 /// граф выбирается в инспекторе.
-pub(crate) fn new_material_asset_default(world: &mut World, session: &mut EditorSession, dir: &str) {
+pub(crate) fn new_material_asset_default(
+    world: &mut World,
+    session: &mut EditorSession,
+    dir: &str,
+) {
     new_material_asset_at(world, session, dir, "Новый материал", None);
 }
 
@@ -1320,7 +1356,11 @@ pub(crate) fn write_material_asset(
 /// Дублировать материал (Unity-семантика): копия .gmat ссылается на ТОТ
 /// ЖЕ шейдер — правки графа видны всем его материалам; независимы только
 /// значения параметров и PBR-поля копии.
-pub(crate) fn duplicate_material(world: &mut World, session: &mut EditorSession, rel: &str) -> String {
+pub(crate) fn duplicate_material(
+    world: &mut World,
+    session: &mut EditorSession,
+    rel: &str,
+) -> String {
     let root = PathBuf::from(ROOT);
     let text = match std::fs::read_to_string(root.join(rel)) {
         Ok(t) => t,
@@ -1495,9 +1535,17 @@ pub(crate) fn new_scene_file(session: &mut EditorSession, dir: &str) {
 /// «Создать кривую/градиент» (ПКМ по пустому месту браузера): .gecv-ассет
 /// дефолтного содержимого (затухание 1→0.2 / белый→прозрачный) в показанной
 /// папке + sidecar .meta с uid. Двойной клик открывает редактор кривой.
-pub(crate) fn new_curve_file(session: &mut EditorSession, dir: &str, asset: crate::curve::CurveAsset) {
+pub(crate) fn new_curve_file(
+    session: &mut EditorSession,
+    dir: &str,
+    asset: crate::curve::CurveAsset,
+) {
     let root = PathBuf::from(ROOT);
-    let stem = if asset.is_curve() { "Новая кривая" } else { "Новый градиент" };
+    let stem = if asset.is_curve() {
+        "Новая кривая"
+    } else {
+        "Новый градиент"
+    };
     let mut rel = String::new();
     for i in 0..1000 {
         let name = if i == 0 {
@@ -1863,4 +1911,3 @@ pub(crate) fn asset_context_menu(
         }
     });
 }
-

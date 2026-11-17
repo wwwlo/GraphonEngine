@@ -109,12 +109,14 @@ fn main() {
                 lod_override: None,
                 animation: None,
                 animation_nla: None,
-        animation_machine: None,
-        skeleton: None,
+                animation_machine: None,
+                skeleton: None,
                 parent: Some(group_id),
                 tags: Vec::new(),
                 surfaces: Vec::new(),
                 layer: 0,
+
+                canvas: None,
             });
             written += 1;
         }
@@ -132,7 +134,11 @@ fn main() {
     let base = world.meshes.len() - 4;
     for k in 0..4u32 {
         let asset = world.meshes.asset(MeshId(base as u32 + k));
-        assert_eq!(asset.cpu.vertices.len(), 65 * 65 + 4 * 64, "тайл {k}: сетка+юбка");
+        assert_eq!(
+            asset.cpu.vertices.len(),
+            65 * 65 + 4 * 64,
+            "тайл {k}: сетка+юбка"
+        );
         assert_eq!(asset.lods.len(), 1, "тайл {k}: LOD-уровень");
         assert!(
             asset.bvh.is_some(),
@@ -145,7 +151,12 @@ fn main() {
     // ── Шаг 3: пикинг — новый BVH-путь бьёт в терраин точно по высоте. ──
     // Внутренние точки тайлов (не на швах: луч ровно в ребро — краевой
     // случай, его смоуком не покрываем).
-    for (x, z) in [(-16.0f32, -16.0f32), (17.0, 33.0), (-30.0, 17.0), (44.0, -12.0)] {
+    for (x, z) in [
+        (-16.0f32, -16.0f32),
+        (17.0, 33.0),
+        (-30.0, 17.0),
+        (44.0, -12.0),
+    ] {
         let (hit, _n) = world
             .pick_surface(glam::vec3(x, 200.0, z), glam::vec3(0.0, -1.0, 0.0))
             .unwrap_or_else(|| panic!("пикинг в терраин мимо ({x},{z})"));
@@ -176,7 +187,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("terrain_smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -193,11 +208,13 @@ fn main() {
             &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
             &view,
             (WIDTH, HEIGHT),
-        false,
+            false,
         );
         queue.submit([commands]);
     }
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
 
     // ── Шаг 5: readback — кадр не пустой, PNG в artifacts/. ──
     let rgba = read_rgba(&device, &queue, &target);
@@ -241,14 +258,20 @@ fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture)
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::channel();
     readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).expect("приёмник жив");
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map");
     let mapped = readback.slice(..).get_mapped_range().expect("range");
     let mut out = vec![0u8; (WIDTH * HEIGHT * 4) as usize];

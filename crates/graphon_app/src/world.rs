@@ -495,6 +495,10 @@ pub struct WorldObject {
     /// на сущность — тикаются в порядке списка). Авторская ссылка
     /// {uid, path} живёт в .ges (scene.rs), здесь — резолв uid.
     pub behavior_graph: Vec<u64>,
+    /// Игровой UI канваса (Этап 3, docs/ui.md): rel-путь .gui из
+    /// SceneObject.canvas; None — канваса нет. Документ мержится в
+    /// единый рантайм UI мира с префиксом `#<id>/` (world/ui.rs rebuild_ui).
+    pub canvas: Option<String>,
     /// Оверрайд стартовых значений переменных скрипта (34d) на инстансе.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Видимость (этап 24c): false — не рендерится (extract фильтрует),
@@ -1606,6 +1610,10 @@ pub struct World {
     /// печёт кадр (bake) в снапшот, ввод и свойства — из обработчиков app.
     pub ui_doc: Option<String>,
     pub ui: std::cell::RefCell<Option<graphon_ui::UiRuntime>>,
+    /// UI-источники мира (Этап 3): распарсенные документы по rel-путям —
+    /// глобальный (ui_doc) и канвасы объектов (WorldObject.canvas).
+    /// rebuild_ui собирает из них единый рантайм (мега-документ).
+    pub ui_src: std::collections::BTreeMap<String, graphon_ui::UiDocument>,
     /// Маршрутизация ввода: Game — UI не получает; Ui — попадания
     /// поглощаются; GameAndUi — оба (Этап 1: поле ручное, сериализация
     /// и per-canvas режимы — с компонентом Canvas, Этап 3).
@@ -1817,9 +1825,13 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 impl crate::behavior_graph::BgHost for World {
     /// Игровой UI (Этап 1, docs/ui.md): запись свойства элемента канваса
     /// (ноды ui-set-*). BgValue → UiValue по типам (цвета через .geb —
-    /// волной data-binding/дизайнера).
+    /// волной data-binding/дизайнера). Этап 3: сущность с компонентом
+    /// Canvas адресует свой документ — путь дописывается префиксом
+    /// `#<id>/` мега-документа; иначе (и при entity == 0) — глобальный
+    /// UI сцены.
     fn ui_set_property(
         &mut self,
+        entity: u64,
         path: &str,
         value: crate::behavior_graph::BgValue,
     ) -> Result<(), String> {
@@ -1829,21 +1841,45 @@ impl crate::behavior_graph::BgHost for World {
             crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiValue::Bool(v),
             other => return Err(format!("UI-свойство: тип {other:?} не поддержан")),
         };
+        let full_path;
+        let path = if entity != 0
+            && self
+                .instances
+                .iter()
+                .any(|o| o.id == entity && o.canvas.is_some())
+        {
+            full_path = format!("#{entity}/{path}");
+            full_path.as_str()
+        } else {
+            path
+        };
         let mut ui = self.ui.borrow_mut();
         let rt = ui.as_mut().ok_or("UI-документ не загружен")?;
         rt.set_property(path, value)
     }
 
-    fn ui_get_property(&self, path: &str) -> Option<crate::behavior_graph::BgValue> {
+    fn ui_get_property(&self, entity: u64, path: &str) -> Option<crate::behavior_graph::BgValue> {
+        let full_path;
+        let path = if entity != 0
+            && self
+                .instances
+                .iter()
+                .any(|o| o.id == entity && o.canvas.is_some())
+        {
+            full_path = format!("#{entity}/{path}");
+            full_path.as_str()
+        } else {
+            path
+        };
         let ui = self.ui.borrow();
         let rt = ui.as_ref()?;
         match rt.get_property(path) {
             Ok(graphon_ui::UiValue::F32(v)) => Some(crate::behavior_graph::BgValue::F32(v)),
             Ok(graphon_ui::UiValue::Str(v)) => Some(crate::behavior_graph::BgValue::Str(v)),
             Ok(graphon_ui::UiValue::Bool(v)) => Some(crate::behavior_graph::BgValue::Bool(v)),
-            Ok(graphon_ui::UiValue::Color(c)) => Some(crate::behavior_graph::BgValue::Vec3([
-                c[0], c[1], c[2],
-            ])),
+            Ok(graphon_ui::UiValue::Color(c)) => {
+                Some(crate::behavior_graph::BgValue::Vec3([c[0], c[1], c[2]]))
+            }
             Err(_) => None,
         }
     }
@@ -2276,10 +2312,7 @@ impl crate::behavior_graph::BgHost for World {
 /// Уже загруженный граф — из карты, иначе ленивая загрузка с диска;
 /// рекурсии нет — читается только объявление.
 impl crate::behavior_graph::BgSignatureResolver for World {
-    fn graph_signature(
-        &mut self,
-        path: &str,
-    ) -> Option<crate::behavior_graph::GraphSignature> {
+    fn graph_signature(&mut self, path: &str) -> Option<crate::behavior_graph::GraphSignature> {
         let uid = match self.behavior_uid_of(path) {
             Some(uid) => uid,
             None => self.load_behavior_graph(path).ok()?,

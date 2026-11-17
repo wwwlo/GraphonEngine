@@ -52,7 +52,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
 /// uid — SG21e-метка в старшем полубайте (с ассетскими fnv1a-uid не
 /// пересекается). Бывший метод World.
 fn register_red_surface_demo(world: &mut World) -> u64 {
-    use graphon_render::shader_graph::{SG_VERSION, SgFnPin, SgKind, SgNode, SgNodeKind};
+    use graphon_render::shader_graph::{SgFnPin, SgKind, SgNode, SgNodeKind, SG_VERSION};
     let pin = |name: &str, ty: &str, default: &str| SgFnPin {
         name: name.into(),
         ty: ty.into(),
@@ -152,7 +152,14 @@ fn render_frames(
 ) {
     for i in 0..9 {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         if i + 1 < 9 {
             queue.submit([commands]);
             continue;
@@ -540,6 +547,8 @@ fn main() {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
+
+            canvas: None,
         });
         log::info!("секционный смок: двухсекционный меш + 2 оверрайда");
     }
@@ -737,7 +746,9 @@ fn main() {
         // 2×2 шахматный порядок пикселей.
         write_png(
             &checker_path,
-            &[0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255],
+            &[
+                0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+            ],
             2,
             2,
             false,
@@ -770,7 +781,10 @@ fn main() {
             std::fs::write(&path, mat.to_gmat_string().unwrap()).unwrap();
             path.to_string_lossy().replace('\\', "/")
         };
-        let preset = write_gmat("сэмплер_пресет", Some("shader_graphs/smoke_sampler_state.gsg".into()));
+        let preset = write_gmat(
+            "сэмплер_пресет",
+            Some("shader_graphs/smoke_sampler_state.gsg".into()),
+        );
         let plain = write_gmat("сэмплер_дефолт", None);
         let targets = pick_cube_targets(&world, 2);
         assert_eq!(targets.len(), 2, "сценарий сэмплера ждёт два дальних куба");
@@ -782,7 +796,11 @@ fn main() {
                 let o = &world.instances[*i];
                 (
                     o.instance.material_asset,
-                    o.instance.surface_mats.values().map(|s| s.material_asset).collect(),
+                    o.instance
+                        .surface_mats
+                        .values()
+                        .map(|s| s.material_asset)
+                        .collect(),
                 )
             })
             .collect();

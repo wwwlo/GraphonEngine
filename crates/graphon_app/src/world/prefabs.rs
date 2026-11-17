@@ -240,6 +240,8 @@ impl World {
                 script_params: o.script_params.clone(),
                 enabled: o.enabled,
                 tags: o.tags.clone(),
+
+                canvas: None,
             });
         }
         // Пустышки шаблона (этап 20): безродительские получают instance_trs
@@ -909,6 +911,8 @@ impl World {
                 script_params: t.script_params.clone(),
                 enabled: t.enabled,
                 grass: t.grass.clone(),
+
+                canvas: None,
             }));
         }
         if let Some(t) = inst

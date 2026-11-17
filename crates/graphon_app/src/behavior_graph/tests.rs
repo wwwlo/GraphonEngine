@@ -1132,6 +1132,8 @@ fn world_with_object() -> (World, u64) {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     (world, id)
 }
@@ -2026,6 +2028,8 @@ fn world_with_floor_and_character() -> (World, u64) {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     let char_m = crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
     world.instances.push(crate::world::WorldObject {
@@ -2057,6 +2061,8 @@ fn world_with_floor_and_character() -> (World, u64) {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     world.start_play();
     (world, 4242)
@@ -2647,6 +2653,8 @@ fn collision_destroys_other() {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     let mut g = BehaviorGraph::new("кара");
     g.vars = vec![BgVar {
@@ -3021,6 +3029,85 @@ fn one_shot(action: BgNodeKind, amount: f32, target: u64) -> BehaviorGraph {
     g
 }
 
+/// Сквозной путь Этапа 3 (docs/ui.md): компонент Canvas на объекте →
+/// клик по кнопке его .gui → EV_UI_CLICK адресован target'ом сущности-
+/// носителя → граф на ней («При событии» по "ui-click") нодой ui-set-text
+/// меняет текст label'а СВОЕГО канваса (маршрутизация по self_id через
+/// префикс `#<id>/` мега-документа).
+#[test]
+fn canvas_click_through_graph_relabels() {
+    let gui = r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 40] }
+    components:
+      - button: { text: "Пуск" }
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 60, 200, 90] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some("ui/test_click.gui".into());
+    world.apply_ui_source_str("ui/test_click.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("клик → текст");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-event".into(),
+            params: std::collections::BTreeMap::from([(
+                "event".to_string(),
+                BgParamValue::Str("ui-click".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [320.0, 0.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("после".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    // Клик по кнопке канваса (оконные px; label выше кнопки не задет).
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(50.0, 20.0);
+        rt.on_mouse_button(0, true, 50.0, 20.0);
+        rt.on_mouse_button(0, false, 50.0, 20.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert_eq!(
+        rt.get_property(&format!("#{obj_id}/label.text.value")),
+        Ok(graphon_ui::UiValue::Str("после".into())),
+        "ui-set-text графа сущности пишет в канвас по префиксу #id"
+    );
+    // Глобального «label» нет — путь без префикса не резолвится.
+    assert!(rt.get_property("label.text.value").is_err());
+}
+
 /// Граф жертвы: переменная «hp» + запись полученного урона («got»)
 /// через OnDamageTaken + деспавн через OnDeath → Destroy.
 fn victim_graph(hp: f32) -> BehaviorGraph {
@@ -3202,6 +3289,8 @@ fn raycast_node_hits_physics_floor() {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     world.start_play();
     assert_eq!(world.find_by_tag("ground", false), vec![500]);
@@ -3692,6 +3781,8 @@ fn physics_floor(id: u64) -> crate::world::WorldObject {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     }
 }
 
@@ -3726,6 +3817,8 @@ fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     }
 }
 
@@ -3929,6 +4022,8 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     world.start_play();
     let mut fg = BehaviorGraph::new("пол");
@@ -5019,6 +5114,8 @@ fn mesh_collider_hits_exact_geometry() {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     world.start_play();
     // Куб scale 2: грань на x=1. Луч параллельно земле (y=0 — внутри
@@ -5081,6 +5178,8 @@ fn move_character_pins_change_capsule() {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     world.start_play();
     let mut g = BehaviorGraph::new("присед");
@@ -5165,6 +5264,8 @@ fn weapon_leaves_hit_decal() {
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
         },
+
+        canvas: None,
     });
     world.start_play();
     let before = world.decals.len();

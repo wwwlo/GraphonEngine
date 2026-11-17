@@ -657,6 +657,8 @@ impl SceneData {
                 fog_volume: None,
                 instance: None,
                 children: Vec::new(),
+
+                canvas: None,
             };
             let mut node = Some(node);
             if let Some(pid) = c.parent.filter(|p| *p != c.id) {
@@ -894,6 +896,8 @@ impl SceneData {
                 skeleton: None,
                 layer: 0,
                 children: Vec::new(),
+
+                canvas: None,
             };
             let mut node = Some(node);
             if let Some(pid) = pn.parent {
@@ -1331,6 +1335,9 @@ pub(crate) fn tree_node(
                     .iter()
                     .map(|t| asset_ref(t, assets))
                     .collect(),
+                canvas: o.canvas.as_ref().map(|rel| crate::scene::GesCanvas {
+                    doc: asset_ref(rel, assets),
+                }),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
                 animation_nla: o.animation_nla.clone(),
@@ -1430,6 +1437,8 @@ pub(crate) fn tree_node(
                 skeleton: None,
                 layer: 0,
                 children,
+
+                canvas: None,
             }
         }
     }
@@ -1628,6 +1637,10 @@ pub(crate) fn walk_nodes(
                         .iter()
                         .map(|t| asset_key_into(reg, t, &mut out.warnings))
                         .collect(),
+                    canvas: n
+                        .canvas
+                        .as_ref()
+                        .map(|c| asset_key_into(reg, &c.doc, &mut out.warnings)),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
                     animation_nla: n.animation_nla.clone(),

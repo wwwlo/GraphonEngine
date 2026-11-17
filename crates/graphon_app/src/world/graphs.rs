@@ -988,9 +988,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     for p in &g.params {
                         if p.is_static
                             && mat.keywords.contains(&p.name)
-                            && matches!(p.default, graphon_render::shader_graph::SgParamValue::Bool(_))
+                            && matches!(
+                                p.default,
+                                graphon_render::shader_graph::SgParamValue::Bool(_)
+                            )
                         {
-                            sg_params.insert(p.name.clone(), graphon_render::shader_graph::SgParamValue::Bool(true));
+                            sg_params.insert(
+                                p.name.clone(),
+                                graphon_render::shader_graph::SgParamValue::Bool(true),
+                            );
                             matched += 1;
                         }
                     }
@@ -1964,8 +1970,11 @@ mod sg16_tests {
             count: None,
             array_defaults: Vec::new(),
         });
-        g.nodes
-            .push(graphon_render::SgNode::new(2, [120.0, 40.0], SgNodeKind::ObjectAlbedo));
+        g.nodes.push(graphon_render::SgNode::new(
+            2,
+            [120.0, 40.0],
+            SgNodeKind::ObjectAlbedo,
+        ));
         g.edges.push(graphon_render::shader_graph::SgEdge {
             from_node: 2,
             from_port: 0,
@@ -2008,8 +2017,7 @@ mod sg16_tests {
             "keyword форсит стат-bool в true"
         );
         assert!(
-            !r_kw.sg_params.contains_key("tint")
-                && !r_kw.sg_params.contains_key("no_such_param"),
+            !r_kw.sg_params.contains_key("tint") && !r_kw.sg_params.contains_key("no_such_param"),
             "чужие keywords в карту не попадают: страница и мерж не засоряются"
         );
 
@@ -2017,8 +2025,14 @@ mod sg16_tests {
         // стат-ключи записей кадра (точка входа регистрации вариантов).
         let e_plain = world.sg_frame_entries(std::iter::once((uid, r_plain.sg_params)));
         let e_kw = world.sg_frame_entries(std::iter::once((uid, r_kw.sg_params)));
-        assert_eq!(e_plain[0].statics.get("use_detail"), Some(&SgParamValue::Bool(false)));
-        assert_eq!(e_kw[0].statics.get("use_detail"), Some(&SgParamValue::Bool(true)));
+        assert_eq!(
+            e_plain[0].statics.get("use_detail"),
+            Some(&SgParamValue::Bool(false))
+        );
+        assert_eq!(
+            e_kw[0].statics.get("use_detail"),
+            Some(&SgParamValue::Bool(true))
+        );
         let key_of = |e: &graphon_render::SgFrameGraph| {
             graphon_render::ShaderGraph::static_hash_of(&e.statics)
         };
@@ -2543,6 +2557,8 @@ mod sg16_tests {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
+
+            canvas: None,
         };
         // Первый — с оверрайдом, второй — на дефолте.
         let mut overrides = std::collections::BTreeMap::new();
@@ -2638,6 +2654,8 @@ mod sg16_tests {
                 behavior_graph: Vec::new(),
                 script_params: Default::default(),
                 enabled: true,
+
+                canvas: None,
             };
         // Двухсекционный меш: секция 1 несёт оверрайд SurfaceMat.
         let cpu = graphon_render::mesh::CpuMesh {
@@ -2807,6 +2825,8 @@ mod sg16_tests {
                 behavior_graph: Vec::new(),
                 script_params: Default::default(),
                 enabled: true,
+
+                canvas: None,
             };
         // 1: ассет; 2: ассет + оверрайды объекта; 3: inline без ассета.
         let mut obj_sg = std::collections::BTreeMap::new();
@@ -2903,6 +2923,8 @@ mod sg16_tests {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
+
+            canvas: None,
         };
         // 1: потерянный uid; 2: сентинел загрузки; 3: потерянный uid
         // поверхности; 4: честный inline (uid = 0).
@@ -2990,6 +3012,8 @@ mod sg16_tests {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
+
+            canvas: None,
         };
         // 1: сентинел загрузки; 2: несобранный/незагруженный uid;
         // 3: шейдер не назначен (0) — inline как прежде.

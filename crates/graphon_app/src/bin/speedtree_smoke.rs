@@ -196,6 +196,8 @@ fn main() {
         tags: Vec::new(),
         surfaces: Vec::new(),
         layer: 0,
+
+        canvas: None,
     });
     if real.is_none() {
         // Fixture — тонкая карточка: крестом видна с любого азимута камеры.
@@ -296,7 +298,7 @@ fn main() {
             &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
             &view,
             (WIDTH, HEIGHT),
-        false,
+            false,
         );
         queue.submit([commands]);
     }
@@ -324,7 +326,7 @@ fn main() {
             &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
             &view,
             (WIDTH, HEIGHT),
-        false,
+            false,
         );
         queue.submit([commands]);
         device
@@ -343,7 +345,7 @@ fn main() {
             &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
             &view,
             (WIDTH, HEIGHT),
-        false,
+            false,
         );
         queue.submit([commands]);
     }

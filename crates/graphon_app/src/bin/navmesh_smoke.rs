@@ -90,6 +90,8 @@ fn main() {
         parent: None,
         tags: Vec::new(),
         layer: 0,
+
+        canvas: None,
     });
     scene.objects.push(graphon_app::scene::SceneObject {
         grass: None,
@@ -141,9 +143,14 @@ fn main() {
         parent: None,
         tags: Vec::new(),
         layer: 0,
+
+        canvas: None,
     });
     let mut world = World::from_scene(&scene);
-    log::info!("шаг 1 ок: сцена собрана, объектов {}", world.instances.len());
+    log::info!(
+        "шаг 1 ок: сцена собрана, объектов {}",
+        world.instances.len()
+    );
 
     // ── Шаг 2: запекание из статики сцены (collect → bake → set). ──
     let tris = world.collect_static_triangles();
@@ -153,12 +160,12 @@ fn main() {
     );
     let nav = graphon_app::nav::bake(&tris, &graphon_app::nav::NavBakeConfig::default())
         .expect("запекание навмеша");
-    assert!(nav.walkable_cells() > 500, "ячеек: {}", nav.walkable_cells());
     assert!(
-        nav.island_count >= 1,
-        "островов: {}",
-        nav.island_count
+        nav.walkable_cells() > 500,
+        "ячеек: {}",
+        nav.walkable_cells()
     );
+    assert!(nav.island_count >= 1, "островов: {}", nav.island_count);
     world.set_navmesh(nav, "nav/smoke.genav".into());
     // Полимеш Recast: полигонов в разы меньше ячеек (план этапа B).
     let cells = world.navmesh.as_ref().unwrap().walkable_cells();
@@ -168,10 +175,7 @@ fn main() {
         "полимеш компактен: {polys} полигонов vs {cells} ячеек"
     );
     // Путь вокруг препятствия существует (эрозия не съела коридоры).
-    let p = world.nav_find_path(
-        glam::vec3(-6.0, 0.0, -6.0),
-        glam::vec3(6.0, 0.0, 6.0),
-    );
+    let p = world.nav_find_path(glam::vec3(-6.0, 0.0, -6.0), glam::vec3(6.0, 0.0, 6.0));
     assert!(p.is_some(), "путь агента через зал существует");
     assert_eq!(
         world.navmesh_rel.as_deref(),
@@ -253,9 +257,18 @@ fn main() {
     // ── Шаг 4: 3D-кадр (финальная картинка). ──
     world.update(1.0 / 60.0);
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        &device,
+        &queue,
+        &snapshot,
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     queue.submit([commands]);
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
 
     // ── Шаг 5: egui-пас — оверлей сетки (первыми шейпами корневого
     // слоя) + док окна «Навмеш»; композит поверх 3D без очистки. ──
@@ -273,13 +286,7 @@ fn main() {
         apply_deltas(&device, &queue, &mut egui_renderer, deltas);
         texts = t;
         mesh_shapes = meshes;
-        draw_egui_over(
-            &device,
-            &queue,
-            &mut egui_renderer,
-            &target_view,
-            clipped,
-        );
+        draw_egui_over(&device, &queue, &mut egui_renderer, &target_view, clipped);
     }
     for needle in ["Радиус агента", "Запечь", "Ячейка"] {
         assert!(
@@ -311,7 +318,12 @@ fn run_overlay(
     ctx: &egui::Context,
     world: &mut World,
     session: &mut EditorSession,
-) -> (Vec<String>, Vec<egui::ClippedPrimitive>, egui::TexturesDelta, usize) {
+) -> (
+    Vec<String>,
+    Vec<egui::ClippedPrimitive>,
+    egui::TexturesDelta,
+    usize,
+) {
     let mut raw = egui::RawInput::default();
     raw.screen_rect = Some(egui::Rect::from_min_size(
         egui::Pos2::ZERO,
@@ -430,11 +442,9 @@ fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture)
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::channel();
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).expect("приёмник жив");
-        });
+    readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");

@@ -1544,6 +1544,8 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             }),
         surfaces,
         parent: o.parent,
+
+        canvas: None,
     })
 }
 

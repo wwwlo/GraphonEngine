@@ -192,6 +192,8 @@ fn main() {
                         material_params: std::collections::BTreeMap::new(),
                         material_asset: 0,
                     },
+
+                    canvas: None,
                 });
             }
         }
@@ -208,12 +210,25 @@ fn main() {
 
         for _ in 0..SETTLE_FRAMES {
             let snapshot = world.extract(aspect, FOV_DEG, NEAR, FAR);
-            let commands =
-                renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+            let commands = renderer.render(
+                &device,
+                &queue,
+                &snapshot,
+                &target_view,
+                (WIDTH, HEIGHT),
+                false,
+            );
             queue.submit([commands]);
         }
         let snapshot = world.extract(aspect, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
 
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(

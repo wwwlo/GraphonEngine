@@ -799,6 +799,8 @@ fn scene_with_physics() -> SceneData {
         tags: Vec::new(),
         layer: 0,
         surfaces: Vec::new(),
+
+        canvas: None,
     });
     s
 }
@@ -952,6 +954,8 @@ fn play_kinematic_walks_and_is_not_clobbered() {
         tags: Vec::new(),
         layer: 0,
         surfaces: Vec::new(),
+
+        canvas: None,
     });
     let mut world = World::from_scene(&s);
     // Скрипт ходьбы: OnUpdate → MoveCharacter(make-vec3(0.05, 0, 0)) —
@@ -1096,6 +1100,8 @@ fn play_move_character_faces_movement() {
         tags: Vec::new(),
         layer: 0,
         surfaces: Vec::new(),
+
+        canvas: None,
     });
     let mut world = World::from_scene(&s);
     let idx = world
@@ -1192,6 +1198,8 @@ fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
         tags: Vec::new(),
         layer: 0,
         surfaces: Vec::new(),
+
+        canvas: None,
     }
 }
 
@@ -1387,12 +1395,32 @@ fn behavior_signature_subgraph_compiles_and_runs() {
     }];
     sub.nodes = vec![
         nd(1, "on-update", 0.0, &[]),
-        nd(2, "set-var", 10.0, &[("var", BgParamValue::Str("готов".into()))]),
-        nd(3, "get-var", 20.0, &[("var", BgParamValue::Str("a".into()))]),
+        nd(
+            2,
+            "set-var",
+            10.0,
+            &[("var", BgParamValue::Str("готов".into()))],
+        ),
+        nd(
+            3,
+            "get-var",
+            20.0,
+            &[("var", BgParamValue::Str("a".into()))],
+        ),
         nd(4, "add", 30.0, &[]),
-        nd(5, "constant-scalar", 40.0, &[("value", BgParamValue::F32(1.0))]),
+        nd(
+            5,
+            "constant-scalar",
+            40.0,
+            &[("value", BgParamValue::F32(1.0))],
+        ),
     ];
-    sub.edges = vec![ed(1, 0, 2, 0), ed(3, 0, 4, 0), ed(5, 0, 4, 1), ed(4, 0, 2, 1)];
+    sub.edges = vec![
+        ed(1, 0, 2, 0),
+        ed(3, 0, 4, 0),
+        ed(5, 0, 4, 1),
+        ed(4, 0, 2, 1),
+    ];
     world.behavior_graphs.insert(8, sub);
     world.behavior_graph_paths.insert(
         8,
@@ -1413,8 +1441,18 @@ fn behavior_signature_subgraph_compiles_and_runs() {
             10.0,
             &[("path", BgParamValue::Str("behaviors/sig_callee.geb".into()))],
         ),
-        nd(3, "constant-scalar", 20.0, &[("value", BgParamValue::F32(5.0))]),
-        nd(4, "set-var", 30.0, &[("var", BgParamValue::Str("x".into()))]),
+        nd(
+            3,
+            "constant-scalar",
+            20.0,
+            &[("value", BgParamValue::F32(5.0))],
+        ),
+        nd(
+            4,
+            "set-var",
+            30.0,
+            &[("var", BgParamValue::Str("x".into()))],
+        ),
     ];
     caller.edges = vec![
         ed(1, 0, 2, 0),
@@ -1942,7 +1980,9 @@ fn camera_can_be_parent_v2() {
     });
     let obj_idx = world.index_of_name("Глиняный куб").unwrap();
     let before = world.instances[obj_idx].instance.transform;
-    world.set_parent(obj_idx, Some(200)).expect("объект под камерой");
+    world
+        .set_parent(obj_idx, Some(200))
+        .expect("объект под камерой");
     assert!(
         world.instances[obj_idx]
             .instance
@@ -1951,7 +1991,9 @@ fn camera_can_be_parent_v2() {
         "репарент под камеру сохранил мировую"
     );
     // Камера на камеру — тоже легальна (v2).
-    world.set_parent_camera(1, Some(100)).expect("камера на камеру");
+    world
+        .set_parent_camera(1, Some(100))
+        .expect("камера на камеру");
     assert_eq!(world.cameras[1].parent, Some(100));
 }
 
@@ -1995,10 +2037,17 @@ fn child_order_and_leaf_parent_round_trip_ges() {
     });
     world.recompute_hierarchy();
     let light_id = world.lights[light_idx].id;
-    world.set_parent_light(light_idx, Some(obj_id)).expect("свет под объект");
-    world.set_parent(1, Some(obj_id)).expect("объект под объект");
+    world
+        .set_parent_light(light_idx, Some(obj_id))
+        .expect("свет под объект");
+    world
+        .set_parent(1, Some(obj_id))
+        .expect("объект под объект");
     // Явный порядок: свет ПЕРВЫМ (в пулах объекты идут раньше огней).
-    world.child_order.by_parent.insert(obj_id, vec![light_id, child_id]);
+    world
+        .child_order
+        .by_parent
+        .insert(obj_id, vec![light_id, child_id]);
 
     let scene = SceneData::from_world(&world);
     let text = scene.to_ges_string(None).expect("to_ges");
@@ -2011,10 +2060,7 @@ fn child_order_and_leaf_parent_round_trip_ges() {
         .expect("свет 706 в сцене после загрузки")
         .parent
         .clone();
-    assert_eq!(
-        back_light, Some(obj_id),
-        "лист-родитель пережил файл"
-    );
+    assert_eq!(back_light, Some(obj_id), "лист-родитель пережил файл");
     assert_eq!(
         back.child_order.by_parent.get(&obj_id),
         Some(&vec![light_id, child_id]),
@@ -3396,7 +3442,10 @@ fn render_prefs_round_trip() {
     fresh.apply_render_prefs(&junk);
     assert_eq!(fresh.gi_mode, gi0);
     assert_eq!(fresh.debug_view, dv0);
-    assert_eq!(fresh.normals_mode, nm0, "мусорный ключ режима нормалей не трогает текущий");
+    assert_eq!(
+        fresh.normals_mode, nm0,
+        "мусорный ключ режима нормалей не трогает текущий"
+    );
 }
 
 /// replace_with_scene: рендер-тоглы и ассет-база переживают замену
@@ -3987,6 +4036,8 @@ fn play_bg_move_to_reaches_target() {
         parent: None,
         tags: Vec::new(),
         layer: 0,
+
+        canvas: None,
     });
     let mut world = World::from_scene(&scene);
     // Навмеш: синтетический пол 12×12 (как этаж демо) — запечён вручную,
@@ -4166,6 +4217,8 @@ fn group_hierarchy_attach_and_round_trip() {
             tags: Vec::new(),
             layer: 0,
             surfaces: Vec::new(),
+
+            canvas: None,
         }],
         Vec::new(),
         Vec::new(),
@@ -4596,6 +4649,8 @@ fn surface_override_survives_scene_round_trip() {
         behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
         enabled: true,
+
+        canvas: None,
     });
     // Авторинг → файл → мир: оверрайд переживает сохранение.
     let scene = crate::scene::SceneData::from_world(&world);
@@ -4708,6 +4763,8 @@ fn extract_splits_sectioned_object_into_surface_snapshots() {
         behavior_graph: Vec::new(),
         script_params: std::collections::BTreeMap::new(),
         enabled: true,
+
+        canvas: None,
     });
     let snap = world.extract(1.0, 50.0, 0.1, 80.0);
     // Обычный объект демо-сцены (41b): поверхность материализована —
@@ -4776,6 +4833,8 @@ fn play_physics_layer_matrix_stacks_or_passes() {
             tags: Vec::new(),
             surfaces: Vec::new(),
             layer,
+
+            canvas: None,
         }
     }
     let mut s = SceneData::demo();
@@ -4971,22 +5030,36 @@ elements:
     let mut world = world;
 
     world
-        .ui_set_property("title.text.value", crate::behavior_graph::BgValue::Str("new".into()))
+        .ui_set_property(
+            0,
+            "title.text.value",
+            crate::behavior_graph::BgValue::Str("new".into()),
+        )
         .expect("set text");
     world
-        .ui_set_property("bar.progress_bar.value", crate::behavior_graph::BgValue::F32(0.9))
+        .ui_set_property(
+            0,
+            "bar.progress_bar.value",
+            crate::behavior_graph::BgValue::F32(0.9),
+        )
         .expect("set number");
-    assert!(world.ui_set_property("ghost.text.value", crate::behavior_graph::BgValue::Str("x".into())).is_err());
+    assert!(world
+        .ui_set_property(
+            0,
+            "ghost.text.value",
+            crate::behavior_graph::BgValue::Str("x".into())
+        )
+        .is_err());
 
     assert_eq!(
-        world.ui_get_property("title.text.value"),
+        world.ui_get_property(0, "title.text.value"),
         Some(crate::behavior_graph::BgValue::Str("new".into()))
     );
     assert_eq!(
-        world.ui_get_property("bar.progress_bar.value"),
+        world.ui_get_property(0, "bar.progress_bar.value"),
         Some(crate::behavior_graph::BgValue::F32(0.9))
     );
-    assert_eq!(world.ui_get_property("ghost.text.value"), None);
+    assert_eq!(world.ui_get_property(0, "ghost.text.value"), None);
 }
 
 /// События UI кадра уходят в шину .geb (EV_UI_* с data.path/value).
@@ -5004,7 +5077,10 @@ elements:
     )
     .unwrap();
     let world = World::from_scene(&crate::scene::tests::scene_with_camera());
-    *world.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(doc, graphon_ui::CosmicFonts::new()));
+    *world.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(
+        doc,
+        graphon_ui::CosmicFonts::new(),
+    ));
     let mut world = world;
     world.playing = true;
 
@@ -5019,5 +5095,11 @@ elements:
     world.play_bg_tick(1.0 / 60.0);
     // Тик разошёл события по сущностям и закончился; в мире не осталось
     // недранированных событий UI (шина — артефакт тика).
-    assert!(world.ui.borrow_mut().as_mut().unwrap().take_events().is_empty());
+    assert!(world
+        .ui
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .take_events()
+        .is_empty());
 }

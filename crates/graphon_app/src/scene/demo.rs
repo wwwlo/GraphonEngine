@@ -200,6 +200,8 @@ impl SceneData {
                 tags: Vec::new(),
                 surfaces: Vec::new(),
                 layer: 0,
+
+                canvas: None,
             }
         };
         let light =

@@ -48,6 +48,10 @@ pub(crate) struct ObjectEdits {
     /// (GrassStroke), здесь — только наличие компонента.
     pub(crate) grass: Option<crate::scene::GesGrassField>,
     pub(crate) dirty_grass: bool,
+    /// Игровой UI канваса (Этап 3): rel-путь .gui; None — компонента нет.
+    /// Рабочая копия для пикера; назначение пересобирает рантайм UI мира.
+    pub(crate) canvas: Option<String>,
+    pub(crate) dirty_canvas: bool,
 }
 
 impl ObjectEdits {
@@ -98,6 +102,8 @@ impl ObjectEdits {
             dirty_ragdoll: false,
             grass: obj.grass.clone(),
             dirty_grass: false,
+            canvas: obj.canvas.clone(),
+            dirty_canvas: false,
         }
     }
 
@@ -114,7 +120,8 @@ impl ObjectEdits {
             || self.dirty_lod
             || self.dirty_layer
             || self.dirty_ragdoll
-            || self.dirty_grass)
+            || self.dirty_grass
+            || self.dirty_canvas)
         {
             return;
         }
@@ -164,6 +171,14 @@ impl ObjectEdits {
                 // Поле целиком: None — снять компонент (точки пропадут).
                 obj.grass = self.grass.clone();
             }
+            if self.dirty_canvas {
+                obj.canvas = self.canvas.clone();
+            }
+        }
+        if self.dirty_canvas {
+            // Состав канвасов сцены изменился — единый рантайм пересобирается
+            // целиком (world/ui.rs rebuild_ui: глобальный + канвасы объектов).
+            world.rebuild_ui();
         }
         if self.dirty_transform {
             // Через мировой трансформ: у объекта с родителем он конвертируется
@@ -291,6 +306,49 @@ pub(crate) fn inspect_object(
             script_behaviors_section(ui, world, session, idx, &mut edits);
         },
     );
+    // Игровой UI (Этап 3, docs/ui.md): канвас объекта — .gui-документ,
+    // мержится в единый рантайм UI мира с префиксом `#<id>/имя`. Назначение
+    // — пикером здесь или DnD .gui из браузера на объект; события канваса
+    // адресуют эту сущность, ноды ui-set-* графа на ней пишут в её канвас.
+    section_ui(ui, "obj_canvas", "Игровой UI", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("канвас");
+            let current = edits.canvas.clone().unwrap_or_default();
+            let mut picked = current.clone();
+            egui::ComboBox::from_id_salt("obj_canvas_pick")
+                .selected_text(if current.is_empty() {
+                    "нет".to_string()
+                } else {
+                    current.clone()
+                })
+                .show_ui(ui, |ui| {
+                    let mut guis: Vec<String> = world
+                        .asset_db
+                        .by_rel
+                        .keys()
+                        .filter(|r| r.to_ascii_lowercase().ends_with(".gui"))
+                        .cloned()
+                        .collect();
+                    guis.sort();
+                    for rel in guis {
+                        ui.selectable_value(&mut picked, rel.clone(), rel);
+                    }
+                });
+            if picked != current {
+                edits.canvas = if picked.is_empty() { None } else { Some(picked) };
+                edits.dirty_canvas = true;
+            }
+            if edits.canvas.is_some() && ui.small_button("Снять").clicked() {
+                edits.canvas = None;
+                edits.dirty_canvas = true;
+            }
+        });
+        if edits.canvas.is_some() {
+            ui.small("события и свойства канваса адресуют эту сущность");
+        } else {
+            ui.small("нет (пикер выше или DnD .gui из браузера на объект)");
+        }
+    });
     // Боевой слой (этап 45): теги скриптов/AI. Здоровье здесь не живёт —
     // после перевода боя на переменные графа это переменная «hp» в .geb
     // (секция «Скрипт и поведения» → параметры). Теги — чипы из словаря
@@ -1392,9 +1450,12 @@ nodes:
         );
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
-        for needle in
-            ["Параметры поверхности", "Тесселяция", "Карта emissive:", "Создать материал"]
-        {
+        for needle in [
+            "Параметры поверхности",
+            "Тесселяция",
+            "Карта emissive:",
+            "Создать материал",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропал: {texts:?}"
@@ -1913,10 +1974,7 @@ nodes:
         frame(
             &mut world,
             &mut session,
-            vec![click(
-                false,
-                egui::pos2(handle.x + 200.0, handle.y),
-            )],
+            vec![click(false, egui::pos2(handle.x + 200.0, handle.y))],
         );
         frame(&mut world, &mut session, vec![]);
 
@@ -2193,10 +2251,9 @@ nodes:
             .shader_graph_paths
             .insert(glass_uid, "shader_graphs/glass.gsg".into());
         let surf_uid: u64 = 0xF3B1_0000_0000_0002;
-        world.shader_graphs.insert(
-            surf_uid,
-            graphon_render::ShaderGraph::new_surface("опак"),
-        );
+        world
+            .shader_graphs
+            .insert(surf_uid, graphon_render::ShaderGraph::new_surface("опак"));
         world
             .shader_graph_paths
             .insert(surf_uid, "shader_graphs/surf.gsg".into());
@@ -2265,7 +2322,11 @@ nodes:
         for docked in [true, false] {
             session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
             let texts = run(&mut world, &mut session, docked);
-            let variant = if docked { "док" } else { "плавающее окно" };
+            let variant = if docked {
+                "док"
+            } else {
+                "плавающее окно"
+            };
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "{variant}: маркер рассогласования класса не показан: {texts:?}"

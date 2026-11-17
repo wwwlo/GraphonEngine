@@ -11,9 +11,9 @@ settings:
     - 0.0
   sun:
     dir:
-    - 0.50004375
-    - 0.4870426
-    - 0.71606266
+    - 0.5
+    - 0.487
+    - 0.716
     color:
     - 1.0
     - 0.94
@@ -21,15 +21,15 @@ settings:
     intensity: 8.0
   ambient:
     sky:
-    - 0.040799998
-    - 0.0552
-    - 0.0792
-    sky_gain: 1.0
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.12
     ground:
-    - 0.0256
-    - 0.020799998
-    - 0.016
-    ground_gain: 1.0
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.08
   audio:
     master_gain: 1.0
     doppler_factor: 1.0
@@ -65,20 +65,6 @@ nodes:
       checker: true
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 0.7
-        - 0.7
-        - 0.7
-        roughness: 0.9
-        metalness: 0.0
-        emissive: 0.0
-        checker: true
-        transmission: 0.0
-        ior: 1.5
 - id: 2
   name: Глиняный куб
   kind: mesh
@@ -107,20 +93,6 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 0.78
-        - 0.36
-        - 0.2
-        roughness: 0.5
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
 - id: 3
   name: Синяя сфера
   kind: mesh
@@ -144,20 +116,6 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 0.18
-        - 0.42
-        - 0.85
-        roughness: 0.55
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
 - id: 4
   name: Металлическая сфера
   kind: mesh
@@ -181,20 +139,6 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 0.95
-        - 0.93
-        - 0.9
-        roughness: 0.22
-        metalness: 1.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
 - id: 5
   name: Эмиттер
   kind: mesh
@@ -222,20 +166,6 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 1.0
-        - 0.45
-        - 0.1
-        roughness: 1.0
-        metalness: 0.0
-        emissive: 6.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
 - id: 6
   name: Стеклянная сфера
   kind: mesh
@@ -263,20 +193,6 @@ nodes:
       checker: false
       transmission: 1.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 1.0
-        - 1.0
-        - 1.0
-        roughness: 0.05
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 1.0
-        ior: 1.5
 - id: 7
   name: Дальний куб (запад)
   kind: mesh
@@ -285,7 +201,7 @@ nodes:
     - -7.0
     - 1.25
     - -6.5
-    rot_y: 0.25000003
+    rot_y: 0.25
     scale:
     - 2.5
     - 2.5
@@ -305,20 +221,6 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 0.78
-        - 0.36
-        - 0.2
-        roughness: 0.5
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
 - id: 8
   name: Дальний куб (восток)
   kind: mesh
@@ -327,7 +229,7 @@ nodes:
     - 6.5
     - 1.0
     - -7.5
-    rot_y: -0.39999995
+    rot_y: -0.4
     scale:
     - 2.0
     - 2.0
@@ -347,20 +249,6 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 0.18
-        - 0.42
-        - 0.85
-        roughness: 0.55
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
 - id: 9
   name: Прыгающий куб
   kind: mesh
@@ -388,23 +276,8 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-    surfaces:
-    - index: 0
-      name: surface_0
-      material:
-        albedo:
-        - 0.78
-        - 0.36
-        - 0.2
-        roughness: 0.5
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
   behavior_graph:
-  - uid: 11522015425323062968
-    path: behaviors/hopper.geb
+  - path: behaviors/hopper.geb
   children:
   - id: 23
     name: Радар прыгуна
@@ -724,9 +597,11 @@ nodes:
     - 0.18
     - 0.3
     size_over_lifetime:
-      asset:
-        uid: 12749188629896336836
-        path: curves/Костёр_size_over_lifetime (2).gecv
+      keys:
+      - - 0.0
+        - 1.0
+      - - 1.0
+        - 0.2
     rotation:
     - -3.1415927
     - 3.1415927
@@ -741,9 +616,25 @@ nodes:
       - 0.15
       - 1.0
     color_over_lifetime:
-      asset:
-        uid: 6692345339509882376
-        path: curves/Костёр_color_over_lifetime.gecv
+      keys:
+      - t: 0.0
+        color:
+        - 3.2
+        - 2.6
+        - 1.5
+        - 0.9
+      - t: 0.6
+        color:
+        - 3.0
+        - 1.2
+        - 0.22
+        - 0.55
+      - t: 1.0
+        color:
+        - 1.0
+        - 0.2
+        - 0.04
+        - 0.0
     gravity:
     - 0.0
     - 1.2

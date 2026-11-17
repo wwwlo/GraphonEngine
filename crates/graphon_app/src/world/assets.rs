@@ -839,6 +839,8 @@ mod surface_remap_tests {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             enabled: true,
+
+            canvas: None,
         }
     }
 

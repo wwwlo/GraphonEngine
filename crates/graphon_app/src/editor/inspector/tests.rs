@@ -20,12 +20,12 @@ mod sg22h_live_params {
             range: None,
             exposed: true,
             options: None,
-        desc: None,
+            desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            });
+        });
         let uid: u64 = 0xF22_0000_0000_0001;
         world.shader_graphs.insert(uid, g);
         world.shader_graph_paths.insert(uid, rel.to_string());
@@ -43,12 +43,12 @@ mod sg22h_live_params {
                 range: None,
                 exposed: true,
                 options: None,
-            desc: None,
+                desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                });
+            });
 
         // Тот же граф: живой список (2 параметра).
         let live = object_graph_params_live(&world, &session, uid);
@@ -197,7 +197,10 @@ mod fog_volume_guard {
         session.details.open = true;
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         // Демо-сцена несёт три «аномалии» — якорь на первой.
-        assert!(!world.fog_volume_nodes.is_empty(), "в демо нет туманных объёмов");
+        assert!(
+            !world.fog_volume_nodes.is_empty(),
+            "в демо нет туманных объёмов"
+        );
         session.select_entity_slot(&world, EntitySlot::FogVolume(0));
         let ctx = egui::Context::default();
         let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
@@ -226,7 +229,12 @@ mod fog_volume_guard {
                 .collect()
         };
         // Док-панель: трансформ + сфера (низ секций — «Плотность»).
-        for needle in ["Туманный объём", "Трансформ (центр сферы)", "Сфера", "Плотность"] {
+        for needle in [
+            "Туманный объём",
+            "Трансформ (центр сферы)",
+            "Сфера",
+            "Плотность",
+        ] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -309,7 +317,8 @@ mod grass_section_guard {
                 .collect()
         };
         // Док-панель: секция с заголовком и нижней строкой (хинт кисти).
-        for needle in ["Расселение", "Кустов: 2", "Кисть G сажает кусты"] {
+        for needle in ["Расселение", "Кустов: 2", "Кисть G сажает кусты"]
+        {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -321,6 +330,85 @@ mod grass_section_guard {
         session.details.docked = false;
         let _ = run(&mut world, &mut session);
         for needle in ["Кустов: 2", "Кисть G сажает кусты"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod canvas_section_guard {
+    use super::super::*;
+
+    /// Страж видимости секции «Игровой UI» (Этап 3, egui-layout-guard):
+    /// объект с компонентом Canvas рисуется панелью «Параметры» в ОБЕИХ
+    /// вариантах окна (док + плавающее). Опорные подписи — заголовок секции
+    /// и нижняя строка хинта (снизу сгиба секции).
+    #[test]
+    fn canvas_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.instances[0].canvas = Some("ui/demo.gui".into());
+        session.select_entity_slot(&world, EntitySlot::Object(0));
+        let ctx = egui::Context::default();
+        let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            // Экран высокий: секция «Игровой UI» — в хвосте инспектора,
+            // при 900 px она под валиком скролла (обрезка норма, скилл
+            // egui-layout-guard: полную длину показывает высокий док).
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1400.0),
+            ));
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .expect("корневой вьюпорт")
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Док-панель: заголовок секции + строка пикера + хинт снизу.
+        for needle in [
+            "Игровой UI",
+            "канвас",
+            "события и свойства канваса адресуют эту сущность",
+        ] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго. Под хвост секции окно даём высокое (saved_rect — тот
+        // же источник, что у пользовательского перетаскивания угла).
+        session.details.docked = false;
+        session.capture_float_rect(
+            crate::editor::WIN_DETAILS,
+            egui::Rect::from_min_size(egui::pos2(80.0, 40.0), egui::vec2(420.0, 1300.0)),
+        );
+        let _ = run(&mut world, &mut session);
+        for needle in ["канвас", "события и свойства канваса адресуют эту сущность"] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -362,8 +450,11 @@ mod nla_section_guard {
             sections: Vec::new(),
             clip_tags: Vec::new(),
         };
-        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
-            .push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes).push_skinned(
+            "мини".into(),
+            graphon_render::mesh::cube(),
+            skin,
+        );
         world.instances[0].instance.mesh = mesh;
         world.animators.push(crate::world::Animator {
             instance: 0,

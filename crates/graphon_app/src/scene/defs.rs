@@ -218,6 +218,10 @@ pub struct SceneObject {
     /// ассетов; пусто — скрипта нет. Несколько скриптов на сущность
     /// тикаются в порядке списка. В файле — uid-ссылки (GesRef).
     pub behavior_graph: Vec<String>,
+    /// Игровой UI канваса (Этап 3, docs/ui.md): rel-путь .gui; None —
+    /// канваса нет. Мир мержит документ в рантайм UI с префиксом `#<id>/`;
+    /// события/свойства канваса адресуются сущности-носителю.
+    pub canvas: Option<String>,
     /// Оверрайд стартовых значений переменных скрипта (этап 34d): имя
     /// переменной → значение. Пишутся только отличия от ассета .geb.
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
@@ -1188,6 +1192,12 @@ pub struct GesNode {
         deserialize_with = "deserialize_bg_refs"
     )]
     pub behavior_graph: Vec<GesRef>,
+    /// Игровой UI на сущности (Этап 3, docs/ui.md): .gui-документ канваса,
+    /// мержится в рантайм UI с префиксом `#<id>/` (см. graphon_ui
+    /// append_prefixed). Пока — только у объектов (kind: mesh); None — не
+    /// пишется, сцены без канвасов остаются без нового ключа.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<GesCanvas>,
     /// Оверрайд переменных скрипта на ноде (34d): пишутся только отличия
     /// от стартовых значений ассета.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1248,6 +1258,7 @@ impl GesNode {
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: Vec::new(),
+            canvas: None,
             enabled: true,
             tags: Vec::new(),
             animation: None,
@@ -2198,6 +2209,14 @@ pub struct GesRef {
     #[serde(default, skip_serializing_if = "is_zero_u")]
     pub uid: u64,
     pub path: String,
+}
+
+/// Игровой UI на сущности (Этап 3): ссылка на .gui-документ канваса.
+/// Авторская модель хранит rel-путь; в файле — uid+path (тот же GesRef,
+/// что у behavior-ссылок).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesCanvas {
+    pub doc: GesRef,
 }
 
 pub(crate) fn is_zero_u(v: &u64) -> bool {
