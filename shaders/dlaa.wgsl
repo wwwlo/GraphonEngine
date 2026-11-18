@@ -2,9 +2,9 @@
 // GDC 2011; порт из GShade DLAA.fx — BlueSkyDefender / Marot Satil,
 // CC BY 3.0). Сплавленный 2-пассовый вариант GShade (не 3-пассовый
 // Mikkelsen), встаёт между post_composite и cas_sharpen:
-//   fs_dlaa_edge — префильтр: RGB = цвет в гамме (sqrt от линейного чтения
-//     sRGB-таргета), A = сила края (Laplacian креста; RGBA8-хранилище
-//     клампит альфу, на этом держится saturate(2a−1) в fuse).
+//   fs_dlaa_edge — префильтр: RGB = цвет в гамме (точный srgb_encode от
+//     линейного чтения intermediate), A = сила края (Laplacian креста;
+//     RGBA8-хранилище клампит альфу, на этом держится saturate(2a−1) в fuse).
 //   fs_dlaa_fuse — короткое ребро (5 тапов креста) + длинное (билинейные
 //     тапы ±1/±3.5/±5.5/±7.5 текселя по каждой оси) + направленный бленд
 //     в маске; пишет обратно в intermediate.
@@ -52,9 +52,13 @@ fn fs_dlaa_edge(in: VsOut) -> @location(0) vec4f {
     let d = dlaa_load(in.uv + vec2f(0.0, px.y));
     // Префильтр GShade: Laplacian креста × 4 в альфу.
     let edges = 4.0 * abs((l + r + u + d) - 4.0 * c);
-    // sqrt = sRGB-энкод: вся математика fuse — в гамма-пространстве, как в
-    // GShade на бэкбуфере.
-    return vec4f(sqrt(max(c, vec3f(0.0))), clamp(li(edges), 0.0, 1.0));
+    // Точный sRGB-энкод (не sqrt-аппроксимация): вся математика fuse — в
+    // гамма-пространстве, как в GShade на бэкбуфере, и fuse пишет результат
+    // в intermediate без повторного энкода — плоские области тогда бит-в-бит
+    // (раньше точность держалась на паре sqrt/x², порученной аппаратному
+    // sRGB-view записи; после перехода на ручной EOTF (b2e258a) fuse
+    // писал encode поверх гамма-результата и весь кадр вспыхивал).
+    return vec4f(srgb_encode(max(c, vec3f(0.0))), clamp(li(edges), 0.0, 1.0));
 }
 
 @fragment
@@ -141,8 +145,10 @@ fn fs_dlaa_fuse(in: VsOut) -> @location(0) vec4f {
     // Сила: |x| — фейд против центра; x < 0 — debug-маска жёлтым.
     let strength = clamp(abs(post.dlaa.x), 0.0, 1.0);
     dlaa = mix(center.rgb, dlaa, strength);
-    // Результат — гамма-цвет; intermediate — ldr-таргет с ручным sRGB-энкодом
-    // (кодирование раньше делал аппаратный sRGB-view записи).
+    // Результат математики fuse — УЖЕ гамма-цвет (вход — гамма-значения
+    // rt.dlaa), а intermediate хранит гамма-значения (писатели цепочки
+    // кодируют линейный в sRGB). Пишем как есть: srgb_encode здесь был бы
+    // повторным энкодом — весь кадр менял бы гамму (encode(sRGB) ≠ sRGB).
     let rgb = select(dlaa, vec3f(1.0, 1.0, 0.0), post.dlaa.x < 0.0 && mask);
-    return vec4f(srgb_encode(clamp(rgb, vec3f(0.0), vec3f(1.0))), 1.0);
+    return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), 1.0);
 }

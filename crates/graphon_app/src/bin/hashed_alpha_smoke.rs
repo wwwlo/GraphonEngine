@@ -702,6 +702,7 @@ fn main() {
     // (к) нога 4 — SMAA по краям хэш-среза: та же статика, DLAA выключен
     // (изолированный эффект), dlaa_off_frame — база. SMAA пространственный
     // (истории нет) — прогрев не нужен, кадр после включения сразу честный.
+    world.dlaa_enabled = false;
     world.smaa_enabled = true;
     world.update(1.0 / 60.0);
     let smaa_on_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
