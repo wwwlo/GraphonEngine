@@ -44,7 +44,9 @@ pub enum UiValue {
 }
 
 /// Клавиши навигации фокусом (Этап 4.4). Хост маппит физические клавиши/
-/// геймпад-кнопки на этот enum; ядро не знает раскладок.
+/// геймпад-кнопки на этот enum; ядро не знает раскладок. Backspace/Delete/
+/// Home/End — редактирование TextInput (хост шлёт их в UI только при
+/// активном текстовом фокусе).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiNavKey {
     Tab,
@@ -55,6 +57,20 @@ pub enum UiNavKey {
     ArrowRight,
     Enter,
     Space,
+    Backspace,
+    Delete,
+    Home,
+    End,
+}
+
+/// Текстовое редактирование TextInput (транзиентное состояние рантайма).
+struct TextEdit {
+    idx: usize,
+    /// Каретка — байтовый индекс в value.
+    caret: usize,
+    /// Значение на момент входа в редактирование (Change на blur только
+    /// при фактическом изменении).
+    focus_value: String,
 }
 
 pub struct UiRuntime {
@@ -70,6 +86,11 @@ pub struct UiRuntime {
     /// Фокус клавиатурной навигации (Этап 4.4) — индекс кнопки; мышь его
     /// снимает (движение указателя) — hover важнее фокуса.
     focus: Option<usize>,
+    /// Текстовое редактирование (TextInput): пока Some — символы и
+    /// редактирующие клавиши идут в поле, а не в навигацию.
+    edit: Option<TextEdit>,
+    /// Часы рантайма (блинк каретки); двигает хост через advance_time.
+    time: f32,
     /// Последняя позиция указателя (px, y вниз) — подсветка вкладок Tabs
     /// под курсором. (−1, −1) — указатель вне UI.
     pointer: [f32; 2],
@@ -104,6 +125,8 @@ impl UiRuntime {
             pressed: None,
             drag: None,
             focus: None,
+            edit: None,
+            time: 0.0,
             pointer: [-1.0, -1.0],
             events: Vec::new(),
             active_anims: Vec::new(),
@@ -209,6 +232,35 @@ impl UiRuntime {
         self.ensure_layout();
         if down {
             self.pressed = self.hit([x, y]);
+            // TextInput: клик по полю начинает/продолжает редактирование
+            // (каретка под x), клик мимо — коммит+blur.
+            if let Some(i) = self.pressed {
+                if has_text_input(&self.doc.elements[i]) {
+                    self.begin_edit(i, x);
+                } else if self.edit.as_ref().is_some_and(|e| e.idx != i) {
+                    self.blur_edit(true);
+                }
+            } else if self.edit.is_some() {
+                self.blur_edit(true);
+            }
+            // Dropdown: клик вне открытого списка закрывает его без выбора.
+            let hit = self.pressed;
+            for idx in 0..self.doc.elements.len() {
+                let open = self.doc.elements[idx]
+                    .components
+                    .iter()
+                    .any(|c| matches!(c, Component::Dropdown(d) if d.open));
+                if open && hit != Some(idx) {
+                    if let Some(Component::Dropdown(d)) = self.doc.elements[idx]
+                        .components
+                        .iter_mut()
+                        .find(|c| matches!(c, Component::Dropdown(_)))
+                    {
+                        d.open = false;
+                    }
+                    self.dirty = true;
+                }
+            }
             // Slider захватывает drag: value следует за указателем уже
             // с нажатия (клик по треку прыгает к курсору).
             if let Some(i) = self.pressed {
@@ -235,6 +287,7 @@ impl UiRuntime {
                 self.toggle_checkbox(i);
                 self.check_radio(i);
                 self.activate_tab(i, x);
+                self.click_dropdown(i, y);
                 self.events.push(UiEvent {
                     kind: UiEventKind::Click,
                     path: self.doc.elements[i].name.clone(),
@@ -243,6 +296,90 @@ impl UiRuntime {
             }
             self.pressed = None;
         }
+    }
+
+    /// Есть ли у элемента TextInput.
+    fn has_text_input(&self, i: usize) -> bool {
+        has_text_input(&self.doc.elements[i])
+    }
+
+    /// Начать (или продолжить) редактирование TextInput: фокус + каретка
+    /// под x. Повторный клик по тому же полю только двигает каретку.
+    fn begin_edit(&mut self, i: usize, x: f32) {
+        self.focus = Some(i);
+        let caret = self.caret_from_x(i, x);
+        if self.edit.as_ref().is_some_and(|e| e.idx == i) {
+            if let Some(e) = self.edit.as_mut() {
+                e.caret = caret;
+            }
+        } else {
+            let focus_value = self.doc.elements[i]
+                .components
+                .iter()
+                .find_map(|c| match c {
+                    Component::TextInput(t) => Some(t.value.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            self.edit = Some(TextEdit { idx: i, caret, focus_value });
+        }
+        self.dirty = true;
+    }
+
+    /// Покинуть редактирование. commit — шлём Change, если value изменился
+    /// с момента входа (Enter/Tab/клик мимо). Escape — без коммита.
+    fn blur_edit(&mut self, commit: bool) {
+        let Some(e) = self.edit.take() else {
+            return;
+        };
+        if !commit {
+            self.dirty = true;
+            return;
+        }
+        let el = &self.doc.elements[e.idx];
+        let value = el
+            .components
+            .iter()
+            .find_map(|c| match c {
+                Component::TextInput(t) => Some(t.value.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if value != e.focus_value {
+            self.events.push(UiEvent {
+                kind: UiEventKind::Change,
+                path: el.name.clone(),
+                value: Some(value),
+            });
+        }
+        self.dirty = true;
+    }
+
+    /// Каретка (байтовый индекс) по экранному x внутри TextInput: граница
+    /// первого глифа, чья середина правее x; мимо всех — конец строки.
+    /// Глиф ≈ символ (MVP, кластеры не разбираем).
+    fn caret_from_x(&mut self, i: usize, x: f32) -> usize {
+        let Some(l) = self.laid.as_ref().and_then(|l| l.rects.get(i)) else {
+            return 0;
+        };
+        let Some(t) = self.doc.elements[i]
+            .components
+            .iter()
+            .find_map(|c| match c {
+                Component::TextInput(t) => Some(t),
+                _ => None,
+            })
+        else {
+            return 0;
+        };
+        let layout = self.fonts.layout(&t.font, t.size, &t.value, None);
+        let local_x = x - l.rect.x - TEXT_PAD_X;
+        for (n, g) in layout.glyphs.iter().enumerate() {
+            if g.x + g.w * 0.5 >= local_x {
+                return byte_index_of_char(&t.value, n);
+            }
+        }
+        t.value.len()
     }
 
     /// Тогл CheckBox (мышь/клавиатура): flipped checked + Change.
@@ -346,6 +483,130 @@ impl UiRuntime {
         }
     }
 
+    /// Клик по Dropdown (на отпускании): закрытый — открывает список;
+    /// открытый — выбирает пункт под y (Change с текстом опции) или
+    /// закрывает по клику на кнопку.
+    fn click_dropdown(&mut self, i: usize, y: f32) {
+        let rect = match self.laid.as_ref().and_then(|l| l.rects.get(i)) {
+            Some(l) => l.rect,
+            None => return,
+        };
+        let Some(Component::Dropdown(d)) = self.doc.elements[i]
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::Dropdown(_)))
+        else {
+            return;
+        };
+        if !d.open {
+            d.open = true;
+            self.dirty = true;
+            return;
+        }
+        let row = ((y - rect.y) / d.row_height.max(1.0)).floor() as isize - 1;
+        if row >= 0 && (row as usize) < d.options.len() {
+            d.selected = row as usize;
+            d.open = false;
+            self.dirty = true;
+            let value = d.options.get(d.selected).cloned().unwrap_or_default();
+            let path = self.doc.elements[i].name.clone();
+            self.events.push(UiEvent {
+                kind: UiEventKind::Change,
+                path,
+                value: Some(value),
+            });
+        } else {
+            // Клик по кнопке — закрыть без выбора.
+            d.open = false;
+            self.dirty = true;
+        }
+    }
+
+    /// Клавиши по сфокусированному Dropdown: стрелки двигают выбранный
+    /// пункт (Change с текстом опции), Enter/Space — открыть/закрыть,
+    /// Escape — закрыть. true — съедено (по образцу step_focused_tabs).
+    fn step_focused_dropdown(&mut self, key: UiNavKey) -> bool {
+        let Some(i) = self.focus else {
+            return false;
+        };
+        let el = &mut self.doc.elements[i];
+        let Some(Component::Dropdown(d)) = el
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::Dropdown(_)))
+        else {
+            return false;
+        };
+        let n = d.options.len();
+        if n == 0 {
+            return false;
+        }
+        let dir = match key {
+            UiNavKey::ArrowDown => Some(1isize),
+            UiNavKey::ArrowUp => Some(-1isize),
+            UiNavKey::Enter | UiNavKey::Space => {
+                d.open = !d.open;
+                self.dirty = true;
+                return true;
+            }
+            _ => None,
+        };
+        let Some(dir) = dir else {
+            return false;
+        };
+        d.selected = (d.selected as isize + dir).rem_euclid(n as isize) as usize;
+        d.open = true;
+        let value = d.options.get(d.selected).cloned().unwrap_or_default();
+        let path = el.name.clone();
+        self.dirty = true;
+        self.events.push(UiEvent {
+            kind: UiEventKind::Change,
+            path,
+            value: Some(value),
+        });
+        true
+    }
+
+    /// Есть ли активное текстовое редактирование — хост решает,
+    /// маршрутизировать ли редактирующие клавиши и текст в UI.
+    pub fn has_text_edit(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    /// Ввод текста (Ime Commit от хоста): вставка в редактируемый
+    /// TextInput на каретке. Однострочный MVP: \n и \r пропускаем.
+    /// Возвращает true, если текст съеден полем.
+    pub fn on_text_input(&mut self, text: &str) -> bool {
+        let Some(e) = self.edit.as_mut() else {
+            return false;
+        };
+        let clean: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        if clean.is_empty() {
+            return true; // событие адресовано полю, просто нечего вставить
+        }
+        let el = &mut self.doc.elements[e.idx];
+        if let Some(Component::TextInput(t)) = el
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::TextInput(_)))
+        {
+            let caret = e.caret.min(t.value.len());
+            t.value.insert_str(caret, &clean);
+            e.caret = caret + clean.len();
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Часы рантайма (блинк каретки). Хотя бы один тик в кадр; пока идёт
+    /// редактирование — кадр грязный (каретка мигает).
+    pub fn advance_time(&mut self, dt: f32) {
+        self.time += dt;
+        if dt > 0.0 && self.edit.is_some() {
+            self.dirty = true;
+        }
+    }
+
     /// Стрелки по сфокусированным Tabs: переключают вкладку вместо перехода
     /// фокуса (по образцу nudge_focused_slider). true — съедено.
     fn step_focused_tabs(&mut self, dir: isize) -> bool {
@@ -432,18 +693,55 @@ impl UiRuntime {
     /// вектора = порядок табуляции), Enter/Space активируют (Click; CheckBox
     /// дополнительно тоглится и шлёт Change), стрелки на сфокусированном
     /// Slider'е шагают значение вместо перехода фокуса. Мышь сохраняет
-    /// приоритет: движение указателя снимает фокус. Возвращает true, если
-    /// клавиша съедена UI.
+    /// приоритет: движение указателя снимает фокус. При активном
+    /// редактировании TextInput клавиши идут в поле (edit_key). Возвращает
+    /// true, если клавиша съедена UI.
     pub fn on_key(&mut self, key: UiNavKey) -> bool {
         self.dirty = true;
         self.ensure_layout();
+        // Активное редактирование — всё в поле.
+        if self.edit.is_some() {
+            return self.edit_key(key);
+        }
+        // Фокус на TextInput, редактирование не начато: редактирующая
+        // клавиша/пробел начинает его (каретка в конец) и тут же работает.
+        if self.focus.is_some_and(|i| has_text_input(&self.doc.elements[i]))
+            && matches!(
+                key,
+                UiNavKey::ArrowLeft
+                    | UiNavKey::ArrowRight
+                    | UiNavKey::Backspace
+                    | UiNavKey::Delete
+                    | UiNavKey::Home
+                    | UiNavKey::End
+                    | UiNavKey::Space
+            )
+        {
+            if let Some(i) = self.focus {
+                self.begin_edit(i, f32::MAX); // x мимо всех глифов — конец
+            }
+            return self.edit_key(key);
+        }
         match key {
-            UiNavKey::Tab | UiNavKey::ArrowDown => {
+            UiNavKey::Tab => {
                 self.move_focus(1);
                 true
             }
-            UiNavKey::BackTab | UiNavKey::ArrowUp => {
+            UiNavKey::BackTab => {
                 self.move_focus(-1);
+                true
+            }
+            UiNavKey::ArrowDown => {
+                // Dropdown под фокусом: стрелка двигает выбор, не фокус.
+                if !self.step_focused_dropdown(key) {
+                    self.move_focus(1);
+                }
+                true
+            }
+            UiNavKey::ArrowUp => {
+                if !self.step_focused_dropdown(key) {
+                    self.move_focus(-1);
+                }
                 true
             }
             UiNavKey::ArrowRight => {
@@ -463,6 +761,12 @@ impl UiRuntime {
                     if self.step_focused_tabs(1) {
                         // Enter/Space по Tabs переключает вкладку по кругу
                         // (Change уже ушёл из step_focused_tabs).
+                    } else if self.step_focused_dropdown(key) {
+                        // Enter/Space по Dropdown открывает/закрывает список.
+                    } else if has_text_input(&self.doc.elements[i]) {
+                        // Фокус без редактирования (мышь сняла? нет — тогда
+                        // edit активен): Enter начинает редактирование.
+                        self.begin_edit(i, f32::MAX);
                     } else {
                         self.toggle_checkbox(i);
                         self.check_radio(i);
@@ -475,7 +779,83 @@ impl UiRuntime {
                 }
                 true
             }
+            // Редактирующие клавиши без активного поля — чужие (хост не
+            // должен их сюда слать; на всякий случай не съедаем).
+            UiNavKey::Backspace | UiNavKey::Delete | UiNavKey::Home | UiNavKey::End => false,
         }
+    }
+
+    /// Клавиша в активном TextInput: редактирование строки по каретке
+    /// (байтовые границы символов), Enter — коммит+blur, Tab — коммит+шаг
+    /// фокуса, Escape — blur без коммита (через on_key не приходит — хост
+    /// Escape себе оставляет; обработка на будущее). Всегда съедено.
+    fn edit_key(&mut self, key: UiNavKey) -> bool {
+        if self.edit.is_none() {
+            return false;
+        }
+        match key {
+            UiNavKey::Enter => {
+                self.blur_edit(true);
+                return true;
+            }
+            UiNavKey::Tab => {
+                self.blur_edit(true);
+                self.move_focus(1);
+                return true;
+            }
+            UiNavKey::BackTab => {
+                self.blur_edit(true);
+                self.move_focus(-1);
+                return true;
+            }
+            _ => {}
+        }
+        // E0499-ловушка: edit заём + doc мутация — через take/возврат.
+        let mut e = self.edit.take().expect("проверено выше");
+        let mut changed = false;
+        {
+            let el = &mut self.doc.elements[e.idx];
+            if let Some(Component::TextInput(t)) = el
+                .components
+                .iter_mut()
+                .find(|c| matches!(c, Component::TextInput(_)))
+            {
+                let len = t.value.len();
+                match key {
+                    UiNavKey::Backspace => {
+                        if e.caret > 0 {
+                            let p = prev_char_boundary(&t.value, e.caret);
+                            t.value.drain(p..e.caret);
+                            e.caret = p;
+                            changed = true;
+                        }
+                    }
+                    UiNavKey::Delete => {
+                        if e.caret < len {
+                            let n = next_char_boundary(&t.value, e.caret);
+                            t.value.drain(e.caret..n);
+                            changed = true;
+                        }
+                    }
+                    UiNavKey::ArrowLeft => e.caret = prev_char_boundary(&t.value, e.caret),
+                    UiNavKey::ArrowRight => e.caret = next_char_boundary(&t.value, e.caret),
+                    UiNavKey::Home => e.caret = 0,
+                    UiNavKey::End => e.caret = len,
+                    UiNavKey::Space => {
+                        let at = e.caret.min(len);
+                        t.value.insert(at, ' ');
+                        e.caret = at + 1;
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.edit = Some(e);
+        if changed {
+            self.dirty = true;
+        }
+        true
     }
 
     /// Есть ли фокус (кнопка подсвечена клавиатурой) — хост решает,
@@ -768,6 +1148,22 @@ impl UiRuntime {
                         size[0] = size[0].max(r.box_size + 8.0 + l.width);
                         size[1] = size[1].max(l.height.max(r.box_size));
                     }
+                    Component::TextInput(t) => {
+                        let shown = if t.value.is_empty() { &t.placeholder } else { &t.value };
+                        let l = fonts.layout(&t.font, t.size, shown, None);
+                        size[0] = size[0].max(l.width + TEXT_PAD_X * 2.0);
+                        size[1] = size[1].max(l.height + 12.0);
+                    }
+                    Component::Dropdown(d) => {
+                        let mut w = 0.0f32;
+                        for o in &d.options {
+                            let l = fonts.layout(&d.font, d.size, o, None);
+                            w = w.max(l.width);
+                        }
+                        // +32 на стрелку и отступы.
+                        size[0] = size[0].max(w + 32.0);
+                        size[1] = size[1].max(d.row_height);
+                    }
                     // Точечный Slider без размеров — дефолтная длина трека.
                     Component::Slider(s) => {
                         size[0] = size[0].max(160.0);
@@ -819,6 +1215,12 @@ impl UiRuntime {
                             relayout = true;
                         }
                     }
+                    Component::Dropdown(d) => {
+                        if !d.options.is_empty() && d.selected >= d.options.len() {
+                            d.selected = d.options.len() - 1;
+                            relayout = true;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -846,6 +1248,18 @@ impl UiRuntime {
                 })
             {
                 rect.h = t.header_height.min(rect.h);
+            }
+            // Открытый Dropdown: кликабельны кнопка и строки списка вниз
+            // (список выходит за rect элемента — оверлей в z).
+            if let Some(d) = e
+                .components
+                .iter()
+                .find_map(|c| match c {
+                    Component::Dropdown(d) if d.open => Some(d),
+                    _ => None,
+                })
+            {
+                rect.h = d.row_height * (d.options.len() as f32 + 1.0);
             }
             if !rect.contains(p) {
                 continue;
@@ -943,6 +1357,8 @@ fn click_label(e: &UiElement) -> Option<String> {
         Component::CheckBox(cb) => Some(cb.text.clone()),
         Component::RadioButton(r) => Some(r.text.clone()),
         Component::Tabs(t) => t.labels.get(t.active).cloned(),
+        Component::TextInput(t) => Some(t.value.clone()),
+        Component::Dropdown(d) => d.options.get(d.selected).cloned(),
         _ => None,
     })
 }
@@ -959,6 +1375,8 @@ fn is_interactive(e: &UiElement) -> bool {
                 | Component::RadioButton(_)
                 | Component::Slider(_)
                 | Component::Tabs(_)
+                | Component::TextInput(_)
+                | Component::Dropdown(_)
         )
     })
 }
@@ -967,6 +1385,41 @@ fn has_slider(e: &UiElement) -> bool {
     e.components
         .iter()
         .any(|c| matches!(c, Component::Slider(_)))
+}
+
+/// Горизонтальный отступ текста TextInput от краёв поля, px.
+const TEXT_PAD_X: f32 = 8.0;
+
+fn has_text_input(e: &UiElement) -> bool {
+    e.components
+        .iter()
+        .any(|c| matches!(c, Component::TextInput(_)))
+}
+
+/// Байтовый индекс символа с номером char_idx (граница; мимо — len).
+fn byte_index_of_char(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+/// Граница предыдущего символа перед байтовым i (0 при i==0).
+fn prev_char_boundary(s: &str, i: usize) -> usize {
+    s.char_indices()
+        .take_while(|(b, _)| *b < i)
+        .last()
+        .map(|(b, _)| b)
+        .unwrap_or(0)
+}
+
+/// Граница следующего символа после байтового i (len при конце).
+fn next_char_boundary(s: &str, i: usize) -> usize {
+    let start = i.min(s.len());
+    match s[start..].chars().next() {
+        Some(c) => start + c.len_utf8(),
+        None => s.len(),
+    }
 }
 
 /// Диапазон слайдера в безопасном порядке (min > max не паникует).
@@ -1283,6 +1736,140 @@ fn emit_component(
                         tr.y + (tr.h - layout.height) * 0.5,
                     ];
                     emit_glyphs(rt, builder, &layout, offset, t.text_color, clip);
+                }
+            }
+        }
+        Component::TextInput(t) => {
+            // Фон: active при редактировании, hover при наведении. Текст
+            // или плейсхолдер; каретка при редактировании, блинк ~1.5 Гц.
+            let idx = rt.doc.find(&el.name);
+            let editing = idx.is_some_and(|i| rt.edit.as_ref().is_some_and(|e| e.idx == i));
+            let bg = if editing {
+                t.active
+            } else {
+                match hover_state(rt, el) {
+                    HoverState::Pressed | HoverState::Hovered | HoverState::Focused => t.hover,
+                    HoverState::None => t.normal,
+                }
+            };
+            builder.push(rect, white, bg, clip);
+            let empty = t.value.is_empty();
+            let shown = if empty { &t.placeholder } else { &t.value };
+            if !shown.is_empty() {
+                let layout = rt.fonts.layout(&t.font, t.size, shown, None);
+                let offset = [
+                    rect.x + TEXT_PAD_X,
+                    rect.y + (rect.h - layout.height) * 0.5,
+                ];
+                let color = if empty { t.placeholder_color } else { t.text_color };
+                emit_glyphs(rt, builder, &layout, offset, color, clip);
+            }
+            if editing && (rt.time * 1.5) as i32 % 2 == 0 {
+                let caret = rt.edit.as_ref().map(|e| e.caret).unwrap_or(0);
+                let layout = rt.fonts.layout(&t.font, t.size, &t.value, None);
+                // x каретки: за глифом перед кареткой (глиф ≈ символ, MVP).
+                let g_idx = t.value[..caret.min(t.value.len())].chars().count();
+                let cx = rect.x
+                    + TEXT_PAD_X
+                    + if g_idx == 0 {
+                        0.0
+                    } else {
+                        layout
+                            .glyphs
+                            .get(g_idx - 1)
+                            .map(|g| g.x + g.w)
+                            .unwrap_or(layout.width)
+                    };
+                builder.push(
+                    UiRect {
+                        x: cx,
+                        y: rect.y + 4.0,
+                        w: 1.5,
+                        h: (rect.h - 8.0).max(1.0),
+                    },
+                    white,
+                    t.caret_color,
+                    clip,
+                );
+            }
+        }
+        Component::Dropdown(d) => {
+            // Кнопка + (при open) строки списка вниз — оверлей в z документа.
+            // Строка под курсором — hover, выбранная — active.
+            let n = d.options.len();
+            let rh = d.row_height.max(1.0);
+            let idx = rt.doc.find(&el.name);
+            let hovered_row = if d.open && idx.is_some_and(|i| rt.hover == Some(i)) {
+                let row = ((rt.pointer[1] - rect.y) / rh).floor() as isize - 1;
+                if row >= 0 && (row as usize) < n {
+                    Some(row as usize)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let btn = UiRect { x: rect.x, y: rect.y, w: rect.w, h: rh.min(rect.h) };
+            let btn_bg = if d.open {
+                d.active
+            } else {
+                match hover_state(rt, el) {
+                    HoverState::Pressed | HoverState::Hovered | HoverState::Focused => d.hover,
+                    HoverState::None => d.normal,
+                }
+            };
+            builder.push(btn, white, btn_bg, clip);
+            let label = d.options.get(d.selected).cloned().unwrap_or_default();
+            if !label.is_empty() {
+                let layout = rt.fonts.layout(&d.font, d.size, &label, None);
+                emit_glyphs(
+                    rt,
+                    builder,
+                    &layout,
+                    [btn.x + 8.0, btn.y + (btn.h - layout.height) * 0.5],
+                    d.text_color,
+                    clip,
+                );
+            }
+            if !d.open {
+                // Стрелка ▾ (U+25BE есть в дефолтном шрифте — паритет кнопки).
+                let layout = rt.fonts.layout(&d.font, d.size, "▾", None);
+                emit_glyphs(
+                    rt,
+                    builder,
+                    &layout,
+                    [btn.x + btn.w - 8.0 - layout.width, btn.y + (btn.h - layout.height) * 0.5],
+                    d.text_color,
+                    clip,
+                );
+            }
+            if d.open {
+                for (k, option) in d.options.iter().enumerate() {
+                    let rr = UiRect {
+                        x: rect.x,
+                        y: rect.y + rh * (k as f32 + 1.0),
+                        w: rect.w,
+                        h: rh,
+                    };
+                    let bg = if Some(k) == hovered_row {
+                        d.hover
+                    } else if k == d.selected {
+                        d.active
+                    } else {
+                        d.normal
+                    };
+                    builder.push(rr, white, bg, clip);
+                    if !option.is_empty() {
+                        let layout = rt.fonts.layout(&d.font, d.size, option, None);
+                        emit_glyphs(
+                            rt,
+                            builder,
+                            &layout,
+                            [rr.x + 8.0, rr.y + (rr.h - layout.height) * 0.5],
+                            d.text_color,
+                            clip,
+                        );
+                    }
                 }
             }
         }
@@ -1672,6 +2259,39 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
                 "text_color" => color_field!(&mut b.text_color),
             })
         }
+        ("text_input", Component::TextInput(b)) => field!(b, {
+            "value" => str_field!(&mut b.value),
+            "placeholder" => str_field!(&mut b.placeholder),
+            "size" => f32_field!(&mut b.size),
+            "font" => str_field!(&mut b.font),
+            "normal" => color_field!(&mut b.normal),
+            "hover" => color_field!(&mut b.hover),
+            "active" => color_field!(&mut b.active),
+            "text_color" => color_field!(&mut b.text_color),
+            "placeholder_color" => color_field!(&mut b.placeholder_color),
+            "caret_color" => color_field!(&mut b.caret_color),
+        }),
+        ("dropdown", Component::Dropdown(b)) => {
+            // selected — индекс: из графов числом (как tabs.active).
+            if field == "selected" {
+                match value {
+                    UiValue::F32(v) => {
+                        b.selected = (*v).max(0.0) as usize;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            field!(b, {
+                "row_height" => f32_field!(&mut b.row_height),
+                "size" => f32_field!(&mut b.size),
+                "font" => str_field!(&mut b.font),
+                "normal" => color_field!(&mut b.normal),
+                "hover" => color_field!(&mut b.hover),
+                "active" => color_field!(&mut b.active),
+                "text_color" => color_field!(&mut b.text_color),
+            })
+        }
         ("image", Component::Image(b)) => field!(b, {
             "color" => color_field!(&mut b.color),
         }),
@@ -1765,6 +2385,30 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "normal" => Some(UiValue::Color(b.normal)),
             "hover" => Some(UiValue::Color(b.hover)),
             "active_color" => Some(UiValue::Color(b.active_color)),
+            "text_color" => Some(UiValue::Color(b.text_color)),
+            _ => None,
+        },
+        ("text_input", Component::TextInput(b)) => match field {
+            "value" => Some(UiValue::Str(b.value.clone())),
+            "placeholder" => Some(UiValue::Str(b.placeholder.clone())),
+            "size" => Some(UiValue::F32(b.size)),
+            "font" => Some(UiValue::Str(b.font.clone())),
+            "normal" => Some(UiValue::Color(b.normal)),
+            "hover" => Some(UiValue::Color(b.hover)),
+            "active" => Some(UiValue::Color(b.active)),
+            "text_color" => Some(UiValue::Color(b.text_color)),
+            "placeholder_color" => Some(UiValue::Color(b.placeholder_color)),
+            "caret_color" => Some(UiValue::Color(b.caret_color)),
+            _ => None,
+        },
+        ("dropdown", Component::Dropdown(b)) => match field {
+            "selected" => Some(UiValue::F32(b.selected as f32)),
+            "row_height" => Some(UiValue::F32(b.row_height)),
+            "size" => Some(UiValue::F32(b.size)),
+            "font" => Some(UiValue::Str(b.font.clone())),
+            "normal" => Some(UiValue::Color(b.normal)),
+            "hover" => Some(UiValue::Color(b.hover)),
+            "active" => Some(UiValue::Color(b.active)),
             "text_color" => Some(UiValue::Color(b.text_color)),
             _ => None,
         },

@@ -6512,6 +6512,96 @@ elements:
     }
 }
 
+/// TextInput (волна 11-18, вторая часть) сквозняком: ввод текста в поле
+/// канваса → Enter (коммит) → EV_UI_CHANGE доходит до графа; значение
+/// доступно из графов по пути `input.text_input.value`.
+#[test]
+fn ui_text_input_change_reaches_graph() {
+    let gui = r#"
+version: 1
+elements:
+  - name: input
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 240, 32] }
+    components:
+      - text_input: {}
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 60, 240, 92] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/input.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
+    });
+    world.apply_ui_source_str("ui/input.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("input UI");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-event".into(),
+            params: std::collections::BTreeMap::from([(
+                "event".to_string(),
+                BgParamValue::Str("ui-change".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [320.0, 0.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("введено".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    // Клик по полю → ввод (путь хоста — Ime Commit) → Enter коммитит.
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(20.0, 16.0);
+        rt.on_mouse_button(0, true, 20.0, 16.0);
+        rt.on_mouse_button(0, false, 20.0, 16.0);
+        assert!(rt.has_text_edit());
+        assert!(rt.on_text_input("Герой"));
+        rt.on_key(graphon_ui::UiNavKey::Enter);
+        assert!(!rt.has_text_edit());
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/label.text.value")),
+            Ok(graphon_ui::UiValue::Str("введено".into())),
+            "Change TextInput дошёл до графа"
+        );
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/input.text_input.value")),
+            Ok(graphon_ui::UiValue::Str("Герой".into()))
+        );
+    }
+}
+
 /// События оси UI-анимации (Этап 4.6) сквозняком: анимация канваса со
 /// `events: [{t, name}]` стреляет EV_UI_ANIM_EVENT в шину — «При событии»
 /// на сущности ловит по имени и меняет label.

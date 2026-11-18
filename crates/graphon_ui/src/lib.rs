@@ -10,7 +10,8 @@
 //! ClipRect; Этап 4.7 — Image/NineSlice (картинки в атласе, грузит app);
 //! 4.12 — CheckBox/Slider; волна 11-18 — ScrollView (клип-цепь + колесо),
 //! RadioButton (группы), Tabs (полоса заголовков), LayoutKind::Grid,
-//! UiDocument::duplicate_subtree (дизайнер).
+//! UiDocument::duplicate_subtree (дизайнер); вторая часть волны —
+//! TextInput (каретка/Ime/редактирующие клавиши) и Dropdown (open-оверлей).
 
 mod atlas;
 mod batch;

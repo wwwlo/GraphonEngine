@@ -1449,6 +1449,24 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
+                // Текстовый ввод (TextInput): Ime Commit уходит в рантайм
+                // с текстовым фокусом (остальные — no-op). Поглощение по
+                // режиму, как у навигации.
+                WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                    let mut typed = false;
+                    {
+                        let mut uiw = self.world.ui_world.borrow_mut();
+                        for w in uiw.iter_mut() {
+                            typed |= w.runtime.on_text_input(text);
+                        }
+                    }
+                    if let Some(ui) = self.world.ui.borrow_mut().as_mut() {
+                        typed |= ui.on_text_input(text);
+                    }
+                    if typed && self.world.ui_input_mode == crate::world::UiInputMode::Ui {
+                        return;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1991,7 +2009,18 @@ fn ui_nav_dispatch(world: &mut World, nav: graphon_ui::UiNavKey) -> bool {
             nav,
             graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
         );
-        if !(activate && !rt.has_focus()) {
+        // Редактирующие клавиши (TextInput) — в UI только при активном
+        // текстовом фокусе; иначе они остаются игре (GameAndUi) и не
+        // съедаются вхолостую (Ui).
+        let edit_key = matches!(
+            nav,
+            graphon_ui::UiNavKey::Backspace
+                | graphon_ui::UiNavKey::Delete
+                | graphon_ui::UiNavKey::Home
+                | graphon_ui::UiNavKey::End
+        );
+        let editing = rt.has_text_edit();
+        if editing || (!edit_key && !(activate && !rt.has_focus())) {
             rt.on_key(nav);
             if world.ui_input_mode == crate::world::UiInputMode::Ui {
                 return true;
@@ -2119,6 +2148,12 @@ fn ui_nav_key(physical: &PhysicalKey, shift: bool) -> Option<graphon_ui::UiNavKe
         KeyCode::ArrowRight => graphon_ui::UiNavKey::ArrowRight,
         KeyCode::Enter | KeyCode::NumpadEnter => graphon_ui::UiNavKey::Enter,
         KeyCode::Space => graphon_ui::UiNavKey::Space,
+        // Редактирование TextInput: хост шлёт их в UI только при активном
+        // текстовом фокусе (ui_nav_dispatch смотрит has_text_edit).
+        KeyCode::Backspace => graphon_ui::UiNavKey::Backspace,
+        KeyCode::Delete => graphon_ui::UiNavKey::Delete,
+        KeyCode::Home => graphon_ui::UiNavKey::Home,
+        KeyCode::End => graphon_ui::UiNavKey::End,
         _ => return None,
     })
 }

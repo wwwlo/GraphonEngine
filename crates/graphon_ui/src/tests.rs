@@ -1596,3 +1596,232 @@ elements:
     assert!(doc.find("root").is_some());
     assert!(doc.duplicate_subtree("ghost").is_none());
 }
+
+
+// --- TextInput / Dropdown (волна 11-18, вторая часть) ------------------------
+
+#[test]
+fn text_input_type_edit_and_commit() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: inp
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 300, 132] }
+    components:
+      - text_input: {}
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 200, 200, 232] }
+    components:
+      - button: { text: "X" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Клик по полю начинает редактирование; текст вставляется на каретку.
+    rt.on_mouse_move(150.0, 116.0);
+    rt.on_mouse_button(0, true, 150.0, 116.0);
+    rt.on_mouse_button(0, false, 150.0, 116.0);
+    assert!(rt.has_text_edit());
+    assert!(rt.on_text_input("привет"));
+    assert_eq!(
+        rt.get_property("inp.text_input.value").unwrap(),
+        UiValue::Str("привет".into())
+    );
+    // Без редактирования on_text_input ничего не съедает.
+    // Home + Backspace у начала — тишина; Delete удаляет «п».
+    rt.on_key(UiNavKey::Home);
+    rt.on_key(UiNavKey::Backspace);
+    assert_eq!(
+        rt.get_property("inp.text_input.value").unwrap(),
+        UiValue::Str("привет".into())
+    );
+    rt.on_key(UiNavKey::Delete);
+    assert_eq!(
+        rt.get_property("inp.text_input.value").unwrap(),
+        UiValue::Str("ривет".into())
+    );
+    // End + Backspace удаляет «т».
+    rt.on_key(UiNavKey::End);
+    rt.on_key(UiNavKey::Backspace);
+    assert_eq!(
+        rt.get_property("inp.text_input.value").unwrap(),
+        UiValue::Str("риве".into())
+    );
+    // Пробел вставляется (не Click).
+    rt.on_key(UiNavKey::Space);
+    assert_eq!(
+        rt.get_property("inp.text_input.value").unwrap(),
+        UiValue::Str("риве ".into())
+    );
+    // Enter — коммит Change + blur; повторный Enter/текст мимо поля.
+    rt.on_key(UiNavKey::Enter);
+    assert!(!rt.has_text_edit());
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.path == "inp" && e.value.as_deref() == Some("риве ")));
+    assert!(!rt.on_text_input("x"));
+    // Повторный вход: значение не менялось с прошлого фокуса — blur без
+    // Change (клик мимо по кнопке).
+    rt.on_mouse_move(150.0, 116.0);
+    rt.on_mouse_button(0, true, 150.0, 116.0);
+    rt.on_mouse_button(0, false, 150.0, 116.0);
+    assert!(rt.on_text_input("!"));
+    rt.take_events();
+    rt.on_mouse_move(150.0, 216.0);
+    rt.on_mouse_button(0, true, 150.0, 216.0); // down по кнопке: blur поля
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("риве !")));
+    // Tab из поля: коммит (если изменилось) + переход фокуса.
+    rt.on_mouse_button(0, false, 150.0, 216.0);
+    rt.on_mouse_move(150.0, 116.0);
+    rt.on_mouse_button(0, true, 150.0, 116.0);
+    rt.on_mouse_button(0, false, 150.0, 116.0);
+    rt.take_events();
+    rt.on_key(UiNavKey::Tab);
+    assert!(!rt.has_text_edit());
+    let ev = rt.take_events();
+    assert!(ev.iter().all(|e| e.kind != UiEventKind::Change), "значение не менялось — Change нет");
+}
+
+#[test]
+fn text_input_caret_from_click_inserts_mid() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: inp
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 300, 32] }
+    components:
+      - text_input: { value: "abcd" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Позиция клика из самой раскладки (метрики шрифта не хардкодим):
+    // сразу за вторым глифом ('b') — каретка перед 'c', вставка "abXcd".
+    let click_x = {
+        let layout = rt.fonts_mut().layout("default", 16.0, "abcd", None);
+        let g = layout.glyphs[1]; // 'b'
+        8.0 + g.x + g.w + 0.5 // TEXT_PAD_X + край глифа
+    };
+    rt.on_mouse_move(click_x, 16.0);
+    rt.on_mouse_button(0, true, click_x, 16.0);
+    rt.on_mouse_button(0, false, click_x, 16.0);
+    assert!(rt.on_text_input("X"));
+    assert_eq!(
+        rt.get_property("inp.text_input.value").unwrap(),
+        UiValue::Str("abXcd".into())
+    );
+}
+
+#[test]
+fn dropdown_open_select_close() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: dd
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 300, 126] }
+    components:
+      - dropdown: { options: ["Меч", "Лук", "Посох"], row_height: 26.0 }
+  - name: below
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 300, 200, 332] }
+    components:
+      - button: { text: "B" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Клик открывает список (Click есть, Change нет).
+    rt.on_mouse_move(150.0, 110.0);
+    rt.on_mouse_button(0, true, 150.0, 110.0);
+    rt.on_mouse_button(0, false, 150.0, 110.0);
+    let ev = rt.take_events();
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "dd"));
+    assert!(ev.iter().all(|e| e.kind != UiEventKind::Change));
+    // Открытый список: клик по второму пункту (y = 100 + 26*2 + 13).
+    rt.on_mouse_move(150.0, 165.0);
+    rt.on_mouse_button(0, true, 150.0, 165.0);
+    rt.on_mouse_button(0, false, 150.0, 165.0);
+    assert_eq!(
+        rt.get_property("dd.dropdown.selected").unwrap(),
+        UiValue::F32(1.0)
+    );
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.path == "dd" && e.value.as_deref() == Some("Лук")));
+    // Клик мимо (по нижней кнопке) закрывает без выбора: повторное открытие
+    // и клик мимо.
+    rt.on_mouse_move(150.0, 110.0);
+    rt.on_mouse_button(0, true, 150.0, 110.0);
+    rt.on_mouse_button(0, false, 150.0, 110.0);
+    rt.take_events();
+    rt.on_mouse_move(150.0, 310.0);
+    rt.on_mouse_button(0, true, 150.0, 310.0);
+    rt.on_mouse_button(0, false, 150.0, 310.0);
+    let ev = rt.take_events();
+    assert!(ev.iter().all(|e| e.kind != UiEventKind::Change));
+    assert_eq!(
+        rt.get_property("dd.dropdown.selected").unwrap(),
+        UiValue::F32(1.0)
+    );
+    // Клавиатура: фокус (первый интерактивный — dd), стрелка вниз —
+    // выбор со Change, открытие списка.
+    rt.on_key(UiNavKey::Tab);
+    rt.on_key(UiNavKey::ArrowDown);
+    assert_eq!(
+        rt.get_property("dd.dropdown.selected").unwrap(),
+        UiValue::F32(2.0)
+    );
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("Посох")));
+    // Путь selected из графа: зажим к последнему варианту.
+    rt.set_property("dd.dropdown.selected", UiValue::F32(99.0)).unwrap();
+    rt.on_mouse_move(10.0, 10.0);
+    assert_eq!(
+        rt.get_property("dd.dropdown.selected").unwrap(),
+        UiValue::F32(2.0)
+    );
+}
+
+#[test]
+fn text_input_dropdown_serde_and_property_paths() {
+    let src = r#"
+version: 1
+elements:
+  - name: i
+    components:
+      - text_input: { value: "abc", placeholder: "подсказка" }
+  - name: d
+    components:
+      - dropdown: { options: ["а", "б"], selected: 1, row_height: 20.0 }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    // Транзиентный open не пишется.
+    assert!(!out.contains("open"));
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2);
+    let mut rt = runtime_with_font(doc);
+    rt.set_property("i.text_input.value", UiValue::Str("xyz".into()))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("i.text_input.value").unwrap(),
+        UiValue::Str("xyz".into())
+    );
+    rt.set_property("d.dropdown.selected", UiValue::F32(0.0)).unwrap();
+    assert_eq!(
+        rt.get_property("d.dropdown.selected").unwrap(),
+        UiValue::F32(0.0)
+    );
+    // Тип не тот — ошибка без паники.
+    assert!(rt.set_property("i.text_input.value", UiValue::F32(1.0)).is_err());
+    assert!(rt.set_property("d.dropdown.selected", UiValue::Str("а".into())).is_err());
+}

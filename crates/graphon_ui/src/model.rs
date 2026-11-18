@@ -404,6 +404,13 @@ pub enum Component {
     /// элементы рядом/детьми; переключение их видимости — свойством
     /// `visible` из графов (docs/ui.md).
     Tabs(Tabs),
+    /// Однострочное текстовое поле: клик/Enter начинают редактирование
+    /// (каретка, ввод текста через UiRuntime::on_text_input), Enter —
+    /// коммит Change, Tab/клик мимо — blur с Change при изменении.
+    TextInput(TextInput),
+    /// Выпадающий список: клик открывает список строк вниз от кнопки
+    /// (оверлей в z документа), выбор строки шлёт Change с текстом опции.
+    Dropdown(Dropdown),
     /// Картинка из атласа (Этап 4.7): rel-путь ассета грузит app-сторона,
     /// ядро рисует слот 1:1 + тинт.
     Image(Image),
@@ -428,6 +435,8 @@ impl serde::Serialize for Component {
             Component::ScrollView(c) => ("scroll_view", serde_yaml_ng::to_value(c)),
             Component::RadioButton(c) => ("radio_button", serde_yaml_ng::to_value(c)),
             Component::Tabs(c) => ("tabs", serde_yaml_ng::to_value(c)),
+            Component::TextInput(c) => ("text_input", serde_yaml_ng::to_value(c)),
+            Component::Dropdown(c) => ("dropdown", serde_yaml_ng::to_value(c)),
             Component::Image(c) => ("image", serde_yaml_ng::to_value(c)),
             Component::NineSlice(c) => ("nine_slice", serde_yaml_ng::to_value(c)),
             Component::LayoutBox(c) => ("layout_box", serde_yaml_ng::to_value(c)),
@@ -475,6 +484,12 @@ impl<'de> serde::Deserialize<'de> for Component {
                         Component::RadioButton(from_value(&value).map_err(A::Error::custom)?)
                     }
                     "tabs" => Component::Tabs(from_value(&value).map_err(A::Error::custom)?),
+                    "text_input" => {
+                        Component::TextInput(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "dropdown" => {
+                        Component::Dropdown(from_value(&value).map_err(A::Error::custom)?)
+                    }
                     "image" => Component::Image(from_value(&value).map_err(A::Error::custom)?),
                     "nine_slice" => {
                         Component::NineSlice(from_value(&value).map_err(A::Error::custom)?)
@@ -891,7 +906,107 @@ impl Default for Tabs {
     }
 }
 
-/// Картинка из UI-атласа (Этап 4.7). `texture` — rel-путь ассета (загрузка и
+/// Однострочное текстовое поле (волна TextInput). Редактирование —
+    /// рантайм-состояние (каретка, блинк), в документе живёт только
+    /// `value`. Фон: normal/hover/active (последний — при редактировании).
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct TextInput {
+        #[serde(default)]
+        pub value: String,
+        #[serde(default)]
+        pub placeholder: String,
+        #[serde(default = "default_font")]
+        pub font: String,
+        #[serde(default = "default_text_size")]
+        pub size: f32,
+        #[serde(default = "default_normal")]
+        pub normal: [f32; 4],
+        #[serde(default = "default_hover")]
+        pub hover: [f32; 4],
+        /// Фон при редактировании.
+        #[serde(default = "default_tab_active")]
+        pub active: [f32; 4],
+        #[serde(default = "default_white")]
+        pub text_color: [f32; 4],
+        #[serde(default = "default_placeholder_color")]
+        pub placeholder_color: [f32; 4],
+        #[serde(default = "default_white")]
+        pub caret_color: [f32; 4],
+    }
+
+    fn default_placeholder_color() -> [f32; 4] {
+        [0.5, 0.5, 0.55, 0.8]
+    }
+
+    impl Default for TextInput {
+        fn default() -> Self {
+            Self {
+                value: String::new(),
+                placeholder: String::new(),
+                font: default_font(),
+                size: default_text_size(),
+                normal: default_normal(),
+                hover: default_hover(),
+                active: default_tab_active(),
+                text_color: default_white(),
+                placeholder_color: default_placeholder_color(),
+                caret_color: default_white(),
+            }
+        }
+    }
+
+    /// Выпадающий список (волна TextInput). Открытый список рисует строки
+    /// вниз от кнопки — оверлей в z документа (поздний элемент = выше).
+    /// `open` транзиентен — в .gui не пишется.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Dropdown {
+        #[serde(default)]
+        pub options: Vec<String>,
+        #[serde(default)]
+        pub selected: usize,
+        /// Высота строки кнопки и пунктов, px.
+        #[serde(default = "default_row_height")]
+        pub row_height: f32,
+        #[serde(default = "default_font")]
+        pub font: String,
+        #[serde(default = "default_text_size")]
+        pub size: f32,
+        #[serde(default = "default_normal")]
+        pub normal: [f32; 4],
+        #[serde(default = "default_hover")]
+        pub hover: [f32; 4],
+        /// Фон выбранного пункта / открытой кнопки.
+        #[serde(default = "default_tab_active")]
+        pub active: [f32; 4],
+        #[serde(default = "default_white")]
+        pub text_color: [f32; 4],
+        /// Список открыт (транзиент, не сериализуется).
+        #[serde(default, skip)]
+        pub open: bool,
+    }
+
+    fn default_row_height() -> f32 {
+        24.0
+    }
+
+    impl Default for Dropdown {
+        fn default() -> Self {
+            Self {
+                options: vec!["Вариант 1".into(), "Вариант 2".into()],
+                selected: 0,
+                row_height: default_row_height(),
+                font: default_font(),
+                size: default_text_size(),
+                normal: default_normal(),
+                hover: default_hover(),
+                active: default_tab_active(),
+                text_color: default_white(),
+                open: false,
+            }
+        }
+    }
+
+    /// Картинка из UI-атласа (Этап 4.7). `texture` — rel-путь ассета (загрузка и
 /// декодинг — app-сторона, ядро получает готовый RGBA через `image_slot`).
 /// Точечный элемент меряется в натуральный размер картинки (пока слот не
 /// загружен — [0,0], раскладка уходит в stretch-фолбэк).

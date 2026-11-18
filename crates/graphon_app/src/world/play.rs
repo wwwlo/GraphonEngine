@@ -35,6 +35,7 @@ impl World {
             let mut ui = self.ui.borrow_mut();
             if let Some(rt) = ui.as_mut() {
                 rt.tick_anims(dt);
+                rt.advance_time(dt); // блинк каретки TextInput
             }
         }
         // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): часы их
@@ -43,6 +44,7 @@ impl World {
             let mut uiw = self.ui_world.borrow_mut();
             for w in uiw.iter_mut() {
                 w.runtime.tick_anims(dt);
+                w.runtime.advance_time(dt);
             }
         }
         // Скелетные аниматоры (этап 13d): время клипов и фейдов. borrow:

@@ -82,6 +82,28 @@ LayoutBox (taffy отложен — не потребовался).
 - Property-пути: `scroll_view.scroll_x/scroll_y/wheel_step/bar_width/...`,
   `radio_button.checked/text/group/...`, `tabs.active/header_height/...`.
 
+### TextInput / Dropdown (вторая часть волны 11-18)
+
+- **TextInput** `{value, placeholder, colors: normal/hover/active/caret...}` —
+  однострочное поле. Редактирование — транзиентное состояние рантайма
+  (`edit: {idx, caret(байты), focus_value}`): клик ставит каретку по
+  границам глифов (глиф ≈ символ, MVP), ввод текста — `on_text_input`
+  (хост шлёт Ime Commit; 
+/\р отфильтрованы), Backspace/Delete/стрелки/
+  Home/End — расширением UiNavKey (хост маршрутизирует их в UI только при
+  `has_text_edit`), пробел вставляется. Enter — коммит Change + blur; Tab/
+  BackTab — коммит (если value изменилось с входа) + шаг фокуса; клик мимо —
+  коммит при изменении. Блинк каретки ~1.5 Гц от `advance_time(dt)` (рядом
+  с tick_anims в play.rs и в canvas_ui дизайнера; в дизайнере ввод текста
+  не роутится — каретка только от клика). Путь: `text_input.value`.
+- **Dropdown** `{options, selected, row_height, colors, open(transient,
+  skip-serialize)}` — клик открывает список строк ВНИД от кнопки (оверлей
+  в z документа; hit() расширяет rect на список, клик мимо закрывает без
+  выбора). Выбор строки/стрелки по фокусу шлют Change с ТЕКСТОМ опции;
+  Enter/Space открывают/закрывают; `selected` зажимается при раскладке и
+  пишется из графов числом (`dropdown.selected`). В дизайнере варианты —
+  многострочный редактор (по строке).
+
 ### LayoutBox::Grid
 
 `kind: grid` + `columns: u16` (0 — авто ceil(√N)) + `row_height: Option<f32>`

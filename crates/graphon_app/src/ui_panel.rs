@@ -559,6 +559,8 @@ fn tree_node(
                 ("Скролл", KindTemplate::Scroll),
                 ("Радио", KindTemplate::Radio),
                 ("Вкладки", KindTemplate::Tabs),
+                ("Поле ввода", KindTemplate::Input),
+                ("Список", KindTemplate::List),
             ] {
                 if ui.button(label).clicked() {
                     add_element(panel, Some(&name), tpl);
@@ -619,6 +621,8 @@ enum KindTemplate {
     Scroll,
     Radio,
     Tabs,
+    Input,
+    List,
 }
 
 /// Дублировать выделенные (Ctrl+D): топовые элементы выделения (чей
@@ -741,6 +745,19 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate) 
             "tabs",
             [0.0, 0.0, 320.0, 220.0],
             vec![graphon_ui::Component::Tabs(graphon_ui::Tabs::default())],
+        ),
+        KindTemplate::Input => (
+            "input",
+            [0.0, 0.0, 220.0, 32.0],
+            vec![graphon_ui::Component::TextInput(graphon_ui::TextInput {
+                placeholder: "Введите текст…".into(),
+                ..Default::default()
+            })],
+        ),
+        KindTemplate::List => (
+            "dropdown",
+            [0.0, 0.0, 220.0, 26.0],
+            vec![graphon_ui::Component::Dropdown(graphon_ui::Dropdown::default())],
         ),
     };
     let name = rt.doc_mut().add_element(parent.as_deref(), base);
@@ -1027,6 +1044,11 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     if !panel.playing_anims.is_empty() {
         let dt = ui.ctx().input(|i| i.stable_dt);
         rt.tick_anims(dt);
+    }
+    // Часы рантайма: блинк каретки TextInput в превью дизайнера.
+    {
+        let dt = ui.ctx().input(|i| i.stable_dt);
+        rt.advance_time(dt);
     }
 
     // GPU-бейк — только ВИДИМОЙ области канваса в полном зуме: размер
@@ -1437,6 +1459,8 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::ScrollView(_) => "ScrollView",
         graphon_ui::Component::RadioButton(_) => "RadioButton",
         graphon_ui::Component::Tabs(_) => "Tabs",
+        graphon_ui::Component::TextInput(_) => "TextInput",
+        graphon_ui::Component::Dropdown(_) => "Dropdown",
         graphon_ui::Component::Image(_) => "Image",
         graphon_ui::Component::NineSlice(_) => "NineSlice",
         graphon_ui::Component::LayoutBox(_) => "LayoutBox",
@@ -1486,6 +1510,18 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
     }
     if !has(|c| matches!(c, graphon_ui::Component::Tabs(_))) {
         out.push(("Tabs", graphon_ui::Component::Tabs(graphon_ui::Tabs::default())));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::TextInput(_))) {
+        out.push((
+            "TextInput",
+            graphon_ui::Component::TextInput(graphon_ui::TextInput::default()),
+        ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::Dropdown(_))) {
+        out.push((
+            "Dropdown",
+            graphon_ui::Component::Dropdown(graphon_ui::Dropdown::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Image(_))) {
         out.push(("Image", graphon_ui::Component::Image(graphon_ui::Image::default())));
@@ -1756,6 +1792,84 @@ fn component_editor(
                 ("Наведение", &mut t.hover),
                 ("Активная", &mut t.active_color),
                 ("Текст", &mut t.text_color),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+        }
+        graphon_ui::Component::TextInput(t) => {
+            ui.horizontal(|ui| {
+                ui.label("Значение");
+                changed |= ui.add(egui::TextEdit::singleline(&mut t.value).desired_width(160.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Плейсхолдер");
+                changed |= ui.add(egui::TextEdit::singleline(&mut t.placeholder).desired_width(140.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Кегль");
+                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+            });
+            for (label, c) in [
+                ("Обычный", &mut t.normal),
+                ("Наведение", &mut t.hover),
+                ("Редактир.", &mut t.active),
+                ("Текст", &mut t.text_color),
+                ("Плейсхолдер", &mut t.placeholder_color),
+                ("Каретка", &mut t.caret_color),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+        }
+        graphon_ui::Component::Dropdown(d) => {
+            let mut options = d.options.join("
+");
+            // Многострочный редактор на своей строке (узкая боковая колонка).
+            ui.label("Варианты (по строке):");
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut options)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3),
+                )
+                .changed();
+            if changed {
+                d.options = options.lines().map(str::to_string).collect();
+                if d.selected >= d.options.len() && !d.options.is_empty() {
+                    d.selected = d.options.len() - 1;
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label("Выбран");
+                let mut sel = d.selected as i64;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut sel)
+                            .speed(0.1)
+                            .range(0..=d.options.len().saturating_sub(1) as i64),
+                    )
+                    .changed()
+                {
+                    d.selected = sel.max(0) as usize;
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Строка");
+                changed |= ui.add(egui::DragValue::new(&mut d.row_height).speed(0.5).range(8.0..=128.0)).changed();
+                ui.label("Кегль");
+                changed |= ui.add(egui::DragValue::new(&mut d.size).speed(0.5).range(4.0..=200.0)).changed();
+            });
+            for (label, c) in [
+                ("Обычный", &mut d.normal),
+                ("Наведение", &mut d.hover),
+                ("Выбранный", &mut d.active),
+                ("Текст", &mut d.text_color),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
@@ -2062,15 +2176,18 @@ mod tests {
             rt.doc_mut().elements[idx].components.extend([
                 graphon_ui::Component::RadioButton(graphon_ui::RadioButton::default()),
                 graphon_ui::Component::Tabs(graphon_ui::Tabs::default()),
+                graphon_ui::Component::TextInput(graphon_ui::TextInput::default()),
+                graphon_ui::Component::Dropdown(graphon_ui::Dropdown::default()),
             ]);
             rt.invalidate();
         }
         // Мульти-выделение — ПОСЛЕ всех добавлений (add_element ставит
         // выделение на новый элемент): секция «Выровнять».
         session.ui_panel.selected = vec![first, second];
+        // Инспектор с шестью компонентами длиннее 1300 — окно и экран выше.
         session.float_rects.insert(
             format!("{} — {}", crate::editor::WIN_UI, "новый"),
-            [8.0, 8.0, 1100.0, 1300.0],
+            [8.0, 8.0, 1100.0, 1800.0],
         );
 
         let ctx = egui::Context::default();
@@ -2112,12 +2229,36 @@ mod tests {
         // Одиночное выделение — редакторы компонентов новых виджетов
         // (инспектор мульти-выделения показывает только счётчик).
         session.ui_panel.selected = vec![sv];
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
         let _ = run(&mut session, &mut world);
         let texts = run(&mut session, &mut world);
         for needle in [
             "Шаг колеса",          // редактор ScrollView
             "Группа",              // редактор RadioButton
-            "Вкладки (по строке)", // редактор Tabs (хвост инспектора)
+            "Вкладки (по строке)", // редактор Tabs
+            "Плейсхолдер",         // редактор TextInput
+            "Варианты (по строке)", // редактор Dropdown (хвост инспектора)
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
