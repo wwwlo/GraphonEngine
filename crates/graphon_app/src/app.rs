@@ -850,6 +850,12 @@ impl App {
             for (key, start, end) in bg_sound_requests {
                 self.audio.toggle_preview_region(&key, start, end);
             }
+            // GPU-бейк канваса дизайнера .gui (волна 4.13) — не чаще
+            // одного запроса за кадр (панель держит один pending).
+            let ui_designer_request = self
+                .editor
+                .as_mut()
+                .and_then(|e| e.session.ui_panel.take_designer_request());
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
                 photo,
@@ -857,6 +863,7 @@ impl App {
                 previews: preview_requests,
                 sg_previews: sg_preview_requests,
                 sg_compute_previews: sg_compute_requests,
+                ui_designer: ui_designer_request,
             });
         } else if let Some(mut ui) = ui {
             // Рендера нет (закрытие окна): кадр умрёт здесь — гасим дельты,

@@ -74,6 +74,7 @@ pub mod terrain;
 pub mod tess;
 pub mod textures;
 pub mod tri_bvh;
+pub mod ui_designer;
 
 pub use debug_view::{DebugCategory, DebugView};
 pub use render_graph::{EdgeKind, FrameReport, PassCategory, ReportSlot};

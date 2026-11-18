@@ -17,6 +17,21 @@ use crate::content_browser::{
 };
 use crate::editor::UiFrame;
 
+/// Запрос GPU-бейка канваса дизайнера `.gui` (волна 4.13): панель шлёт
+/// кадр своего `UiRuntime` + вид, рендер-поток печатает его в Rgba8Unorm
+/// (`graphon_render::ui_designer`) и отвечает TextureId нативной текстуры
+/// egui + ёмкостью текстуры (панель считает UV). Не более одного на кадр;
+/// при слиянии очереди выживает запрос свежайшего кадра — панель просто
+/// ждёт следующего ответа со старым кадром на экране.
+pub struct UiDesignerBakeRequest {
+    pub frame: Box<graphon_ui::RenderFrame>,
+    /// Используемый кусок текстуры, px (видимый прямоугольник в зуме).
+    pub size: [u32; 2],
+    /// Вид: [zoom, offset_x, offset_y] (out_px = design_px * zoom + offset).
+    pub view: [f32; 4],
+    pub respond: std::sync::mpsc::Sender<(egui::TextureId, [u32; 2])>,
+}
+
 /// Задание рендер-потоку.
 pub enum Job {
     /// Кадр: owned-снапшот (extract уже сделан на главном потоке); `photo` —
@@ -32,6 +47,7 @@ pub enum Job {
         previews: Vec<(u32, String)>,
         sg_previews: Vec<SgPreviewRequest>,
         sg_compute_previews: Vec<SgComputePreviewRequest>,
+        ui_designer: Option<UiDesignerBakeRequest>,
     },
     /// Окно изменило размер.
     Resize(u32, u32),
@@ -133,6 +149,7 @@ enum Pending<S> {
         previews: Vec<(u32, String)>,
         sg_previews: Vec<SgPreviewRequest>,
         sg_compute_previews: Vec<SgComputePreviewRequest>,
+        ui_designer: Option<UiDesignerBakeRequest>,
     },
     Exit,
 }
@@ -157,6 +174,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             previews,
             sg_previews,
             sg_compute_previews,
+            ui_designer,
         } => Pending::Frame {
             snapshot,
             photo,
@@ -164,6 +182,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             previews,
             sg_previews,
             sg_compute_previews,
+            ui_designer,
         },
     }
 }
@@ -176,6 +195,7 @@ struct FrameJob<S> {
     previews: Vec<(u32, String)>,
     sg_previews: Vec<SgPreviewRequest>,
     sg_compute_previews: Vec<SgComputePreviewRequest>,
+    ui_designer: Option<UiDesignerBakeRequest>,
 }
 
 /// Итог слияния очереди за одно пробуждение рендер-потока.
@@ -219,6 +239,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                 previews,
                 sg_previews,
                 sg_compute_previews,
+                ui_designer,
             } => {
                 batch.frame = Some(match batch.frame.take() {
                     None => FrameJob {
@@ -228,10 +249,16 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                         previews,
                         sg_previews,
                         sg_compute_previews,
+                        ui_designer,
                     },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
                         prev.photo = prev.photo.or(photo);
+                        // Бейк дизайнера — от свежего кадра; пустой запрос
+                        // (панель не просила) не затирает живой.
+                        if ui_designer.is_some() {
+                            prev.ui_designer = ui_designer;
+                        }
                         for req in previews {
                             if !prev.previews.contains(&req) {
                                 prev.previews.push(req);
@@ -552,6 +579,11 @@ fn run(
         wgpu::TextureFormat::Bgra8UnormSrgb,
         egui_wgpu::RendererOptions::default(),
     );
+    // GPU-бейк канваса дизайнера .gui (волна 4.13): Rgba8Unorm-текстура,
+    // регистрируется в egui_renderer как нативная (TextureId отдаётся
+    // панели через ответ запроса).
+    let mut ui_designer = graphon_render::ui_designer::UiDesignerBaker::new(&gfx.device);
+    let mut ui_designer_tex: Option<egui::TextureId> = None;
 
     log::info!(
         "рендер-поток: GPU {} ({:?}), backend {:?}",
@@ -727,7 +759,44 @@ fn run(
             previews: requests,
             sg_previews: sg_requests,
             sg_compute_previews: sg_compute_requests,
+            ui_designer: ui_designer_request,
         } = frame_job;
+        // Бейк канваса дизайнера ДО кодирования кадра: его submission
+        // уходит раньше overlay-пасса egui, который эту текстуру сэмплит.
+        if let Some(req) = ui_designer_request {
+            if let Some((view, recreated)) = ui_designer.bake(
+                &gfx.device,
+                &gfx.queue,
+                &req.frame,
+                req.size,
+                req.view,
+            ) {
+                let id = match ui_designer_tex {
+                    None => {
+                        let id = egui_renderer.register_native_texture(
+                            &gfx.device,
+                            view,
+                            wgpu::FilterMode::Linear,
+                        );
+                        ui_designer_tex = Some(id);
+                        id
+                    }
+                    Some(id) => {
+                        if recreated {
+                            egui_renderer.update_egui_texture_from_wgpu_texture(
+                                &gfx.device,
+                                view,
+                                wgpu::FilterMode::Linear,
+                                id,
+                            );
+                        }
+                        id
+                    }
+                };
+                // Отказ ответа (канал умер вместе с панелью) — не страшно.
+                let _ = req.respond.send((id, ui_designer.capacity()));
+            }
+        }
         let target = frame.texture.create_view(&Default::default());
 
         let size = (gfx.config.width, gfx.config.height);
@@ -1250,6 +1319,7 @@ mod tests {
                 .collect(),
             sg_previews: Vec::new(),
             sg_compute_previews: Vec::new(),
+            ui_designer: None,
         }
     }
 

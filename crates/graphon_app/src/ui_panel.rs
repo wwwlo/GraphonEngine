@@ -1,8 +1,10 @@
 //! Дизайнер игрового UI (Этап 2, docs/ui.md): панель-документ `.gui`.
 //!
-//! Модель — `UiDocument` (ядро graphon_ui); канвас рисует CPU-растеризатор
-//! бейка (`graphon_ui::rasterize`) — 60 fps без GPU, WYSIWYG-паритет с
-//! игровым пассом (тот же кадр, тот же атлас, тот же бленд). Панель живёт
+//! Модель — `UiDocument` (ядро graphon_ui); канвас рисует GPU-бейк
+//! (`graphon_render::ui_designer`, волна 4.13): тот же кадр и тот же
+//! ui.wgsl, что и игровой пасс (WYSIWYG), текстура Rgba8Unorm
+//! регистрируется в egui как нативная — CPU-растеризатор
+//! (`graphon_ui::rasterize`) остался в ядре для тестов. Панель живёт
 //! парой «док/плавающее окно» (образец — behavior_panel): структурные правки
 //! пишутся в undo снапшотами YAML-текста (Command::UiDocument, слияние по
 //! rel); запись на диск — кнопка «Сохранить» (обновляет рантайм мира, если
@@ -55,10 +57,14 @@ pub struct PanelState {
     tree_drag: Option<String>,
     /// Превью нажатия кнопок на канвасе (прошлое состояние ЛКМ).
     last_primary_down: bool,
-    /// egui-текстура растра канваса (размер = design·zoom).
-    tex: Option<(egui::TextureHandle, [u32; 2])>,
-    /// Переиспользуемый буфер растра.
-    raster_buf: Vec<u8>,
+    /// Ожидающий GPU-бейк канваса (забирает app.rs в Job::Frame; рендер-
+    /// поток отвечает TextureId нативной текстуры + ёмкостью для UV).
+    gpu_req: Option<crate::render_thread::UiDesignerBakeRequest>,
+    /// Приёмник ответов бейка (по одному на pending-запрос).
+    gpu_rx: Option<std::sync::mpsc::Receiver<(egui::TextureId, [u32; 2])>>,
+    /// Последняя готовая текстура (id, ёмкость) — рисуем, пока свежий
+    /// бейк в пути (1 кадр латентности).
+    gpu_tex: Option<(egui::TextureId, [u32; 2])>,
     /// mtime последней своей записи (check_external: чужая правка с диска).
     saved_mtime: Option<std::time::SystemTime>,
 }
@@ -87,8 +93,9 @@ impl Default for PanelState {
             drag: None,
             tree_drag: None,
             last_primary_down: false,
-            tex: None,
-            raster_buf: Vec::new(),
+            gpu_req: None,
+            gpu_rx: None,
+            gpu_tex: None,
             saved_mtime: None,
         }
     }
@@ -155,7 +162,13 @@ impl PanelState {
         self.loaded = Some(rel.to_string());
         self.selected.clear();
         self.drag = None;
-        self.tex = None;
+        // Новый документ — другой атлас/кадр: старая текстура не валидна.
+        self.gpu_tex = None;
+    }
+
+    /// Забрать ожидающий запрос GPU-бейка (его заберёт app.rs в Job::Frame).
+    pub fn take_designer_request(&mut self) -> Option<crate::render_thread::UiDesignerBakeRequest> {
+        self.gpu_req.take()
     }
 
     /// Перечитать с диска при чужой внешней правке (вотчер). Грязное
@@ -733,11 +746,11 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
     let _ = rt.take_events(); // события превью — не для шины
 
-    // Растр — только ВИДИМОЙ области канваса в полном зуме: размер вывода
-    // ограничен rect'ом канваса (~экран), зум хоть ×32 — чёткость битмапа
-    // не падает и лимит текстуры адаптера недостижим (раньше растили весь
-    // дизайн 1920×1080·зум: зум 4× = 7680×4320 ≈ 132 МБ/кадр в set() →
-    // вылет; кап 4096 лечил вылет, но давал мыло при приближении).
+    // GPU-бейк — только ВИДИМОЙ области канваса в полном зуме: размер
+    // вывода ограничен rect'ом канваса (~экран), зум хоть ×32 — чёткость
+    // не падает и лимит текстуры адаптера недостижим (паритет бывшего
+    // CPU-растра; кадр печатает рендер-поток — 1 кадр латентности,
+    // пока ответ в пути, рисуем прошлую текстуру).
     rt.set_viewport(DESIGN_RES);
     let frame = rt.bake();
     let design_rect = egui::Rect::from_min_size(
@@ -758,49 +771,44 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         ((visible.width() * panel.zoom).ceil() as u32).max(1),
         ((visible.height() * panel.zoom).ceil() as u32).max(1),
     ];
-    let need_new = panel.tex.as_ref().map(|t| t.1) != Some(size);
-    if need_new {
-        let img = egui::ColorImage::new([size[0] as usize, size[1] as usize], vec![
-            egui::Color32::TRANSPARENT;
-            size[0] as usize * size[1] as usize
-        ]);
-        let handle = ui.ctx().load_texture("ui_designer_canvas", img, egui::TextureOptions::LINEAR);
-        panel.tex = Some((handle, size));
+    // Ответ рендер-потока (если пришёл — обновляем готовую текстуру).
+    if let Some(rx) = &panel.gpu_rx {
+        match rx.try_recv() {
+            Ok((id, cap)) => panel.gpu_tex = Some((id, cap)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => panel.gpu_rx = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
-    panel.raster_buf.clear();
-    panel
-        .raster_buf
-        .resize(size[0] as usize * size[1] as usize * 4, 0);
-    // offset вида: дизайн-точка visible.min → пиксель (0,0) вывода.
-    graphon_ui::rasterize(
-        &frame,
-        rt.atlas().image(),
-        rt.atlas().size(),
-        &mut panel.raster_buf,
-        size,
-        graphon_ui::UiView {
-            scale: panel.zoom,
-            offset: [-visible.min.x * panel.zoom, -visible.min.y * panel.zoom],
-        },
-    );
-    if let Some((tex, _)) = &panel.tex {
-        let mut tex = tex.clone();
-        tex.set(
-            egui::ColorImage::from_rgba_unmultiplied(
-                [size[0] as usize, size[1] as usize],
-                &panel.raster_buf,
-            ),
-            egui::TextureOptions::LINEAR,
+    if panel.gpu_req.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        panel.gpu_req = Some(crate::render_thread::UiDesignerBakeRequest {
+            frame: Box::new(frame),
+            size,
+            view: [
+                panel.zoom,
+                -visible.min.x * panel.zoom,
+                -visible.min.y * panel.zoom,
+                0.0,
+            ],
+            respond: tx,
+        });
+        panel.gpu_rx = Some(rx);
+    }
+    if let Some((id, cap)) = &panel.gpu_tex {
+        // Виджет — ровно видимый кусок дизайна; UV — занятый кусок
+        // ёмкости (текстура растёт амортизированно, паритет baker).
+        let uv = egui::Rect::from_min_max(
+            egui::Pos2::ZERO,
+            egui::pos2(size[0] as f32 / cap[0] as f32, size[1] as f32 / cap[1] as f32),
         );
-        // Виджет — ровно видимый кусок дизайна.
         let img_rect = egui::Rect::from_min_size(
             panel.origin + visible.min.to_vec2() * panel.zoom,
             egui::vec2(size[0] as f32, size[1] as f32),
         );
         ui.painter().with_clip_rect(canvas_rect).image(
-            tex.id(),
+            *id,
             img_rect,
-            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+            uv,
             egui::Color32::WHITE,
         );
     }
