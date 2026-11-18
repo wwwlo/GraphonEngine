@@ -775,6 +775,24 @@ impl App {
         }
         self.audio.update(&self.world.audio_frame());
 
+        // Вибрация геймпада (хвост 4.14): очередь мира → gilrs ff-эффект
+        // на всех подключённых ff-падах. Fire-and-forget: сервер ff сам
+        // гасит эффект по play_for; бэкенд отсутствует — тихий no-op.
+        if !self.world.pad_rumble_requests.is_empty() {
+            let reqs: Vec<crate::world::PadRumbleRequest> =
+                self.world.pad_rumble_requests.drain(..).collect();
+            if let Some(g) = self.gilrs.as_mut() {
+                let ids: Vec<gilrs::GamepadId> = g
+                    .gamepads()
+                    .filter(|(_, p)| p.is_connected() && p.is_ff_supported())
+                    .map(|(id, _)| id)
+                    .collect();
+                for req in reqs {
+                    fire_pad_rumble(g, &ids, req);
+                }
+            }
+        }
+
         // Параметры проекции — текущий источник вида (35c: просмотр через
         // камеру сцены / Play).
         let (vfov, vnear, vfar) = self.world.view_params();
@@ -1990,6 +2008,16 @@ pub fn load_start_scene(world: &mut World) {
 mod tests {
     use super::*;
 
+    /// Rumble: конверсия 0..1 → u16 магнитуда (границы и зажим).
+    #[test]
+    fn rumble_magnitude_maps_unit_interval() {
+        assert_eq!(super::rumble_magnitude(0.0), 0);
+        assert_eq!(super::rumble_magnitude(1.0), u16::MAX);
+        assert_eq!(super::rumble_magnitude(0.5), 32768);
+        assert_eq!(super::rumble_magnitude(2.0), u16::MAX, "зажим сверху");
+        assert_eq!(super::rumble_magnitude(-1.0), 0, "зажим снизу");
+    }
+
     /// Б1: data/ рядом с exe — корень данных найден; без data/ — None
     /// (плеер тогда работает только со смоук-оверрайдами путей).
     #[test]
@@ -2161,6 +2189,44 @@ mod pad_nav {
 
 /// Маппинг физических клавиш на клавиши навигации UI (Этап 4.4): раскладка
 /// не важна (PhysicalKey, как у игрового ввода); Shift+Tab — назад.
+/// Вибрация геймпада: ff-эффект gilrs (сильный = низкочастотный мотор,
+/// слабый = высокочастотный) длительностью seconds на падах ids. Пады без
+/// ff уже отфильтрованы вызывающим. Ошибки устройства — тихий no-op.
+fn fire_pad_rumble(g: &mut gilrs::Gilrs, ids: &[gilrs::GamepadId], req: crate::world::PadRumbleRequest) {
+    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
+    if ids.is_empty() || req.seconds <= 0.0 {
+        return;
+    }
+    let play_for = Ticks::from_ms((req.seconds * 1000.0).round().max(1.0) as u32);
+    let scheduling = Replay { after: Ticks::from_ms(0), play_for, with_delay: Ticks::from_ms(0) };
+    let effect = EffectBuilder::new()
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Strong { magnitude: rumble_magnitude(req.strong) },
+            scheduling,
+            envelope: Default::default(),
+        })
+        .add_effect(BaseEffect {
+            kind: BaseEffectType::Weak { magnitude: rumble_magnitude(req.weak) },
+            scheduling,
+            envelope: Default::default(),
+        })
+        .gamepads(ids)
+        .finish(g);
+    match effect {
+        Ok(eff) => {
+            if let Err(e) = eff.play() {
+                log::warn!("геймпад: вибрация не запустилась: {e}");
+            }
+        }
+        Err(e) => log::warn!("геймпад: эффект вибрации не собрался: {e}"),
+    }
+}
+
+/// 0..1 → u16 магнитуда мотора (0..=65535).
+fn rumble_magnitude(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * u16::MAX as f32).round() as u16
+}
+
 fn ui_nav_key(physical: &PhysicalKey, shift: bool) -> Option<graphon_ui::UiNavKey> {
     use winit::keyboard::KeyCode;
     let PhysicalKey::Code(code) = physical else {

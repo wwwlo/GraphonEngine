@@ -1909,6 +1909,43 @@ impl BgNodeDef for LookInput {
     }
 }
 
+/// Вибрация геймпада (rumble): моторы 0..1 на заданное число секунд.
+/// Запрос уходит хосту (у графов нет выхода на устройство) — хост дренит
+/// очередь к gilrs после update. Без геймпада/ff — тихий no-op.
+pub struct PadRumble;
+
+impl BgNodeDef for PadRumble {
+    fn kind_id(&self) -> &'static str {
+        "pad-rumble"
+    }
+    fn title(&self) -> &'static str {
+        "Геймпад: вибрация"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        const P: &[BgPort] = &[
+            exec_port("пуск"),
+            data_in("сильный", BgValue::F32(0.8)),
+            data_in("слабый", BgValue::F32(0.4)),
+            data_in("секунды", BgValue::F32(0.3)),
+        ];
+        P
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        // E0499: пины вычисляем ДО заёма host (по образцу PlaySound).
+        let strong = cx.eval_in_f32(1);
+        let weak = cx.eval_in_f32(2);
+        let seconds = cx.eval_in_f32(3);
+        cx.host.pad_rumble(strong, weak, seconds);
+        cx.next();
+    }
+}
+
 /// Оси WASD (forward, strafe, up — по −1..1).
 pub struct MoveInput;
 
@@ -1980,6 +2017,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(AxisInput),
         Arc::new(LookInput),
         Arc::new(MoveInput),
+        Arc::new(PadRumble),
         // Мир-ноды поверх BgHost (декомпозиция: trait-путь без downcast)
         Arc::new(crate::host_nodes::Translate),
         Arc::new(crate::host_nodes::Rotate),

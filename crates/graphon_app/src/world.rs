@@ -998,6 +998,18 @@ pub struct PlaySoundRequest {
     pub trim: (f32, f32),
 }
 
+/// Запрос вибрации геймпада (хвост волны 4.14): моторы 0..1 и длительность.
+/// Графы кладут в очередь мира, main дренит её в gilrs ff после update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PadRumbleRequest {
+    /// Сильный мотор (низкочастотный), 0..1.
+    pub strong: f32,
+    /// Слабый мотор (высокочастотный), 0..1.
+    pub weak: f32,
+    /// Длительность, секунды.
+    pub seconds: f32,
+}
+
 /// Луп-звук поведений (37b): рантайм-only, в .ges не пишется и в снимок
 /// Play не входит. Позиция каждый кадр берётся у живого хозяина в
 /// audio_frame — умерший хозяин выбрасывает источник (sync_emitters
@@ -1200,6 +1212,9 @@ pub struct World {
     /// Очередь one-shot звуков поведений (37b): дренирует main после
     /// world.update (в AudioSystem::play_oneshot).
     pub play_sound_requests: Vec<PlaySoundRequest>,
+    /// Очередь вибрации геймпада (хвост 4.14): дренирует main в gilrs ff
+    /// после world.update (паттерн play_sound_requests).
+    pub pad_rumble_requests: Vec<PadRumbleRequest>,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -2340,6 +2355,14 @@ impl crate::behavior_graph::BgHost for World {
         trim: (f32, f32),
     ) {
         self.bg_play_sound(id, buffer, bus, gain, pitch, trim);
+    }
+
+    fn pad_rumble(&mut self, strong: f32, weak: f32, seconds: f32) {
+        self.pad_rumble_requests.push(PadRumbleRequest {
+            strong: strong.clamp(0.0, 1.0),
+            weak: weak.clamp(0.0, 1.0),
+            seconds: seconds.clamp(0.0, 10.0),
+        });
     }
 
     fn play_sound_loop(

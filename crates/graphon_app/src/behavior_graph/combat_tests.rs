@@ -15,7 +15,7 @@ fn registry_core_plus_domain_count() {
     // Ядро 102 (64 generic+поток, 11 мир-чтений + entity-var, 4 звук,
     // 21 анимация, RunGraph, set-entity-var) + домен app 15 (8 боевых +
     // MoveTo + 6 UI: set/get текст/число, play/stop анимации — Этап 4.3).
-    assert_eq!(bg_registry().all().count(), 117, "состав реестра app");
+    assert_eq!(bg_registry().all().count(), 118, "состав реестра app");
 }
 
 /// Компиляция на ПОЛНОМ реестре app (ядро + домен): боевые/навигационные

@@ -6512,6 +6512,52 @@ elements:
     }
 }
 
+/// Rumble (хвост волны 4.14): нода «Геймпад: вибрация» кладёт запрос в
+/// очередь мира (BgHost::pad_rumble), main дренит её в gilrs ff. Здесь —
+/// путь граф → очередь (дефолты пинов), зажим 0..1 в хосте, очистка
+/// stop_play. Само устройство в тесте недоступно (fire — no-op по пустым
+/// id, ошибки тихие).
+#[test]
+fn pad_rumble_node_queues_request() {
+    use graphon_behavior::BgHost;
+    let (mut world, obj_id) = world_with_object();
+    world.playing = true;
+    let mut g = BehaviorGraph::new("rumble");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-start".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "pad-rumble".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0)];
+    attach_graph(&mut world, obj_id, &g);
+
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(
+        world.pad_rumble_requests,
+        vec![crate::world::PadRumbleRequest { strong: 0.8, weak: 0.4, seconds: 0.3 }],
+        "OnStart → pad-rumble, неподключённые пины — дефолты спеки"
+    );
+    // Зажим в хосте: 2.0 → 1.0, отрицательное → 0, длительность ≤ 10 с.
+    world.pad_rumble_requests.clear();
+    world.pad_rumble(2.0, -1.0, 99.0);
+    assert_eq!(
+        world.pad_rumble_requests,
+        vec![crate::world::PadRumbleRequest { strong: 1.0, weak: 0.0, seconds: 10.0 }]
+    );
+    // Stop гасит рантайм и запросы.
+    world.stop_play();
+    assert!(world.pad_rumble_requests.is_empty());
+}
+
 /// Клавиатурная навигация МИРОВОГО канваса (закрытие хвоста 4.15):
 /// клик назначает канвас целью (world_ui_nav в app.rs), Tab/Enter идут в
 /// ЕГО рантайм (ui_nav_dispatch с world_target) → Click → шина → граф

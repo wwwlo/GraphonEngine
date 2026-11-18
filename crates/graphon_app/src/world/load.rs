@@ -408,6 +408,7 @@ impl World {
             emitters: scene.to_audio_emitters(),
             bg_sounds: Vec::new(),
             play_sound_requests: Vec::new(),
+            pad_rumble_requests: Vec::new(),
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),

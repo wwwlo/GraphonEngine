@@ -1589,6 +1589,7 @@ impl World {
         // несыгранные one-shot более не актуальны.
         self.bg_sounds.clear();
         self.play_sound_requests.clear();
+        self.pad_rumble_requests.clear();
         // Игровой UI (Этап 4): рантайм пересобирается из ui_src — мутации
         // нод ui-set-* за сессию Play сброшены, документы дизайнера из
         // ui_src не тронуты (правки «Интерфейса» переживают стоп, как и
