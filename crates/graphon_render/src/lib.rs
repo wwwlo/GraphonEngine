@@ -57,6 +57,7 @@ pub mod passes {
     pub mod taa;
     pub mod tessellate;
     pub mod ui;
+    pub mod ui_world_quad;
     pub mod volumetric_fog;
     pub mod wireframe;
 }
@@ -80,7 +81,9 @@ pub use shader_code::{
     validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_POST, STARTER_SURFACE,
 };
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
-pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph, SurfaceFlashSnapshot};
+pub use snapshot::{
+    EditorGrid, RenderSnapshot, SgFrameGraph, SurfaceFlashSnapshot, WorldUiSnapshot,
+};
 pub use stage::{default_stages, FrameContext, Renderer, Stage};
 
 use std::sync::atomic::{AtomicU64, Ordering};

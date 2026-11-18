@@ -20,11 +20,73 @@ pub const UI_IDX_CAP: usize = 131072;
 /// (ядро аллоцирует слоты под эти габариты) — менять только в паре.
 pub const ATLAS_TEX_SIZE: u32 = 2048;
 
+/// Текстура мирового канваса (Этап 4.10), px. Фиксированная (вне ресайз-
+/// цепочки свопчейна) — viewport его рантайма (app: UI_WORLD_SIZE — те же
+/// значения, менять только в паре).
+pub const UI_WORLD_TEX_WIDTH: u32 = 2048;
+pub const UI_WORLD_TEX_HEIGHT: u32 = 1024;
+
+/// Экранный UI: печать мега-документа в ui_overlay полного размера.
 pub fn run(ctx: &mut FrameContext) {
     let Some(frame) = ctx.snapshot.ui.as_ref() else {
         ctx.note_skip("нет UI-документа");
         return;
     };
+    let (w, h) = (
+        ctx.resources.rt.full_size.0 as f32,
+        ctx.resources.rt.full_size.1 as f32,
+    );
+    let vb = ctx.resources.ui_vertex_buffer.clone();
+    let ib = ctx.resources.ui_index_buffer.clone();
+    run_into(
+        ctx,
+        &ctx.resources.rt.ui_overlay.clone(),
+        w,
+        h,
+        frame,
+        "ui overlay",
+        &vb,
+        &ib,
+    );
+}
+
+/// Бейк мирового канваса: тот же кадр в ui_world-текстуру фиксированного
+/// размера (Этап 4.10). Квад-пасс (ui_world_quad) сэмплит текстуру целиком.
+/// VB/IB — отдельные (ui_world_vertex/index_buffer): экранный пасс штатно
+/// перезаписывает общие буферы своим кадром.
+pub fn run_world(ctx: &mut FrameContext) {
+    let Some(world) = ctx.snapshot.ui_world.as_ref() else {
+        ctx.note_skip("нет мирового канваса");
+        return;
+    };
+    let view = ctx.resources.rt.ui_world.clone();
+    let vb = ctx.resources.ui_world_vertex_buffer.clone();
+    let ib = ctx.resources.ui_world_index_buffer.clone();
+    run_into(
+        ctx,
+        &view,
+        UI_WORLD_TEX_WIDTH as f32,
+        UI_WORLD_TEX_HEIGHT as f32,
+        &world.frame,
+        "ui world bake",
+        &vb,
+        &ib,
+    );
+}
+
+/// Общая печать кадра UI в заданный таргет: дельты атласа, VB/IB (px → NDC
+/// по размеру таргета), батчи со scissor, Clear(TRANSPARENT) (урок
+/// «призрака интерфейса»: рантайм перерисывает содержимое с нуля).
+fn run_into(
+    ctx: &mut FrameContext,
+    target: &wgpu::TextureView,
+    w: f32,
+    h: f32,
+    frame: &graphon_ui::RenderFrame,
+    label: &'static str,
+    vertex_buffer: &wgpu::Buffer,
+    index_buffer: &wgpu::Buffer,
+) {
     if frame.verts.is_empty() || frame.batches.is_empty() {
         ctx.note_skip("UI пуст");
         return;
@@ -32,7 +94,7 @@ pub fn run(ctx: &mut FrameContext) {
     if frame.verts.len() > UI_VERT_CAP || frame.indices.len() > UI_IDX_CAP {
         ctx.note_skip("UI превысил ёмкость буферов");
         log::warn!(
-            "ui_overlay: кадр не влез ({} verts / {} idx, cap {}/{})",
+            "{label}: кадр не влез ({} verts / {} idx, cap {}/{})",
             frame.verts.len(),
             frame.indices.len(),
             UI_VERT_CAP,
@@ -40,7 +102,7 @@ pub fn run(ctx: &mut FrameContext) {
         );
         return;
     }
-    ctx.note_pass("ui overlay");
+    ctx.note_pass(label);
 
     // Дельты атласа: глифы/спрайты, растеризованные рантаймом с прошлого
     // применения. write_texture — очередная запись, к render-pass'у не
@@ -71,13 +133,9 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
 
-    // px → NDC (y вниз → вверх) и упаковка в буферы. UI рисуется в
-    // ui_overlay ПОЛНОГО размера (вне render scale) — конверсия и scissor
-    // по rt.full_size, не по target_size (internal может быть ×2 при SSAA).
-    let (w, h) = (
-        ctx.resources.rt.full_size.0 as f32,
-        ctx.resources.rt.full_size.1 as f32,
-    );
+    // px → NDC (y вниз → вверх) и упаковка в буферы. Размер таргета —
+    // аргумент (экранный UI — полный размер вне render scale; мировой —
+    // фиксированный UI_WORLD_TEX_*).
     let mut verts = vec![0.0f32; frame.verts.len() * 8];
     for (i, v) in frame.verts.iter().enumerate() {
         let o = i * 8;
@@ -90,23 +148,20 @@ pub fn run(ctx: &mut FrameContext) {
     let bytes = unsafe {
         std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4)
     };
-    ctx.queue
-        .write_buffer(&ctx.resources.ui_vertex_buffer, 0, bytes);
+    ctx.queue.write_buffer(vertex_buffer, 0, bytes);
     let idx_bytes = unsafe {
         std::slice::from_raw_parts(
             frame.indices.as_ptr().cast::<u8>(),
             frame.indices.len() * 4,
         )
     };
-    ctx.queue
-        .write_buffer(&ctx.resources.ui_index_buffer, 0, idx_bytes);
+    ctx.queue.write_buffer(index_buffer, 0, idx_bytes);
 
-    let rt = &ctx.resources.rt;
     let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("ui overlay"),
+        label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &rt.ui_overlay,
+            view: target,
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -121,12 +176,9 @@ pub fn run(ctx: &mut FrameContext) {
     });
     pass.set_pipeline(&ctx.resources.ui_pipeline);
     pass.set_bind_group(0, &ctx.resources.ui_group, &[]);
-    pass.set_vertex_buffer(0, ctx.resources.ui_vertex_buffer.slice(..));
-    pass.set_index_buffer(
-        ctx.resources.ui_index_buffer.slice(..),
-        wgpu::IndexFormat::Uint32,
-    );
-    let (tw, th) = ctx.resources.rt.full_size;
+    pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+    pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+    let (tw, th) = (w as u32, h as u32);
     for b in &frame.batches {
         let (sx, sy, sw, sh) = match b.scissor {
             Some(s) => (s[0], s[1], s[2].max(1), s[3].max(1)),

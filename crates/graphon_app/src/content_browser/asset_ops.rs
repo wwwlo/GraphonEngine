@@ -336,6 +336,8 @@ pub(crate) fn drop_payload(
                 doc: drag.key.clone(),
                 order: 0,
                 bindings: Vec::new(),
+                space: Default::default(),
+                world_size: Default::default(),
             };
             match (
                 session.selected,

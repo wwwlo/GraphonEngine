@@ -3053,6 +3053,8 @@ elements:
         doc: "ui/test_click.gui".into(),
         order: 0,
         bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/test_click.gui", gui).unwrap();
     world.playing = true;
@@ -3150,6 +3152,8 @@ elements:
             doc: "ui/test_group.gui".into(),
             order: 0,
             bindings: Vec::new(),
+            space: Default::default(),
+            world_size: Default::default(),
         }),
         ..Default::default()
     });
@@ -3225,6 +3229,8 @@ elements:
         doc: "ui/order_a.gui".into(),
         order: 5,
         bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
     });
     let other = 8888u64;
     world.instances.push(crate::world::WorldObject {
@@ -3234,6 +3240,8 @@ elements:
             doc: "ui/order_b.gui".into(),
             order: -1,
             bindings: Vec::new(),
+            space: Default::default(),
+            world_size: Default::default(),
         }),
         ..world.instances[0].clone()
     });
@@ -3280,6 +3288,8 @@ elements:
             var: "hp".into(),
             path: "bar.progress_bar.value".into(),
         }],
+        space: Default::default(),
+        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/bind.gui", gui).unwrap();
     world.playing = true;
@@ -3354,6 +3364,8 @@ elements:
         doc: "ui/img47.gui".into(),
         order: 0,
         bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/img47.gui", gui).unwrap();
     {
@@ -3466,6 +3478,71 @@ quit: Quit
     drop(ui);
     let _ = std::fs::remove_file(&dict_path);
     let _ = std::fs::remove_file(dict_path.with_extension("yaml.meta"));
+}
+
+/// Мировой канвас (Этап 4.10): space=World уходит в ОТДЕЛЬНЫЙ рантайм
+/// (не в мега-документ), печётся своим bake, события идут в шину с
+/// target=сущность-носитель. Экранный рантайм элементов канваса не видит.
+#[test]
+fn world_canvas_separate_runtime_events_reach_graph() {
+    let gui = r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 60] }
+    components:
+      - button: { text: "Ок" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/world.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+        space: crate::scene::CanvasSpace::World,
+        world_size: [2.0, 1.0],
+    });
+    world.apply_ui_source_str("ui/world.gui", gui).unwrap();
+
+    // Экранный мега-рантайм не содержит элементов мирового канваса
+    // (рантайма может не быть вообще — глобального UI в тесте нет).
+    {
+        let ui = world.ui.borrow();
+        if let Some(rt) = ui.as_ref() {
+            assert!(
+                rt.doc().find(&format!("#{obj_id}/btn")).is_none(),
+                "мировой канвас не мержится в экранный документ"
+            );
+        }
+    }
+    // Мировой рантайм жив, viewport = текстура, bake печёт кнопку.
+    {
+        let mut uiw = world.ui_world.borrow_mut();
+        let w = uiw.as_mut().expect("мировой рантайм собран");
+        assert_eq!(w.entity, obj_id);
+        assert_eq!(w.size, [2.0, 1.0]);
+        let frame = w.runtime.bake();
+        assert!(!frame.verts.is_empty(), "кнопка испеклась");
+    }
+    // Клик по рантайму (координаты px документа) → шина → «При событии»
+    // с target=сущность: ровно тот же механизм, что у экранного канваса.
+    {
+        let mut uiw = world.ui_world.borrow_mut();
+        let w = uiw.as_mut().unwrap();
+        w.runtime.on_mouse_move(100.0, 30.0);
+        w.runtime.on_mouse_button(0, true, 100.0, 30.0);
+        w.runtime.on_mouse_button(0, false, 100.0, 30.0);
+    }
+    let mut got: Vec<(String, u64)> = Vec::new();
+    {
+        let mut uiw = world.ui_world.borrow_mut();
+        let w = uiw.as_mut().unwrap();
+        for ev in w.runtime.take_events() {
+            if ev.kind == graphon_ui::UiEventKind::Click {
+                got.push((ev.path, w.entity));
+            }
+        }
+    }
+    assert_eq!(got, vec![("btn".to_string(), obj_id)]);
 }
 
 /// Граф жертвы: переменная «hp» + запись полученного урона («got»)
@@ -5889,6 +5966,8 @@ animations:
         doc: "ui/anim.gui".into(),
         order: 0,
         bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/anim.gui", gui).unwrap();
     world.playing = true;
@@ -5961,6 +6040,8 @@ elements:
         doc: "ui/nav.gui".into(),
         order: 0,
         bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/nav.gui", gui).unwrap();
     world.playing = true;
@@ -6046,6 +6127,8 @@ animations:
         doc: "ui/anim_ev.gui".into(),
         order: 0,
         bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/anim_ev.gui", gui).unwrap();
     world.playing = true;

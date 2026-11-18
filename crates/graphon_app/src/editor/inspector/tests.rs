@@ -356,6 +356,8 @@ mod canvas_section_guard {
             doc: "ui/demo.gui".into(),
             order: 0,
             bindings: Vec::new(),
+            space: Default::default(),
+            world_size: Default::default(),
         });
         session.select_entity_slot(&world, EntitySlot::Object(0));
         let ctx = egui::Context::default();
@@ -406,6 +408,17 @@ mod canvas_section_guard {
                 "док: «{needle}» пропал: {texts:?}"
             );
         }
+        // Этап 4.10: мировой канвас — чекбокс «В мире» + габариты «Размер, м»
+        // (две новые строки секции; опора снизу сгиба).
+        world.instances[0].canvas.as_mut().unwrap().space =
+            crate::scene::CanvasSpace::World;
+        for needle in ["В мире", "Размер, м"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док (world, 4.10): «{needle}» пропал: {texts:?}"
+            );
+        }
         // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
         // со второго. Под хвост секции окно даём высокое (saved_rect — тот
         // же источник, что у пользовательского перетаскивания угла).
@@ -433,6 +446,8 @@ mod canvas_section_guard {
                 doc: "ui/demo.gui".into(),
                 order: 0,
                 bindings: Vec::new(),
+                space: Default::default(),
+                world_size: Default::default(),
             }),
             ..Default::default()
         });
@@ -458,6 +473,8 @@ mod canvas_section_guard {
                 doc: "ui/demo.gui".into(),
                 order: 1,
                 bindings: Vec::new(),
+                space: Default::default(),
+                world_size: Default::default(),
             }),
         });
         for (slot, label) in [

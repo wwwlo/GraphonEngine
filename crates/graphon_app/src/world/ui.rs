@@ -53,7 +53,7 @@ impl World {
 
     /// Догрузить UI-источник с диска и пересобрать рантайм.
     pub fn load_ui_source(&mut self, rel: &str) -> Result<(), String> {
-        let path = Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+        let path = on_disk(rel);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let doc: graphon_ui::UiDocument =
@@ -73,12 +73,12 @@ impl World {
         Ok(())
     }
 
-    /// Собрать единый рантайм UI мира из ui_src: глобальный документ
-    /// (world.ui_doc) первым, затем канвасы сущностей (объекты, пустышки,
-    /// камеры) в порядке (order, id) — Этап 4: order решает перекрытие,
-    /// при равных — id (стабильно). Позже смержен — выше в z-порядке, ввод
-    /// адресует верхний. Битый/отсутствующий канвас — WARN и пропуск,
-    /// остальное рисуется.
+    /// Собрать рантаймы UI мира из ui_src: экранный мега-документ
+    /// (глобальный + канвасы space=screen, как в Этапах 1–4) и, отдельно,
+    /// рантайм первого мирового канваса (Этап 4.10 — квад в мире,
+    /// shortcut: больше одного мирового — WARN, рисуется первый; расширение
+    /// — массив текстур/пассов). Битый/отсутствующий канвас — WARN и
+    /// пропуск, остальное рисуется.
     pub(crate) fn rebuild_ui(&mut self) {
         let mut mega = graphon_ui::UiDocument {
             version: 1,
@@ -93,30 +93,41 @@ impl World {
                 None => log::warn!("UI-документ «{rel}» не загружен — пропуск"),
             }
         }
-        let mut canvases: Vec<(i32, u64, String)> = Vec::new();
-        for (order, id, doc) in self
-            .instances
-            .iter()
-            .filter_map(|o| o.canvas.as_ref().map(|c| (c.order, o.id, c.doc.clone())))
-        {
-            canvases.push((order, id, doc));
+        // Канвасы сущностей с пространством: screen — в мега-документ
+        // (порядок (order, id)), world — в отдельный рантайм.
+        let mut canvases: Vec<(i32, u64, String, crate::scene::CanvasSpace, [f32; 2])> =
+            Vec::new();
+        let mut collect = |id: u64, c: &crate::scene::SceneCanvas| {
+            canvases.push((c.order, id, c.doc.clone(), c.space, c.world_size))
+        };
+        for o in &self.instances {
+            if let Some(c) = &o.canvas {
+                collect(o.id, c);
+            }
         }
-        for (order, id, doc) in self
-            .groups
-            .iter()
-            .filter_map(|g| g.canvas.as_ref().map(|c| (c.order, g.id, c.doc.clone())))
-        {
-            canvases.push((order, id, doc));
+        for g in &self.groups {
+            if let Some(c) = &g.canvas {
+                collect(g.id, c);
+            }
         }
-        for (order, id, doc) in self
-            .cameras
-            .iter()
-            .filter_map(|c| c.canvas.as_ref().map(|k| (k.order, c.id, k.doc.clone())))
-        {
-            canvases.push((order, id, doc));
+        for c in &self.cameras {
+            if let Some(k) = &c.canvas {
+                collect(c.id, k);
+            }
         }
-        canvases.sort_by_key(|(order, id, _)| (*order, *id));
-        for (_, id, rel) in canvases {
+        canvases.sort_by_key(|(order, id, _, _, _)| (*order, *id));
+        let mut world_pick: Option<(u64, [f32; 2], String)> = None;
+        for (_, id, rel, space, size) in canvases {
+            if space == crate::scene::CanvasSpace::World {
+                if world_pick.is_none() {
+                    world_pick = Some((id, size, rel));
+                } else {
+                    log::warn!(
+                        "мировых канвасов больше одного — рисуется первый (#{id} «{rel}» пропущен)"
+                    );
+                }
+                continue;
+            }
             match self.ui_src.get(&rel) {
                 Some(doc) => {
                     if let Err(e) = mega.append_prefixed(&format!("#{id}/"), doc) {
@@ -128,77 +139,74 @@ impl World {
         }
         if mega.elements.is_empty() {
             *self.ui.borrow_mut() = None;
-            self.ui_binding_cache.clear();
-            return;
+        } else {
+            resolve_loc(&mut mega, &self.ui_lang);
+            let mut runtime = build_runtime(mega);
+            load_doc_images(&mut runtime);
+            *self.ui.borrow_mut() = Some(runtime);
         }
-        // Локализация (Этап 4.8): '@key' в Text/Button резолвится по словарю
-        // assets/ui/loc/<ui_lang>.yaml (flat map ключ→строка). Проход ДО
-        // сборки шрифтов/рантайма: шейпится уже переведённая строка. Нет
-        // ключа/словаря — WARN разово на rebuild, ключ остаётся как есть.
-        let loc = load_loc_table(&self.ui_lang);
-        for el in &mut mega.elements {
-            for c in &mut el.components {
-                let text = match c {
-                    graphon_ui::Component::Text(t) if t.value.starts_with('@') => {
-                        Some(&mut t.value)
-                    }
-                    graphon_ui::Component::Button(b) if b.text.starts_with('@') => {
-                        Some(&mut b.text)
-                    }
-                    _ => None,
-                };
-                if let Some(text) = text {
-                    let key = text[1..].trim();
-                    match loc.get(key) {
-                        Some(s) => *text = s.clone(),
-                        None => log::warn!(
-                            "локаль UI «{key}» (язык «{}») не найдена — оставлен ключ",
-                            self.ui_lang
-                        ),
-                    }
+        // Мировой канвас — отдельный рантайм (viewport = размер его
+        // текстуры UI_WORLD_SIZE). Паритет экранного: локаль, шрифты,
+        // картинки.
+        match world_pick {
+            Some((id, size, rel)) => match self.ui_src.get(&rel) {
+                Some(doc) => {
+                    let mut doc = doc.clone();
+                    resolve_loc(&mut doc, &self.ui_lang);
+                    let mut runtime = build_runtime(doc);
+                    runtime.set_viewport(crate::world::UI_WORLD_SIZE);
+                    load_doc_images(&mut runtime);
+                    *self.ui_world.borrow_mut() = Some(crate::world::WorldCanvas {
+                        entity: id,
+                        size,
+                        runtime,
+                    });
                 }
-            }
-        }
-        // Картинки Image/NineSlice (Этап 4.7): уникальные rel-пути из
-        // мега-документа → декодинг PNG → слоты UI-атласа. Пути —
-        // относительно assets/ (как ключи шрифтов). Битый файл — WARN,
-        // квад не печётся (ядро предупреждает разово).
-        let mut image_rels: Vec<String> = Vec::new();
-        for el in &mega.elements {
-            for c in &el.components {
-                let rel = match c {
-                    graphon_ui::Component::Image(im) if !im.texture.is_empty() => {
-                        Some(im.texture.as_str())
-                    }
-                    graphon_ui::Component::NineSlice(ns) if !ns.texture.is_empty() => {
-                        Some(ns.texture.as_str())
-                    }
-                    _ => None,
-                };
-                if let Some(rel) = rel {
-                    if !image_rels.iter().any(|r| r == rel) {
-                        image_rels.push(rel.to_string());
-                    }
+                None => {
+                    log::warn!("мировой канвас #{id}: документ «{rel}» не загружен");
+                    *self.ui_world.borrow_mut() = None;
                 }
-            }
+            },
+            None => *self.ui_world.borrow_mut() = None,
         }
-        let fonts = collect_fonts(&mega);
-        let mut runtime = graphon_ui::UiRuntime::new(mega, fonts);
-        for rel in image_rels {
-            match load_ui_image(&rel) {
-                Ok((rgba, w, h)) => {
-                    if runtime.atlas_mut().image_slot(&rel, w, h, rgba).is_none() {
-                        log::warn!("UI-картинка «{rel}» не влезла в атлас {size}²",
-                            size = graphon_ui::UiRuntime::ATLAS_SIZE);
-                    }
-                }
-                Err(e) => log::warn!("UI-картинка «{rel}»: {e}"),
-            }
-        }
-        *self.ui.borrow_mut() = Some(runtime);
-        // Рантайм пересобран — кеш data-binding неактуален (свежая
+        // Рантаймы пересобраны — кеш data-binding неактуален (свежая
         // синхронизация следующим тиком; починенные пути оживут).
         self.ui_binding_cache.clear();
+    }
+
+    /// Точка указателя в px документа мирового канваса (Этап 4.10):
+    /// луч из камеры через пиксель → пересечение с плоскостью квада
+    /// (XY сущности-носителя, нормаль +Z локальная) → UV → px текстуры
+    /// (UI_WORLD_SIZE). Конвенция ориентации: local +Y квада — верх
+    /// канваса (паритет шейдера ui_quad.wgsl). None — мимо квада или
+    /// мирового канваса нет.
+    pub fn world_canvas_pointer(
+        &self,
+        pixel: (f32, f32),
+        size: (u32, u32),
+    ) -> Option<(f32, f32)> {
+        let wc = self.ui_world.borrow();
+        let wc = wc.as_ref()?;
+        let (fov, near, far) = self.view_params();
+        let (origin, dir) = self.screen_ray(pixel, size, fov, near, far);
+        let m = self.world_transform_of(wc.entity)?;
+        let inv = m.inverse();
+        let lo = inv.transform_point3(origin);
+        let ld = inv.transform_vector3(dir);
+        if ld.z.abs() < 1e-6 {
+            return None;
+        }
+        let t = -lo.z / ld.z;
+        if t < 0.0 {
+            return None;
+        }
+        let hit = lo + ld * t;
+        let u = hit.x / wc.size[0] + 0.5;
+        let v = 0.5 - hit.y / wc.size[1];
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return None;
+        }
+        Some((u * crate::world::UI_WORLD_SIZE[0], v * crate::world::UI_WORLD_SIZE[1]))
     }
 
     /// Data-binding (Этап 4, волна 4.2): переменные графов сущностей →
@@ -207,22 +215,32 @@ impl World {
     /// идёт только при изменении значения (кеш); ошибки пути — WARN с
     /// кешированием (не спамит каждый кадр; чистится в rebuild_ui).
     pub(crate) fn sync_ui_bindings(&mut self) {
-        if self.ui.borrow().is_none() {
+        if self.ui.borrow().is_none() && self.ui_world.borrow().is_none() {
             return;
         }
-        let mut canvases: Vec<(u64, Vec<(String, String)>)> = Vec::new();
-        let mut collect =
-            |id: u64, c: &crate::scene::SceneCanvas, out: &mut Vec<(u64, Vec<(String, String)>)>| {
-                if !c.bindings.is_empty() {
-                    out.push((
-                        id,
-                        c.bindings
-                            .iter()
-                            .map(|b| (b.var.clone(), b.path.clone()))
-                            .collect(),
-                    ));
-                }
-            };
+        // Канвасы с пространством: экранные пишутся в мега-рантайм с
+        // префиксом `#<id>/`, мировой (Этап 4.10) — в свой рантайм без
+        // префикса (документ один, имена голые).
+        let mut canvases: Vec<(u64, crate::scene::CanvasSpace, Vec<(String, String)>)> =
+            Vec::new();
+        let mut collect = |id: u64,
+                           c: &crate::scene::SceneCanvas,
+                           out: &mut Vec<(
+            u64,
+            crate::scene::CanvasSpace,
+            Vec<(String, String)>,
+        )>| {
+            if !c.bindings.is_empty() {
+                out.push((
+                    id,
+                    c.space,
+                    c.bindings
+                        .iter()
+                        .map(|b| (b.var.clone(), b.path.clone()))
+                        .collect(),
+                ));
+            }
+        };
         for o in &self.instances {
             if let Some(c) = &o.canvas {
                 collect(o.id, c, &mut canvases);
@@ -238,7 +256,7 @@ impl World {
                 collect(c.id, k, &mut canvases);
             }
         }
-        for (id, binds) in canvases {
+        for (id, space, binds) in canvases {
             for (var, path) in binds {
                 let Some(value) = self.bg_var(id, &var) else {
                     continue; // нет графа/переменной — свойство не трогаем
@@ -247,7 +265,11 @@ impl World {
                 if self.ui_binding_cache.get(&key) == Some(&value) {
                     continue;
                 }
-                let full = format!("#{id}/{path}");
+                let full = if space == crate::scene::CanvasSpace::World {
+                    path.clone()
+                } else {
+                    format!("#{id}/{path}")
+                };
                 let converted = match &value {
                     crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiValue::F32(*v),
                     crate::behavior_graph::BgValue::Str(v) => {
@@ -263,7 +285,13 @@ impl World {
                         continue;
                     }
                 };
-                let written = {
+                let written = if space == crate::scene::CanvasSpace::World {
+                    let mut uiw = self.ui_world.borrow_mut();
+                    match uiw.as_mut() {
+                        Some(w) if w.entity == id => w.runtime.set_property(&full, converted).is_ok(),
+                        _ => false,
+                    }
+                } else {
                     let mut ui = self.ui.borrow_mut();
                     let Some(rt) = ui.as_mut() else {
                         return;
@@ -290,11 +318,9 @@ pub fn load_ui_doc(world: &mut World, rel: &str) -> Result<(), String> {
 /// сущностей (объекты, пустышки, камеры). Точка входа из загрузчика мира
 /// (world/load.rs).
 pub fn load_scene_ui(world: &mut World) {
-    if let Some(rel) = world.ui_doc.clone() {
-        if let Err(e) = world.load_ui_source(&rel) {
-            log::warn!("UI-документ «{rel}»: {e}");
-        }
-    }
+    // Порядок важен: канвасы грузим ПЕРВЫМИ — каждый load_ui_source
+    // пересобирает рантайм, и ранний rebuild (по глобальному ui_doc) иначе
+    // WARN'ит про ещё не загруженные канвасы (шум с Этапа 4.1).
     let mut canvas_rels: Vec<String> = Vec::new();
     let mut collect = |c: &crate::scene::SceneCanvas| {
         if !canvas_rels.contains(&c.doc) {
@@ -310,12 +336,17 @@ pub fn load_scene_ui(world: &mut World) {
     {
         collect(c);
     }
-    for rel in canvas_rels {
-        if let Err(e) = world.load_ui_source(&rel) {
+    for rel in &canvas_rels {
+        if let Err(e) = world.load_ui_source(rel) {
             log::warn!("канвас «{rel}»: {e}");
         }
     }
-    world.rebuild_ui();
+    // Глобальный документ последним: его rebuild видит все канвасы.
+    if let Some(rel) = world.ui_doc.clone() {
+        if let Err(e) = world.load_ui_source(&rel) {
+            log::warn!("UI-документ «{rel}»: {e}");
+        }
+    }
 }
 
 /// Пересобрать рантайм, только если `rel` — активный документ сцены
@@ -327,6 +358,13 @@ pub fn reload_ui_doc_if_active(world: &mut World, rel: &str) -> Result<(), Strin
         return Ok(());
     }
     world.load_ui_source(rel)
+}
+
+/// Путь rel на диске: читатель .ges даёт assets/-префикс (ловушка Этапа 3,
+/// паритет behavior-ссылок) — при join с корнем его снимаем. Ключи ui_src
+/// остаются с префиксом (lookup симметричен).
+fn on_disk(rel: &str) -> std::path::PathBuf {
+    ui_assets_root().join(rel.strip_prefix("assets/").unwrap_or(rel))
 }
 
 /// Корень assets для загрузок UI (картинки, словари локали). В тестах —
@@ -347,7 +385,7 @@ pub(crate) fn ui_assets_root() -> std::path::PathBuf {
 /// Прочитать и декодировать PNG картинки UI (assets-root). Возвращает
 /// (RGBA8, w, h) — как ожидает `UiRuntime::image_slot`.
 fn load_ui_image(rel: &str) -> Result<(Vec<u8>, u32, u32), String> {
-    let path = ui_assets_root().join(rel);
+    let path = on_disk(rel);
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     crate::gltf::decode_png_rgba_bytes(&bytes)
 }
@@ -357,7 +395,7 @@ fn load_ui_image(rel: &str) -> Result<(Vec<u8>, u32, u32), String> {
 /// норма: '@key' останутся ключами, WARN сработает на резолве).
 fn load_loc_table(lang: &str) -> std::collections::HashMap<String, String> {
     let rel = format!("ui/loc/{lang}.yaml");
-    let path = ui_assets_root().join(&rel);
+    let path = on_disk(&rel);
     let Ok(bytes) = std::fs::read(&path) else {
         return std::collections::HashMap::new();
     };
@@ -365,6 +403,74 @@ fn load_loc_table(lang: &str) -> std::collections::HashMap<String, String> {
         log::warn!("словарь локали UI «{rel}»: разбор: {e}");
         std::collections::HashMap::new()
     })
+}
+
+/// Локализация (Этап 4.8): '@key' в Text/Button резолвится по словарю
+/// assets/ui/loc/<lang>.yaml. Проход ДО сборки шрифтов/рантайма: шейпится
+/// уже переведённая строка. Нет ключа/словаря — WARN разово, ключ остаётся.
+fn resolve_loc(doc: &mut graphon_ui::UiDocument, lang: &str) {
+    let loc = load_loc_table(lang);
+    for el in &mut doc.elements {
+        for c in &mut el.components {
+            let text = match c {
+                graphon_ui::Component::Text(t) if t.value.starts_with('@') => Some(&mut t.value),
+                graphon_ui::Component::Button(b) if b.text.starts_with('@') => Some(&mut b.text),
+                _ => None,
+            };
+            if let Some(text) = text {
+                let key = text[1..].trim();
+                match loc.get(key) {
+                    Some(s) => *text = s.clone(),
+                    None => {
+                        log::warn!("локаль UI «{key}» (язык «{lang}») не найдена — оставлен ключ")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Рантайм из документа: шрифты (локаль уже применена вызывающим).
+fn build_runtime(doc: graphon_ui::UiDocument) -> graphon_ui::UiRuntime {
+    let fonts = collect_fonts(&doc);
+    graphon_ui::UiRuntime::new(doc, fonts)
+}
+
+/// Картинки Image/NineSlice (Этап 4.7): уникальные rel-пути из документа →
+/// декодинг PNG → слоты UI-атласа (до первой раскладки/bake).
+fn load_doc_images(runtime: &mut graphon_ui::UiRuntime) {
+    let mut image_rels: Vec<String> = Vec::new();
+    for el in &runtime.doc().elements {
+        for c in &el.components {
+            let rel = match c {
+                graphon_ui::Component::Image(im) if !im.texture.is_empty() => {
+                    Some(im.texture.as_str())
+                }
+                graphon_ui::Component::NineSlice(ns) if !ns.texture.is_empty() => {
+                    Some(ns.texture.as_str())
+                }
+                _ => None,
+            };
+            if let Some(rel) = rel {
+                if !image_rels.iter().any(|r| r == rel) {
+                    image_rels.push(rel.to_string());
+                }
+            }
+        }
+    }
+    for rel in image_rels {
+        match load_ui_image(&rel) {
+            Ok((rgba, w, h)) => {
+                if runtime.atlas_mut().image_slot(&rel, w, h, rgba).is_none() {
+                    log::warn!(
+                        "UI-картинка «{rel}» не влезла в атлас {size}²",
+                        size = graphon_ui::UiRuntime::ATLAS_SIZE
+                    );
+                }
+            }
+            Err(e) => log::warn!("UI-картинка «{rel}»: {e}"),
+        }
+    }
 }
 
 /// Собрать шрифты документа: уникальные ключи Text/Button → fontdb.

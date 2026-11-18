@@ -246,6 +246,8 @@ pub(crate) fn canvas_section_ui(
                     doc: picked,
                     order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
                     bindings: Vec::new(),
+                    space: Default::default(),
+                    world_size: Default::default(),
                 });
                 *dirty = true;
             }
@@ -266,6 +268,31 @@ pub(crate) fn canvas_section_ui(
                     *dirty = true;
                 }
             });
+            // Пространство (Этап 4.10): world — квад в мире (текстура-бейк,
+            // ввод рейкастом), размер — габарит квада в метрах.
+            let mut world = c.space == crate::scene::CanvasSpace::World;
+            if ui.checkbox(&mut world, "В мире").changed() {
+                c.space = if world {
+                    crate::scene::CanvasSpace::World
+                } else {
+                    crate::scene::CanvasSpace::Screen
+                };
+                *dirty = true;
+            }
+            if world {
+                ui.horizontal(|ui| {
+                    ui.label("Размер, м");
+                    for v in &mut c.world_size {
+                        if ui
+                            .add(egui::DragValue::new(v).speed(0.05).range(0.05..=100.0))
+                            .changed()
+                        {
+                            *dirty = true;
+                        }
+                    }
+                });
+                ui.small("квад на сущности: +Y квада — верх канваса");
+            }
             ui.small("события и свойства канваса адресуют эту сущность");
             // Data-binding (Этап 4.2): переменная графа → свойство элемента.
             // Синхронизатор пишет в Play после тиков; одна строка — одна

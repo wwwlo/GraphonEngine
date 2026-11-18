@@ -594,6 +594,7 @@ impl Renderer {
         let snapshot = RenderSnapshot {
             reset_history: false,
             ui: None,
+            ui_world: None,
             compute_graphs: Vec::new(),
             sky_graph: None,
             fn_graphs: Vec::new(),

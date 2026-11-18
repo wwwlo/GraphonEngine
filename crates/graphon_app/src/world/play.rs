@@ -37,6 +37,13 @@ impl World {
                 rt.tick_anims(dt);
             }
         }
+        // Мировой канвас (Этап 4.10): часы его анимаций — те же.
+        {
+            let mut uiw = self.ui_world.borrow_mut();
+            if let Some(w) = uiw.as_mut() {
+                w.runtime.tick_anims(dt);
+            }
+        }
         // Скелетные аниматоры (этап 13d): время клипов и фейдов. borrow:
         // animators и meshes — разные поля. События слоёв (31b) — в шину
         // кадра, в журнал панели и в шину скриптов (OnAnimEvent, 31c);
@@ -1642,6 +1649,44 @@ impl World {
                     name: name.to_string(),
                     sender: 0,
                     target,
+                    data,
+                });
+            }
+            // Мировой канвас (Этап 4.10): события его рантайма — с target =
+            // сущность-носитель (паритет экранного: «При событии» на ней
+            // ловит, чужие отсекают), путь — без префикса (документ один,
+            // имена не префиксуются).
+            let world_events: Vec<(u64, graphon_ui::UiEvent)> = {
+                let mut uiw = self.ui_world.borrow_mut();
+                uiw.as_mut()
+                    .map(|w| {
+                        let entity = w.entity;
+                        w.runtime
+                            .take_events()
+                            .into_iter()
+                            .map(|ev| (entity, ev))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            for (entity, ev) in world_events {
+                let name = match ev.kind {
+                    graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
+                    graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
+                    graphon_ui::UiEventKind::AnimEvent => graphon_behavior::EV_UI_ANIM_EVENT,
+                };
+                let mut data = std::collections::BTreeMap::new();
+                data.insert(
+                    "path".to_string(),
+                    crate::behavior_graph::BgValue::Str(ev.path),
+                );
+                if let Some(v) = ev.value {
+                    data.insert("value".to_string(), crate::behavior_graph::BgValue::Str(v));
+                }
+                bg_events.push(crate::behavior_graph::BgEvent {
+                    name: name.to_string(),
+                    sender: 0,
+                    target: entity,
                     data,
                 });
             }

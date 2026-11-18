@@ -1139,6 +1139,19 @@ pub enum UiInputMode {
     GameAndUi,
 }
 
+/// Размер текстуры мирового канваса, px (Этап 4.10). Фиксированный (вне
+/// ресайз-цепочки свопчейна) — viewport его рантайма: дизайн печётся в
+/// текстуру 1:1 по px, квад семплит UV 0..1.
+pub const UI_WORLD_SIZE: [f32; 2] = [2048.0, 1024.0];
+
+/// Мировой канвас (Этап 4.10): рантайм документа space=World + сущность-
+/// носитель (её world_transform ставит квад в сцену) и габарит квада, м.
+pub struct WorldCanvas {
+    pub entity: u64,
+    pub size: [f32; 2],
+    pub runtime: graphon_ui::UiRuntime,
+}
+
 /// Игровой мир: симуляция.
 pub struct World {
     /// Имя сцены (из файла/демо) — панель и заголовок редактора.
@@ -1618,6 +1631,10 @@ pub struct World {
     /// резолвит `@key` в Text/Button по словарю `assets/ui/loc/<ui_lang>.yaml`.
     pub ui_lang: String,
     pub ui: std::cell::RefCell<Option<graphon_ui::UiRuntime>>,
+    /// Мировой канвас (Этап 4.10): рантайм первого канваса с space=World
+    /// — печётся в отдельную текстуру (UI_WORLD_SIZE) и рисуется квадом
+    /// на сущности-носителе; ввод — рейкастом. None — мировых канвасов нет.
+    pub ui_world: std::cell::RefCell<Option<WorldCanvas>>,
     /// UI-источники мира (Этап 3): распарсенные документы по rel-путям —
     /// глобальный (ui_doc) и канвасы объектов (WorldObject.canvas).
     /// rebuild_ui собирает из них единый рантайм (мега-документ).

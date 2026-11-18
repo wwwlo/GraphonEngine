@@ -245,6 +245,17 @@ pub fn default_stages() -> Vec<Stage> {
             name: "particles",
             run: crate::passes::particles::run,
         },
+        // Мировой канвас (Этап 4.10): бейк документа в ui_world-текстуру,
+        // затем квад в сцену — после gi_apply, до volumetric_fog (паритет
+        // частиц: туман и стекло видят квад).
+        Stage {
+            name: "ui_world_bake",
+            run: crate::passes::ui::run_world,
+        },
+        Stage {
+            name: "ui_world_quad",
+            run: crate::passes::ui_world_quad::run,
+        },
         Stage {
             name: "volumetric_fog",
             run: crate::passes::volumetric_fog::run,

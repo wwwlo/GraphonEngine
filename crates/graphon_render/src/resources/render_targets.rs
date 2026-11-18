@@ -75,6 +75,10 @@ pub struct RenderTargets {
     /// Clear(TRANSPARENT) каждый кадр; финальный блит сэмплит как ui_tex
     /// (binding 3 bgl_blit) и блендит ДО egui-оверлея.
     pub ui_overlay: TextureView,
+    /// Мировой канвас (Этап 4.10): таргет бейка world-UI — фиксированного
+    /// размера 2048×1024 (вне ресайз-цепочки свопчейна), формат как у
+    /// ui_overlay; квад-пасс сэмплит её целиком (UV 0..1).
+    pub ui_world: TextureView,
     /// Маска SSR-промахов для BVH-фолбэка (фаза 5c).
     pub ssr_miss: TextureView,
     /// Мягкие тени Tiny Glade (фаза 5b): сырой марч и ping-pong истории.
@@ -426,6 +430,16 @@ impl RenderTargets {
         let overlay = make_at("egui overlay", TextureFormat::Bgra8UnormSrgb, full);
         // Игровой UI — тот же формат и размер (docs/ui.md).
         let ui_overlay = make_at("ui overlay", TextureFormat::Bgra8UnormSrgb, full);
+        // Мировой канвас (Этап 4.10): фиксированный размер — пересоздаётся
+        // вместе с группой RT (при ресайзе), следующий кадр перерисуется.
+        let ui_world = make_at(
+            "ui world",
+            TextureFormat::Bgra8UnormSrgb,
+            (
+                crate::passes::ui::UI_WORLD_TEX_WIDTH,
+                crate::passes::ui::UI_WORLD_TEX_HEIGHT,
+            ),
+        );
         readback_cell.borrow_mut().push((
             "pt display".into(),
             pt_display_tex.clone(),
@@ -656,6 +670,7 @@ impl RenderTargets {
             upscaled,
             overlay,
             ui_overlay,
+            ui_world,
             ssr_miss,
             shadow_vis,
             shadow_hist_a,

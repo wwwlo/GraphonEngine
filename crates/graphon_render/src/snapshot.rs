@@ -755,6 +755,14 @@ fn default_shadow_near_pad() -> f32 {
     DEFAULT_SHADOW_NEAR_PAD
 }
 
+/// Мировой канвас (Этап 4.10): кадр UI + трансформ/габарит квада.
+pub struct WorldUiSnapshot {
+    pub frame: graphon_ui::RenderFrame,
+    pub transform: Mat4,
+    /// Габарит квада (ширина, высота), м — масштаб local-пространства.
+    pub size: [f32; 2],
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -786,6 +794,10 @@ pub struct RenderSnapshot {
     /// Игровой UI (Этап 1, docs/ui.md): испечённый кадр из UiRuntime — None,
     /// когда документ не задан (пасс ui_overlay скипает).
     pub ui: Option<graphon_ui::RenderFrame>,
+    /// Мировой канвас (Этап 4.10): испечённый кадр + трансформ квада
+    /// (world_transform сущности-носителя) и его габарит, м. Пасс печёт
+    /// кадр в ui_world-текстуру, пасс-квад ставит её в сцену.
+    pub ui_world: Option<WorldUiSnapshot>,
     pub decals: Vec<DecalSnapshot>,
     pub sun: Option<DirectionalSnapshot>,
     pub ambient_sky: Vec3,

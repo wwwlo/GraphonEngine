@@ -1315,9 +1315,26 @@ impl ApplicationHandler for App {
         // Игровой UI (Этап 1, docs/ui.md): ввод Play — маршрутизация по
         // режиму мира. Редактор событие не съел; UI при mode Ui поглощает
         // попадания (игра их не получает), GameAndUi — оба получают.
-        if self.world.playing && self.world.ui.borrow().is_some() {
+        // Этап 4.10: мировой канвас получает ввод рейкастом — луч из камеры
+        // в плоскость квада; событие уходит в его рантайм в px документа.
+        let ui_any = self.world.ui.borrow().is_some()
+            || self.world.ui_world.borrow().is_some();
+        if self.world.playing && ui_any {
             match &event {
                 WindowEvent::CursorMoved { position, .. } => {
+                    let size = self
+                        .window
+                        .as_ref()
+                        .map(|w| (w.inner_size().width, w.inner_size().height))
+                        .unwrap_or((1, 1));
+                    if let Some((px, py)) = self
+                        .world
+                        .world_canvas_pointer((position.x as f32, position.y as f32), size)
+                    {
+                        if let Some(w) = self.world.ui_world.borrow_mut().as_mut() {
+                            w.runtime.on_mouse_move(px, py);
+                        }
+                    }
                     if let Some(ui) = self.world.ui.borrow_mut().as_mut() {
                         ui.on_mouse_move(position.x as f32, position.y as f32);
                     }
@@ -1331,15 +1348,38 @@ impl ApplicationHandler for App {
                         _ => u8::MAX,
                     };
                     if btn != u8::MAX {
+                        let (x, y) = self.cursor_pos.unwrap_or((0.0, 0.0));
+                        let size = self
+                            .window
+                            .as_ref()
+                            .map(|w| (w.inner_size().width, w.inner_size().height))
+                            .unwrap_or((1, 1));
+                        // Мировой канвас: хит = попадание в квад.
+                        let world_hit = self
+                            .world
+                            .world_canvas_pointer((x as f32, y as f32), size)
+                            .map(|(px, py)| {
+                                if let Some(w) = self.world.ui_world.borrow_mut().as_mut() {
+                                    w.runtime.on_mouse_button(btn, state.is_pressed(), px, py);
+                                }
+                                true
+                            })
+                            .unwrap_or(false);
                         if let (Some((x, y)), Some(ui)) =
                             (self.cursor_pos, self.world.ui.borrow_mut().as_mut())
                         {
                             let (x, y) = (x as f32, y as f32);
                             let hit = ui.hit_test(x, y);
                             ui.on_mouse_button(btn, state.is_pressed(), x, y);
-                            if self.world.ui_input_mode == crate::world::UiInputMode::Ui && hit {
+                            if self.world.ui_input_mode == crate::world::UiInputMode::Ui
+                                && (hit || world_hit)
+                            {
                                 return;
                             }
+                        } else if world_hit
+                            && self.world.ui_input_mode == crate::world::UiInputMode::Ui
+                        {
+                            return;
                         }
                     }
                 }

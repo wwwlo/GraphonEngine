@@ -747,6 +747,18 @@ impl World {
             // под RefCell, extract &self. Пустых документов нет: None —
             // пасс скипает.
             ui: self.ui.borrow_mut().as_mut().map(|rt| rt.bake()),
+            // Мировой канвас (Этап 4.10): bake его рантайма + трансформ
+            // квада из иерархии (квад — XY-1×1 в локальных координатах,
+            // габарит — масштабом в пассе).
+            ui_world: self.ui_world.borrow_mut().as_mut().and_then(|w| {
+                self.world_transform_of(w.entity).map(|t| {
+                    graphon_render::snapshot::WorldUiSnapshot {
+                        frame: w.runtime.bake(),
+                        transform: t,
+                        size: w.size,
+                    }
+                })
+            }),
             // Редакторская видимость: дро скрытых систем вырезается
             // (симуляция идёт — включение обратно мгновенное).
             particles: {
