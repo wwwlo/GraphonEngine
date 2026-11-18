@@ -15,21 +15,109 @@ use winit::keyboard::KeyCode;
 /// карты ввода (.geim) читает старые ноды (`action: jump`) без миграции.
 pub type GameAction = String;
 
-/// Привязка ввода из карты: физическая клавиша, кнопка мыши или шаг колеса.
-/// Сериализуются ПРОСТЫМИ строками (`KeyW`, `Space`, `MouseLeft`, `WheelUp`)
-/// — .geim правится руками; KeyCode/MouseButton кодируются через их serde
-/// из winit (фича `serde`), префикс `Mouse` не пересекается с именами
-/// KeyCode (у них нет вариантов `Mouse*`).
+/// Привязка ввода из карты: физическая клавиша, кнопка мыши, шаг колеса
+/// или геймпад (кнопка / аналоговая ось — стики и триггеры). Сериализуются
+/// ПРОСТЫМИ строками (`KeyW`, `Space`, `MouseLeft`, `WheelUp`, `PadSouth`,
+/// `PadAxisLeftStickX`) — .geim правится руками; KeyCode/MouseButton
+/// кодируются через их serde из winit (фича `serde`), префиксы `Mouse`/
+/// `Pad*` не пересекаются с именами KeyCode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Binding {
     Key(KeyCode),
     Mouse(MouseButton),
     WheelUp,
     WheelDown,
+    /// Кнопка геймпада (включая цифровой крестовину и триггеры как кнопки).
+    Pad(gilrs::Button),
+    /// Аналоговая ось геймпада: стики (X/Y отдельно) и триггеры как оси
+    /// (LeftZ/RightZ, нажатие ≈ +1). В действии — held по порогу 0.5,
+    /// в оси — аналоговый вклад (полный геймпад-инпут, волна 4.14).
+    PadAxis(gilrs::Axis),
+}
+
+/// Имена кнопок геймпада для токенов .geim (паритет Debug-имён gilrs).
+fn pad_button_name(b: gilrs::Button) -> Option<&'static str> {
+    Some(match b {
+        gilrs::Button::South => "South",
+        gilrs::Button::East => "East",
+        gilrs::Button::North => "North",
+        gilrs::Button::West => "West",
+        gilrs::Button::C => "C",
+        gilrs::Button::Z => "Z",
+        gilrs::Button::LeftTrigger => "LeftTrigger",
+        gilrs::Button::LeftTrigger2 => "LeftTrigger2",
+        gilrs::Button::RightTrigger => "RightTrigger",
+        gilrs::Button::RightTrigger2 => "RightTrigger2",
+        gilrs::Button::Select => "Select",
+        gilrs::Button::Start => "Start",
+        gilrs::Button::Mode => "Mode",
+        gilrs::Button::LeftThumb => "LeftThumb",
+        gilrs::Button::RightThumb => "RightThumb",
+        gilrs::Button::DPadUp => "DPadUp",
+        gilrs::Button::DPadDown => "DPadDown",
+        gilrs::Button::DPadLeft => "DPadLeft",
+        gilrs::Button::DPadRight => "DPadRight",
+        _ => return None,
+    })
+}
+
+fn pad_button_from_name(name: &str) -> Option<gilrs::Button> {
+    Some(match name {
+        "South" => gilrs::Button::South,
+        "East" => gilrs::Button::East,
+        "North" => gilrs::Button::North,
+        "West" => gilrs::Button::West,
+        "C" => gilrs::Button::C,
+        "Z" => gilrs::Button::Z,
+        "LeftTrigger" => gilrs::Button::LeftTrigger,
+        "LeftTrigger2" => gilrs::Button::LeftTrigger2,
+        "RightTrigger" => gilrs::Button::RightTrigger,
+        "RightTrigger2" => gilrs::Button::RightTrigger2,
+        "Select" => gilrs::Button::Select,
+        "Start" => gilrs::Button::Start,
+        "Mode" => gilrs::Button::Mode,
+        "LeftThumb" => gilrs::Button::LeftThumb,
+        "RightThumb" => gilrs::Button::RightThumb,
+        "DPadUp" => gilrs::Button::DPadUp,
+        "DPadDown" => gilrs::Button::DPadDown,
+        "DPadLeft" => gilrs::Button::DPadLeft,
+        "DPadRight" => gilrs::Button::DPadRight,
+        _ => return None,
+    })
+}
+
+/// Имена осей геймпада для токенов .geim.
+fn pad_axis_name(a: gilrs::Axis) -> Option<&'static str> {
+    Some(match a {
+        gilrs::Axis::LeftStickX => "LeftStickX",
+        gilrs::Axis::LeftStickY => "LeftStickY",
+        gilrs::Axis::LeftZ => "LeftZ",
+        gilrs::Axis::RightStickX => "RightStickX",
+        gilrs::Axis::RightStickY => "RightStickY",
+        gilrs::Axis::RightZ => "RightZ",
+        gilrs::Axis::DPadX => "DPadX",
+        gilrs::Axis::DPadY => "DPadY",
+        _ => return None,
+    })
+}
+
+fn pad_axis_from_name(name: &str) -> Option<gilrs::Axis> {
+    Some(match name {
+        "LeftStickX" => gilrs::Axis::LeftStickX,
+        "LeftStickY" => gilrs::Axis::LeftStickY,
+        "LeftZ" => gilrs::Axis::LeftZ,
+        "RightStickX" => gilrs::Axis::RightStickX,
+        "RightStickY" => gilrs::Axis::RightStickY,
+        "RightZ" => gilrs::Axis::RightZ,
+        "DPadX" => gilrs::Axis::DPadX,
+        "DPadY" => gilrs::Axis::DPadY,
+        _ => return None,
+    })
 }
 
 impl Binding {
-    /// Токен файла .geim: `KeyW` / `MouseLeft` / `WheelUp`.
+    /// Токен файла .geim: `KeyW` / `MouseLeft` / `WheelUp` / `PadSouth` /
+    /// `PadAxisLeftStickX`.
     fn token(&self) -> String {
         match self {
             Binding::Key(code) => serde_yaml_ng::to_string(code)
@@ -48,6 +136,12 @@ impl Binding {
             }
             Binding::WheelUp => "WheelUp".into(),
             Binding::WheelDown => "WheelDown".into(),
+            Binding::Pad(b) => pad_button_name(*b)
+                .map(|n| format!("Pad{n}"))
+                .unwrap_or_else(|| format!("Pad{:?}", b)),
+            Binding::PadAxis(a) => pad_axis_name(*a)
+                .map(|n| format!("PadAxis{n}"))
+                .unwrap_or_else(|| format!("PadAxis{:?}", a)),
         }
     }
 
@@ -56,6 +150,13 @@ impl Binding {
             "WheelUp" => return Some(Binding::WheelUp),
             "WheelDown" => return Some(Binding::WheelDown),
             _ => {}
+        }
+        // Порядок важен: «PadAxis…» начинается с «Pad».
+        if let Some(rest) = token.strip_prefix("PadAxis") {
+            return pad_axis_from_name(rest).map(Binding::PadAxis);
+        }
+        if let Some(rest) = token.strip_prefix("Pad") {
+            return pad_button_from_name(rest).map(Binding::Pad);
         }
         if let Some(rest) = token.strip_prefix("Mouse") {
             let btn = match rest {
@@ -103,6 +204,8 @@ impl Binding {
             },
             Binding::WheelUp => "Колесо ▲".into(),
             Binding::WheelDown => "Колесо ▼".into(),
+            Binding::Pad(b) => format!("Pad · {b:?}"),
+            Binding::PadAxis(a) => format!("PadAxis · {a:?}"),
         }
     }
 }
@@ -313,6 +416,47 @@ mod tests {
         );
         // Неизвестный токен — ошибка, не паника.
         assert!(serde_yaml_ng::from_str::<Vec<Binding>>("- NoSuchThing").is_err());
+    }
+
+    /// Геймпад-биндинги: кнопки и оси круг-трип по токенам .geim.
+    #[test]
+    fn pad_binding_strings() {
+        let yaml = serde_yaml_ng::to_string(&vec![
+            Binding::Pad(gilrs::Button::South),
+            Binding::Pad(gilrs::Button::RightTrigger2),
+            Binding::Pad(gilrs::Button::DPadUp),
+            Binding::PadAxis(gilrs::Axis::LeftStickX),
+            Binding::PadAxis(gilrs::Axis::LeftZ),
+        ])
+        .unwrap();
+        for tok in [
+            "- PadSouth",
+            "- PadRightTrigger2",
+            "- PadDPadUp",
+            "- PadAxisLeftStickX",
+            "- PadAxisLeftZ",
+        ] {
+            assert!(yaml.contains(tok), "{tok} в {yaml}");
+        }
+        let back: Vec<Binding> = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(
+            back,
+            vec![
+                Binding::Pad(gilrs::Button::South),
+                Binding::Pad(gilrs::Button::RightTrigger2),
+                Binding::Pad(gilrs::Button::DPadUp),
+                Binding::PadAxis(gilrs::Axis::LeftStickX),
+                Binding::PadAxis(gilrs::Axis::LeftZ),
+            ]
+        );
+        // Битые токены — ошибка.
+        assert!(serde_yaml_ng::from_str::<Vec<Binding>>("- PadNope").is_err());
+        assert!(serde_yaml_ng::from_str::<Vec<Binding>>("- PadAxisNope").is_err());
+        // «PadAxis» проверяется раньше «Pad» (префикс!) — токен оси парсится.
+        assert_eq!(
+            serde_yaml_ng::from_str::<Vec<Binding>>("- PadAxisLeftZ").unwrap(),
+            vec![Binding::PadAxis(gilrs::Axis::LeftZ)]
+        );
     }
 
     /// key() жив для предупреждения об unused в тестах выше.

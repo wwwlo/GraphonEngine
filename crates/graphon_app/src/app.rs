@@ -529,35 +529,54 @@ impl App {
                 look.0 += dx as f32;
                 look.1 += dy as f32;
             }
-            // Геймпад-навигация UI (Этап 4.9): gilrs-события кадра → UiNavKey,
-            // общий путь с клавиатурой (ui_nav_dispatch). Игра геймпад пока
-            // не читает — поглощение только в режиме Ui (как у клавиатуры).
+            // Геймпад (4.9 навигация UI + 4.14 геймплейный ввод): gilrs-
+            // события кадра → UI-навигация (общий путь с клавиатурой) и
+            // менеджеру ввода (карта .geim: Pad/PadAxis). Помпа без гейта
+            // на наличие UI — игра геймпад читает и без экранного канваса.
             // Оси копятся за кадр и применяются одним пакетом после событий:
-            // квантование + автоповтор — в PadStick (иначе дробный поток
-            // AxisChanged дёргал бы фокус на каждый тик).
-            if self.world.ui.borrow().is_some() {
-                let mut stick = (0.0f32, 0.0f32);
-                if let Some(g) = self.gilrs.as_mut() {
-                    // gilrs 0.11: next_event сам обновляет состояние —
-                    // отдельного update() у Gilrs нет.
-                    while let Some(ev) = g.next_event() {
-                        match ev.event {
-                            gilrs::EventType::ButtonPressed(b, _)
-                            | gilrs::EventType::ButtonRepeated(b, _) => {
-                                if let Some(nav) = pad_nav::pad_button_nav(b) {
-                                    ui_nav_dispatch(&mut self.world, nav);
-                                }
+            // квантование + автоповтор навигации — в PadStick (иначе дробный
+            // поток AxisChanged дёргал бы фокус на каждый тик).
+            let mut stick = (0.0f32, 0.0f32);
+            if let Some(g) = self.gilrs.as_mut() {
+                // gilrs 0.11: next_event сам обновляет состояние —
+                // отдельного update() у Gilrs нет.
+                while let Some(ev) = g.next_event() {
+                    match ev.event {
+                        gilrs::EventType::ButtonPressed(b, _)
+                        | gilrs::EventType::ButtonRepeated(b, _) => {
+                            if let Some(nav) = pad_nav::pad_button_nav(b) {
+                                ui_nav_dispatch(&mut self.world, nav);
                             }
-                            gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickX, v, _) => {
-                                stick.0 = v
-                            }
-                            gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickY, v, _) => {
-                                stick.1 = v
-                            }
-                            _ => {}
+                            self.input.manager.set_pad_button(b, true);
                         }
+                        gilrs::EventType::ButtonReleased(b, _) => {
+                            self.input.manager.set_pad_button(b, false);
+                        }
+                        // Аналоговые кнопки (триггеры XInput шлют значение
+                        // сюда) — как оси: PadAxisLeftZ/RightZ.
+                        gilrs::EventType::ButtonChanged(b, v, _) => {
+                            if let Some(a) = pad_nav::trigger_axis(b) {
+                                self.input.manager.set_pad_axis(a, v);
+                            }
+                        }
+                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickX, v, _) => {
+                            stick.0 = v
+                        }
+                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickY, v, _) => {
+                            stick.1 = v
+                        }
+                        gilrs::EventType::AxisChanged(a, v, _) => {
+                            self.input.manager.set_pad_axis(a, v);
+                        }
+                        // Отключение пада — снять залипшие кнопки/оси.
+                        gilrs::EventType::Disconnected => {
+                            self.input.manager.release_all();
+                        }
+                        _ => {}
                     }
                 }
+            }
+            if self.world.ui.borrow().is_some() {
                 if let Some(nav) = self.pad_stick.feed(stick.0, stick.1, now) {
                     ui_nav_dispatch(&mut self.world, nav);
                 }
@@ -1945,8 +1964,9 @@ fn ui_nav_dispatch(world: &mut World, nav: graphon_ui::UiNavKey) -> bool {
 /// Геймпад-навигация UI (Этап 4.9): gilrs → UiNavKey. Кнопки: DPad — стрелки,
 /// South (A/Cross) — Enter (подтвердить). Левый стик — 8-way: квантование
 /// по порогу 0.5 (доминантная ось), автоповтор своим таймером (у осей в
-/// gilrs повторов нет — ButtonRepeated только у кнопок). Полный геймпад-
-/// инпут (оси в InputState, триггеры, rumble) — отдельной задачей.
+/// gilrs повторов нет — ButtonRepeated только у кнопок). Геймплейный ввод
+/// (оси/триггеры в InputManager) — волна 4.14, помпа рядом в app.rs;
+/// rumble — отдельной задачей (выход на устройство в движке не заведён).
 mod pad_nav {
     use graphon_ui::UiNavKey;
     use std::time::{Duration, Instant};
@@ -1966,6 +1986,17 @@ mod pad_nav {
             gilrs::Button::DPadLeft => UiNavKey::ArrowLeft,
             gilrs::Button::DPadRight => UiNavKey::ArrowRight,
             gilrs::Button::South => UiNavKey::Enter,
+            _ => return None,
+        })
+    }
+
+    /// Аналоговая кнопка-триггер → соответствующая ось (XInput: значение
+    /// 0..1 летит в ButtonChanged, а не в AxisChanged — маппим на LeftZ/
+    /// RightZ, чтобы `PadAxisLeftZ` работал и с кнопочным вариантом).
+    pub(super) fn trigger_axis(b: gilrs::Button) -> Option<gilrs::Axis> {
+        Some(match b {
+            gilrs::Button::LeftTrigger2 => gilrs::Axis::LeftZ,
+            gilrs::Button::RightTrigger2 => gilrs::Axis::RightZ,
             _ => return None,
         })
     }
