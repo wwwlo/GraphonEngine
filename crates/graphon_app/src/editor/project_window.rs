@@ -703,6 +703,48 @@ fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
                     save(world);
                 }
             });
+
+            // Плеер (Б5): уходят в data/player.cfg при сборке (когда конфиг
+            // не дефолтный).
+            ui.separator();
+            ui.label("Плеер");
+            let mut p = world.project.build.player.clone();
+            let mut edited = false;
+            edited |= ui
+                .checkbox(&mut p.fullscreen, "Полный экран")
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label("Размер окна");
+                edited |= ui
+                    .add(egui::DragValue::new(&mut p.width).range(640..=8192))
+                    .changed();
+                ui.label("×");
+                edited |= ui
+                    .add(egui::DragValue::new(&mut p.height).range(480..=8192))
+                    .changed();
+            });
+            edited |= ui
+                .checkbox(&mut p.vsync, "Вертикальная синхронизация")
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label("Лимит FPS");
+                edited |= ui
+                    .add(egui::DragValue::new(&mut p.max_fps).range(0.0..=1000.0))
+                    .changed();
+                ui.small("0 — без лимита");
+            });
+            edited |= ui
+                .checkbox(&mut p.autosave_on_exit, "Автосейв при выходе")
+                .changed();
+            edited |= ui
+                .checkbox(&mut p.continue_last_save, "Продолжать с последнего сохранения")
+                .changed();
+            if edited {
+                world.project.build.player = p;
+                save(world);
+            }
+            ui.small("размер/лимит/сейвы — в data/player.cfg при сборке");
+
             ui.small("данные (runtime-форматы) + плеер; кнопки — в ленте «Файл»");
 
             // Статус и хвост лога. Guard не живёт дальше match — кнопкам
@@ -1204,6 +1246,10 @@ mod tests {
                     "Сборка",
                     "Папка",
                     "Версия",
+                    // Плеер (Б5) — поля player.cfg внутри «Сборки».
+                    "Плеер",
+                    "Полный экран",
+                    "Лимит FPS",
                     // Сохранения (Э4) — последняя секция; заголовок виден и
                     // в свёрнутом виде, содержимое открывает отдельный страж.
                     "Сохранения",

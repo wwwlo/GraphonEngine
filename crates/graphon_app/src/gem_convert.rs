@@ -1565,12 +1565,19 @@ pub fn load_via_gem(
 /// имена из источника недоступны). Ничего не нашлось — ошибка с понятным
 /// текстом (сборка битая: runtime не доехал).
 fn load_runtime_only_gem(meta_source: &Path, want: Option<&str>) -> Result<LoadedMesh, String> {
-    let meta = asset_ids::read_meta(meta_source).ok_or_else(|| {
-        format!(
-            "gem: {} — нет ни источника, ни .meta-сайдкара",
-            meta_source.display()
-        )
-    })?;
+    // uid source: uids.map (Б6) в билде, .meta-сайдкар — фолбэк (старые
+    // билды и dev-режим).
+    let uid = match asset_ids::global_uid_of(meta_source) {
+        Some(u) => u,
+        None => asset_ids::read_meta(meta_source)
+            .map(|m| m.uid)
+            .ok_or_else(|| {
+                format!(
+                    "gem: {} — нет ни источника, ни записи в uids.map",
+                    meta_source.display()
+                )
+            })?,
+    };
     // Кандидаты имён: само want, LOD-база, LOD0-член группы.
     let mut names: Vec<String> = Vec::new();
     if let Some(w) = want {
@@ -1583,14 +1590,14 @@ fn load_runtime_only_gem(meta_source: &Path, want: Option<&str>) -> Result<Loade
     names.sort();
     names.dedup();
     for n in &names {
-        let gem = runtime_gem_path(meta_source, meta.uid, n);
+        let gem = runtime_gem_path(meta_source, uid, n);
         if gem.is_file() {
             log::debug!("gem ← runtime {} (источника в билде нет)", gem.display());
             return load_gem_full(&gem);
         }
     }
     // want не задан / имена не подошли — первый .gem из runtime-папки.
-    let dir = runtime_dir(meta_source, meta.uid);
+    let dir = runtime_dir(meta_source, uid);
     if let Ok(read) = std::fs::read_dir(&dir) {
         let mut gems: Vec<PathBuf> = read
             .flatten()
@@ -1607,9 +1614,8 @@ fn load_runtime_only_gem(meta_source: &Path, want: Option<&str>) -> Result<Loade
         }
     }
     Err(format!(
-        "gem: {} — источника нет, runtime-.gem не найден (uid {:016x})",
+        "gem: {} — источника нет, runtime-.gem не найден (uid {uid:016x})",
         meta_source.display(),
-        meta.uid
     ))
 }
 

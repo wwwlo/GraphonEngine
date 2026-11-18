@@ -285,12 +285,33 @@ fn run_build(
     } else {
         "1.0".to_string()
     };
-    if let Err(e) = crate::build::package::package(&plan, project_path, openal, &out_dir, &version)
-    {
-        finish(mon, BuildStatus::Failed(e));
-        return;
-    }
+    let packaged = match crate::build::package::package(
+        &plan,
+        project_path,
+        openal,
+        &out_dir,
+        &version,
+        &project.build.player,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            finish(mon, BuildStatus::Failed(e));
+            return;
+        }
+    };
     push_log(mon, format!("данные: собраны в {}", out_dir.display()));
+    if let Some(d) = &packaged.delta {
+        push_log(
+            mon,
+            format!(
+                "дельта: {} новых, {} изменено, {} удалено → {}",
+                d.added,
+                d.changed,
+                d.removed.len(),
+                d.dir.display()
+            ),
+        );
+    }
 
     // Имя билда: проект, а не «player» — в manifest и имени exe.
     let game_exe = game_exe_name(&project.name);

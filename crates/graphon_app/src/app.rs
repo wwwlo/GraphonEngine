@@ -42,7 +42,8 @@ mod hotkeys;
 
 /// Конфиг плеера (Б5): data/player.cfg рядом с project.gproj. Fail-safe:
 /// файла нет/битый — дефолты (borderless fullscreen, vsync, без лимита FPS).
-/// Редактор его не пишет — руки/инсталлятор игры.
+/// Поля правятся в окне «Проект» → «Сборка» (project.gproj, BuildSettings),
+/// в билд файл кладёт package — когда конфиг не дефолтный.
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
 pub struct PlayerCfg {
     /// Полноэкранный (borderless) режим. Оконный — width/height ниже.
@@ -93,6 +94,14 @@ impl Default for PlayerCfg {
     }
 }
 
+impl PlayerCfg {
+    /// Все поля по умолчанию — project.gproj не пишет player-секцию,
+    /// package не кладёт player.cfg в билд.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Чтение player.cfg из CWD (плеер перешёл в data/ до вызова).
 fn load_player_cfg() -> PlayerCfg {
     match std::fs::read_to_string("player.cfg") {
@@ -129,6 +138,27 @@ pub fn run(mode: Mode) {
 pub fn resolve_data_root(exe_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let data = exe_dir.join("data");
     data.is_dir().then_some(data)
+}
+
+/// Иконка окна и exe (Б5): assets/player_icon.ico. Кадр вшит в бинарь
+/// (include_bytes) — окну не нужен файл на диске; тот же файл линкует
+/// winres в ресурсы exe (build.rs). Генератор дефолта — bin/icon_gen.rs,
+/// автор может подложить свой .ico тем же путём.
+const WINDOW_ICON_ICO: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/player_icon.ico"));
+
+/// Иконка окна (декод .ico → RGBA один раз за процесс; None — битый файл,
+/// окно живёт с системной). Применяется к атрибутам окна редактора и плеера.
+fn window_icon() -> Option<winit::window::Icon> {
+    static ICON: std::sync::OnceLock<Option<winit::window::Icon>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let img = image::load_from_memory(WINDOW_ICON_ICO)
+            .ok()?
+            .to_rgba8();
+        let (w, h) = (img.width(), img.height());
+        winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+    })
+    .clone()
 }
 
 // Стартовый размер окна — WindowPrefs::default в editor_settings.rs
@@ -1194,7 +1224,8 @@ impl ApplicationHandler for App {
         let win_size = self.settings.window.size;
         let mut attrs = Window::default_attributes()
             .with_title(self.title_string(false))
-            .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]));
+            .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]))
+            .with_window_icon(window_icon());
         if self.mode == Mode::Player {
             attrs = if self.player_cfg.fullscreen {
                 attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
@@ -2022,6 +2053,15 @@ mod tests {
         .unwrap();
         assert!(cfg.autosave_on_exit);
         assert!(cfg.continue_last_save);
+    }
+
+    /// Б5: вшитая иконка окна декодируется (в репозитории лежит рабочий
+    /// .ico — иначе окно молча остаётся с системной иконкой).
+    #[test]
+    fn window_icon_bytes_decode() {
+        let img = image::load_from_memory(WINDOW_ICON_ICO).expect("иконка декодируется");
+        assert_eq!((img.width(), img.height()), (256, 256));
+        assert!(window_icon().is_some(), "winit Icon собирается");
     }
 }
 

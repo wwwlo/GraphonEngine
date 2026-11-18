@@ -431,7 +431,6 @@ pub(crate) mod tests {
         let mut p = ProjectSettings::default();
         p.scenes.push(ges(0, "scenes/main.ges"));
         let plan = collect(&p, &t.assets()).expect("collect");
-
         assert!(
             plan.warnings.is_empty(),
             "предупреждений быть не должно: {:?}",
@@ -474,6 +473,33 @@ pub(crate) mod tests {
         for e in &plan.entries {
             assert!(e.src.is_file(), "src на диске: {}", e.src.display());
         }
+    }
+
+    /// Б6: нода «Загрузить сцену» — сцена из параметра .geb попадает в
+    /// билд (RefsIndex эвристика строк собирает rel-путь .ges).
+    #[test]
+    fn load_scene_reference_pulls_scene() {
+        let t = golden_tree("loadscene");
+        std::fs::write(
+            t.assets().join("behaviors/step.geb"),
+            "nodes:\n  - kind: load-scene\n    params:\n      scene: scenes/next.ges\n",
+        )
+        .unwrap();
+        std::fs::write(
+            t.assets().join("scenes/next.ges"),
+            "scene:\n  version: 1\n  name: next\nnodes: []\n",
+        )
+        .unwrap();
+        write_meta(&t.assets().join("scenes"), "next.ges", 200);
+        let mut p = ProjectSettings::default();
+        p.scenes.push(ges(0, "scenes/main.ges"));
+        let plan = collect(&p, &t.assets()).expect("collect");
+        assert!(
+            plan.contains_dst("scenes/next.ges"),
+            "сцена из «Загрузить сцену» в билде: {:?}",
+            plan.scenes
+        );
+        assert!(plan.contains_dst("scenes/next.ges.meta"));
     }
 
     /// Б2: пустой список сцен без стартовой — ошибка с подсказкой, куда

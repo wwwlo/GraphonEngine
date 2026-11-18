@@ -862,12 +862,17 @@ pub fn load_texture_at(
             .map(|(rgba, w, h)| (rgba, w, h, Vec::new()));
     }
     // Б1 (билд): source не входит в data/ — читаем готовый .gtex из
-    // .runtimes по .meta-сайдкару (сборщик кладёт оба рядом).
+    // .runtimes; uid — uids.map (Б6), фолбэк — .meta-сайдкар (старые билды).
     if !resolved.is_file() {
-        let meta = asset_ids::read_meta(resolved).ok_or_else(|| {
-            format!("{resolved:?}: нет ни источника, ни .meta-сайдкара")
-        })?;
-        let gtex = runtime_gtex_path(resolved, meta.uid);
+        let uid = match asset_ids::global_uid_of(resolved) {
+            Some(u) => u,
+            None => asset_ids::read_meta(resolved)
+                .map(|m| m.uid)
+                .ok_or_else(|| {
+                    format!("{resolved:?}: нет ни источника, ни записи в uids.map")
+                })?,
+        };
+        let gtex = runtime_gtex_path(resolved, uid);
         let image = tex_codec::read_gtex(&gtex)
             .ok_or_else(|| format!("{gtex:?}: битый/отсутствующий .gtex (источника в билде нет)"))?;
         return Ok(decode_for_library(&image));

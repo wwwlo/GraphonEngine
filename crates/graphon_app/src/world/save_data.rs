@@ -525,6 +525,37 @@ impl World {
         Ok(())
     }
 
+    /// «Загрузить сцену» (Б6): смена контента мира нодой .geb в Play.
+    /// Механика — как у apply_save: replace_with_scene + заново старт
+    /// Play (рантайм снесён заменой контента — физика/графы/UI
+    /// пересобираются из новых пулов). Путь сцены редактора сохраняется:
+    /// Stop возвращает редакторскую сцену (снапшот Stop не трогается),
+    /// Ctrl+S после Stop не должен писать в файл ноды.
+    pub fn load_play_scene(&mut self, rel: &str) {
+        let path = crate::gltf::resolve_asset_path(rel);
+        let path = path.to_string_lossy().to_string();
+        match crate::scene::SceneData::load(&path, &self.assets) {
+            Ok(scene) => {
+                let was_playing = self.playing;
+                let paused = self.paused;
+                let scene_path = std::mem::take(&mut self.scene_path);
+                let scene_name = std::mem::take(&mut self.scene_name);
+                self.replace_with_scene(&scene);
+                self.scene_path = scene_path;
+                self.scene_name = scene_name;
+                self.paused = paused;
+                if was_playing {
+                    self.start_play();
+                }
+                log::info!(
+                    "сцена «{rel}» загружена нодой «Загрузить сцену» ({} объектов)",
+                    self.instances.len()
+                );
+            }
+            Err(e) => log::warn!("«Загрузить сцену» {rel}: {e}"),
+        }
+    }
+
     /// Наложение рантаймов скриптов сейва на живой Play (вынесено из
     /// apply_save: тестируется отдельно от пересборки контента). Инстанс
     /// ищется по (сущность, uid графа); отсутствующий — создаётся, если
@@ -1178,5 +1209,41 @@ mod tests {
             .get_property("hp.text.value")
             .unwrap();
         assert_eq!(got, UiValue::Str("42".into()), "мутация UI восстановлена");
+    }
+
+    /// Б6: «Загрузить сцену» в Play — контент заменён и Play продолжается
+    /// (пересбор рантайма из новых пулов); путь/имя редакторской сцены
+    /// сохранены. Снимок держит сессия (EditorSession.play_snapshot) — в
+    /// тесте роль сессии делает w.snapshot()/restore: Stop возвращает
+    /// редакторскую сцену.
+    #[test]
+    fn load_play_scene_swaps_content_in_play_and_stop_restores() {
+        let mut w = World::from_scene(&SceneData::demo());
+        w.scene_path = "assets/scenes/demo.ges".into();
+        w.scene_name = "Демо".into();
+        let snap = w.snapshot();
+        w.start_play();
+        let before = w.instances.len();
+        assert!(before > 0, "демо-сцена даёт объекты");
+
+        // «Уровень 2» — пустая сцена: замена видна по пустому контенту.
+        let tmp = std::env::temp_dir().join(format!(
+            "graphon_load_scene_swap_{}.ges",
+            std::process::id()
+        ));
+        SceneData::empty()
+            .save_ges(tmp.to_str().unwrap(), None)
+            .unwrap();
+
+        w.load_play_scene(tmp.to_str().unwrap());
+        assert!(w.playing, "Play продолжается после смены сцены");
+        assert!(w.instances.is_empty(), "контент заменён");
+        assert_eq!(w.scene_path, "assets/scenes/demo.ges", "путь сохранён");
+        assert_eq!(w.scene_name, "Демо");
+
+        w.stop_play();
+        w.restore(snap);
+        assert_eq!(w.instances.len(), before, "снимок сессии вернул сцену");
+        let _ = std::fs::remove_file(&tmp);
     }
 }

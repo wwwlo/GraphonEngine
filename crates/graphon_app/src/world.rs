@@ -1209,6 +1209,9 @@ pub struct World {
     pub save_requests: Vec<String>,
     /// Запрос «Загрузить игру» (Э2 сейвы): один на тик, последний выигрывает.
     pub load_request: Option<String>,
+    /// Запрос «Загрузить сцену» (Б6): rel-путь .ges; применяется после
+    /// сейвов — замена контента мира + заново старт Play.
+    pub scene_load_request: Option<String>,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -2382,6 +2385,12 @@ impl crate::behavior_graph::BgHost for World {
     fn load_game_request(&mut self, slot: &str) {
         self.load_request = Some(slot.to_string());
     }
+
+    /// Сцены (Б6): нода «Загрузить сцену» — последний запрос тика
+    /// выигрывает; применяется в конце play_bg_tick после сейвов.
+    fn load_scene_request(&mut self, scene: &str) {
+        self.scene_load_request = Some(scene.to_string());
+    }
 }
 
 /// Резолвер сигнатур .geb: путь ассета → объявленные входы/выходы.
@@ -2518,17 +2527,24 @@ impl World {
     /// Мир по умолчанию: реестр ассетов + сцена из файла (`GRAPHON_SCENE`
     /// или assets/scenes/demo.ges); при ошибке — встроенная демо-сцена.
     pub fn new() -> Self {
-        let assets = crate::asset_ids::AssetRegistry::scan(std::path::Path::new(
-            crate::asset_ids::ASSETS_ROOT,
-        ));
-        // Ассет-база (этап 15a): отпечатки ассетов + изменившиеся со
-        // прошлого запуска (внешние правки на диске). Загрузка сцены ниже
-        // читает файлы с диска — контент и так свежий; stale здесь —
-        // диагностика и работа для runtime-конверсий (.blend переконвертируется
-        // лениво при загрузке, см. blend::ensure_glb).
-        let asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
-            crate::asset_ids::ASSETS_ROOT,
-        ));
+        // uids.map (Б6): карта плеера — реестр одним файлом, скан с
+        // backfill .meta не нужен (read-only установка, писать в билд
+        // нельзя). Битая карта — фолбэк на скан (редактор так живёт
+        // всегда: в репозитории uids.map нет).
+        let (assets, asset_db) = match std::fs::read_to_string("uids.map") {
+            Ok(text) => match crate::asset_ids::AssetRegistry::from_uids(&text) {
+                Ok(reg) => {
+                    log::info!("uids.map: {} ассетов", reg.len());
+                    crate::asset_ids::set_global_uids(reg.clone());
+                    (reg, crate::asset_db::AssetDatabase::default())
+                }
+                Err(e) => {
+                    log::warn!("uids.map бит ({e}) — скан с backfill .meta");
+                    Self::scan_asset_bases()
+                }
+            },
+            Err(_) => Self::scan_asset_bases(),
+        };
         if !asset_db.stale.is_empty() {
             log::info!(
                 "ассетов изменилось со прошлого запуска: {}",
@@ -2572,6 +2588,22 @@ impl World {
         world.apply_sg_pass_env();
         world.apply_sg_compute_env();
         world
+    }
+
+    /// Скан ассет-баз редактора (реестр + база отпечатков, с backfill .meta).
+    fn scan_asset_bases() -> (AssetRegistry, crate::asset_db::AssetDatabase) {
+        let assets = crate::asset_ids::AssetRegistry::scan(std::path::Path::new(
+            crate::asset_ids::ASSETS_ROOT,
+        ));
+        // Ассет-база (этап 15a): отпечатки ассетов + изменившиеся со
+        // прошлого запуска (внешние правки на диске). Загрузка сцены ниже
+        // читает файлы с диска — контент и так свежий; stale здесь —
+        // диагностика и работа для runtime-конверсий (.blend переконвертируется
+        // лениво при загрузке, см. blend::ensure_glb).
+        let asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
+            crate::asset_ids::ASSETS_ROOT,
+        ));
+        (assets, asset_db)
     }
 
     /// Загрузка начальной сцены по пути; при ошибке — встроенная демо и

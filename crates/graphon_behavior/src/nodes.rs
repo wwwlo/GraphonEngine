@@ -968,6 +968,45 @@ impl BgNodeDef for LoadGame {
     }
 }
 
+/// Загрузить сцену (Б6 build-pipeline): запрос на замену контента мира
+/// другой сценой; хост применяет в конце тика — замена контента и заново
+/// старт Play, «далее» исполняется ещё на СТАРОМ состоянии (как у
+/// «Загрузить игру»). rel-путь .ges от assets/ — сборщик кладёт сцену в
+/// билд через ссылки .geb (RefsIndex).
+pub struct LoadScene;
+
+impl BgNodeDef for LoadScene {
+    fn kind_id(&self) -> &'static str {
+        "load-scene"
+    }
+    fn title(&self) -> &'static str {
+        "Загрузить сцену"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "scene",
+            BgParamType::Str,
+            BgParamDefault::Str(""),
+        )
+        .with_label("сцена")
+        .with_hint("rel-путь .ges от assets/")];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        cx.host.load_scene_request(node.param_str("scene"));
+        cx.next();
+    }
+}
+
 // ─── Данные ──────────────────────────────────────────────────────────────
 
 /// Константа-число.
@@ -2074,6 +2113,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(SendEvent),
         Arc::new(SaveGame),
         Arc::new(LoadGame),
+        Arc::new(LoadScene),
         // Данные
         Arc::new(ConstantScalar),
         Arc::new(ConstantBool),

@@ -1729,6 +1729,11 @@ impl World {
                 Err(e) => log::warn!("загрузка сейва «{slot}»: {e}"),
             }
         }
+        // Сцены (Б6): «Загрузить сцену» — последней (перезаписывает всё
+        // вышесказанное новой сценой; apply_save уже отработал на старой).
+        if let Some(rel) = std::mem::take(&mut self.scene_load_request) {
+            self.load_play_scene(&rel);
+        }
     }
 
     // ─── API скриптов (этап 23b): мутации из behavior_graph::tick ──────────

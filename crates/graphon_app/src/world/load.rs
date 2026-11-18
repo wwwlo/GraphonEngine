@@ -411,6 +411,7 @@ impl World {
             pad_rumble_requests: Vec::new(),
             save_requests: Vec::new(),
             load_request: None,
+            scene_load_request: None,
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),

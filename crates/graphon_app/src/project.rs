@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::app::PlayerCfg;
 use crate::scene::GesRef;
 
 /// Имя файла проекта в корне репозитория (рядом с assets/).
@@ -94,6 +95,10 @@ pub struct BuildSettings {
     /// Версия билда: уходит в build manifest и (Б5) ресурсы exe.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
+    /// Конфиг плеера: package кладёт его в билд как data/player.cfg,
+    /// когда хоть одно поле не дефолтное (Б5).
+    #[serde(default, skip_serializing_if = "PlayerCfg::is_default")]
+    pub player: PlayerCfg,
 }
 
 impl Default for BuildSettings {
@@ -101,13 +106,14 @@ impl Default for BuildSettings {
         Self {
             output_dir: String::new(),
             version: String::new(),
+            player: PlayerCfg::default(),
         }
     }
 }
 
 impl BuildSettings {
     pub fn is_default(v: &Self) -> bool {
-        v.output_dir.is_empty() && v.version.is_empty()
+        v.output_dir.is_empty() && v.version.is_empty() && v.player.is_default()
     }
 
     /// Папка сборки: настройка или дефолт.
@@ -513,6 +519,17 @@ mod tests {
         // Матрица/слои дефолта читаются обратно без полей.
         let parsed = ProjectSettings::from_gproj_str(&text).unwrap();
         assert_eq!(parsed, ProjectSettings::default());
+        // Б5: player-секция дефолта не пишется; не-дефолтная — round-trip.
+        let mut p = ProjectSettings::default();
+        p.build.player.autosave_on_exit = true;
+        let text = p.to_gproj_string().unwrap();
+        assert!(
+            text.contains("autosave_on_exit: true"),
+            "player-секция пишется: {text}"
+        );
+        let parsed = ProjectSettings::from_gproj_str(&text).unwrap();
+        assert!(parsed.build.player.autosave_on_exit);
+        assert!(!parsed.build.player.continue_last_save);
     }
 
     /// Отсутствующий файл — дефолтный проект без ошибки.

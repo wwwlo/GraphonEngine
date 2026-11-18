@@ -1639,3 +1639,29 @@ fn entity_var_nodes_read_and_write_through_host() {
         "чужая сущность через «у кого»"
     );
 }
+
+/// Б6: нода «Загрузить сцену» — запрос хосту с rel-путём сцены.
+#[test]
+fn load_scene_node_records_request() {
+    let plan = plan_of(
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(
+                2,
+                "load-scene",
+                20.0,
+                0.0,
+                &[("scene", BgParamValue::Str("scenes/level2.ges".into()))],
+            ),
+        ],
+        vec![e(1, 0, 2, 0)],
+    );
+    let mut host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(
+        host.scene_requests,
+        vec!["scenes/level2.ges".to_string()],
+        "запрос дошёл до хоста"
+    );
+}

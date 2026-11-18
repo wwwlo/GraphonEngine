@@ -122,6 +122,8 @@ pub struct FakeHost {
     /// Число заспавненных fx (трейсер/вспышка) и декалей.
     pub fx: usize,
     pub decals: usize,
+    /// Запросы «Загрузить сцену» (load-scene, Б6).
+    pub scene_requests: Vec<String>,
     /// Журнал вызовов: «шаг», «тег+», «звук:буфер», «аним:клип» и т.п.
     pub journal: Vec<String>,
 }
@@ -139,6 +141,7 @@ impl Default for FakeHost {
             plans: std::collections::HashMap::new(),
             fx: 0,
             decals: 0,
+            scene_requests: Vec::new(),
             journal: Vec::new(),
         }
     }
@@ -151,6 +154,9 @@ impl FakeHost {
 }
 
 impl BgHost for FakeHost {
+    fn load_scene_request(&mut self, scene: &str) {
+        self.scene_requests.push(scene.to_string());
+    }
     fn post_event(&mut self, ev: BgEvent) {
         self.posted.push(ev);
     }

@@ -597,9 +597,9 @@
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Отсутствующий source без runtime (.meta-сайдкара и .gem) — внятная
+    /// Отсутствующий source без runtime (uids.map-записи и .gem) — внятная
     /// ошибка, а не паника. Б1: сам source в билге может отсутствовать —
-    /// тогда нужны .meta + runtime-.gem (см. runtime_only_gem_loads_without_source).
+    /// тогда нужны uids.map + runtime-.gem (см. runtime_only_gem_loads_without_source).
     #[test]
     fn missing_source_is_error() {
         let err = load_via_gem(
@@ -609,7 +609,7 @@
         )
         .unwrap_err();
         assert!(err.contains("источника"), "{err}");
-        assert!(err.contains("meta"), "{err}");
+        assert!(err.contains("uids.map"), "{err}");
     }
 
     /// П2: mtime/размер разъехались (переписали тем же контентом позже) —
@@ -2126,11 +2126,11 @@
         let first = load_via_gem(&source, &source, None).expect("первый из папки");
         assert_eq!(first.cpu.vertices.len(), 3);
 
-        // Без .meta — понятная ошибка (битая сборка).
+        // Без uids.map-записи — понятная ошибка (битая сборка).
         let orphan = dir.join("orphan.glb");
         std::fs::write(&orphan, b"stub").unwrap();
         std::fs::remove_file(&orphan).unwrap();
         let err = load_via_gem(&orphan, &orphan, Some("X")).unwrap_err();
-        assert!(err.contains("meta"), "{err}");
+        assert!(err.contains("uids.map"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }

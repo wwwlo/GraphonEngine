@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -901,7 +902,41 @@ pub fn set_tex_runtime(file: &Path, hash: u64, settings_fp: u64, version: u64) -
 /// и записать новый. None — файл исчез/запись не удалась (не фатально:
 /// ассет живёт по пути, uid просто не выдаётся).
 pub fn ensure_uid(file: &Path, kind: MetaKind) -> Option<u64> {
+    // uids.map (Б6): в плеере uid известен из карты — .meta в билде нет,
+    // и ничего на диске писать нельзя (read-only установка).
+    if let Some(uid) = global_uid_of(file) {
+        return Some(uid);
+    }
     refresh_meta(file, kind).map(|r| r.record.uid)
+}
+
+// ─── uids.map (Б6): реестр плеера одним файлом ─────────────────────────────
+
+/// Глобальная карта плеера: заполняется один раз при старте из
+/// `data/uids.map` (см. World::new). В редакторе пустая — все пути идут
+/// через .meta-скан, как раньше.
+static GLOBAL_UIDS: OnceLock<AssetRegistry> = OnceLock::new();
+
+/// Установить глобальную карту плеера (идемпотентно — первый вызов живёт).
+pub fn set_global_uids(reg: AssetRegistry) {
+    let _ = GLOBAL_UIDS.set(reg);
+}
+
+/// uid по полному/относительному пути из глобальной карты (None — карты
+/// нет или пути в ней нет).
+pub fn global_uid_of(path: &Path) -> Option<u64> {
+    let reg = GLOBAL_UIDS.get()?;
+    reg.uid_of(&rel_from_path(path))
+}
+
+/// Путь → rel относительно assets/ (нормализация «\» → «/», срез
+/// «.../assets/» или «assets/»).
+fn rel_from_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if let Some(i) = s.find("/assets/") {
+        return s[i + "/assets/".len()..].to_string();
+    }
+    s.strip_prefix("assets/").unwrap_or(&s).to_string()
 }
 
 /// Реестр uid ↔ путь (относительно корня ассетов, с «/»).
@@ -971,6 +1006,27 @@ impl AssetRegistry {
     /// Путь ассета по uid (None — не найден).
     pub fn path_of(&self, uid: u64) -> Option<&str> {
         self.by_uid.get(&uid).map(String::as_str)
+    }
+
+    /// Реестр из uids.map плеера (Б6): YAML со списком {rel, uid}.
+    /// Err — битый YAML (вызывающий решает фолбэк: скан с backfill).
+    pub fn from_uids(yaml: &str) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            rel: String,
+            uid: u64,
+        }
+        #[derive(serde::Deserialize)]
+        struct File {
+            entries: Vec<Row>,
+        }
+        let f: File = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
+        let mut reg = Self::default();
+        for r in f.entries {
+            reg.by_uid.insert(r.uid, r.rel.clone());
+            reg.by_path.insert(r.rel, r.uid);
+        }
+        Ok(reg)
     }
 
     /// uid ассета по пути относительно корня (None — не найден).

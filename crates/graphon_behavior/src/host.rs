@@ -561,4 +561,10 @@ pub trait BgHost {
     /// Запрос ноды «Загрузить игру»: хост применяет слот в конце тика.
     /// Default — no-op.
     fn load_game_request(&mut self, _slot: &str) {}
+
+    // ─── Сцены (Б6 build-pipeline) ────────────────────────────────────────
+
+    /// Запрос ноды «Загрузить сцену»: хост меняет сцену в конце тика
+    /// (замена контента + заново старт Play). Default — no-op.
+    fn load_scene_request(&mut self, _scene: &str) {}
 }

@@ -18,9 +18,9 @@ exr = "1.73"
 # Геймпад-навигация UI (Этап 4.9): gilrs → UiNavKey. Полный инпут-стек
 # (оси в InputState, триггеры, rumble) — отдельной задачей.
 gilrs = "0.11"
-# Декод .hdr (Radiance RGBE) для неба: default-features off — только кодек
-# hdr; сам image уже в дереве через exr, новых зависимостей не добавляет.
-image = { version = "0.25", default-features = false, features = ["hdr"] }
+# Декод .hdr (Radiance RGBE) для неба + иконка окна (Б5): png/ico — декод
+# assets/player_icon.ico (png-кадр внутри ico; крейт png уже в дереве).
+image = { version = "0.25", default-features = false, features = ["hdr", "png", "ico"] }
 glam = "0.33.8"
 gltf = "1.4.1"
 graphon_gfx = { version = "0.1.0", path = "../graphon_gfx" }
