@@ -59,6 +59,14 @@ pub struct PlayerCfg {
     /// Лимит кадров/с (0 — без лимита, темп держит vsync).
     #[serde(default)]
     pub max_fps: f32,
+    /// Автосейв слота «autosave» при выходе (Э4 сейвов): Esc и закрытие
+    /// окна пишут `saves/autosave.gesave`.
+    #[serde(default)]
+    pub autosave_on_exit: bool,
+    /// Продолжить с последнего сейва saves/ (свежайший по mtime) вместо
+    /// чистого старта стартовой сцены (Э4 сейвов).
+    #[serde(default)]
+    pub continue_last_save: bool,
 }
 
 fn default_true() -> bool {
@@ -79,6 +87,8 @@ impl Default for PlayerCfg {
             height: default_h(),
             vsync: true,
             max_fps: 0.0,
+            autosave_on_exit: false,
+            continue_last_save: false,
         }
     }
 }
@@ -415,6 +425,20 @@ impl App {
         };
         let mark = if dirty { " ●" } else { "" };
         format!("GraphonEngine · {scene}{mark} · {build}")
+    }
+
+    /// Автосейв плеера при выходе (Э4 сейвов): слот «autosave» в
+    /// data/saves/ (CWD плеера). Только Player + cfg + живой Play —
+    /// редактор не пишет сейвы, павший кадр — тоже (нет пути выхода).
+    fn player_autosave(&mut self) {
+        if self.mode != Mode::Player || !self.player_cfg.autosave_on_exit || !self.world.playing {
+            return;
+        }
+        let path = World::save_slot_path("autosave");
+        match self.world.save_to_file(&path, "autosave") {
+            Ok(()) => log::info!("плеер: автосейв: {}", path.display()),
+            Err(e) => log::warn!("плеер: автосейв: {e}"),
+        }
     }
 
     /// Консервация настроек редактора при закрытии: собираем текущее
@@ -1333,6 +1357,24 @@ impl ApplicationHandler for App {
             // Игра сразу: курсор захватывает автозахват Play в frame()
             // первым же кадром. egui-слоёв нет.
             self.world.start_play();
+            // «Продолжить» (Э4 сейвов): свежайший слот поверх свежего старта —
+            // apply_save в активном Play пересобирает рантайм и накладывает
+            // все секции. Не загрузился — остаёмся на чистом старте.
+            if self.player_cfg.continue_last_save {
+                match World::latest_save().map(|p| {
+                    let loaded = crate::world::SaveFile::load(&p);
+                    (p, loaded)
+                }) {
+                    Some((path, Ok(save))) => match self.world.apply_save(&save) {
+                        Ok(()) => log::info!("плеер: продолжение «{}»", path.display()),
+                        Err(e) => log::warn!("плеер: сейв {}: {e} — чистый старт", path.display()),
+                    },
+                    Some((path, Err(e))) => {
+                        log::warn!("плеер: сейв {}: {e} — чистый старт", path.display())
+                    }
+                    None => log::info!("плеер: сейвов нет — чистый старт"),
+                }
+            }
             log::info!("плеер: вход в Play");
         }
         self.window = Some(window);
@@ -1447,6 +1489,7 @@ impl ApplicationHandler for App {
                 }
                 // Финальное сохранение настроек (этап 27): окно ещё живо —
                 // размер/позиция снимаются отсюда, а не из троттлинга.
+                self.player_autosave();
                 self.sync_settings();
                 self.render = None; // Drop отправит Exit и дождётся потока
                 event_loop.exit();
@@ -1487,6 +1530,7 @@ impl ApplicationHandler for App {
                     && pressed
                     && key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
                 {
+                    self.player_autosave();
                     self.render = None; // Drop отправит Exit и дождётся потока
                     event_loop.exit();
                     return;
@@ -1963,6 +2007,21 @@ mod tests {
             Some(tmp.join("data").as_path())
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Э4 сейвов: новые поля player.cfg выключены по умолчанию и читаются
+    /// из YAML (старые конфиги без секций не ломаются).
+    #[test]
+    fn player_cfg_save_fields_default_off_and_parse() {
+        let cfg: PlayerCfg = serde_yaml_ng::from_str("fullscreen: true\nvsync: true\n").unwrap();
+        assert!(!cfg.autosave_on_exit);
+        assert!(!cfg.continue_last_save);
+        let cfg: PlayerCfg = serde_yaml_ng::from_str(
+            "autosave_on_exit: true\ncontinue_last_save: true\n",
+        )
+        .unwrap();
+        assert!(cfg.autosave_on_exit);
+        assert!(cfg.continue_last_save);
     }
 }
 

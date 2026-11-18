@@ -436,6 +436,43 @@ impl World {
         self.capture_save(name)?.save_to_file(path)
     }
 
+    /// Путь слота сейва (секция «Сохранения» редактора, плеер) —
+    /// `saves/<слот>.gesave` под CWD.
+    pub fn save_slot_path(slot: &str) -> std::path::PathBuf {
+        save_slot_path(slot)
+    }
+
+    /// Список слотов сейва: имя файла без «.gesave», свежайший первым.
+    /// Нет каталога saves/ — пусто.
+    pub fn list_save_slots() -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir("saves") else {
+            return Vec::new();
+        };
+        let mut slots: Vec<(std::time::SystemTime, String)> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let slot = name.strip_suffix(".gesave")?.to_string();
+                let mtime = e.metadata().ok()?.modified().ok()?;
+                Some((mtime, slot))
+            })
+            .collect();
+        slots.sort_by(|a, b| b.0.cmp(&a.0));
+        slots.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// Свежайший сейв (по mtime) — «Продолжить» плеера.
+    pub fn latest_save() -> Option<std::path::PathBuf> {
+        let slot = Self::list_save_slots().into_iter().next()?;
+        Some(save_slot_path(&slot))
+    }
+
+    /// Удалить слот сейва.
+    pub fn delete_save_slot(slot: &str) -> Result<(), String> {
+        let path = save_slot_path(slot);
+        std::fs::remove_file(&path).map_err(|e| format!("удаление {path:?}: {e}"))
+    }
+
     /// Применение сейва: замена контента + (в Play) пересбор рантайма.
     /// Путь/имя текущей сцены сохраняются: контент сейва самодостаточен, а
     /// в редакторе Stop всё равно откатывает редакторский снимок.
@@ -920,6 +957,51 @@ mod tests {
         assert_eq!(p, std::path::Path::new("saves/quicksave.gesave"));
         let p = save_slot_path("Конец 1-й главы");
         assert_eq!(p, std::path::Path::new("saves/Конец 1-й главы.gesave"));
+    }
+
+    /// Список слотов / свежайший / удаление (Э4, окно «Сохранения» и
+    /// «Продолжить» плеера). CWD под общим замком — параллельные cwd-тесты
+    /// не подкладывают друг другу saves/.
+    #[test]
+    fn save_slots_list_latest_delete() {
+        let _lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        let tmp = std::env::temp_dir().join(format!("graphon_save_slots_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_current_dir(&tmp).unwrap();
+        struct CwdGuard(std::path::PathBuf);
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+        let _cwd = CwdGuard(prev);
+
+        assert!(World::list_save_slots().is_empty(), "saves/ ещё нет");
+        let mk = |name: &str| SaveFile {
+            version: GESAVE_VERSION,
+            name: name.to_string(),
+            scene: String::new(),
+            ges: "{}".into(),
+            runtime: RuntimeSave::default(),
+        };
+        mk("старый").save_to_file(&World::save_slot_path("старый")).unwrap();
+        // mtime различить: разрешение записи на Windows высоко, но две
+        // записи подряд могут попасть в один тик.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        mk("новый").save_to_file(&World::save_slot_path("новый")).unwrap();
+
+        let slots = World::list_save_slots();
+        assert_eq!(slots, vec!["новый".to_string(), "старый".to_string()]);
+        let latest = World::latest_save().unwrap();
+        assert_eq!(latest, World::save_slot_path("новый"));
+
+        World::delete_save_slot("старый").unwrap();
+        assert_eq!(World::list_save_slots(), vec!["новый".to_string()]);
+        let err = World::delete_save_slot("старый").unwrap_err();
+        assert!(err.contains("удаление"), "{err}");
     }
 
     /// Э3, физика: тело с payload `physics` в Play получает скорости; они

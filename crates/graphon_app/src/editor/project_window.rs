@@ -123,6 +123,7 @@ fn project_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
             tags_section(ui, world);
             input_section(ui, world);
             build_section(ui, world, session);
+            saves_section(ui, world, session);
         });
     // Диалоги тегов — поверх дока и плавающего окна одинаково.
     tag_rename_dialog_ui(ui.ctx(), world);
@@ -773,6 +774,99 @@ fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
         });
 }
 
+/// Секция «Сохранения» (Э4 сейвов рантайма): слоты `saves/*.gesave` —
+/// сохранение игрового прогресса (кнопка активна только в Play — вне его
+/// рантайм-секций нет), загрузка (в Play продолжает игру; в редакторе
+/// заменяет контент сцены, как открытие файла) и удаление. Сейвы вне
+/// undo-истории — как файловые операции.
+fn saves_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    egui::CollapsingHeader::new("Сохранения")
+        .id_salt("project_saves_section")
+        .default_open(false)
+        .show(ui, |ui| {
+            // Имя нового слота — temp-память egui (паттерн диалогов тегов).
+            let slot_id = egui::Id::new("project_save_slot_name");
+            let mut slot = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<String>(slot_id))
+                .unwrap_or_else(|| "сохранение".to_string());
+            ui.add_enabled_ui(world.playing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut slot)
+                            .desired_width(140.0)
+                            .hint_text("имя слота"),
+                    );
+                    if ui.button("Сохранить").clicked() {
+                        let path = World::save_slot_path(&slot);
+                        match world.save_to_file(&path, &slot) {
+                            Ok(()) => session.add_toast(
+                                crate::toast::Kind::Success,
+                                format!("сейв «{slot}» записан"),
+                            ),
+                            Err(e) => {
+                                log::warn!("сейв «{slot}»: {e}");
+                                session.add_toast(crate::toast::Kind::Error, format!("сейв: {e}"));
+                            }
+                        }
+                    }
+                });
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(slot_id, slot));
+            if !world.playing {
+                ui.small("сохранение игрового прогресса — в Play (F5)");
+            }
+            // Список слотов, свежайший первым (как в плеере «Продолжить»).
+            let slots = World::list_save_slots();
+            if slots.is_empty() {
+                ui.small("нет сейвов (saves/)");
+            }
+            for slot in &slots {
+                ui.horizontal(|ui| {
+                    ui.label(slot.as_str());
+                    if ui.button("Загрузить").clicked() {
+                        let path = World::save_slot_path(slot);
+                        match crate::world::SaveFile::load(&path)
+                            .and_then(|save| world.apply_save(&save))
+                        {
+                            Ok(()) => session.add_toast(
+                                crate::toast::Kind::Success,
+                                format!("сейв «{slot}» загружен"),
+                            ),
+                            Err(e) => {
+                                log::warn!("сейв «{slot}»: {e}");
+                                session.add_toast(
+                                    crate::toast::Kind::Error,
+                                    format!("загрузка: {e}"),
+                                );
+                            }
+                        }
+                    }
+                    if ui
+                        .button("×")
+                        .on_hover_text("Удалить сейв")
+                        .clicked()
+                    {
+                        match World::delete_save_slot(slot) {
+                            Ok(()) => session.add_toast(
+                                crate::toast::Kind::Success,
+                                format!("сейв «{slot}» удалён"),
+                            ),
+                            Err(e) => {
+                                log::warn!("сейв «{slot}»: {e}");
+                                session.add_toast(
+                                    crate::toast::Kind::Error,
+                                    format!("удаление: {e}"),
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+            ui.small("в Play загрузка продолжает игру; в редакторе — заменяет контент сцены");
+        });
+}
+
 /// Узел дерева тегов: сегмент имени, полный путь от корня, признак
 /// «зарегистрирован как тег» (промежуточный узел — просто группировка,
 /// если короткое имя не заведено отдельным тегом) и дети.
@@ -1110,6 +1204,9 @@ mod tests {
                     "Сборка",
                     "Папка",
                     "Версия",
+                    // Сохранения (Э4) — последняя секция; заголовок виден и
+                    // в свёрнутом виде, содержимое открывает отдельный страж.
+                    "Сохранения",
                 ]
             } else {
                 // Плавающее окно короткое: валик скролла честно режет середину
@@ -1125,6 +1222,53 @@ mod tests {
                     f.places
                 );
             }
+        }
+    }
+
+    /// Страж секции «Сохранения» (Э4, egui-layout-guard): секция
+    /// default-open=false — клик по заголовку открывает, после досвета
+    /// (ловушка №11: тело раскрывается по кадрам) содержимое в shapes.
+    /// Плавающее окно секцию не видит (ниже валика скролла) — полную
+    /// длину проверяет только док-вариант (правило стража), заголовок
+    /// плавающего окна в свёрнутом виде уже покрывает страж выше.
+    #[test]
+    fn saves_section_visible_headless() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.project_open = true;
+        session.project_docked = true;
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, true, vec![]);
+        run(&ctx, &mut world, &mut session, true, vec![]);
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            click_at(&f.places, "Сохранения"),
+        );
+        for _ in 0..8 {
+            run(&ctx, &mut world, &mut session, true, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        for needle in [
+            "Сохранения",
+            // Поле имени заполнено дефолтом «сохранение» (temp-память) —
+            // hint «имя слота» рисуется только у пустого поля.
+            "сохранение",
+            "Сохранить",
+            "сохранение игрового прогресса — в Play (F5)",
+            // «нет сейвов» — CWD-зависимая строка (параллельные cwd-тесты
+            // могут подложить saves/) — не проверяется здесь; список слотов
+            // покрывает функциональный тест save_slots_list_latest_delete.
+            "в Play загрузка продолжает игру; в редакторе — заменяет контент сцены",
+        ] {
+            assert!(
+                f.texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из кадра: {:?}",
+                f.texts
+            );
         }
     }
 

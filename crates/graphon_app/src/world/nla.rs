@@ -144,9 +144,40 @@ mod tests {
         }
     }
 
+    /// Замок CWD + корень репо на время теста: пути ассетов относительные
+    /// (ASSETS_ROOT="assets"), параллельные cwd-тесты (сцены/сейвы/браузер)
+    /// подкладывают свой корень — без общего замка запись/чтение ассета
+    /// разлетается по чужому CWD (флаки 11-18: nla_thrash/load_uid/gsm).
+    struct CwdGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        prev: std::path::PathBuf,
+    }
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.prev);
+        }
+    }
+    fn cwd_lock_guard() -> CwdGuard {
+        let lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .to_path_buf();
+        std::env::set_current_dir(&root).unwrap();
+        CwdGuard {
+            _lock: lock,
+            prev,
+        }
+    }
+
     /// Загрузка .genla даёт стабильный uid; повторная — обновляет по тому же.
     #[test]
     fn load_nla_asset_uid_stable_and_refresh() {
+        let _cwd = cwd_lock_guard();
         let tmp = TempDir::new("load");
         let dir = tmp.0.join("anims");
         std::fs::create_dir_all(&dir).unwrap();
@@ -573,6 +604,10 @@ mod tests {
     /// побайтово (детерминизм оценки).
     #[test]
     fn nla_playback_thrash_stays_deterministic() {
+        // Путь ассета относительный (ASSETS_ROOT="assets") — CWD под общим
+        // замком: параллельные cwd-тесты (сцены/сейвы) иначе подкладывают
+        // свой корень и запись/чтение ассета разлетается (флак 11-18).
+        let _cwd = cwd_lock_guard();
         let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
             .join("anims/__nla_test_thrash.genla");
         std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
