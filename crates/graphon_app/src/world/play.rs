@@ -2581,6 +2581,7 @@ impl World {
             decals: self.decals.clone(),
             post_volumes: self.post_volumes.clone(),
             animators: self.animators.clone(),
+            fog_volume_nodes: self.fog_volume_nodes.clone(),
             time_s: self.time_s,
         }
     }
@@ -2599,6 +2600,7 @@ impl World {
         self.decals = s.decals;
         self.post_volumes = s.post_volumes;
         self.animators = s.animators;
+        self.fog_volume_nodes = s.fog_volume_nodes;
         self.time_s = s.time_s;
         self.particle_sim = crate::particles::ParticleSimulator::default();
         self.particle_frame = Default::default();

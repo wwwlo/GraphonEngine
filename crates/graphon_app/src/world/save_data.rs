@@ -34,10 +34,38 @@ pub struct RuntimeSave {
     pub play_time_s: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_cam: Option<PlayCameraSave>,
+    /// Глобальный темп кроссфейдов .geam (нода «Машина: темп фейдов»);
+    /// replace_with_scene сбрасывает его в 1.0.
+    #[serde(default = "default_fade_scale", skip_serializing_if = "fade_is_default")]
+    pub machine_fade_scale: f32,
     /// Рантаймы визуальных скриптов Play (переменные, Delay, локальные
     /// состояния нод). Пусто вне Play.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bg: Vec<BgInstanceSave>,
+    /// Тела физики Play: позы + скорости (Э3). Пусто вне Play.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub physics: Vec<PhysicsBodySave>,
+    /// Куклы рэгдоллов: active/blend + костные позы (Э3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ragdolls: Vec<RagdollSave>,
+    /// Часы эмиссии партикл-систем (живые частицы не сохраняются, Э3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particles: Vec<crate::particles::ParticleSystemSave>,
+    /// Плейбек аниматоров: стек клипов контроллера, NLA, машина (Э3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animators: Vec<AnimatorSave>,
+    /// Мутированный мега-документ UI (YAML): правки ui-set-*/ввода.
+    /// None — UI отсутствует или не мутировался осмысленно.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<String>,
+}
+
+fn default_fade_scale() -> f32 {
+    1.0
+}
+
+fn fade_is_default(v: &f32) -> bool {
+    (v - 1.0).abs() < 1e-6
 }
 
 /// Рантайм одного назначенного графа (сущность × uid .geb).
@@ -94,6 +122,102 @@ impl From<PlayCameraSave> for PlayCamera {
             pitch: c.pitch,
         }
     }
+}
+
+// ─── Э3: физика ─────────────────────────────────────────────────────────────
+
+/// Тело физики Play: матрица (16 f32, колонки — teleport_body разбирает сам)
+/// и скорости. id — сущность-владелец (рэгдолл-кости — bone_body_id).
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct PhysicsBodySave {
+    pub entity: u64,
+    pub transform: [f32; 16],
+    pub lin: [f32; 3],
+    pub ang: [f32; 3],
+}
+
+/// Локальная поза кости куклы (t/r/s — как LocalTransform, r — кватернион).
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct BonePoseSave {
+    pub t: [f32; 3],
+    pub r: [f32; 4],
+    pub s: [f32; 3],
+}
+
+/// Кукла рэгдолла: флаги + костные позы (последние written extract'ом).
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct RagdollSave {
+    pub entity: u64,
+    pub active: bool,
+    pub blend: f32,
+    pub pose: Vec<BonePoseSave>,
+}
+
+// ─── Э3: аниматоры ──────────────────────────────────────────────────────────
+
+/// Играющий клип одного слоя контроллера (стек продолжается с времени).
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct ActiveClipSave {
+    pub clip: usize,
+    pub time: f32,
+    pub speed: f32,
+    pub looping: bool,
+    pub weight: f32,
+}
+
+/// Оверрайд ИК-стрипа NLA (цель — serde-тип ассета .genla).
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct NlaIkSave {
+    pub strip: String,
+    pub target: graphon_render::nla::NlaIkTarget,
+    pub weight: f32,
+    pub active: bool,
+}
+
+/// Захваченный пин ИК-стрипа NLA.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct NlaPinSave {
+    pub strip: String,
+    pub point: [f32; 3],
+}
+
+/// Плейбек NLA-композиции.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct NlaSave {
+    pub asset: u64,
+    pub time: f32,
+    pub playing: bool,
+    pub speed: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ik: Vec<NlaIkSave>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<NlaPinSave>,
+}
+
+/// Плейбек анимационной машины: состояние графа + параметры + книжки
+/// «уже отработало» (иначе переходы/маркеры сработали бы повторно).
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct MachineSave {
+    pub asset: u64,
+    pub current: Option<String>,
+    pub params:
+        std::collections::BTreeMap<String, crate::anim_machine::MachineParamValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_fired: Vec<usize>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub marker_seen: std::collections::BTreeMap<usize, f32>,
+}
+
+/// Аниматор сущности: слои контроллера (индекс = индекс слоя) + NLA +
+/// машина. Animators без контента (пустой стек, нет nla/machine) не пишутся.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct AnimatorSave {
+    pub entity: u64,
+    pub layers: Vec<Vec<ActiveClipSave>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nla: Option<NlaSave>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineSave>,
 }
 
 impl SaveFile {
@@ -165,9 +289,146 @@ impl World {
             runtime: RuntimeSave {
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
+                machine_fade_scale: self.machine_fade_scale,
                 bg,
+                physics: self.capture_physics(),
+                ragdolls: self.capture_ragdolls(),
+                particles: self.particle_sim.save_states(),
+                animators: self.capture_animators(),
+                ui: self.capture_ui(),
             },
         })
+    }
+
+    /// Тела физики Play: поза + скорости каждого тела мира (id — сущность,
+    /// у кукол — bone_body_id). Вне Play — пусто.
+    fn capture_physics(&self) -> Vec<PhysicsBodySave> {
+        let Some(phys) = self.play_physics.as_ref() else {
+            return Vec::new();
+        };
+        phys.body_ids()
+            .iter()
+            .filter_map(|&id| {
+                let t = phys.body_transform(id)?;
+                let (lin, ang) = phys.body_velocities(id)?;
+                Some(PhysicsBodySave {
+                    entity: id,
+                    transform: t.to_cols_array(),
+                    lin: [lin.x, lin.y, lin.z],
+                    ang: [ang.x, ang.y, ang.z],
+                })
+            })
+            .collect()
+    }
+
+    /// Куклы рэгдоллов: флаги + актуальные костные позы (карта extract'а,
+    /// фолбэк — поза самой куклы).
+    fn capture_ragdolls(&self) -> Vec<RagdollSave> {
+        self.ragdolls
+            .iter()
+            .filter_map(|(idx, rd)| {
+                let entity = self.instances.get(*idx)?.id;
+                let pose = self
+                    .ragdoll_poses
+                    .get(idx)
+                    .unwrap_or(&rd.pose)
+                    .iter()
+                    .map(|p| BonePoseSave {
+                        t: p.t.to_array(),
+                        r: [p.r.x, p.r.y, p.r.z, p.r.w],
+                        s: p.s.to_array(),
+                    })
+                    .collect();
+                Some(RagdollSave {
+                    entity,
+                    active: rd.active,
+                    blend: rd.blend,
+                    pose,
+                })
+            })
+            .collect()
+    }
+
+    /// Аниматоры: стек клипов по слоям + NLA + машина; аниматоры без
+    /// играющего контента не пишутся (статичные сцены не шумят в сейве).
+    fn capture_animators(&self) -> Vec<AnimatorSave> {
+        self.animators
+            .iter()
+            .filter_map(|a| {
+                let entity = self.instances.get(a.instance)?.id;
+                let layers: Vec<Vec<ActiveClipSave>> = a
+                    .controller
+                    .layers()
+                    .iter()
+                    .map(|l| {
+                        l.controller
+                            .active_clips()
+                            .iter()
+                            .map(|c| ActiveClipSave {
+                                clip: c.clip,
+                                time: c.time,
+                                speed: c.speed,
+                                looping: c.looping,
+                                weight: c.weight,
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let nla = a.nla.as_ref().map(|n| NlaSave {
+                    asset: n.asset,
+                    time: n.time,
+                    playing: n.playing,
+                    speed: n.speed,
+                    ik: n
+                        .ik_overrides
+                        .iter()
+                        .map(|(s, o)| NlaIkSave {
+                            strip: s.clone(),
+                            target: o.target.clone(),
+                            weight: o.weight,
+                            active: o.active,
+                        })
+                        .collect(),
+                    pins: n
+                        .pins
+                        .iter()
+                        .map(|(s, p)| NlaPinSave {
+                            strip: s.clone(),
+                            point: p.to_array(),
+                        })
+                        .collect(),
+                });
+                let machine = a.machine.as_ref().map(|m| MachineSave {
+                    asset: m.asset,
+                    current: m.current.clone(),
+                    params: m.params.clone(),
+                    auto_fired: m.auto_fired.clone(),
+                    marker_seen: m.marker_seen.clone(),
+                });
+                if layers.iter().all(|l| l.is_empty()) && nla.is_none() && machine.is_none() {
+                    return None;
+                }
+                Some(AnimatorSave {
+                    entity,
+                    layers,
+                    nla,
+                    machine,
+                })
+            })
+            .collect()
+    }
+
+    /// Мутированный мега-документ UI (все правки ui-set-*/ввода уже в нём).
+    /// Ошибка сериализации — warn и потеря мутаций, не фейл сейва.
+    fn capture_ui(&self) -> Option<String> {
+        let rt = self.ui.borrow().as_ref()?.doc().clone();
+        match serde_yaml_ng::to_string(&rt) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                log::warn!("сейв: UI-документ не сериализован — мутации потеряны: {e}");
+                None
+            }
+        }
     }
 
     /// Снимок + запись в файл (удобство для нод .geb и плеера).
@@ -201,9 +462,19 @@ impl World {
             // Stop держит редактор — он не трогается.
             self.start_play();
             self.apply_save_bg(save);
+            // Куклы до тел: активация pose-match'ит по свежей позе аниматора,
+            // секция физики сразу после кладёт тела в сохранённые позы.
+            self.apply_save_ragdolls(save);
+            self.apply_save_physics(save);
+            self.apply_save_particles(save);
+            self.apply_save_anim(save);
         }
+        // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
+        // (док пересобран из тех же ui_src — замена эквивалентна).
+        self.apply_save_ui(save);
         // start_play ставит время/камеру по умолчанию — кладём сейв-поверх.
         self.play_time_s = save.runtime.play_time_s;
+        self.machine_fade_scale = save.runtime.machine_fade_scale;
         if let Some(c) = save.runtime.play_cam {
             self.play_cam = c.into();
             self.play_cam_manual = false;
@@ -272,6 +543,160 @@ impl World {
             );
         }
         self.play_bg = play_bg;
+    }
+
+    /// Тела физики: телепорт в сохранённые позы (он же гасит скорости) +
+    /// скорости поверх. Вне Play — физики нет, секция не нужна.
+    pub(crate) fn apply_save_physics(&mut self, save: &SaveFile) {
+        let Some(phys) = self.play_physics.as_mut() else {
+            return;
+        };
+        for b in &save.runtime.physics {
+            let m = Mat4::from_cols_array(&b.transform);
+            phys.teleport_body(b.entity, m);
+            phys.set_body_velocities(
+                b.entity,
+                vec3(b.lin[0], b.lin[1], b.lin[2]),
+                vec3(b.ang[0], b.ang[1], b.ang[2]),
+            );
+        }
+    }
+
+    /// Куклы рэгдоллов: активные проходят штатную активацию (pose-match по
+    /// текущей анимации + перевод тел в dynamic — тела тут же переложит
+    /// секция физики), затем флаги и костные позы из сейва.
+    pub(crate) fn apply_save_ragdolls(&mut self, save: &SaveFile) {
+        for r in &save.runtime.ragdolls {
+            let Some(idx) = self.instances.iter().position(|o| o.id == r.entity) else {
+                continue;
+            };
+            let Some(rd) = self.ragdolls.get(&idx) else {
+                continue; // кукла исчезла из сцены (контент сейва расходится)
+            };
+            let entity = rd.node_id();
+            if r.active && !rd.active {
+                self.set_ragdoll_active(entity, true);
+            }
+            let Some(rd) = self.ragdolls.get_mut(&idx) else {
+                continue;
+            };
+            rd.blend = r.blend;
+            self.ragdoll_poses.insert(
+                idx,
+                r.pose
+                    .iter()
+                    .map(|p| graphon_render::anim::LocalTransform {
+                        t: vec3(p.t[0], p.t[1], p.t[2]),
+                        r: glam::Quat::from_xyzw(p.r[0], p.r[1], p.r[2], p.r[3]),
+                        s: vec3(p.s[0], p.s[1], p.s[2]),
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    /// Часы эмиссии партикл-систем (живые частицы не восстанавливаются).
+    pub(crate) fn apply_save_particles(&mut self, save: &SaveFile) {
+        if save.runtime.particles.is_empty() {
+            return;
+        }
+        self.particle_sim
+            .apply_states(&self.particles, &save.runtime.particles);
+    }
+
+    /// Аниматоры: стек клипов слоёв (play_full создаёт запись, время/скорость/
+    /// вес поверх; фейды с 0-длительностью ставят вес сразу), NLA и машина —
+    /// цельным плейбеком (bone_speeds/prev_pose — производные, пересчитаются
+    /// первым тиком). Сущность без аниматора (контент разошёлся) — warn.
+    pub(crate) fn apply_save_anim(&mut self, save: &SaveFile) {
+        for a in &save.runtime.animators {
+            let Some(idx) = self.instances.iter().position(|o| o.id == a.entity) else {
+                continue;
+            };
+            let Some(an) = self
+                .animators
+                .iter_mut()
+                .find(|an| an.instance == idx)
+            else {
+                log::warn!(
+                    "сейв «{}»: аниматор сущности {} не восстановлен — аниматора нет",
+                    save.name,
+                    a.entity
+                );
+                continue;
+            };
+            for (i, clips) in a.layers.iter().enumerate() {
+                let Some(l) = an.controller.layer_mut(i) else {
+                    continue;
+                };
+                for c in clips {
+                    l.controller.play_full(
+                        c.clip,
+                        0.0,
+                        graphon_render::anim::BlendCurve::Smoothstep,
+                        c.looping,
+                    );
+                    l.controller.set_time(c.clip, c.time);
+                    l.controller.set_speed(c.clip, c.speed);
+                    l.controller.fade_to(c.clip, c.weight, 0.0);
+                }
+            }
+            if let Some(n) = &a.nla {
+                let mut pb = NlaPlayback::new(n.asset);
+                pb.time = n.time;
+                pb.playing = n.playing;
+                pb.speed = n.speed;
+                pb.ik_overrides = n
+                    .ik
+                    .iter()
+                    .map(|o| {
+                        (
+                            o.strip.clone(),
+                            graphon_render::nla::NlaIkOverride {
+                                target: o.target.clone(),
+                                weight: o.weight,
+                                active: o.active,
+                            },
+                        )
+                    })
+                    .collect();
+                pb.pins = n
+                    .pins
+                    .iter()
+                    .map(|p| (p.strip.clone(), vec3(p.point[0], p.point[1], p.point[2])))
+                    .collect();
+                an.nla = Some(pb);
+            }
+            if let Some(m) = &a.machine {
+                let mut pb = MachinePlayback::new(m.asset);
+                pb.current = m.current.clone();
+                pb.params = m.params.clone();
+                pb.auto_fired = m.auto_fired.clone();
+                pb.marker_seen = m.marker_seen.clone();
+                an.machine = Some(pb);
+            }
+        }
+    }
+
+    /// UI: мега-документ рантайма заменяется сохранённым (мутированным) —
+    /// правки ui-set-*/ввода продолжают жить. Раскладка сбрасывается; шрифты
+    /// и картинки атласа не менялись (набор элементов тот же).
+    pub(crate) fn apply_save_ui(&mut self, save: &SaveFile) {
+        let Some(text) = save.runtime.ui.as_deref() else {
+            return;
+        };
+        let doc: graphon_ui::UiDocument = match serde_yaml_ng::from_str(text) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("сейв «{}»: UI-документ не разобран — {}", save.name, e);
+                return;
+            }
+        };
+        let mut ui = self.ui.borrow_mut();
+        if let Some(rt) = ui.as_mut() {
+            *rt.doc_mut() = doc;
+            rt.invalidate();
+        }
     }
 }
 
@@ -495,5 +920,181 @@ mod tests {
         assert_eq!(p, std::path::Path::new("saves/quicksave.gesave"));
         let p = save_slot_path("Конец 1-й главы");
         assert_eq!(p, std::path::Path::new("saves/Конец 1-й главы.gesave"));
+    }
+
+    /// Э3, физика: тело с payload `physics` в Play получает скорости; они
+    /// переживают полный цикл YAML (позы идут и через .ges, скорости —
+    /// только рантайм-секцией).
+    #[test]
+    fn save_preserves_physics_velocities() {
+        let base = crate::scene::SceneData::demo();
+        let mut w1 = World::from_scene(&base);
+        let mut w2 = World::from_scene(&base);
+        for w in [&mut w1, &mut w2] {
+            w.instances[0].physics = Some(graphon_physics::BodyParams {
+                kind: graphon_physics::BodyKind::Dynamic,
+                ..Default::default()
+            });
+            w.start_play();
+        }
+        let entity = w1.instances[0].id;
+        {
+            let phys = w1.play_physics.as_mut().unwrap();
+            phys.set_body_velocities(entity, vec3(7.0, -1.0, 2.0), vec3(0.0, 3.0, 0.0));
+        }
+
+        let save = w1.capture_save("phys").unwrap();
+        let yaml = save.to_yaml().unwrap();
+        let save = SaveFile::from_yaml(&yaml).unwrap();
+        w2.apply_save(&save).unwrap();
+
+        let (lin, ang) = w2
+            .play_physics
+            .as_ref()
+            .unwrap()
+            .body_velocities(entity)
+            .expect("тело восстановлено");
+        assert!((lin - vec3(7.0, -1.0, 2.0)).length() < 1e-5, "lin: {lin:?}");
+        assert!((ang - vec3(0.0, 3.0, 0.0)).length() < 1e-5, "ang: {ang:?}");
+    }
+
+    /// Э3, партиклы: часы эмиссии/аккумулятор/rng системы переживают полный
+    /// цикл YAML (живые частицы сознательно не сохраняются).
+    #[test]
+    fn save_preserves_particle_emission() {
+        use crate::particles::ViewBasis;
+        let base = crate::scene::SceneData::demo();
+        let mut w1 = World::from_scene(&base);
+        let mut w2 = World::from_scene(&base);
+        let node = crate::world::ParticlesNode {
+            id: 7001,
+            name: "дым".into(),
+            tags: Vec::new(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            transform: Mat4::IDENTITY,
+            params: Default::default(),
+        };
+        w1.particles.push(node);
+        let view = ViewBasis {
+            eye: Vec3::ZERO,
+            forward: -Vec3::Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let tex = graphon_render::textures::TextureLibrary::with_white_layer();
+        let curves: std::collections::HashMap<u64, crate::curve::CurveAsset> =
+            std::collections::HashMap::new();
+        let _ = w1.particle_sim.update(
+            &w1.particles,
+            &[Mat4::IDENTITY],
+            view,
+            &tex,
+            &curves,
+            0.5,
+        );
+        let before = w1
+            .particle_sim
+            .save_states()
+            .into_iter()
+            .find(|s| s.node == 7001)
+            .expect("система заведена");
+        assert!((before.time - 0.5).abs() < 1e-5, "часы идут: {before:?}");
+
+        let save = w1.capture_save("ptc").unwrap();
+        let yaml = save.to_yaml().unwrap();
+        let save = SaveFile::from_yaml(&yaml).unwrap();
+        // Сейв несёт контент сам — нода партиклов приходит через .ges.
+        w2.start_play();
+        w2.apply_save(&save).unwrap();
+
+        let after = w2
+            .particle_sim
+            .save_states()
+            .into_iter()
+            .find(|s| s.node == 7001)
+            .expect("состояние системы восстановлено");
+        assert_eq!(after, before, "часы/rng продолжаются с сейва");
+    }
+
+    /// Э3, аниматоры: стек клипов контроллера (время/скорость/вес) и NLA
+    /// переживают наложение рантайма.
+    #[test]
+    fn save_preserves_animator_playback() {
+        use graphon_render::anim::{BlendCurve, LayeredAnimator, LocalTransform};
+        let base = crate::scene::SceneData::demo();
+        let mut w1 = World::from_scene(&base);
+        let mut w2 = World::from_scene(&base);
+        let rest = vec![LocalTransform::default(); 2];
+        let mut mk = || crate::world::Animator {
+            instance: 0,
+            mesh: graphon_render::mesh::MeshId::CUBE,
+            controller: LayeredAnimator::new(rest.clone()),
+            nla: Some(crate::world::NlaPlayback::new(555)),
+            machine: None,
+            skeleton_asset: None,
+        };
+        let mut a1 = mk();
+        let l = a1.controller.layer_mut(0).unwrap();
+        l.controller.play_full(0, 0.0, BlendCurve::Smoothstep, true);
+        l.controller.set_time(0, 3.25);
+        l.controller.set_speed(0, 1.5);
+        a1.nla.as_mut().unwrap().time = 12.5;
+        w1.animators.push(a1);
+        w2.animators.push(mk());
+
+        let save = w1.capture_save("anim").unwrap();
+        let yaml = save.to_yaml().unwrap();
+        let save = SaveFile::from_yaml(&yaml).unwrap();
+        w2.apply_save_anim(&save);
+
+        let a = &w2.animators[0];
+        let clip = a.controller.layers()[0].controller.active_clips()[0].clone();
+        assert_eq!(clip.clip, 0);
+        assert!((clip.time - 3.25).abs() < 1e-5, "время клипа: {}", clip.time);
+        assert!((clip.speed - 1.5).abs() < 1e-5);
+        let nla = a.nla.as_ref().unwrap();
+        assert_eq!(nla.asset, 555);
+        assert!((nla.time - 12.5).abs() < 1e-5, "время NLA: {}", nla.time);
+    }
+
+    /// Э3, UI: мутация свойства элемента (ui-set-*) переживает полный цикл
+    /// YAML — сохранённый мега-документ заменяет свежепересобранный.
+    #[test]
+    fn save_preserves_ui_mutations() {
+        use graphon_ui::{CosmicFonts, UiRuntime, UiValue};
+        let base = crate::scene::SceneData::demo();
+        let mut w1 = World::from_scene(&base);
+        let mut w2 = World::from_scene(&base);
+        let doc: graphon_ui::UiDocument = serde_yaml_ng::from_str(
+            "version: 1\nelements:\n  - name: hp\n    components:\n      - text: { value: \"100\" }\n",
+        )
+        .unwrap();
+        for w in [&mut w1, &mut w2] {
+            *w.ui.borrow_mut() = Some(UiRuntime::new(doc.clone(), CosmicFonts::new()));
+        }
+        w1.ui
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .set_property("hp.text.value", UiValue::Str("42".into()))
+            .unwrap();
+
+        let save = w1.capture_save("ui").unwrap();
+        let yaml = save.to_yaml().unwrap();
+        let save = SaveFile::from_yaml(&yaml).unwrap();
+        // Наложение на живой рантайм без пересборки контента: apply_save
+        // через replace_with_scene пересобрал бы UI из demo (без .gui) —
+        // полный цикл контента покрыт другими тестами.
+        w2.apply_save_ui(&save);
+
+        let got = w2
+            .ui
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .get_property("hp.text.value")
+            .unwrap();
+        assert_eq!(got, UiValue::Str("42".into()), "мутация UI восстановлена");
     }
 }

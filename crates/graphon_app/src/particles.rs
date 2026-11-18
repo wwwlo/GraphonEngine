@@ -774,6 +774,23 @@ impl SystemState {
     }
 }
 
+/// Сохраняемое состояние эмиссии системы (Э3 сейвов рантайма). Живые
+/// частицы не входят (пул продолжит с time=X — визуальный скачок 1–2 с);
+/// `free` восстанавливается полной ёмкостью (пул пуст).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ParticleSystemSave {
+    /// id авторской ноды (ключ состояний симулятора).
+    pub node: u64,
+    /// Время цикла эмиссии (0..duration).
+    pub time: f32,
+    /// Аккумулятор спавна.
+    pub spawn_acc: f32,
+    /// Буст цикла (взрыв) — не выпущен.
+    pub burst_pending: bool,
+    /// Внутреннее состояние детерминированного LCG (продолжение потока).
+    pub rng: u64,
+}
+
 /// Симулятор всех партикл-систем мира. Живёт в `World`, не сериализуется;
 /// пересоздаётся при загрузке сцены (как undo-история).
 #[derive(Default)]
@@ -782,6 +799,43 @@ pub struct ParticleSimulator {
 }
 
 impl ParticleSimulator {
+    /// Состояния эмиссии для сейва рантайма (Э3): часы/аккумуляторы/rng
+    /// каждой заведённой системы.
+    pub fn save_states(&self) -> Vec<ParticleSystemSave> {
+        self.states
+            .iter()
+            .map(|(id, s)| ParticleSystemSave {
+                node: *id,
+                time: s.time,
+                spawn_acc: s.spawn_acc,
+                burst_pending: s.burst_pending,
+                rng: s.rng.state(),
+            })
+            .collect()
+    }
+
+    /// Наложение сейва рантайма (Э3): состояние каждой сохранённой системы
+    /// создаётся с ёмкостью авторской ноды (иначе update при несовпадении
+    /// пересоздал бы пул) и продолжается с сохранённых величин.
+    pub fn apply_states(
+        &mut self,
+        nodes: &[crate::world::ParticlesNode],
+        saves: &[ParticleSystemSave],
+    ) {
+        for sv in saves {
+            let Some(node) = nodes.iter().find(|n| n.id == sv.node) else {
+                continue; // система удалена между сейвом и загрузкой
+            };
+            let mut st = SystemState::new(node.id, node.params.capacity);
+            st.time = sv.time;
+            st.spawn_acc = sv.spawn_acc;
+            st.burst_pending = sv.burst_pending;
+            st.rng = Rng::from_state(sv.rng);
+            st.free = node.params.capacity;
+            self.states.insert(node.id, st);
+        }
+    }
+
     /// Шаг симуляции: `nodes` — авторские ноды, `emitter_world` — мировая
     /// матрица каждой ноды (attach-хозяин или собственная позиция),
     /// `view` — базис камеры для сортировки alpha-систем и растяжки,

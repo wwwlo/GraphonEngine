@@ -2422,6 +2422,9 @@ pub struct WorldSnapshot {
     pub decals: Vec<DecalNode>,
     pub post_volumes: Vec<PostVolumeNode>,
     pub animators: Vec<Animator>,
+    /// Туманные объёмы: Play мутирует их (скриптовые плотности/цвета) —
+    /// без этого поля Stop оставлял бы правки сессии в мире.
+    pub fog_volume_nodes: Vec<FogVolumeNode>,
     pub time_s: f32,
 }
 
@@ -2497,6 +2500,17 @@ impl Rng {
 
     pub fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1 << 24) as f32
+    }
+
+    /// Внутреннее состояние — сейвы рантайма (Э3) продолжают поток.
+    pub fn state(&self) -> u64 {
+        self.0
+    }
+
+    /// Продолжение потока с сохранённого состояния (не |1: Rng::new
+    /// применяет его к свежему сиду, сохранённое — уже «разогнано»).
+    pub fn from_state(state: u64) -> Self {
+        Self(state)
     }
 }
 
