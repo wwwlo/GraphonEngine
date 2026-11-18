@@ -354,9 +354,11 @@ fn forward_fill_writes_gbuffer1_normals() {
         src.contains("out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);"),
         "gbuffer1: общий хелпер кодировки+дизера, бит-в-бит формат mesh.wgsl fs_gbuffer"
     );
-    // Дефолтный режим RGBA8: gbuffer1 (индекс 2) writable, gbuffer0/2 (1/3)
-    // пустые.
-    let targets = super::gbuffer_fill_target_states_normals(Default::default());
+    // Режим RGBA8 (явно: дефолт с 11-18 — RG16, см. второй блок): gbuffer1
+    // (индекс 2) writable, gbuffer0/2 (1/3) пустые.
+    let targets = super::gbuffer_fill_target_states_normals(
+        crate::passes::gbuffer::NormalsMode::Rgba8Oct,
+    );
     assert!(
         targets[2].as_ref().unwrap().write_mask == ColorWrites::ALL,
         "gbuffer1 fill-таргет обязан быть writable"

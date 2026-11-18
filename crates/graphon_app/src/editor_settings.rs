@@ -885,8 +885,8 @@ mod tests {
         );
         assert_eq!(prefs.render_scale, 1.0, "масштаб кадра — натив, не 0.0");
         assert_eq!(
-            prefs.gbuffer_normals, "rgba8_oct",
-            "режим нормалей GBuffer1 — дефолт RGBA8 oct"
+            prefs.gbuffer_normals, "rg16_oct",
+            "режим нормалей GBuffer1 — дефолт RG16 float oct (переключён 11-18)"
         );
         assert!(prefs.dlaa_enabled, "DLAA — нога связки по умолчанию вкл");
         assert!(!prefs.smaa_enabled, "SMAA — отдельный морфологический AA, по умолчанию выкл");

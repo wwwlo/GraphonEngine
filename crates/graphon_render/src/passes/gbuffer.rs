@@ -55,10 +55,13 @@ pub const VELOCITY_FORMAT: TextureFormat = TextureFormat::Rg16Float;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NormalsMode {
-    /// RGBA8 Unorm: oct RG + rough B (дефолт, ~0.9° у полюса).
-    #[default]
+    /// RGBA8 Unorm: oct RG + rough B (~0.9° у полюса). Дёшево по bandwidth
+    /// (4 байта/пикс), дизер ±½LSB обязателен — без него видны ступени
+    /// квантования на гладком GGX. Легаси-режим / слабые GPU.
     Rgba8Oct,
     /// RG16 Float: oct RG (16+16 бит half-float, ~0.05°) — rough в GBuffer0.a.
+    /// Дефолт (решение 11-11, переключён 11-18): убирает бэндинг нормалей
+    /// без дизер-компромиссов; цена GBuffer1 4→8 байт/пикс.
     /// NB: Rg16Unorm в wgpu не renderable по умолчанию (RENDER_ATTACHMENT
     /// запрещён даже с фичей TEXTURE_FORMAT_16BIT_NORM). Обход из
     /// Ahjo-Wgpu#15 (обе фичи: TEXTURE_FORMAT_16BIT_NORM +
@@ -67,6 +70,7 @@ pub enum NormalsMode {
     /// применён: фича глобально отключает портативную таблицу валидации
     /// форматов ради ~10× worst-case нормалей, которые и так в 18 раз
     /// точнее RGBA8. Менять только если замер покажет видимую разницу.
+    #[default]
     Rg16Oct,
     /// RGB10A2 Unorm: XYZ·0.5+0.5 (10 бит/канал, ~0.36°) — rough в GBuffer0.a.
     Rgb10a2Xyz,
@@ -557,6 +561,6 @@ mod tests {
             assert_eq!(f[0], TextureFormat::Rgba8Unorm);
             assert_eq!(f[2], TextureFormat::Rgba8Unorm);
         }
-        assert_eq!(NormalsMode::default(), NormalsMode::Rgba8Oct);
+        assert_eq!(NormalsMode::default(), NormalsMode::Rg16Oct);
     }
 }
