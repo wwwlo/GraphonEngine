@@ -10,7 +10,7 @@ use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgPort, BgSigPort, BgType, BgValue, GraphSignature,
 };
-use crate::registry::{BgNodeCategory, BgNodeDef, BgSignatureResolver};
+use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSignatureResolver};
 use crate::runtime::{tick, BgRuntime};
 use std::sync::Arc;
 
@@ -288,6 +288,41 @@ impl BgNodeDef for RunGraph {
             None => Some(default),
         }
     }
+
+    // Сейв-хуки (Э2 сейв-системы): вложенный рантайм персистентного
+    // подграфа сериализуется рекурсивно; план восстанавливается по `path`
+    // параметра ноды (тот же резолв, что у exec).
+    fn save_local(
+        &self,
+        _node: &BgNode,
+        local: &dyn std::any::Any,
+        reg: &BgNodeRegistry,
+    ) -> Option<serde_yaml_ng::Value> {
+        let sub = local.downcast_ref::<PersistentSub>()?;
+        let save = PersistentSubSave {
+            rt: crate::save::save_runtime(&sub.rt, &sub.plan.graph, reg, "run-graph"),
+        };
+        serde_yaml_ng::to_value(save).ok()
+    }
+    fn load_local(
+        &self,
+        node: &BgNode,
+        value: serde_yaml_ng::Value,
+        reg: &BgNodeRegistry,
+        host: &mut dyn crate::host::BgHost,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        let save: PersistentSubSave = serde_yaml_ng::from_value(value).ok()?;
+        let path = node.param_str_or("path", "");
+        let plan = host.behavior_plan(path)?;
+        let mut rt = BgRuntime::from_graph(&plan.graph);
+        crate::save::apply_runtime_save(&mut rt, &plan.graph, reg, host, &save.rt, "run-graph");
+        // shortcut: глубина вложенности в сейве не хранится — персистентный
+        // подграф вложенный в другой персистентный после загрузки получает
+        // глубину 1 (защита от циклов вызовов ослаблена на 1 уровень);
+        // хранить depth, когда понадобятся цепочки persistent-в-persistent.
+        rt.depth = 1;
+        Some(Box::new(PersistentSub { plan, rt }))
+    }
 }
 
 /// Персистентный подрантайм ноды RunGraph («перезапуск: persistent»):
@@ -297,7 +332,132 @@ struct PersistentSub {
     rt: BgRuntime,
 }
 
+/// DTO для сейв-хуков: план подграфа восстанавливается по `path` параметра
+/// ноды (хост), сериализуется только вложенный рантайм.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistentSubSave {
+    rt: crate::save::BgRuntimeSave,
+}
+
 /// Дефы связи графов (RunGraph; MoveTo — домен, в graphon_app).
 pub fn nav_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
     vec![Arc::new(RunGraph)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{BgEvent, BgHost};
+    use crate::model::{BehaviorGraph, BgParamValue, BgVar};
+    use std::collections::BTreeMap;
+
+    /// Минимальный хост: резолвит любой путь в один заранее собранный план
+    /// (для load_local персистентного RunGraph).
+    struct MockHost {
+        plan: Arc<BgPlan>,
+    }
+    impl BgHost for MockHost {
+        fn post_event(&mut self, _ev: BgEvent) {}
+        fn entity_position(&self, _id: u64) -> Option<glam::Vec3> {
+            None
+        }
+        fn translate(&mut self, _id: u64, _delta: glam::Vec3) {}
+        fn rotate_deg(&mut self, _id: u64, _delta_deg: glam::Vec3) {}
+        fn set_enabled(&mut self, _id: u64, _on: bool) {}
+        fn set_position(&mut self, _id: u64, _pos: glam::Vec3) {}
+        fn camera_look_at(&mut self, _eye: glam::Vec3, _at: glam::Vec3) {}
+        fn move_character(
+            &mut self,
+            _id: u64,
+            _delta: glam::Vec3,
+            _radius: f32,
+            _half_height: f32,
+            _dt: f32,
+        ) -> Option<bool> {
+            None
+        }
+        fn spawn_script_object(
+            &mut self,
+            _mesh: &str,
+            _pos: glam::Vec3,
+            _collider: bool,
+            _script: Option<&str>,
+            _params: &BTreeMap<String, BgValue>,
+        ) -> u64 {
+            0
+        }
+        fn spawn_light(
+            &mut self,
+            _pos: glam::Vec3,
+            _color: glam::Vec3,
+            _intensity: f32,
+            _radius: f32,
+        ) -> u64 {
+            0
+        }
+        fn destroy_entity(&mut self, _id: u64) {}
+        fn behavior_plan(&mut self, _path: &str) -> Option<Arc<BgPlan>> {
+            Some(Arc::clone(&self.plan))
+        }
+    }
+
+    /// Персистентный подграф переживает save/load целиком: вложенные
+    /// переменные, отложенные Delay и флаг started едут через YAML;
+    /// план восстанавливается хостом по `path` параметра ноды.
+    #[test]
+    fn persistent_subgraph_round_trips_through_save() {
+        let reg = crate::core_registry();
+        // Подграф: одна f32-переменная.
+        let mut sub = BehaviorGraph::new("sub");
+        sub.vars.push(BgVar {
+            name: "hp".into(),
+            value: BgValue::F32(100.0),
+        });
+        let sub_plan = Arc::new(sub.compile(&reg).unwrap());
+        // Основной граф: одна нода run-graph (persistent).
+        let mut main = BehaviorGraph::new("main");
+        main.nodes.push(BgNode {
+            id: 1,
+            pos: [0.0; 2],
+            kind: "run-graph".into(),
+            params: BTreeMap::from([
+                ("path".to_string(), BgParamValue::Str("sub.geb".into())),
+                ("restart".to_string(), BgParamValue::Str("persistent".into())),
+            ]),
+        });
+        let mut rt = BgRuntime::default();
+        let mut sub_rt = BgRuntime::from_graph(&sub_plan.graph);
+        sub_rt.vars[0] = BgValue::F32(7.0);
+        sub_rt.pending.push((1.5, 5));
+        sub_rt.started = true;
+        rt.local.insert(
+            1,
+            Box::new(PersistentSub {
+                plan: Arc::clone(&sub_plan),
+                rt: sub_rt,
+            }),
+        );
+
+        let save = crate::save::save_runtime(&rt, &main, &reg, "test");
+        // Полный цикл формата: DTO → YAML → DTO.
+        let yaml = serde_yaml_ng::to_string(&save).unwrap();
+        let save: crate::save::BgRuntimeSave = serde_yaml_ng::from_str(&yaml).unwrap();
+
+        let mut host = MockHost {
+            plan: Arc::clone(&sub_plan),
+        };
+        let mut rt2 = BgRuntime::default();
+        crate::save::apply_runtime_save(&mut rt2, &main, &reg, &mut host, &save, "test");
+        let sub2 = rt2
+            .local
+            .get(&1)
+            .unwrap()
+            .downcast_ref::<PersistentSub>()
+            .expect("подрантайм восстановлен своего типа");
+        assert_eq!(sub2.plan.graph.name, "sub", "план — из хоста по path");
+        assert_eq!(sub2.rt.vars, vec![BgValue::F32(7.0)]);
+        assert_eq!(sub2.rt.pending, vec![(1.5, 5)]);
+        assert!(sub2.rt.started);
+        assert_eq!(sub2.rt.depth, 1, "глубина персистентного подграфа");
+    }
 }

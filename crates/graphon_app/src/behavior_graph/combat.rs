@@ -162,6 +162,56 @@ pub struct WeaponState {
     pub hit: Option<BgRayHit>,
 }
 
+/// DTO [`WeaponState`] для сейвов (Э2): glam-типы → массивы, абсолютные
+/// тайминги игрового времени — как есть (мир восстанавливает play_time_s).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WeaponStateSave {
+    in_mag: f32,
+    reserve: f32,
+    last_shot: f32,
+    reload_until: f32,
+    hit: Option<HitSave>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HitSave {
+    target: u64,
+    dist: f32,
+    point: [f32; 3],
+    normal: [f32; 3],
+}
+
+impl WeaponStateSave {
+    fn of(st: &WeaponState) -> Self {
+        Self {
+            in_mag: st.in_mag,
+            reserve: st.reserve,
+            last_shot: st.last_shot,
+            reload_until: st.reload_until,
+            hit: st.hit.as_ref().map(|h| HitSave {
+                target: h.target,
+                dist: h.dist,
+                point: h.point.to_array(),
+                normal: h.normal.to_array(),
+            }),
+        }
+    }
+    fn into_state(self) -> WeaponState {
+        WeaponState {
+            in_mag: self.in_mag,
+            reserve: self.reserve,
+            last_shot: self.last_shot,
+            reload_until: self.reload_until,
+            hit: self.hit.map(|h| BgRayHit {
+                target: h.target,
+                dist: h.dist,
+                point: Vec3::from_array(h.point),
+                normal: Vec3::from_array(h.normal),
+            }),
+        }
+    }
+}
+
 // ─── Дефы ────────────────────────────────────────────────────────────────
 
 /// Урон по цели (цель без входа — своя сущность; переменная здоровья —
@@ -490,6 +540,27 @@ impl BgNodeDef for Weapon {
     fn bake(&self, node: &BgNode) -> Result<Option<std::sync::Arc<dyn Any + Send + Sync>>, String> {
         Ok(Some(std::sync::Arc::new(WeaponBaked::of(node))))
     }
+    // Сейв-хуки (Э2): боезапас и тайминги переживают загрузку; результат
+    // последнего выстрела — тоже (data-выходы читают его до следующего пуска).
+    fn save_local(
+        &self,
+        _node: &BgNode,
+        local: &dyn Any,
+        _reg: &graphon_behavior::BgNodeRegistry,
+    ) -> Option<serde_yaml_ng::Value> {
+        let st = local.downcast_ref::<WeaponState>()?;
+        serde_yaml_ng::to_value(WeaponStateSave::of(st)).ok()
+    }
+    fn load_local(
+        &self,
+        _node: &BgNode,
+        value: serde_yaml_ng::Value,
+        _reg: &graphon_behavior::BgNodeRegistry,
+        _host: &mut dyn graphon_behavior::BgHost,
+    ) -> Option<Box<dyn Any + Send>> {
+        let s: WeaponStateSave = serde_yaml_ng::from_value(value).ok()?;
+        Some(Box::new(s.into_state()))
+    }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let b = cx
             .baked::<WeaponBaked>()
@@ -733,6 +804,26 @@ impl BgNodeDef for Chase {
     }
     fn bake(&self, node: &BgNode) -> Result<Option<std::sync::Arc<dyn Any + Send + Sync>>, String> {
         Ok(Some(std::sync::Arc::new(ChaseBaked::of(node))))
+    }
+    // Сейв-хуки (Э2): кулдаун удара — абсолютное игровое время (f32 в local).
+    fn save_local(
+        &self,
+        _node: &BgNode,
+        local: &dyn Any,
+        _reg: &graphon_behavior::BgNodeRegistry,
+    ) -> Option<serde_yaml_ng::Value> {
+        let cd = local.downcast_ref::<f32>()?;
+        serde_yaml_ng::to_value(*cd).ok()
+    }
+    fn load_local(
+        &self,
+        _node: &BgNode,
+        value: serde_yaml_ng::Value,
+        _reg: &graphon_behavior::BgNodeRegistry,
+        _host: &mut dyn graphon_behavior::BgHost,
+    ) -> Option<Box<dyn Any + Send>> {
+        let cd: f64 = serde_yaml_ng::from_value(value).ok()?;
+        Some(Box::new(cd as f32))
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target_tag = node.param_str("target_tag");

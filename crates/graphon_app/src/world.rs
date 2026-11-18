@@ -1204,6 +1204,11 @@ pub struct World {
     /// Очередь вибрации геймпада (хвост 4.14): дренирует main в gilrs ff
     /// после world.update (паттерн play_sound_requests).
     pub pad_rumble_requests: Vec<PadRumbleRequest>,
+    /// Запросы «Сохранить игру» из графов (Э2 сейвы): дренируются в конце
+    /// play_bg_tick — world.save_to_file(saves/<слот>.gesave).
+    pub save_requests: Vec<String>,
+    /// Запрос «Загрузить игру» (Э2 сейвы): один на тик, последний выигрывает.
+    pub load_request: Option<String>,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -2365,6 +2370,17 @@ impl crate::behavior_graph::BgHost for World {
             None => self.load_behavior_graph(path).ok()?,
         };
         self.bg_plan(uid)
+    }
+
+    /// Сейвы (Э2): нода «Сохранить игру» — запрос на запись слота в конце
+    /// тика (мир менять в середине исполнения графа нельзя).
+    fn save_game_request(&mut self, slot: &str) {
+        self.save_requests.push(slot.to_string());
+    }
+
+    /// Сейвы (Э2): нода «Загрузить игру» — последний запрос тика выигрывает.
+    fn load_game_request(&mut self, slot: &str) {
+        self.load_request = Some(slot.to_string());
     }
 }
 

@@ -26,6 +26,9 @@ pub use graphon_behavior::cx::{
 };
 pub use graphon_behavior::nav_nodes::run_graph_signature;
 pub use graphon_behavior::runtime::tick;
+pub use graphon_behavior::save::{
+    apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave,
+};
 pub use graphon_behavior::{
     core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgDebugSnapshot,
     BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHost, BgInput, BgInstanceSnapshot, BgNode,

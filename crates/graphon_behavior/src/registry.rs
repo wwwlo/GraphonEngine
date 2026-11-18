@@ -240,6 +240,29 @@ pub trait BgNodeDef: Send + Sync {
     fn eval_out(&self, _node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
         None
     }
+
+    /// Сейв-хуки локального состояния (`BgRuntime::local`, Э2 сейв-системы):
+    /// сохранение в YAML-значение и восстановление. Default — None: состояние
+    /// ноды не переживает загрузку сейва (ядро предупреждает по обе стороны).
+    /// `reg`/`host` — для видов, чьё состояние рекурсивно (персистентный
+    /// RunGraph тикает вложенный рантайм).
+    fn save_local(
+        &self,
+        _node: &BgNode,
+        _local: &dyn std::any::Any,
+        _reg: &BgNodeRegistry,
+    ) -> Option<serde_yaml_ng::Value> {
+        None
+    }
+    fn load_local(
+        &self,
+        _node: &BgNode,
+        _value: serde_yaml_ng::Value,
+        _reg: &BgNodeRegistry,
+        _host: &mut dyn crate::host::BgHost,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
 }
 
 /// Реестр видов узлов: список дефов + индекс по kind_id. Один экземпляр

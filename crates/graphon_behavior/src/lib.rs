@@ -26,6 +26,7 @@ pub mod nav_nodes;
 pub mod nodes;
 pub mod registry;
 pub mod runtime;
+pub mod save;
 pub mod testutil;
 pub mod world_read_nodes;
 
@@ -50,3 +51,4 @@ pub use runtime::{
     format_bg_value, BgDebugSnapshot, BgFiredInfo, BgInstanceSnapshot, BgRayHit, BgRuntime,
     BgTrace, BgTraceEvent, BgTraceEventKind, BG_STEP_LIMIT, BG_TRACE_EVENTS,
 };
+pub use save::{apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave};

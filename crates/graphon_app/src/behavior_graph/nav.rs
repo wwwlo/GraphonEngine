@@ -39,6 +39,16 @@ pub struct MoveToPathState {
     pub idx: usize,
 }
 
+/// DTO [`MoveToPathState`] для сейвов (Э2): Vec3 → массивы. Путь не
+/// перестраивается после загрузки (точки сохранены; реплан случится при
+/// сдвиге цели, как обычно).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MoveToPathSave {
+    target: [f32; 3],
+    waypoints: Vec<[f32; 3]>,
+    idx: usize,
+}
+
 /// Идти к точке по навмешу. Первый пуск (или сдвиг цели >0.2 м) строит
 /// путь; каждая активация — шаг капсульным контроллером к текущей точке.
 /// Дошёл — exec «прибыл» (порт 0), пути нет — «не удалось» (порт 1); в
@@ -102,6 +112,35 @@ impl BgNodeDef for MoveTo {
     }
     fn bake(&self, node: &BgNode) -> Result<Option<Arc<dyn Any + Send + Sync>>, String> {
         Ok(Some(Arc::new(MoveToBaked::of(node))))
+    }
+    // Сейв-хуки (Э2): построенный путь и текущая точка переживают загрузку.
+    fn save_local(
+        &self,
+        _node: &BgNode,
+        local: &dyn Any,
+        _reg: &graphon_behavior::BgNodeRegistry,
+    ) -> Option<serde_yaml_ng::Value> {
+        let st = local.downcast_ref::<MoveToPathState>()?;
+        serde_yaml_ng::to_value(MoveToPathSave {
+            target: st.target.to_array(),
+            waypoints: st.waypoints.iter().map(|w| w.to_array()).collect(),
+            idx: st.idx,
+        })
+        .ok()
+    }
+    fn load_local(
+        &self,
+        _node: &BgNode,
+        value: serde_yaml_ng::Value,
+        _reg: &graphon_behavior::BgNodeRegistry,
+        _host: &mut dyn graphon_behavior::BgHost,
+    ) -> Option<Box<dyn Any + Send>> {
+        let s: MoveToPathSave = serde_yaml_ng::from_value(value).ok()?;
+        Some(Box::new(MoveToPathState {
+            target: Vec3::from_array(s.target),
+            waypoints: s.waypoints.into_iter().map(Vec3::from_array).collect(),
+            idx: s.idx,
+        }))
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let b = cx

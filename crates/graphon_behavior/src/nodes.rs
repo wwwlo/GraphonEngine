@@ -894,6 +894,80 @@ impl BgNodeDef for SendEvent {
     }
 }
 
+/// Сохранить игру (Э2 сейв-системы): запрос на запись слота; хост пишет
+/// `saves/<слот>.gesave` в конце тика (мир менять в середине исполнения
+/// графа нельзя).
+pub struct SaveGame;
+
+impl BgNodeDef for SaveGame {
+    fn kind_id(&self) -> &'static str {
+        "save-game"
+    }
+    fn title(&self) -> &'static str {
+        "Сохранить игру"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "slot",
+            BgParamType::Str,
+            BgParamDefault::Str("quicksave"),
+        )
+        .with_label("слот")
+        .with_hint("имя файла в saves/")];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        cx.host.save_game_request(node.param_str("slot"));
+        cx.next();
+    }
+}
+
+/// Загрузить игру (Э2 сейв-системы): запрос на загрузку слота; хост
+/// применяет сейв в конце тика — «далее» исполняется ещё на СТАРОМ
+/// состоянии, следующий кадр тикает уже загруженный мир.
+pub struct LoadGame;
+
+impl BgNodeDef for LoadGame {
+    fn kind_id(&self) -> &'static str {
+        "load-game"
+    }
+    fn title(&self) -> &'static str {
+        "Загрузить игру"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "slot",
+            BgParamType::Str,
+            BgParamDefault::Str("quicksave"),
+        )
+        .with_label("слот")
+        .with_hint("имя файла в saves/")];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        cx.host.load_game_request(node.param_str("slot"));
+        cx.next();
+    }
+}
+
 // ─── Данные ──────────────────────────────────────────────────────────────
 
 /// Константа-число.
@@ -1998,6 +2072,8 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(SetVar),
         Arc::new(SetVarVec3),
         Arc::new(SendEvent),
+        Arc::new(SaveGame),
+        Arc::new(LoadGame),
         // Данные
         Arc::new(ConstantScalar),
         Arc::new(ConstantBool),

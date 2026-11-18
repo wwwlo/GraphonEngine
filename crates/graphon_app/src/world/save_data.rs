@@ -34,6 +34,38 @@ pub struct RuntimeSave {
     pub play_time_s: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_cam: Option<PlayCameraSave>,
+    /// Рантаймы визуальных скриптов Play (переменные, Delay, локальные
+    /// состояния нод). Пусто вне Play.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg: Vec<BgInstanceSave>,
+}
+
+/// Рантайм одного назначенного графа (сущность × uid .geb).
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct BgInstanceSave {
+    pub entity: u64,
+    pub graph_uid: u64,
+    pub rt: crate::behavior_graph::BgRuntimeSave,
+}
+
+/// Путь слота сейва: `saves/<слот>.gesave` под CWD — плеер (chdir в data/)
+/// пишет в `<exe>/data/saves/`, редактор — в корень проекта. Имя чистится
+/// от символов пути (слеши и прочее → '_', длина ≤ 64); пустое — quicksave.
+pub(crate) fn save_slot_path(slot: &str) -> std::path::PathBuf {
+    let clean: String = slot
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let clean = clean.trim();
+    let name = if clean.is_empty() { "quicksave" } else { clean };
+    std::path::Path::new("saves").join(format!("{name}.gesave"))
 }
 
 /// DTO [`PlayCamera`] (Vec3 → массив, формат сейва не тянет glam).
@@ -105,10 +137,26 @@ impl SaveFile {
 
 impl World {
     /// Снимок текущего состояния в [`SaveFile`]. Работает и в Play, и в
-    /// редакторе: контент берётся из пулов как есть (включая мутации Play).
+    /// редакторе: контент берётся из пулов как есть (включая мутации Play),
+    /// рантаймы скриптов — только в Play (вне его play_bg пуст).
     pub fn capture_save(&self, name: &str) -> Result<SaveFile, String> {
         let scene = SceneData::from_world(self);
         let ges = scene.to_ges_string(Some(&self.assets))?;
+        let reg = crate::behavior_graph::bg_registry();
+        let bg = self
+            .play_bg
+            .iter()
+            .map(|p| BgInstanceSave {
+                entity: p.entity,
+                graph_uid: p.graph_uid,
+                rt: crate::behavior_graph::save_runtime(
+                    &p.rt,
+                    &p.plan.graph,
+                    &reg,
+                    name,
+                ),
+            })
+            .collect();
         Ok(SaveFile {
             version: GESAVE_VERSION,
             name: name.to_string(),
@@ -117,6 +165,7 @@ impl World {
             runtime: RuntimeSave {
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
+                bg,
             },
         })
     }
@@ -151,6 +200,7 @@ impl World {
             // (физика/графы/UI), как при входе в Play. Редакторский снимок
             // Stop держит редактор — он не трогается.
             self.start_play();
+            self.apply_save_bg(save);
         }
         // start_play ставит время/камеру по умолчанию — кладём сейв-поверх.
         self.play_time_s = save.runtime.play_time_s;
@@ -165,6 +215,63 @@ impl World {
             self.play_time_s
         );
         Ok(())
+    }
+
+    /// Наложение рантаймов скриптов сейва на живой Play (вынесено из
+    /// apply_save: тестируется отдельно от пересборки контента). Инстанс
+    /// ищется по (сущность, uid графа); отсутствующий — создаётся, если
+    /// граф загружен в мир и сущность жива (граф, добавленный за сессию
+    /// Play, в .ges не попал). play_bg отсоединён на время: хостом
+    /// apply_runtime_save выступает сам мир (персистентный RunGraph
+    /// резолвит план подграфа).
+    pub(crate) fn apply_save_bg(&mut self, save: &SaveFile) {
+        if save.runtime.bg.is_empty() {
+            return;
+        }
+        let reg = crate::behavior_graph::bg_registry();
+        let mut play_bg = std::mem::take(&mut self.play_bg);
+        for inst in &save.runtime.bg {
+            if !play_bg
+                .iter()
+                .any(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid)
+            {
+                if self.behavior_graphs.contains_key(&inst.graph_uid)
+                    && self.entity_exists(inst.entity)
+                {
+                    if let Some(plan) = self.bg_plan(inst.graph_uid) {
+                        play_bg.push(crate::world::PlayBg {
+                            entity: inst.entity,
+                            graph_uid: inst.graph_uid,
+                            rt: crate::behavior_graph::BgRuntime::from_graph(&plan.graph),
+                            plan,
+                        });
+                    }
+                } else {
+                    log::warn!(
+                        "сейв «{}»: граф {:#x} сущности {} недоступен — рантайм пропущен",
+                        save.name,
+                        inst.graph_uid,
+                        inst.entity
+                    );
+                    continue;
+                }
+            }
+            let Some(p) = play_bg
+                .iter_mut()
+                .find(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid)
+            else {
+                continue;
+            };
+            crate::behavior_graph::apply_runtime_save(
+                &mut p.rt,
+                &p.plan.graph,
+                &reg,
+                self,
+                &inst.rt,
+                &save.name,
+            );
+        }
+        self.play_bg = play_bg;
     }
 }
 
@@ -254,5 +361,139 @@ mod tests {
         assert!(w2.playing, "Play продолжается после загрузки сейва");
         assert_eq!(w2.play_time_s, 7.25);
         assert_eq!(w2.play_cam.pos, vec3(9.0, 8.0, 7.0));
+    }
+
+    /// Рантайм скриптов Play: переменные, отложенный Delay, боезапас
+    /// Weapon (включая результат последнего выстрела) и кулдаун Chase
+    /// переживают save/load через полный цикл YAML.
+    #[test]
+    fn save_preserves_behavior_runtime() {
+        use crate::behavior_graph::{
+            BgNode, BgParamValue, BgRayHit, BgRuntime, BgValue, BgVar, WeaponState,
+        };
+        use std::collections::BTreeMap;
+        let f32p = |v: f32| BgParamValue::F32(v);
+        // Граф: переменная hp + ноды weapon (10) и chase (11) без рёбер —
+        // compile валидирует портаж рёбер, пустой граф валиден.
+        let mut g = crate::behavior_graph::BehaviorGraph::new("save-test");
+        g.vars.push(BgVar {
+            name: "hp".into(),
+            value: BgValue::F32(100.0),
+        });
+        let mut wparams = BTreeMap::new();
+        for (k, v) in [
+            ("damage", 10.0),
+            ("rpm", 600.0),
+            ("magazine", 30.0),
+            ("reserve", 90.0),
+            ("reload_time", 2.0),
+            ("spread_deg", 1.0),
+        ] {
+            wparams.insert(k.to_string(), f32p(v));
+        }
+        wparams.insert("tracer".to_string(), BgParamValue::Bool(false));
+        let mut cparams = BTreeMap::new();
+        cparams.insert("target_tag".to_string(), BgParamValue::Str("enemy".into()));
+        for (k, v) in [
+            ("speed", 3.0),
+            ("attack_range", 1.5),
+            ("attack_damage", 5.0),
+            ("attack_rate", 1.0),
+            ("radius", 0.4),
+            ("half_height", 0.5),
+        ] {
+            cparams.insert(k.to_string(), f32p(v));
+        }
+        g.nodes.push(BgNode {
+            id: 10,
+            pos: [0.0; 2],
+            kind: "weapon".into(),
+            params: wparams,
+        });
+        g.nodes.push(BgNode {
+            id: 11,
+            pos: [0.0; 2],
+            kind: "chase".into(),
+            params: cparams,
+        });
+        let plan = std::sync::Arc::new(
+            g.compile(&crate::behavior_graph::bg_registry())
+                .unwrap(),
+        );
+        let graph_uid = 777u64;
+
+        let base = crate::scene::SceneData::demo();
+        let mut w1 = World::from_scene(&base);
+        let mut w2 = World::from_scene(&base);
+        // Назначение графа — в обе миры напрямую (без диска: uid в
+        // behavior_graphs, start_play компилирует план из кеша).
+        for w in [&mut w1, &mut w2] {
+            w.behavior_graphs.insert(graph_uid, g.clone());
+            w.instances[0].behavior_graph = vec![graph_uid];
+            w.start_play();
+        }
+        // Мутации рантайма «за сессию Play».
+        let p = w1
+            .play_bg
+            .iter_mut()
+            .find(|p| p.graph_uid == graph_uid)
+            .unwrap();
+        p.rt.vars[0] = BgValue::F32(42.0);
+        p.rt.pending.push((3.5, 10));
+        p.rt.started = true;
+        p.rt.local.insert(
+            10,
+            Box::new(WeaponState {
+                in_mag: 3.0,
+                reserve: 10.0,
+                last_shot: 1.25,
+                reload_until: 2.5,
+                hit: Some(BgRayHit {
+                    target: 99,
+                    dist: 4.5,
+                    point: vec3(1.0, 2.0, 3.0),
+                    normal: vec3(0.0, 1.0, 0.0),
+                }),
+            }),
+        );
+        p.rt.local.insert(11, Box::new(2.75f32));
+        w1.play_time_s = 7.0;
+
+        let save = w1.capture_save("bg-test").unwrap();
+        let yaml = save.to_yaml().unwrap();
+        let save = SaveFile::from_yaml(&yaml).unwrap();
+        // Наложение на живой Play без пересборки контента (она покрыта
+        // другими тестами).
+        w2.apply_save_bg(&save);
+
+        let p = w2
+            .play_bg
+            .iter()
+            .find(|p| p.graph_uid == graph_uid)
+            .expect("инстанс графа восстановлен");
+        assert_eq!(p.rt.vars, vec![BgValue::F32(42.0)]);
+        assert_eq!(p.rt.pending, vec![(3.5, 10)]);
+        assert!(p.rt.started);
+        let w = p.rt.local.get(&10).unwrap().downcast_ref::<WeaponState>().unwrap();
+        assert_eq!(w.in_mag, 3.0);
+        assert_eq!(w.reserve, 10.0);
+        assert_eq!(w.last_shot, 1.25);
+        assert_eq!(w.reload_until, 2.5);
+        let h = w.hit.as_ref().unwrap();
+        assert_eq!(h.target, 99);
+        assert!((h.point - vec3(1.0, 2.0, 3.0)).length() < 1e-6);
+        let cd = p.rt.local.get(&11).unwrap().downcast_ref::<f32>().unwrap();
+        assert_eq!(*cd, 2.75);
+    }
+
+    /// Имя слота чистится от символов пути; пустое имя — quicksave.
+    #[test]
+    fn save_slot_sanitizes_name() {
+        let p = save_slot_path("../../etc/passwd");
+        assert_eq!(p, std::path::Path::new("saves/______etc_passwd.gesave"));
+        let p = save_slot_path("   ");
+        assert_eq!(p, std::path::Path::new("saves/quicksave.gesave"));
+        let p = save_slot_path("Конец 1-й главы");
+        assert_eq!(p, std::path::Path::new("saves/Конец 1-й главы.gesave"));
     }
 }

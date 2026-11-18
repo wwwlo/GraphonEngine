@@ -1705,6 +1705,30 @@ impl World {
         // после всех тиков, читаем записанное ими.
         self.sync_ui_bindings();
         self.play_events.clear();
+        // Сейвы (Э2): запросы «Сохранить/Загрузить игру» дренируются после
+        // тика — запись файла и замена мира посреди исполнения графов
+        // недопустимы; «Загрузить» применяется последним (перезаписывает
+        // результаты тика загруженным состоянием).
+        let save_slots = std::mem::take(&mut self.save_requests);
+        let load_slot = std::mem::take(&mut self.load_request);
+        for slot in save_slots {
+            let path = crate::world::save_data::save_slot_path(&slot);
+            match self.save_to_file(&path, &slot) {
+                Ok(()) => log::info!("сейв «{slot}» записан — {}", path.display()),
+                Err(e) => log::warn!("сейв «{slot}»: {e}"),
+            }
+        }
+        if let Some(slot) = load_slot {
+            let path = crate::world::save_data::save_slot_path(&slot);
+            match SaveFile::load(&path) {
+                Ok(save) => {
+                    if let Err(e) = self.apply_save(&save) {
+                        log::warn!("загрузка сейва «{slot}»: {e}");
+                    }
+                }
+                Err(e) => log::warn!("загрузка сейва «{slot}»: {e}"),
+            }
+        }
     }
 
     // ─── API скриптов (этап 23b): мутации из behavior_graph::tick ──────────
