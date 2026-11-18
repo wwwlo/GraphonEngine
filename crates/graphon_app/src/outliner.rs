@@ -1916,8 +1916,6 @@ mod canvas_section_guard {
                 var: "hp".into(),
                 path: "bar.progress_bar.value".into(),
             }],
-            space: Default::default(),
-            world_size: Default::default(),
         });
         session.select_entity_slot(&world, EntitySlot::Object(0));
         let ctx = egui::Context::default();
@@ -1983,16 +1981,6 @@ mod canvas_section_guard {
                 "док: «{needle}» пропал: {texts:?}"
             );
         }
-        // Мировой канвас (Этап 4.10): чекбокс «В мире» + «Размер, м».
-        world.instances[0].canvas.as_mut().unwrap().space = crate::scene::CanvasSpace::World;
-        for needle in ["В мире", "Размер, м"] {
-            let out = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
-            let texts = texts_of(&out);
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "док (world): «{needle}» пропал: {texts:?}"
-            );
-        }
         // Плавающее окно: первый кадр — sizing-пасс, проверяем со второго.
         session.outliner.docked = false;
         session.capture_float_rect(
@@ -2016,8 +2004,6 @@ mod canvas_section_guard {
                 doc: "ui/demo.gui".into(),
                 order: 0,
                 bindings: Vec::new(),
-                space: Default::default(),
-                world_size: Default::default(),
             }),
             ..Default::default()
         });
@@ -2043,8 +2029,6 @@ mod canvas_section_guard {
                 doc: "ui/demo.gui".into(),
                 order: 1,
                 bindings: Vec::new(),
-                space: Default::default(),
-                world_size: Default::default(),
             }),
         });
         session.outliner.docked = true;
@@ -2607,7 +2591,6 @@ mod tests {
         let g = world.groups.last().unwrap();
         assert!(g.name.starts_with("Canvas"), "имя «Canvas N»: {:?}", g.name);
         let canvas = g.canvas.as_ref().expect("компонент SceneCanvas");
-        assert_eq!(canvas.space, crate::scene::CanvasSpace::Screen);
         assert!(canvas.doc.is_empty(), "doc назначается вручную");
         assert_eq!(session.undo.len(), hist + 1, "одна undo-запись");
         assert_eq!(

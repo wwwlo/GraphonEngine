@@ -594,7 +594,6 @@ impl Renderer {
         let snapshot = RenderSnapshot {
             reset_history: false,
             ui: None,
-            ui_world: Vec::new(),
             compute_graphs: Vec::new(),
             sky_graph: None,
             fn_graphs: Vec::new(),
@@ -817,10 +816,6 @@ impl Renderer {
             .unwrap_or(snapshot.normals_mode);
         self.resources
             .ensure_gbuffer_normals_mode(device, normals_mode);
-        // Мировые канвасы (волна 4.15): текстуры/VB/IB/группы догоняются
-        // до числа канвасов снапшота (ленивый рост, усадки нет).
-        self.resources.ensure_ui_world(device, snapshot.ui_world.len());
-
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
             log::warn!(
                 "инстансов {} > пула {MAX_INSTANCES}, лишние обрезаны",

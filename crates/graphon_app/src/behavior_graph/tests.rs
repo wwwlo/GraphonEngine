@@ -3053,8 +3053,6 @@ elements:
         doc: "ui/test_click.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/test_click.gui", gui).unwrap();
     world.playing = true;
@@ -3152,8 +3150,6 @@ elements:
             doc: "ui/test_group.gui".into(),
             order: 0,
             bindings: Vec::new(),
-            space: Default::default(),
-            world_size: Default::default(),
         }),
         ..Default::default()
     });
@@ -3229,8 +3225,6 @@ elements:
         doc: "ui/order_a.gui".into(),
         order: 5,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     let other = 8888u64;
     world.instances.push(crate::world::WorldObject {
@@ -3240,8 +3234,6 @@ elements:
             doc: "ui/order_b.gui".into(),
             order: -1,
             bindings: Vec::new(),
-            space: Default::default(),
-            world_size: Default::default(),
         }),
         ..world.instances[0].clone()
     });
@@ -3288,8 +3280,6 @@ elements:
             var: "hp".into(),
             path: "bar.progress_bar.value".into(),
         }],
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/bind.gui", gui).unwrap();
     world.playing = true;
@@ -3364,8 +3354,6 @@ elements:
         doc: "ui/img47.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/img47.gui", gui).unwrap();
     {
@@ -3482,219 +3470,6 @@ quit: Quit
 
 /// Мировой канвас (Этап 4.10): space=World уходит в ОТДЕЛЬНЫЙ рантайм
 /// (не в мега-документ), печётся своим bake, события идут в шину с
-/// target=сущность-носитель. Экранный рантайм элементов канваса не видит.
-#[test]
-fn world_canvas_separate_runtime_events_reach_graph() {
-    let gui = r#"
-version: 1
-elements:
-  - name: btn
-    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 60] }
-    components:
-      - button: { text: "Ок" }
-"#;
-    let (mut world, obj_id) = world_with_object();
-    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
-        doc: "ui/world.gui".into(),
-        order: 0,
-        bindings: Vec::new(),
-        space: crate::scene::CanvasSpace::World,
-        world_size: [2.0, 1.0],
-    });
-    world.apply_ui_source_str("ui/world.gui", gui).unwrap();
-
-    // Экранный мега-рантайм не содержит элементов мирового канваса
-    // (рантайма может не быть вообще — глобального UI в тесте нет).
-    {
-        let ui = world.ui.borrow();
-        if let Some(rt) = ui.as_ref() {
-            assert!(
-                rt.doc().find(&format!("#{obj_id}/btn")).is_none(),
-                "мировой канвас не мержится в экранный документ"
-            );
-        }
-    }
-    // Мировой рантайм жив, viewport = текстура, bake печёт кнопку.
-    {
-        let mut uiw = world.ui_world.borrow_mut();
-        let w = uiw
-            .iter_mut()
-            .find(|w| w.entity == obj_id)
-            .expect("мировой рантайм собран");
-        assert_eq!(w.size, [2.0, 1.0]);
-        let frame = w.runtime.bake();
-        assert!(!frame.verts.is_empty(), "кнопка испеклась");
-    }
-    // Клик по рантайму (координаты px документа) → шина → «При событии»
-    // с target=сущность: ровно тот же механизм, что у экранного канваса.
-    {
-        let mut uiw = world.ui_world.borrow_mut();
-        let w = uiw.iter_mut().find(|w| w.entity == obj_id).unwrap();
-        w.runtime.on_mouse_move(100.0, 30.0);
-        w.runtime.on_mouse_button(0, true, 100.0, 30.0);
-        w.runtime.on_mouse_button(0, false, 100.0, 30.0);
-    }
-    let mut got: Vec<(String, u64)> = Vec::new();
-    {
-        let mut uiw = world.ui_world.borrow_mut();
-        let w = uiw.iter_mut().find(|w| w.entity == obj_id).unwrap();
-        for ev in w.runtime.take_events() {
-            if ev.kind == graphon_ui::UiEventKind::Click {
-                got.push((ev.path, w.entity));
-            }
-        }
-    }
-    assert_eq!(got, vec![("btn".to_string(), obj_id)]);
-}
-
-/// Второй мировой канвас (волна 4.15): собирается СВОЙ рантайм на каждый
-/// space=World — первый не глотает остальные (прежде — WARN и пропуск).
-#[test]
-fn world_canvas_two_runtimes_no_first_wins() {
-    let gui = r#"
-version: 1
-elements:
-  - name: btn
-    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 60] }
-    components:
-      - button: { text: "Ок" }
-"#;
-    let (mut world, a) = world_with_object();
-    let b = 7777u64;
-    let mut second = world.instances[0].clone();
-    second.id = b;
-    second.canvas = Some(crate::scene::SceneCanvas {
-        doc: "ui/world.gui".into(),
-        order: 1,
-        bindings: Vec::new(),
-        space: crate::scene::CanvasSpace::World,
-        world_size: [1.0, 1.0],
-    });
-    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
-        doc: "ui/world.gui".into(),
-        order: 0,
-        bindings: Vec::new(),
-        space: crate::scene::CanvasSpace::World,
-        world_size: [2.0, 1.0],
-    });
-    world.instances.push(second);
-    world.apply_ui_source_str("ui/world.gui", gui).unwrap();
-
-    let mut uiw = world.ui_world.borrow_mut();
-    assert_eq!(uiw.len(), 2, "оба мировых канваса собрались");
-    // Порядок — (order, id): a (order 0) первым, b (order 1) — вторым.
-    assert_eq!(uiw[0].entity, a);
-    assert_eq!(uiw[1].entity, b);
-    // У каждого — свой рантайм с кнопкой.
-    for w in uiw.iter_mut() {
-        let frame = w.runtime.bake();
-        assert!(!frame.verts.is_empty(), "кнопка испеклась в канвасе {}", w.entity);
-    }
-    // События не смешиваются: клик во втором → target второй сущности.
-    uiw[1].runtime.on_mouse_move(100.0, 30.0);
-    uiw[1].runtime.on_mouse_button(0, true, 100.0, 30.0);
-    uiw[1].runtime.on_mouse_button(0, false, 100.0, 30.0);
-    let evs: Vec<(u64, String)> = uiw[1]
-        .runtime
-        .take_events()
-        .into_iter()
-        .filter(|e| e.kind == graphon_ui::UiEventKind::Click)
-        .map(|e| (uiw[1].entity, e.path))
-        .collect();
-    assert_eq!(evs, vec![(b, "btn".to_string())]);
-    assert!(uiw[0].runtime.take_events().is_empty(), "первый рантайм клика не видел");
-}
-
-/// Рейкаст ввода по мировым канвасам (волна 4.15): перекрывающиеся квады
-/// — ближайшее к камере попадание; мимо всех — None.
-#[test]
-fn world_canvas_pointer_nearest_hit() {
-    let gui = r#"
-version: 1
-elements:
-  - name: btn
-    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 60] }
-    components:
-      - button: { text: "Ок" }
-"#;
-    let (mut world, near) = world_with_object();
-    let far = 7777u64;
-    // Свободная камера детерминирована: поза (0,0,10) → взгляд на начало
-    // координат (−Z). Квады с identity-локалом смотрят +Z — в камеру;
-    // z=8 ближе к камере, чем z=4 (камера на z=10).
-    world.free_cam = true;
-    world.set_free_camera(glam::vec3(0.0, 0.0, 10.0), glam::vec3(0.0, 0.0, 0.0));
-    // Ближний квад — существующий объект.
-    world.instances[0].local = glam::Mat4::from_translation(glam::vec3(0.0, 0.0, 8.0));
-    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
-        doc: "ui/world.gui".into(),
-        order: 0,
-        bindings: Vec::new(),
-        space: crate::scene::CanvasSpace::World,
-        world_size: [2.0, 1.0],
-    });
-    // Дальний — второй объект, тот же документ.
-    let mut second = world.instances[0].clone();
-    second.id = far;
-    second.local = glam::Mat4::from_translation(glam::vec3(0.0, 0.0, 4.0));
-    world.instances.push(second);
-    world.apply_ui_source_str("ui/world.gui", gui).unwrap();
-
-    // Центр кадра попадает в оба квада → ближний (near, z=8).
-    let (entity, px, py) = world
-        .world_canvas_pointer((640.0, 360.0), (1280, 720))
-        .expect("центр кадра попадает в квады");
-    assert_eq!(entity, near, "перекрытие — ближайший квад");
-    assert!(
-        (px - 1024.0).abs() < 1.0 && (py - 512.0).abs() < 1.0,
-        "центр квада → центр текстуры (2048×1024), got {px},{py}"
-    );
-    // Угол кадра мимо обоих.
-    assert!(
-        world.world_canvas_pointer((5.0, 5.0), (1280, 720)).is_none(),
-        "угол мимо квадов"
-    );
-}
-
-/// ui-set-* / ui-get-property (волна 4.15): мировой канвас адресует СВОЙ
-/// рантайм — путь голый (рантаймы не мержатся). Регресс: прежде всё шло
-/// в экранный мега-рантайм с префиксом `#<id>/` и мировой канвас был
-/// недостижим из графов.
-#[test]
-fn world_canvas_host_set_get_property_routes_to_own_runtime() {
-    let gui = r#"
-version: 1
-elements:
-  - name: btn
-    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 60] }
-    components:
-      - button: { text: "Ок" }
-"#;
-    let (mut world, obj_id) = world_with_object();
-    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
-        doc: "ui/world.gui".into(),
-        order: 0,
-        bindings: Vec::new(),
-        space: crate::scene::CanvasSpace::World,
-        world_size: [2.0, 1.0],
-    });
-    world.apply_ui_source_str("ui/world.gui", gui).unwrap();
-
-    use crate::behavior_graph::BgHost;
-    BgHost::ui_set_property(
-        &mut world,
-        obj_id,
-        "btn.button.text",
-        BgValue::Str("Старт".into()),
-    )
-    .expect("запись в мировой канвас");
-    let got = BgHost::ui_get_property(&world, obj_id, "btn.button.text")
-        .expect("чтение из мирового канваса");
-    assert_eq!(got, BgValue::Str("Старт".into()));
-    // Экранный рантайм не создан (глобального UI нет) — запись пошла не в него.
-    assert!(world.ui.borrow().is_none());
-}
-
 /// Граф жертвы: переменная «hp» + запись полученного урона («got»)
 /// через OnDamageTaken + деспавн через OnDeath → Destroy.
 fn victim_graph(hp: f32) -> BehaviorGraph {
@@ -6116,8 +5891,6 @@ animations:
         doc: "ui/anim.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/anim.gui", gui).unwrap();
     world.playing = true;
@@ -6190,8 +5963,6 @@ elements:
         doc: "ui/nav.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/nav.gui", gui).unwrap();
     world.playing = true;
@@ -6275,8 +6046,6 @@ elements:
         doc: "ui/change.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/change.gui", gui).unwrap();
     world.playing = true;
@@ -6406,8 +6175,6 @@ elements:
         doc: "ui/widgets.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/widgets.gui", gui).unwrap();
     world.playing = true;
@@ -6561,9 +6328,12 @@ fn pad_rumble_node_queues_request() {
 /// Клавиатурная навигация МИРОВОГО канваса (закрытие хвоста 4.15):
 /// клик назначает канвас целью (world_ui_nav в app.rs), Tab/Enter идут в
 /// ЕГО рантайм (ui_nav_dispatch с world_target) → Click → шина → граф
-/// меняет label мирового канваса. Экранный рантайм не тронут.
+
+/// Клавиатурная навигация UI: Tab фокусирует кнопку экранного канваса,
+/// Enter кликает → Click → шина → граф меняет label. Диспетчер без
+/// рантайма — тихий no-op без паники.
 #[test]
-fn ui_nav_focus_reaches_world_canvas() {
+fn ui_nav_focus_clicks_screen_canvas() {
     let gui = r#"
 version: 1
 elements:
@@ -6578,16 +6348,14 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
-        doc: "ui/navworld.gui".into(),
+        doc: "ui/nav.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: crate::scene::CanvasSpace::World,
-        world_size: [2.0, 1.0],
     });
-    world.apply_ui_source_str("ui/navworld.gui", gui).unwrap();
+    world.apply_ui_source_str("ui/nav.gui", gui).unwrap();
     world.playing = true;
 
-    let mut g = BehaviorGraph::new("nav world UI");
+    let mut g = BehaviorGraph::new("nav UI");
     g.nodes = vec![
         BgNode {
             id: 1,
@@ -6620,40 +6388,31 @@ elements:
     g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
     attach_graph(&mut world, obj_id, &g);
 
-    // Навигация без цели (экранный рантайм в тесте отсутствует) — тихий
-    // no-op без паники.
-    assert!(!crate::app::ui_nav_dispatch(
-        &mut world,
-        graphon_ui::UiNavKey::Tab,
-        None
-    ));
-    // Цель — мировой канвас: Tab фокусирует его кнопку, Enter кликает.
+    // Навигация без рантайма (UI не собран) — тихий no-op без паники.
+    {
+        let mut empty = world_with_object().0;
+        assert!(!crate::app::ui_nav_dispatch(
+            &mut empty,
+            graphon_ui::UiNavKey::Tab
+        ));
+    }
+    // Tab фокусирует кнопку канваса, Enter кликает.
     assert!(crate::app::ui_nav_dispatch(
         &mut world,
-        graphon_ui::UiNavKey::Tab,
-        Some(obj_id)
+        graphon_ui::UiNavKey::Tab
     ));
     assert!(crate::app::ui_nav_dispatch(
         &mut world,
-        graphon_ui::UiNavKey::Enter,
-        Some(obj_id)
+        graphon_ui::UiNavKey::Enter
     ));
     world.play_bg_tick(1.0 / 60.0);
-    {
-        let mut uiw = world.ui_world.borrow_mut();
-        let w = uiw.iter_mut().find(|w| w.entity == obj_id).unwrap();
-        assert_eq!(
-            w.runtime.get_property("label.text.value"),
-            Ok(graphon_ui::UiValue::Str("по клавиатуре".into())),
-            "Enter по сфокусированной кнопке мирового канваса дошёл до графа"
-        );
-    }
-    // Повторный Enter на той же кнопке — снова Click (фокус не слетел).
-    assert!(crate::app::ui_nav_dispatch(
-        &mut world,
-        graphon_ui::UiNavKey::Enter,
-        Some(obj_id)
-    ));
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert_eq!(
+        rt.get_property(&format!("#{obj_id}/label.text.value")),
+        Ok(graphon_ui::UiValue::Str("по клавиатуре".into())),
+        "Enter по сфокусированной кнопке дошёл до графа"
+    );
 }
 
 /// TextInput (волна 11-18, вторая часть) сквозняком: ввод текста в поле
@@ -6678,8 +6437,6 @@ elements:
         doc: "ui/input.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/input.gui", gui).unwrap();
     world.playing = true;
@@ -6775,8 +6532,6 @@ animations:
         doc: "ui/anim_ev.gui".into(),
         order: 0,
         bindings: Vec::new(),
-        space: Default::default(),
-        world_size: Default::default(),
     });
     world.apply_ui_source_str("ui/anim_ev.gui", gui).unwrap();
     world.playing = true;

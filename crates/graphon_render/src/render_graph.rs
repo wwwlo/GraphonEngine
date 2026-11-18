@@ -195,8 +195,6 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "gi_trace" => ("GI: трассировка ¼", PassCategory::Indirect),
         "gi_apply" => ("GI: применение", PassCategory::Indirect),
         "particles" => ("Частицы", PassCategory::Transparent),
-        "ui_world_bake" => ("Мировой UI: бейк", PassCategory::Transparent),
-        "ui_world_quad" => ("Мировой UI (квад)", PassCategory::Transparent),
         "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
         "forward_lit" => ("Forward (непрозрачный)", PassCategory::Transparent),
         "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
@@ -576,16 +574,6 @@ fn build_topology() -> Topology {
             size_hint: "полный",
             internal: false,
         },
-        // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): пишет стадия
-        // ui_world_bake, читает квад-пасс. Текстур бейка по числу канвасов
-        // (ленивый рост, ensure_ui_world) — каждая 2048×1024.
-        ResourceNode {
-            id: "ui world",
-            title: "Мировой UI (текстуры бейка)",
-            format: "sRGB8",
-            size_hint: "N×2048×1024",
-            internal: false,
-        },
         ResourceNode {
             id: "swapchain",
             title: "Свопчейн",
@@ -743,11 +731,6 @@ fn build_topology() -> Topology {
     w(&mut topo, "particles", "gi_applied");
     // Мировой канвас (Этап 4.10): бейк → текстура → квад (паритет частиц:
     // пишет в gi_applied, читает depth).
-    w(&mut topo, "ui_world_bake", "ui world");
-    r(&mut topo, "ui_world_quad", "ui world", EdgeKind::SameFrame);
-    r(&mut topo, "ui_world_quad", "depth", EdgeKind::SameFrame);
-    r(&mut topo, "ui_world_quad", "gi_applied", EdgeKind::SameFrame);
-    w(&mut topo, "ui_world_quad", "gi_applied");
     r(
         &mut topo,
         "volumetric_fog",

@@ -57,7 +57,6 @@ pub mod passes {
     pub mod taa;
     pub mod tessellate;
     pub mod ui;
-    pub mod ui_world_quad;
     pub mod volumetric_fog;
     pub mod wireframe;
 }
@@ -83,7 +82,7 @@ pub use shader_code::{
 };
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
 pub use snapshot::{
-    EditorGrid, RenderSnapshot, SgFrameGraph, SurfaceFlashSnapshot, WorldUiSnapshot,
+    EditorGrid, RenderSnapshot, SgFrameGraph, SurfaceFlashSnapshot,
 };
 pub use stage::{default_stages, FrameContext, Renderer, Stage};
 
@@ -140,8 +139,6 @@ mod tests {
                 "gi_apply",
                 "forward_lit",
                 "particles",
-                "ui_world_bake",
-                "ui_world_quad",
                 "volumetric_fog",
                 "forward_transparent",
                 "surface_flash",

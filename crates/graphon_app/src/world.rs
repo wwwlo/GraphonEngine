@@ -1151,19 +1151,6 @@ pub enum UiInputMode {
     GameAndUi,
 }
 
-/// Размер текстуры мирового канваса, px (Этап 4.10). Фиксированный (вне
-/// ресайз-цепочки свопчейна) — viewport его рантайма: дизайн печётся в
-/// текстуру 1:1 по px, квад семплит UV 0..1.
-pub const UI_WORLD_SIZE: [f32; 2] = [2048.0, 1024.0];
-
-/// Мировой канвас (Этап 4.10): рантайм документа space=World + сущность-
-/// носитель (её world_transform ставит квад в сцену) и габарит квада, м.
-pub struct WorldCanvas {
-    pub entity: u64,
-    pub size: [f32; 2],
-    pub runtime: graphon_ui::UiRuntime,
-}
-
 /// Игровой мир: симуляция.
 pub struct World {
     /// Имя сцены (из файла/демо) — панель и заголовок редактора.
@@ -1646,12 +1633,6 @@ pub struct World {
     /// резолвит `@key` в Text/Button по словарю `assets/ui/loc/<ui_lang>.yaml`.
     pub ui_lang: String,
     pub ui: std::cell::RefCell<Option<graphon_ui::UiRuntime>>,
-    /// Мировые канвасы (Этап 4.10, волна 4.15 — несколько): рантаймы
-    /// канвасов с space=World — каждый печётся в свою текстуру
-    /// (UI_WORLD_SIZE) и рисуется квадом на сущности-носителе; ввод —
-    /// рейкастом (ближайшее попадание). Порядок — (order, id) из rebuild_ui,
-    /// совпадает с порядком снапшота/текстур. Пусто — мировых канвасов нет.
-    pub ui_world: std::cell::RefCell<Vec<WorldCanvas>>,
     /// UI-источники мира (Этап 3): распарсенные документы по rel-путям —
     /// глобальный (ui_doc) и канвасы объектов (WorldObject.canvas).
     /// rebuild_ui собирает из них единый рантайм (мега-документ).
@@ -1878,8 +1859,7 @@ impl crate::behavior_graph::BgHost for World {
     /// волной data-binding/дизайнера). Этап 3: сущность с компонентом
     /// Canvas адресует свой документ — путь дописывается префиксом
     /// `#<id>/` мега-документа; иначе (и при entity == 0) — глобальный
-    /// UI сцены. Волна 4.15: мировой канвас (space=World) адресует СВОЙ
-    /// рантайм — путь голый, префикса нет (паритет rebuild_ui/binding'ов).
+    /// UI сцены.
     fn ui_set_property(
         &mut self,
         entity: u64,
@@ -1892,15 +1872,7 @@ impl crate::behavior_graph::BgHost for World {
             crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiValue::Bool(v),
             other => return Err(format!("UI-свойство: тип {other:?} не поддержан")),
         };
-        if let Some(c) = (entity != 0).then(|| self.canvas_of(entity)).flatten() {
-            if c.space == crate::scene::CanvasSpace::World {
-                let mut uiw = self.ui_world.borrow_mut();
-                let w = uiw
-                    .iter_mut()
-                    .find(|w| w.entity == entity)
-                    .ok_or("мировой канвас сущности не собран (rebuild_ui)")?;
-                return w.runtime.set_property(path, value);
-            }
+        if (entity != 0) && self.canvas_of(entity).is_some() {
             let full_path = format!("#{entity}/{path}");
             let mut ui = self.ui.borrow_mut();
             let rt = ui.as_mut().ok_or("UI-документ не загружен")?;
@@ -1921,12 +1893,7 @@ impl crate::behavior_graph::BgHost for World {
             }
             Err(_) => None,
         };
-        if let Some(c) = (entity != 0).then(|| self.canvas_of(entity)).flatten() {
-            if c.space == crate::scene::CanvasSpace::World {
-                let uiw = self.ui_world.borrow();
-                let w = uiw.iter().find(|w| w.entity == entity)?;
-                return read(&w.runtime, path);
-            }
+        if (entity != 0) && self.canvas_of(entity).is_some() {
             let full_path = format!("#{entity}/{path}");
             let ui = self.ui.borrow();
             let rt = ui.as_ref()?;
@@ -1939,18 +1906,9 @@ impl crate::behavior_graph::BgHost for World {
 
     /// UI-анимации (Этап 4.3): имя анимации из документа канваса сущности
     /// маршрутизируется с префиксом `#<id>/` (как элементы при мерже);
-    /// мировой канвас — в свой рантайм без префикса; без канваса —
-    /// глобальный UI сцены.
+    /// без канваса — глобальный UI сцены.
     fn ui_play_anim(&mut self, entity: u64, name: &str) -> Result<(), String> {
-        if let Some(c) = (entity != 0).then(|| self.canvas_of(entity)).flatten() {
-            if c.space == crate::scene::CanvasSpace::World {
-                let mut uiw = self.ui_world.borrow_mut();
-                let w = uiw
-                    .iter_mut()
-                    .find(|w| w.entity == entity)
-                    .ok_or("мировой канвас сущности не собран (rebuild_ui)")?;
-                return w.runtime.play_anim(name);
-            }
+        if (entity != 0) && self.canvas_of(entity).is_some() {
             let full = format!("#{entity}/{name}");
             let mut ui = self.ui.borrow_mut();
             let rt = ui.as_mut().ok_or("UI-документ не загружен")?;
@@ -1962,14 +1920,7 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn ui_stop_anim(&mut self, entity: u64, name: &str) {
-        if let Some(c) = (entity != 0).then(|| self.canvas_of(entity)).flatten() {
-            if c.space == crate::scene::CanvasSpace::World {
-                let mut uiw = self.ui_world.borrow_mut();
-                if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
-                    w.runtime.stop_anim(name);
-                }
-                return;
-            }
+        if (entity != 0) && self.canvas_of(entity).is_some() {
             let full = format!("#{entity}/{name}");
             let mut ui = self.ui.borrow_mut();
             if let Some(rt) = ui.as_mut() {

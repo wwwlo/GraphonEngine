@@ -205,12 +205,6 @@ struct App {
     /// Позиция свободного курсора (клики, панорама, кисть). При Locked
     /// курсор зажат в точке и молчит — центр экрана.
     cursor_pos: Option<(f64, f64)>,
-    /// Цель клавиатурной навигации UI среди МИРОВЫХ канвасов (волна
-    /// nav-мировых): сущность канваса, который последним получил клик.
-    /// Ставится/снимается в MouseInput Play-блока; None — навигация идёт
-    /// в экранный рантайм (как раньше). Hover не трогает — только клик,
-    /// иначе пролетающий курсор уводил бы фокус с экранного UI.
-    world_ui_nav: Option<u64>,
     /// Выбор кликом (этап 3): точка начала жеста ЛКМ (свободный курсор или
     /// центр экрана при захвате) и накопленная дельта мыши за жест.
     /// Жест с малой дельтой = клик → выбор/снятие выделения; с большой —
@@ -345,7 +339,6 @@ impl App {
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
             cursor_pos: None,
-            world_ui_nav: None,
             click_origin: None,
             click_delta: 0.0,
             rmb_press: None,
@@ -552,7 +545,7 @@ impl App {
                         gilrs::EventType::ButtonPressed(b, _)
                         | gilrs::EventType::ButtonRepeated(b, _) => {
                             if let Some(nav) = pad_nav::pad_button_nav(b) {
-                                ui_nav_dispatch(&mut self.world, nav, self.world_ui_nav);
+                                ui_nav_dispatch(&mut self.world, nav);
                             }
                             self.input.manager.set_pad_button(b, true);
                         }
@@ -585,7 +578,7 @@ impl App {
             }
             if self.world.ui.borrow().is_some() {
                 if let Some(nav) = self.pad_stick.feed(stick.0, stick.1, now) {
-                    ui_nav_dispatch(&mut self.world, nav, self.world_ui_nav);
+                    ui_nav_dispatch(&mut self.world, nav);
                 }
             }
             self.world.play_update(self.input.manager.state(), dt);
@@ -1366,10 +1359,7 @@ impl ApplicationHandler for App {
         // Игровой UI (Этап 1, docs/ui.md): ввод Play — маршрутизация по
         // режиму мира. Редактор событие не съел; UI при mode Ui поглощает
         // попадания (игра их не получает), GameAndUi — оба получают.
-        // Этап 4.10: мировой канвас получает ввод рейкастом — луч из камеры
-        // в плоскость квада; событие уходит в его рантайм в px документа.
-        let ui_any = self.world.ui.borrow().is_some()
-            || !self.world.ui_world.borrow().is_empty();
+        let ui_any = self.world.ui.borrow().is_some();
         if self.world.playing && ui_any {
             match &event {
                 WindowEvent::CursorMoved { position, .. } => {
@@ -1378,17 +1368,7 @@ impl ApplicationHandler for App {
                         .as_ref()
                         .map(|w| (w.inner_size().width, w.inner_size().height))
                         .unwrap_or((1, 1));
-                    // Волна 4.15: хит-тест по всем мировым канвасам —
-                    // событие уходит в ближайший попавший.
-                    if let Some((entity, px, py)) = self
-                        .world
-                        .world_canvas_pointer((position.x as f32, position.y as f32), size)
-                    {
-                        let mut uiw = self.world.ui_world.borrow_mut();
-                        if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
-                            w.runtime.on_mouse_move(px, py);
-                        }
-                    }
+                    let _ = size;
                     if let Some(ui) = self.world.ui.borrow_mut().as_mut() {
                         ui.on_mouse_move(position.x as f32, position.y as f32);
                     }
@@ -1402,43 +1382,15 @@ impl ApplicationHandler for App {
                         _ => u8::MAX,
                     };
                     if btn != u8::MAX {
-                        let (x, y) = self.cursor_pos.unwrap_or((0.0, 0.0));
-                        let size = self
-                            .window
-                            .as_ref()
-                            .map(|w| (w.inner_size().width, w.inner_size().height))
-                            .unwrap_or((1, 1));
-                        // Мировые канвасы (4.15): хит = ближайшее попадание
-                        // в квад; событие — в его рантайм. Клик одновременно
-                        // назначает канвас целью клавиатурной навигации
-                        // (клик мимо сбрасывает на экранный рантайм).
-                        let world_ptr =
-                            self.world.world_canvas_pointer((x as f32, y as f32), size);
-                        self.world_ui_nav = world_ptr.map(|(entity, _, _)| entity);
-                        let world_hit = world_ptr
-                            .map(|(entity, px, py)| {
-                                let mut uiw = self.world.ui_world.borrow_mut();
-                                if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
-                                    w.runtime.on_mouse_button(btn, state.is_pressed(), px, py);
-                                }
-                                true
-                            })
-                            .unwrap_or(false);
                         if let (Some((x, y)), Some(ui)) =
                             (self.cursor_pos, self.world.ui.borrow_mut().as_mut())
                         {
                             let (x, y) = (x as f32, y as f32);
                             let hit = ui.hit_test(x, y);
                             ui.on_mouse_button(btn, state.is_pressed(), x, y);
-                            if self.world.ui_input_mode == crate::world::UiInputMode::Ui
-                                && (hit || world_hit)
-                            {
+                            if self.world.ui_input_mode == crate::world::UiInputMode::Ui && hit {
                                 return;
                             }
-                        } else if world_hit
-                            && self.world.ui_input_mode == crate::world::UiInputMode::Ui
-                        {
-                            return;
                         }
                     }
                 }
@@ -1450,21 +1402,6 @@ impl ApplicationHandler for App {
                     };
                     let mut scrolled = false;
                     if dx != 0.0 || dy != 0.0 {
-                        let (cx, cy) = self.cursor_pos.unwrap_or((0.0, 0.0));
-                        let size = self
-                            .window
-                            .as_ref()
-                            .map(|w| (w.inner_size().width, w.inner_size().height))
-                            .unwrap_or((1, 1));
-                        // Мировые канвасы (4.15): ближайший квад.
-                        if let Some((entity, px, py)) =
-                            self.world.world_canvas_pointer((cx as f32, cy as f32), size)
-                        {
-                            let mut uiw = self.world.ui_world.borrow_mut();
-                            if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
-                                scrolled |= w.runtime.on_mouse_wheel(dx, dy, px, py);
-                            }
-                        }
                         if let (Some((x, y)), Some(ui)) =
                             (self.cursor_pos, self.world.ui.borrow_mut().as_mut())
                         {
@@ -1482,12 +1419,6 @@ impl ApplicationHandler for App {
                 // режиму, как у навигации.
                 WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
                     let mut typed = false;
-                    {
-                        let mut uiw = self.world.ui_world.borrow_mut();
-                        for w in uiw.iter_mut() {
-                            typed |= w.runtime.on_text_input(text);
-                        }
-                    }
                     if let Some(ui) = self.world.ui.borrow_mut().as_mut() {
                         typed |= ui.on_text_input(text);
                     }
@@ -1574,7 +1505,7 @@ impl ApplicationHandler for App {
                     // активируют. Общий путь с геймпадом — ui_nav_dispatch.
                     if pressed {
                         if let Some(nav) = ui_nav_key(&physical_key, self.mods.shift_key()) {
-                            if ui_nav_dispatch(&mut self.world, nav, self.world_ui_nav) {
+                            if ui_nav_dispatch(&mut self.world, nav) {
                                 return;
                             }
                         }
@@ -2039,14 +1970,8 @@ mod tests {
 /// идут сюда одинаково). Поглощение по режиму: Ui — навигация съедается
 /// целиком (игра ввода не видит); GameAndUi — параллельно без поглощения,
 /// активация без фокуса не съедается (пробел/Enter — клавиши игры).
-/// world_target — сущность мирового канваса, которому последний клик
-/// назначил навигацию (None — экранный рантайм, как раньше). true —
-/// вызывающему делать return.
-pub(crate) fn ui_nav_dispatch(
-    world: &mut World,
-    nav: graphon_ui::UiNavKey,
-    world_target: Option<u64>,
-) -> bool {
+/// true — вызывающему делать return.
+pub(crate) fn ui_nav_dispatch(world: &mut World, nav: graphon_ui::UiNavKey) -> bool {
     let activate = matches!(
         nav,
         graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
@@ -2061,22 +1986,6 @@ pub(crate) fn ui_nav_dispatch(
             | graphon_ui::UiNavKey::Home
             | graphon_ui::UiNavKey::End
     );
-    // Мировой канвас-цель: свой рантайм со своим фокусом. Канвас мог
-    // исчезнуть (сцена пересобралась) — тогда тихий фолбэк на экранный.
-    if let Some(entity) = world_target {
-        let mut uiw = world.ui_world.borrow_mut();
-        if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
-            let rt = &mut w.runtime;
-            let editing = rt.has_text_edit();
-            if editing || (!edit_key && !(activate && !rt.has_focus())) {
-                rt.on_key(nav);
-                if world.ui_input_mode == crate::world::UiInputMode::Ui {
-                    return true;
-                }
-            }
-            return false;
-        }
-    }
     let mut ui = world.ui.borrow_mut();
     if let Some(rt) = ui.as_mut() {
         let editing = rt.has_text_edit();

@@ -298,11 +298,6 @@ impl UiRuntime {
         }
     }
 
-    /// Есть ли у элемента TextInput.
-    fn has_text_input(&self, i: usize) -> bool {
-        has_text_input(&self.doc.elements[i])
-    }
-
     /// Начать (или продолжить) редактирование TextInput: фокус + каретка
     /// под x. Повторный клик по тому же полю только двигает каретку.
     fn begin_edit(&mut self, i: usize, x: f32) {

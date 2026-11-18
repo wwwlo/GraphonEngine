@@ -2878,29 +2878,6 @@ impl FrameResources {
         };
         self.dlaa_edge_group = make_dlaa_group(&self.rt.intermediate);
         self.dlaa_fuse_group = make_dlaa_group(&self.rt.dlaa);
-        // Мировые канвасы (Этап 4.10, волна 4.15): текстуры бейка
-        // пересоздались — группы квадов за ними (по одной на текстуру).
-        self.ui_world_quad_group = self
-            .rt
-            .ui_world
-            .iter()
-            .map(|view| {
-                device.create_bind_group(&BindGroupDescriptor {
-                    label: Some("ui world quad group"),
-                    layout: &self.bgl_ui_world_quad,
-                    entries: &[
-                        BindGroupEntry {
-                            binding: 0,
-                            resource: BindingResource::TextureView(view),
-                        },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: BindingResource::Sampler(&self.linear_sampler),
-                        },
-                    ],
-                })
-            })
-            .collect();
         // SMAA: edge/blend — как DLAA; веса — только если LUT уже залиты
         // (ленивая заливка в prepare, ресайз после неё пересоберёт и их).
         self.smaa_edge_group = make_dlaa_group(&self.rt.intermediate);

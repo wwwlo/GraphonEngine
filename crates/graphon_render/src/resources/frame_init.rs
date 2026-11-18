@@ -224,7 +224,6 @@ impl FrameResources {
             bgl_composite,
             bgl_blit,
             bgl_ui: _,
-            bgl_ui_world_quad,
             bgl_sg_post,
             bgl_gtao_main,
             bgl_gtao_denoise,
@@ -297,7 +296,6 @@ impl FrameResources {
             post_blit_pipeline,
             blit_pipeline,
             ui_pipeline,
-            ui_world_quad_pipeline,
             gtao_main_pipeline,
             gtao_denoise_pipeline,
             gtao_denoise_final_pipeline,
@@ -378,9 +376,6 @@ impl FrameResources {
             ui_group,
             ui_vertex_buffer,
             ui_index_buffer,
-            ui_world_clip_buffer,
-            ui_world_vertex_buffer,
-            ui_world_index_buffer,
             pt_accum_a,
             pt_accum_b,
             pt_sq_a,
@@ -468,30 +463,6 @@ impl FrameResources {
             }],
         });
 
-        // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): группа квада
-        // на КАЖДУЮ текстуру бейка. Первичное создание здесь; ресайз пересоздаёт
-        // текстуры → пересбор в rebuild_post_groups, рост числа канвасов —
-        // ensure_ui_world.
-        let ui_world_quad_group: Vec<BindGroup> = rt
-            .ui_world
-            .iter()
-            .map(|view| {
-                device.create_bind_group(&BindGroupDescriptor {
-                    label: Some("ui world quad group"),
-                    layout: &bgl_ui_world_quad,
-                    entries: &[
-                        BindGroupEntry {
-                            binding: 0,
-                            resource: BindingResource::TextureView(view),
-                        },
-                        BindGroupEntry {
-                            binding: 1,
-                            resource: BindingResource::Sampler(&ui_sampler),
-                        },
-                    ],
-                })
-            })
-            .collect();
         Self {
             bgl_frame,
             bgl_geometry,
@@ -509,7 +480,6 @@ impl FrameResources {
             bgl_dof,
             bgl_flares,
             bgl_blit,
-            bgl_ui_world_quad,
             bgl_sg_post,
             bgl_frame_compute,
             bgl_gtao_main,
@@ -593,7 +563,6 @@ impl FrameResources {
             flares_pipeline,
             blit_pipeline,
             ui_pipeline,
-            ui_world_quad_pipeline,
             gtao_main_pipeline,
             gtao_denoise_pipeline,
             gtao_denoise_final_pipeline,
@@ -668,10 +637,6 @@ impl FrameResources {
             ui_sampler,
             ui_group,
             ui_vertex_buffer,
-            ui_world_clip_buffer,
-            ui_world_vertex_buffer,
-            ui_world_index_buffer,
-            ui_world_quad_group,
             ui_index_buffer,
             ssr_miss_buffer,
             pt_accum_a,
@@ -877,12 +842,6 @@ impl FrameResources {
         let bgl_ui = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl ui"),
             entries: &bgl_ui_entries(),
-        });
-        // Мировой канвас (Этап 4.10): текстура бейка + сэмплер + uniform
-        // матрицы квада (пасс ui_world_quad).
-        let bgl_ui_world_quad = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("bgl ui world quad"),
-            entries: &bgl_ui_world_quad_entries(),
         });
 
         // Шейдер-графы (SG4): входы пост-пасса — цвет, глубина, сэмплер,
@@ -1149,7 +1108,6 @@ impl FrameResources {
             bgl_composite,
             bgl_blit,
             bgl_ui,
-            bgl_ui_world_quad,
             bgl_sg_post,
             bgl_gtao_main,
             bgl_gtao_denoise,
@@ -1239,11 +1197,6 @@ impl FrameResources {
             device,
             "ui.wgsl",
             include_str!("../../../../shaders/ui.wgsl"),
-        );
-        let ui_world_shader = shader(
-            device,
-            "ui_quad.wgsl",
-            include_str!("../../../../shaders/ui_quad.wgsl"),
         );
         let gtao_shader = shader(
             device,
@@ -1398,7 +1351,6 @@ impl FrameResources {
         FrameShaders {
             blit_shader,
             ui_shader,
-            ui_world_shader,
             bloom_shader,
             cas_shader,
             composite_shader,
@@ -1529,75 +1481,6 @@ impl FrameResources {
             multiview_mask: None,
             cache: None,
         });
-        // Мировой канвас (Этап 4.10): квад с текстурой бейка. Группа 0 —
-        // frame (view_proj), группа 1 - bgl_ui_world_quad. Пишет в
-        // gi_applied (light_buffer_format), premultiplied-бленд паритет
-        // ui.wgsl; depth read-only LessEqual (паритет частиц).
-        let ui_world_quad_pipeline_layout = pipeline_layout(
-            device,
-            &[
-                Some(&layouts.bgl_frame),
-                Some(&layouts.bgl_ui_world_quad),
-            ],
-        );
-        let ui_world_quad_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("ui world quad"),
-            layout: Some(&ui_world_quad_pipeline_layout),
-            vertex: VertexState {
-                module: &shaders.ui_world_shader,
-                entry_point: Some("vs_ui_world"),
-                buffers: &[Some(VertexBufferLayout {
-                    // clip vec4 + uv vec2 (+ pad vec2) = 24 Б на вершину.
-                    array_stride: 24,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &[
-                        VertexAttribute {
-                            offset: 0,
-                            shader_location: 0,
-                            format: VertexFormat::Float32x4,
-                        },
-                        VertexAttribute {
-                            offset: 16,
-                            shader_location: 1,
-                            format: VertexFormat::Float32x2,
-                        },
-                    ],
-                })],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: &shaders.ui_world_shader,
-                entry_point: Some("fs_ui_world"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
-                    blend: Some(BlendState {
-                        color: BlendComponent {
-                            src_factor: BlendFactor::One,
-                            dst_factor: BlendFactor::OneMinusSrcAlpha,
-                            operation: BlendOperation::Add,
-                        },
-                        alpha: BlendComponent {
-                            src_factor: BlendFactor::One,
-                            dst_factor: BlendFactor::OneMinusSrcAlpha,
-                            operation: BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         FramePipelines {
             shadow_pipeline: shadow.shadow_pipeline,
             shadow_skinned_pipeline: shadow.shadow_skinned_pipeline,
@@ -1682,7 +1565,6 @@ impl FrameResources {
             surface_flash_vertex_capacity: editor.surface_flash_vertex_capacity,
             tessellate_pipeline,
             ui_pipeline,
-            ui_world_quad_pipeline,
         }
     }
 
@@ -1926,40 +1808,6 @@ impl FrameResources {
                 },
             ],
         });
-        // Мировые канвасы (Этап 4.10, волна 4.15): клип-VB квадов —
-        // по 256 Б на квад (6 вершин × [clip vec4 + uv vec2 + pad vec2]);
-        // пасс пишет каждый кадр (матрицы на CPU — см. shaders/ui_quad.wgsl).
-        // Старт — под один канвас; рост — ensure_ui_world.
-        let ui_world_clip_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("ui world clip"),
-            size: 256,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        // VB/IB бейка мировых канвасов — ОТДЕЛЬНЫЕ от экранного UI и ПО
-        // КАНВАСУ (стадии шарят буферы; write_buffer между draw'ами одного
-        // энкодера виден только после сабмита — соседние канвасы обязаны
-        // иметь свои буферы). Старт — пара под один канвас; рост —
-        // ensure_ui_world.
-        let make_world_bake_buffers = |device: &wgpu::Device| {
-            (
-                device.create_buffer(&BufferDescriptor {
-                    label: Some("ui world vertices"),
-                    size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,
-                    usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
-                device.create_buffer(&BufferDescriptor {
-                    label: Some("ui world indices"),
-                    size: (crate::passes::ui::UI_IDX_CAP * 4) as u64,
-                    usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
-            )
-        };
-        let (wv, wi) = make_world_bake_buffers(device);
-        let ui_world_vertex_buffer = vec![wv];
-        let ui_world_index_buffer = vec![wi];
         let ui_vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("ui vertices"),
             size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,
@@ -2379,9 +2227,6 @@ impl FrameResources {
             ui_group,
             ui_vertex_buffer,
             ui_index_buffer,
-            ui_world_clip_buffer,
-            ui_world_vertex_buffer,
-            ui_world_index_buffer,
             pt_accum_a,
             pt_accum_b,
             pt_sq_a,

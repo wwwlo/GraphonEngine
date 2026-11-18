@@ -3429,55 +3429,7 @@ impl FrameResources {
     /// бейк-VB/IB — пара НА КАНВАС (write_buffer между draw'ами одного
     /// энкодера виден только после сабмита — буферы обязаны быть личными);
     /// группы квадов — за всеми текстурами бейка.
-    pub fn ensure_ui_world(&mut self, device: &Device, canvases: usize) {
-        self.rt.ensure_ui_world(device, canvases);
-        let need_clip = (canvases.max(1) * 256) as u64;
-        if self.ui_world_clip_buffer.size() < need_clip {
-            self.ui_world_clip_buffer = device.create_buffer(&BufferDescriptor {
-                label: Some("ui world clip"),
-                size: need_clip,
-                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        while self.ui_world_vertex_buffer.len() < canvases {
-            self.ui_world_vertex_buffer.push(device.create_buffer(&BufferDescriptor {
-                label: Some("ui world vertices"),
-                size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,
-                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            self.ui_world_index_buffer.push(device.create_buffer(&BufferDescriptor {
-                label: Some("ui world indices"),
-                size: (crate::passes::ui::UI_IDX_CAP * 4) as u64,
-                usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-        }
-        if self.ui_world_quad_group.len() != self.rt.ui_world.len() {
-            self.ui_world_quad_group = self
-                .rt
-                .ui_world
-                .iter()
-                .map(|view| {
-                    device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("ui world quad group"),
-                        layout: &self.bgl_ui_world_quad,
-                        entries: &[
-                            BindGroupEntry {
-                                binding: 0,
-                                resource: BindingResource::TextureView(view),
-                            },
-                            BindGroupEntry {
-                                binding: 1,
-                                resource: BindingResource::Sampler(&self.linear_sampler),
-                            },
-                        ],
-                    })
-                })
-                .collect();
-        }
-    }
+
 
     pub fn ensure_particle_capacity(&mut self, device: &Device, records: u64) {
         if records <= self.particle_capacity {

@@ -330,7 +330,6 @@ pub struct FrameResources {
     pub(crate) bgl_dof: BindGroupLayout,
     pub(crate) bgl_flares: BindGroupLayout,
     pub(crate) bgl_blit: BindGroupLayout,
-    pub(crate) bgl_ui_world_quad: BindGroupLayout,
     #[allow(dead_code)]
     pub(crate) bgl_sg_post: BindGroupLayout,
     pub(crate) bgl_gtao_main: BindGroupLayout,
@@ -439,7 +438,6 @@ pub struct FrameResources {
     pub blit_pipeline: RenderPipeline,
     /// Игровой UI (Этап 1, docs/ui.md): квады из атласа (глифы/заливки).
     pub ui_pipeline: RenderPipeline,
-    pub ui_world_quad_pipeline: RenderPipeline,
     /// GTAO (XeGTAO-подобный): интеграл + денойз ×2 (compute, full-res).
     pub gtao_main_pipeline: ComputePipeline,
     pub gtao_denoise_pipeline: ComputePipeline,
@@ -617,24 +615,7 @@ pub struct FrameResources {
     pub ui_atlas_view: TextureView,
     pub ui_sampler: Sampler,
     pub ui_group: BindGroup,
-    /// Группы квадов мировых канвасов (Этап 4.10, волна 4.15 — несколько):
-    /// по одной на текстуру бейка (индекс = индекс канваса в снапшоте).
-    /// Рост/ресайз — ensure_ui_world/rebuild_post_groups.
-    pub ui_world_quad_group: Vec<BindGroup>,
     pub ui_vertex_buffer: Buffer,
-    /// VB квадов мировых канвасов (Этап 4.10): 6 вершин × [clip vec4 +
-    /// uv vec2 + pad vec2] = 144 Б на квад, слот 256 Б — пасс пишет каждый
-    /// кадр (матрицы на CPU: uniform-биндинг vertex-стадии этого пайплайна
-    /// читался нулями — см. shaders/ui_quad.wgsl). Ёмкость — 256 Б × число
-    /// канвасов (ensure_ui_world).
-    pub ui_world_clip_buffer: Buffer,
-    /// VB/IB бейка мировых канвасов (Этап 4.10) — отдельные от экранного
-    /// UI и ПО КАНВАСУ (стадии шарят буферы; совместное использование
-    /// перезаписывало кадр бейка; write_buffer между draw'ами одного
-    /// энкодера виден только после сабмита — соседние канвасы обязаны
-    /// иметь свои буферы).
-    pub ui_world_vertex_buffer: Vec<Buffer>,
-    pub ui_world_index_buffer: Vec<Buffer>,
     pub ui_index_buffer: Buffer,
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
@@ -845,7 +826,6 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_composite: BindGroupLayout,
     pub(crate) bgl_blit: BindGroupLayout,
     pub(crate) bgl_ui: BindGroupLayout,
-    pub(crate) bgl_ui_world_quad: BindGroupLayout,
     pub(crate) bgl_sg_post: BindGroupLayout,
     pub(crate) bgl_gtao_main: BindGroupLayout,
     pub(crate) bgl_gtao_denoise: BindGroupLayout,
@@ -892,7 +872,6 @@ pub(crate) struct FrameLayouts {
 pub(crate) struct FrameShaders {
     pub(crate) blit_shader: wgpu::ShaderModule,
     pub(crate) ui_shader: wgpu::ShaderModule,
-    pub(crate) ui_world_shader: wgpu::ShaderModule,
     pub(crate) bloom_shader: wgpu::ShaderModule,
     pub(crate) cas_shader: wgpu::ShaderModule,
     pub(crate) composite_shader: wgpu::ShaderModule,
@@ -969,7 +948,6 @@ pub(crate) struct FramePipelines {
     pub(crate) post_blit_pipeline: RenderPipeline,
     pub(crate) blit_pipeline: RenderPipeline,
     pub(crate) ui_pipeline: RenderPipeline,
-    pub(crate) ui_world_quad_pipeline: RenderPipeline,
     pub(crate) gtao_main_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
@@ -1070,11 +1048,8 @@ pub(crate) struct FrameBuffers {
     pub(crate) ui_vertex_buffer: Buffer,
     /// Клип-VB квадов мировых канвасов (Этап 4.10, волна 4.15), по 256 Б
     /// на квад — пишется пассом каждый кадр.
-    pub(crate) ui_world_clip_buffer: Buffer,
     /// VB/IB бейка мировых канвасов — по паре на канвас (причина —
     /// в FrameResources выше).
-    pub(crate) ui_world_vertex_buffer: Vec<Buffer>,
-    pub(crate) ui_world_index_buffer: Vec<Buffer>,
     pub(crate) ui_index_buffer: Buffer,
     pub(crate) pt_accum_a: Buffer,
     pub(crate) pt_accum_b: Buffer,

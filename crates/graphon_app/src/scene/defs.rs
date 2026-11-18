@@ -2236,37 +2236,6 @@ pub struct GesCanvas {
     /// элементов. Пусто — не пишется.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<CanvasBinding>,
-    /// Пространство канваса (Этап 4.10): screen — оверлей (как раньше),
-    /// world — квад в мире (отдельная текстура + ввод рейкастом).
-    /// Screen не пишется — сцены Этапов 3/4 без ключа остаются экранными.
-    #[serde(default, skip_serializing_if = "is_screen_space")]
-    pub space: CanvasSpace,
-    /// Габарит квада канваса в мире, м (Этап 4.10; только space=world).
-    #[serde(default = "default_world_canvas_size", skip_serializing_if = "is_default_world_canvas_size")]
-    pub world_size: [f32; 2],
-}
-
-/// Пространство канваса (Этап 4.10).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CanvasSpace {
-    /// Экранный оверлей (паритет Этапов 1–4).
-    #[default]
-    Screen,
-    /// Квад в 3D-мире на сущности-носителе.
-    World,
-}
-
-pub(crate) fn is_screen_space(v: &CanvasSpace) -> bool {
-    *v == CanvasSpace::Screen
-}
-
-pub(crate) fn default_world_canvas_size() -> [f32; 2] {
-    [1.0, 1.0]
-}
-
-pub(crate) fn is_default_world_canvas_size(v: &[f32; 2]) -> bool {
-    *v == [1.0, 1.0]
 }
 
 pub(crate) fn is_zero_i32(v: &i32) -> bool {
@@ -2304,11 +2273,6 @@ pub struct SceneCanvas {
     pub order: i32,
     /// Data-binding — как в файле, см. [`CanvasBinding`].
     pub bindings: Vec<CanvasBinding>,
-    /// Пространство канваса (Этап 4.10): Screen — оверлей, World — квад
-    /// в мире на сущности-носителе.
-    pub space: CanvasSpace,
-    /// Габарит квада канваса в мире, м (только space=World).
-    pub world_size: [f32; 2],
 }
 
 impl Default for SceneCanvas {
@@ -2317,8 +2281,6 @@ impl Default for SceneCanvas {
             doc: String::new(),
             order: 0,
             bindings: Vec::new(),
-            space: CanvasSpace::Screen,
-            world_size: default_world_canvas_size(),
         }
     }
 }

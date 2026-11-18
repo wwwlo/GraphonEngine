@@ -662,8 +662,6 @@ impl SceneData {
                     doc: asset_ref(&k.doc, assets),
                     order: k.order,
                     bindings: k.bindings.clone(),
-                    space: k.space,
-                    world_size: k.world_size,
                 }),
             };
             let mut node = Some(node);
@@ -1347,8 +1345,6 @@ pub(crate) fn tree_node(
                     doc: asset_ref(&c.doc, assets),
                     order: c.order,
                     bindings: c.bindings.clone(),
-                    space: c.space,
-                    world_size: c.world_size,
                 }),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
@@ -1454,8 +1450,6 @@ pub(crate) fn tree_node(
                     doc: asset_ref(&c.doc, assets),
                     order: c.order,
                     bindings: c.bindings.clone(),
-                    space: c.space,
-                    world_size: c.world_size,
                 }),
             }
         }
@@ -1600,8 +1594,6 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
-                        space: c.space,
-                        world_size: c.world_size,
                     }),
                 });
                 walk_nodes(
@@ -1666,8 +1658,6 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
-                        space: c.space,
-                        world_size: c.world_size,
                     }),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
@@ -1920,8 +1910,6 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
-                        space: c.space,
-                        world_size: c.world_size,
                     }),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);

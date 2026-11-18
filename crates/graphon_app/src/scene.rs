@@ -3758,8 +3758,6 @@ mod ui_doc_tests {
                     path: "title.text.value".into(),
                 },
             ],
-            space: Default::default(),
-            world_size: Default::default(),
         });
         scene.groups.push(crate::scene::SceneGroup {
             id: 991,
@@ -3777,16 +3775,12 @@ mod ui_doc_tests {
                 doc: "ui/menu.gui".into(),
                 order: -1,
                 bindings: Vec::new(),
-                space: Default::default(),
-                world_size: Default::default(),
             }),
         });
         scene.cameras[0].canvas = Some(crate::scene::SceneCanvas {
             doc: "ui/cam.gui".into(),
             order: 0,
             bindings: Vec::new(),
-            space: Default::default(),
-            world_size: Default::default(),
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("canvas:"), "{text}");
@@ -3841,56 +3835,8 @@ mod ui_doc_tests {
         );
     }
 
-    /// Канвас: space/world_size (Этап 4.10). Screen-дефолт не пишется,
     /// world + не-дефолтный размер round-trip'ятся, старый файл без полей
-    /// читается как Screen.
-    #[test]
-    fn canvas_space_round_trip() {
-        let mut scene = tests::scene_with_camera();
-        scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
-            doc: "ui/hud.gui".into(),
-            order: 0,
-            bindings: Vec::new(),
-            space: crate::scene::CanvasSpace::World,
-            world_size: [2.5, 1.25],
-        });
-        let text = scene.to_ges_string(None).unwrap();
-        assert!(text.contains("space: world"), "{text}");
-        assert!(text.contains("world_size:"), "{text}");
-        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        let c = back.objects[0].canvas.as_ref().unwrap();
-        assert_eq!(c.space, crate::scene::CanvasSpace::World);
-        assert_eq!(c.world_size, [2.5, 1.25]);
-        // Экранный канвас — без новых ключей (паритет старых сцен).
-        scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
-            doc: "ui/hud.gui".into(),
-            ..Default::default()
-        });
-        let text = scene.to_ges_string(None).unwrap();
-        // NB: "space:" в дампе есть у частиц (своё поле) — проверяем
-        // canvas-специфичный world_size и детерминированный round-trip.
-        assert!(!text.contains("world_size:"), "{text}");
-        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(
-            back.objects[0].canvas.as_ref().unwrap().space,
-            crate::scene::CanvasSpace::Screen
-        );
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
-        // Легаси: файл с world, но без world_size → дефолт [1,1].
-        // doc сериализуется map'ой (path вложен) — вставляем space
-        // соседом doc на уровне канваса.
-        let legacy = text.replace(
-            "path: ui/hud.gui",
-            "path: ui/hud.gui
-    space: world",
-        );
-        let old = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
-        let c = old.objects[0].canvas.as_ref().unwrap();
-        assert_eq!(c.space, crate::scene::CanvasSpace::World);
-        assert_eq!(c.world_size, [1.0, 1.0]);
-    }
-
-    /// settings.ui_lang (Этап 4.8): дефолт "ru" не пишется, не-дефолт
+/// settings.ui_lang (Этап 4.8): дефолт "ru" не пишется, не-дефолт
     /// round-trip'ится; чтение старого .ges без поля даёт "ru".
     #[test]
     fn ui_lang_round_trip() {

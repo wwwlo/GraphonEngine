@@ -20,12 +20,6 @@ pub const UI_IDX_CAP: usize = 131072;
 /// (ядро аллоцирует слоты под эти габариты) — менять только в паре.
 pub const ATLAS_TEX_SIZE: u32 = 2048;
 
-/// Текстура мирового канваса (Этап 4.10), px. Фиксированная (вне ресайз-
-/// цепочки свопчейна) — viewport его рантайма (app: UI_WORLD_SIZE — те же
-/// значения, менять только в паре).
-pub const UI_WORLD_TEX_WIDTH: u32 = 2048;
-pub const UI_WORLD_TEX_HEIGHT: u32 = 1024;
-
 /// Экранный UI: печать мега-документа в ui_overlay полного размера.
 pub fn run(ctx: &mut FrameContext) {
     let Some(frame) = ctx.snapshot.ui.as_ref() else {
@@ -54,48 +48,6 @@ pub fn run(ctx: &mut FrameContext) {
         &vb,
         &ib,
     );
-}
-
-/// Бейк мировых канвасов (Этап 4.10, волна 4.15 — несколько): тот же
-/// кадр каждого в ЕГО ui_world-текстуру фиксированного размера. Квад-пасс
-/// (ui_world_quad) сэмплит текстуры целиком. VB/IB — отдельные от
-/// экранного UI и ПО КАНВАСУ (write_buffer между draw'ами одного энкодера
-/// виден только после сабмита — соседние канвасы обязаны иметь свои
-/// буферы; ровно поэтому бейк и экранный пасс разведены из 4.10).
-pub fn run_world(ctx: &mut FrameContext) {
-    if ctx.snapshot.ui_world.is_empty() {
-        ctx.note_skip("нет мирового канваса");
-        return;
-    }
-    let mut baked = 0usize;
-    for (i, world) in ctx.snapshot.ui_world.iter().enumerate() {
-        if !world.frame.changed {
-            continue; // Этап 4.11: кадр не менялся — без upload и Clear
-        }
-        let Some(view) = ctx.resources.rt.ui_world.get(i).cloned() else {
-            continue; // ensure_ui_world догонит текстуру следующим кадром
-        };
-        let (Some(vb), Some(ib)) = (
-            ctx.resources.ui_world_vertex_buffer.get(i).cloned(),
-            ctx.resources.ui_world_index_buffer.get(i).cloned(),
-        ) else {
-            continue;
-        };
-        run_into(
-            ctx,
-            &view,
-            UI_WORLD_TEX_WIDTH as f32,
-            UI_WORLD_TEX_HEIGHT as f32,
-            &world.frame,
-            "ui world bake",
-            &vb,
-            &ib,
-        );
-        baked += 1;
-    }
-    if baked == 0 {
-        ctx.note_skip("мировой UI без изменений");
-    }
 }
 
 /// Общая печать кадра UI в заданный таргет: дельты атласа, VB/IB (px → NDC
@@ -158,8 +110,7 @@ fn run_into(
     }
 
     // px → NDC (y вниз → вверх) и упаковка в буферы. Размер таргета —
-    // аргумент (экранный UI — полный размер вне render scale; мировой —
-    // фиксированный UI_WORLD_TEX_*).
+    // аргумент (экранный UI — полный размер вне render scale).
     let mut verts = vec![0.0f32; frame.verts.len() * 8];
     for (i, v) in frame.verts.iter().enumerate() {
         let o = i * 8;

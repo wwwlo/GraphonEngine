@@ -73,12 +73,9 @@ impl World {
         Ok(())
     }
 
-    /// Собрать рантаймы UI мира из ui_src: экранный мега-документ
-    /// (глобальный + канвасы space=screen, как в Этапах 1–4) и, отдельно,
-    /// рантаймы ВСЕХ мировых канвасов (Этап 4.10 — квады в мире; волна
-    /// 4.15 — несколько: каждый в свою текстуру/квад, порядок (order, id)
-    /// совпадает с порядком снапшота). Битый/отсутствующий канвас — WARN и
-    /// пропуск, остальное рисуется.
+    /// Собрать экранный рантайм UI мира из ui_src: мега-документ
+    /// (глобальный + канвасы сущностей, как в Этапах 1–4). Битый/отсутствующий
+    /// канвас — WARN и пропуск, остальное рисуется.
     pub(crate) fn rebuild_ui(&mut self) {
         let mut mega = graphon_ui::UiDocument {
             version: 1,
@@ -93,17 +90,15 @@ impl World {
                 None => log::warn!("UI-документ «{rel}» не загружен — пропуск"),
             }
         }
-        // Канвасы сущностей с пространством: screen — в мега-документ
-        // (порядок (order, id)), world — в отдельный рантайм.
-        let mut canvases: Vec<(i32, u64, String, crate::scene::CanvasSpace, [f32; 2])> =
-            Vec::new();
+        // Канвасы сущностей — в мега-документ (порядок (order, id)).
+        let mut canvases: Vec<(i32, u64, String)> = Vec::new();
         let mut collect = |id: u64, c: &crate::scene::SceneCanvas| {
             // Док не назначен (свежий «＋Canvas» до выбора .gui) — тихий
             // пропуск, иначе WARN на каждый rebuild.
             if c.doc.is_empty() {
                 return;
             }
-            canvases.push((c.order, id, c.doc.clone(), c.space, c.world_size))
+            canvases.push((c.order, id, c.doc.clone()))
         };
         for o in &self.instances {
             if let Some(c) = &o.canvas {
@@ -120,35 +115,8 @@ impl World {
                 collect(c.id, k);
             }
         }
-        canvases.sort_by_key(|(order, id, _, _, _)| (*order, *id));
-        // Мировые канвасы — в свои рантаймы (viewport = размер их текстуры
-        // UI_WORLD_SIZE). Паритет экранного: локаль, шрифты, картинки.
-        // Порядок — тот же (order, id); он же — порядок снапшота/текстур.
-        let mut world_rts: Vec<crate::world::WorldCanvas> = Vec::new();
-        for (_, id, rel, space, size) in &canvases {
-            if *space != crate::scene::CanvasSpace::World {
-                continue;
-            }
-            match self.ui_src.get(rel) {
-                Some(doc) => {
-                    let mut doc = doc.clone();
-                    resolve_loc(&mut doc, &self.ui_lang);
-                    let mut runtime = build_runtime(doc);
-                    runtime.set_viewport(crate::world::UI_WORLD_SIZE);
-                    load_doc_images(&mut runtime);
-                    world_rts.push(crate::world::WorldCanvas {
-                        entity: *id,
-                        size: *size,
-                        runtime,
-                    });
-                }
-                None => log::warn!("мировой канвас #{id}: документ «{rel}» не загружен"),
-            }
-        }
-        for (_, id, rel, space, _) in canvases {
-            if space == crate::scene::CanvasSpace::World {
-                continue;
-            }
+        canvases.sort_by_key(|(order, id, _)| (*order, *id));
+        for (_, id, rel) in canvases {
             match self.ui_src.get(&rel) {
                 Some(doc) => {
                     if let Err(e) = mega.append_prefixed(&format!("#{id}/"), doc) {
@@ -166,62 +134,9 @@ impl World {
             load_doc_images(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
         }
-        *self.ui_world.borrow_mut() = world_rts;
-        // Рантаймы пересобраны — кеш data-binding неактуален (свежая
+        // Рантайм пересобран — кеш data-binding неактуален (свежая
         // синхронизация следующим тиком; починенные пути оживут).
         self.ui_binding_cache.clear();
-    }
-
-    /// Точка указателя в px документа мирового канваса (Этап 4.10;
-    /// волна 4.15 — несколько): луч из камеры через пиксель → пересечение
-    /// с плоскостью квада КАЖДОГО мирового канваса (XY сущности-носителя,
-    /// нормаль +Z локальная) → UV → px текстуры (UI_WORLD_SIZE).
-    /// Конвенция ориентации: local +Y квада — верх канваса (паритет
-    /// шейдера ui_quad.wgsl). Перекрывающиеся квады — БЛИЖАЙШЕЕ попадание
-    /// (по t вдоль луча). Возврат (сущность, px, py); None — мимо всех
-    /// квадов или мировых канвасов нет.
-    pub fn world_canvas_pointer(
-        &self,
-        pixel: (f32, f32),
-        size: (u32, u32),
-    ) -> Option<(u64, f32, f32)> {
-        let wc = self.ui_world.borrow();
-        if wc.is_empty() {
-            return None;
-        }
-        let (fov, near, far) = self.view_params();
-        let (origin, dir) = self.screen_ray(pixel, size, fov, near, far);
-        let mut best: Option<(f32, u64, f32, f32)> = None;
-        for w in wc.iter() {
-            let Some(m) = self.world_transform_of(w.entity) else {
-                continue;
-            };
-            let inv = m.inverse();
-            let lo = inv.transform_point3(origin);
-            let ld = inv.transform_vector3(dir);
-            if ld.z.abs() < 1e-6 {
-                continue;
-            }
-            let t = -lo.z / ld.z;
-            if t < 0.0 {
-                continue;
-            }
-            let hit = lo + ld * t;
-            let u = hit.x / w.size[0] + 0.5;
-            let v = 0.5 - hit.y / w.size[1];
-            if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
-                continue;
-            }
-            if best.is_none_or(|(bt, _, _, _)| t < bt) {
-                best = Some((
-                    t,
-                    w.entity,
-                    u * crate::world::UI_WORLD_SIZE[0],
-                    v * crate::world::UI_WORLD_SIZE[1],
-                ));
-            }
-        }
-        best.map(|(_, entity, px, py)| (entity, px, py))
     }
 
     /// Data-binding (Этап 4, волна 4.2): переменные графов сущностей →
@@ -230,32 +145,23 @@ impl World {
     /// идёт только при изменении значения (кеш); ошибки пути — WARN с
     /// кешированием (не спамит каждый кадр; чистится в rebuild_ui).
     pub(crate) fn sync_ui_bindings(&mut self) {
-        if self.ui.borrow().is_none() && self.ui_world.borrow().is_empty() {
+        if self.ui.borrow().is_none() {
             return;
         }
-        // Канвасы с пространством: экранные пишутся в мега-рантайм с
-        // префиксом `#<id>/`, мировые (Этап 4.10, волна 4.15) — каждый
-        // в свой рантайм без префикса (документы не мержатся).
-        let mut canvases: Vec<(u64, crate::scene::CanvasSpace, Vec<(String, String)>)> =
-            Vec::new();
-        let mut collect = |id: u64,
-                           c: &crate::scene::SceneCanvas,
-                           out: &mut Vec<(
-            u64,
-            crate::scene::CanvasSpace,
-            Vec<(String, String)>,
-        )>| {
-            if !c.bindings.is_empty() {
-                out.push((
-                    id,
-                    c.space,
-                    c.bindings
-                        .iter()
-                        .map(|b| (b.var.clone(), b.path.clone()))
-                        .collect(),
-                ));
-            }
-        };
+        // Канвасы пишутся в мега-рантайм с префиксом `#<id>/`.
+        let mut canvases: Vec<(u64, Vec<(String, String)>)> = Vec::new();
+        let mut collect =
+            |id: u64, c: &crate::scene::SceneCanvas, out: &mut Vec<(u64, Vec<(String, String)>)>| {
+                if !c.bindings.is_empty() {
+                    out.push((
+                        id,
+                        c.bindings
+                            .iter()
+                            .map(|b| (b.var.clone(), b.path.clone()))
+                            .collect(),
+                    ));
+                }
+            };
         for o in &self.instances {
             if let Some(c) = &o.canvas {
                 collect(o.id, c, &mut canvases);
@@ -271,7 +177,7 @@ impl World {
                 collect(c.id, k, &mut canvases);
             }
         }
-        for (id, space, binds) in canvases {
+        for (id, binds) in canvases {
             for (var, path) in binds {
                 let Some(value) = self.bg_var(id, &var) else {
                     continue; // нет графа/переменной — свойство не трогаем
@@ -280,11 +186,7 @@ impl World {
                 if self.ui_binding_cache.get(&key) == Some(&value) {
                     continue;
                 }
-                let full = if space == crate::scene::CanvasSpace::World {
-                    path.clone()
-                } else {
-                    format!("#{id}/{path}")
-                };
+                let full = format!("#{id}/{path}");
                 let converted = match &value {
                     crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiValue::F32(*v),
                     crate::behavior_graph::BgValue::Str(v) => {
@@ -300,18 +202,10 @@ impl World {
                         continue;
                     }
                 };
-                let written = if space == crate::scene::CanvasSpace::World {
-                    let mut uiw = self.ui_world.borrow_mut();
-                    match uiw.iter_mut().find(|w| w.entity == id) {
-                        Some(w) => w.runtime.set_property(&full, converted).is_ok(),
-                        None => false,
-                    }
-                } else {
-                    let mut ui = self.ui.borrow_mut();
-                    let Some(rt) = ui.as_mut() else {
-                        return;
-                    };
-                    rt.set_property(&full, converted).is_ok()
+                let mut ui = self.ui.borrow_mut();
+                let written = match ui.as_mut() {
+                    Some(rt) => rt.set_property(&full, converted).is_ok(),
+                    None => return,
                 };
                 if !written {
                     log::warn!("биндинг UI «{var}»→«{path}» (канвас #{id}): элемент/поле не найдены");

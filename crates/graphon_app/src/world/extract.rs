@@ -747,25 +747,6 @@ impl World {
             // под RefCell, extract &self. Пустых документов нет: None —
             // пасс скипает.
             ui: self.ui.borrow_mut().as_mut().map(|rt| rt.bake()),
-            // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): bake
-            // каждого рантайма + трансформ его квада из иерархии (квад —
-            // XY-1×1 в локальных координатах, габарит — масштабом в пассе).
-            // Порядок Vec совпадает с порядком текстур в RenderTargets.
-            // Без трансформа канвас пропускается (предок скрыт/удалён).
-            ui_world: self
-                .ui_world
-                .borrow_mut()
-                .iter_mut()
-                .filter_map(|w| {
-                    self.world_transform_of(w.entity).map(|t| {
-                        graphon_render::snapshot::WorldUiSnapshot {
-                            frame: w.runtime.bake(),
-                            transform: t,
-                            size: w.size,
-                        }
-                    })
-                })
-                .collect(),
             // Редакторская видимость: дро скрытых систем вырезается
             // (симуляция идёт — включение обратно мгновенное).
             particles: {

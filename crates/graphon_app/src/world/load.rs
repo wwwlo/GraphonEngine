@@ -546,7 +546,6 @@ impl World {
             ui_doc: scene.ui_doc.clone(),
             ui_lang: scene.ui_lang.clone(),
             ui: std::cell::RefCell::new(None),
-            ui_world: std::cell::RefCell::new(Vec::new()),
             ui_src: std::collections::BTreeMap::new(),
             ui_binding_cache: std::collections::HashMap::new(),
             ui_input_mode: super::UiInputMode::default(),

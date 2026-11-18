@@ -1596,21 +1596,6 @@ pub(super) fn bgl_ui_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
-/// `bgl ui world quad` — текстура бейка мирового канваса + сэмплер
-/// (пасс ui_world_quad, Этап 4.10). Матрица квада НЕ uniform: биндинг
-/// uniform на vertex-стадии этого пайплайна читался нулями (см.
-/// shaders/ui_quad.wgsl) — клип-пространство считает CPU в маленький VB.
-pub(super) fn bgl_ui_world_quad_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![
-        color_tex_entry(0, true),
-        BindGroupLayoutEntry {
-            binding: 1,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: BindingType::Sampler(SamplerBindingType::Filtering),
-            count: None,
-        },
-    ]
-}
 /// `bgl shadow march` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_shadow_march_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -2111,7 +2096,6 @@ mod tests {
             "bgl_depth_pyramid_down" => bgl_depth_pyramid_down_entries(),
             "bgl_blit" => bgl_blit_entries(),
             "bgl_ui" => bgl_ui_entries(),
-            "bgl_ui_world_quad" => bgl_ui_world_quad_entries(),
             "bgl_sg_post" => bgl_sg_post_entries(),
             "bgl_gtao_main" => bgl_gtao_main_entries(),
             "bgl_gtao_denoise" => bgl_gtao_denoise_entries(),
@@ -2172,7 +2156,6 @@ mod tests {
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 4),
         ("bgl_ui", 2),
-        ("bgl_ui_world_quad", 2),
         ("bgl_sg_post", 6),
         ("bgl_gtao_main", 4),
         ("bgl_sao", 1),

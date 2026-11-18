@@ -38,15 +38,6 @@ impl World {
                 rt.advance_time(dt); // блинк каретки TextInput
             }
         }
-        // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): часы их
-        // анимаций — те же.
-        {
-            let mut uiw = self.ui_world.borrow_mut();
-            for w in uiw.iter_mut() {
-                w.runtime.tick_anims(dt);
-                w.runtime.advance_time(dt);
-            }
-        }
         // Скелетные аниматоры (этап 13d): время клипов и фейдов. borrow:
         // animators и meshes — разные поля. События слоёв (31b) — в шину
         // кадра, в журнал панели и в шину скриптов (OnAnimEvent, 31c);
@@ -1655,41 +1646,6 @@ impl World {
                     name: name.to_string(),
                     sender: 0,
                     target,
-                    data,
-                });
-            }
-            // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): события
-            // каждого рантайма — с target = его сущность-носитель (паритет
-            // экранного: «При событии» на ней ловит, чужие отсекают),
-            // путь — без префикса (документы не мержатся).
-            let world_events: Vec<(u64, graphon_ui::UiEvent)> = {
-                let mut uiw = self.ui_world.borrow_mut();
-                let mut out = Vec::new();
-                for w in uiw.iter_mut() {
-                    let entity = w.entity;
-                    out.extend(w.runtime.take_events().into_iter().map(|ev| (entity, ev)));
-                }
-                out
-            };
-            for (entity, ev) in world_events {
-                let name = match ev.kind {
-                    graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
-                    graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
-                    graphon_ui::UiEventKind::AnimEvent => graphon_behavior::EV_UI_ANIM_EVENT,
-                    graphon_ui::UiEventKind::Change => graphon_behavior::EV_UI_CHANGE,
-                };
-                let mut data = std::collections::BTreeMap::new();
-                data.insert(
-                    "path".to_string(),
-                    crate::behavior_graph::BgValue::Str(ev.path),
-                );
-                if let Some(v) = ev.value {
-                    data.insert("value".to_string(), crate::behavior_graph::BgValue::Str(v));
-                }
-                bg_events.push(crate::behavior_graph::BgEvent {
-                    name: name.to_string(),
-                    sender: 0,
-                    target: entity,
                     data,
                 });
             }
