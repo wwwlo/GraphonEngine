@@ -232,8 +232,9 @@ pub fn load_gltf_skin_s(
 /// ассетов «assets/». Ссылки Content Browser и сохранённых сцен живут
 /// относительно корня («meshes/x.glb»), загрузка идёт от CWD процесса —
 /// без резолвинга перезагрузка сцены с импортированными мешами ловила
-/// куб-заглушку. Несуществующий путь возвращается как есть — внятную
-/// ошибку даст загрузчик.
+/// куб-заглушку. Несуществующий путь резолвится под корень — писатели
+/// (сохранение .gui/.geb панелями) обязаны попасть в дерево ассетов,
+/// а не в CWD процесса.
 pub fn resolve_asset_path(path: &str) -> std::path::PathBuf {
     resolve_asset_path_in(Path::new(crate::content_browser::ROOT), path)
 }
@@ -245,10 +246,7 @@ pub(crate) fn resolve_asset_path_in(root: &Path, path: &str) -> std::path::PathB
         return p.to_path_buf();
     }
     let from_root = root.join(p);
-    if from_root.is_file() {
-        return from_root;
-    }
-    p.to_path_buf()
+    from_root
 }
 
 // ─── Материалы источника (BL3) ────────────────────────────────────────────
@@ -2267,6 +2265,34 @@ mod tests {
             .zip(&pal_b)
             .all(|(m1, m2)| m1.abs_diff_eq(*m2, 1e-5)));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Резолв путей ассетов: существующий файл берётся как задан или под
+    /// корнем, НОВЫЙ файл обязан резолвиться под корень — иначе сохранение
+    /// панелей (свежий .gui/.geb) пишет в CWD процесса мимо assets/
+    /// (регрессия: «Сохранить» дизайнера интерфейса «не писал файл»).
+    #[test]
+    fn resolve_asset_path_new_file_goes_under_root() {
+        let dir = std::env::temp_dir().join(format!("ge_resolve_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("assets");
+        std::fs::create_dir_all(root.join("ui")).unwrap();
+        // Существующий под корнем — находится.
+        std::fs::write(root.join("ui/exist.gui"), "x").unwrap();
+        assert_eq!(
+            resolve_asset_path_in(&root, "ui/exist.gui"),
+            root.join("ui/exist.gui")
+        );
+        // Новый — строго под корень, не от CWD.
+        assert_eq!(
+            resolve_asset_path_in(&root, "ui/new.gui"),
+            root.join("ui/new.gui"),
+            "новый файл обязан резолвиться под корень ассетов"
+        );
+        // Абсолютный существующий — как задан.
+        let abs = dir.join("ui/exist.gui");
+        assert_eq!(resolve_asset_path_in(&root, abs.to_str().unwrap()), abs);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

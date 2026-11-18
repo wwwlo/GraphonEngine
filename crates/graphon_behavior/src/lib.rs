@@ -37,7 +37,7 @@ pub use cx::{EvalCx, ExecCx};
 pub use host::{
     BgEvent, BgFrame, BgHost, BgInput, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE,
     EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EV_UI_ANIM_EVENT,
-    EV_UI_CLICK, EV_UI_HOVER,
+    EV_UI_CHANGE, EV_UI_CLICK, EV_UI_HOVER,
 };
 pub use model::{
     data_in, data_out, exec_port, BehaviorGraph, BgEdge, BgNode, BgParamDefault, BgParamOptions,

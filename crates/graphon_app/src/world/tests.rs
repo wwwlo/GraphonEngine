@@ -2771,7 +2771,9 @@ fn file_mesh_dispatch_by_extension() {
 /// («meshes/…», относительно корня ассетов) находит файл при загрузке
 /// от CWD — регрессия «куб-заглушки после перезапуска». Корень —
 /// параметр чистой функции (CWD тестов ≠ корень репо); пасsthrough
-/// абсолютного пути — через публичную обёртку.
+/// абсолютного пути — через публичную обёртку. Несуществующий относительный
+/// резолвится под корень (волна 4.12: писатели — сохранение панелей —
+/// обязаны попасть в дерево ассетов, а не в CWD).
 #[test]
 fn asset_paths_resolve_against_assets_root() {
     let t = std::env::temp_dir().join(format!("graphon_resolve_{}", std::process::id()));
@@ -2787,10 +2789,10 @@ fn asset_paths_resolve_against_assets_root() {
         crate::gltf::resolve_asset_path_in(&t, direct.to_str().unwrap()),
         direct
     );
-    // Несуществующий — без изменений (ошибку даст загрузчик).
+    // Несуществующий — под корень (ошибку даст загрузчик, но путь — в assets).
     assert_eq!(
         crate::gltf::resolve_asset_path_in(&t, "meshes/нет_такого.glb"),
-        std::path::PathBuf::from("meshes/нет_такого.glb")
+        t.join("meshes/нет_такого.glb")
     );
 
     // Публичная обёртка: абсолютный путь проходит как был.

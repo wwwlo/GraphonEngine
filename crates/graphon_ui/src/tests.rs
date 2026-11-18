@@ -405,6 +405,173 @@ elements:
 }
 
 #[test]
+fn checkbox_click_toggles_and_emits() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: chk
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 220, 140] }
+    components:
+      - checkbox: { text: "Звук" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert_eq!(
+        rt.get_property("chk.checkbox.checked").unwrap(),
+        UiValue::Bool(false)
+    );
+    // Клик внутри: Hover, Change("true") тогля раньше Click.
+    rt.on_mouse_move(150.0, 120.0);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    let ev = rt.take_events();
+    assert_eq!(ev.len(), 3);
+    assert_eq!(ev[0].kind, UiEventKind::Hover);
+    assert_eq!(ev[1].kind, UiEventKind::Change);
+    assert_eq!(ev[1].value.as_deref(), Some("true"));
+    assert_eq!(ev[2].kind, UiEventKind::Click);
+    assert_eq!(ev[2].value.as_deref(), Some("Звук"));
+    assert_eq!(
+        rt.get_property("chk.checkbox.checked").unwrap(),
+        UiValue::Bool(true)
+    );
+    // Второй клик — обратно.
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("false")));
+    // Клавиатура: Tab фокусирует, Enter тоглит (Change + Click).
+    rt.on_key(UiNavKey::Tab);
+    rt.on_key(UiNavKey::Enter);
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("true")));
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Click && e.path == "chk"));
+    // Промах — тишина.
+    rt.on_mouse_move(50.0, 50.0);
+    rt.on_mouse_button(0, true, 50.0, 50.0);
+    rt.on_mouse_button(0, false, 50.0, 50.0);
+    assert!(rt
+        .take_events()
+        .iter()
+        .all(|e| e.kind != UiEventKind::Click && e.kind != UiEventKind::Change));
+}
+
+#[test]
+fn slider_drag_updates_value_clamped() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: vol
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 300, 120] }
+    components:
+      - slider: { value: 5.0, min: 0.0, max: 10.0 }
+  - name: stp
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 200, 300, 220] }
+    components:
+      - slider: { value: 0.0, min: 0.0, max: 1.0, step: 0.25 }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Drag: down посередине → move за правый край → up: value зажат в max,
+    // Change на отпускании.
+    rt.on_mouse_button(0, true, 200.0, 110.0);
+    rt.on_mouse_move(500.0, 110.0);
+    rt.on_mouse_button(0, false, 500.0, 110.0);
+    assert_eq!(
+        rt.get_property("vol.slider.value").unwrap(),
+        UiValue::F32(10.0)
+    );
+    let ev = rt.take_events();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].kind, UiEventKind::Change);
+    assert_eq!(ev[0].path, "vol");
+    assert_eq!(ev[0].value.as_deref(), Some("10"));
+    // Drag влево за край — зажим в min.
+    rt.on_mouse_button(0, true, 200.0, 110.0);
+    rt.on_mouse_move(-50.0, 110.0);
+    rt.on_mouse_button(0, false, -50.0, 110.0);
+    assert_eq!(
+        rt.get_property("vol.slider.value").unwrap(),
+        UiValue::F32(0.0)
+    );
+    rt.take_events();
+    // Квант step: клик на 60% трека (t=0.6) → 0.5 (шаг 0.25).
+    rt.on_mouse_button(0, true, 220.0, 210.0);
+    rt.on_mouse_button(0, false, 220.0, 210.0);
+    assert_eq!(
+        rt.get_property("stp.slider.value").unwrap(),
+        UiValue::F32(0.5)
+    );
+    rt.take_events();
+    // Клавиатура: фокус (первый интерактивный — vol), стрелка вправо —
+    // шаг 1% диапазона = 0.1.
+    rt.on_key(UiNavKey::Tab);
+    rt.on_key(UiNavKey::ArrowRight);
+    let v = match rt.get_property("vol.slider.value").unwrap() {
+        UiValue::F32(v) => v,
+        other => panic!("жду F32, получил {other:?}"),
+    };
+    assert!((v - 0.1).abs() < 1e-4, "value после шага: {v}");
+    let ev = rt.take_events();
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Change));
+}
+
+#[test]
+fn checkbox_slider_property_paths() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: chk
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 20] }
+    components:
+      - checkbox: {}
+  - name: vol
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 30, 100, 50] }
+    components:
+      - slider: {}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // bool-путь чекбокса (round-trip).
+    rt.set_property("chk.checkbox.checked", UiValue::Bool(true))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("chk.checkbox.checked").unwrap(),
+        UiValue::Bool(true)
+    );
+    rt.set_property("chk.checkbox.text", UiValue::Str("Музыка".into()))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("chk.checkbox.text").unwrap(),
+        UiValue::Str("Музыка".into())
+    );
+    // Числовые пути слайдера.
+    rt.set_property("vol.slider.value", UiValue::F32(0.7)).unwrap();
+    rt.set_property("vol.slider.max", UiValue::F32(2.0)).unwrap();
+    assert_eq!(
+        rt.get_property("vol.slider.value").unwrap(),
+        UiValue::F32(0.7)
+    );
+    assert_eq!(rt.get_property("vol.slider.max").unwrap(), UiValue::F32(2.0));
+    // Тип не тот — ошибка без паники.
+    assert!(rt.set_property("chk.checkbox.checked", UiValue::F32(1.0)).is_err());
+    assert!(rt.set_property("vol.slider.value", UiValue::Bool(true)).is_err());
+    assert!(rt.get_property("chk.checkbox.nope").is_err());
+}
+
+#[test]
 fn text_layout_measures_with_real_font() {
     let mut fonts = CosmicFonts::new();
     fonts.add_font("default", test_font_bytes()).unwrap();

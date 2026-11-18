@@ -6098,6 +6098,125 @@ elements:
     );
 }
 
+/// Change CheckBox/Slider (волна 4.12) сквозняком: тогл чекбокса и drag
+/// слайдера шлют EV_UI_CHANGE в шину — «При событии» на сущности-носителе
+/// канваса ловит по имени и меняет label. Click чекбокса по имени
+/// «ui-change» не ловится (фильтр точный).
+#[test]
+fn ui_change_event_reaches_graph() {
+    let gui = r#"
+version: 1
+elements:
+  - name: chk
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 120, 30] }
+    components:
+      - checkbox: { text: "Вкл" }
+  - name: vol
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 40, 220, 70] }
+    components:
+      - slider: { value: 0.0, min: 0.0, max: 10.0 }
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 100, 200, 130] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/change.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
+    });
+    world.apply_ui_source_str("ui/change.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("change UI");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-event".into(),
+            params: std::collections::BTreeMap::from([(
+                "event".to_string(),
+                BgParamValue::Str("ui-change".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [320.0, 0.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("изменено".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    // Клик по чекбоксу (Change + Click — граф ловит только Change).
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(10.0, 10.0);
+        rt.on_mouse_button(0, true, 10.0, 10.0);
+        rt.on_mouse_button(0, false, 10.0, 10.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/label.text.value")),
+            Ok(graphon_ui::UiValue::Str("изменено".into())),
+            "Change чекбокса дошёл до графа"
+        );
+    }
+    // Сброс label для второй половины (граф не тронут).
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_property(
+            &format!("#{obj_id}/label.text.value"),
+            graphon_ui::UiValue::Str("до".into()),
+        )
+        .unwrap();
+    }
+    // Drag слайдера (за правый край — зажим в max).
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.on_mouse_button(0, true, 110.0, 55.0);
+        rt.on_mouse_move(500.0, 55.0);
+        rt.on_mouse_button(0, false, 500.0, 55.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert_eq!(
+        rt.get_property(&format!("#{obj_id}/label.text.value")),
+        Ok(graphon_ui::UiValue::Str("изменено".into())),
+        "Change слайдера дошёл до графа"
+    );
+    // Само значение заехало в рантайм.
+    assert_eq!(
+        rt.get_property(&format!("#{obj_id}/vol.slider.value")),
+        Ok(graphon_ui::UiValue::F32(10.0)),
+        "drag зажат в max"
+    );
+}
+
 /// События оси UI-анимации (Этап 4.6) сквозняком: анимация канваса со
 /// `events: [{t, name}]` стреляет EV_UI_ANIM_EVENT в шину — «При событии»
 /// на сущности ловит по имени и меняет label.

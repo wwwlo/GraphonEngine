@@ -26,6 +26,9 @@ pub enum UiEventKind {
     Hover,
     /// Отпускание ЛКМ над тем же элементом, что и нажатие.
     Click,
+    /// Значение виджета изменилось (CheckBox — тогл, Slider — конец drag/
+    /// клавиатурный шаг): value — "true"/"false" или число строкой.
+    Change,
     /// Событие по оси анимации (Этап 4.6): path — имя события,
     /// value — имя анимации.
     AnimEvent,
@@ -62,6 +65,8 @@ pub struct UiRuntime {
     laid: Option<LayoutResult>,
     hover: Option<usize>,
     pressed: Option<usize>,
+    /// Активный drag Slider'а (индекс элемента) — движение мыши пишет value.
+    drag: Option<usize>,
     /// Фокус клавиатурной навигации (Этап 4.4) — индекс кнопки; мышь его
     /// снимает (движение указателя) — hover важнее фокуса.
     focus: Option<usize>,
@@ -94,6 +99,7 @@ impl UiRuntime {
             laid: None,
             hover: None,
             pressed: None,
+            drag: None,
             focus: None,
             events: Vec::new(),
             active_anims: Vec::new(),
@@ -168,6 +174,9 @@ impl UiRuntime {
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
         self.dirty = true;
         self.ensure_layout();
+        if let Some(i) = self.drag {
+            self.slider_drag_to(i, x);
+        }
         let hit = self.hit([x, y]);
         if hit != self.hover {
             self.hover = hit;
@@ -195,43 +204,156 @@ impl UiRuntime {
         self.ensure_layout();
         if down {
             self.pressed = self.hit([x, y]);
+            // Slider захватывает drag: value следует за указателем уже
+            // с нажатия (клик по треку прыгает к курсору).
+            if let Some(i) = self.pressed {
+                if has_slider(&self.doc.elements[i]) {
+                    self.drag = Some(i);
+                    self.slider_drag_to(i, x);
+                }
+            }
         } else {
+            if let Some(i) = self.drag.take() {
+                self.slider_drag_to(i, x);
+                if let Some(v) = slider_value_string(&self.doc.elements[i]) {
+                    self.events.push(UiEvent {
+                        kind: UiEventKind::Change,
+                        path: self.doc.elements[i].name.clone(),
+                        value: Some(v),
+                    });
+                }
+            }
             let released_on = self.hit([x, y]);
             if released_on.is_some() && released_on == self.pressed {
                 let i = released_on.unwrap();
+                // CheckBox тоглится до Click: Change уходит раньше клика.
+                self.toggle_checkbox(i);
                 self.events.push(UiEvent {
                     kind: UiEventKind::Click,
                     path: self.doc.elements[i].name.clone(),
-                    value: button_label(&self.doc.elements[i]),
+                    value: click_label(&self.doc.elements[i]),
                 });
             }
             self.pressed = None;
         }
     }
 
+    /// Тогл CheckBox (мышь/клавиатура): flipped checked + Change.
+    fn toggle_checkbox(&mut self, i: usize) {
+        let el = &mut self.doc.elements[i];
+        let mut fired = false;
+        for c in el.components.iter_mut() {
+            if let Component::CheckBox(cb) = c {
+                cb.checked = !cb.checked;
+                fired = true;
+            }
+        }
+        if fired {
+            let checked = matches!(
+                self.doc.elements[i]
+                    .components
+                    .iter()
+                    .find(|c| matches!(c, Component::CheckBox(_))),
+                Some(Component::CheckBox(cb)) if cb.checked
+            );
+            self.events.push(UiEvent {
+                kind: UiEventKind::Change,
+                path: self.doc.elements[i].name.clone(),
+                value: Some(checked.to_string()),
+            });
+        }
+    }
+
+    /// Slider под указателем: value из x с зажимом и квантом step.
+    fn slider_drag_to(&mut self, i: usize, x: f32) {
+        let rect = match self.laid.as_ref().and_then(|l| l.rects.get(i)) {
+            Some(l) => l.rect,
+            None => return,
+        };
+        let el = &mut self.doc.elements[i];
+        for c in el.components.iter_mut() {
+            if let Component::Slider(s) = c {
+                let t = if rect.w > 0.0 {
+                    ((x - rect.x) / rect.w).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                s.value = slider_quantize(s, s.min + t * (s.max - s.min));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Клавиатурный шаг Slider'а под фокусом (стрелки). true — съедено.
+    fn nudge_focused_slider(&mut self, dir: f32) -> bool {
+        let Some(i) = self.focus else {
+            return false;
+        };
+        let el = &mut self.doc.elements[i];
+        let mut done = false;
+        for c in el.components.iter_mut() {
+            if let Component::Slider(s) = c {
+                let (lo, hi) = slider_range(s);
+                let dv = if s.step > 0.0 {
+                    s.step
+                } else {
+                    (hi - lo) * 0.01
+                };
+                s.value = slider_quantize(s, s.value + dir * dv);
+                done = true;
+            }
+        }
+        if done {
+            if let Some(v) = slider_value_string(&self.doc.elements[i]) {
+                self.events.push(UiEvent {
+                    kind: UiEventKind::Change,
+                    path: self.doc.elements[i].name.clone(),
+                    value: Some(v),
+                });
+            }
+            self.dirty = true;
+        }
+        done
+    }
+
     /// Клавиатурная навигация фокусом (Этап 4.4; основа геймпад-навигации):
-    /// Tab/стрелки двигают фокус по видимым кнопкам (порядок вектора =
-    /// порядок табуляции), Enter/Space активируют (событие Click). Мышь
-    /// сохраняет приоритет: движение указателя снимает фокус. Возвращает
-    /// true, если клавиша съедена UI.
+    /// Tab/стрелки двигают фокус по видимым интерактивным элементам (порядок
+    /// вектора = порядок табуляции), Enter/Space активируют (Click; CheckBox
+    /// дополнительно тоглится и шлёт Change), стрелки на сфокусированном
+    /// Slider'е шагают значение вместо перехода фокуса. Мышь сохраняет
+    /// приоритет: движение указателя снимает фокус. Возвращает true, если
+    /// клавиша съедена UI.
     pub fn on_key(&mut self, key: UiNavKey) -> bool {
         self.dirty = true;
         self.ensure_layout();
         match key {
-            UiNavKey::Tab | UiNavKey::ArrowDown | UiNavKey::ArrowRight => {
+            UiNavKey::Tab | UiNavKey::ArrowDown => {
                 self.move_focus(1);
                 true
             }
-            UiNavKey::BackTab | UiNavKey::ArrowUp | UiNavKey::ArrowLeft => {
+            UiNavKey::BackTab | UiNavKey::ArrowUp => {
                 self.move_focus(-1);
+                true
+            }
+            UiNavKey::ArrowRight => {
+                if !self.nudge_focused_slider(1.0) {
+                    self.move_focus(1);
+                }
+                true
+            }
+            UiNavKey::ArrowLeft => {
+                if !self.nudge_focused_slider(-1.0) {
+                    self.move_focus(-1);
+                }
                 true
             }
             UiNavKey::Enter | UiNavKey::Space => {
                 if let Some(i) = self.focus {
+                    self.toggle_checkbox(i);
                     self.events.push(UiEvent {
                         kind: UiEventKind::Click,
                         path: self.doc.elements[i].name.clone(),
-                        value: button_label(&self.doc.elements[i]),
+                        value: click_label(&self.doc.elements[i]),
                     });
                 }
                 true
@@ -245,14 +367,15 @@ impl UiRuntime {
         self.focus.is_some()
     }
 
-    /// Есть ли фокусируемые (Button) элементы — хост решает, маршрутизировать
-    /// ли клавиатуру в UI (в режиме GameAndUi не отбираем клавиши у игры,
-    /// если табулировать нечего).
+    /// Есть ли фокусируемые (Button/CheckBox/Slider) элементы — хост решает,
+    /// маршрутизировать ли клавиатуру в UI (в режиме GameAndUi не отбираем
+    /// клавиши у игры, если табулировать нечего).
     pub fn has_focusable(&mut self) -> bool {
         self.ensure_layout();
-        self.doc.elements.iter().enumerate().any(|(i, e)| {
-            e.visible && is_button(&self.doc.elements[i])
-        })
+        self.doc
+            .elements
+            .iter()
+            .any(|e| e.visible && is_interactive(e))
     }
 
     /// Следующая/предыдущая видимая кнопка по порядку документа (цикл).
@@ -277,7 +400,7 @@ impl UiRuntime {
             idx = (idx + dir).rem_euclid(count as isize);
             let i = idx as usize;
             let e = &self.doc.elements[i];
-            if e.visible && is_button(e) {
+            if e.visible && is_interactive(e) {
                 self.focus = Some(i);
                 return;
             }
@@ -517,6 +640,16 @@ impl UiRuntime {
                         size[0] = size[0].max(l.width + 24.0);
                         size[1] = size[1].max(l.height + 14.0);
                     }
+                    Component::CheckBox(cb) => {
+                        let l = fonts.layout(&cb.font, cb.size, &cb.text, None);
+                        size[0] = size[0].max(cb.box_size + 8.0 + l.width);
+                        size[1] = size[1].max(l.height.max(cb.box_size));
+                    }
+                    // Точечный Slider без размеров — дефолтная длина трека.
+                    Component::Slider(s) => {
+                        size[0] = size[0].max(160.0);
+                        size[1] = size[1].max(s.handle_size);
+                    }
                     // Точечные картинки меряются в натуральный размер слота
                     // (пока app не загрузил файл — [0,0], раскладка уходит в
                     // stretch-фолбэк, как у прочих неизмеримых).
@@ -540,16 +673,12 @@ impl UiRuntime {
         self.laid = Some(layout(doc, self.vp, &mut measure));
     }
 
-    /// Верхний интерактивный (Button) элемент под точкой с учётом clip-цепи.
+    /// Верхний интерактивный (Button/CheckBox/Slider) элемент под точкой с
+    /// учётом clip-цепи.
     fn hit(&self, p: [f32; 2]) -> Option<usize> {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
-            if !e.visible
-                || !e
-                    .components
-                    .iter()
-                    .any(|c| matches!(c, Component::Button(_)))
-            {
+            if !e.visible || !is_interactive(e) {
                 continue;
             }
             if !laid.rects[i].rect.contains(p) {
@@ -591,9 +720,58 @@ impl UiRuntime {
     }
 }
 
-fn button_label(e: &UiElement) -> Option<String> {
+fn click_label(e: &UiElement) -> Option<String> {
     e.components.iter().find_map(|c| match c {
         Component::Button(b) => Some(b.text.clone()),
+        Component::CheckBox(cb) => Some(cb.text.clone()),
+        _ => None,
+    })
+}
+
+/// Интерактивен для указателя (hit/mаршрутизация поглощения) и участвует
+/// в фокусной навигации (порядок документа = табуляция).
+fn is_interactive(e: &UiElement) -> bool {
+    e.components.iter().any(|c| {
+        matches!(
+            c,
+            Component::Button(_) | Component::CheckBox(_) | Component::Slider(_)
+        )
+    })
+}
+
+fn has_slider(e: &UiElement) -> bool {
+    e.components
+        .iter()
+        .any(|c| matches!(c, Component::Slider(_)))
+}
+
+/// Диапазон слайдера в безопасном порядке (min > max не паникует).
+fn slider_range(s: &Slider) -> (f32, f32) {
+    if s.min <= s.max {
+        (s.min, s.max)
+    } else {
+        (s.max, s.min)
+    }
+}
+
+/// Зажим в диапазон + квант step (> 0), безопасный при вырожденном range.
+fn slider_quantize(s: &Slider, v: f32) -> f32 {
+    let (lo, hi) = slider_range(s);
+    let v = if v.is_finite() { v } else { lo };
+    let v = v.max(lo).min(hi);
+    if s.step > 0.0 && hi > lo {
+        let q = ((v - lo) / s.step).round() * s.step + lo;
+        q.max(lo).min(hi)
+    } else {
+        v
+    }
+}
+
+/// Текущее value Slider'а элементом — строкой для Change (Display f32 —
+/// краткий roundtrip).
+fn slider_value_string(e: &UiElement) -> Option<String> {
+    e.components.iter().find_map(|c| match c {
+        Component::Slider(s) => Some(format!("{}", s.value)),
         _ => None,
     })
 }
@@ -734,6 +912,77 @@ fn emit_component(
             ];
             emit_glyphs(rt, builder, &layout, offset, b.text_color, clip);
         }
+        Component::CheckBox(cb) => {
+            // Бокс — слева по центру; фон по hover-статусу, при checked
+            // внутренняя заливка check-цветом (галка-символ шрифтом
+            // не гарантируется — читаемый filled-box).
+            let bs = cb.box_size.min(rect.w).min(rect.h);
+            let bx = rect.x;
+            let by = rect.y + (rect.h - bs) * 0.5;
+            let bg = match hover_state(rt, el) {
+                HoverState::Pressed | HoverState::Hovered | HoverState::Focused => cb.hover,
+                HoverState::None => cb.normal,
+            };
+            builder.push(UiRect { x: bx, y: by, w: bs, h: bs }, white, bg, clip);
+            if cb.checked && bs > 4.0 {
+                let inset = bs * 0.22;
+                builder.push(
+                    UiRect {
+                        x: bx + inset,
+                        y: by + inset,
+                        w: bs - inset * 2.0,
+                        h: bs - inset * 2.0,
+                    },
+                    white,
+                    cb.check,
+                    clip,
+                );
+            }
+            if !cb.text.is_empty() {
+                let layout = rt.fonts.layout(&cb.font, cb.size, &cb.text, None);
+                let offset = [
+                    bx + bs + 8.0,
+                    rect.y + (rect.h - layout.height) * 0.5,
+                ];
+                emit_glyphs(rt, builder, &layout, offset, cb.text_color, clip);
+            }
+        }
+        Component::Slider(s) => {
+            let (lo, hi) = slider_range(s);
+            let t = if hi > lo {
+                ((s.value - lo) / (hi - lo)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let th = s.track_height.min(rect.h);
+            let ty = rect.y + (rect.h - th) * 0.5;
+            builder.push(
+                UiRect { x: rect.x, y: ty, w: rect.w, h: th },
+                white,
+                s.back,
+                clip,
+            );
+            if t > 0.0 {
+                builder.push(
+                    UiRect { x: rect.x, y: ty, w: rect.w * t, h: th },
+                    white,
+                    s.fill,
+                    clip,
+                );
+            }
+            let hs = s.handle_size.min(rect.h);
+            builder.push(
+                UiRect {
+                    x: rect.x + rect.w * t - hs * 0.5,
+                    y: rect.y + (rect.h - hs) * 0.5,
+                    w: hs,
+                    h: hs,
+                },
+                white,
+                s.handle,
+                clip,
+            );
+        }
         Component::Text(t) => {
             let layout = rt.fonts.layout(&t.font, t.size, &t.value, None);
             let dx = match t.align {
@@ -858,12 +1107,6 @@ enum HoverState {
     Focused,
 }
 
-fn is_button(e: &UiElement) -> bool {
-    e.components
-        .iter()
-        .any(|c| matches!(c, Component::Button(_)))
-}
-
 fn hover_state(rt: &UiRuntime, el: &UiElement) -> HoverState {
     let Some(laid) = rt.laid.as_ref() else {
         return HoverState::None;
@@ -962,6 +1205,17 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             }
         };
     }
+    macro_rules! bool_field {
+        ($dst:expr) => {
+            match value {
+                UiValue::Bool(v) => {
+                    *$dst = *v;
+                    return true;
+                }
+                _ => return false,
+            }
+        };
+    }
     macro_rules! color_field {
         ($dst:expr) => {
             match value {
@@ -1000,10 +1254,32 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "pressed" => color_field!(&mut b.pressed),
             "text_color" => color_field!(&mut b.text_color),
         }),
+        ("checkbox", Component::CheckBox(b)) => field!(b, {
+            "checked" => bool_field!(&mut b.checked),
+            "text" => str_field!(&mut b.text),
+            "size" => f32_field!(&mut b.size),
+            "font" => str_field!(&mut b.font),
+            "box_size" => f32_field!(&mut b.box_size),
+            "normal" => color_field!(&mut b.normal),
+            "hover" => color_field!(&mut b.hover),
+            "check" => color_field!(&mut b.check),
+            "text_color" => color_field!(&mut b.text_color),
+        }),
         ("progress_bar", Component::ProgressBar(b)) => field!(b, {
             "value" => f32_field!(&mut b.value),
             "fill" => color_field!(&mut b.fill),
             "back" => color_field!(&mut b.back),
+        }),
+        ("slider", Component::Slider(b)) => field!(b, {
+            "value" => f32_field!(&mut b.value),
+            "min" => f32_field!(&mut b.min),
+            "max" => f32_field!(&mut b.max),
+            "step" => f32_field!(&mut b.step),
+            "track_height" => f32_field!(&mut b.track_height),
+            "handle_size" => f32_field!(&mut b.handle_size),
+            "fill" => color_field!(&mut b.fill),
+            "back" => color_field!(&mut b.back),
+            "handle" => color_field!(&mut b.handle),
         }),
         ("image", Component::Image(b)) => field!(b, {
             "color" => color_field!(&mut b.color),
@@ -1038,10 +1314,34 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "text_color" => Some(UiValue::Color(b.text_color)),
             _ => None,
         },
+        ("checkbox", Component::CheckBox(b)) => match field {
+            "checked" => Some(UiValue::Bool(b.checked)),
+            "text" => Some(UiValue::Str(b.text.clone())),
+            "size" => Some(UiValue::F32(b.size)),
+            "font" => Some(UiValue::Str(b.font.clone())),
+            "box_size" => Some(UiValue::F32(b.box_size)),
+            "normal" => Some(UiValue::Color(b.normal)),
+            "hover" => Some(UiValue::Color(b.hover)),
+            "check" => Some(UiValue::Color(b.check)),
+            "text_color" => Some(UiValue::Color(b.text_color)),
+            _ => None,
+        },
         ("progress_bar", Component::ProgressBar(b)) => match field {
             "value" => Some(UiValue::F32(b.value)),
             "fill" => Some(UiValue::Color(b.fill)),
             "back" => Some(UiValue::Color(b.back)),
+            _ => None,
+        },
+        ("slider", Component::Slider(b)) => match field {
+            "value" => Some(UiValue::F32(b.value)),
+            "min" => Some(UiValue::F32(b.min)),
+            "max" => Some(UiValue::F32(b.max)),
+            "step" => Some(UiValue::F32(b.step)),
+            "track_height" => Some(UiValue::F32(b.track_height)),
+            "handle_size" => Some(UiValue::F32(b.handle_size)),
+            "fill" => Some(UiValue::Color(b.fill)),
+            "back" => Some(UiValue::Color(b.back)),
+            "handle" => Some(UiValue::Color(b.handle)),
             _ => None,
         },
         ("image", Component::Image(b)) => match field {

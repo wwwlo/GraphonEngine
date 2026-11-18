@@ -1633,6 +1633,8 @@ impl World {
                     graphon_ui::UiEventKind::AnimEvent => {
                         graphon_behavior::EV_UI_ANIM_EVENT
                     }
+                    // CheckBox/Slider (волна 4.12): значение в data.value.
+                    graphon_ui::UiEventKind::Change => graphon_behavior::EV_UI_CHANGE,
                 };
                 let (target, path) = match ev.path.split_once('/') {
                     Some((head, rest)) if head.starts_with('#') => {
@@ -1674,6 +1676,7 @@ impl World {
                     graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
                     graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
                     graphon_ui::UiEventKind::AnimEvent => graphon_behavior::EV_UI_ANIM_EVENT,
+                    graphon_ui::UiEventKind::Change => graphon_behavior::EV_UI_CHANGE,
                 };
                 let mut data = std::collections::BTreeMap::new();
                 data.insert(

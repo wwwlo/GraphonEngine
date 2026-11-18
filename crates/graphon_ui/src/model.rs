@@ -326,7 +326,11 @@ pub enum Component {
     Panel(Panel),
     Text(Text),
     Button(Button),
+    CheckBox(CheckBox),
     ProgressBar(ProgressBar),
+    /// Ползунок: value в [min, max], шаг step (0 — непрерывно), drag мышью
+    /// и стрелками по фокусу; изменение шлёт UiEventKind::Change.
+    Slider(Slider),
     /// Картинка из атласа (Этап 4.7): rel-путь ассета грузит app-сторона,
     /// ядро рисует слот 1:1 + тинт.
     Image(Image),
@@ -345,7 +349,9 @@ impl serde::Serialize for Component {
             Component::Panel(c) => ("panel", serde_yaml_ng::to_value(c)),
             Component::Text(c) => ("text", serde_yaml_ng::to_value(c)),
             Component::Button(c) => ("button", serde_yaml_ng::to_value(c)),
+            Component::CheckBox(c) => ("checkbox", serde_yaml_ng::to_value(c)),
             Component::ProgressBar(c) => ("progress_bar", serde_yaml_ng::to_value(c)),
+            Component::Slider(c) => ("slider", serde_yaml_ng::to_value(c)),
             Component::Image(c) => ("image", serde_yaml_ng::to_value(c)),
             Component::NineSlice(c) => ("nine_slice", serde_yaml_ng::to_value(c)),
             Component::LayoutBox(c) => ("layout_box", serde_yaml_ng::to_value(c)),
@@ -381,9 +387,11 @@ impl<'de> serde::Deserialize<'de> for Component {
                     "panel" => Component::Panel(from_value(&value).map_err(A::Error::custom)?),
                     "text" => Component::Text(from_value(&value).map_err(A::Error::custom)?),
                     "button" => Component::Button(from_value(&value).map_err(A::Error::custom)?),
+                    "checkbox" => Component::CheckBox(from_value(&value).map_err(A::Error::custom)?),
                     "progress_bar" => {
                         Component::ProgressBar(from_value(&value).map_err(A::Error::custom)?)
                     }
+                    "slider" => Component::Slider(from_value(&value).map_err(A::Error::custom)?),
                     "image" => Component::Image(from_value(&value).map_err(A::Error::custom)?),
                     "nine_slice" => {
                         Component::NineSlice(from_value(&value).map_err(A::Error::custom)?)
@@ -553,6 +561,111 @@ impl Default for ProgressBar {
             value: 0.0,
             fill: default_fill(),
             back: default_back(),
+        }
+    }
+}
+
+/// Флажок: бокс + подпись. Клик/Enter/Space тоглят `checked`, на отпускании
+/// шлёт UiEventKind::Change со значением "true"/"false".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckBox {
+    #[serde(default)]
+    pub checked: bool,
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default)]
+    pub text: String,
+    /// Сторона квадратного бокса, px.
+    #[serde(default = "default_box_size")]
+    pub box_size: f32,
+    #[serde(default = "default_normal")]
+    pub normal: [f32; 4],
+    #[serde(default = "default_hover")]
+    pub hover: [f32; 4],
+    /// Заливка бокса и цвет галки при checked.
+    #[serde(default = "default_check")]
+    pub check: [f32; 4],
+    #[serde(default = "default_white")]
+    pub text_color: [f32; 4],
+}
+
+fn default_box_size() -> f32 {
+    18.0
+}
+fn default_check() -> [f32; 4] {
+    [0.30, 0.75, 0.30, 1.0]
+}
+
+impl Default for CheckBox {
+    fn default() -> Self {
+        Self {
+            checked: false,
+            font: default_font(),
+            size: default_text_size(),
+            text: String::new(),
+            box_size: default_box_size(),
+            normal: default_normal(),
+            hover: default_hover(),
+            check: default_check(),
+            text_color: default_white(),
+        }
+    }
+}
+
+/// Ползунок: `value` зажимается в [min, max], `step` > 0 квантует (0 —
+/// непрерывно). Drag мышью по треку, стрелки по фокусу; на отпускании —
+/// UiEventKind::Change со значением числом.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slider {
+    #[serde(default)]
+    pub value: f32,
+    #[serde(default)]
+    pub min: f32,
+    #[serde(default = "default_slider_max")]
+    pub max: f32,
+    /// Квант изменения (> 0), 0 — непрерывный.
+    #[serde(default)]
+    pub step: f32,
+    #[serde(default = "default_track_height")]
+    pub track_height: f32,
+    /// Сторона квадратной ручки, px.
+    #[serde(default = "default_handle_size")]
+    pub handle_size: f32,
+    #[serde(default = "default_fill")]
+    pub fill: [f32; 4],
+    #[serde(default = "default_back")]
+    pub back: [f32; 4],
+    #[serde(default = "default_handle_color")]
+    pub handle: [f32; 4],
+}
+
+fn default_slider_max() -> f32 {
+    1.0
+}
+fn default_track_height() -> f32 {
+    4.0
+}
+fn default_handle_size() -> f32 {
+    14.0
+}
+fn default_handle_color() -> [f32; 4] {
+    [0.92, 0.92, 0.95, 1.0]
+}
+
+impl Default for Slider {
+    fn default() -> Self {
+        Self {
+            value: 0.0,
+            min: 0.0,
+            max: default_slider_max(),
+            step: 0.0,
+            track_height: default_track_height(),
+            handle_size: default_handle_size(),
+            fill: default_fill(),
+            back: default_back(),
+            handle: default_handle_color(),
         }
     }
 }

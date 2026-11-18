@@ -1100,7 +1100,9 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::Panel(_) => "Panel",
         graphon_ui::Component::Text(_) => "Text",
         graphon_ui::Component::Button(_) => "Button",
+        graphon_ui::Component::CheckBox(_) => "CheckBox",
         graphon_ui::Component::ProgressBar(_) => "ProgressBar",
+        graphon_ui::Component::Slider(_) => "Slider",
         graphon_ui::Component::Image(_) => "Image",
         graphon_ui::Component::NineSlice(_) => "NineSlice",
         graphon_ui::Component::LayoutBox(_) => "LayoutBox",
@@ -1121,11 +1123,20 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
     if !has(|c| matches!(c, graphon_ui::Component::Button(_))) {
         out.push(("Button", graphon_ui::Component::Button(graphon_ui::Button::default())));
     }
+    if !has(|c| matches!(c, graphon_ui::Component::CheckBox(_))) {
+        out.push((
+            "CheckBox",
+            graphon_ui::Component::CheckBox(graphon_ui::CheckBox::default()),
+        ));
+    }
     if !has(|c| matches!(c, graphon_ui::Component::ProgressBar(_))) {
         out.push((
             "ProgressBar",
             graphon_ui::Component::ProgressBar(graphon_ui::ProgressBar::default()),
         ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::Slider(_))) {
+        out.push(("Slider", graphon_ui::Component::Slider(graphon_ui::Slider::default())));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Image(_))) {
         out.push(("Image", graphon_ui::Component::Image(graphon_ui::Image::default())));
@@ -1237,6 +1248,66 @@ fn component_editor(
                 ui.label("Фон");
                 changed |= crate::sg_blackboard::color_edit_linear(ui, &mut pb.back);
             });
+        }
+        graphon_ui::Component::CheckBox(cb) => {
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut cb.checked, "Включён").changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Подпись");
+                changed |= ui.add(egui::TextEdit::singleline(&mut cb.text).desired_width(140.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Кегль");
+                changed |= ui.add(egui::DragValue::new(&mut cb.size).speed(0.5).range(4.0..=200.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Бокс");
+                changed |= ui.add(egui::DragValue::new(&mut cb.box_size).speed(0.5).range(4.0..=128.0)).changed();
+            });
+            for (label, c) in [
+                ("Обычный", &mut cb.normal),
+                ("Наведение", &mut cb.hover),
+                ("Галка", &mut cb.check),
+                ("Текст", &mut cb.text_color),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+        }
+        graphon_ui::Component::Slider(s) => {
+            // Диапазон копируем до mutable-заёма value.
+            let range = s.min..=s.max;
+            ui.horizontal(|ui| {
+                ui.label("Значение");
+                changed |= ui.add(egui::Slider::new(&mut s.value, range)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Мин");
+                changed |= ui.add(egui::DragValue::new(&mut s.min).speed(0.01)).changed();
+                ui.label("Макс");
+                changed |= ui.add(egui::DragValue::new(&mut s.max).speed(0.01)).changed();
+                ui.label("Шаг");
+                changed |= ui.add(egui::DragValue::new(&mut s.step).speed(0.01).range(0.0..=1e6)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Трек");
+                changed |= ui.add(egui::DragValue::new(&mut s.track_height).speed(0.2).range(1.0..=64.0)).changed();
+                ui.label("Ручка");
+                changed |= ui.add(egui::DragValue::new(&mut s.handle_size).speed(0.2).range(2.0..=128.0)).changed();
+            });
+            for (label, c) in [
+                ("Заполнение", &mut s.fill),
+                ("Фон", &mut s.back),
+                ("Ручка", &mut s.handle),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
         }
         graphon_ui::Component::Image(im) => {
             ui.horizontal(|ui| {

@@ -29,6 +29,9 @@ pub const EV_UI_HOVER: &str = "ui-hover";
 /// Событие по временной оси UI-анимации (Этап 4.6): data.path — имя
 /// события из `events:` анимации, data.value — имя анимации.
 pub const EV_UI_ANIM_EVENT: &str = "ui-anim-event";
+/// Значение виджета UI изменилось (CheckBox/Slider): data.path — элемент,
+/// data.value — "true"/"false" или число строкой.
+pub const EV_UI_CHANGE: &str = "ui-change";
 
 /// Событие кадра в терминах ядра — обобщённое: имя + отправитель +
 /// адресат + карта значений. Домен — в имени и ключах карты (конвенция

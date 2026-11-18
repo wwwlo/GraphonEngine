@@ -318,6 +318,39 @@ changed). Гигиена: временный tmp_dump_terrain_fragment поме�
 - native-texture канвас дизайнера (отложено — CPU-растр 60 fps, риски
   register_native_texture).
 
+## Этап 4 — волна 4.12: CheckBox/Slider + фикс «Сохранить» дизайнера (СДЕЛАНО 11-18)
+
+**CheckBox/Slider** — первые интерактивные виджеты после Button:
+- `checkbox: { checked, text, font, size, box_size, normal, hover, check,
+  text_color }` — бокс слева по центру, при checked внутренняя заливка
+  `check`-цветом (галка-символ шрифтом не гарантируется). Клик/Enter/Space
+  по фокусу тоглят и шлют Change; Click (подпись) уходит как у кнопки.
+- `slider: { value, min, max, step (0 — непрерывно), track_height,
+  handle_size, fill, back, handle }` — drag мышью (value с нажатия, трек
+  кликабелен), стрелки на фокусе шагают ±step (±1% диапазона при step=0),
+  Change на отпускании/шаге. Значение зажимается в диапазон (безопасный
+  порядок min>max), квантуется по step.
+- `UiEventKind::Change` → `EV_UI_CHANGE` (host.rs): data.path — элемент,
+  data.value — "true"/"false" или число строкой. Маппинг в обоих путях
+  (экранный мега-документ и мировой канвас).
+- Пути свойств: `checkbox.checked` (первый bool-путь — макрос bool_field!),
+  `checkbox.text`, `slider.value/min/max/step/...`. Фокус-навигация
+  (Tab/геймпад) охватывает оба виджета (is_interactive вместо is_button).
+- Дизайнер: редакторы в component_editor, «＋ Компонент» — оба вида.
+
+**Фикс «Сохранить»**: resolve_asset_path_in (gltf.rs) для НОВОГО файла
+фолбэчился в голый относительный путь — сейв бланк-документа писал
+`<CWD>/ui/*.gui` мимо assets/ (файл «не появлялся»; тот же паттерн у
+behavior_panel). Фолбэк → root.join; абсолютные пути не тронуты. Тест
+resolve_asset_path_new_file_goes_under_root.
+
+Гигиена: get_component_field "button.pressed" возвращал text_color — попутно
+исправлено (реальный баг того же match'а).
+
+Тесты: graphon_ui 31 (+checkbox_click_toggles_and_emits, +slider_drag_
+updates_value_clamped, +checkbox_slider_property_paths), app +1
+(resolve_asset_path_new_file_goes_under_root).
+
 ## Этап 3 — компонент Canvas на сущности (СДЕЛАН 11-17, закоммичено 0728e01)
 
 Модель: `SceneObject.canvas: Option<String>` (rel-путь `.gui`) → в файле
