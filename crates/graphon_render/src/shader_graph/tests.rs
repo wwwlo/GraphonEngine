@@ -10170,7 +10170,9 @@ fn zz_bless_shadow_golden() {
 
 
 // ВРЕМЕННЫЙ диагностический тест: дамп сгенерированного фрагмента графа террейна.
+// Паникует ПОСЛЕ записи дампа (ручной прогон) — ignore, иначе Suite красная.
 #[test]
+#[ignore = "ручной дамп: паникует после записи файла"]
 fn tmp_dump_terrain_fragment() {
     let root = env!("CARGO_MANIFEST_DIR");
     let p = std::path::Path::new(root).join("../..assets/materials/terrain/Terrain шейдер-граф.gsg");

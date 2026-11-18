@@ -296,9 +296,25 @@ canvas_section расширен опорами «В мире»/«Размер, �
 на ярком небе выглядят светлее дизайна; компонуйте ярче или держите
 экспозицию сцены умеренной.
 
+## Этап 4 — волна 4.11: damage-skip неизменного кадра (СДЕЛАНО 11-17)
+
+`UiRuntime.dirty` (Этап 4.11): мутации ставят — set_property/invalidate/
+set_viewport/on_mouse_move/on_mouse_button/on_key/play_anim/stop_anim/
+tick_anims при непустых активных; bake сбрасывает и пишет флаг в
+`RenderFrame.changed`. Оба пасса (ui_overlay и ui_world_bake) при
+changed=false пропускают upload VB/IB и Clear — таргет хранит прошлый
+кадр (статичный UI: ноль записей в GPU; hover/анимации делают кадр
+грязным сами). CPU bake кадра по-прежнему каждый кадр (extract) — дёшево.
+
+Тесты: graphon_ui 28 (+bake_reports_changed_only_on_mutations: два bake
+подряд — второй unchanged; set_property/hover/play/tick/stop/навигация —
+changed). Гигиена: временный tmp_dump_terrain_fragment помечен #[ignore]
+(паниковал после записи дампа по дизайну — Suite красная с ним); порядок
+стадий в spec-тесте и RENDER_PIPELINE.md §4 дополнен ui_world_bake/quad.
+
 ### Открыто (Этап 4, следующие волны)
 
-- damage-skip кадра.
+- (пусто — волны 4.7–4.11 закрыты)
 - native-texture канвас дизайнера (отложено — CPU-растр 60 fps, риски
   register_native_texture).
 

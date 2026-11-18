@@ -32,6 +32,12 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("нет UI-документа");
         return;
     };
+    if !frame.changed {
+        // Этап 4.11: кадр не менялся — без upload и Clear (таргет хранит
+        // прошлый кадр; мутации/анимации ставят changed сами).
+        ctx.note_skip("UI без изменений");
+        return;
+    }
     let (w, h) = (
         ctx.resources.rt.full_size.0 as f32,
         ctx.resources.rt.full_size.1 as f32,
@@ -59,6 +65,10 @@ pub fn run_world(ctx: &mut FrameContext) {
         ctx.note_skip("нет мирового канваса");
         return;
     };
+    if !world.frame.changed {
+        ctx.note_skip("мировой UI без изменений");
+        return;
+    }
     let view = ctx.resources.rt.ui_world.clone();
     let vb = ctx.resources.ui_world_vertex_buffer.clone();
     let ib = ctx.resources.ui_world_index_buffer.clone();

@@ -70,6 +70,10 @@ pub struct UiRuntime {
     active_anims: Vec<ActiveAnim>,
     /// Повторяющиеся диагностические предупреждения — один раз.
     warned: HashMap<&'static str, bool>,
+    /// Кадр изменился с прошлого bake (Этап 4.11): мутации (свойства,
+    /// ввод, анимации, invalidate) ставят; bake сбрасывает. Пасс при
+    /// changed=false пропускает upload и Clear.
+    dirty: bool,
 }
 
 struct ActiveAnim {
@@ -94,6 +98,7 @@ impl UiRuntime {
             events: Vec::new(),
             active_anims: Vec::new(),
             warned: HashMap::new(),
+            dirty: true,
         }
     }
 
@@ -110,6 +115,7 @@ impl UiRuntime {
     /// Сброс раскладки (после правок документа в обход set_property).
     pub fn invalidate(&mut self) {
         self.laid = None;
+        self.dirty = true;
     }
 
     /// Rect элемента после раскладки (None — нет/не раскладывался).
@@ -154,11 +160,13 @@ impl UiRuntime {
         if self.vp != vp {
             self.vp = vp;
             self.laid = None;
+            self.dirty = true;
         }
     }
 
     /// Ввод: движение указателя. Координаты — px, y вниз (оконные).
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
+        self.dirty = true;
         self.ensure_layout();
         let hit = self.hit([x, y]);
         if hit != self.hover {
@@ -180,6 +188,7 @@ impl UiRuntime {
 
     /// Ввод: кнопка мыши (button 0 = ЛКМ; остальные Этап 1 игнорирует).
     pub fn on_mouse_button(&mut self, button: u8, down: bool, x: f32, y: f32) {
+        self.dirty = true;
         if button != 0 {
             return;
         }
@@ -206,6 +215,7 @@ impl UiRuntime {
     /// сохраняет приоритет: движение указателя снимает фокус. Возвращает
     /// true, если клавиша съедена UI.
     pub fn on_key(&mut self, key: UiNavKey) -> bool {
+        self.dirty = true;
         self.ensure_layout();
         match key {
             UiNavKey::Tab | UiNavKey::ArrowDown | UiNavKey::ArrowRight => {
@@ -300,6 +310,7 @@ impl UiRuntime {
             Some(active) => active.time = 0.0,
             None => self.active_anims.push(ActiveAnim { anim: idx, time: 0.0 }),
         }
+        self.dirty = true;
         Ok(())
     }
 
@@ -307,6 +318,7 @@ impl UiRuntime {
     pub fn stop_anim(&mut self, name: &str) {
         if let Some(idx) = self.doc.animations.iter().position(|a| a.name == name) {
             self.active_anims.retain(|a| a.anim != idx);
+            self.dirty = true;
         }
     }
 
@@ -319,6 +331,7 @@ impl UiRuntime {
         if self.active_anims.is_empty() {
             return;
         }
+        self.dirty = true;
         let running = std::mem::take(&mut self.active_anims);
         for mut active in running {
             let t0 = active.time;
@@ -405,6 +418,7 @@ impl UiRuntime {
             ));
         }
         self.laid = None;
+        self.dirty = true;
         Ok(())
     }
 
@@ -475,7 +489,9 @@ impl UiRuntime {
         walk(self, &mut builder, &roots, None, white);
 
         let deltas = self.atlas.take_deltas();
-        builder.build(deltas)
+        let mut frame = builder.build(deltas);
+        frame.changed = std::mem::replace(&mut self.dirty, false);
+        frame
     }
 
     // ─── внутреннее ────────────────────────────────────────────────────────

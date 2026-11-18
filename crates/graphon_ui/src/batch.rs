@@ -30,6 +30,10 @@ pub struct RenderFrame {
     pub indices: Vec<u32>,
     pub batches: Vec<RenderBatch>,
     pub deltas: Vec<crate::AtlasDelta>,
+    /// Кадр изменился с прошлого bake (Этап 4.11): false — render-пасс
+    /// пропускает запись VB/IB и Clear (таргет хранит прошлый кадр).
+    /// Сбрасывается в bake.
+    pub changed: bool,
 }
 
 /// Промежуточный квад батчера.
@@ -132,6 +136,7 @@ impl BatchBuilder {
             indices,
             batches,
             deltas,
+            changed: true,
         }
     }
 }

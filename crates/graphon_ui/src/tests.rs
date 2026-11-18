@@ -914,3 +914,57 @@ elements:
         .collect();
     assert_eq!(xs, [0, 6, 12].into_iter().collect(), "центр схлопнулся");
 }
+
+/// Damage-skip (Этап 4.11): повторный bake без мутаций — changed=false
+/// (пасс пропускает upload и Clear); мутации (свойство, ввод, анимации,
+/// invalidate) ставят changed.
+#[test]
+fn bake_reports_changed_only_on_mutations() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: b
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 110, 60] }
+    components:
+      - button: { text: "Ok" }
+  - name: t
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 80, 0, 0] }
+    components:
+      - text: { value: "x" }
+animations:
+  - name: fade
+    duration: 1.0
+    tracks:
+      - path: t.text.color
+        keys: [{ t: 0.0, value: [1, 1, 1, 1] }, { t: 1.0, value: [0, 0, 0, 1] }]
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Первый bake всегда changed (свежий рантайм).
+    assert!(rt.bake().changed, "первый bake — changed");
+    // Повтор без мутаций — не changed.
+    assert!(!rt.bake().changed, "два bake подряд — второй unchanged");
+    // set_property — changed.
+    rt.set_property("t.text.value", UiValue::Str("y".into()))
+        .unwrap();
+    assert!(rt.bake().changed, "set_property — changed");
+    assert!(!rt.bake().changed, "и снова стабилен");
+    // Ввод (hover) — changed.
+    rt.on_mouse_move(20.0, 20.0);
+    assert!(rt.bake().changed, "hover — changed");
+    // Анимации: play и каждый тик — changed; стоп — changed; затем стабилен.
+    rt.play_anim("fade").unwrap();
+    assert!(rt.bake().changed, "play_anim — changed");
+    rt.tick_anims(1.0 / 60.0);
+    assert!(rt.bake().changed, "тик анимации — changed");
+    rt.tick_anims(1.0 / 60.0);
+    assert!(rt.bake().changed, "тик анимации — changed");
+    rt.stop_anim("fade");
+    assert!(rt.bake().changed, "stop_anim — changed");
+    assert!(!rt.bake().changed, "после стопа — стабилен");
+    // Клавиатурная навигация — changed.
+    rt.on_key(UiNavKey::Tab);
+    assert!(rt.bake().changed, "навигация — changed");
+}

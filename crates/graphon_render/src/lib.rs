@@ -139,6 +139,8 @@ mod tests {
                 "gi_apply",
                 "forward_lit",
                 "particles",
+                "ui_world_bake",
+                "ui_world_quad",
                 "volumetric_fog",
                 "forward_transparent",
                 "surface_flash",
