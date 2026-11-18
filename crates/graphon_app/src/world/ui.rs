@@ -98,6 +98,11 @@ impl World {
         let mut canvases: Vec<(i32, u64, String, crate::scene::CanvasSpace, [f32; 2])> =
             Vec::new();
         let mut collect = |id: u64, c: &crate::scene::SceneCanvas| {
+            // Док не назначен (свежий «＋Canvas» до выбора .gui) — тихий
+            // пропуск, иначе WARN на каждый rebuild.
+            if c.doc.is_empty() {
+                return;
+            }
             canvases.push((c.order, id, c.doc.clone(), c.space, c.world_size))
         };
         for o in &self.instances {

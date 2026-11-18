@@ -211,6 +211,10 @@ pub(crate) fn empty_menu(
         session.add_group(world, at_px);
         *chosen = true;
     }
+    if ui.button("Canvas").clicked() {
+        session.add_canvas(world, at_px);
+        *chosen = true;
+    }
     if ui.button("Камера").clicked() {
         session.add_camera(world, at_px);
         *chosen = true;

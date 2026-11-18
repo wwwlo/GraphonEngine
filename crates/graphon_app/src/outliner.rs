@@ -16,6 +16,8 @@
 //! редакторская видимость мира), замок (выделение/драг/удаление нельзя),
 //! D&D мультиселектом одной undo-записью, двойной клик — F-фокус камеры,
 //! изоляция выделения (solo), автопрокрутка к выделенному.
+//! Секция «Игровой UI» выделенного (канвас .gui) — в футере под деревом
+//! (переехала из инспектора «Параметры»).
 
 #[cfg(test)]
 use std::collections::BTreeMap;
@@ -23,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 use egui::{vec2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
+use crate::editor::inspector::{canvas_section_ui, gui_assets_of};
 use crate::editor::{EditorSession, WIN_OUTLINER};
 use crate::theme::{ACCENT, GHOST, NODE_COLOR};
 use crate::world::{EntitySlot, EntityValue, World};
@@ -533,9 +536,10 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.separator();
 
     // Футер кнопок — нижняя полоса панели (резервируется ДО дерева,
-    // иначе ScrollArea выталкивает его за нижний край).
+    // иначе ScrollArea выталкивает его за нижний край). Ряд переносим:
+    // док по умолчанию 250 px — в одну строку влезают ~4 кнопки.
     egui::Panel::bottom("outliner_footer").show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             // Прицел спавна — центр вьюпорта (физ. px; add_* лучат через
             // точку экрана, размер берут из browser.win_px).
             let (w, h) = session.browser.win_px;
@@ -556,6 +560,15 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 .clicked()
             {
                 session.add_group(world, viewport_px);
+            }
+            // Canvas (игровой UI, «как в Unity»): носитель SceneCanvas — .gui
+            // назначается в секции «Игровой UI» ниже дерева.
+            if ui
+                .button("＋Canvas")
+                .on_hover_text("Игровой UI канвас (как Canvas в Unity): несёт .gui-документ")
+                .clicked()
+            {
+                session.add_canvas(world, viewport_px);
             }
             // Камера (этап 21): игровая камера — Play рендерит из неё.
             if ui
@@ -665,6 +678,12 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 session.delete_selected(world);
             }
         });
+    });
+
+    // Секция «Игровой UI» выделенного — под деревом, над футером спавна
+    // (тот же Panel::bottom; объявлена ПОСЛЕ футера → прижата к дереву).
+    egui::Panel::bottom("outliner_canvas").show(ui, |ui| {
+        canvas_footer_ui(ui, world, session);
     });
 
     // Единый плоский список: объекты, затем пустышки (этап 20).
@@ -907,6 +926,48 @@ fn commit_rename(world: &mut World, session: &mut EditorSession, id: u64) {
     let after = world.get_entity(slot).expect("сущность жива");
     session.push_entity_edit(world, slot, before, after);
     log::info!("переименовано в «{name}»");
+}
+
+/// Футер «Игровой UI» (переезд из инспектора «Параметры»): канвас выделенной
+/// сущности — пикер .gui, порядок, «В мире», биндинги. Видна только при
+/// единичном выделении носителя канваса (объект/пустышка/камера); правки
+/// коммитятся undo-снимками, как переименование ([`commit_rename`]).
+fn canvas_footer_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let slots = session.selected_entity_slots(world);
+    if slots.len() != 1 {
+        return;
+    }
+    let slot = slots[0];
+    let Some(mut value) = world.get_entity(slot) else {
+        return;
+    };
+    // Компонент есть только у этих трёх типов — остальные без секции.
+    let mut canvas = match &mut value {
+        EntityValue::Object(v) => std::mem::take(&mut v.canvas),
+        EntityValue::Group(v) => std::mem::take(&mut v.canvas),
+        EntityValue::Camera(v) => std::mem::take(&mut v.canvas),
+        _ => return,
+    };
+    let mut dirty = false;
+    let guis = gui_assets_of(world);
+    canvas_section_ui(ui, &guis, &mut canvas, &mut dirty);
+    if !dirty {
+        return;
+    }
+    match &mut value {
+        EntityValue::Object(v) => v.canvas = canvas,
+        EntityValue::Group(v) => v.canvas = canvas,
+        EntityValue::Camera(v) => v.canvas = canvas,
+        _ => {}
+    }
+    // Состав канвасов сцены изменился — единый рантайм пересобирается
+    // целиком (world/ui.rs rebuild_ui: глобальный + канвасы сущностей).
+    let before = world.get_entity(slot).expect("сущность жива");
+    world.set_entity(slot, value);
+    world.touch();
+    world.rebuild_ui();
+    let after = world.get_entity(slot).expect("сущность жива");
+    session.push_entity_edit(world, slot, before, after);
 }
 
 /// Рекурсивная строка узла: треугольник раскрытия, иконка типа, имя
@@ -1834,6 +1895,199 @@ fn paint_kind(p: &egui::Painter, rect: Rect, kind: MeshKind) {
 // ─── Тесты ───────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+mod canvas_section_guard {
+    use super::*;
+
+    /// Страж видимости секции «Игровой UI» (egui-layout-guard): футер под
+    /// деревом иерархии рисуется панелью в ОБЕИХ вариантах (док + плавающее
+    /// окно). Опорные подписи — заголовок секции и нижняя строка «+ биндинг»
+    /// (снизу сгиба секции). Секция живёт в Panel::bottom — валик дерева на
+    /// неё не влияет; плавающему окну нужен прогрев sizing-пасса (ловушка №3).
+    #[test]
+    fn canvas_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.outliner.open = true;
+        session.outliner.docked = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+            doc: "ui/demo.gui".into(),
+            order: 0,
+            bindings: vec![crate::scene::CanvasBinding {
+                var: "hp".into(),
+                path: "bar.progress_bar.value".into(),
+            }],
+            space: Default::default(),
+            world_size: Default::default(),
+        });
+        session.select_entity_slot(&world, EntitySlot::Object(0));
+        let ctx = egui::Context::default();
+        // Тексты с экранными rect: узкий док additionally проверяет, что
+        // строки биндингов влезают в ширину панели (доли available_width).
+        let run = |world: &mut World,
+                   session: &mut EditorSession,
+                   size: egui::Vec2|
+         -> Vec<(String, egui::Rect)> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .expect("корневой вьюпорт")
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.outliner.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        float_ui(ui, world, session);
+                    } else {
+                        docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    // Пересечение с clip_rect шейпа: TextEdit клипит текст
+                    // по своему rect — видимая часть, а не сырой galley.
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()).intersect(c.clip_rect),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        let texts_of = |out: &[(String, egui::Rect)]| -> Vec<String> {
+            out.iter().map(|(t, _)| t.clone()).collect()
+        };
+        // Прогрев (ловушка №14): высота Panel::bottom липкая по PanelState
+        // прошлого кадра — после смены контента футера (переносимый ряд
+        // кнопок) первый кадр обрезает его по старой высоте.
+        run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+        // Док: заголовок + пикер + хинт адресации + блок биндингов
+        // (нижняя опора «+ биндинг» — сгиб секции). «＋Canvas» — кнопка
+        // спавна Canvas в верхнем ряду футера (видна при ширине дока теста).
+        for needle in [
+            "＋Canvas",
+            "Игровой UI",
+            "канвас",
+            "события и свойства канваса адресуют эту сущность",
+            "биндинги: переменная графа → свойство",
+            "bar.progress_bar.value",
+            "+ биндинг",
+        ] {
+            let out = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+            let texts = texts_of(&out);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Мировой канвас (Этап 4.10): чекбокс «В мире» + «Размер, м».
+        world.instances[0].canvas.as_mut().unwrap().space = crate::scene::CanvasSpace::World;
+        for needle in ["В мире", "Размер, м"] {
+            let out = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+            let texts = texts_of(&out);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док (world): «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс, проверяем со второго.
+        session.outliner.docked = false;
+        session.capture_float_rect(
+            WIN_OUTLINER,
+            egui::Rect::from_min_size(egui::pos2(80.0, 40.0), egui::vec2(420.0, 900.0)),
+        );
+        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+        for needle in ["Игровой UI", "канвас", "+ биндинг"] {
+            let out = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+            let texts = texts_of(&out);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Носители канваса: пустышка и камера (док).
+        world.groups.push(crate::world::GroupNode {
+            id: crate::scene::new_scene_id(),
+            name: "меню-группа".into(),
+            canvas: Some(crate::scene::SceneCanvas {
+                doc: "ui/demo.gui".into(),
+                order: 0,
+                bindings: Vec::new(),
+                space: Default::default(),
+                world_size: Default::default(),
+            }),
+            ..Default::default()
+        });
+        world.cameras.push(crate::world::CameraNode {
+            tags: Vec::new(),
+            id: crate::scene::new_scene_id(),
+            name: "HUD-камера".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            transform: glam::Mat4::IDENTITY,
+            fov: 50.0,
+            near: 0.1,
+            far: 80.0,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+            fly: false,
+            speed: 6.0,
+            sensitivity: 2.2,
+            active: false,
+            behavior_graph: Vec::new(),
+            script_params: Default::default(),
+            canvas: Some(crate::scene::SceneCanvas {
+                doc: "ui/demo.gui".into(),
+                order: 1,
+                bindings: Vec::new(),
+                space: Default::default(),
+                world_size: Default::default(),
+            }),
+        });
+        session.outliner.docked = true;
+        for (slot, label) in [
+            (EntitySlot::Group(0), "пустышка"),
+            (EntitySlot::Camera(0), "камера"),
+        ] {
+            session.select_entity_slot(&world, slot);
+            let out = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+            let texts = texts_of(&out);
+            for needle in [
+                "Игровой UI",
+                "события и свойства канваса адресуют эту сущность",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "{label} (док): «{needle}» пропал: {texts:?}"
+                );
+            }
+        }
+        // Узкий док (минимальная ширина панели): строки биндингов не должны
+        // вылезать за правый край (ширины — доли available_width). Прогрев —
+        // высота Panel::bottom липкая (состояние прошлого кадра): после
+        // коротких секций пустышки/камеры первый кадр был бы обрезан.
+        session.select_entity_slot(&world, EntitySlot::Object(0));
+        let narrow_w = 300.0;
+        let _ = run(&mut world, &mut session, egui::vec2(narrow_w, 1000.0));
+        let out = run(&mut world, &mut session, egui::vec2(narrow_w, 1000.0));
+        for needle in ["bar.progress_bar.value", "+ биндинг"] {
+            let r = out
+                .iter()
+                .find(|(t, _)| t.contains(needle))
+                .unwrap_or_else(|| panic!("узкий док: «{needle}» пропал: {out:?}"))
+                .1;
+            assert!(
+                !r.is_negative() && r.max.x <= narrow_w,
+                "узкий док: «{needle}» вылез за край панели: {r:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2335,6 +2589,34 @@ mod tests {
         let n = world.instances.len();
         session.delete_selected(&mut world);
         assert_eq!(world.instances.len(), n, "замкнутый не удалён");
+    }
+
+    /// «＋Canvas»: пустышка-носитель SceneCanvas (screen, doc пустой — .gui
+    /// назначается в секции «Игровой UI»), одна undo-запись, выделение на
+    /// новой сущности, undo убирает её.
+    #[test]
+    fn add_canvas_spawns_canvas_group() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        let n = world.groups.len();
+        let hist = session.undo.len();
+
+        session.add_canvas(&mut world, (10.0, 10.0));
+
+        assert_eq!(world.groups.len(), n + 1, "группа-носитель добавлена");
+        let g = world.groups.last().unwrap();
+        assert!(g.name.starts_with("Canvas"), "имя «Canvas N»: {:?}", g.name);
+        let canvas = g.canvas.as_ref().expect("компонент SceneCanvas");
+        assert_eq!(canvas.space, crate::scene::CanvasSpace::Screen);
+        assert!(canvas.doc.is_empty(), "doc назначается вручную");
+        assert_eq!(session.undo.len(), hist + 1, "одна undo-запись");
+        assert_eq!(
+            session.selected_group,
+            Some(world.groups.len() - 1),
+            "свежий Canvas выделен"
+        );
+        session.undo(&mut world);
+        assert_eq!(world.groups.len(), n, "undo убрал canvas-группу");
     }
 
     /// Редакторская видимость: скрытый огонь невидим, скрытая пустышка

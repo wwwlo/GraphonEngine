@@ -42,6 +42,40 @@ impl EditorSession {
         );
     }
 
+    /// Создать сущность Canvas (игровой UI, «как в Unity»): пустышка-носитель
+    /// с компонентом SceneCanvas (space=screen, док не назначен). .gui
+    /// выбирается в секции «Игровой UI» футера «Иерархии». Кнопка «＋Canvas»
+    /// и контекст-меню. Одна undo-команда ([`Command::GroupAdd`]), сущность
+    /// выделяется.
+    pub fn add_canvas(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let win = self.browser.win_px;
+        let pos = Self::ground_target(world, at_px, win);
+        self.spawned += 1;
+        let node = GroupNode {
+            tags: Vec::new(),
+            id: crate::scene::new_scene_id(),
+            name: format!("Canvas {}", self.spawned),
+            parent: None,
+            local: trs(pos, Vec3::ZERO, Vec3::ONE),
+            transform: trs(pos, Vec3::ZERO, Vec3::ONE),
+            prev_transform: trs(pos, Vec3::ZERO, Vec3::ONE),
+            behavior_graph: Vec::new(),
+            script_params: Default::default(),
+            canvas: Some(crate::scene::SceneCanvas::default()),
+        };
+        let idx = world.groups.len();
+        world.groups.push(node.clone());
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::GroupAdd { idx, node });
+        self.select_entity_slot(world, EntitySlot::Group(idx));
+        log::info!("canvas «{}» создан", world.groups[idx].name);
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Canvas «{}» создан", world.groups[idx].name),
+        );
+    }
+
     /// Создать камеру (этап 21a) в точке прицела `at_px`: на уровне глаз
     /// 1.7 над землёй, взглядом на центр сцены (target редакторской
     /// камеры). Кнопка «＋Камера» и контекст-меню. Одна undo-команда.

@@ -48,10 +48,6 @@ pub(crate) struct ObjectEdits {
     /// (GrassStroke), здесь — только наличие компонента.
     pub(crate) grass: Option<crate::scene::GesGrassField>,
     pub(crate) dirty_grass: bool,
-    /// Игровой UI канваса (Этап 3): rel-путь .gui; None — компонента нет.
-    /// Рабочая копия для пикера; назначение пересобирает рантайм UI мира.
-    pub(crate) canvas: Option<crate::scene::SceneCanvas>,
-    pub(crate) dirty_canvas: bool,
 }
 
 impl ObjectEdits {
@@ -102,8 +98,6 @@ impl ObjectEdits {
             dirty_ragdoll: false,
             grass: obj.grass.clone(),
             dirty_grass: false,
-            canvas: obj.canvas.clone(),
-            dirty_canvas: false,
         }
     }
 
@@ -120,8 +114,7 @@ impl ObjectEdits {
             || self.dirty_lod
             || self.dirty_layer
             || self.dirty_ragdoll
-            || self.dirty_grass
-            || self.dirty_canvas)
+            || self.dirty_grass)
         {
             return;
         }
@@ -171,14 +164,6 @@ impl ObjectEdits {
                 // Поле целиком: None — снять компонент (точки пропадут).
                 obj.grass = self.grass.clone();
             }
-            if self.dirty_canvas {
-                obj.canvas = self.canvas.clone();
-            }
-        }
-        if self.dirty_canvas {
-            // Состав канвасов сцены изменился — единый рантайм пересобирается
-            // целиком (world/ui.rs rebuild_ui: глобальный + канвасы объектов).
-            world.rebuild_ui();
         }
         if self.dirty_transform {
             // Через мировой трансформ: у объекта с родителем он конвертируется
@@ -217,8 +202,9 @@ pub(crate) fn gui_assets_of(world: &World) -> Vec<String> {
 
 /// Секция «Игровой UI» (Этап 3/4) — переиспользуемый виджет: пикер .gui,
 /// «Снять», порядок перекрытия. `dirty` выставляется при любой правке;
-/// применение и rebuild рантайма — на вызывающей стороне (объект — через
-/// ObjectEdits::apply, пустышка/камера — напрямую с entity-правкой).
+/// применение и rebuild рантайма — на вызывающей стороне. Хозяин секции —
+/// футер панели «Иерархия» (outliner.rs canvas_footer_ui): коммит undo-
+/// снимками push_entity_edit.
 pub(crate) fn canvas_section_ui(
     ui: &mut egui::Ui,
     guis: &[String],
@@ -269,9 +255,18 @@ pub(crate) fn canvas_section_ui(
                 }
             });
             // Пространство (Этап 4.10): world — квад в мире (текстура-бейк,
-            // ввод рейкастом), размер — габарит квада в метрах.
+            // ввод рейкастом), размер — габарит квада в метрах. Термины
+            // подсказки — как в Unity (Canvas → Render Mode).
             let mut world = c.space == crate::scene::CanvasSpace::World;
-            if ui.checkbox(&mut world, "В мире").changed() {
+            if ui
+                .checkbox(&mut world, "В мире")
+                .on_hover_text(
+                    "Режим канваса (как Render Mode в Unity):\n\
+                     • без галки — Screen Space: UI поверх экрана (как в Unity по умолчанию);\n\
+                     • галка — World Space: UI квадром в 3D-мире на этой сущности.",
+                )
+                .changed()
+            {
                 c.space = if world {
                     crate::scene::CanvasSpace::World
                 } else {
@@ -300,16 +295,21 @@ pub(crate) fn canvas_section_ui(
             ui.separator();
             ui.small("биндинги: переменная графа → свойство");
             let mut remove: Option<usize> = None;
+            // Ширины — доли доступной: секция живёт во футере узкой панели
+            // «Иерархия» (дефолт 250 px), фиксированные 110+180 переполняли.
+            let row_w = ui.available_width();
+            let var_w = (row_w * 0.36).clamp(48.0, 140.0);
+            let path_w = (row_w * 0.46).clamp(70.0, 220.0);
             for (i, b) in c.bindings.iter_mut().enumerate() {
                 let row = ui.horizontal(|ui| {
                     let mut var = b.var.clone();
                     let mut path = b.path.clone();
                     let v = ui
-                        .add_sized([110.0, 18.0], egui::TextEdit::singleline(&mut var))
+                        .add_sized([var_w, 18.0], egui::TextEdit::singleline(&mut var))
                         .changed();
                     ui.label("→");
                     let p = ui
-                        .add_sized([180.0, 18.0], egui::TextEdit::singleline(&mut path))
+                        .add_sized([path_w, 18.0], egui::TextEdit::singleline(&mut path))
                         .changed();
                     if v {
                         b.var = var;
@@ -447,13 +447,6 @@ pub(crate) fn inspect_object(
             script_behaviors_section(ui, world, session, idx, &mut edits);
         },
     );
-    // Игровой UI (Этап 3/4, docs/ui.md): канвас объекта — .gui-документ,
-    // мержится в единый рантайм UI мира с префиксом `#<id>/имя`; order
-    // решает перекрытие канвасов. Назначение — пикером или DnD .gui из
-    // браузера на объект; события канваса адресуют эту сущность, ноды
-    // ui-set-* графа на ней пишут в её канвас.
-    let guis = gui_assets_of(world);
-    canvas_section_ui(ui, &guis, &mut edits.canvas, &mut edits.dirty_canvas);
     // Боевой слой (этап 45): теги скриптов/AI. Здоровье здесь не живёт —
     // после перевода боя на переменные графа это переменная «hp» в .geb
     // (секция «Скрипт и поведения» → параметры). Теги — чипы из словаря
