@@ -75,10 +75,14 @@ pub struct RenderTargets {
     /// Clear(TRANSPARENT) каждый кадр; финальный блит сэмплит как ui_tex
     /// (binding 3 bgl_blit) и блендит ДО egui-оверлея.
     pub ui_overlay: TextureView,
-    /// Мировой канвас (Этап 4.10): таргет бейка world-UI — фиксированного
-    /// размера 2048×1024 (вне ресайз-цепочки свопчейна), формат как у
-    /// ui_overlay; квад-пасс сэмплит её целиком (UV 0..1).
-    pub ui_world: TextureView,
+    /// Мировые канвасы (Этап 4.10, волна 4.15 — несколько): таргеты бейка
+    /// world-UI — фиксированного размера 2048×1024 (вне ресайз-цепочки
+    /// свопчейна), формат как у ui_overlay; квад-пасс сэмплит каждую
+    /// целиком (UV 0..1). Рост — ensure_ui_world по числу канвасов снапшота
+    /// (текстура ≈8 МБ — не аллоцируем впустую), усадки нет.
+    pub ui_world: Vec<TextureView>,
+    /// Ручки текстур ui_world: вью не переживают текстуру — держим в паре.
+    pub(crate) ui_world_tex: Vec<Texture>,
     /// Маска SSR-промахов для BVH-фолбэка (фаза 5c).
     pub ssr_miss: TextureView,
     /// Мягкие тени Tiny Glade (фаза 5b): сырой марч и ping-pong истории.
@@ -430,16 +434,8 @@ impl RenderTargets {
         let overlay = make_at("egui overlay", TextureFormat::Bgra8UnormSrgb, full);
         // Игровой UI — тот же формат и размер (docs/ui.md).
         let ui_overlay = make_at("ui overlay", TextureFormat::Bgra8UnormSrgb, full);
-        // Мировой канвас (Этап 4.10): фиксированный размер — пересоздаётся
-        // вместе с группой RT (при ресайзе), следующий кадр перерисуется.
-        let ui_world = make_at(
-            "ui world",
-            TextureFormat::Bgra8UnormSrgb,
-            (
-                crate::passes::ui::UI_WORLD_TEX_WIDTH,
-                crate::passes::ui::UI_WORLD_TEX_HEIGHT,
-            ),
-        );
+        // Мировые канвасы: старт — одна текстура (паритет 4.10); рост —
+        // ensure_ui_world ниже по конструктору и по кадрам.
         readback_cell.borrow_mut().push((
             "pt display".into(),
             pt_display_tex.clone(),
@@ -618,7 +614,7 @@ impl RenderTargets {
             keep_alive.push(tex);
             views
         };
-        Self {
+        let mut this = Self {
             size: internal,
             full_size: full,
             light_buffer,
@@ -670,7 +666,6 @@ impl RenderTargets {
             upscaled,
             overlay,
             ui_overlay,
-            ui_world,
             ssr_miss,
             shadow_vis,
             shadow_hist_a,
@@ -689,6 +684,41 @@ impl RenderTargets {
             taa_id_hist_tex,
             keep_alive,
             readback: readback_cell.into_inner(),
+            ui_world_tex: Vec::new(),
+            ui_world: Vec::new(),
+        };
+        // Стартовая текстура мирового канваса (паритет одиночного 4.10).
+        this.ensure_ui_world(device, 1);
+        this
+    }
+
+    /// Догнать число текстур мировых канвасов до n (волна 4.15). Ленивый
+    /// рост без усадки; вызывается из FrameResources::ensure_ui_world по
+    /// числу канвасов снапшота. Первая текстура — «ui world» (метка панели
+    /// «Конвейер»), дальше — «ui world <i>».
+    pub(crate) fn ensure_ui_world(&mut self, device: &Device, n: usize) {
+        while self.ui_world.len() < n {
+            let i = self.ui_world.len();
+            let label = if i == 0 {
+                "ui world".to_string()
+            } else {
+                format!("ui world {i}")
+            };
+            let size = (
+                crate::passes::ui::UI_WORLD_TEX_WIDTH,
+                crate::passes::ui::UI_WORLD_TEX_HEIGHT,
+            );
+            let (texture, view) = rt_texture(
+                device,
+                &label,
+                TextureFormat::Bgra8UnormSrgb,
+                size,
+                TextureUsages::COPY_SRC,
+            );
+            self.readback
+                .push((label, texture.clone(), TextureFormat::Bgra8UnormSrgb, size));
+            self.ui_world_tex.push(texture);
+            self.ui_world.push(view);
         }
     }
 }

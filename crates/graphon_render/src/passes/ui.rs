@@ -56,32 +56,46 @@ pub fn run(ctx: &mut FrameContext) {
     );
 }
 
-/// Бейк мирового канваса: тот же кадр в ui_world-текстуру фиксированного
-/// размера (Этап 4.10). Квад-пасс (ui_world_quad) сэмплит текстуру целиком.
-/// VB/IB — отдельные (ui_world_vertex/index_buffer): экранный пасс штатно
-/// перезаписывает общие буферы своим кадром.
+/// Бейк мировых канвасов (Этап 4.10, волна 4.15 — несколько): тот же
+/// кадр каждого в ЕГО ui_world-текстуру фиксированного размера. Квад-пасс
+/// (ui_world_quad) сэмплит текстуры целиком. VB/IB — отдельные от
+/// экранного UI и ПО КАНВАСУ (write_buffer между draw'ами одного энкодера
+/// виден только после сабмита — соседние канвасы обязаны иметь свои
+/// буферы; ровно поэтому бейк и экранный пасс разведены из 4.10).
 pub fn run_world(ctx: &mut FrameContext) {
-    let Some(world) = ctx.snapshot.ui_world.as_ref() else {
+    if ctx.snapshot.ui_world.is_empty() {
         ctx.note_skip("нет мирового канваса");
         return;
-    };
-    if !world.frame.changed {
-        ctx.note_skip("мировой UI без изменений");
-        return;
     }
-    let view = ctx.resources.rt.ui_world.clone();
-    let vb = ctx.resources.ui_world_vertex_buffer.clone();
-    let ib = ctx.resources.ui_world_index_buffer.clone();
-    run_into(
-        ctx,
-        &view,
-        UI_WORLD_TEX_WIDTH as f32,
-        UI_WORLD_TEX_HEIGHT as f32,
-        &world.frame,
-        "ui world bake",
-        &vb,
-        &ib,
-    );
+    let mut baked = 0usize;
+    for (i, world) in ctx.snapshot.ui_world.iter().enumerate() {
+        if !world.frame.changed {
+            continue; // Этап 4.11: кадр не менялся — без upload и Clear
+        }
+        let Some(view) = ctx.resources.rt.ui_world.get(i).cloned() else {
+            continue; // ensure_ui_world догонит текстуру следующим кадром
+        };
+        let (Some(vb), Some(ib)) = (
+            ctx.resources.ui_world_vertex_buffer.get(i).cloned(),
+            ctx.resources.ui_world_index_buffer.get(i).cloned(),
+        ) else {
+            continue;
+        };
+        run_into(
+            ctx,
+            &view,
+            UI_WORLD_TEX_WIDTH as f32,
+            UI_WORLD_TEX_HEIGHT as f32,
+            &world.frame,
+            "ui world bake",
+            &vb,
+            &ib,
+        );
+        baked += 1;
+    }
+    if baked == 0 {
+        ctx.note_skip("мировой UI без изменений");
+    }
 }
 
 /// Общая печать кадра UI в заданный таргет: дельты атласа, VB/IB (px → NDC

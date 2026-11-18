@@ -468,23 +468,30 @@ impl FrameResources {
             }],
         });
 
-        // Мировой канвас (Этап 4.10): группа квада — текстура бейка +
-        // сэмплер + uniform модели. Первичное создание здесь; ресайз
-        // пересоздаёт текстуру → пересбор в rebuild_post_groups.
-        let ui_world_quad_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("ui world quad group"),
-            layout: &bgl_ui_world_quad,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&rt.ui_world),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&ui_sampler),
-                },
-            ],
-        });
+        // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): группа квада
+        // на КАЖДУЮ текстуру бейка. Первичное создание здесь; ресайз пересоздаёт
+        // текстуры → пересбор в rebuild_post_groups, рост числа канвасов —
+        // ensure_ui_world.
+        let ui_world_quad_group: Vec<BindGroup> = rt
+            .ui_world
+            .iter()
+            .map(|view| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("ui world quad group"),
+                    layout: &bgl_ui_world_quad,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(view),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Sampler(&ui_sampler),
+                        },
+                    ],
+                })
+            })
+            .collect();
         Self {
             bgl_frame,
             bgl_geometry,
@@ -1919,29 +1926,40 @@ impl FrameResources {
                 },
             ],
         });
-        // Мировой канвас (Этап 4.10): VB квада — 6 вершин × [clip vec4 +
-        // uv vec2 + pad vec2] = 144 Б; пасс пишет каждый кадр (матрицы на
-        // CPU — см. shaders/ui_quad.wgsl).
+        // Мировые канвасы (Этап 4.10, волна 4.15): клип-VB квадов —
+        // по 256 Б на квад (6 вершин × [clip vec4 + uv vec2 + pad vec2]);
+        // пасс пишет каждый кадр (матрицы на CPU — см. shaders/ui_quad.wgsl).
+        // Старт — под один канвас; рост — ensure_ui_world.
         let ui_world_clip_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("ui world clip"),
             size: 256,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // Мировой канвас (Этап 4.10): VB/IB бейка — ОТДЕЛЬНЫЕ от экранного
-        // UI (стадии шарят буферы, совместный кадр перезаписывал бейк).
-        let ui_world_vertex_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("ui world vertices"),
-            size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let ui_world_index_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("ui world indices"),
-            size: (crate::passes::ui::UI_IDX_CAP * 4) as u64,
-            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        // VB/IB бейка мировых канвасов — ОТДЕЛЬНЫЕ от экранного UI и ПО
+        // КАНВАСУ (стадии шарят буферы; write_buffer между draw'ами одного
+        // энкодера виден только после сабмита — соседние канвасы обязаны
+        // иметь свои буферы). Старт — пара под один канвас; рост —
+        // ensure_ui_world.
+        let make_world_bake_buffers = |device: &wgpu::Device| {
+            (
+                device.create_buffer(&BufferDescriptor {
+                    label: Some("ui world vertices"),
+                    size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,
+                    usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                device.create_buffer(&BufferDescriptor {
+                    label: Some("ui world indices"),
+                    size: (crate::passes::ui::UI_IDX_CAP * 4) as u64,
+                    usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+            )
+        };
+        let (wv, wi) = make_world_bake_buffers(device);
+        let ui_world_vertex_buffer = vec![wv];
+        let ui_world_index_buffer = vec![wi];
         let ui_vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("ui vertices"),
             size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,

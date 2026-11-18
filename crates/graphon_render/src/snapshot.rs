@@ -756,6 +756,8 @@ fn default_shadow_near_pad() -> f32 {
 }
 
 /// Мировой канвас (Этап 4.10): кадр UI + трансформ/габарит квада.
+/// Волна 4.15: мировых канвасов несколько — снапшот хранит по одному
+/// на канвас, порядок совпадает с `RenderTargets.ui_world`.
 pub struct WorldUiSnapshot {
     pub frame: graphon_ui::RenderFrame,
     pub transform: Mat4,
@@ -794,10 +796,11 @@ pub struct RenderSnapshot {
     /// Игровой UI (Этап 1, docs/ui.md): испечённый кадр из UiRuntime — None,
     /// когда документ не задан (пасс ui_overlay скипает).
     pub ui: Option<graphon_ui::RenderFrame>,
-    /// Мировой канвас (Этап 4.10): испечённый кадр + трансформ квада
-    /// (world_transform сущности-носителя) и его габарит, м. Пасс печёт
-    /// кадр в ui_world-текстуру, пасс-квад ставит её в сцену.
-    pub ui_world: Option<WorldUiSnapshot>,
+    /// Мировые канвасы (Этап 4.10, волна 4.15 — несколько): испечённые
+    /// кадры + трансформы квадов (world_transform сущности-носителя) и их
+    /// габариты, м. Пасс печёт кадр каждого в его текстуру, пасс-квад
+    /// ставит текстуры в сцену. Пусто — мировых канвасов нет.
+    pub ui_world: Vec<WorldUiSnapshot>,
     pub decals: Vec<DecalSnapshot>,
     pub sun: Option<DirectionalSnapshot>,
     pub ambient_sky: Vec3,

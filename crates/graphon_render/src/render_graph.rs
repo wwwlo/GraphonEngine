@@ -576,13 +576,14 @@ fn build_topology() -> Topology {
             size_hint: "полный",
             internal: false,
         },
-        // Мировой канвас (Этап 4.10): пишет стадия ui_world_bake, читает
-        // квад-пасс (текстура бейка 2048×1024).
+        // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): пишет стадия
+        // ui_world_bake, читает квад-пасс. Текстур бейка по числу канвасов
+        // (ленивый рост, ensure_ui_world) — каждая 2048×1024.
         ResourceNode {
             id: "ui world",
-            title: "Мировой UI (текстура бейка)",
+            title: "Мировой UI (текстуры бейка)",
             format: "sRGB8",
-            size_hint: "2048×1024",
+            size_hint: "N×2048×1024",
             internal: false,
         },
         ResourceNode {

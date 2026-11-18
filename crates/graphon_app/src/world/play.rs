@@ -37,10 +37,11 @@ impl World {
                 rt.tick_anims(dt);
             }
         }
-        // Мировой канвас (Этап 4.10): часы его анимаций — те же.
+        // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): часы их
+        // анимаций — те же.
         {
             let mut uiw = self.ui_world.borrow_mut();
-            if let Some(w) = uiw.as_mut() {
+            for w in uiw.iter_mut() {
                 w.runtime.tick_anims(dt);
             }
         }
@@ -1654,22 +1655,18 @@ impl World {
                     data,
                 });
             }
-            // Мировой канвас (Этап 4.10): события его рантайма — с target =
-            // сущность-носитель (паритет экранного: «При событии» на ней
-            // ловит, чужие отсекают), путь — без префикса (документ один,
-            // имена не префиксуются).
+            // Мировые канвасы (Этап 4.10, волна 4.15 — несколько): события
+            // каждого рантайма — с target = его сущность-носитель (паритет
+            // экранного: «При событии» на ней ловит, чужие отсекают),
+            // путь — без префикса (документы не мержатся).
             let world_events: Vec<(u64, graphon_ui::UiEvent)> = {
                 let mut uiw = self.ui_world.borrow_mut();
-                uiw.as_mut()
-                    .map(|w| {
-                        let entity = w.entity;
-                        w.runtime
-                            .take_events()
-                            .into_iter()
-                            .map(|ev| (entity, ev))
-                            .collect()
-                    })
-                    .unwrap_or_default()
+                let mut out = Vec::new();
+                for w in uiw.iter_mut() {
+                    let entity = w.entity;
+                    out.extend(w.runtime.take_events().into_iter().map(|ev| (entity, ev)));
+                }
+                out
             };
             for (entity, ev) in world_events {
                 let name = match ev.kind {

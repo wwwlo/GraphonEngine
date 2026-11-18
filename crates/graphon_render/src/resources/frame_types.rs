@@ -617,18 +617,24 @@ pub struct FrameResources {
     pub ui_atlas_view: TextureView,
     pub ui_sampler: Sampler,
     pub ui_group: BindGroup,
-    pub ui_world_quad_group: BindGroup,
+    /// Группы квадов мировых канвасов (Этап 4.10, волна 4.15 — несколько):
+    /// по одной на текстуру бейка (индекс = индекс канваса в снапшоте).
+    /// Рост/ресайз — ensure_ui_world/rebuild_post_groups.
+    pub ui_world_quad_group: Vec<BindGroup>,
     pub ui_vertex_buffer: Buffer,
-    /// VB квада мирового канваса (Этап 4.10): 6 вершин ×
-    /// [clip vec4 + uv vec2 + pad vec2] = 24 Б — пасс пишет каждый кадр
-    /// (матрицы на CPU: uniform-биндинг vertex-стадии этого пайплайна
-    /// читался нулями — см. shaders/ui_quad.wgsl).
+    /// VB квадов мировых канвасов (Этап 4.10): 6 вершин × [clip vec4 +
+    /// uv vec2 + pad vec2] = 144 Б на квад, слот 256 Б — пасс пишет каждый
+    /// кадр (матрицы на CPU: uniform-биндинг vertex-стадии этого пайплайна
+    /// читался нулями — см. shaders/ui_quad.wgsl). Ёмкость — 256 Б × число
+    /// канвасов (ensure_ui_world).
     pub ui_world_clip_buffer: Buffer,
-    /// VB/IB бейка мирового канваса (Этап 4.10) — отдельные от
-    /// экранного UI (стадии шарят буферы; совместное использование
-    /// перезаписывало кадр бейка экранным).
-    pub ui_world_vertex_buffer: Buffer,
-    pub ui_world_index_buffer: Buffer,
+    /// VB/IB бейка мировых канвасов (Этап 4.10) — отдельные от экранного
+    /// UI и ПО КАНВАСУ (стадии шарят буферы; совместное использование
+    /// перезаписывало кадр бейка; write_buffer между draw'ами одного
+    /// энкодера виден только после сабмита — соседние канвасы обязаны
+    /// иметь свои буферы).
+    pub ui_world_vertex_buffer: Vec<Buffer>,
+    pub ui_world_index_buffer: Vec<Buffer>,
     pub ui_index_buffer: Buffer,
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
@@ -1062,14 +1068,13 @@ pub(crate) struct FrameBuffers {
     pub(crate) ui_sampler: Sampler,
     pub(crate) ui_group: BindGroup,
     pub(crate) ui_vertex_buffer: Buffer,
-    /// Uniform матрицы квада мирового канваса (Этап 4.10),
-    /// 64 Б, пишется пассом каждый кадр.
+    /// Клип-VB квадов мировых канвасов (Этап 4.10, волна 4.15), по 256 Б
+    /// на квад — пишется пассом каждый кадр.
     pub(crate) ui_world_clip_buffer: Buffer,
-    /// VB/IB бейка мирового канваса (Этап 4.10) — отдельные от
-    /// экранного UI (стадии шарят буферы; совместное использование
-    /// перезаписывало кадр бейка экранным).
-    pub(crate) ui_world_vertex_buffer: Buffer,
-    pub(crate) ui_world_index_buffer: Buffer,
+    /// VB/IB бейка мировых канвасов — по паре на канвас (причина —
+    /// в FrameResources выше).
+    pub(crate) ui_world_vertex_buffer: Vec<Buffer>,
+    pub(crate) ui_world_index_buffer: Vec<Buffer>,
     pub(crate) ui_index_buffer: Buffer,
     pub(crate) pt_accum_a: Buffer,
     pub(crate) pt_accum_b: Buffer,

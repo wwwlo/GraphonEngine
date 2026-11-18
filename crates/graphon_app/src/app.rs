@@ -1344,7 +1344,7 @@ impl ApplicationHandler for App {
         // Этап 4.10: мировой канвас получает ввод рейкастом — луч из камеры
         // в плоскость квада; событие уходит в его рантайм в px документа.
         let ui_any = self.world.ui.borrow().is_some()
-            || self.world.ui_world.borrow().is_some();
+            || !self.world.ui_world.borrow().is_empty();
         if self.world.playing && ui_any {
             match &event {
                 WindowEvent::CursorMoved { position, .. } => {
@@ -1353,11 +1353,14 @@ impl ApplicationHandler for App {
                         .as_ref()
                         .map(|w| (w.inner_size().width, w.inner_size().height))
                         .unwrap_or((1, 1));
-                    if let Some((px, py)) = self
+                    // Волна 4.15: хит-тест по всем мировым канвасам —
+                    // событие уходит в ближайший попавший.
+                    if let Some((entity, px, py)) = self
                         .world
                         .world_canvas_pointer((position.x as f32, position.y as f32), size)
                     {
-                        if let Some(w) = self.world.ui_world.borrow_mut().as_mut() {
+                        let mut uiw = self.world.ui_world.borrow_mut();
+                        if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
                             w.runtime.on_mouse_move(px, py);
                         }
                     }
@@ -1380,12 +1383,14 @@ impl ApplicationHandler for App {
                             .as_ref()
                             .map(|w| (w.inner_size().width, w.inner_size().height))
                             .unwrap_or((1, 1));
-                        // Мировой канвас: хит = попадание в квад.
+                        // Мировые канвасы (4.15): хит = ближайшее попадание
+                        // в квад; событие — в его рантайм.
                         let world_hit = self
                             .world
                             .world_canvas_pointer((x as f32, y as f32), size)
-                            .map(|(px, py)| {
-                                if let Some(w) = self.world.ui_world.borrow_mut().as_mut() {
+                            .map(|(entity, px, py)| {
+                                let mut uiw = self.world.ui_world.borrow_mut();
+                                if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
                                     w.runtime.on_mouse_button(btn, state.is_pressed(), px, py);
                                 }
                                 true
