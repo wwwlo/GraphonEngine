@@ -205,6 +205,12 @@ struct App {
     /// Позиция свободного курсора (клики, панорама, кисть). При Locked
     /// курсор зажат в точке и молчит — центр экрана.
     cursor_pos: Option<(f64, f64)>,
+    /// Цель клавиатурной навигации UI среди МИРОВЫХ канвасов (волна
+    /// nav-мировых): сущность канваса, который последним получил клик.
+    /// Ставится/снимается в MouseInput Play-блока; None — навигация идёт
+    /// в экранный рантайм (как раньше). Hover не трогает — только клик,
+    /// иначе пролетающий курсор уводил бы фокус с экранного UI.
+    world_ui_nav: Option<u64>,
     /// Выбор кликом (этап 3): точка начала жеста ЛКМ (свободный курсор или
     /// центр экрана при захвате) и накопленная дельта мыши за жест.
     /// Жест с малой дельтой = клик → выбор/снятие выделения; с большой —
@@ -339,6 +345,7 @@ impl App {
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
             cursor_pos: None,
+            world_ui_nav: None,
             click_origin: None,
             click_delta: 0.0,
             rmb_press: None,
@@ -545,7 +552,7 @@ impl App {
                         gilrs::EventType::ButtonPressed(b, _)
                         | gilrs::EventType::ButtonRepeated(b, _) => {
                             if let Some(nav) = pad_nav::pad_button_nav(b) {
-                                ui_nav_dispatch(&mut self.world, nav);
+                                ui_nav_dispatch(&mut self.world, nav, self.world_ui_nav);
                             }
                             self.input.manager.set_pad_button(b, true);
                         }
@@ -578,7 +585,7 @@ impl App {
             }
             if self.world.ui.borrow().is_some() {
                 if let Some(nav) = self.pad_stick.feed(stick.0, stick.1, now) {
-                    ui_nav_dispatch(&mut self.world, nav);
+                    ui_nav_dispatch(&mut self.world, nav, self.world_ui_nav);
                 }
             }
             self.world.play_update(self.input.manager.state(), dt);
@@ -1384,10 +1391,13 @@ impl ApplicationHandler for App {
                             .map(|w| (w.inner_size().width, w.inner_size().height))
                             .unwrap_or((1, 1));
                         // Мировые канвасы (4.15): хит = ближайшее попадание
-                        // в квад; событие — в его рантайм.
-                        let world_hit = self
-                            .world
-                            .world_canvas_pointer((x as f32, y as f32), size)
+                        // в квад; событие — в его рантайм. Клик одновременно
+                        // назначает канвас целью клавиатурной навигации
+                        // (клик мимо сбрасывает на экранный рантайм).
+                        let world_ptr =
+                            self.world.world_canvas_pointer((x as f32, y as f32), size);
+                        self.world_ui_nav = world_ptr.map(|(entity, _, _)| entity);
+                        let world_hit = world_ptr
                             .map(|(entity, px, py)| {
                                 let mut uiw = self.world.ui_world.borrow_mut();
                                 if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
@@ -1546,7 +1556,7 @@ impl ApplicationHandler for App {
                     // активируют. Общий путь с геймпадом — ui_nav_dispatch.
                     if pressed {
                         if let Some(nav) = ui_nav_key(&physical_key, self.mods.shift_key()) {
-                            if ui_nav_dispatch(&mut self.world, nav) {
+                            if ui_nav_dispatch(&mut self.world, nav, self.world_ui_nav) {
                                 return;
                             }
                         }
@@ -2000,25 +2010,47 @@ mod tests {
 /// Общий путь навигационной клавиши UI (Этап 4.4/4.9: клавиатура и геймпад
 /// идут сюда одинаково). Поглощение по режиму: Ui — навигация съедается
 /// целиком (игра ввода не видит); GameAndUi — параллельно без поглощения,
-/// активация без фокуса не съедается (пробел/Enter — клавиши игры). true —
+/// активация без фокуса не съедается (пробел/Enter — клавиши игры).
+/// world_target — сущность мирового канваса, которому последний клик
+/// назначил навигацию (None — экранный рантайм, как раньше). true —
 /// вызывающему делать return.
-fn ui_nav_dispatch(world: &mut World, nav: graphon_ui::UiNavKey) -> bool {
+pub(crate) fn ui_nav_dispatch(
+    world: &mut World,
+    nav: graphon_ui::UiNavKey,
+    world_target: Option<u64>,
+) -> bool {
+    let activate = matches!(
+        nav,
+        graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
+    );
+    // Редактирующие клавиши (TextInput) — в UI только при активном
+    // текстовом фокусе; иначе они остаются игре (GameAndUi) и не
+    // съедаются вхолостую (Ui).
+    let edit_key = matches!(
+        nav,
+        graphon_ui::UiNavKey::Backspace
+            | graphon_ui::UiNavKey::Delete
+            | graphon_ui::UiNavKey::Home
+            | graphon_ui::UiNavKey::End
+    );
+    // Мировой канвас-цель: свой рантайм со своим фокусом. Канвас мог
+    // исчезнуть (сцена пересобралась) — тогда тихий фолбэк на экранный.
+    if let Some(entity) = world_target {
+        let mut uiw = world.ui_world.borrow_mut();
+        if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
+            let rt = &mut w.runtime;
+            let editing = rt.has_text_edit();
+            if editing || (!edit_key && !(activate && !rt.has_focus())) {
+                rt.on_key(nav);
+                if world.ui_input_mode == crate::world::UiInputMode::Ui {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
     let mut ui = world.ui.borrow_mut();
     if let Some(rt) = ui.as_mut() {
-        let activate = matches!(
-            nav,
-            graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
-        );
-        // Редактирующие клавиши (TextInput) — в UI только при активном
-        // текстовом фокусе; иначе они остаются игре (GameAndUi) и не
-        // съедаются вхолостую (Ui).
-        let edit_key = matches!(
-            nav,
-            graphon_ui::UiNavKey::Backspace
-                | graphon_ui::UiNavKey::Delete
-                | graphon_ui::UiNavKey::Home
-                | graphon_ui::UiNavKey::End
-        );
         let editing = rt.has_text_edit();
         if editing || (!edit_key && !(activate && !rt.has_focus())) {
             rt.on_key(nav);

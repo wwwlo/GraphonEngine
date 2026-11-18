@@ -6512,6 +6512,104 @@ elements:
     }
 }
 
+/// Клавиатурная навигация МИРОВОГО канваса (закрытие хвоста 4.15):
+/// клик назначает канвас целью (world_ui_nav в app.rs), Tab/Enter идут в
+/// ЕГО рантайм (ui_nav_dispatch с world_target) → Click → шина → граф
+/// меняет label мирового канваса. Экранный рантайм не тронут.
+#[test]
+fn ui_nav_focus_reaches_world_canvas() {
+    let gui = r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 60] }
+    components:
+      - button: { text: "Ок" }
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 100, 300, 160] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/navworld.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+        space: crate::scene::CanvasSpace::World,
+        world_size: [2.0, 1.0],
+    });
+    world.apply_ui_source_str("ui/navworld.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("nav world UI");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-event".into(),
+            params: std::collections::BTreeMap::from([(
+                "event".to_string(),
+                BgParamValue::Str("ui-click".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [320.0, 0.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("по клавиатуре".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    // Навигация без цели (экранный рантайм в тесте отсутствует) — тихий
+    // no-op без паники.
+    assert!(!crate::app::ui_nav_dispatch(
+        &mut world,
+        graphon_ui::UiNavKey::Tab,
+        None
+    ));
+    // Цель — мировой канвас: Tab фокусирует его кнопку, Enter кликает.
+    assert!(crate::app::ui_nav_dispatch(
+        &mut world,
+        graphon_ui::UiNavKey::Tab,
+        Some(obj_id)
+    ));
+    assert!(crate::app::ui_nav_dispatch(
+        &mut world,
+        graphon_ui::UiNavKey::Enter,
+        Some(obj_id)
+    ));
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let mut uiw = world.ui_world.borrow_mut();
+        let w = uiw.iter_mut().find(|w| w.entity == obj_id).unwrap();
+        assert_eq!(
+            w.runtime.get_property("label.text.value"),
+            Ok(graphon_ui::UiValue::Str("по клавиатуре".into())),
+            "Enter по сфокусированной кнопке мирового канваса дошёл до графа"
+        );
+    }
+    // Повторный Enter на той же кнопке — снова Click (фокус не слетел).
+    assert!(crate::app::ui_nav_dispatch(
+        &mut world,
+        graphon_ui::UiNavKey::Enter,
+        Some(obj_id)
+    ));
+}
+
 /// TextInput (волна 11-18, вторая часть) сквозняком: ввод текста в поле
 /// канваса → Enter (коммит) → EV_UI_CHANGE доходит до графа; значение
 /// доступно из графов по пути `input.text_input.value`.
