@@ -1414,6 +1414,41 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    use winit::event::MouseScrollDelta as Msd;
+                    let (dx, dy) = match delta {
+                        Msd::LineDelta(x, y) => (*x, *y),
+                        Msd::PixelDelta(p) => (p.x as f32 / 40.0, p.y as f32 / 40.0),
+                    };
+                    let mut scrolled = false;
+                    if dx != 0.0 || dy != 0.0 {
+                        let (cx, cy) = self.cursor_pos.unwrap_or((0.0, 0.0));
+                        let size = self
+                            .window
+                            .as_ref()
+                            .map(|w| (w.inner_size().width, w.inner_size().height))
+                            .unwrap_or((1, 1));
+                        // Мировые канвасы (4.15): ближайший квад.
+                        if let Some((entity, px, py)) =
+                            self.world.world_canvas_pointer((cx as f32, cy as f32), size)
+                        {
+                            let mut uiw = self.world.ui_world.borrow_mut();
+                            if let Some(w) = uiw.iter_mut().find(|w| w.entity == entity) {
+                                scrolled |= w.runtime.on_mouse_wheel(dx, dy, px, py);
+                            }
+                        }
+                        if let (Some((x, y)), Some(ui)) =
+                            (self.cursor_pos, self.world.ui.borrow_mut().as_mut())
+                        {
+                            scrolled |= ui.on_mouse_wheel(dx, dy, x as f32, y as f32);
+                        }
+                    }
+                    // Съеденное ScrollView'ом колесо не доходит до игры
+                    // (в режиме Ui; GameAndUi — параллельно, как клики).
+                    if scrolled && self.world.ui_input_mode == crate::world::UiInputMode::Ui {
+                        return;
+                    }
+                }
                 _ => {}
             }
         }

@@ -47,10 +47,66 @@ elements:
 ```
 
 Рантайм-компоненты Этапа 1: `Image`, `NineSlice`, `Text`, `Panel`, `Button`,
-`CheckBox`, `Slider`, `ProgressBar`, `LayoutBox(H/V/Stack/Grid)`, `ClipRect`, `Canvas`.
-Layout: anchors (нормированные к родителю) + `taffy` внутри LayoutBox.
+`CheckBox`, `Slider`, `ProgressBar`, `LayoutBox(V/H/Stack/Grid)`, `ClipRect`,
+`Canvas`; волна 11-18 добавила `ScrollView`, `RadioButton`, `Tabs`
+(см. «Волна 11-18» ниже).
+Layout: anchors (нормированные к родителю) + собственные контейнеры
+LayoutBox (taffy отложен — не потребовался).
 События: `EV_UI_*` (`graphon_behavior/src/host.rs`), data — путь элемента;
 обратно — set-element-prop (путь + свойство + BgValue).
+
+## Волна 11-18: ScrollView/RadioButton/Tabs, Grid, инструменты дизайнера
+
+### Новые виджеты (graphon_ui)
+
+- **ScrollView** `{scroll_x, scroll_y, wheel_step, bar_width, bar_track,
+  bar_handle}` — скроллируемая зона: дети смещаются на (−scroll_x, −scroll_y)
+  пост-проходом раскладки, экстент контента пишется в `rects[i].content`;
+  клип — общая ветка с ClipRect (bake + clip_chain_allows). Колесо над зоной
+  скроллит БЛИЖАЙШИЙ ScrollView (`UiRuntime::on_mouse_wheel`, хит не требует
+  интерактивности — как в вебе); scroll зажимается в [0, контент−вид] на
+  колесе и пост-проходом `ensure_layout` (resize). Роутинг колеса в app.rs
+  (Play; мировые канвасы — ближайший рейкаст-хит); в дизайнере колесо —
+  зум. Полосы рисуются при `bar_width > 0`, контент больше вида.
+- **RadioButton** — как CheckBox (`checked`, `group` + общие поля), включение
+  снимает `checked` у всех радио документа с тем же НЕПУСТЫМ group; Change
+  «true» только при фактической смене. Фокус/Enter/Space — общий путь.
+- **Tabs** `{labels, active, header_height, colors}` — заголовки равными
+  долями по верхней кромке rect'а; ИНТЕРАКТИВНА ТОЛЬКО ПОЛОСА заголовков
+  (hit режет rect по header_height). Клик по x → вкладка, Change — индекс
+  строкой; стрелки по фокусу переключают вкладку вместо перехода (по образцу
+  Slider'а), Enter/Space циклит. `active` зажимается к последней вкладке при
+  раскладке; из графов пишется числом (`tabs.tabs.active`). Содержимое
+  вкладок — обычные элементы рядом/детьми; переключение их видимости —
+  свойством `visible` через ui-set-*/биндинги (MVP).
+- Property-пути: `scroll_view.scroll_x/scroll_y/wheel_step/bar_width/...`,
+  `radio_button.checked/text/group/...`, `tabs.active/header_height/...`.
+
+### LayoutBox::Grid
+
+`kind: grid` + `columns: u16` (0 — авто ceil(√N)) + `row_height: Option<f32>`
+(None — равные доли зоны; skip-serialize оба). Ячейки — равные доли зоны
+минус spacing; дети-точки без explicit/measured размера занимают ячейку
+целиком. Поля только с дефолтами — документы волн 4.1–4.15 читаются без
+миграции.
+
+### Инструменты дизайнера (ui_panel.rs)
+
+- **Превью анимаций**: секция «Анимации» боковой колонки (▶/■ на имя),
+  тик `tick_anims(stable_dt)` в canvas_ui. Рантайм-мутация — в undo не идёт;
+  гасится на смене документа; undo/redoc пересобирает рантайм из документа.
+- **Duplicate**: Ctrl+D на канвасе (топовые выделенные: чей родитель не
+  выделен) + пункт контекст-меню дерева; ядро `UiDocument::duplicate_subtree`
+  (BFS-клоны, свободные имена «panel_2» → база «panel»; ВНИМАНИЕ: вставка
+  в вектор сдвигает индексы — собирать клоны, не индексы). Выделение едет
+  на копии; undo — общий путь (Command::UiDocument).
+- **Align/distribute**: панель «Выровнять» при мульти-выделении (края,
+  центры, равные промежутки H/V по bounds выделения). Сдвигает offsets обоих
+  краёв на одну дельту — anchors и размер не трогаем.
+- **Snap к сетке**: тогл «Сетка» + шаг в шапке; дельта драга квантуется шагом
+  (поверх округления к px); линии сетки рисуются по видимой области канваса.
+- Страж `ui_panel_wave3_sections_visible` (плавающее окно, высокий экран:
+  мульти-выделение + сингл — два прогона).
 
 ## Этап 4 — волна 4.13: native-текстура канваса дизайнера (СДЕЛАНО 11-18)
 

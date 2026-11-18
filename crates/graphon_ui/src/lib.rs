@@ -7,8 +7,10 @@
 //! GPU-часть живёт в graphon_render (пасс `ui_overlay`).
 //!
 //! Этап 1 (docs/ui.md): Panel/Text/Button/ProgressBar/LayoutBox(V/H/Stack)/
-//! ClipRect; Этап 4.7 — Image/NineSlice (картинки в атласе, грузит app).
-//! CheckBox/Slider — следующие волны.
+//! ClipRect; Этап 4.7 — Image/NineSlice (картинки в атласе, грузит app);
+//! 4.12 — CheckBox/Slider; волна 11-18 — ScrollView (клип-цепь + колесо),
+//! RadioButton (группы), Tabs (полоса заголовков), LayoutKind::Grid,
+//! UiDocument::duplicate_subtree (дизайнер).
 
 mod atlas;
 mod batch;

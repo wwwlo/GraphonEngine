@@ -67,6 +67,11 @@ pub struct PanelState {
     gpu_tex: Option<(egui::TextureId, [u32; 2])>,
     /// mtime последней своей записи (check_external: чужая правка с диска).
     saved_mtime: Option<std::time::SystemTime>,
+    /// Превью анимаций: играющие имена (рантайм-мутация, в undo не идёт;
+    /// гасится на смене документа).
+    playing_anims: Vec<String>,
+    /// Snap драга к сетке, дизайн-px (0 — выключен).
+    snap_step: f32,
 }
 
 struct DragState {
@@ -97,6 +102,8 @@ impl Default for PanelState {
             gpu_rx: None,
             gpu_tex: None,
             saved_mtime: None,
+            playing_anims: Vec::new(),
+            snap_step: 0.0,
         }
     }
 }
@@ -164,6 +171,8 @@ impl PanelState {
         self.drag = None;
         // Новый документ — другой атлас/кадр: старая текстура не валидна.
         self.gpu_tex = None;
+        // Анимации предыдущего документа к новому не относятся.
+        self.playing_anims.clear();
     }
 
     /// Забрать ожидающий запрос GPU-бейка (его заберёт app.rs в Job::Frame).
@@ -396,6 +405,20 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
             DESIGN_RES[1],
             panel.zoom * 100.0
         ));
+        // Snap драга к сетке (0 — выкл). Сетка рисуется на канвасе.
+        let mut snap_on = panel.snap_step > 0.0;
+        if ui.checkbox(&mut snap_on, "Сетка").changed() {
+            panel.snap_step = if snap_on { 8.0 } else { 0.0 };
+        }
+        if snap_on {
+            let mut step = panel.snap_step;
+            if ui
+                .add(egui::DragValue::new(&mut step).speed(1.0).range(2.0..=128.0))
+                .changed()
+            {
+                panel.snap_step = step.max(2.0);
+            }
+        }
     });
     ui.separator();
 
@@ -414,6 +437,10 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
                     side_changed |= tree_ui(ui, panel);
                     ui.separator();
                     side_changed |= inspector_ui(ui, panel);
+                    ui.separator();
+                    anims_ui(ui, panel);
+                    ui.separator();
+                    side_changed |= align_ui(ui, panel);
                 });
         });
     *changed |= side_changed;
@@ -529,6 +556,9 @@ fn tree_node(
                 ("Прогресс", KindTemplate::Progress),
                 ("Контейнер", KindTemplate::Container),
                 ("Обрезка", KindTemplate::Clip),
+                ("Скролл", KindTemplate::Scroll),
+                ("Радио", KindTemplate::Radio),
+                ("Вкладки", KindTemplate::Tabs),
             ] {
                 if ui.button(label).clicked() {
                     add_element(panel, Some(&name), tpl);
@@ -537,6 +567,16 @@ fn tree_node(
                 }
             }
             ui.separator();
+            if ui.button("Дублировать").clicked() {
+                if let Some(rt) = panel.runtime.as_mut() {
+                    if let Some(fresh) = rt.doc_mut().duplicate_subtree(&name) {
+                        rt.invalidate();
+                        panel.selected = vec![fresh];
+                        *changed = true;
+                    }
+                }
+                ui.close();
+            }
             if ui.button("Удалить поддерево").clicked() {
                 if let Some(rt) = panel.runtime.as_mut() {
                     let mut kill = vec![name.clone()];
@@ -576,6 +616,41 @@ enum KindTemplate {
     Progress,
     Container,
     Clip,
+    Scroll,
+    Radio,
+    Tabs,
+}
+
+/// Дублировать выделенные (Ctrl+D): топовые элементы выделения (чей
+/// родитель не выделен) копируются со поддеревьями; выделение переходит
+/// на копии. true — документ изменился (undo-пуш снаружи).
+fn duplicate_selected(panel: &mut PanelState) -> bool {
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    let sel = panel.selected.clone();
+    let mut new_sel: Vec<String> = Vec::new();
+    let mut changed = false;
+    for name in &sel {
+        // Топовый: родитель не в выделении (иначе копия едет внутрь копии).
+        let parent_selected = rt
+            .doc()
+            .find(name)
+            .and_then(|i| rt.doc().elements[i].parent.clone())
+            .is_some_and(|p| sel.iter().any(|s| *s == p));
+        if parent_selected {
+            continue;
+        }
+        if let Some(fresh) = rt.doc_mut().duplicate_subtree(name) {
+            new_sel.push(fresh);
+            changed = true;
+        }
+    }
+    if changed {
+        rt.invalidate();
+        panel.selected = new_sel;
+    }
+    changed
 }
 
 /// Добавить элемент шаблона; родитель — единственное выделение (иначе корень).
@@ -640,12 +715,32 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate) 
                 kind: graphon_ui::LayoutKind::Vertical,
                 spacing: 6.0,
                 padding: [8.0; 4],
+                ..Default::default()
             })],
         ),
         KindTemplate::Clip => (
             "clip",
             [0.0, 0.0, 220.0, 120.0],
             vec![graphon_ui::Component::ClipRect(graphon_ui::ClipRect {})],
+        ),
+        KindTemplate::Scroll => (
+            "scroll",
+            [0.0, 0.0, 240.0, 180.0],
+            vec![graphon_ui::Component::ScrollView(graphon_ui::ScrollView::default())],
+        ),
+        KindTemplate::Radio => (
+            "radio",
+            [0.0, 0.0, 180.0, 24.0],
+            vec![graphon_ui::Component::RadioButton(graphon_ui::RadioButton {
+                text: "Вариант".into(),
+                group: "group_1".into(),
+                ..Default::default()
+            })],
+        ),
+        KindTemplate::Tabs => (
+            "tabs",
+            [0.0, 0.0, 320.0, 220.0],
+            vec![graphon_ui::Component::Tabs(graphon_ui::Tabs::default())],
         ),
     };
     let name = rt.doc_mut().add_element(parent.as_deref(), base);
@@ -657,6 +752,187 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate) 
     rt.doc_mut().elements[idx].components = comps;
     rt.invalidate();
     panel.selected = vec![name];
+}
+
+// ─── Превью анимаций ─────────────────────────────────────────────────────────
+
+/// Секция «Анимации» боковой колонки: список doc.animations с ▶/■.
+/// Превью — рантайм-мутация (как hover/press на канвасе): в undo не идёт,
+/// undo/redo просто пересоберёт рантайм из документа (анимации сдут).
+fn anims_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
+    let Some(rt) = panel.runtime.as_mut() else {
+        return;
+    };
+    if rt.doc().animations.is_empty() {
+        return;
+    }
+    ui.label("Анимации");
+    // Убрали анимацию из документа — выкинуть из превью.
+    panel
+        .playing_anims
+        .retain(|n| rt.doc().animations.iter().any(|a| &a.name == n));
+    let names: Vec<String> = rt.doc().animations.iter().map(|a| a.name.clone()).collect();
+    for name in names {
+        let playing = panel.playing_anims.iter().any(|n| *n == name);
+        let btn = if playing { "■" } else { "▶" };
+        ui.horizontal(|ui| {
+            if ui.small_button(btn).clicked() {
+                if playing {
+                    rt.stop_anim(&name);
+                    panel.playing_anims.retain(|n| *n != name);
+                } else {
+                    match rt.play_anim(&name) {
+                        Ok(()) => panel.playing_anims.push(name.clone()),
+                        Err(e) => log::warn!("превью анимации: {e}"),
+                    }
+                }
+            }
+            ui.label(&name);
+        });
+    }
+    ui.weak("превью не пишется в undo");
+}
+
+// ─── Выравнивание выделенных ─────────────────────────────────────────────────
+
+/// Панель выравнивания: видна при мульти-выделении. Края/центры — сдвиг
+/// offsets каждого выделенного (размер не меняется); распределение —
+/// равные промежутки по bounds выделения. Пишет через undo (changed).
+fn align_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
+    if panel.selected.len() < 2 {
+        return false;
+    }
+    ui.label("Выровнять");
+    let mut done = false;
+    ui.horizontal_wrapped(|ui| {
+        for (label, mode) in [
+            ("◀ Лево", AlignMode::Left),
+            ("▲ Верх", AlignMode::Top),
+            ("▶ Право", AlignMode::Right),
+            ("▼ Низ", AlignMode::Bottom),
+            ("Центр ⇋", AlignMode::CenterH),
+            ("Центр ⇅", AlignMode::CenterV),
+            ("Расст. ⇋", AlignMode::DistributeH),
+            ("Расст. ⇅", AlignMode::DistributeV),
+        ] {
+            if ui.small_button(label).clicked() {
+                done |= apply_align(panel, mode);
+            }
+        }
+    });
+    done
+}
+
+#[derive(Clone, Copy)]
+enum AlignMode {
+    Left,
+    Top,
+    Right,
+    Bottom,
+    CenterH,
+    CenterV,
+    DistributeH,
+    DistributeV,
+}
+
+/// Рассчитать дельты сдвига offsets выделенных для режима. None — нет
+/// рантайма/выделения. Работает по layout-rect'ам (anchors не трогаем:
+/// сдвиг обеих пары offsets на одну дельту сохраняет размер и anchor).
+fn apply_align(panel: &mut PanelState, mode: AlignMode) -> bool {
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    // Rect'ы выделенных (имена, отфильтрованные выжившие в документе).
+    let mut items: Vec<(String, graphon_ui::UiRect)> = Vec::new();
+    for name in &panel.selected {
+        let Some(idx) = rt.doc().find(name) else {
+            continue;
+        };
+        let Some(rect) = rt.layout_rect(idx) else {
+            continue;
+        };
+        items.push((name.clone(), rect));
+    }
+    if items.len() < 2 {
+        return false;
+    }
+    let min_x = items.iter().map(|(_, r)| r.x).fold(f32::MAX, f32::min);
+    let max_x = items
+        .iter()
+        .map(|(_, r)| r.x + r.w)
+        .fold(f32::MIN, f32::max);
+    let min_y = items.iter().map(|(_, r)| r.y).fold(f32::MAX, f32::min);
+    let max_y = items
+        .iter()
+        .map(|(_, r)| r.y + r.h)
+        .fold(f32::MIN, f32::max);
+    // Целевые левые края для распределения (равные промежутки).
+    let dist_dx: Option<Vec<f32>> = match mode {
+        AlignMode::DistributeH => {
+            let n = items.len();
+            let total_w: f32 = items.iter().map(|(_, r)| r.w).sum();
+            let gap = if n > 1 {
+                ((max_x - min_x) - total_w) / (n - 1) as f32
+            } else {
+                0.0
+            };
+            let mut xs = Vec::with_capacity(n);
+            let mut cursor = min_x;
+            for (_, r) in &items {
+                xs.push(cursor);
+                cursor += r.w + gap;
+            }
+            Some(xs)
+        }
+        _ => None,
+    };
+    let dist_dy: Option<Vec<f32>> = match mode {
+        AlignMode::DistributeV => {
+            let n = items.len();
+            let total_h: f32 = items.iter().map(|(_, r)| r.h).sum();
+            let gap = if n > 1 {
+                ((max_y - min_y) - total_h) / (n - 1) as f32
+            } else {
+                0.0
+            };
+            let mut ys = Vec::with_capacity(n);
+            let mut cursor = min_y;
+            for (_, r) in &items {
+                ys.push(cursor);
+                cursor += r.h + gap;
+            }
+            Some(ys)
+        }
+        _ => None,
+    };
+    let mut changed_any = false;
+    for (k, (name, rect)) in items.iter().enumerate() {
+        let (dx, dy) = match mode {
+            AlignMode::Left => (min_x - rect.x, 0.0),
+            AlignMode::Right => (max_x - (rect.x + rect.w), 0.0),
+            AlignMode::Top => (0.0, min_y - rect.y),
+            AlignMode::Bottom => (0.0, max_y - (rect.y + rect.h)),
+            AlignMode::CenterH => ((min_x + max_x) * 0.5 - (rect.x + rect.w * 0.5), 0.0),
+            AlignMode::CenterV => (0.0, (min_y + max_y) * 0.5 - (rect.y + rect.h * 0.5)),
+            AlignMode::DistributeH => (dist_dx.as_ref().expect("dist_dx")[k] - rect.x, 0.0),
+            AlignMode::DistributeV => (0.0, dist_dy.as_ref().expect("dist_dy")[k] - rect.y),
+        };
+        if dx == 0.0 && dy == 0.0 {
+            continue;
+        }
+        if let Some(idx) = rt.doc().find(name) {
+            let off = &mut rt.doc_mut().elements[idx].transform.offsets;
+            off[0] += dx;
+            off[2] += dx;
+            off[1] += dy;
+            off[3] += dy;
+            changed_any = true;
+        }
+    }
+    if changed_any {
+        rt.invalidate();
+    }
+    changed_any
 }
 
 // ─── Канвас ─────────────────────────────────────────────────────────────────
@@ -746,6 +1022,13 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
     let _ = rt.take_events(); // события превью — не для шины
 
+    // Превью анимаций: тикаем играющие (часы — кадр egui; события оси
+    // уходят в тот же дрен выше на следующем кадре).
+    if !panel.playing_anims.is_empty() {
+        let dt = ui.ctx().input(|i| i.stable_dt);
+        rt.tick_anims(dt);
+    }
+
     // GPU-бейк — только ВИДИМОЙ области канваса в полном зуме: размер
     // вывода ограничен rect'ом канваса (~экран), зум хоть ×32 — чёткость
     // не падает и лимит текстуры адаптера недостижим (паритет бывшего
@@ -824,10 +1107,44 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         egui::StrokeKind::Inside,
     );
 
+    // Сетка snap'а: линии через шаг по видимой области дизайна.
+    if panel.snap_step > 0.0 {
+        let painter = ui.painter().with_clip_rect(canvas_rect);
+        let step = panel.snap_step;
+        let col = ui.visuals().weak_text_color().gamma_multiply(0.35);
+        let screen_x = |x: f32| panel.origin.x + x * panel.zoom;
+        let screen_y = |y: f32| panel.origin.y + y * panel.zoom;
+        let mut x = (vis_min.x / step).ceil() * step;
+        while x < vis_max.x {
+            painter.line_segment(
+                [egui::pos2(screen_x(x), canvas_rect.top()), egui::pos2(screen_x(x), canvas_rect.bottom())],
+                egui::Stroke::new(0.5, col),
+            );
+            x += step;
+        }
+        let mut y = (vis_min.y / step).ceil() * step;
+        while y < vis_max.y {
+            painter.line_segment(
+                [egui::pos2(canvas_rect.left(), screen_y(y)), egui::pos2(canvas_rect.right(), screen_y(y))],
+                egui::Stroke::new(0.5, col),
+            );
+            y += step;
+        }
+    }
+
     draw_gizmos(ui, panel, canvas_rect);
 
     // Клик-выделение и драг перемещения.
     let resp = ui.interact(canvas_rect, ui.make_persistent_id("ui_canvas"), egui::Sense::click_and_drag());
+    // Ctrl+D — дублировать выделенные (верхние в выделении: чей родитель
+    // не выделен). Текстовые поля (rename) клавишу глотают сами. До заёма
+    // design_pos (замыкание держит panel иммьютабельно).
+    if !panel.selected.is_empty()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.ctrl)
+    {
+        *changed |= duplicate_selected(panel);
+    }
     let design_pos = |p: egui::Pos2| {
         egui::pos2((p.x - panel.origin.x) / panel.zoom, (p.y - panel.origin.y) / panel.zoom)
     };
@@ -889,8 +1206,14 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         if resp.dragged() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let d = design_pos(p);
-                let dx = ((d.x - drag.start.x) * panel.zoom).round() / panel.zoom;
-                let dy = ((d.y - drag.start.y) * panel.zoom).round() / panel.zoom;
+                let mut dx = ((d.x - drag.start.x) * panel.zoom).round() / panel.zoom;
+                let mut dy = ((d.y - drag.start.y) * panel.zoom).round() / panel.zoom;
+                // Snap к сетке: дельта квантуется шагом (поверх округления px).
+                if panel.snap_step > 0.0 {
+                    let s = panel.snap_step;
+                    dx = (dx / s).round() * s;
+                    dy = (dy / s).round() * s;
+                }
                 if dx != 0.0 || dy != 0.0 {
                     drag.moved = true;
                     if let Some(rt) = panel.runtime.as_mut() {
@@ -1111,6 +1434,9 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::CheckBox(_) => "CheckBox",
         graphon_ui::Component::ProgressBar(_) => "ProgressBar",
         graphon_ui::Component::Slider(_) => "Slider",
+        graphon_ui::Component::ScrollView(_) => "ScrollView",
+        graphon_ui::Component::RadioButton(_) => "RadioButton",
+        graphon_ui::Component::Tabs(_) => "Tabs",
         graphon_ui::Component::Image(_) => "Image",
         graphon_ui::Component::NineSlice(_) => "NineSlice",
         graphon_ui::Component::LayoutBox(_) => "LayoutBox",
@@ -1145,6 +1471,21 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
     }
     if !has(|c| matches!(c, graphon_ui::Component::Slider(_))) {
         out.push(("Slider", graphon_ui::Component::Slider(graphon_ui::Slider::default())));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::ScrollView(_))) {
+        out.push((
+            "ScrollView",
+            graphon_ui::Component::ScrollView(graphon_ui::ScrollView::default()),
+        ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::RadioButton(_))) {
+        out.push((
+            "RadioButton",
+            graphon_ui::Component::RadioButton(graphon_ui::RadioButton::default()),
+        ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::Tabs(_))) {
+        out.push(("Tabs", graphon_ui::Component::Tabs(graphon_ui::Tabs::default())));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Image(_))) {
         out.push(("Image", graphon_ui::Component::Image(graphon_ui::Image::default())));
@@ -1317,6 +1658,111 @@ fn component_editor(
                 });
             }
         }
+        graphon_ui::Component::ScrollView(sv) => {
+            ui.horizontal(|ui| {
+                ui.label("Скролл");
+                changed |= ui.add(egui::DragValue::new(&mut sv.scroll_x).speed(1.0).range(0.0..=1e6)).changed();
+                changed |= ui.add(egui::DragValue::new(&mut sv.scroll_y).speed(1.0).range(0.0..=1e6)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шаг колеса");
+                changed |= ui.add(egui::DragValue::new(&mut sv.wheel_step).speed(0.5).range(1.0..=512.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Полосы");
+                changed |= ui.add(egui::DragValue::new(&mut sv.bar_width).speed(0.5).range(0.0..=64.0)).changed();
+            });
+            for (label, c) in [
+                ("Трек полосы", &mut sv.bar_track),
+                ("Ручка полосы", &mut sv.bar_handle),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+        }
+        graphon_ui::Component::RadioButton(r) => {
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut r.checked, "Включён").changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Подпись");
+                changed |= ui.add(egui::TextEdit::singleline(&mut r.text).desired_width(140.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Группа");
+                changed |= ui.add(egui::TextEdit::singleline(&mut r.group).desired_width(140.0)).changed();
+            });
+            ui.weak("взаимоисключение в пределах группы");
+            ui.horizontal(|ui| {
+                ui.label("Кегль");
+                changed |= ui.add(egui::DragValue::new(&mut r.size).speed(0.5).range(4.0..=200.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Бокс");
+                changed |= ui.add(egui::DragValue::new(&mut r.box_size).speed(0.5).range(4.0..=128.0)).changed();
+            });
+            for (label, c) in [
+                ("Обычный", &mut r.normal),
+                ("Наведение", &mut r.hover),
+                ("Точка", &mut r.check),
+                ("Текст", &mut r.text_color),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+        }
+        graphon_ui::Component::Tabs(t) => {
+            let mut labels = t.labels.join("\n");
+            // Многострочный редактор на своей строке (узкая боковая колонка).
+            ui.label("Вкладки (по строке):");
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut labels)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3),
+                )
+                .changed();
+            if changed {
+                t.labels = labels.lines().map(str::to_string).collect();
+                if t.active >= t.labels.len() && !t.labels.is_empty() {
+                    t.active = t.labels.len() - 1;
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label("Активная");
+                let mut active = t.active as i64;
+                if ui
+                    .add(egui::DragValue::new(&mut active).speed(0.1).range(0..=t.labels.len().saturating_sub(1) as i64))
+                    .changed()
+                {
+                    t.active = active.max(0) as usize;
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Полоса");
+                changed |= ui.add(egui::DragValue::new(&mut t.header_height).speed(0.5).range(8.0..=128.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Кегль");
+                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+            });
+            for (label, c) in [
+                ("Обычная", &mut t.normal),
+                ("Наведение", &mut t.hover),
+                ("Активная", &mut t.active_color),
+                ("Текст", &mut t.text_color),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+        }
         graphon_ui::Component::Image(im) => {
             ui.horizontal(|ui| {
                 ui.label("Текстура");
@@ -1359,6 +1805,7 @@ fn component_editor(
                             graphon_ui::LayoutKind::Vertical,
                             graphon_ui::LayoutKind::Horizontal,
                             graphon_ui::LayoutKind::Stack,
+                            graphon_ui::LayoutKind::Grid,
                         ] {
                             if ui.selectable_value(&mut lb.kind, k, format!("{k:?}")).changed() {
                                 changed = true;
@@ -1366,6 +1813,31 @@ fn component_editor(
                         }
                     });
             });
+            if lb.kind == graphon_ui::LayoutKind::Grid {
+                // Поля Grid на своих строках (узкая колонка — ловушка №13).
+                ui.horizontal(|ui| {
+                    ui.label("Колонок (0 авто)");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut lb.columns).speed(0.2).range(0..=64))
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Высота строки");
+                    let mut fixed = lb.row_height.unwrap_or(48.0);
+                    if ui
+                        .add(egui::DragValue::new(&mut fixed).speed(0.5).range(1.0..=1024.0))
+                        .changed()
+                    {
+                        lb.row_height = Some(fixed.max(1.0));
+                        changed = true;
+                    }
+                    let mut auto = lb.row_height.is_none();
+                    if ui.checkbox(&mut auto, "авто").changed() {
+                        lb.row_height = if auto { None } else { Some(fixed.max(1.0)) };
+                        changed = true;
+                    }
+                });
+            }
             ui.horizontal(|ui| {
                 ui.label("Отступы");
                 for v in &mut lb.padding {
@@ -1549,6 +2021,107 @@ mod tests {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "поле «{needle}» пропало из инспектора (4.7): {texts:?}"
+            );
+        }
+    }
+
+    /// Волна 11-18: секции «Анимации» (превью) и «Выровнять» (мульти-выбор),
+    /// snap-тогл «Сетка» в шапке и редакторы новых виджетов (ScrollView/
+    /// RadioButton/Tabs). Плавающее окно, высокий экран (хвост под валиком
+    /// дока не рендерится — правило egui-layout-guard).
+    #[test]
+    fn ui_panel_wave3_sections_visible() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        session.ui_editor_open = true;
+        session.ui_editor_docked = false;
+        session.ui_editing = Some(String::new());
+        session.ui_panel.ensure_blank();
+        // Два элемента для мульти-выделения (секция «Выровнять»).
+        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+        let first = session.ui_panel.selected[0].clone();
+        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+        let second = session.ui_panel.selected[0].clone();
+        // Анимация в документе (секция «Анимации»).
+        {
+            let rt = session.ui_panel.runtime.as_mut().unwrap();
+            rt.doc_mut().animations.push(graphon_ui::UiAnim {
+                name: "fade".into(),
+                duration: 1.0,
+                tracks: Vec::new(),
+                events: Vec::new(),
+                mode: Default::default(),
+            });
+        }
+        // Третий элемент — редакторы новых виджетов.
+        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Scroll);
+        let sv = session.ui_panel.selected[0].clone();
+        {
+            let rt = session.ui_panel.runtime.as_mut().unwrap();
+            let idx = rt.doc().find(&sv).unwrap();
+            rt.doc_mut().elements[idx].components.extend([
+                graphon_ui::Component::RadioButton(graphon_ui::RadioButton::default()),
+                graphon_ui::Component::Tabs(graphon_ui::Tabs::default()),
+            ]);
+            rt.invalidate();
+        }
+        // Мульти-выделение — ПОСЛЕ всех добавлений (add_element ставит
+        // выделение на новый элемент): секция «Выровнять».
+        session.ui_panel.selected = vec![first, second];
+        session.float_rects.insert(
+            format!("{} — {}", crate::editor::WIN_UI, "новый"),
+            [8.0, 8.0, 1100.0, 1300.0],
+        );
+
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1400.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Первый прогон окна — sizing-пасс, пробуем второй.
+        let _ = run(&mut session, &mut world);
+        let texts = run(&mut session, &mut world);
+        for needle in [
+            "Анимации",  // секция превью анимаций
+            "fade",      // имя анимации в списке
+            "Выровнять", // панель выравнивания (мульти-выбор)
+            "Сетка",     // snap-тогл в шапке
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "подпись «{needle}» пропала из кадра волны 3 (мульти): {texts:?}"
+            );
+        }
+        // Одиночное выделение — редакторы компонентов новых виджетов
+        // (инспектор мульти-выделения показывает только счётчик).
+        session.ui_panel.selected = vec![sv];
+        let _ = run(&mut session, &mut world);
+        let texts = run(&mut session, &mut world);
+        for needle in [
+            "Шаг колеса",          // редактор ScrollView
+            "Группа",              // редактор RadioButton
+            "Вкладки (по строке)", // редактор Tabs (хвост инспектора)
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "подпись «{needle}» пропала из кадра волны 3 (сингл): {texts:?}"
             );
         }
     }

@@ -6367,6 +6367,151 @@ elements:
     );
 }
 
+/// Новые виджеты (волна 11-18) сквозняком: Change Tabs и RadioButton
+/// канваса доходят до графа; пути свойств scroll_view/radio/tabs работают
+/// через префикс `#<id>/` мега-документа.
+#[test]
+fn ui_new_widgets_change_reaches_graph() {
+    let gui = r#"
+version: 1
+elements:
+  - name: tabs
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 300, 100] }
+    components:
+      - tabs: { labels: ["А", "Б", "В"], header_height: 30.0 }
+  - name: r1
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 120, 120, 144] }
+    components:
+      - radio_button: { text: "Раз", group: "g" }
+  - name: r2
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 150, 120, 174] }
+    components:
+      - radio_button: { text: "Два", group: "g", checked: true }
+  - name: sv
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [200, 0, 400, 100] }
+    components:
+      - scroll_view: {}
+  - name: filler
+    parent: sv
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 50, 400] }
+    components:
+      - panel: {}
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 200, 200, 230] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/widgets.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+        space: Default::default(),
+        world_size: Default::default(),
+    });
+    world.apply_ui_source_str("ui/widgets.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("widgets UI");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-event".into(),
+            params: std::collections::BTreeMap::from([(
+                "event".to_string(),
+                BgParamValue::Str("ui-change".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [320.0, 0.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("смена".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    // Клик по второй вкладке (ширина 100, середина x=150, y=15 в полосе).
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(150.0, 15.0);
+        rt.on_mouse_button(0, true, 150.0, 15.0);
+        rt.on_mouse_button(0, false, 150.0, 15.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/label.text.value")),
+            Ok(graphon_ui::UiValue::Str("смена".into())),
+            "Change Tabs дошёл до графа"
+        );
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/tabs.tabs.active")),
+            Ok(graphon_ui::UiValue::F32(1.0))
+        );
+    }
+    // Радиогруппа: клик по r1 (y=132) снимает r2.
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_property(
+            &format!("#{obj_id}/label.text.value"),
+            graphon_ui::UiValue::Str("до".into()),
+        )
+        .unwrap();
+        rt.on_mouse_move(10.0, 132.0);
+        rt.on_mouse_button(0, true, 10.0, 132.0);
+        rt.on_mouse_button(0, false, 10.0, 132.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/label.text.value")),
+            Ok(graphon_ui::UiValue::Str("смена".into())),
+            "Change RadioButton дошёл до графа"
+        );
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/r1.radio_button.checked")),
+            Ok(graphon_ui::UiValue::Bool(true))
+        );
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/r2.radio_button.checked")),
+            Ok(graphon_ui::UiValue::Bool(false))
+        );
+    }
+    // ScrollView: контент 400, вид 100 → max 300; колесо съедается зоной.
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        assert!(rt.on_mouse_wheel(0.0, -1.0, 250.0, 50.0));
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/sv.scroll_view.scroll_y")),
+            Ok(graphon_ui::UiValue::F32(40.0)),
+            "колесо внутри ScrollView проскроллило"
+        );
+    }
+}
+
 /// События оси UI-анимации (Этап 4.6) сквозняком: анимация канваса со
 /// `events: [{t, name}]` стреляет EV_UI_ANIM_EVENT в шину — «При событии»
 /// на сущности ловит по имени и меняет label.

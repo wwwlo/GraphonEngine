@@ -140,6 +140,40 @@ pub fn layout(
         }
     }
 
+    // Пост-проход ScrollView: экстент контента (до сдвига, от origin view) →
+    // rects[i].content (рантайм зажимает scroll), затем сдвиг всего
+    // поддерева на (−scroll_x, −scroll_y). Клип — на стороне bake/hit-test
+    // (ScrollView в общей ветке с ClipRect).
+    for i in 0..n {
+        let Some(Component::ScrollView(sv)) = doc.elements[i]
+            .components
+            .iter()
+            .find(|c| matches!(c, Component::ScrollView(_)))
+        else {
+            continue;
+        };
+        let view = rects[i].rect;
+        let mut extent = [0.0f32; 2];
+        let mut stack: Vec<usize> = children[i].clone();
+        while let Some(c) = stack.pop() {
+            let r = rects[c].rect;
+            extent[0] = extent[0].max(r.x + r.w - view.x);
+            extent[1] = extent[1].max(r.y + r.h - view.y);
+            stack.extend(children[c].iter().copied());
+        }
+        rects[i].content = [extent[0].max(0.0), extent[1].max(0.0)];
+        let (dx, dy) = (-sv.scroll_x, -sv.scroll_y);
+        if dx == 0.0 && dy == 0.0 {
+            continue;
+        }
+        let mut stack: Vec<usize> = children[i].clone();
+        while let Some(c) = stack.pop() {
+            rects[c].rect.x += dx;
+            rects[c].rect.y += dy;
+            stack.extend(children[c].iter().copied());
+        }
+    }
+
     LayoutResult {
         rects,
         children,
@@ -181,8 +215,29 @@ fn aggregate(doc: &UiDocument, i: usize, children: &[Vec<usize>], content: &[[f3
                 h = h.max(content[c][1]);
             }
         }
+        LayoutKind::Grid => {
+            let cols = grid_columns(lb, kids.len());
+            let rows = kids.len().div_ceil(cols).max(1);
+            let (mut cw, mut ch) = (0.0f32, 0.0f32);
+            for &c in kids {
+                cw = cw.max(content[c][0]);
+                ch = ch.max(content[c][1]);
+            }
+            let row_h = lb.row_height.unwrap_or(ch);
+            w += cols as f32 * cw + lb.spacing * cols.saturating_sub(1) as f32;
+            h += rows as f32 * row_h + lb.spacing * rows.saturating_sub(1) as f32;
+        }
     }
     [w, h]
+}
+
+/// Число колонок Grid: явное `columns` или авто — ceil(√N) (N ≥ 1 → 1).
+fn grid_columns(lb: &crate::model::LayoutBox, n: usize) -> usize {
+    if lb.columns > 0 {
+        lb.columns as usize
+    } else {
+        (n as f32).sqrt().ceil().max(1.0) as usize
+    }
 }
 
 /// Rect элемента от трансформа и rect родителя (LyShine-семантика краёв,
@@ -238,7 +293,22 @@ fn layout_container(
     };
     let mut cursor_v = zone.y;
     let mut cursor_h = zone.x;
-    for &c in kids {
+    let grid = match lb.kind {
+        LayoutKind::Grid => {
+            let cols = grid_columns(lb, kids.len());
+            let rows = kids.len().div_ceil(cols).max(1);
+            // Ячейки — равные доли зоны МИНУС spacing (шаг = ячейка+spacing).
+            let col_w = (zone.w - lb.spacing * cols.saturating_sub(1) as f32).max(0.0)
+                / cols as f32;
+            let row_h = lb.row_height.unwrap_or(
+                (zone.h - lb.spacing * rows.saturating_sub(1) as f32).max(0.0)
+                    / rows as f32,
+            );
+            Some((cols, col_w + lb.spacing, row_h + lb.spacing, col_w, row_h))
+        }
+        _ => None,
+    };
+    for (idx, &c) in kids.iter().enumerate() {
         if !point_anchor(c) {
             continue; // явная раскладка anchors/offsets
         }
@@ -295,6 +365,32 @@ fn layout_container(
                 w: if ex[0] > 0.0 { ex[0] } else { zone.w },
                 h: if ex[1] > 0.0 { ex[1] } else { zone.h },
             },
+            LayoutKind::Grid => {
+                let (cols, pitch_x, pitch_y, col_w, row_h) = grid.expect("grid выше для Grid");
+                let cell = UiRect {
+                    x: zone.x + pitch_x * (idx % cols) as f32,
+                    y: zone.y + pitch_y * (idx / cols) as f32,
+                    w: col_w,
+                    h: row_h,
+                };
+                // Ячейка = доля зоны; ребёнок — explicit/measured размером
+                // (по аналогии с cross-axis прочих видов) или всей ячейкой.
+                let w = if ex[0] > 0.0 {
+                    ex[0].min(cell.w)
+                } else if content[0] > 0.0 {
+                    content[0].min(cell.w)
+                } else {
+                    cell.w
+                };
+                let h = if ex[1] > 0.0 {
+                    ex[1].min(cell.h)
+                } else if content[1] > 0.0 {
+                    content[1].min(cell.h)
+                } else {
+                    cell.h
+                };
+                UiRect { x: cell.x, y: cell.y, w, h }
+            }
         };
         rects[c].rect = next;
     }

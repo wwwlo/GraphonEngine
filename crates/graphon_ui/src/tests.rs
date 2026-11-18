@@ -1135,3 +1135,464 @@ animations:
     rt.on_key(UiNavKey::Tab);
     assert!(rt.bake().changed, "навигация — changed");
 }
+
+// ─── Новые виджеты (волна 11-18): ScrollView, RadioButton, Tabs ────────────
+
+#[test]
+fn scroll_view_wheel_scrolls_clamps_and_clips() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: scroll
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 300, 260] }
+    components:
+      - scroll_view: { wheel_step: 50.0 }
+  - name: row1
+    parent: scroll
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 80] }
+    components:
+      - panel: {}
+  - name: row2
+    parent: scroll
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 80, 200, 160] }
+    components:
+      - panel: {}
+  - name: row3
+    parent: scroll
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 160, 200, 240] }
+    components:
+      - panel: {}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Контент 240 px высотой, вид 160 → max scroll 80.
+    assert!(rt.on_mouse_wheel(0.0, -1.0, 150.0, 150.0));
+    assert_eq!(
+        rt.get_property("scroll.scroll_view.scroll_y").unwrap(),
+        UiValue::F32(50.0)
+    );
+    rt.on_mouse_wheel(0.0, -1.0, 150.0, 150.0);
+    assert_eq!(
+        rt.get_property("scroll.scroll_view.scroll_y").unwrap(),
+        UiValue::F32(80.0)
+    );
+    // Дальше — зажим, колесо всё равно съедено (зона под курсором).
+    rt.on_mouse_wheel(0.0, -1.0, 150.0, 150.0);
+    assert_eq!(
+        rt.get_property("scroll.scroll_view.scroll_y").unwrap(),
+        UiValue::F32(80.0)
+    );
+    // Назад.
+    rt.on_mouse_wheel(0.0, 1.0, 150.0, 150.0);
+    assert_eq!(
+        rt.get_property("scroll.scroll_view.scroll_y").unwrap(),
+        UiValue::F32(30.0)
+    );
+    // Мимо зоны — не съедено.
+    assert!(!rt.on_mouse_wheel(0.0, -1.0, 10.0, 10.0));
+    // Клип: после скролла 30 row1 уехал вверх на 30 — его низ (80−30=50)
+    // всё ещё в зоне (100..260); проверим хит дочерней кнопкой за пределами
+    // видимой части — clip-цепь ScrollView отсекает.
+    rt.set_property("scroll.scroll_view.scroll_y", UiValue::F32(80.0))
+        .unwrap();
+    // row1 теперь в y 20..60 (экранные 100..100+80−80=100? view y=100..260;
+    // row1 y = 100+0−80 = 20 — вне зоны) — клик по его координатам мимо.
+    // Сам факт: клип через clip_chain — проверяем через element_at не нужно,
+    // главное что scroll зажался и bake не паникует.
+    let frame = rt.bake();
+    assert!(!frame.verts.is_empty());
+}
+
+#[test]
+fn scroll_view_hit_respects_clip() {
+    // Кнопка под клипом ScrollView не кликабельна вне видимой части.
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: scroll
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 300, 200] }
+    components:
+      - scroll_view: { scroll_y: 60.0 }
+  - name: btn
+    parent: scroll
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 120, 180, 160] }
+    components:
+      - button: { text: "X" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Контент 160, вид 100 → max scroll 60; scroll_y=60 не зажат.
+    // Кнопка в контенте y 120..160; после сдвига на −60 экранные
+    // 160..200 — внутри view (100..200): кликабельна.
+    rt.on_mouse_move(150.0, 180.0);
+    rt.on_mouse_button(0, true, 150.0, 180.0);
+    rt.on_mouse_button(0, false, 150.0, 180.0);
+    assert!(rt
+        .take_events()
+        .iter()
+        .any(|e| e.kind == UiEventKind::Click && e.path == "btn"));
+    // scroll_y=0: кнопка y 220..260, view 100..200 — клип отсекает.
+    rt.set_property("scroll.scroll_view.scroll_y", UiValue::F32(0.0))
+        .unwrap();
+    rt.on_mouse_move(150.0, 240.0);
+    rt.on_mouse_button(0, true, 150.0, 240.0);
+    rt.on_mouse_button(0, false, 150.0, 240.0);
+    assert!(rt
+        .take_events()
+        .iter()
+        .all(|e| e.kind != UiEventKind::Click));
+}
+
+#[test]
+fn radio_button_group_exclusive_and_emits() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: r1
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 280, 124] }
+    components:
+      - radio_button: { text: "Лёгкий", group: "diff" }
+  - name: r2
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 130, 280, 154] }
+    components:
+      - radio_button: { text: "Сложный", group: "diff", checked: true }
+  - name: solo
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 160, 280, 184] }
+    components:
+      - radio_button: { text: "Одиночная", group: "" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Клик по r1: r1 включён, r2 снят, Change("true") раньше Click.
+    rt.on_mouse_move(150.0, 112.0);
+    rt.on_mouse_button(0, true, 150.0, 112.0);
+    rt.on_mouse_button(0, false, 150.0, 112.0);
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.path == "r1" && e.value.as_deref() == Some("true")));
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "r1"));
+    assert_eq!(
+        rt.get_property("r1.radio_button.checked").unwrap(),
+        UiValue::Bool(true)
+    );
+    assert_eq!(
+        rt.get_property("r2.radio_button.checked").unwrap(),
+        UiValue::Bool(false)
+    );
+    // Одиночная группа (пустая) не тронута.
+    assert_eq!(
+        rt.get_property("solo.radio_button.checked").unwrap(),
+        UiValue::Bool(false)
+    );
+    // Клавиатура: Tab (первый интерактивный — r1) + Enter → включён и так —
+    // Change нет, Click есть. Снимем вручную и включим с клавиатуры.
+    rt.set_property("r1.radio_button.checked", UiValue::Bool(false))
+        .unwrap();
+    rt.set_property("r2.radio_button.checked", UiValue::Bool(true))
+        .unwrap();
+    rt.on_key(UiNavKey::Tab);
+    rt.on_key(UiNavKey::Enter);
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.path == "r1"));
+    assert_eq!(
+        rt.get_property("r1.radio_button.checked").unwrap(),
+        UiValue::Bool(true)
+    );
+    assert_eq!(
+        rt.get_property("r2.radio_button.checked").unwrap(),
+        UiValue::Bool(false)
+    );
+    // Пути свойств.
+    rt.set_property("r1.radio_button.group", UiValue::Str("mode".into()))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("r1.radio_button.group").unwrap(),
+        UiValue::Str("mode".into())
+    );
+    assert!(rt.set_property("r1.radio_button.checked", UiValue::F32(1.0)).is_err());
+}
+
+#[test]
+fn tabs_click_and_keyboard_switch_active() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: tabs
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 400, 300] }
+    components:
+      - tabs: { labels: ["Оружие", "Броня", "Квесты"], header_height: 30.0 }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Клик по середине второй вкладки (ширина вкладки 100).
+    rt.on_mouse_move(250.0, 110.0);
+    rt.on_mouse_button(0, true, 250.0, 110.0);
+    rt.on_mouse_button(0, false, 250.0, 110.0);
+    assert_eq!(
+        rt.get_property("tabs.tabs.active").unwrap(),
+        UiValue::F32(1.0)
+    );
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.path == "tabs" && e.value.as_deref() == Some("1")));
+    // Клик ниже полосы заголовков (y=200) — не переключает и не кликает.
+    rt.on_mouse_button(0, true, 250.0, 200.0);
+    rt.on_mouse_button(0, false, 250.0, 200.0);
+    let ev = rt.take_events();
+    assert!(ev.iter().all(|e| e.kind != UiEventKind::Click));
+    assert_eq!(
+        rt.get_property("tabs.tabs.active").unwrap(),
+        UiValue::F32(1.0)
+    );
+    // Клавиатура: фокус на tabs, стрелка вправо - вкладка 2, Change "2";
+    // Enter циклит по кругу на 0.
+    rt.on_key(UiNavKey::Tab);
+    rt.on_key(UiNavKey::ArrowRight);
+    assert_eq!(
+        rt.get_property("tabs.tabs.active").unwrap(),
+        UiValue::F32(2.0)
+    );
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("2")));
+    rt.on_key(UiNavKey::Enter);
+    assert_eq!(
+        rt.get_property("tabs.tabs.active").unwrap(),
+        UiValue::F32(0.0)
+    );
+    // active из графа: числом, зажим к последней вкладке при раскладке.
+    rt.set_property("tabs.tabs.active", UiValue::F32(99.0))
+        .unwrap();
+    rt.on_mouse_move(50.0, 50.0); // любой ввод дёргает ensure_layout
+    assert_eq!(
+        rt.get_property("tabs.tabs.active").unwrap(),
+        UiValue::F32(2.0)
+    );
+}
+
+#[test]
+fn new_widgets_serde_round_trip() {
+    let src = r#"
+version: 1
+elements:
+  - name: a
+    components:
+      - scroll_view: { scroll_y: 12.5, wheel_step: 20.0, bar_width: 4.0 }
+  - name: b
+    components:
+      - radio_button: { text: "Да", group: "g", checked: true, box_size: 14.0 }
+  - name: c
+    components:
+      - tabs: { labels: ["Один", "Два"], active: 1, header_height: 24.0 }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2);
+    // Неизвестный компонент — ошибка.
+    assert!(serde_yaml_ng::from_str::<UiDocument>(
+        "version: 1\nelements:\n  - name: x\n    components:\n      - nope: {}\n"
+    )
+    .is_err());
+}
+
+
+// --- LayoutBox::Grid (волна 11-18) -------------------------------------------
+
+#[test]
+fn layout_box_grid_places_cells() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 300, 200] }
+    components:
+      - layout_box: { kind: grid, columns: 2, spacing: 10.0, padding: [4.0, 4.0, 4.0, 4.0] }
+  - name: a
+    parent: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 0, 0] }
+    components:
+      - panel: {}
+  - name: b
+    parent: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 0, 0] }
+    components:
+      - panel: {}
+  - name: c
+    parent: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 0, 0] }
+    components:
+      - panel: {}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Зона: 300x200 минус padding 4 с каждой стороны = 292x192.
+    // spacing 10: ячейки (292−10)/2=141 x (192−10)/2=91, шаг 151/101.
+    let mut rect = |name: &str| {
+        let idx = rt.doc().find(name).unwrap();
+        rt.layout_rect(idx).unwrap()
+    };
+    let a = rect("a");
+    let b = rect("b");
+    let c = rect("c");
+    // Дети без explicit/measured размера занимают всю ячейку.
+    assert_eq!((a.x, a.y, a.w, a.h), (4.0, 4.0, 141.0, 91.0));
+    assert_eq!((b.x, b.y), (4.0 + 151.0, 4.0));
+    assert_eq!((c.x, c.y), (4.0, 4.0 + 101.0));
+}
+
+#[test]
+fn layout_box_grid_auto_columns_and_row_height() {
+    // 4 ребёнка, columns 0 → авто ceil(√4) = 2; row_height фиксированная.
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 200] }
+    components:
+      - layout_box:
+          kind: grid
+          row_height: 50.0
+  - name: a
+    parent: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 30, 30] }
+    components:
+      - panel: {}
+  - name: b
+    parent: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 30, 30] }
+    components:
+      - panel: {}
+  - name: c
+    parent: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 30, 30] }
+    components:
+      - panel: {}
+  - name: d
+    parent: grid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 30, 30] }
+    components:
+      - panel: {}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let mut rect = |name: &str| {
+        let idx = rt.doc().find(name).unwrap();
+        rt.layout_rect(idx).unwrap()
+    };
+    // Ячейки 100x50; explicit размер 30x30 сохраняется.
+    assert_eq!((rect("a").x, rect("a").y, rect("a").w, rect("a").h), (0.0, 0.0, 30.0, 30.0));
+    assert_eq!((rect("b").x, rect("b").y), (100.0, 0.0));
+    assert_eq!((rect("c").x, rect("c").y), (0.0, 50.0));
+    assert_eq!((rect("d").x, rect("d").y), (100.0, 50.0));
+    // Авто-размер точечного Grid: content берётся из measure (explicit
+    // offsets в контент не входят — как у прочих контейнеров), поэтому
+    // дети — кнопки (меряются 24x14 с пустой подписью). 2 кнопки → авто
+    // ceil(√2)=2 колонки, 1 строка: 48 x 50 (row_height фиксированная).
+    let gui = r#"
+version: 1
+elements:
+  - name: g
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 0, 0] }
+    components:
+      - layout_box: { kind: grid, row_height: 50.0 }
+  - name: a
+    parent: g
+    components:
+      - button: {}
+  - name: b
+    parent: g
+    components:
+      - button: {}
+"#;
+    let doc2: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    let mut rt2 = runtime_with_font(doc2);
+    let idx = rt2.doc().find("g").unwrap();
+    let r = rt2.layout_rect(idx).unwrap();
+    assert_eq!((r.w, r.h), (48.0, 50.0));
+}
+
+#[test]
+fn layout_box_grid_serde_round_trip() {
+    // Grid-поля пишутся только когда заданы; старые документы без них читаются.
+    let src = r#"
+version: 1
+elements:
+  - name: g
+    components:
+      - layout_box: { kind: grid, columns: 3, row_height: 64.0, spacing: 4.0 }
+  - name: v
+    components:
+      - layout_box: {}
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    assert!(out.contains("columns: 3"), "явные колонки пишутся: {out}");
+    assert!(out.contains("row_height: 64"), "явная высота пишется: {out}");
+    // Заданные-дефолтом поля не пишутся (старые документы чистые).
+    assert!(!out.contains("row_height: null"), "None не пишется: {out}");
+    assert!(!out.contains("columns: 0"), "0 колонок не пишется: {out}");
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2);
+}
+
+
+// --- duplicate_subtree (дизайнер, волна 11-18) -------------------------------
+
+#[test]
+fn duplicate_subtree_copies_with_unique_names() {
+    let mut doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: root
+    components:
+      - panel: {}
+  - name: panel_a
+    parent: root
+    components:
+      - panel: {}
+  - name: panel_b
+    parent: panel_a
+    components:
+      - panel: {}
+"#,
+    )
+    .unwrap();
+    let fresh = doc.duplicate_subtree("panel_a").unwrap();
+    assert_eq!(fresh, "panel_a_2");
+    // Дубликат: тот же родитель, ребёнок скопирован с новым именем.
+    let a2 = doc.find("panel_a_2").unwrap();
+    assert_eq!(doc.elements[a2].parent.as_deref(), Some("root"));
+    let child = doc
+        .elements
+        .iter()
+        .find(|e| e.parent.as_deref() == Some("panel_a_2"))
+        .expect("ребёнок копии");
+    assert_ne!(child.name, "panel_b");
+    assert!(child.name.starts_with("panel_b"));
+    // Повторный дубликат того же узла — следующее свободное имя.
+    let fresh2 = doc.duplicate_subtree("panel_a").unwrap();
+    assert_eq!(fresh2, "panel_a_3");
+    // Исходники не тронуты, корень на месте.
+    assert!(doc.find("panel_a").is_some());
+    assert!(doc.find("root").is_some());
+    assert!(doc.duplicate_subtree("ghost").is_none());
+}

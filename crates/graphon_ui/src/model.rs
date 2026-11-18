@@ -33,12 +33,7 @@ impl UiDocument {
     /// Добавить элемент (дизайнер панели `.gui`). Имя — уникальное на
     /// основе `base` («panel» → «panel», «panel_2», …). Возвращает имя.
     pub fn add_element(&mut self, parent: Option<&str>, base: &str) -> String {
-        let mut name = base.to_string();
-        let mut n = 2;
-        while self.find(&name).is_some() {
-            name = format!("{base}_{n}");
-            n += 1;
-        }
+        let name = self.unique_name(base);
         self.elements.push(UiElement {
             name: name.clone(),
             parent: parent.map(str::to_string),
@@ -115,6 +110,71 @@ impl UiDocument {
         let idx = self.find(name).expect("проверено выше");
         self.elements[idx].parent = new_parent.map(str::to_string);
         Ok(())
+    }
+
+    /// Дублировать элемент со всем поддеревом (дизайнер: Ctrl+D/меню).
+    /// Копии получают свободные имена (база — имя оригинала), корень копии
+    /// подвешивается к тому же родителю, порядок — сразу за оригиналом.
+    /// Возвращает имя нового корня. None — элемента нет.
+    pub fn duplicate_subtree(&mut self, name: &str) -> Option<String> {
+        let src_root = self.find(name)?;
+        // Поддерево в порядке BFS (родитель раньше детей), КЛОНЫ элементов:
+        // вставка копий в вектор сдвинула бы живые индексы.
+        let mut subtree: Vec<UiElement> = vec![self.elements[src_root].clone()];
+        let mut cursor = 0;
+        while cursor < subtree.len() {
+            let pname = subtree[cursor].name.clone();
+            for e in &self.elements {
+                if e.parent.as_deref() == Some(pname.as_str()) {
+                    subtree.push(e.clone());
+                }
+            }
+            cursor += 1;
+        }
+        let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut new_root: Option<String> = None;
+        let mut inserted_after = src_root;
+        for (k, el) in subtree.iter().enumerate() {
+            // База имени: «panel_2» → «panel» (добавление выдаст «panel_3»);
+            // суффикс без цифр — имя как есть.
+            let base = match el.name.rfind('_') {
+                Some(p)
+                    if !el.name[p + 1..].is_empty()
+                        && el.name[p + 1..].chars().all(|c| c.is_ascii_digit()) =>
+                {
+                    &el.name[..p]
+                }
+                _ => el.name.as_str(),
+            };
+            let mut fresh = el.clone();
+            fresh.name = self.unique_name(base);
+            if k == 0 {
+                new_root = Some(fresh.name.clone());
+            } else {
+                // Родитель уже обработан (BFS) — в карте имён.
+                fresh.parent = Some(
+                    names
+                        .get(el.parent.as_deref().unwrap_or(""))
+                        .cloned()
+                        .unwrap_or_else(|| el.parent.clone().unwrap_or_default()),
+                );
+            }
+            names.insert(el.name.clone(), fresh.name.clone());
+            inserted_after += 1;
+            self.elements.insert(inserted_after, fresh);
+        }
+        new_root
+    }
+
+    /// Свободное имя на основе базы («panel» → «panel», «panel_2», …).
+    fn unique_name(&self, base: &str) -> String {
+        let mut name = base.to_string();
+        let mut n = 2;
+        while self.find(&name).is_some() {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        name
     }
 
     /// Мерж «канваса сущности» (Этап 3, docs/ui.md): все элементы `doc`
@@ -331,6 +391,19 @@ pub enum Component {
     /// Ползунок: value в [min, max], шаг step (0 — непрерывно), drag мышью
     /// и стрелками по фокусу; изменение шлёт UiEventKind::Change.
     Slider(Slider),
+    /// Скроллируемая зона: дети смещаются на (−scroll_x, −scroll_y) и
+    /// обрезаются по rect'у (клип-цепь как у ClipRect). Колесо над зоной
+    /// скроллит ближайший ScrollView (UiRuntime::on_mouse_wheel); полосы
+    /// рисуются при bar_width > 0.
+    ScrollView(ScrollView),
+    /// Радиокнопка: тогл в пределах `group` (взаимоисключение), Change со
+    /// значением "true".
+    RadioButton(RadioButton),
+    /// Вкладки: строка заголовков по верхней кромке rect'а; клик/стрелки
+    /// меняют `active`, Change — индекс. Содержимое вкладок — обычные
+    /// элементы рядом/детьми; переключение их видимости — свойством
+    /// `visible` из графов (docs/ui.md).
+    Tabs(Tabs),
     /// Картинка из атласа (Этап 4.7): rel-путь ассета грузит app-сторона,
     /// ядро рисует слот 1:1 + тинт.
     Image(Image),
@@ -352,6 +425,9 @@ impl serde::Serialize for Component {
             Component::CheckBox(c) => ("checkbox", serde_yaml_ng::to_value(c)),
             Component::ProgressBar(c) => ("progress_bar", serde_yaml_ng::to_value(c)),
             Component::Slider(c) => ("slider", serde_yaml_ng::to_value(c)),
+            Component::ScrollView(c) => ("scroll_view", serde_yaml_ng::to_value(c)),
+            Component::RadioButton(c) => ("radio_button", serde_yaml_ng::to_value(c)),
+            Component::Tabs(c) => ("tabs", serde_yaml_ng::to_value(c)),
             Component::Image(c) => ("image", serde_yaml_ng::to_value(c)),
             Component::NineSlice(c) => ("nine_slice", serde_yaml_ng::to_value(c)),
             Component::LayoutBox(c) => ("layout_box", serde_yaml_ng::to_value(c)),
@@ -392,6 +468,13 @@ impl<'de> serde::Deserialize<'de> for Component {
                         Component::ProgressBar(from_value(&value).map_err(A::Error::custom)?)
                     }
                     "slider" => Component::Slider(from_value(&value).map_err(A::Error::custom)?),
+                    "scroll_view" => {
+                        Component::ScrollView(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "radio_button" => {
+                        Component::RadioButton(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "tabs" => Component::Tabs(from_value(&value).map_err(A::Error::custom)?),
                     "image" => Component::Image(from_value(&value).map_err(A::Error::custom)?),
                     "nine_slice" => {
                         Component::NineSlice(from_value(&value).map_err(A::Error::custom)?)
@@ -670,6 +753,144 @@ impl Default for Slider {
     }
 }
 
+/// Скроллируемая зона. Размер — из anchors/offsets (auto-size нет);
+/// `scroll_x`/`scroll_y` зажимаются рантаймом в [0, контент − видимая зона]
+/// при каждой раскладке и на колесе.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScrollView {
+    #[serde(default)]
+    pub scroll_x: f32,
+    #[serde(default)]
+    pub scroll_y: f32,
+    /// Шаг колеса на линию, px.
+    #[serde(default = "default_wheel_step")]
+    pub wheel_step: f32,
+    /// Ширина полос прокрутки, px (0 — не рисовать).
+    #[serde(default)]
+    pub bar_width: f32,
+    #[serde(default = "default_bar_track")]
+    pub bar_track: [f32; 4],
+    #[serde(default = "default_bar_handle")]
+    pub bar_handle: [f32; 4],
+}
+
+fn default_wheel_step() -> f32 {
+    40.0
+}
+fn default_bar_track() -> [f32; 4] {
+    [0.10, 0.10, 0.12, 0.7]
+}
+fn default_bar_handle() -> [f32; 4] {
+    [0.45, 0.45, 0.50, 0.9]
+}
+
+impl Default for ScrollView {
+    fn default() -> Self {
+        Self {
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            wheel_step: default_wheel_step(),
+            bar_width: 6.0,
+            bar_track: default_bar_track(),
+            bar_handle: default_bar_handle(),
+        }
+    }
+}
+
+/// Радиокнопка: как CheckBox, но включение снимает `checked` у всех
+/// RadioButton документа с тем же непустым `group`. Пустая группа —
+/// одиночная кнопка (снимает только саму себя).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RadioButton {
+    #[serde(default)]
+    pub checked: bool,
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub group: String,
+    /// Сторона квадратного бокса, px.
+    #[serde(default = "default_box_size")]
+    pub box_size: f32,
+    #[serde(default = "default_normal")]
+    pub normal: [f32; 4],
+    #[serde(default = "default_hover")]
+    pub hover: [f32; 4],
+    /// Заливка бокса и цвет точки при checked.
+    #[serde(default = "default_check")]
+    pub check: [f32; 4],
+    #[serde(default = "default_white")]
+    pub text_color: [f32; 4],
+}
+
+impl Default for RadioButton {
+    fn default() -> Self {
+        Self {
+            checked: false,
+            font: default_font(),
+            size: default_text_size(),
+            text: String::new(),
+            group: String::new(),
+            box_size: default_box_size(),
+            normal: default_normal(),
+            hover: default_hover(),
+            check: default_check(),
+            text_color: default_white(),
+        }
+    }
+}
+
+/// Вкладки. Заголовки рисуются равными долями по ширине rect'а в полосе
+/// высотой `header_height` сверху; интерактивна только полоса заголовков.
+/// `active` зажимается к последней вкладке при раскладке.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tabs {
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default = "default_tab_header")]
+    pub header_height: f32,
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default = "default_normal")]
+    pub normal: [f32; 4],
+    #[serde(default = "default_hover")]
+    pub hover: [f32; 4],
+    #[serde(default = "default_tab_active")]
+    pub active_color: [f32; 4],
+    #[serde(default = "default_white")]
+    pub text_color: [f32; 4],
+}
+
+fn default_tab_header() -> f32 {
+    28.0
+}
+fn default_tab_active() -> [f32; 4] {
+    [0.22, 0.22, 0.26, 1.0]
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self {
+            labels: vec!["Вкладка 1".into(), "Вкладка 2".into()],
+            active: 0,
+            header_height: default_tab_header(),
+            font: default_font(),
+            size: default_text_size(),
+            normal: default_normal(),
+            hover: default_hover(),
+            active_color: default_tab_active(),
+            text_color: default_white(),
+        }
+    }
+}
+
 /// Картинка из UI-атласа (Этап 4.7). `texture` — rel-путь ассета (загрузка и
 /// декодинг — app-сторона, ядро получает готовый RGBA через `image_slot`).
 /// Точечный элемент меряется в натуральный размер картинки (пока слот не
@@ -720,8 +941,9 @@ impl Default for NineSlice {
 /// Контейнер раскладки. Правила (docs/ui.md): дети со вложенными anchors/
 /// offsets кладутся явно; дети-«точки» (anchor min==max, offsets [0,0,w,h])
 /// раскладываются: Vertical — столбец сверху вниз, Horizontal — строка,
-/// Stack — все поверх друг друга (размер контейнера). Cross-axis: ширина
-/// ребёнка = measured, если >0, иначе вся зона.
+/// Stack — все поверх друг друга (размер контейнера), Grid — таблица
+/// columns×rows заполнением по строкам (ячейки — равные доли зоны).
+/// Cross-axis: ширина ребёнка = measured, если >0, иначе вся зона.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayoutBox {
     #[serde(default)]
@@ -731,6 +953,16 @@ pub struct LayoutBox {
     /// [left, bottom, right, top] — внутренние отступы зоны раскладки.
     #[serde(default)]
     pub padding: [f32; 4],
+    /// Grid: число колонок (0 — авто: ceil(√N)). Прочим видам не нужно.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub columns: u16,
+    /// Grid: фиксированная высота строки, px (None — равные доли зоны).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_height: Option<f32>,
+}
+
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -740,6 +972,7 @@ pub enum LayoutKind {
     Vertical,
     Horizontal,
     Stack,
+    Grid,
 }
 
 impl Default for LayoutBox {
@@ -748,6 +981,8 @@ impl Default for LayoutBox {
             kind: LayoutKind::Vertical,
             spacing: 0.0,
             padding: [0.0; 4],
+            columns: 0,
+            row_height: None,
         }
     }
 }

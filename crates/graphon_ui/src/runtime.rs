@@ -70,6 +70,9 @@ pub struct UiRuntime {
     /// Фокус клавиатурной навигации (Этап 4.4) — индекс кнопки; мышь его
     /// снимает (движение указателя) — hover важнее фокуса.
     focus: Option<usize>,
+    /// Последняя позиция указателя (px, y вниз) — подсветка вкладок Tabs
+    /// под курсором. (−1, −1) — указатель вне UI.
+    pointer: [f32; 2],
     events: Vec<UiEvent>,
     /// Играющие UI-анимации (Этап 4.3): индекс в doc.animations + время.
     active_anims: Vec<ActiveAnim>,
@@ -101,6 +104,7 @@ impl UiRuntime {
             pressed: None,
             drag: None,
             focus: None,
+            pointer: [-1.0, -1.0],
             events: Vec::new(),
             active_anims: Vec::new(),
             warned: HashMap::new(),
@@ -173,6 +177,7 @@ impl UiRuntime {
     /// Ввод: движение указателя. Координаты — px, y вниз (оконные).
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
         self.dirty = true;
+        self.pointer = [x, y];
         self.ensure_layout();
         if let Some(i) = self.drag {
             self.slider_drag_to(i, x);
@@ -226,8 +231,10 @@ impl UiRuntime {
             let released_on = self.hit([x, y]);
             if released_on.is_some() && released_on == self.pressed {
                 let i = released_on.unwrap();
-                // CheckBox тоглится до Click: Change уходит раньше клика.
+                // Виджеты тоглятся до Click: Change уходит раньше клика.
                 self.toggle_checkbox(i);
+                self.check_radio(i);
+                self.activate_tab(i, x);
                 self.events.push(UiEvent {
                     kind: UiEventKind::Click,
                     path: self.doc.elements[i].name.clone(),
@@ -262,6 +269,110 @@ impl UiRuntime {
                 value: Some(checked.to_string()),
             });
         }
+    }
+
+    /// Включить RadioButton (мышь/клавиатура): checked=true у всех радио
+    /// группы, у прочих той же группы — false. Change «true» — если кнопка
+    /// была выключена (повторный клик по включённой — события нет).
+    fn check_radio(&mut self, i: usize) {
+        let group = self.doc.elements[i]
+            .components
+            .iter()
+            .find_map(|c| match c {
+                Component::RadioButton(r) => Some(r.group.clone()),
+                _ => None,
+            });
+        let Some(group) = group else {
+            return;
+        };
+        let target = self.doc.elements[i].name.clone();
+        let mut changed = false;
+        for e in &mut self.doc.elements {
+            for c in e.components.iter_mut() {
+                if let Component::RadioButton(r) = c {
+                    if r.group == group {
+                        let want = e.name == target;
+                        if r.checked != want {
+                            r.checked = want;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            self.events.push(UiEvent {
+                kind: UiEventKind::Change,
+                path: self.doc.elements[i].name.clone(),
+                value: Some("true".into()),
+            });
+        }
+    }
+
+    /// Клик по заголовкам Tabs: вкладка под x становится активной, Change —
+    /// её индекс (до Click, Change раньше).
+    fn activate_tab(&mut self, i: usize, x: f32) {
+        let rect = match self.laid.as_ref().and_then(|l| l.rects.get(i)) {
+            Some(l) => l.rect,
+            None => return,
+        };
+        let labels = self.doc.elements[i]
+            .components
+            .iter()
+            .find_map(|c| match c {
+                Component::Tabs(t) => Some(t.labels.len()),
+                _ => None,
+            });
+        let Some(n) = labels.filter(|n| *n > 0 && rect.w > 0.0) else {
+            return;
+        };
+        let k = (((x - rect.x) / rect.w) * n as f32).floor() as usize;
+        let k = k.min(n - 1);
+        let el = &mut self.doc.elements[i];
+        if let Some(Component::Tabs(t)) = el
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::Tabs(_)))
+        {
+            if t.active != k {
+                t.active = k;
+                self.dirty = true;
+                self.events.push(UiEvent {
+                    kind: UiEventKind::Change,
+                    path: el.name.clone(),
+                    value: Some(format!("{k}")),
+                });
+            }
+        }
+    }
+
+    /// Стрелки по сфокусированным Tabs: переключают вкладку вместо перехода
+    /// фокуса (по образцу nudge_focused_slider). true — съедено.
+    fn step_focused_tabs(&mut self, dir: isize) -> bool {
+        let Some(i) = self.focus else {
+            return false;
+        };
+        let el = &mut self.doc.elements[i];
+        let Some(Component::Tabs(t)) = el
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::Tabs(_)))
+        else {
+            return false;
+        };
+        let n = t.labels.len();
+        if n == 0 {
+            return false;
+        }
+        t.active = (t.active as isize + dir).rem_euclid(n as isize) as usize;
+        let k = t.active;
+        self.dirty = true;
+        self.events.push(UiEvent {
+            kind: UiEventKind::Change,
+            path: el.name.clone(),
+            value: Some(format!("{k}")),
+        });
+        true
     }
 
     /// Slider под указателем: value из x с зажимом и квантом step.
@@ -336,25 +447,31 @@ impl UiRuntime {
                 true
             }
             UiNavKey::ArrowRight => {
-                if !self.nudge_focused_slider(1.0) {
+                if !self.nudge_focused_slider(1.0) && !self.step_focused_tabs(1) {
                     self.move_focus(1);
                 }
                 true
             }
             UiNavKey::ArrowLeft => {
-                if !self.nudge_focused_slider(-1.0) {
+                if !self.nudge_focused_slider(-1.0) && !self.step_focused_tabs(-1) {
                     self.move_focus(-1);
                 }
                 true
             }
             UiNavKey::Enter | UiNavKey::Space => {
                 if let Some(i) = self.focus {
-                    self.toggle_checkbox(i);
-                    self.events.push(UiEvent {
-                        kind: UiEventKind::Click,
-                        path: self.doc.elements[i].name.clone(),
-                        value: click_label(&self.doc.elements[i]),
-                    });
+                    if self.step_focused_tabs(1) {
+                        // Enter/Space по Tabs переключает вкладку по кругу
+                        // (Change уже ушёл из step_focused_tabs).
+                    } else {
+                        self.toggle_checkbox(i);
+                        self.check_radio(i);
+                        self.events.push(UiEvent {
+                            kind: UiEventKind::Click,
+                            path: self.doc.elements[i].name.clone(),
+                            value: click_label(&self.doc.elements[i]),
+                        });
+                    }
                 }
                 true
             }
@@ -591,11 +708,9 @@ impl UiRuntime {
                     continue;
                 }
                 let mut clip_now = clip;
-                if el
-                    .components
-                    .iter()
-                    .any(|c| matches!(c, Component::ClipRect(_)))
-                {
+                if el.components.iter().any(|c| {
+                    matches!(c, Component::ClipRect(_) | Component::ScrollView(_))
+                }) {
                     clip_now = Some(match clip_now {
                         Some(c) => c.intersect(&l.rect),
                         None => l.rect,
@@ -623,10 +738,13 @@ impl UiRuntime {
         if self.laid.is_some() {
             return;
         }
-        let doc = &self.doc;
-        let fonts = &mut self.fonts;
-        let atlas = &self.atlas;
-        let mut measure = |doc: &UiDocument, i: usize| -> [f32; 2] {
+        // measure — в отдельном скоупе: замыкание держит заимствования полей,
+        // а пост-проход зажима ниже мутирует doc.
+        let mut measure_once = |slf: &mut Self| -> LayoutResult {
+            let doc = &slf.doc;
+            let fonts = &mut slf.fonts;
+            let atlas = &slf.atlas;
+            let mut measure = |doc: &UiDocument, i: usize| -> [f32; 2] {
             let mut size = [0.0f32; 2];
             for c in &doc.elements[i].components {
                 match c {
@@ -644,6 +762,11 @@ impl UiRuntime {
                         let l = fonts.layout(&cb.font, cb.size, &cb.text, None);
                         size[0] = size[0].max(cb.box_size + 8.0 + l.width);
                         size[1] = size[1].max(l.height.max(cb.box_size));
+                    }
+                    Component::RadioButton(r) => {
+                        let l = fonts.layout(&r.font, r.size, &r.text, None);
+                        size[0] = size[0].max(r.box_size + 8.0 + l.width);
+                        size[1] = size[1].max(l.height.max(r.box_size));
                     }
                     // Точечный Slider без размеров — дефолтная длина трека.
                     Component::Slider(s) => {
@@ -670,15 +793,82 @@ impl UiRuntime {
             }
             size
         };
-        self.laid = Some(layout(doc, self.vp, &mut measure));
+            layout(doc, slf.vp, &mut measure)
+        };
+        self.laid = Some(measure_once(self));
+        // Зажим под свежую раскладку: scroll ScrollView — в [0, контент−вид],
+        // active Tabs — в [0, labels). Изменение — одна перераскладка.
+        let mut relayout = false;
+        for i in 0..self.doc.elements.len() {
+            let el = &mut self.doc.elements[i];
+            for c in el.components.iter_mut() {
+                match c {
+                    Component::ScrollView(sv) => {
+                        let l = &self.laid.as_ref().expect("только что").rects[i];
+                        let max_x = (l.content[0] - l.rect.w).max(0.0);
+                        let max_y = (l.content[1] - l.rect.h).max(0.0);
+                        if sv.scroll_x > max_x || sv.scroll_y > max_y {
+                            sv.scroll_x = sv.scroll_x.clamp(0.0, max_x);
+                            sv.scroll_y = sv.scroll_y.clamp(0.0, max_y);
+                            relayout = true;
+                        }
+                    }
+                    Component::Tabs(t) => {
+                        if !t.labels.is_empty() && t.active >= t.labels.len() {
+                            t.active = t.labels.len() - 1;
+                            relayout = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if relayout {
+            self.laid = Some(measure_once(self));
+        }
     }
 
-    /// Верхний интерактивный (Button/CheckBox/Slider) элемент под точкой с
-    /// учётом clip-цепи.
+    /// Верхний интерактивный элемент под точкой с учётом clip-цепи. Tabs
+    /// интерактивны только в полосе заголовков (содержимое — для детей).
     fn hit(&self, p: [f32; 2]) -> Option<usize> {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
             if !e.visible || !is_interactive(e) {
+                continue;
+            }
+            let mut rect = laid.rects[i].rect;
+            if let Some(t) = e
+                .components
+                .iter()
+                .find_map(|c| match c {
+                    Component::Tabs(t) => Some(t),
+                    _ => None,
+                })
+            {
+                rect.h = t.header_height.min(rect.h);
+            }
+            if !rect.contains(p) {
+                continue;
+            }
+            if self.clip_chain_allows(laid, i, p) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Верхний ScrollView под точкой (для колеса): не обязан быть
+    /// интерактивным — колесо доходит до зоны сквозь статичный контент,
+    /// как в вебе. Учитывает clip-цепь.
+    fn scroll_hit(&self, p: [f32; 2]) -> Option<usize> {
+        let laid = self.laid.as_ref()?;
+        for (i, e) in self.doc.elements.iter().enumerate().rev() {
+            if !e.visible
+                || !e
+                    .components
+                    .iter()
+                    .any(|c| matches!(c, Component::ScrollView(_)))
+            {
                 continue;
             }
             if !laid.rects[i].rect.contains(p) {
@@ -689,6 +879,33 @@ impl UiRuntime {
             }
         }
         None
+    }
+
+    /// Колесо мыши: скроллит ближайший ScrollView под точкой (зажим по
+    /// контенту из раскладки). Возвращает true, если колесо съедено зоной.
+    pub fn on_mouse_wheel(&mut self, dx: f32, dy: f32, x: f32, y: f32) -> bool {
+        self.ensure_layout();
+        let Some(i) = self.scroll_hit([x, y]) else {
+            return false;
+        };
+        let laid = self.laid.as_ref().expect("ensure_layout выше");
+        let view = laid.rects[i].rect;
+        let content = laid.rects[i].content;
+        let max_x = (content[0] - view.w).max(0.0);
+        let max_y = (content[1] - view.h).max(0.0);
+        let el = &mut self.doc.elements[i];
+        let Some(Component::ScrollView(sv)) = el
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::ScrollView(_)))
+        else {
+            return false;
+        };
+        sv.scroll_x = (sv.scroll_x + dx * sv.wheel_step).clamp(0.0, max_x);
+        sv.scroll_y = (sv.scroll_y - dy * sv.wheel_step).clamp(0.0, max_y);
+        self.laid = None;
+        self.dirty = true;
+        true
     }
 
     /// Точка внутри rect'ов всех ClipRect-предков?
@@ -704,7 +921,7 @@ impl UiRuntime {
             if self.doc.elements[parent]
                 .components
                 .iter()
-                .any(|c| matches!(c, Component::ClipRect(_)))
+                .any(|c| matches!(c, Component::ClipRect(_) | Component::ScrollView(_)))
                 && !laid.rects[parent].rect.contains(p)
             {
                 return false;
@@ -724,17 +941,24 @@ fn click_label(e: &UiElement) -> Option<String> {
     e.components.iter().find_map(|c| match c {
         Component::Button(b) => Some(b.text.clone()),
         Component::CheckBox(cb) => Some(cb.text.clone()),
+        Component::RadioButton(r) => Some(r.text.clone()),
+        Component::Tabs(t) => t.labels.get(t.active).cloned(),
         _ => None,
     })
 }
 
-/// Интерактивен для указателя (hit/mаршрутизация поглощения) и участвует
-/// в фокусной навигации (порядок документа = табуляция).
+/// Интерактивен для указателя (hit/маршрутизация поглощения) и участвует
+/// в фокусной навигации (порядок документа = табуляция). ScrollView скроллится
+/// колесом без фокуса (scroll_hit) — в список не входит.
 fn is_interactive(e: &UiElement) -> bool {
     e.components.iter().any(|c| {
         matches!(
             c,
-            Component::Button(_) | Component::CheckBox(_) | Component::Slider(_)
+            Component::Button(_)
+                | Component::CheckBox(_)
+                | Component::RadioButton(_)
+                | Component::Slider(_)
+                | Component::Tabs(_)
         )
     })
 }
@@ -982,6 +1206,132 @@ fn emit_component(
                 s.handle,
                 clip,
             );
+        }
+        Component::RadioButton(r) => {
+            // Бокс — слева по центру; при checked — точка внутри.
+            let bs = r.box_size.min(rect.w).min(rect.h);
+            let bx = rect.x;
+            let by = rect.y + (rect.h - bs) * 0.5;
+            let bg = match hover_state(rt, el) {
+                HoverState::Pressed | HoverState::Hovered | HoverState::Focused => r.hover,
+                HoverState::None => r.normal,
+            };
+            builder.push(UiRect { x: bx, y: by, w: bs, h: bs }, white, bg, clip);
+            if r.checked && bs > 4.0 {
+                let inset = bs * 0.28;
+                builder.push(
+                    UiRect {
+                        x: bx + inset,
+                        y: by + inset,
+                        w: bs - inset * 2.0,
+                        h: bs - inset * 2.0,
+                    },
+                    white,
+                    r.check,
+                    clip,
+                );
+            }
+            if !r.text.is_empty() {
+                let layout = rt.fonts.layout(&r.font, r.size, &r.text, None);
+                let offset = [
+                    bx + bs + 8.0,
+                    rect.y + (rect.h - layout.height) * 0.5,
+                ];
+                emit_glyphs(rt, builder, &layout, offset, r.text_color, clip);
+            }
+        }
+        Component::Tabs(t) => {
+            // Полоса заголовков равными долями по верхней кромке; активная
+            // вкладка — active_color, вкладка под курсором — hover.
+            let n = t.labels.len();
+            if n == 0 {
+                return;
+            }
+            let hh = t.header_height.min(rect.h);
+            let tw = rect.w / n as f32;
+            let el_idx = rt.doc.find(&el.name);
+            let hovered_tab = if tw > 0.0
+                && matches!(
+                    hover_state(rt, el),
+                    HoverState::Hovered | HoverState::Pressed
+                )
+                && el_idx.is_some_and(|h| rt.hover == Some(h))
+            {
+                (((rt.pointer[0] - rect.x) / tw).floor() as usize).min(n - 1)
+            } else {
+                usize::MAX
+            };
+            for (k, label) in t.labels.iter().enumerate() {
+                let tr = UiRect {
+                    x: rect.x + tw * k as f32,
+                    y: rect.y,
+                    w: tw,
+                    h: hh,
+                };
+                let color = if k == t.active {
+                    t.active_color
+                } else if k == hovered_tab {
+                    t.hover
+                } else {
+                    t.normal
+                };
+                builder.push(tr, white, color, clip);
+                if !label.is_empty() {
+                    let layout = rt.fonts.layout(&t.font, t.size, label, None);
+                    let offset = [
+                        tr.x + (tr.w - layout.width) * 0.5,
+                        tr.y + (tr.h - layout.height) * 0.5,
+                    ];
+                    emit_glyphs(rt, builder, &layout, offset, t.text_color, clip);
+                }
+            }
+        }
+        Component::ScrollView(sv) => {
+            // Полосы прокрутки: track на всю зону, handle — доля видимой
+            // части. Рисуются только когда контент больше вида.
+            let bw = sv.bar_width.min(rect.w * 0.5).min(rect.h * 0.5);
+            if bw <= 0.0 {
+                return;
+            }
+            let content = l.content;
+            let max_y = content[1] - rect.h;
+            let max_x = content[0] - rect.w;
+            if max_y > 0.0 {
+                let track = UiRect {
+                    x: rect.x + rect.w - bw,
+                    y: rect.y,
+                    w: bw,
+                    h: rect.h,
+                };
+                builder.push(track, white, sv.bar_track, clip);
+                let frac = (rect.h / content[1].max(1.0)).clamp(0.1, 1.0);
+                let handle_h = rect.h * frac;
+                let hy = rect.y + (rect.h - handle_h) * (sv.scroll_y / max_y).clamp(0.0, 1.0);
+                builder.push(
+                    UiRect { x: track.x, y: hy, w: bw, h: handle_h },
+                    white,
+                    sv.bar_handle,
+                    clip,
+                );
+            }
+            if max_x > 0.0 {
+                let track = UiRect {
+                    x: rect.x,
+                    y: rect.y + rect.h - bw,
+                    w: rect.w,
+                    h: bw,
+                };
+                builder.push(track, white, sv.bar_track, clip);
+                let frac = (rect.w / content[0].max(1.0)).clamp(0.1, 1.0);
+                let handle_w = rect.w * frac;
+                let hx = rect.x + (rect.w - handle_w) * (sv.scroll_x / max_x).clamp(0.0, 1.0);
+                builder.push(
+                    UiRect { x: hx, y: track.y, w: handle_w, h: bw },
+                    white,
+                    sv.bar_handle,
+                    clip,
+                );
+            }
         }
         Component::Text(t) => {
             let layout = rt.fonts.layout(&t.font, t.size, &t.value, None);
@@ -1281,6 +1631,47 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "back" => color_field!(&mut b.back),
             "handle" => color_field!(&mut b.handle),
         }),
+        ("scroll_view", Component::ScrollView(b)) => field!(b, {
+            "scroll_x" => f32_field!(&mut b.scroll_x),
+            "scroll_y" => f32_field!(&mut b.scroll_y),
+            "wheel_step" => f32_field!(&mut b.wheel_step),
+            "bar_width" => f32_field!(&mut b.bar_width),
+            "bar_track" => color_field!(&mut b.bar_track),
+            "bar_handle" => color_field!(&mut b.bar_handle),
+        }),
+        ("radio_button", Component::RadioButton(b)) => field!(b, {
+            "checked" => bool_field!(&mut b.checked),
+            "text" => str_field!(&mut b.text),
+            "size" => f32_field!(&mut b.size),
+            "font" => str_field!(&mut b.font),
+            "group" => str_field!(&mut b.group),
+            "box_size" => f32_field!(&mut b.box_size),
+            "normal" => color_field!(&mut b.normal),
+            "hover" => color_field!(&mut b.hover),
+            "check" => color_field!(&mut b.check),
+            "text_color" => color_field!(&mut b.text_color),
+        }),
+        ("tabs", Component::Tabs(b)) => {
+            // active — индекс: из графов числом (f32, округление вниз).
+            if field == "active" {
+                match value {
+                    UiValue::F32(v) => {
+                        b.active = (*v).max(0.0) as usize;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            field!(b, {
+                "header_height" => f32_field!(&mut b.header_height),
+                "size" => f32_field!(&mut b.size),
+                "font" => str_field!(&mut b.font),
+                "normal" => color_field!(&mut b.normal),
+                "hover" => color_field!(&mut b.hover),
+                "active_color" => color_field!(&mut b.active_color),
+                "text_color" => color_field!(&mut b.text_color),
+            })
+        }
         ("image", Component::Image(b)) => field!(b, {
             "color" => color_field!(&mut b.color),
         }),
@@ -1342,6 +1733,39 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "fill" => Some(UiValue::Color(b.fill)),
             "back" => Some(UiValue::Color(b.back)),
             "handle" => Some(UiValue::Color(b.handle)),
+            _ => None,
+        },
+        ("scroll_view", Component::ScrollView(b)) => match field {
+            "scroll_x" => Some(UiValue::F32(b.scroll_x)),
+            "scroll_y" => Some(UiValue::F32(b.scroll_y)),
+            "wheel_step" => Some(UiValue::F32(b.wheel_step)),
+            "bar_width" => Some(UiValue::F32(b.bar_width)),
+            "bar_track" => Some(UiValue::Color(b.bar_track)),
+            "bar_handle" => Some(UiValue::Color(b.bar_handle)),
+            _ => None,
+        },
+        ("radio_button", Component::RadioButton(b)) => match field {
+            "checked" => Some(UiValue::Bool(b.checked)),
+            "text" => Some(UiValue::Str(b.text.clone())),
+            "size" => Some(UiValue::F32(b.size)),
+            "font" => Some(UiValue::Str(b.font.clone())),
+            "group" => Some(UiValue::Str(b.group.clone())),
+            "box_size" => Some(UiValue::F32(b.box_size)),
+            "normal" => Some(UiValue::Color(b.normal)),
+            "hover" => Some(UiValue::Color(b.hover)),
+            "check" => Some(UiValue::Color(b.check)),
+            "text_color" => Some(UiValue::Color(b.text_color)),
+            _ => None,
+        },
+        ("tabs", Component::Tabs(b)) => match field {
+            "active" => Some(UiValue::F32(b.active as f32)),
+            "header_height" => Some(UiValue::F32(b.header_height)),
+            "size" => Some(UiValue::F32(b.size)),
+            "font" => Some(UiValue::Str(b.font.clone())),
+            "normal" => Some(UiValue::Color(b.normal)),
+            "hover" => Some(UiValue::Color(b.hover)),
+            "active_color" => Some(UiValue::Color(b.active_color)),
+            "text_color" => Some(UiValue::Color(b.text_color)),
             _ => None,
         },
         ("image", Component::Image(b)) => match field {
