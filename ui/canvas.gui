@@ -1,0 +1,47 @@
+version: 1
+elements:
+- name: canvas
+  parent: null
+  visible: true
+  transform:
+    anchor_min:
+    - 0.0
+    - 0.0
+    anchor_max:
+    - 1.0
+    - 1.0
+    offsets:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    pivot:
+    - 0.0
+    - 0.0
+  components:
+  - canvas: {}
+- name: panel
+  parent: canvas
+  visible: true
+  transform:
+    anchor_min:
+    - 0.0
+    - 0.0
+    anchor_max:
+    - 0.0
+    - 0.0
+    offsets:
+    - 293.12976
+    - 329.771
+    - 513.12976
+    - 449.771
+    pivot:
+    - 0.0
+    - 0.0
+  components:
+  - panel:
+      color:
+      - 0.07999999821186066
+      - 0.07999999821186066
+      - 0.10000000149011612
+      - 0.8999999761581421

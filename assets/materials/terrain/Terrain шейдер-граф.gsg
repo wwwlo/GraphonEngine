@@ -2,6 +2,11 @@ version: 2
 kind: surface
 name: Новый шейдер-граф
 params:
+- name: Metal
+  default: 0.0
+  range:
+  - 0.0
+  - 1.0
 - name: param1
   default:
   - 0.0
@@ -10,6 +15,9 @@ params:
   - 1.0
 - name: roughness
   default: 1.0
+  range:
+  - 0.0
+  - 1.0
 nodes:
 - id: 1
   pos:
@@ -97,8 +105,8 @@ nodes:
   name: param1
 - id: 15
   pos:
-  - 585.0632
-  - -116.444855
+  - 521.0658
+  - -206.04114
   kind: param-scalar
   name: roughness
 - id: 16
@@ -108,6 +116,12 @@ nodes:
   kind: triplanar-texture
   path: assets/textures/Sponza/texture_0_normal.png
   clamp: false
+- id: 17
+  pos:
+  - 723.6714
+  - 24.075562
+  kind: param-scalar
+  name: Metal
 edges:
 - from_node: 13
   from_port: 0
@@ -117,6 +131,10 @@ edges:
   from_port: 0
   to_node: 1
   to_port: 1
+- from_node: 17
+  from_port: 0
+  to_node: 1
+  to_port: 2
 - from_node: 2
   from_port: 0
   to_node: 4
