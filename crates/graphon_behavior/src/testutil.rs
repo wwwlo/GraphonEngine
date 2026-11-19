@@ -126,6 +126,8 @@ pub struct FakeHost {
     pub decals: usize,
     /// Запросы «Загрузить сцену» (load-scene, Б6).
     pub scene_requests: Vec<String>,
+    /// Запросы «Выйти из приложения» (quit-app).
+    pub quit_app_requests: usize,
     /// Журнал вызовов: «шаг», «тег+», «звук:буфер», «аним:клип» и т.п.
     pub journal: Vec<String>,
 }
@@ -144,6 +146,7 @@ impl Default for FakeHost {
             fx: 0,
             decals: 0,
             scene_requests: Vec::new(),
+            quit_app_requests: 0,
             journal: Vec::new(),
         }
     }
@@ -158,6 +161,9 @@ impl FakeHost {
 impl BgHost for FakeHost {
     fn load_scene_request(&mut self, scene: &str) {
         self.scene_requests.push(scene.to_string());
+    }
+    fn quit_app_request(&mut self) {
+        self.quit_app_requests += 1;
     }
     fn post_event(&mut self, ev: BgEvent) {
         self.posted.push(ev);

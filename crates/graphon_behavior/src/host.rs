@@ -574,4 +574,8 @@ pub trait BgHost {
     /// Запрос ноды «Загрузить сцену»: хост меняет сцену в конце тика
     /// (замена контента + заново старт Play). Default — no-op.
     fn load_scene_request(&mut self, _scene: &str) {}
+
+    /// Запрос ноды «Выйти из приложения»: плеер закрывается штатным
+    /// путём, редактор — останавливает Play. Default — no-op.
+    fn quit_app_request(&mut self) {}
 }

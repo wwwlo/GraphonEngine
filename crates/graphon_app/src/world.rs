@@ -1213,6 +1213,9 @@ pub struct World {
     /// Запрос «Загрузить сцену» (Б6): rel-путь .ges; применяется после
     /// сейвов — замена контента мира + заново старт Play.
     pub scene_load_request: Option<String>,
+    /// Запрос «Выйти из приложения» (quit-app): ставится в тике, дренирует
+    /// main после world.update — плеер закрывается, редактор стопит Play.
+    pub quit_request: bool,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -2400,6 +2403,13 @@ impl crate::behavior_graph::BgHost for World {
     /// выигрывает; применяется в конце play_bg_tick после сейвов.
     fn load_scene_request(&mut self, scene: &str) {
         self.scene_load_request = Some(scene.to_string());
+    }
+
+    /// Нода «Выйти из приложения»: флаг читает main после world.update —
+    /// плеер закрывается штатным путём (как CloseRequested), редактор
+    /// останавливает Play (Application.Quit в редакторе).
+    fn quit_app_request(&mut self) {
+        self.quit_request = true;
     }
 }
 

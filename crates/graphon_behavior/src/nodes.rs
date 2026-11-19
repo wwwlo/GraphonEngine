@@ -1007,6 +1007,34 @@ impl BgNodeDef for LoadScene {
     }
 }
 
+/// Выйти из приложения (меню игры): плеер закрывается штатным путём
+/// (autosave сейвов, синк настроек, Drop рендера), в редакторе из Play —
+/// стоп Play (как Application.Quit в редакторе). Запрос дренирует main
+/// после тика — флаг `World::quit_request`.
+pub struct QuitApp;
+
+impl BgNodeDef for QuitApp {
+    fn kind_id(&self) -> &'static str {
+        "quit-app"
+    }
+    fn title(&self) -> &'static str {
+        "Выйти из приложения"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        cx.host.quit_app_request();
+        cx.next();
+    }
+}
+
 // ─── Данные ──────────────────────────────────────────────────────────────
 
 /// Константа-число.
@@ -2114,6 +2142,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(SaveGame),
         Arc::new(LoadGame),
         Arc::new(LoadScene),
+        Arc::new(QuitApp),
         // Данные
         Arc::new(ConstantScalar),
         Arc::new(ConstantBool),

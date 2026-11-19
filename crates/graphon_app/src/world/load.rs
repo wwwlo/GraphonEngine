@@ -412,6 +412,7 @@ impl World {
             save_requests: Vec::new(),
             load_request: None,
             scene_load_request: None,
+            quit_request: false,
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),

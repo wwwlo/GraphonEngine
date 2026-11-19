@@ -1956,3 +1956,17 @@ fn load_scene_node_records_request() {
         "запрос дошёл до хоста"
     );
 }
+
+/// Нода «Выйти из приложения» — запрос хосту (плеер закроется, редактор
+/// остановит Play; решение — на стороне app по флагу World::quit_request).
+#[test]
+fn quit_app_node_records_request() {
+    let plan = plan_of(
+        vec![n(1, "on-start", 0.0, 0.0, &[]), n(2, "quit-app", 20.0, 0.0, &[])],
+        vec![e(1, 0, 2, 0)],
+    );
+    let mut host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(host.quit_app_requests, 1, "запрос дошёл до хоста");
+}

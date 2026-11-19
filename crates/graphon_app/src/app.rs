@@ -1939,6 +1939,22 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.frame();
+                // Нода «Выйти из приложения» (quit-app) из графа: плеер
+                // закрывается штатным путём (как CloseRequested — autosave
+                // сейвов, синк настроек, Drop рендера); в редакторе из Play
+                // — стоп Play (как Application.Quit в редакторе: случайный
+                // клик по «Выход» в тестируемом меню не должен ронять
+                // редактор с несохранённой сценой).
+                if std::mem::take(&mut self.world.quit_request) {
+                    if self.editor.is_some() {
+                        self.world.stop_play();
+                    } else {
+                        self.player_autosave();
+                        self.sync_settings();
+                        self.render = None; // Drop отправит Exit и дождётся потока
+                        event_loop.exit();
+                    }
+                }
                 // Кнопка «✕» кастомного кэпшена (рамлесс): ViewportCommand::
                 // Close только ставит флаг close_requested (egui-winit окно
                 // не закрывает) — закрываем сами, тем же путём, что и
