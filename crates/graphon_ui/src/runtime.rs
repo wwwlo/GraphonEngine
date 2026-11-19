@@ -1887,7 +1887,7 @@ fn emit_component(
     let rect = l.rect;
     match c {
         Component::Panel(p) => {
-            builder.push(rect, white, p.color, clip);
+            emit_panel(rt, builder, rect, p, white, clip);
         }
         Component::ProgressBar(pb) => {
             builder.push(rect, white, pb.back, clip);
@@ -2364,6 +2364,119 @@ fn emit_component(
     }
 }
 
+/// Сторона SDF-плашки четверть-диска для скруглённых углов Panel (px).
+/// Поле 64×64 + CORNER_PLATE_PAD с каждой стороны: паддинг продолжает
+/// поле (считается той же формулой), поэтому билинейный заход за uv-край
+/// внутреннего rect не цепляет соседний слот атласа.
+const CORNER_PLATE_PX: u32 = 64 + 2 * CORNER_PLATE_PAD;
+/// Паддинг плашки, px (обе стороны поля).
+const CORNER_PLATE_PAD: u32 = 2;
+/// Динамический диапазон поля, plate-px на единицу m (m = 0.5 ± d/(2·RANGE)).
+const CORNER_PLATE_RANGE: f32 = 4.0;
+
+/// SDF-плашка четверть-диска (для AtlasKey::CornerPlate): RGB = поле
+/// расстояний к окружности (центр в нижнем правом углу плашки, r = 64
+/// полевых px; внутри диска — к 1.0, снаружи — к 0.0, граница 0.5), A = 255.
+/// Квад рисуется тою же MSDF-веткой, что глифы (median → alpha), поэтому
+/// градации поля — как у glyphux-плашек, паритет CPU/GPU бесплатен.
+pub(crate) fn corner_plate_rgba() -> (u32, u32, Vec<u8>) {
+    let n = CORNER_PLATE_PX;
+    let center = (CORNER_PLATE_PAD as f32 + 64.0, CORNER_PLATE_PAD as f32 + 64.0);
+    let mut rgba = Vec::with_capacity((n * n * 4) as usize);
+    for py in 0..n {
+        for px in 0..n {
+            let d = (px as f32 + 0.5 - center.0).hypot(py as f32 + 0.5 - center.1);
+            let m = (0.5 + (64.0 - d) / (2.0 * CORNER_PLATE_RANGE)).clamp(0.0, 1.0);
+            let b = (m * 255.0).round() as u8;
+            rgba.extend_from_slice(&[b, b, b, 255]);
+        }
+    }
+    (n, n, rgba)
+}
+
+/// Скруглённая панель: раскладка на 7 квадов. Прямые части (средняя
+/// колонна во всю высоту + две боковины между углами) — обычные заливки;
+/// углы — четверть-диски из SDF-плашки атласа тому же MSDF-путём, что
+/// глифы (extra = (1, range)): шейдер и CPU-растр не тронуты. Плашка
+/// одна на атлас, печётся при первом скруглённом эмите; uv зеркалится
+/// под каждый угол (плашка хранит диск у нижнего правого угла).
+fn emit_panel(
+    rt: &mut UiRuntime,
+    builder: &mut BatchBuilder,
+    rect: UiRect,
+    p: &Panel,
+    white: [f32; 4],
+    clip: Option<UiRect>,
+) {
+    let r = p.corner_radius.clamp(0.0, rect.w.min(rect.h) * 0.5);
+    if r <= 0.0 {
+        builder.push(rect, white, p.color, clip);
+        return;
+    }
+    let key = crate::atlas::AtlasKey::CornerPlate;
+    if rt.atlas.uv(&key).is_none() {
+        let (w, h, rgba) = corner_plate_rgba();
+        let _ = rt.atlas.glyph_slot(key.clone(), w, h, Some(rgba));
+    }
+    let Some(uv) = rt.atlas.uv(&key) else {
+        rt.warn_once("ui-atlas-full", "UI-атлас переполнен");
+        return;
+    };
+    // Внутренний rect поля внутри слота: 2px паддинга по краям плашки
+    // делают бесследным билинейный заход за uv-край (соседний слот).
+    let (su0, sv0, su1, sv1) = (uv[0], uv[1], uv[2], uv[3]);
+    let pad = CORNER_PLATE_PAD as f32 / CORNER_PLATE_PX as f32;
+    let (iu0, iv0, iu1, iv1) = (su0 + pad * (su1 - su0), sv0 + pad * (sv1 - sv0), su1 - pad * (su1 - su0), sv1 - pad * (sv1 - sv0));
+    let [x, y, w, h] = [rect.x, rect.y, rect.w, rect.h];
+    // Прямые части.
+    builder.push(
+        UiRect { x: x + r, y, w: w - 2.0 * r, h },
+        white,
+        p.color,
+        clip,
+    );
+    builder.push(
+        UiRect { x, y: y + r, w: r, h: h - 2.0 * r },
+        white,
+        p.color,
+        clip,
+    );
+    builder.push(
+        UiRect { x: x + w - r, y: y + r, w: r, h: h - 2.0 * r },
+        white,
+        p.color,
+        clip,
+    );
+    // Углы. range_screen = r/8: baked-поле крутится на 1/(2·RANGE) за
+    // plate-px (см. corner_plate_rgba), масштаб плашки 64/r → градиент
+    // на экране ~1 px (паритет AA у глифов). Плашка хранит диск у своего
+    // нижнего правого угла; центр дуги панели — во ВНУТРЕННЕМ углу квада,
+    // поэтому зеркалим uv так, чтобы диск встал к внутреннему углу:
+    // TL — без зеркала, TR — по u, BL — по v, BR — по обеим.
+    let extra = [1.0, r / 8.0];
+    let corners = [
+        (
+            UiRect { x, y, w: r, h: r },
+            [iu0, iv0, iu1, iv1],
+        ),
+        (
+            UiRect { x: x + w - r, y, w: r, h: r },
+            [iu1, iv0, iu0, iv1],
+        ),
+        (
+            UiRect { x, y: y + h - r, w: r, h: r },
+            [iu0, iv1, iu1, iv0],
+        ),
+        (
+            UiRect { x: x + w - r, y: y + h - r, w: r, h: r },
+            [iu1, iv1, iu0, iv0],
+        ),
+    ];
+    for (cr, quv) in corners {
+        builder.push_extra(cr, quv, p.color, extra, clip);
+    }
+}
+
 /// Сетка 3×3 nine-slice (Этап 4.7): углы 1:1 в px исходника, рёбра/центр
 /// растянуты на остаток rect'а. Insets, не влезающие в rect по сумме,
 /// сжимаются пропорционально (fit_edges) — без наложения углов.
@@ -2616,6 +2729,7 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
         }),
         ("panel", Component::Panel(b)) => field!(b, {
             "color" => color_field!(&mut b.color),
+            "corner_radius" => f32_field!(&mut b.corner_radius),
         }),
         ("button", Component::Button(b)) => field!(b, {
             "text" => str_field!(&mut b.text),
@@ -2776,6 +2890,7 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
         },
         ("panel", Component::Panel(b)) => match field {
             "color" => Some(UiValue::Color(b.color)),
+            "corner_radius" => Some(UiValue::F32(b.corner_radius)),
             _ => None,
         },
         ("button", Component::Button(b)) => match field {

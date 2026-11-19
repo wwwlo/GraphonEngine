@@ -617,6 +617,11 @@ pub struct Canvas {}
 pub struct Panel {
     #[serde(default = "default_panel_color")]
     pub color: [f32; 4],
+    /// Радиус скругления углов, px (0 — прямые углы). На эмите зажимается
+    /// до min(w, h)/2 (CSS border-radius): при пределе панель — капсула.
+    /// Углы — четверть-диски из SDF-плашки атласа, см. emit_panel.
+    #[serde(default)]
+    pub corner_radius: f32,
 }
 
 fn default_panel_color() -> [f32; 4] {
@@ -627,6 +632,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             color: default_panel_color(),
+            corner_radius: 0.0,
         }
     }
 }

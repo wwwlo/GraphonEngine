@@ -1807,6 +1807,17 @@ fn component_editor(
                 ui.label("Цвет");
                 changed |= crate::sg_blackboard::color_edit_linear(ui, &mut p.color);
             });
+            ui.horizontal(|ui| {
+                ui.label("Скругление");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut p.corner_radius)
+                            .speed(0.5)
+                            .range(0.0..=500.0)
+                            .suffix(" px"),
+                    )
+                    .changed();
+            });
         }
         graphon_ui::Component::Text(t) => {
             ui.horizontal(|ui| {
@@ -2558,6 +2569,59 @@ mod tests {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "поле «{needle}» пропало из инспектора Text (docked={docked}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// Скругление Panel (11-19): секция из двух строк (Цвет/Скругление) —
+    /// влезает в оба варианта окна. Опоры: «Скругление» (новое поле) и
+    /// «Цвет» из той же секции.
+    #[test]
+    fn ui_panel_panel_corner_radius_visible_both_variants() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            session.ui_editor_open = true;
+            session.ui_editor_docked = docked;
+            session.ui_editing = Some(String::new());
+            session.ui_panel.ensure_blank();
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::show(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let mut texts = run(&mut session, &mut world);
+            if !docked {
+                texts = run(&mut session, &mut world);
+            }
+            for needle in ["Скругление", "Цвет"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "поле «{needle}» пропало из инспектора Panel (docked={docked}): {texts:?}"
                 );
             }
         }

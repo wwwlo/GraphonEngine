@@ -583,6 +583,227 @@ fn text_layout_measures_with_real_font() {
     assert!(r.w > 0 && r.h > 0 && r.rgba.len() == (r.w * r.h * 4) as usize);
 }
 
+/// Скругление Panel: SDF-плашка четверть-диска. Поле насыщено внутри
+/// диска (у нижнего правого угла) и снаружи, переход по диагонали;
+/// паддинг продолжает поле (билиней у uv-края не цепляет соседний слот).
+#[test]
+fn corner_plate_sdf_quarter_disc() {
+    let (w, h, rgba) = crate::runtime::corner_plate_rgba();
+    assert_eq!((w, h), (68, 68));
+    assert_eq!(rgba.len(), (68 * 68 * 4) as usize);
+    let px = |x: u32, y: u32| rgba[((y * w + x) * 4) as usize];
+    // Центр диска (нижний правый угол плашки) — насыщен 255.
+    assert_eq!(px(67, 67), 255);
+    // Внешний угол (верхний левый) — пусто 0.
+    assert_eq!(px(0, 0), 0);
+    // Переход по диагонали: граница окружности проходит рядом с (20, 20).
+    let t = px(20, 20);
+    assert!((40..=180).contains(&t), "переход на диагонали: {t}");
+    assert!(px(30, 30) > 200, "ближе к центру — светлее: {}", px(30, 30));
+    assert!(px(10, 10) < 20, "дальше от центра — темнее: {}", px(10, 10));
+    // Паддинг (крайние строка/столбец) считается той же формулой: у правого
+    // края внизу поле продолжается (не мусор).
+    assert_eq!(px(67, 2), px(66, 2), "правый паддинг == поле у края");
+    assert!(px(67, 2) > 100, "у дуги в паддинге — переход, не 0");
+}
+
+/// Эмит скруглённой панели: 7 квадов (3 прямых + 4 угла-MSDF), угловой
+/// range = r/8, uv плашки зеркалится под каждый угол (плашка — угол
+/// нижний-правый), цвет единый. Плашка уходит в атлас первым bake'ом.
+#[test]
+fn panel_corner_emit_seven_quads_with_mirrored_uv() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: p
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 110, 70] }
+    components:
+      - panel: { color: [0.1, 0.2, 0.3, 0.9], corner_radius: 16.0 }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let frame = rt.bake();
+    // 3 прямых + 4 угла = 7 квадов = 28 вершин; плашка — в дельтах атласа.
+    assert_eq!(frame.verts.len(), 28, "7 квадов");
+    assert!(!frame.deltas.is_empty(), "плашка угла ушла в атлас");
+    let msdf: Vec<_> = frame.verts.iter().filter(|v| v.extra[0] > 0.5).collect();
+    let plain: Vec<_> = frame.verts.iter().filter(|v| v.extra[0] <= 0.5).collect();
+    assert_eq!(msdf.len(), 16, "4 угла × 4 вершины");
+    assert_eq!(plain.len(), 12, "3 прямых квада × 4 вершины");
+    assert!(
+        msdf.iter().all(|v| (v.extra[1] - 2.0).abs() < 1e-6),
+        "range = r/8 = 2.0"
+    );
+    assert!(
+        frame.verts.iter().all(|v| v.color == [0.1, 0.2, 0.3, 0.9]),
+        "все квады — цвет панели"
+    );
+    // Угловой квад по позиции вершины (TL у панели: x 10..26, y 10..26).
+    // Квады достаём по индексам кадра — вершины у соседних квадов
+    // совпадают по позиции (стык колонны и угла).
+    let quad_at = |x0: f32, y0: f32| -> [&crate::UiVertex; 4] {
+        for tri in frame.indices.chunks_exact(6) {
+            let b = tri[0] as usize;
+            let q = [
+                &frame.verts[b],
+                &frame.verts[b + 1],
+                &frame.verts[b + 2],
+                &frame.verts[b + 3],
+            ];
+            if q[0].pos == [x0, y0] {
+                return q;
+            }
+        }
+        panic!("квад у ({x0}, {y0}) не найден");
+    };
+    let tl = quad_at(10.0, 10.0);
+    let br = quad_at(94.0, 54.0);
+    // v0 = (x0,y0), v1 = (x1,y0), v3 = (x0,y1): норма — u растёт к v1,
+    // v растёт к v3.
+    let v0 = tl[0];
+    let v1 = tl[1];
+    let v3 = tl[3];
+    assert!(v0.uv[0] < v1.uv[0] && v0.uv[1] < v3.uv[1], "TL: uv без зеркала");
+    let b0 = br[0];
+    let b1 = br[1];
+    let b3 = br[3];
+    assert!(b0.uv[0] > b1.uv[0] && b0.uv[1] > b3.uv[1], "BR: uv зеркален");
+    // Прямые части: средняя колонна — обычный квад (угол по (26, 10)).
+    assert!(quad_at(26.0, 10.0).iter().all(|v| v.extra[0] <= 0.5));
+    // Второй bake — дельт нет (плашка в кэше слота).
+    let frame2 = rt.bake();
+    assert!(frame2.deltas.is_empty());
+}
+
+/// Радиус зажимается до min(w, h)/2 (CSS border-radius); 0 / отсутствие
+/// поля — одинарный квад как прежде.
+#[test]
+fn panel_corner_radius_clamps_and_zero_is_single_quad() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: big
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 100, 60] }
+    components:
+      - panel: { corner_radius: 500.0 }
+  - name: zero
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 100, 100, 160] }
+    components:
+      - panel: { corner_radius: 0.0 }
+  - name: plain
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 200, 100, 260] }
+    components:
+      - panel: { color: [1, 0, 0, 1] }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let frame = rt.bake();
+    // big: r=30 (кламп до 60/2) — колонна + 4 угла = 5 квадов (боковины
+    // схлопнулись: h−2r = 0); zero + plain: по одинарному кваду.
+    assert_eq!(frame.verts.len(), 20 + 4 + 4);
+    // TL угол «big» — MSDF-квад 30×30: вершины ровно (0,0),(30,0),(30,30),(0,30).
+    let tl = frame
+        .indices
+        .chunks_exact(6)
+        .map(|t| t[0] as usize)
+        .find(|&b| frame.verts[b].pos == [0.0, 0.0] && frame.verts[b].extra[0] > 0.5)
+        .map(|b| {
+            [
+                frame.verts[b].pos,
+                frame.verts[b + 1].pos,
+                frame.verts[b + 2].pos,
+                frame.verts[b + 3].pos,
+            ]
+        });
+    assert_eq!(
+        tl,
+        Some([
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 30.0],
+            [0.0, 30.0]
+        ]),
+        "TL угол big — r=30"
+    );
+}
+
+/// Сквозной CPU-растр: центр панели непрозрачен, скруглённый угол прозрачен,
+/// прямая кромка между углами непрозрачна. Паритет с GPU-путём (та же
+/// MSDF-ветка растеризатора).
+#[test]
+fn panel_corner_cpu_raster_rounds_corners() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: p
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 110, 70] }
+    components:
+      - panel: { color: [1.0, 0.0, 0.0, 1.0], corner_radius: 16.0 }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let frame = rt.bake();
+    let (w, h) = (120u32, 80u32);
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    crate::render::rasterize(
+        &frame,
+        rt.atlas().image(),
+        rt.atlas().size(),
+        &mut out,
+        [w, h],
+        crate::render::UiView::identity(),
+    );
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let o = ((y * w + x) * 4) as usize;
+        [out[o], out[o + 1], out[o + 2], out[o + 3]]
+    };
+    // Центр и кромки между углами — красные непрозрачные.
+    assert_eq!(px(60, 40), [255, 0, 0, 255], "центр");
+    assert_eq!(px(11, 40), [255, 0, 0, 255], "левая кромка между углами");
+    assert_eq!(px(60, 11), [255, 0, 0, 255], "верхняя кромка");
+    // Скруглённые уголки — прозрачные (угол квада вне диска).
+    assert_eq!(px(11, 11)[3], 0, "верхний левый угол срезан");
+    assert_eq!(px(108, 11)[3], 0, "верхний правый угол срезан");
+    assert_eq!(px(11, 68)[3], 0, "нижний левый угол срезан");
+    assert_eq!(px(108, 68)[3], 0, "нижний правый угол срезан");
+    // Дуга: пиксель на расстоянии ~r от угла внутри — красный.
+    assert!(px(24, 13)[3] > 200, "под дугой — заливка: {:?}", px(24, 13));
+}
+
+/// YAML round-trip corner_radius и property-путь panel.corner_radius.
+#[test]
+fn panel_corner_radius_roundtrip_and_property() {
+    let src = r#"
+version: 1
+elements:
+  - name: p
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 50, 50] }
+    components:
+      - panel: { corner_radius: 8.0 }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2, "YAML round-trip с corner_radius");
+    let mut rt = runtime_with_font(doc);
+    assert_eq!(
+        rt.get_property("p.panel.corner_radius").unwrap(),
+        UiValue::F32(8.0)
+    );
+    rt.set_property("p.panel.corner_radius", UiValue::F32(20.0))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("p.panel.corner_radius").unwrap(),
+        UiValue::F32(20.0)
+    );
+}
+
 /// Трекинг (letter-spacing): глиф i линии сдвинут на spacing·i, в ширину
 /// входит замыкающий интервал. Кэш различает раскладки по spacing.
 #[test]
@@ -2350,4 +2571,5 @@ elements:
     let max_u = msdf_verts.iter().fold(0.0f32, |a, v| a.max(v.uv[0]));
     assert!(max_u > min_u, "uv квада не вырожден");
 }
+
 
