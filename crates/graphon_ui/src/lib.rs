@@ -11,7 +11,10 @@
 //! 4.12 — CheckBox/Slider; волна 11-18 — ScrollView (клип-цепь + колесо),
 //! RadioButton (группы), Tabs (полоса заголовков), LayoutKind::Grid,
 //! UiDocument::duplicate_subtree (дизайнер); вторая часть волны —
-//! TextInput (каретка/Ime/редактирующие клавиши) и Dropdown (open-оверлей).
+//! TextInput (каретка/Ime/редактирующие клавиши) и Dropdown (open-оверлей);
+//! волна 11-19 — Tooltip (hover/фокус ≥ delay, поверх всех), ScrollBar
+//! (0..1: драг/клик/колесо/стрелки), RichText (цветные сегменты по
+//! байтовым смещениям кластеров), element-level путь «элемент.visible».
 
 mod atlas;
 mod batch;

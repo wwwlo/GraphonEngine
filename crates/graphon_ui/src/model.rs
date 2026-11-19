@@ -419,6 +419,17 @@ pub enum Component {
     LayoutBox(LayoutBox),
     /// Обрезает детей (и себя) по своему rect — scissor в батчах.
     ClipRect(ClipRect),
+    /// Подсказка: при hover/фокусе элемента ≥ delay_ms рисуется поверх всех
+    /// (бокс над элементом, кламп краёв экрана). Неинтерактивна.
+    Tooltip(Tooltip),
+    /// Полоса прокрутки 0..1 (самостоятельный виджет; полосы ScrollView —
+    /// внутренние). Drag/клик по треку, колесо над полосой, стрелки по
+    /// фокусу; UiEventKind::Change со значением 0..1.
+    ScrollBar(ScrollBar),
+    /// Текст с цветными сегментами: один font/size на компонент, сегменты
+    /// отличаются только цветом (shaping — единый буфер, краска глифов по
+    /// байтовым смещениям кластеров).
+    RichText(RichText),
 }
 
 impl serde::Serialize for Component {
@@ -441,6 +452,9 @@ impl serde::Serialize for Component {
             Component::NineSlice(c) => ("nine_slice", serde_yaml_ng::to_value(c)),
             Component::LayoutBox(c) => ("layout_box", serde_yaml_ng::to_value(c)),
             Component::ClipRect(c) => ("clip_rect", serde_yaml_ng::to_value(c)),
+            Component::Tooltip(c) => ("tooltip", serde_yaml_ng::to_value(c)),
+            Component::ScrollBar(c) => ("scroll_bar", serde_yaml_ng::to_value(c)),
+            Component::RichText(c) => ("rich_text", serde_yaml_ng::to_value(c)),
         };
         let value = value.map_err(serde::ser::Error::custom)?;
         let mut m = s.serialize_map(Some(1))?;
@@ -499,6 +513,15 @@ impl<'de> serde::Deserialize<'de> for Component {
                     }
                     "clip_rect" => {
                         Component::ClipRect(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "tooltip" => {
+                        Component::Tooltip(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "scroll_bar" => {
+                        Component::ScrollBar(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "rich_text" => {
+                        Component::RichText(from_value(&value).map_err(A::Error::custom)?)
                     }
                     other => {
                         return Err(A::Error::custom(format!(
@@ -1104,3 +1127,134 @@ impl Default for LayoutBox {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClipRect {}
+
+/// Подсказка элемента (волна виджетов 11-19): показывается поверх всех
+/// после `delay_ms` hover/фокуса элемента-носителя. Размер бокса — по
+/// метрикам текста + отступы; позиция — над элементом (кламп экрана).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tooltip {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_tooltip_delay")]
+    pub delay_ms: u32,
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_tooltip_size")]
+    pub size: f32,
+    #[serde(default = "default_panel_color")]
+    pub bg: [f32; 4],
+    #[serde(default = "default_white")]
+    pub text_color: [f32; 4],
+}
+
+fn default_tooltip_delay() -> u32 {
+    500
+}
+fn default_tooltip_size() -> f32 {
+    14.0
+}
+
+impl Default for Tooltip {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            delay_ms: default_tooltip_delay(),
+            font: default_font(),
+            size: default_tooltip_size(),
+            bg: default_panel_color(),
+            text_color: default_white(),
+        }
+    }
+}
+
+/// Полоса прокрутки как самостоятельный 0..1-виджет (колесо/драг/стрелки).
+/// Ручка — квадрат со стороной `thickness` (доля контента полосе без
+/// data-source неизвестна — не притворяемся; frac-ручки у внутренних полос
+/// ScrollView). Синк со ScrollView — из графов: биндинг/нодами
+/// (scroll_view.scroll_y = scrollbar.value × (контент−вид), docs/ui.md).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScrollBar {
+    #[serde(default)]
+    pub value: f32,
+    /// true — вертикальная (трек сверху вниз), false — горизонтальная.
+    #[serde(default = "default_true")]
+    pub vertical: bool,
+    /// Толщина полосы = сторона квадратной ручки, px.
+    #[serde(default = "default_scrollbar_thickness")]
+    pub thickness: f32,
+    /// Шаг колеса над полосой — доля 0..1.
+    #[serde(default = "default_scrollbar_wheel_step")]
+    pub wheel_step: f32,
+    #[serde(default = "default_bar_track")]
+    pub track: [f32; 4],
+    #[serde(default = "default_bar_handle")]
+    pub handle: [f32; 4],
+}
+
+fn default_scrollbar_thickness() -> f32 {
+    10.0
+}
+fn default_scrollbar_wheel_step() -> f32 {
+    0.1
+}
+
+impl Default for ScrollBar {
+    fn default() -> Self {
+        Self {
+            value: 0.0,
+            vertical: true,
+            thickness: default_scrollbar_thickness(),
+            wheel_step: default_scrollbar_wheel_step(),
+            track: default_bar_track(),
+            handle: default_bar_handle(),
+        }
+    }
+}
+
+/// Цветной сегмент RichText: font/size общие на компонент, сегменты
+/// отличаются только цветом.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RichSegment {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_white")]
+    pub color: [f32; 4],
+}
+
+impl Default for RichSegment {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            color: default_white(),
+        }
+    }
+}
+
+/// Многосегментный текст: единый шейпинг по склейке сегментов, глифы
+/// красятся по байтовым смещениям кластеров. wrap — как у Text (флаг
+/// хранится; max_width в рантайм пока не проводится — паритет Text).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RichText {
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default)]
+    pub segments: Vec<RichSegment>,
+    #[serde(default)]
+    pub align: TextAlign,
+    #[serde(default)]
+    pub wrap: bool,
+}
+
+impl Default for RichText {
+    fn default() -> Self {
+        Self {
+            font: default_font(),
+            size: default_text_size(),
+            segments: Vec::new(),
+            align: TextAlign::default(),
+            wrap: false,
+        }
+    }
+}

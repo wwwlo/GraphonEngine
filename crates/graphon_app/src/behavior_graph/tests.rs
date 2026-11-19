@@ -6602,3 +6602,186 @@ animations:
         "EV_UI_ANIM_EVENT дошёл до графа через шину"
     );
 }
+
+/// Волна виджетов 11-19 сквозняком: Change ScrollBar доходит до графа;
+/// ui-set-visible/ui-set-color пишут (бул/цвет через мост BgValue↔UiValue),
+/// ui-get-bool читает CheckBox через «Развилку».
+#[test]
+fn ui_wave1_widgets_and_nodes_end_to_end() {
+    let gui = r#"
+version: 1
+elements:
+  - name: sb
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 10, 160] }
+    components:
+      - scroll_bar: {}
+  - name: chk
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 200, 120, 230] }
+    components:
+      - checkbox: { text: "Вкл", checked: true }
+  - name: panel
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 260, 120, 320] }
+    components:
+      - panel: { color: [0.1, 0.1, 0.1, 1.0] }
+  - name: label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 340, 200, 370] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/wave1.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+    });
+    world.apply_ui_source_str("ui/wave1.gui", gui).unwrap();
+    world.playing = true;
+
+    // OnStart: chk.visible=false, panel.color=красный (параллельные ветки).
+    // OnUpdate: label «флаг:on»/«флаг:off» через ui-get-bool + Развилка
+    // (chk.checked тест не трогает — true; видимость на чтение не влияет).
+    let mut g = BehaviorGraph::new("wave1 UI");
+    g.nodes = vec![
+        BgNode { id: 1, pos: [0.0, 0.0], kind: "on-start".into(), params: std::collections::BTreeMap::new() },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-visible".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("chk.visible".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [160.0, 120.0],
+            kind: "constant-bool".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Bool(false),
+            )]),
+        },
+        BgNode {
+            id: 4,
+            pos: [320.0, 0.0],
+            kind: "ui-set-color".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("panel.panel.color".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 5,
+            pos: [320.0, 120.0],
+            kind: "constant-vec3".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Vec3([1.0, 0.0, 0.0]),
+            )]),
+        },
+        BgNode { id: 6, pos: [0.0, 260.0], kind: "on-update".into(), params: std::collections::BTreeMap::new() },
+        BgNode {
+            id: 7,
+            pos: [160.0, 260.0],
+            kind: "branch".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+        BgNode {
+            id: 8,
+            pos: [320.0, 260.0],
+            kind: "ui-get-bool".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("chk.checkbox.checked".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 9,
+            pos: [480.0, 260.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 10,
+            pos: [640.0, 260.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("флаг:on".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 11,
+            pos: [480.0, 380.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 12,
+            pos: [640.0, 380.0],
+            kind: "constant-str".into(),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Str("флаг:off".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![
+        e(1, 0, 2, 0),
+        e(3, 0, 2, 1),
+        e(1, 0, 4, 0),
+        e(5, 0, 4, 1),
+        e(6, 0, 7, 0),
+        e(8, 0, 7, 1),
+        e(7, 0, 9, 0),
+        e(10, 0, 9, 1),
+        e(7, 1, 11, 0),
+        e(12, 0, 11, 1),
+    ];
+    attach_graph(&mut world, obj_id, &g);
+
+    // OnStart: цвет и видимость записаны; OnUpdate: checked=true → «флаг:on».
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/panel.panel.color")),
+            Ok(graphon_ui::UiValue::Color([1.0, 0.0, 0.0, 1.0])),
+            "ui-set-color дошёл (RGB из vec3, альфа 1)"
+        );
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/chk.visible")),
+            Ok(graphon_ui::UiValue::Bool(false)),
+            "ui-set-visible записал атрибут элемента"
+        );
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/label.text.value")),
+            Ok(graphon_ui::UiValue::Str("флаг:on".into())),
+            "ui-get-bool → Развилка → ui-set-text"
+        );
+    }
+    // Скроллбар: драг вниз → значение зажато в 1.
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.on_mouse_button(0, true, 5.0, 80.0);
+        rt.on_mouse_move(5.0, 160.0);
+        rt.on_mouse_button(0, false, 5.0, 160.0);
+    }
+    {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        assert_eq!(
+            rt.get_property(&format!("#{obj_id}/sb.scroll_bar.value")),
+            Ok(graphon_ui::UiValue::F32(1.0)),
+            "drag ScrollBar зажат в конец"
+        );
+    }
+}

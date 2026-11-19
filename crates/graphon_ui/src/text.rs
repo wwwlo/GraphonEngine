@@ -16,7 +16,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Глиф раскладки: cache_key для атласа + hitbox в пикселях (y вниз,
-/// верх hitbox — baseline-отступ уже включён в y).
+/// верх hitbox — baseline-отступ уже включён в y). `color` — тинт сегмента
+/// (RichText); белый у обычного текста — цвет задаётся на эмите компонента.
 #[derive(Clone, Copy, Debug)]
 pub struct GlyphQuad {
     pub cache_key: CacheKey,
@@ -24,6 +25,7 @@ pub struct GlyphQuad {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    pub color: [f32; 4],
 }
 
 /// Результат раскладки текста.
@@ -178,6 +180,110 @@ impl CosmicFonts {
                     y,
                     w,
                     h,
+                    color: [1.0; 4],
+                });
+            }
+        }
+        out
+    }
+
+    /// Раскладка RichText: сегменты шейпятся единым буфером (переносы и
+    /// кернинг через границы сегментов честные); глиф красится цветом
+    /// сегмента по байтовому смещению кластера (`LayoutGlyph.start`).
+    /// Ключ кэша включает цвета — метрики общие, тинты разные.
+    pub fn layout_rich(
+        &mut self,
+        font: &str,
+        size: f32,
+        segments: &[(String, [f32; 4])],
+        max_width: Option<f32>,
+    ) -> Rc<TextLayout> {
+        let full: String = segments.iter().map(|(t, _)| t.as_str()).collect();
+        let mut color_key = String::with_capacity(segments.len() * 8);
+        for (_, c) in segments {
+            color_key.push_str(&format!("{:08x}", c.iter().fold(0u32, |a, v| {
+                a.rotate_left(8) ^ (v.to_bits() >> 24) as u32
+            })));
+        }
+        let key = TextCacheKey {
+            font: font.to_string(),
+            size_bits: size.to_bits(),
+            text: format!("{full}\u{1}{color_key}"),
+            wrap_bits: max_width.map_or(u32::MAX, f32::to_bits),
+        };
+        if let Some(l) = self.cache.get(&key) {
+            return l.clone();
+        }
+        // Границы сегментов в байтах склейки (для поиска цвета глифа).
+        let mut bounds: Vec<(usize, [f32; 4])> = Vec::with_capacity(segments.len());
+        let mut acc = 0usize;
+        for (t, c) in segments {
+            acc += t.len();
+            bounds.push((acc, *c));
+        }
+        let layout = Rc::new(self.layout_colored(size, &full, max_width, |start| {
+            // Сегмент = первый с границей > start (глиф начинается в нём).
+            let i = bounds.partition_point(|(b, _)| *b <= start);
+            bounds[i.min(bounds.len().saturating_sub(1))].1
+        }));
+        self.cache.insert(key, layout.clone());
+        layout
+    }
+
+    /// Общий ход раскладки: как `layout_uncached`, но с тинтом глифа из
+    /// колбэка по байтовому смещению кластера.
+    fn layout_colored(
+        &mut self,
+        size: f32,
+        text: &str,
+        max_width: Option<f32>,
+        color_of: impl Fn(usize) -> [f32; 4],
+    ) -> TextLayout {
+        if text.is_empty() || self.loaded.is_empty() {
+            return TextLayout::default();
+        }
+        let mut buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics {
+                font_size: size,
+                line_height: size * 1.25,
+            },
+        );
+        buffer.set_text(
+            text,
+            &match self.default_family.as_deref() {
+                Some(f) => Attrs::new().family(cosmic_text::Family::Name(f)),
+                None => Attrs::new(),
+            },
+            Shaping::Advanced,
+            None,
+        );
+        buffer.set_size(max_width, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+        let mut out = TextLayout::default();
+        for run in buffer.layout_runs() {
+            out.height = out.height.max(run.line_top + size * 1.25);
+            for glyph in run.glyphs.iter() {
+                let physical = glyph.physical((0.0, run.line_top), 1.0);
+                let Some(img) = self.swash.get_image(&mut self.font_system, physical.cache_key).clone()
+                else {
+                    continue;
+                };
+                if img.placement.width == 0 || img.placement.height == 0 {
+                    continue;
+                }
+                let x = physical.x as f32 + img.placement.left as f32;
+                let y = physical.y as f32 - img.placement.top as f32;
+                let w = img.placement.width as f32;
+                let h = img.placement.height as f32;
+                out.width = out.width.max(x + w);
+                out.glyphs.push(GlyphQuad {
+                    cache_key: physical.cache_key,
+                    x,
+                    y,
+                    w,
+                    h,
+                    color: color_of(glyph.start),
                 });
             }
         }

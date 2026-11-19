@@ -1825,3 +1825,259 @@ elements:
     assert!(rt.set_property("i.text_input.value", UiValue::F32(1.0)).is_err());
     assert!(rt.set_property("d.dropdown.selected", UiValue::Str("а".into())).is_err());
 }
+
+// --- Волна виджетов 11-19: Tooltip / ScrollBar / RichText -------------------
+
+/// Тултип: появляется после delay_ms hover'а, рисуется поверх (последним),
+/// клампится/переворачивается у верхнего края, скрывается при уходе hover'а.
+#[test]
+fn tooltip_shows_after_delay_and_clamps() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: top
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 4, 220, 44] }
+    components:
+      - button: { text: "Верх" }
+      - tooltip: { text: "Подсказка", delay_ms: 300 }
+  - name: mid
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [400, 300, 520, 340] }
+    components:
+      - button: { text: "Середина" }
+      - tooltip: { text: "Другая", delay_ms: 300 }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let bg = [0.08f32, 0.08, 0.10, 0.9];
+    let bg_quads = |rt: &mut UiRuntime| -> Vec<[f32; 2]> {
+        rt.bake()
+            .verts
+            .iter()
+            .filter(|v| v.color == bg)
+            .map(|v| v.pos)
+            .collect()
+    };
+    // Hover «mid»: до задержки тултипа нет.
+    rt.on_mouse_move(450.0, 320.0);
+    assert!(bg_quads(&mut rt).is_empty(), "тултип раньше задержки");
+    rt.advance_time(0.4);
+    let tips = bg_quads(&mut rt);
+    assert_eq!(tips.len(), 4, "фон тултипа — квад (4 вершины): {tips:?}");
+    // Над элементом: низ бокса выше верха кнопки.
+    assert!(
+        tips.iter().all(|p| p[1] <= 300.0),
+        "тултип над элементом: {tips:?}"
+    );
+    // Уход мыши — тултип гаснет (даже после накопленного времени).
+    rt.on_mouse_move(10.0, 10.0);
+    assert!(bg_quads(&mut rt).is_empty(), "тултип убран уходом hover'а");
+    // Hover «top» у самого верха: не влезает сверху — рисуется под элементом.
+    // Ритм кадров: bake сразу (якорь тултипа ставится, показа нет), потом
+    // время, потом bake с показом.
+    rt.on_mouse_move(150.0, 20.0);
+    assert!(bg_quads(&mut rt).is_empty(), "якорь поставлен, задержка не прошла");
+    rt.advance_time(0.4);
+    let tips = bg_quads(&mut rt);
+    assert_eq!(tips.len(), 4, "тултип у верхнего края: {tips:?}");
+    let y0 = tips.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    assert!(y0 >= 44.0, "тултип перевернулся под элемент: {tips:?}");
+}
+
+/// ScrollBar: драг/клик по треку, колесо, клавиатурный шаг, зажим 0..1,
+/// Change до графа, property-пути.
+#[test]
+fn scrollbar_drag_click_wheel_keys_and_paths() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: sb
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 110, 260] }
+    components:
+      - scroll_bar: {}
+  - name: hb
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [300, 100, 460, 110] }
+    components:
+      - scroll_bar: { vertical: false }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Клик по вертикальному треку: прыжок к позиции (y=180 середина).
+    rt.on_mouse_move(105.0, 180.0);
+    rt.on_mouse_button(0, true, 105.0, 180.0);
+    assert_eq!(
+        rt.get_property("sb.scroll_bar.value").unwrap(),
+        UiValue::F32(0.5)
+    );
+    // Драг вниз до конца; на отпускании — Change "1".
+    rt.on_mouse_move(105.0, 260.0);
+    rt.on_mouse_button(0, false, 105.0, 260.0);
+    assert_eq!(
+        rt.get_property("sb.scroll_bar.value").unwrap(),
+        UiValue::F32(1.0)
+    );
+    let ev = rt.take_events();
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Change
+        && e.path == "sb"
+        && e.value.as_deref() == Some("1")));
+    // Колесо вверх над полосой: -wheel_step (0.1).
+    assert!(rt.on_mouse_wheel(0.0, 1.0, 105.0, 200.0));
+    assert_eq!(
+        rt.get_property("sb.scroll_bar.value").unwrap(),
+        UiValue::F32(0.9)
+    );
+    // Колесо мимо полосы — не съедено.
+    assert!(!rt.on_mouse_wheel(0.0, 1.0, 600.0, 600.0));
+    // Клавиатура: Tab — фокус (первый интерактивный sb), ArrowDown x2.
+    rt.on_key(UiNavKey::Tab);
+    rt.on_key(UiNavKey::ArrowDown);
+    rt.on_key(UiNavKey::ArrowDown);
+    assert_eq!(
+        rt.get_property("sb.scroll_bar.value").unwrap(),
+        UiValue::F32(1.0),
+        "зажим сверху"
+    );
+    let ev = rt.take_events();
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("1")));
+    // Горизонтальная: стрелки Left/Right шагают.
+    rt.on_key(UiNavKey::Tab); // фокус на hb
+    rt.on_key(UiNavKey::ArrowRight);
+    assert_eq!(
+        rt.get_property("hb.scroll_bar.value").unwrap(),
+        UiValue::F32(0.1)
+    );
+    // Зажим из графа: значение вне 0..1 клампится при раскладке.
+    rt.set_property("sb.scroll_bar.value", UiValue::F32(5.0)).unwrap();
+    rt.on_mouse_move(10.0, 10.0); // дергаем ensure_layout
+    assert_eq!(
+        rt.get_property("sb.scroll_bar.value").unwrap(),
+        UiValue::F32(1.0)
+    );
+    // Промах поля — ошибка без паники.
+    assert!(rt.set_property("sb.scroll_bar.value", UiValue::Str("x".into())).is_err());
+}
+
+/// RichText: сегменты красятся разными тинтами глифов, метрики совпадают
+/// с обычным текстом склейки, serde round-trip, property-пути.
+#[test]
+fn rich_text_segments_tint_and_roundtrip() {
+    let src = r#"
+version: 1
+elements:
+  - name: r
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 0, 0] }
+    components:
+      - rich_text:
+          size: 20.0
+          segments:
+            - { text: "HP ", color: [1, 1, 1, 1] }
+            - { text: "42", color: [1, 0, 0, 1] }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2);
+    let mut rt = runtime_with_font(doc);
+    let frame = rt.bake();
+    let red: Vec<_> = frame
+        .verts
+        .iter()
+        .filter(|v| v.color[0] == 1.0 && v.color[1] == 0.0 && v.color[3] > 0.0)
+        .collect();
+    let white: Vec<_> = frame
+        .verts
+        .iter()
+        .filter(|v| v.color[0] == 1.0 && v.color[1] == 1.0 && v.color[3] > 0.0)
+        .collect();
+    assert!(!red.is_empty(), "глифы «42» красные есть");
+    assert!(!white.is_empty(), "глифы «HP » белые есть");
+    // Сегментация честная: красные глифы правее белых (порядок в склейке).
+    let white_max_x = white.iter().map(|v| v.pos[0]).fold(0.0f32, f32::max);
+    let red_min_x = red.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
+    assert!(white_max_x < red_min_x, "красное за белым: {white_max_x} vs {red_min_x}");
+    // Метрики: ширина == у plain-текста той же склейки.
+    let w_plain = {
+        let mut fonts = CosmicFonts::new();
+        fonts.add_font("default", test_font_bytes()).unwrap();
+        fonts.layout("default", 20.0, "HP 42", None).width
+    };
+    let w_rich = {
+        let mut fonts2 = CosmicFonts::new();
+        fonts2.add_font("default", test_font_bytes()).unwrap();
+        fonts2
+            .layout_rich(
+                "default",
+                20.0,
+                &[("HP ".into(), [1.0; 4]), ("42".into(), [1.0, 0.0, 0.0, 1.0])],
+                None,
+            )
+            .width
+    };
+    assert!((w_plain - w_rich).abs() < 0.5, "{w_plain} vs {w_rich}");
+    // Property-пути.
+    rt.set_property("r.rich_text.size", UiValue::F32(30.0)).unwrap();
+    assert_eq!(
+        rt.get_property("r.rich_text.size").unwrap(),
+        UiValue::F32(30.0)
+    );
+    // Пустой RichText — без паники и глифов.
+    let doc_empty: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: e
+    components:
+      - rich_text: {}
+"#,
+    )
+    .unwrap();
+    let mut rt_empty = runtime_with_font(doc_empty);
+    let _ = rt_empty.bake();
+}
+
+/// Tooltip/ScrollBar property-пути: set/get симметричны, тип не тот — ошибка.
+#[test]
+fn wave1_property_paths_roundtrip() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: b
+    components:
+      - button: { text: "X" }
+      - tooltip: { text: "t", delay_ms: 200 }
+      - scroll_bar: { value: 0.3 }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.set_property("b.tooltip.text", UiValue::Str("новая".into()))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("b.tooltip.text").unwrap(),
+        UiValue::Str("новая".into())
+    );
+    rt.set_property("b.tooltip.delay_ms", UiValue::F32(900.0))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("b.tooltip.delay_ms").unwrap(),
+        UiValue::F32(900.0)
+    );
+    rt.set_property("b.scroll_bar.track", UiValue::Color([0.1, 0.2, 0.3, 1.0]))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("b.scroll_bar.track").unwrap(),
+        UiValue::Color([0.1, 0.2, 0.3, 1.0])
+    );
+    // delay_ms из графа отрицательным не бывает.
+    rt.set_property("b.tooltip.delay_ms", UiValue::F32(-5.0)).unwrap();
+    assert_eq!(
+        rt.get_property("b.tooltip.delay_ms").unwrap(),
+        UiValue::F32(0.0)
+    );
+}

@@ -13,10 +13,10 @@ use std::sync::Arc;
 #[test]
 fn registry_core_plus_domain_count() {
     // Ядро 102 (64 generic+поток, 11 мир-чтений + entity-var, 4 звук,
-    // 21 анимация, RunGraph, set-entity-var, load-scene Б6) + домен app 15
-    // (8 боевых + MoveTo + 6 UI: set/get текст/число, play/stop анимации —
-    // Этап 4.3).
-    assert_eq!(bg_registry().all().count(), 121, "состав реестра app");
+    // 21 анимация, RunGraph, set-entity-var, load-scene Б6) + домен app 18
+    // (8 боевых + MoveTo + 9 UI: set/get текст/число/флаг, set видимость/
+    // цвет, play/stop анимации — Этап 4.3, волна виджетов 11-19).
+    assert_eq!(bg_registry().all().count(), 124, "состав реестра app");
 }
 
 /// Компиляция на ПОЛНОМ реестре app (ядро + домен): боевые/навигационные

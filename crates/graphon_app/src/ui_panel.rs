@@ -1465,6 +1465,9 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::NineSlice(_) => "NineSlice",
         graphon_ui::Component::LayoutBox(_) => "LayoutBox",
         graphon_ui::Component::ClipRect(_) => "ClipRect",
+        graphon_ui::Component::Tooltip(_) => "Tooltip",
+        graphon_ui::Component::ScrollBar(_) => "ScrollBar",
+        graphon_ui::Component::RichText(_) => "RichText",
     }
 }
 
@@ -1540,6 +1543,15 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
     }
     if !has(|c| matches!(c, graphon_ui::Component::ClipRect(_))) {
         out.push(("ClipRect", graphon_ui::Component::ClipRect(graphon_ui::ClipRect {})));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::Tooltip(_))) {
+        out.push(("Tooltip", graphon_ui::Component::Tooltip(graphon_ui::Tooltip::default())));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::ScrollBar(_))) {
+        out.push(("ScrollBar", graphon_ui::Component::ScrollBar(graphon_ui::ScrollBar::default())));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::RichText(_))) {
+        out.push(("RichText", graphon_ui::Component::RichText(graphon_ui::RichText::default())));
     }
     out
 }
@@ -1965,6 +1977,108 @@ fn component_editor(
                 changed |= ui.add(egui::DragValue::new(&mut lb.spacing).speed(0.5)).changed();
             });
         }
+        graphon_ui::Component::Tooltip(t) => {
+            ui.horizontal(|ui| {
+                ui.label("Текст");
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut t.text).desired_width(f32::INFINITY))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Задержка, мс");
+                let mut d = t.delay_ms as i64;
+                if ui
+                    .add(egui::DragValue::new(&mut d).speed(10).range(0..=10000))
+                    .changed()
+                {
+                    t.delay_ms = d.max(0) as u32;
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Кегль");
+                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+            });
+            for (label, c) in [("Фон", &mut t.bg), ("Текст", &mut t.text_color)] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+            ui.weak("показ: hover/фокус элемента дольше задержки");
+        }
+        graphon_ui::Component::ScrollBar(sb) => {
+            ui.horizontal(|ui| {
+                ui.label("Значение");
+                changed |= ui.add(egui::Slider::new(&mut sb.value, 0.0..=1.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut sb.vertical, "Вертикальная").changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Толщина");
+                changed |= ui.add(egui::DragValue::new(&mut sb.thickness).speed(0.2).range(2.0..=64.0)).changed();
+                ui.label("Шаг колеса");
+                changed |= ui.add(egui::DragValue::new(&mut sb.wheel_step).speed(0.01).range(0.01..=0.5)).changed();
+            });
+            for (label, c) in [("Трек", &mut sb.track), ("Ручка", &mut sb.handle)] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                });
+            }
+            ui.weak("0..1: драг/клик, колесо, стрелки; Change до графа");
+        }
+        graphon_ui::Component::RichText(t) => {
+            // Сегменты — по строке: «текст» + цвет. Список на своих строках
+            // (узкая боковая колонка — ловушка №13 egui-layout-guard).
+            let mut kill = None;
+            let mut seg_changed = false;
+            for (si, seg) in t.segments.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}.", si + 1));
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(&mut seg.text).desired_width(f32::INFINITY))
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("    Цвет");
+                    seg_changed |= crate::sg_blackboard::color_edit_linear(ui, &mut seg.color);
+                    if si > 0 && ui.small_button("✕").clicked() {
+                        kill = Some(si);
+                    }
+                });
+            }
+            changed |= seg_changed;
+            if let Some(si) = kill {
+                t.segments.remove(si);
+                changed = true;
+            }
+            if ui.small_button("＋ сегмент").clicked() {
+                t.segments.push(graphon_ui::RichSegment::default());
+                changed = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Кегль");
+                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Выравнивание");
+                egui::ComboBox::from_id_salt(("ui_rich_align", ci))
+                    .selected_text(format!("{:?}", t.align))
+                    .show_ui(ui, |ui| {
+                        for a in [
+                            graphon_ui::TextAlign::Left,
+                            graphon_ui::TextAlign::Center,
+                            graphon_ui::TextAlign::Right,
+                        ] {
+                            if ui.selectable_value(&mut t.align, a, format!("{a:?}")).changed() {
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+        }
         graphon_ui::Component::Canvas(_) | graphon_ui::Component::ClipRect(_) => {
             ui.weak("параметров нет");
         }
@@ -2264,6 +2378,101 @@ mod tests {
                 texts.iter().any(|t| t.contains(needle)),
                 "подпись «{needle}» пропала из кадра волны 3 (сингл): {texts:?}"
             );
+        }
+    }
+
+    /// Волна виджетов 11-19: редакторы Tooltip/ScrollBar/RichText в
+    /// инспекторе. Оба варианта окна (док и плавающее) — правило из скилла
+    /// egui-layout-guard; сегмент RichText проверяет кнопку добавления.
+    #[test]
+    fn ui_panel_wave1_widget_editors_visible() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            session.ui_editor_open = true;
+            session.ui_editor_docked = docked;
+            session.ui_editing = Some(String::new());
+            session.ui_panel.ensure_blank();
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Button);
+            {
+                let rt = session.ui_panel.runtime.as_mut().unwrap();
+                let sel = session.ui_panel.selected[0].clone();
+                let idx = rt.doc().find(&sel).unwrap();
+                rt.doc_mut().elements[idx].components.extend([
+                    graphon_ui::Component::Tooltip(graphon_ui::Tooltip {
+                        text: "подсказка".into(),
+                        ..Default::default()
+                    }),
+                    graphon_ui::Component::ScrollBar(graphon_ui::ScrollBar::default()),
+                    graphon_ui::Component::RichText(graphon_ui::RichText {
+                        segments: vec![graphon_ui::RichSegment {
+                            text: "сег".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                ]);
+                rt.invalidate();
+            }
+            if !docked {
+                session.float_rects.insert(
+                    format!("{} — {}", crate::editor::WIN_UI, "новый"),
+                    [8.0, 8.0, 1100.0, 1400.0],
+                );
+            }
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1400.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::show(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            // Плавающее окно: первый прогон — sizing-пасс, берём второй.
+            let mut texts = run(&mut session, &mut world);
+            if !docked {
+                texts = run(&mut session, &mut world);
+            }
+            // Док-панель обрезает хвост инспектора валиком скролла (ловушка
+            // egui-layout-guard) — в доке опоры только из начала списка,
+            // полную длину проверяет высокий плавающий вариант (прецедент
+            // wave3_sections_visible).
+            let needles: &[&str] = if docked {
+                &["Button", "Подпись"]
+            } else {
+                &[
+                    "Tooltip",      // заголовок секции
+                    "Задержка",     // поле тултипа
+                    "ScrollBar",    // заголовок секции
+                    "Вертикальная", // ориентация полосы
+                    "RichText",     // заголовок секции
+                    "＋ сегмент",   // добавление сегмента
+                ]
+            };
+            for needle in needles {
+                assert!(
+                    texts.iter().any(|t| t.contains(*needle)),
+                    "поле «{needle}» пропало из инспектора (волна 11-19, docked={docked}): {texts:?}"
+                );
+            }
         }
     }
 }

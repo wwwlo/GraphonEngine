@@ -103,6 +103,12 @@ pub struct UiRuntime {
     /// ввод, анимации, invalidate) ставят; bake сбрасывает. Пасс при
     /// changed=false пропускает upload и Clear.
     dirty: bool,
+    /// Tooltip (волна виджетов): (элемент, момент смены hover/фокуса на
+    /// него) — показ после Tooltip::delay_ms игрового времени (time).
+    tip: Option<(usize, f32)>,
+    /// Тултип нарисован в прошлом кадре: переход видимости ставит dirty
+    /// (иначе damage-skip пропустит кадр его появления/гасения).
+    tip_visible: bool,
 }
 
 struct ActiveAnim {
@@ -132,6 +138,8 @@ impl UiRuntime {
             active_anims: Vec::new(),
             warned: HashMap::new(),
             dirty: true,
+            tip: None,
+            tip_visible: false,
         }
     }
 
@@ -203,7 +211,7 @@ impl UiRuntime {
         self.pointer = [x, y];
         self.ensure_layout();
         if let Some(i) = self.drag {
-            self.slider_drag_to(i, x);
+            self.drag_to(i, x, y);
         }
         let hit = self.hit([x, y]);
         if hit != self.hover {
@@ -261,18 +269,25 @@ impl UiRuntime {
                     self.dirty = true;
                 }
             }
-            // Slider захватывает drag: value следует за указателем уже
-            // с нажатия (клик по треку прыгает к курсору).
+            // Slider/ScrollBar захватывают drag: value следует за указателем
+            // уже с нажатия (клик по треку прыгает к курсору).
             if let Some(i) = self.pressed {
-                if has_slider(&self.doc.elements[i]) {
+                if has_slider(&self.doc.elements[i]) || has_scrollbar(&self.doc.elements[i]) {
                     self.drag = Some(i);
-                    self.slider_drag_to(i, x);
+                    self.drag_to(i, x, y);
                 }
             }
         } else {
             if let Some(i) = self.drag.take() {
-                self.slider_drag_to(i, x);
+                self.drag_to(i, x, y);
                 if let Some(v) = slider_value_string(&self.doc.elements[i]) {
+                    self.events.push(UiEvent {
+                        kind: UiEventKind::Change,
+                        path: self.doc.elements[i].name.clone(),
+                        value: Some(v),
+                    });
+                }
+                if let Some(v) = scrollbar_value_string(&self.doc.elements[i]) {
                     self.events.push(UiEvent {
                         kind: UiEventKind::Change,
                         path: self.doc.elements[i].name.clone(),
@@ -631,6 +646,15 @@ impl UiRuntime {
         true
     }
 
+    /// Drag активного ползунка: Slider шагает по x, ScrollBar — по своей оси.
+    fn drag_to(&mut self, i: usize, x: f32, y: f32) {
+        if has_scrollbar(&self.doc.elements[i]) {
+            self.scrollbar_drag_to(i, x, y);
+        } else {
+            self.slider_drag_to(i, x);
+        }
+    }
+
     /// Slider под указателем: value из x с зажимом и квантом step.
     fn slider_drag_to(&mut self, i: usize, x: f32) {
         let rect = match self.laid.as_ref().and_then(|l| l.rects.get(i)) {
@@ -646,6 +670,28 @@ impl UiRuntime {
                     0.0
                 };
                 s.value = slider_quantize(s, s.min + t * (s.max - s.min));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// ScrollBar под указателем: value из позиции по оси полосы (0..1).
+    fn scrollbar_drag_to(&mut self, i: usize, x: f32, y: f32) {
+        let rect = match self.laid.as_ref().and_then(|l| l.rects.get(i)) {
+            Some(l) => l.rect,
+            None => return,
+        };
+        let el = &mut self.doc.elements[i];
+        for c in el.components.iter_mut() {
+            if let Component::ScrollBar(sb) = c {
+                let t = if sb.vertical {
+                    if rect.h > 0.0 { ((y - rect.y) / rect.h).clamp(0.0, 1.0) } else { 0.0 }
+                } else if rect.w > 0.0 {
+                    ((x - rect.x) / rect.w).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                sb.value = t;
             }
         }
         self.dirty = true;
@@ -672,6 +718,37 @@ impl UiRuntime {
         }
         if done {
             if let Some(v) = slider_value_string(&self.doc.elements[i]) {
+                self.events.push(UiEvent {
+                    kind: UiEventKind::Change,
+                    path: self.doc.elements[i].name.clone(),
+                    value: Some(v),
+                });
+            }
+            self.dirty = true;
+        }
+        done
+    }
+
+    /// Стрелки по сфокусированной ScrollBar: шаг 0.1 с Change; шагает только
+    /// полоса своей ориентации (vertical — Up/Down, иначе — Left/Right).
+    /// true — съедено.
+    fn nudge_focused_scrollbar(&mut self, dir: f32, vertical: bool) -> bool {
+        let Some(i) = self.focus else {
+            return false;
+        };
+        let el = &mut self.doc.elements[i];
+        let mut done = false;
+        for c in el.components.iter_mut() {
+            if let Component::ScrollBar(sb) = c {
+                if sb.vertical != vertical {
+                    continue;
+                }
+                sb.value = (sb.value + dir * 0.1).clamp(0.0, 1.0);
+                done = true;
+            }
+        }
+        if done {
+            if let Some(v) = scrollbar_value_string(&self.doc.elements[i]) {
                 self.events.push(UiEvent {
                     kind: UiEventKind::Change,
                     path: self.doc.elements[i].name.clone(),
@@ -727,26 +804,33 @@ impl UiRuntime {
                 true
             }
             UiNavKey::ArrowDown => {
-                // Dropdown под фокусом: стрелка двигает выбор, не фокус.
-                if !self.step_focused_dropdown(key) {
+                // Dropdown под фокусом: стрелка двигает выбор, не фокус;
+                // вертикальная ScrollBar — шагает значение.
+                if !self.step_focused_dropdown(key) && !self.nudge_focused_scrollbar(1.0, true) {
                     self.move_focus(1);
                 }
                 true
             }
             UiNavKey::ArrowUp => {
-                if !self.step_focused_dropdown(key) {
+                if !self.step_focused_dropdown(key) && !self.nudge_focused_scrollbar(-1.0, true) {
                     self.move_focus(-1);
                 }
                 true
             }
             UiNavKey::ArrowRight => {
-                if !self.nudge_focused_slider(1.0) && !self.step_focused_tabs(1) {
+                if !self.nudge_focused_slider(1.0)
+                    && !self.step_focused_tabs(1)
+                    && !self.nudge_focused_scrollbar(1.0, false)
+                {
                     self.move_focus(1);
                 }
                 true
             }
             UiNavKey::ArrowLeft => {
-                if !self.nudge_focused_slider(-1.0) && !self.step_focused_tabs(-1) {
+                if !self.nudge_focused_slider(-1.0)
+                    && !self.step_focused_tabs(-1)
+                    && !self.nudge_focused_scrollbar(-1.0, false)
+                {
                     self.move_focus(-1);
                 }
                 true
@@ -1012,9 +1096,36 @@ impl UiRuntime {
     }
 
     /// Установить свойство: путь "элемент.компонент.поле"
-    /// (например "health.text.value", "bar.progress_bar.value").
+    /// (например "health.text.value", "bar.progress_bar.value") или
+    /// "элемент.visible" — атрибут элемента (нода ui-set-visible).
     pub fn set_property(&mut self, path: &str, value: UiValue) -> Result<(), String> {
-        let (elem, comp, field) = split_prop(path)?;
+        // Двухчастный путь — атрибут элемента, не компонент.
+        let mut it = path.splitn(3, '.');
+        let elem = it.next().unwrap_or("");
+        let tail = it.next().unwrap_or("");
+        let rest = it.next();
+        if rest.is_none() {
+            if elem.is_empty() || tail.is_empty() {
+                return Err(format!("'{path}': жду 'элемент.visible' или 'элемент.компонент.поле'"));
+            }
+            let idx = self
+                .doc
+                .find(elem)
+                .ok_or_else(|| format!("элемент '{elem}' не найден"))?;
+            if tail != "visible" {
+                return Err(format!(
+                    "'{path}': поле элемента '{tail}' не найдено (есть 'visible')"
+                ));
+            }
+            match value {
+                UiValue::Bool(v) => self.doc.elements[idx].visible = v,
+                _ => return Err(format!("'{path}': visible — булево")),
+            }
+            self.laid = None;
+            self.dirty = true;
+            return Ok(());
+        }
+        let (elem, comp, field) = (elem, tail, rest.unwrap());
         let idx = self
             .doc
             .find(elem)
@@ -1037,9 +1148,26 @@ impl UiRuntime {
         Ok(())
     }
 
-    /// Прочитать свойство (путь — как в set_property).
+    /// Прочитать свойство (путь — как в set_property; «элемент.visible»
+    /// тоже работает).
     pub fn get_property(&self, path: &str) -> Result<UiValue, String> {
-        let (elem, comp, field) = split_prop(path)?;
+        let mut it = path.splitn(3, '.');
+        let elem = it.next().unwrap_or("");
+        let tail = it.next().unwrap_or("");
+        let rest = it.next();
+        if rest.is_none() {
+            let idx = self
+                .doc
+                .find(elem)
+                .ok_or_else(|| format!("элемент '{elem}' не найден"))?;
+            if tail == "visible" {
+                return Ok(UiValue::Bool(self.doc.elements[idx].visible));
+            }
+            return Err(format!(
+                "'{path}': поле элемента '{tail}' не найдено (есть 'visible')"
+            ));
+        }
+        let (elem, comp, field) = (elem, tail, rest.unwrap());
         let idx = self
             .doc
             .find(elem)
@@ -1100,11 +1228,91 @@ impl UiRuntime {
         }
         let roots = laid.roots.clone();
         walk(self, &mut builder, &roots, None, white);
+        self.emit_tooltip(&mut builder, white);
 
         let deltas = self.atlas.take_deltas();
         let mut frame = builder.build(deltas);
         frame.changed = std::mem::replace(&mut self.dirty, false);
         frame
+    }
+
+    /// Тултип (волна виджетов): hover/фокус элемента с компонентом Tooltip
+    /// дольше delay_ms → бокс поверх всех. Позиция — над элементом, кламп
+    /// экрана; не влезает сверху — под элемент. Часы — self.time (хост
+    /// гоняет advance_time; без хода времени тултип не появляется).
+    fn emit_tooltip(&mut self, builder: &mut BatchBuilder, white: [f32; 4]) {
+        // Кандидат: hover, иначе фокус; только с непустым Tooltip.
+        let cand = self.hover.or(self.focus).filter(|&i| {
+            self.doc.elements[i]
+                .components
+                .iter()
+                .any(|c| matches!(c, Component::Tooltip(t) if !t.text.is_empty()))
+        });
+        match (cand, self.tip) {
+            (Some(i), Some((ti, _))) if ti == i => {}
+            (Some(i), _) => self.tip = Some((i, self.time)),
+            (None, _) => self.tip = None,
+        }
+        let Some((i, since)) = self.tip else {
+            if self.tip_visible {
+                self.tip_visible = false;
+                self.dirty = true;
+            }
+            return;
+        };
+        let tip = match self.doc.elements[i]
+            .components
+            .iter()
+            .find_map(|c| match c {
+                Component::Tooltip(t) => Some(t.clone()),
+                _ => None,
+            }) {
+            Some(t) => t,
+            None => {
+                self.tip = None;
+                return;
+            }
+        };
+        if (self.time - since) * 1000.0 < tip.delay_ms.max(1) as f32 {
+            if self.tip_visible {
+                self.tip_visible = false;
+                self.dirty = true;
+            }
+            return;
+        }
+        if !self.tip_visible {
+            self.tip_visible = true;
+            self.dirty = true;
+        }
+        let Some(l) = self.laid.as_ref().and_then(|l| l.rects.get(i)) else {
+            return;
+        };
+        let anchor = l.rect;
+        const PAD: f32 = 8.0;
+        const GAP: f32 = 6.0;
+        let layout = self.fonts.layout(&tip.font, tip.size, &tip.text, None);
+        let bw = layout.width + PAD * 2.0;
+        let bh = layout.height + PAD * 2.0;
+        let bx = (anchor.x + anchor.w * 0.5 - bw * 0.5).clamp(0.0, (self.vp[0] - bw).max(0.0));
+        let mut by = anchor.y - bh - GAP;
+        if by < 0.0 {
+            by = (anchor.y + anchor.h + GAP).min((self.vp[1] - bh).max(0.0));
+        }
+        let clip = Some(UiRect { x: 0.0, y: 0.0, w: self.vp[0], h: self.vp[1] });
+        builder.push(
+            UiRect { x: bx, y: by, w: bw, h: bh },
+            white,
+            tip.bg,
+            clip,
+        );
+        emit_glyphs(
+            self,
+            builder,
+            &layout,
+            [bx + PAD, by + PAD],
+            tip.text_color,
+            clip,
+        );
     }
 
     // ─── внутреннее ────────────────────────────────────────────────────────
@@ -1164,6 +1372,25 @@ impl UiRuntime {
                         size[0] = size[0].max(160.0);
                         size[1] = size[1].max(s.handle_size);
                     }
+                    // Точечная ScrollBar — дефолтная длина трека, толщина по
+                    // своей оси.
+                    Component::ScrollBar(sb) => {
+                        if sb.vertical {
+                            size[0] = size[0].max(sb.thickness);
+                            size[1] = size[1].max(160.0);
+                        } else {
+                            size[0] = size[0].max(160.0);
+                            size[1] = size[1].max(sb.thickness);
+                        }
+                    }
+                    // RichText меряется по склейке сегментов (метрики общие).
+                    Component::RichText(rt) => {
+                        let joined: String =
+                            rt.segments.iter().map(|s| s.text.as_str()).collect();
+                        let l = fonts.layout(&rt.font, rt.size, &joined, None);
+                        size[0] = size[0].max(l.width);
+                        size[1] = size[1].max(l.height);
+                    }
                     // Точечные картинки меряются в натуральный размер слота
                     // (пока app не загрузил файл — [0,0], раскладка уходит в
                     // stretch-фолбэк, как у прочих неизмеримых).
@@ -1213,6 +1440,13 @@ impl UiRuntime {
                     Component::Dropdown(d) => {
                         if !d.options.is_empty() && d.selected >= d.options.len() {
                             d.selected = d.options.len() - 1;
+                            relayout = true;
+                        }
+                    }
+                    Component::ScrollBar(sb) => {
+                        let v = sb.value.clamp(0.0, 1.0);
+                        if v != sb.value {
+                            sb.value = v;
                             relayout = true;
                         }
                     }
@@ -1291,30 +1525,79 @@ impl UiRuntime {
     }
 
     /// Колесо мыши: скроллит ближайший ScrollView под точкой (зажим по
-    /// контенту из раскладки). Возвращает true, если колесо съедено зоной.
+    /// контенту из раскладки); иначе — шагает ScrollBar под точкой.
+    /// Возвращает true, если колесо съедено.
     pub fn on_mouse_wheel(&mut self, dx: f32, dy: f32, x: f32, y: f32) -> bool {
         self.ensure_layout();
-        let Some(i) = self.scroll_hit([x, y]) else {
+        let Some(i) = self.scroll_hit([x, y]).or_else(|| self.scrollbar_hit([x, y])) else {
             return false;
         };
-        let laid = self.laid.as_ref().expect("ensure_layout выше");
-        let view = laid.rects[i].rect;
-        let content = laid.rects[i].content;
-        let max_x = (content[0] - view.w).max(0.0);
-        let max_y = (content[1] - view.h).max(0.0);
+        // ScrollView: скролл контента с зажимом.
+        if self.doc.elements[i]
+            .components
+            .iter()
+            .any(|c| matches!(c, Component::ScrollView(_)))
+        {
+            let laid = self.laid.as_ref().expect("ensure_layout выше");
+            let view = laid.rects[i].rect;
+            let content = laid.rects[i].content;
+            let max_x = (content[0] - view.w).max(0.0);
+            let max_y = (content[1] - view.h).max(0.0);
+            let el = &mut self.doc.elements[i];
+            let Some(Component::ScrollView(sv)) = el
+                .components
+                .iter_mut()
+                .find(|c| matches!(c, Component::ScrollView(_)))
+            else {
+                return false;
+            };
+            sv.scroll_x = (sv.scroll_x + dx * sv.wheel_step).clamp(0.0, max_x);
+            sv.scroll_y = (sv.scroll_y - dy * sv.wheel_step).clamp(0.0, max_y);
+            self.laid = None;
+            self.dirty = true;
+            return true;
+        }
+        // ScrollBar: шаг wheel_step доли 0..1 по своей оси.
         let el = &mut self.doc.elements[i];
-        let Some(Component::ScrollView(sv)) = el
+        let Some(Component::ScrollBar(sb)) = el
             .components
             .iter_mut()
-            .find(|c| matches!(c, Component::ScrollView(_)))
+            .find(|c| matches!(c, Component::ScrollBar(_)))
         else {
             return false;
         };
-        sv.scroll_x = (sv.scroll_x + dx * sv.wheel_step).clamp(0.0, max_x);
-        sv.scroll_y = (sv.scroll_y - dy * sv.wheel_step).clamp(0.0, max_y);
-        self.laid = None;
+        let d = if sb.vertical { -dy } else { dx };
+        sb.value = (sb.value + d * sb.wheel_step.max(0.0)).clamp(0.0, 1.0);
+        let path = el.name.clone();
+        self.events.push(UiEvent {
+            kind: UiEventKind::Change,
+            path,
+            value: Some(format!("{}", sb.value)),
+        });
         self.dirty = true;
         true
+    }
+
+    /// Верхняя ScrollBar под точкой (фолбэк колеса) — с учётом clip-цепи.
+    fn scrollbar_hit(&self, p: [f32; 2]) -> Option<usize> {
+        let laid = self.laid.as_ref()?;
+        for (i, e) in self.doc.elements.iter().enumerate().rev() {
+            if !e.visible
+                || !e
+                    .components
+                    .iter()
+                    .any(|c| matches!(c, Component::ScrollBar(_)))
+            {
+                continue;
+            }
+            if !laid.rects[i].rect.contains(p) {
+                continue;
+            }
+            if self.clip_chain_allows(laid, i, p) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     /// Точка внутри rect'ов всех ClipRect-предков?
@@ -1369,6 +1652,7 @@ fn is_interactive(e: &UiElement) -> bool {
                 | Component::CheckBox(_)
                 | Component::RadioButton(_)
                 | Component::Slider(_)
+                | Component::ScrollBar(_)
                 | Component::Tabs(_)
                 | Component::TextInput(_)
                 | Component::Dropdown(_)
@@ -1380,6 +1664,12 @@ fn has_slider(e: &UiElement) -> bool {
     e.components
         .iter()
         .any(|c| matches!(c, Component::Slider(_)))
+}
+
+fn has_scrollbar(e: &UiElement) -> bool {
+    e.components
+        .iter()
+        .any(|c| matches!(c, Component::ScrollBar(_)))
 }
 
 /// Горизонтальный отступ текста TextInput от краёв поля, px.
@@ -1444,6 +1734,14 @@ fn slider_quantize(s: &Slider, v: f32) -> f32 {
 fn slider_value_string(e: &UiElement) -> Option<String> {
     e.components.iter().find_map(|c| match c {
         Component::Slider(s) => Some(format!("{}", s.value)),
+        _ => None,
+    })
+}
+
+/// Текущее value ScrollBar'а элементом — строкой для Change.
+fn scrollbar_value_string(e: &UiElement) -> Option<String> {
+    e.components.iter().find_map(|c| match c {
+        Component::ScrollBar(s) => Some(format!("{}", s.value)),
         _ => None,
     })
 }
@@ -1654,6 +1952,38 @@ fn emit_component(
                 s.handle,
                 clip,
             );
+        }
+        Component::ScrollBar(sb) => {
+            // Трек на всю полосу; ручка — квадрат thickness, позиция по
+            // value вдоль оси.
+            let v = sb.value.clamp(0.0, 1.0);
+            if sb.vertical {
+                let th = sb.thickness.min(rect.w);
+                let tx = rect.x + (rect.w - th) * 0.5;
+                let track = UiRect { x: tx, y: rect.y, w: th, h: rect.h };
+                builder.push(track, white, sb.track, clip);
+                let grip = th.max(1.0);
+                let gy = rect.y + (rect.h - grip) * v;
+                builder.push(
+                    UiRect { x: tx, y: gy, w: th, h: grip },
+                    white,
+                    sb.handle,
+                    clip,
+                );
+            } else {
+                let th = sb.thickness.min(rect.h);
+                let ty = rect.y + (rect.h - th) * 0.5;
+                let track = UiRect { x: rect.x, y: ty, w: rect.w, h: th };
+                builder.push(track, white, sb.track, clip);
+                let grip = th.max(1.0);
+                let gx = rect.x + (rect.w - grip) * v;
+                builder.push(
+                    UiRect { x: gx, y: ty, w: grip, h: th },
+                    white,
+                    sb.handle,
+                    clip,
+                );
+            }
         }
         Component::RadioButton(r) => {
             // Бокс — слева по центру; при checked — точка внутри.
@@ -1924,6 +2254,24 @@ fn emit_component(
             };
             emit_glyphs(rt, builder, &layout, [dx, rect.y], t.color, clip);
         }
+        Component::RichText(t) => {
+            if t.segments.is_empty() {
+                return;
+            }
+            let segs: Vec<(String, [f32; 4])> = t
+                .segments
+                .iter()
+                .map(|s| (s.text.clone(), s.color))
+                .collect();
+            let layout = rt.fonts.layout_rich(&t.font, t.size, &segs, None);
+            let dx = match t.align {
+                TextAlign::Left => rect.x,
+                TextAlign::Center => rect.x + (rect.w - layout.width) * 0.5,
+                TextAlign::Right => rect.x + rect.w - layout.width,
+            };
+            // Тинт — белый: цвет глифа несёт сегмент.
+            emit_glyphs(rt, builder, &layout, [dx, rect.y], [1.0; 4], clip);
+        }
         Component::Image(img) => {
             if img.texture.is_empty() {
                 return;
@@ -1956,7 +2304,10 @@ fn emit_component(
             };
             emit_nine_slice(rt, builder, rect, slot, ns, clip);
         }
-        Component::Canvas(_) | Component::LayoutBox(_) | Component::ClipRect(_) => {}
+        Component::Canvas(_)
+        | Component::LayoutBox(_)
+        | Component::ClipRect(_)
+        | Component::Tooltip(_) => {}
     }
 }
 
@@ -2085,6 +2436,14 @@ fn emit_glyphs(
             rt.warn_once("glyph-atlas-full", "UI-атлас переполнен");
             continue;
         };
+        // Итоговый тинт = цвет компонента × цвет сегмента (RichText; у
+        // обычного текста сегмент — белый).
+        let c = [
+            color[0] * g.color[0],
+            color[1] * g.color[1],
+            color[2] * g.color[2],
+            color[3] * g.color[3],
+        ];
         builder.push(
             UiRect {
                 x: offset[0] + g.x,
@@ -2093,26 +2452,13 @@ fn emit_glyphs(
                 h: g.h,
             },
             uv,
-            color,
+            c,
             clip,
         );
     }
 }
 
 // ─── свойства ───────────────────────────────────────────────────────────────
-
-fn split_prop(path: &str) -> Result<(&str, &str, &str), String> {
-    let mut parts = path.splitn(3, '.');
-    let elem = parts.next().unwrap_or("");
-    let comp = parts.next().unwrap_or("");
-    let field = parts.next().unwrap_or("");
-    if elem.is_empty() || comp.is_empty() || field.is_empty() {
-        return Err(format!(
-            "'{path}': жду путь вида 'элемент.компонент.поле'"
-        ));
-    }
-    Ok((elem, comp, field))
-}
 
 fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiValue) -> bool {
     macro_rules! f32_field {
@@ -2293,6 +2639,32 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
         ("nine_slice", Component::NineSlice(b)) => field!(b, {
             "color" => color_field!(&mut b.color),
         }),
+        ("tooltip", Component::Tooltip(b)) => field!(b, {
+            "text" => str_field!(&mut b.text),
+            "delay_ms" => match value {
+                UiValue::F32(v) => {
+                    b.delay_ms = (*v).max(0.0) as u32;
+                    return true;
+                }
+                _ => return false,
+            },
+            "size" => f32_field!(&mut b.size),
+            "font" => str_field!(&mut b.font),
+            "bg" => color_field!(&mut b.bg),
+            "text_color" => color_field!(&mut b.text_color),
+        }),
+        ("scroll_bar", Component::ScrollBar(b)) => field!(b, {
+            "value" => f32_field!(&mut b.value),
+            "vertical" => bool_field!(&mut b.vertical),
+            "thickness" => f32_field!(&mut b.thickness),
+            "wheel_step" => f32_field!(&mut b.wheel_step),
+            "track" => color_field!(&mut b.track),
+            "handle" => color_field!(&mut b.handle),
+        }),
+        ("rich_text", Component::RichText(b)) => field!(b, {
+            "size" => f32_field!(&mut b.size),
+            "font" => str_field!(&mut b.font),
+        }),
         _ => false,
     }
 }
@@ -2413,6 +2785,29 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
         },
         ("nine_slice", Component::NineSlice(b)) => match field {
             "color" => Some(UiValue::Color(b.color)),
+            _ => None,
+        },
+        ("tooltip", Component::Tooltip(b)) => match field {
+            "text" => Some(UiValue::Str(b.text.clone())),
+            "delay_ms" => Some(UiValue::F32(b.delay_ms as f32)),
+            "size" => Some(UiValue::F32(b.size)),
+            "font" => Some(UiValue::Str(b.font.clone())),
+            "bg" => Some(UiValue::Color(b.bg)),
+            "text_color" => Some(UiValue::Color(b.text_color)),
+            _ => None,
+        },
+        ("scroll_bar", Component::ScrollBar(b)) => match field {
+            "value" => Some(UiValue::F32(b.value)),
+            "vertical" => Some(UiValue::Bool(b.vertical)),
+            "thickness" => Some(UiValue::F32(b.thickness)),
+            "wheel_step" => Some(UiValue::F32(b.wheel_step)),
+            "track" => Some(UiValue::Color(b.track)),
+            "handle" => Some(UiValue::Color(b.handle)),
+            _ => None,
+        },
+        ("rich_text", Component::RichText(b)) => match field {
+            "size" => Some(UiValue::F32(b.size)),
+            "font" => Some(UiValue::Str(b.font.clone())),
             _ => None,
         },
         _ => None,

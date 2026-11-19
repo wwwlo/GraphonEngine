@@ -1884,6 +1884,11 @@ impl crate::behavior_graph::BgHost for World {
             crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiValue::F32(v),
             crate::behavior_graph::BgValue::Str(v) => graphon_ui::UiValue::Str(v),
             crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiValue::Bool(v),
+            // Цвет из графов — RGB (vec3); альфа уходит в 1.0 (нода
+            // ui-set-color; точную альфу правит дизайнер .gui).
+            crate::behavior_graph::BgValue::Vec3(v) => {
+                graphon_ui::UiValue::Color([v[0], v[1], v[2], 1.0])
+            }
             other => return Err(format!("UI-свойство: тип {other:?} не поддержан")),
         };
         if (entity != 0) && self.canvas_of(entity).is_some() {

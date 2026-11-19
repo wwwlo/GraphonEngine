@@ -136,6 +136,58 @@ LayoutBox (taffy отложен — не потребовался).
 по режиму Ui/GameAndUi; редактирующие клавиши — только при текстовом
 фокусе). Ранее существовавшая маршрутизация в мировые канвасы
 (world_ui_nav по клику) выпилена вместе с самим режимом «В мире».
+## Волна 11-19: Tooltip/ScrollBar/RichText + ноды управления
+
+### Новые виджеты (graphon_ui)
+
+- **Tooltip** `{text, delay_ms(500), font, size, bg, text_color}` — подсказка
+  элемента-носителя: после `delay_ms` hover/фокуса рисуется ПОВЕРХ ВСЕХ
+  (пост-пас `UiRuntime::emit_tooltip`), бокс = метрики текста + отступы 8px,
+  позиция над элементом, у верхнего края — под элементом; кламп по экрану.
+  Часы — `advance_time(dt)` хоста (в Play и дизайнере уже гоняются). Пути:
+  `tooltip.text/delay_ms/size/bg/text_color`.
+- **ScrollBar** `{value 0..1, vertical(true), thickness(10), wheel_step(0.1),
+  track, handle}` — самостоятельный 0..1-виджет (внутренние полосы ScrollView
+  не тронуты). Драг/клик по треку (прыжок к курсору, как Slider), колесо над
+  полосой (фолбэк `scrollbar_hit` после `scroll_hit`), стрелки по фокусу
+  (вертикальная — Up/Down, горизонтальная — Left/Right, шаг 0.1); на
+  отпускании/колесе/шаге — Change со значением. value зажимается 0..1 в
+  `ensure_layout`. Ручка — квадрат `thickness` (доля контента полосе без
+  data-source неизвестна — frac-ручки у внутренних полос ScrollView).
+  Пути: `scroll_bar.value/vertical/thickness/wheel_step/track/handle`.
+- **RichText** `{font, size, segments:[{text, color}], align, wrap}` — текст с
+  цветными сегментами: единый шейпинг по склейке сегментов (переносы/кернинг
+  через границы честные), глиф красится по байтовому смещению кластера
+  (`LayoutGlyph.start`, partition_point по границам сегментов); кэш-ключ
+  включает цвета. Тинт глифа = цвет компонента × цвет сегмента (у Text
+  сегмент — белый, механика общая). Метрики == plain-раскладка склейки.
+  Пути: `rich_text.size/font` (сегменты — только из дизайнера).
+- Element-level пути: **`элемент.visible`** (бул) — атрибут элемента, не
+  компонент; двухчастные пути в set/get_property.
+
+### Рецепт: ScrollBar ↔ ScrollView
+
+Полоса не знает долю контента — синк из графов/биндингом:
+`scroll_view.scroll_y = scrollbar.value × (контент − вид)`, контент —
+`rects[i].content[1]` (экстент из раскладки); обратно при колесе над зоной.
+Для фиксированного контента достаточно константы множителя.
+
+### Ноды .geb (реестр 121 → 124)
+
+- `ui-set-visible` (бул, дефолт-путь `panel.visible`… точнее `элемент.visible`)
+  и `ui-set-color` (vec3 → RGB, **альфа=1.0**; точную альфу правит дизайнер)
+  — по образцу ui-set-text/number, категория «Интерфейс».
+- `ui-get-bool` — чтение булева свойства (дефолт-путь `check.checkbox.checked`).
+- Мост BgValue→UiValue в world.rs дополнен Vec3→Color; обратный Color→Vec3
+  был (альфа теряется — чтение цвета в граф даёт RGB).
+
+### Тесты
+
+graphon_ui +4 (тултип задержка/кламп/переворот, скроллбар ввод/зажим/пути,
+richtext тинты/метрики/round-trip, пути волны), app +1 сквозной
+(ui_wave1_widgets_and_nodes_end_to_end), страж
+ui_panel_wave1_widget_editors_visible (док+float, полную длину — float).
+
 ## Этап 4 — волна 4.13: native-текстура канваса дизайнера (СДЕЛАНО 11-18)
 
 Канвас панели `.gui` рисует GPU вместо CPU-растра `graphon_ui::rasterize`
