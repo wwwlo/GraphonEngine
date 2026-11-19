@@ -1887,6 +1887,17 @@ fn component_editor(
                     changed |= crate::sg_blackboard::color_edit_linear(ui, c);
                 });
             }
+            ui.horizontal(|ui| {
+                ui.label("Скругление");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut b.corner_radius)
+                            .speed(0.5)
+                            .range(0.0..=500.0)
+                            .suffix(" px"),
+                    )
+                    .changed();
+            });
         }
         graphon_ui::Component::ProgressBar(pb) => {
             ui.horizontal(|ui| {
@@ -2261,6 +2272,17 @@ fn component_editor(
                     changed |= crate::sg_blackboard::color_edit_linear(ui, c);
                 });
             }
+            ui.horizontal(|ui| {
+                ui.label("Скругление");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.corner_radius)
+                            .speed(0.5)
+                            .range(0.0..=500.0)
+                            .suffix(" px"),
+                    )
+                    .changed();
+            });
             ui.weak("показ: hover/фокус элемента дольше задержки");
         }
         graphon_ui::Component::ScrollBar(sb) => {
@@ -2450,7 +2472,7 @@ mod tests {
         // Первый прогон окна — sizing-пасс, пробуем второй.
         let _ = run(&mut session, &mut world);
         let texts = run(&mut session, &mut world);
-        for needle in ["Button", "Подпись", "Наведение", "Нажатие"] {
+        for needle in ["Button", "Подпись", "Наведение", "Нажатие", "Скругление"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "поле «{needle}» пропало из инспектора: {texts:?}"
@@ -2836,6 +2858,7 @@ mod tests {
                 &[
                     "Tooltip",      // заголовок секции
                     "Задержка",     // поле тултипа
+                    "Скругление",   // скругление фона тултипа (последняя строка секции)
                     "ScrollBar",    // заголовок секции
                     "Вертикальная", // ориентация полосы
                     "RichText",     // заголовок секции

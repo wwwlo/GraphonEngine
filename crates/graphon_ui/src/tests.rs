@@ -607,6 +607,143 @@ fn corner_plate_sdf_quarter_disc() {
     assert!(px(67, 2) > 100, "у дуги в паддинге — переход, не 0");
 }
 
+/// Скругление фона Button: фон — 7 квадов (цвет состояния normal),
+/// подпись — глифы поверх (не тронуты). 0 — одинарный фон-квад.
+#[test]
+fn button_corner_radius_rounds_background_only() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: round
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 110, 50] }
+    components:
+      - button: { text: "OK", corner_radius: 10.0, normal: [0.2, 0.2, 0.25, 1.0] }
+  - name: square
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 100, 110, 140] }
+    components:
+      - button: { text: "OK" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let frame = rt.bake();
+    let normal = [0.2f32, 0.2, 0.25, 1.0];
+    // round: 7 фоновых + глифы «OK»; square: 1 фоновый квад + глифы.
+    let bg_round: Vec<_> = frame
+        .verts
+        .iter()
+        .filter(|v| v.color == normal && v.pos[1] < 60.0)
+        .collect();
+    assert_eq!(bg_round.len(), 28, "7 фоновых квадов кнопки");
+    assert_eq!(
+        bg_round.iter().filter(|v| v.extra[0] > 0.5).count(),
+        16,
+        "4 угла — MSDF-плашка"
+    );
+    let bg_square: Vec<_> = frame
+        .verts
+        .iter()
+        .filter(|v| v.color == [0.16, 0.16, 0.19, 1.0])
+        .collect();
+    assert_eq!(bg_square.len(), 4, "прямая кнопка — одинарный фон");
+    // Подпись обеих кнопок на месте (глифы «O»,«K» — белый тинт не тронут).
+    let glyphs = frame
+        .verts
+        .iter()
+        .filter(|v| v.color == [1.0, 1.0, 1.0, 1.0] && v.extra[0] <= 0.5)
+        .count();
+    assert!(glyphs > 8, "глифы подписей: {glyphs}");
+}
+
+/// Скругление фона Tooltip: бокс — 7 квадов bg-цвета (после delay hover'а),
+/// текст — глифы поверх. Путь tooltip.corner_radius живой.
+#[test]
+fn tooltip_corner_radius_rounds_box() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: b
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 220, 140] }
+    components:
+      - button: { text: "B" }
+      - tooltip: { text: "Подсказка", delay_ms: 100, corner_radius: 6.0, bg: [0.5, 0.1, 0.1, 1.0] }
+"#,
+    )
+    .unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2, "YAML round-trip с tooltip.corner_radius");
+    let mut rt = runtime_with_font(doc);
+    assert_eq!(
+        rt.get_property("b.tooltip.corner_radius").unwrap(),
+        UiValue::F32(6.0)
+    );
+    rt.set_property("b.tooltip.corner_radius", UiValue::F32(9.0))
+        .unwrap();
+    // Ритм кадров: hover → bake (якорь тултипа ставится в эмите), потом
+    // время, потом bake с показом.
+    rt.on_mouse_move(150.0, 120.0);
+    let _ = rt.bake();
+    rt.advance_time(0.2);
+    let frame = rt.bake();
+    let bg = [0.5f32, 0.1, 0.1, 1.0];
+    let box_verts: Vec<_> = frame.verts.iter().filter(|v| v.color == bg).collect();
+    assert_eq!(box_verts.len(), 28, "7 фоновых квадов тултипа");
+    assert_eq!(
+        box_verts.iter().filter(|v| v.extra[0] > 0.5).count(),
+        16,
+        "4 угла бокса — MSDF-плашка"
+    );
+    // Глифы текста тултипа идут ПОСЛЕ его фона (поверх). Поиск с
+    // ограничением индекса: белый глиф «B» кнопки (opaque-first) раньше.
+    let bg_start = frame.verts.iter().position(|v| v.color == bg).unwrap();
+    let bg_end = frame
+        .verts
+        .iter()
+        .rposition(|v| v.color == bg)
+        .unwrap();
+    let text_after = frame
+        .verts
+        .iter()
+        .enumerate()
+        .skip(bg_end + 1)
+        .find(|(_, v)| v.color == [1.0, 1.0, 1.0, 1.0] && v.extra[0] <= 0.5);
+    assert!(
+        text_after.is_some(),
+        "текст тултипа поверх фона (bg {bg_start}..{bg_end})"
+    );
+}
+
+/// Путь button.corner_radius: round-trip YAML + set/get.
+#[test]
+fn button_corner_radius_roundtrip_and_property() {
+    let src = r#"
+version: 1
+elements:
+  - name: b
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 80, 30] }
+    components:
+      - button: { text: "Go", corner_radius: 4.0 }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2, "YAML round-trip с button.corner_radius");
+    let mut rt = runtime_with_font(doc);
+    assert_eq!(
+        rt.get_property("b.button.corner_radius").unwrap(),
+        UiValue::F32(4.0)
+    );
+    rt.set_property("b.button.corner_radius", UiValue::F32(12.0))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("b.button.corner_radius").unwrap(),
+        UiValue::F32(12.0)
+    );
+}
+
 /// Эмит скруглённой панели: 7 квадов (3 прямых + 4 угла-MSDF), угловой
 /// range = r/8, uv плашки зеркалится под каждый угол (плашка — угол
 /// нижний-правый), цвет единый. Плашка уходит в атлас первым bake'ом.

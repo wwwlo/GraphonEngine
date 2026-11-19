@@ -1242,7 +1242,7 @@ impl UiRuntime {
         }
         let roots = laid.roots.clone();
         walk(self, &mut builder, &roots, None, white);
-        self.emit_tooltip(&mut builder, white);
+        self.emit_tooltip(&mut builder);
 
         let deltas = self.atlas.take_deltas();
         let mut frame = builder.build(deltas);
@@ -1254,7 +1254,7 @@ impl UiRuntime {
     /// дольше delay_ms → бокс поверх всех. Позиция — над элементом, кламп
     /// экрана; не влезает сверху — под элемент. Часы — self.time (хост
     /// гоняет advance_time; без хода времени тултип не появляется).
-    fn emit_tooltip(&mut self, builder: &mut BatchBuilder, white: [f32; 4]) {
+    fn emit_tooltip(&mut self, builder: &mut BatchBuilder) {
         // Кандидат: hover, иначе фокус; только с непустым Tooltip.
         let cand = self.hover.or(self.focus).filter(|&i| {
             self.doc.elements[i]
@@ -1313,10 +1313,12 @@ impl UiRuntime {
             by = (anchor.y + anchor.h + GAP).min((self.vp[1] - bh).max(0.0));
         }
         let clip = Some(UiRect { x: 0.0, y: 0.0, w: self.vp[0], h: self.vp[1] });
-        builder.push(
+        emit_rounded_fill(
+            self,
+            builder,
             UiRect { x: bx, y: by, w: bw, h: bh },
-            white,
             tip.bg,
+            tip.corner_radius,
             clip,
         );
         emit_glyphs(
@@ -1910,7 +1912,7 @@ fn emit_component(
                 HoverState::Hovered | HoverState::Focused => b.hover,
                 HoverState::None => b.normal,
             };
-            builder.push(rect, white, color, clip);
+            emit_rounded_fill(rt, builder, rect, color, b.corner_radius, clip);
             let layout = rt.fonts.layout(&b.font, b.size, &b.text, None);
             let offset = [
                 rect.x + (rect.w - layout.width) * 0.5,
@@ -2394,12 +2396,6 @@ pub(crate) fn corner_plate_rgba() -> (u32, u32, Vec<u8>) {
     (n, n, rgba)
 }
 
-/// Скруглённая панель: раскладка на 7 квадов. Прямые части (средняя
-/// колонна во всю высоту + две боковины между углами) — обычные заливки;
-/// углы — четверть-диски из SDF-плашки атласа тому же MSDF-путём, что
-/// глифы (extra = (1, range)): шейдер и CPU-растр не тронуты. Плашка
-/// одна на атлас, печётся при первом скруглённом эмите; uv зеркалится
-/// под каждый угол (плашка хранит диск у нижнего правого угла).
 fn emit_panel(
     rt: &mut UiRuntime,
     builder: &mut BatchBuilder,
@@ -2408,11 +2404,31 @@ fn emit_panel(
     white: [f32; 4],
     clip: Option<UiRect>,
 ) {
-    let r = p.corner_radius.clamp(0.0, rect.w.min(rect.h) * 0.5);
+    emit_rounded_fill(rt, builder, rect, p.color, p.corner_radius, clip);
+}
+
+/// Скруглённая цветная заливка (Panel/Button/Tooltip): раскладка на 7
+/// квадов. Прямые части (средняя колонна во всю высоту + две боковины
+/// между углами) — обычные заливки; углы — четверть-диски из SDF-плашки
+/// атласа тому же MSDF-путём, что глифы (extra = (1, range)): шейдер и
+/// CPU-растр не тронуты. Плашка одна на атлас, печётся при первом
+/// скруглённом эмите; uv зеркалится под каждый угол (плашка хранит диск
+/// у нижнего правого угла). corner_radius зажимается до min(w, h)/2
+/// (CSS border-radius): при пределе заливка — капсула.
+fn emit_rounded_fill(
+    rt: &mut UiRuntime,
+    builder: &mut BatchBuilder,
+    rect: UiRect,
+    color: [f32; 4],
+    corner_radius: f32,
+    clip: Option<UiRect>,
+) {
+    let r = corner_radius.clamp(0.0, rect.w.min(rect.h) * 0.5);
     if r <= 0.0 {
-        builder.push(rect, white, p.color, clip);
+        builder.push(rect, rt.atlas.white_uv(), color, clip);
         return;
     }
+    let white = rt.atlas.white_uv();
     let key = crate::atlas::AtlasKey::CornerPlate;
     if rt.atlas.uv(&key).is_none() {
         let (w, h, rgba) = corner_plate_rgba();
@@ -2432,19 +2448,19 @@ fn emit_panel(
     builder.push(
         UiRect { x: x + r, y, w: w - 2.0 * r, h },
         white,
-        p.color,
+        color,
         clip,
     );
     builder.push(
         UiRect { x, y: y + r, w: r, h: h - 2.0 * r },
         white,
-        p.color,
+        color,
         clip,
     );
     builder.push(
         UiRect { x: x + w - r, y: y + r, w: r, h: h - 2.0 * r },
         white,
-        p.color,
+        color,
         clip,
     );
     // Углы. range_screen = r/8: baked-поле крутится на 1/(2·RANGE) за
@@ -2473,7 +2489,7 @@ fn emit_panel(
         ),
     ];
     for (cr, quv) in corners {
-        builder.push_extra(cr, quv, p.color, extra, clip);
+        builder.push_extra(cr, quv, color, extra, clip);
     }
 }
 
@@ -2739,6 +2755,7 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "hover" => color_field!(&mut b.hover),
             "pressed" => color_field!(&mut b.pressed),
             "text_color" => color_field!(&mut b.text_color),
+            "corner_radius" => f32_field!(&mut b.corner_radius),
         }),
         ("checkbox", Component::CheckBox(b)) => field!(b, {
             "checked" => bool_field!(&mut b.checked),
@@ -2860,6 +2877,7 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "font" => str_field!(&mut b.font),
             "bg" => color_field!(&mut b.bg),
             "text_color" => color_field!(&mut b.text_color),
+            "corner_radius" => f32_field!(&mut b.corner_radius),
         }),
         ("scroll_bar", Component::ScrollBar(b)) => field!(b, {
             "value" => f32_field!(&mut b.value),
@@ -2901,6 +2919,7 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "hover" => Some(UiValue::Color(b.hover)),
             "pressed" => Some(UiValue::Color(b.pressed)),
             "text_color" => Some(UiValue::Color(b.text_color)),
+            "corner_radius" => Some(UiValue::F32(b.corner_radius)),
             _ => None,
         },
         ("checkbox", Component::CheckBox(b)) => match field {
@@ -3005,6 +3024,7 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "font" => Some(UiValue::Str(b.font.clone())),
             "bg" => Some(UiValue::Color(b.bg)),
             "text_color" => Some(UiValue::Color(b.text_color)),
+            "corner_radius" => Some(UiValue::F32(b.corner_radius)),
             _ => None,
         },
         ("scroll_bar", Component::ScrollBar(b)) => match field {

@@ -717,6 +717,9 @@ pub struct Button {
     pub pressed: [f32; 4],
     #[serde(default = "default_white")]
     pub text_color: [f32; 4],
+    /// Скругление фона, px (как Panel.corner_radius; 0 — прямые углы).
+    #[serde(default)]
+    pub corner_radius: f32,
 }
 
 fn default_normal() -> [f32; 4] {
@@ -739,6 +742,7 @@ impl Default for Button {
             hover: default_hover(),
             pressed: default_pressed(),
             text_color: default_white(),
+            corner_radius: 0.0,
         }
     }
 }
@@ -1229,6 +1233,9 @@ pub struct Tooltip {
     pub bg: [f32; 4],
     #[serde(default = "default_white")]
     pub text_color: [f32; 4],
+    /// Скругление фона бокса, px (как Panel.corner_radius; 0 — прямые углы).
+    #[serde(default)]
+    pub corner_radius: f32,
 }
 
 fn default_tooltip_delay() -> u32 {
@@ -1247,6 +1254,7 @@ impl Default for Tooltip {
             size: default_tooltip_size(),
             bg: default_panel_color(),
             text_color: default_white(),
+            corner_radius: 0.0,
         }
     }
 }

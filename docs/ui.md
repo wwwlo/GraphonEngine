@@ -216,15 +216,18 @@ ui_panel +2 (resize_offsets, handle_hit_zones), страж wave1 расшире�
   в прозрачную группу батчера (порог opaque 0.999: основной опущен до
   0.998 — иначе opaque-first сортировка рисовала бы дубль поверх). Пути:
   `text.letter_spacing` / `text.glow`.
-- **Panel: скругление углов** `{…, corner_radius(0)}` — px, CSS
-  border-radius (эмит зажимает до min(w,h)/2). Раскладка на 7 квадов:
+- **Panel/Button/Tooltip: скругление углов** `{…, corner_radius(0)}` — px,
+  CSS border-radius (эмит зажимает до min(w,h)/2). Раскладка на 7 квадов:
   прямые части — обычные заливки, углы — четверть-диски из процедурной
   SDF-плашки атласа (AtlasKey::CornerPlate, поле 64² + 2px паддинга, диск
   у нижнего правого угла плашки) тою же MSDF-веткой шейдера/CPU-растра,
   что глифы: uv зеркалится под каждый угол (TL/TR/BL/BR), extra =
   (1, r/8) — AA-градиент ~1 px при любом радиусе. Плашка печётся один раз
   при первом скруглённом эмите, дельта уходит в атлас первым bake'ом.
-  Путь: `panel.corner_radius`.
+  Общий хелпер emit_rounded_fill (runtime.rs): Panel — заливка целиком,
+  Button — фон по hover-состоянию (подпись — глифы поверх), Tooltip — фон
+  бокса (текст поверх). Пути: `panel.corner_radius`, `button.corner_radius`,
+  `tooltip.corner_radius`.
 - Element-level пути: **`элемент.visible`** (бул) — атрибут элемента, не
   компонент; двухчастные пути в set/get_property.
 
