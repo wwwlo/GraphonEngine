@@ -4,7 +4,10 @@
 //! ноль GPU-пайплайна. В игре кадр по-прежнему рисует render-пасс.
 //!
 //! Блендинг — «over» с прямой альфой, как в шейдере пасса (premultiply
-//! там же делается из той же straight-альфы тинта).
+//! там же делается из той же straight-альфы тинта). MSDF-паритет с
+//! `ui.wgsl`: билинейный сэмпл полей, затем median-триселект —
+//! `a = clamp(0.5 + (median − 0.5)·range)`; rgb берётся из тинта (поля —
+//! данные, не цвет).
 
 use crate::batch::RenderFrame;
 
@@ -116,7 +119,22 @@ fn raster_quad(
             );
             let s = sample_bilinear(atlas, atlas_size, uu, vv);
             let tint = v00.color;
-            let a = (s[3] as f32 / 255.0) * tint[3];
+            // MSDF-плашка: поля → median, rgb из тинта (паритет fs_ui).
+            let (src_rgb, a) = if v00.extra[0] > 0.5 {
+                let m = median3(s[0] as f32, s[1] as f32, s[2] as f32) / 255.0;
+                let a = ((m - 0.5) * v00.extra[1] + 0.5).clamp(0.0, 1.0) * tint[3];
+                ([tint[0], tint[1], tint[2]], a)
+            } else {
+                let a = (s[3] as f32 / 255.0) * tint[3];
+                (
+                    [
+                        s[0] as f32 / 255.0 * tint[0],
+                        s[1] as f32 / 255.0 * tint[1],
+                        s[2] as f32 / 255.0 * tint[2],
+                    ],
+                    a,
+                )
+            };
             if a <= 0.0 {
                 continue;
             }
@@ -127,7 +145,7 @@ fn raster_quad(
                 continue;
             }
             for ch in 0..3 {
-                let src_c = s[ch] as f32 / 255.0 * tint[ch];
+                let src_c = src_rgb[ch];
                 let dst_c = out[off + ch] as f32 / 255.0;
                 let c = (src_c * a + dst_c * dst_a * (1.0 - a)) / out_a;
                 out[off + ch] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -135,6 +153,11 @@ fn raster_quad(
             out[off + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
+}
+
+/// Среднее по трём каналам без сортировки (паритет median в ui.wgsl).
+fn median3(a: f32, b: f32, c: f32) -> f32 {
+    a.max(b.min(c)).min(b.max(c))
 }
 
 /// Билинейная выборка из атласа (UV 0..1, clamp к краю).
@@ -306,5 +329,89 @@ mod tests {
         assert_eq!(out[(11 * 16 + 11) * 4 + 3], 255, "дальний угол (4+4*2=12)");
         assert_eq!(out[(12 * 16 + 12) * 4 + 3], 0, "за пределами");
         assert_eq!(out[(3 * 16 + 3) * 4 + 3], 0, "до начала (offset 4)");
+    }
+
+    /// median3 — варианты перестановок и равенств.
+    #[test]
+    fn median3_picks_middle() {
+        assert_eq!(median3(1.0, 2.0, 3.0), 2.0);
+        assert_eq!(median3(3.0, 1.0, 2.0), 2.0);
+        assert_eq!(median3(2.0, 3.0, 1.0), 2.0);
+        assert_eq!(median3(2.0, 2.0, 5.0), 2.0);
+        assert_eq!(median3(5.0, 2.0, 2.0), 2.0);
+        assert_eq!(median3(0.25, 0.75, 0.5), 0.5);
+    }
+
+    /// MSDF-квад (extra.x > 0): альфа из median полей, цвет — тинт.
+    /// Плашка-заглушка: поля 255 (внутрь) → a = 1; 0 (наружу) → a = 0.
+    #[test]
+    fn msdf_quad_uses_median_and_tint() {
+        let mut atlas = Atlas::new(64);
+        // Плашка 4×4: RGB=255 (median 1 → внутрь), A=255.
+        let inside: Vec<u8> = (0..4 * 4 * 4).map(|i| 255).collect();
+        let slot = atlas
+            .glyph_slot(AtlasKey::Glyph(42), 4, 4, Some(inside))
+            .expect("слот");
+        let uv = atlas.uv(&AtlasKey::Glyph(42)).unwrap();
+        let _ = slot;
+        let mut b = BatchBuilder::new();
+        b.push_extra(
+            UiRect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 },
+            uv,
+            [1.0, 0.0, 0.0, 1.0],
+            [1.0, 4.0],
+            None,
+        );
+        let f = b.build(Vec::new());
+        let mut out = vec![0u8; 4 * 4 * 4];
+        rasterize(&f, atlas.image(), 64, &mut out, [4, 4], UiView::identity());
+        // median 1: a = clamp(0.5 + 0.5·4) = 1 — ровно тинт.
+        assert_eq!(out[0], 255, "R тинта");
+        assert_eq!(out[1], 0, "G тинта");
+        assert_eq!(out[3], 255, "альфа 1");
+        // Поле 0 (наружу глифа): a = clamp(0.5 − 0.5·4) = 0.
+        let outside: Vec<u8> = (0..4 * 4 * 4)
+            .map(|i| if i % 4 == 3 { 255 } else { 0 })
+            .collect();
+        let mut atlas = Atlas::new(64);
+        atlas.glyph_slot(AtlasKey::Glyph(43), 4, 4, Some(outside));
+        let uv = atlas.uv(&AtlasKey::Glyph(43)).unwrap();
+        let mut b = BatchBuilder::new();
+        b.push_extra(
+            UiRect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 },
+            uv,
+            [1.0; 4],
+            [1.0, 4.0],
+            None,
+        );
+        let f = b.build(Vec::new());
+        let mut out = vec![0u8; 4 * 4 * 4];
+        rasterize(&f, atlas.image(), 64, &mut out, [4, 4], UiView::identity());
+        assert_eq!(out[3], 0, "median 0 → прозрачно");
+    }
+
+    /// Пограничное поле median = 0.5 даёт a = 0.5 независимо от range.
+    #[test]
+    fn msdf_edge_gives_half_alpha() {
+        let mut atlas = Atlas::new(64);
+        let half: Vec<u8> = (0..4 * 4 * 4)
+            .map(|i| if i % 4 == 3 { 255 } else { 128 })
+            .collect();
+        atlas.glyph_slot(AtlasKey::Glyph(44), 4, 4, Some(half));
+        let uv = atlas.uv(&AtlasKey::Glyph(44)).unwrap();
+        let mut b = BatchBuilder::new();
+        b.push_extra(
+            UiRect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 },
+            uv,
+            [1.0; 4],
+            [1.0, 6.0],
+            None,
+        );
+        let f = b.build(Vec::new());
+        let mut out = vec![0u8; 4 * 4 * 4];
+        rasterize(&f, atlas.image(), 64, &mut out, [4, 4], UiView::identity());
+        // (128/255 − 0.5)·6 ≈ +0.0118 → a ≈ 0.512 → 131.
+        let a = out[3];
+        assert!(a >= 129 && a <= 133, "a ≈ 0.51: {a}");
     }
 }

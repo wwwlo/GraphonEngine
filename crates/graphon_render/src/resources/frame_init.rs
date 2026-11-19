@@ -1431,7 +1431,7 @@ impl FrameResources {
                 entry_point: Some("vs_ui"),
                 compilation_options: Default::default(),
                 buffers: &[Some(VertexBufferLayout {
-                    array_stride: 32,
+                    array_stride: 40,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &[
                         VertexAttribute {
@@ -1448,6 +1448,12 @@ impl FrameResources {
                             offset: 16,
                             shader_location: 2,
                             format: VertexFormat::Float32x4,
+                        },
+                        // extra: (msdf-флаг, screen px_range) — волна 3 MSDF.
+                        VertexAttribute {
+                            offset: 32,
+                            shader_location: 3,
+                            format: VertexFormat::Float32x2,
                         },
                     ],
                 })],
@@ -1810,7 +1816,8 @@ impl FrameResources {
         });
         let ui_vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("ui vertices"),
-            size: (crate::passes::ui::UI_VERT_CAP * 32) as u64,
+            // 40 байт на вершину: pos2/uv2/color4/extra2 (stride пайплайна).
+            size: (crate::passes::ui::UI_VERT_CAP * 40) as u64,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

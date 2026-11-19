@@ -23,6 +23,10 @@ gilrs = "0.11"
 image = { version = "0.25", default-features = false, features = ["hdr", "png", "ico"] }
 glam = "0.33.8"
 gltf = "1.4.1"
+# MSDF-генерация шрифтов UI (волна 3 текста, docs/ui.md): чистый Rust
+# (ttf-parser уже в дереве через cosmic-text), без C++-тулчейна; гоняется
+# офлайн бином font_bake, в рантайм-логику не входит.
+glyphux = "0.5.0"
 graphon_gfx = { version = "0.1.0", path = "../graphon_gfx" }
 graphon_render = { version = "0.1.0", path = "../graphon_render" }
 graphon_audio = { version = "0.1.0", path = "../graphon_audio" }

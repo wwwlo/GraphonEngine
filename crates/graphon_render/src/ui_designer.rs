@@ -120,7 +120,7 @@ impl UiDesignerBaker {
                 entry_point: Some("vs_ui"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 32,
+                    array_stride: 40,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
                         wgpu::VertexAttribute {
@@ -137,6 +137,12 @@ impl UiDesignerBaker {
                             offset: 16,
                             shader_location: 2,
                             format: wgpu::VertexFormat::Float32x4,
+                        },
+                        // extra: (msdf-флаг, screen px_range) — волна 3 MSDF.
+                        wgpu::VertexAttribute {
+                            offset: 32,
+                            shader_location: 3,
+                            format: wgpu::VertexFormat::Float32x2,
                         },
                     ],
                 })],
@@ -170,7 +176,7 @@ impl UiDesignerBaker {
         });
         let vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui designer vb"),
-            size: (VERT_CAP * 32) as u64,
+            size: (VERT_CAP * 40) as u64,
             usage: wgpu::BufferUsages::VERTEX
                 | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC,
@@ -308,9 +314,10 @@ impl UiDesignerBaker {
         // бы на всю текстуру и сэмплился бы пустым углом (ловилось нулями).
         let (cw, ch) = (self.capacity[0] as f32, self.capacity[1] as f32);
         let (zoom, ox, oy) = (view[0], view[1], view[2]);
-        let mut verts = vec![0.0f32; frame.verts.len() * 8];
+        // 10 f32 на вершину (stride 40: pos2/uv2/color4/extra2).
+        let mut verts = vec![0.0f32; frame.verts.len() * 10];
         for (i, v) in frame.verts.iter().enumerate() {
-            let o = i * 8;
+            let o = i * 10;
             let x = v.pos[0] * zoom + ox;
             let y = v.pos[1] * zoom + oy;
             verts[o] = (x / cw) * 2.0 - 1.0;
@@ -318,6 +325,8 @@ impl UiDesignerBaker {
             verts[o + 2] = v.uv[0];
             verts[o + 3] = v.uv[1];
             verts[o + 4..o + 8].copy_from_slice(&v.color);
+            verts[o + 8] = v.extra[0];
+            verts[o + 9] = v.extra[1];
         }
         let bytes = unsafe {
             std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4)

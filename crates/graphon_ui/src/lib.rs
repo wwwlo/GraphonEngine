@@ -14,12 +14,15 @@
 //! TextInput (каретка/Ime/редактирующие клавиши) и Dropdown (open-оверлей);
 //! волна 11-19 — Tooltip (hover/фокус ≥ delay, поверх всех), ScrollBar
 //! (0..1: драг/клик/колесо/стрелки), RichText (цветные сегменты по
-//! байтовым смещениям кластеров), element-level путь «элемент.visible».
+//! байтовым смещениям кластеров), element-level путь «элемент.visible»;
+//! волна 3 MSDF (docs/ui.md) — плашки `.gtex`-шрифтов, квады из em-bounds,
+//! median-триселект в шейдере и CPU-растре.
 
 mod atlas;
 mod batch;
 mod layout;
 mod model;
+mod msdf;
 mod render;
 mod runtime;
 mod text;
@@ -28,6 +31,7 @@ pub use atlas::{Atlas, AtlasDelta, AtlasKey};
 pub use batch::{RenderBatch, RenderFrame, UiVertex};
 pub use layout::{ElementLayout, LayoutResult, UiRect};
 pub use model::*;
+pub use msdf::{MsdfFont, MsdfGlyph};
 pub use render::{rasterize, UiView};
 pub use runtime::{UiEvent, UiEventKind, UiNavKey, UiRuntime, UiValue};
 pub use text::CosmicFonts;

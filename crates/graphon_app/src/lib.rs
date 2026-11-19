@@ -21,6 +21,7 @@ pub mod details;
 pub mod editor;
 pub mod editor_hotkeys;
 pub mod editor_settings;
+pub mod font_bake;
 pub mod gem_convert;
 pub mod gltf;
 pub mod graphon_material;

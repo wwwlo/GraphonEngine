@@ -5,9 +5,9 @@
 //! раскладок по (font, size, text, wrap_w) — документы UI малы, кэш живёт
 //! сессию; инвалидация при смене значения — сменой ключа (текст в ключе).
 //!
-//! shortcut: растр берём как есть (Content::Alpha), без учёта origin-носика
-//! swash-имиджа — смещение до пикселя при малых кеглях; MSDF-волна
-//! перепишет растеризацию целиком.
+//! Два пути глифа: bitmap (swash-растр из TTF, 1:1 в атлас) и MSDF
+//! (плашка из `.gtex`-шрифта, квад из em-bounds — см. [`crate::msdf`]);
+//! путь выбирается по наличию глифа в загруженном MSDF-шрифте ключа.
 
 use cosmic_text::{
     fontdb, Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache,
@@ -15,9 +15,13 @@ use cosmic_text::{
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::msdf::{MsdfFont, MsdfRef};
+
 /// Глиф раскладки: cache_key для атласа + hitbox в пикселях (y вниз,
 /// верх hitbox — baseline-отступ уже включён в y). `color` — тинт сегмента
 /// (RichText); белый у обычного текста — цвет задаётся на эмите компонента.
+/// `msdf` — Some у глифа из MSDF-шрифта (квад/uv строятся из плашки,
+/// bitmap-растр не используется).
 #[derive(Clone, Copy, Debug)]
 pub struct GlyphQuad {
     pub cache_key: CacheKey,
@@ -26,6 +30,7 @@ pub struct GlyphQuad {
     pub w: f32,
     pub h: f32,
     pub color: [f32; 4],
+    pub msdf: Option<MsdfRef>,
 }
 
 /// Результат раскладки текста.
@@ -60,6 +65,9 @@ pub struct CosmicFonts {
     /// Family первого загруженного шрифта (пустая fontdb без fontconfig
     /// не резолвит sans-serif-fallback — задаём явно).
     default_family: Option<String>,
+    /// MSDF-шрифты (индекс = порядок add_msdf_font) и ключ → индекс.
+    msdf_fonts: Vec<Rc<MsdfFont>>,
+    msdf_by_key: HashMap<String, u32>,
 }
 
 impl Default for CosmicFonts {
@@ -80,6 +88,8 @@ impl CosmicFonts {
             cache: HashMap::new(),
             loaded: Vec::new(),
             default_family: None,
+            msdf_fonts: Vec::new(),
+            msdf_by_key: HashMap::new(),
         }
     }
 
@@ -109,6 +119,21 @@ impl CosmicFonts {
         self.loaded.iter().any(|k| k == key)
     }
 
+    /// Подключить MSDF-шрифт под ключом `.gui`. Глифы ключа, есть они в
+    /// таблице, раскладываются плашками (квад из em-bounds), остальные —
+    /// bitmap-фолбэком. Возвращает индекс шрифта.
+    pub fn add_msdf_font(&mut self, key: &str, font: MsdfFont) -> u32 {
+        let idx = self.msdf_fonts.len() as u32;
+        self.msdf_fonts.push(Rc::new(font));
+        self.msdf_by_key.insert(key.to_string(), idx);
+        idx
+    }
+
+    /// MSDF-шрифт по индексу (эмит плашек в атлас).
+    pub fn msdf_font(&self, idx: u32) -> Option<&Rc<MsdfFont>> {
+        self.msdf_fonts.get(idx as usize)
+    }
+
     /// Раскладка строки (с кэшем). max_width — ограничение переноса, px.
     pub fn layout(
         &mut self,
@@ -126,65 +151,9 @@ impl CosmicFonts {
         if let Some(l) = self.cache.get(&key) {
             return l.clone();
         }
-        let layout = Rc::new(self.layout_uncached(size, text, max_width));
+        let layout = Rc::new(self.layout_colored(font, size, text, max_width, |_| [1.0; 4]));
         self.cache.insert(key, layout.clone());
         layout
-    }
-
-    fn layout_uncached(&mut self, size: f32, text: &str, max_width: Option<f32>) -> TextLayout {
-        if text.is_empty() || self.loaded.is_empty() {
-            return TextLayout::default();
-        }
-        let mut buffer = Buffer::new(
-            &mut self.font_system,
-            Metrics {
-                font_size: size,
-                line_height: size * 1.25,
-            },
-        );
-        buffer.set_text(
-            text,
-            &match self.default_family.as_deref() {
-                Some(f) => Attrs::new().family(cosmic_text::Family::Name(f)),
-                None => Attrs::new(),
-            },
-            Shaping::Advanced,
-            None,
-        );
-        buffer.set_size(max_width, None);
-        buffer.shape_until_scroll(&mut self.font_system, false);
-        let mut out = TextLayout::default();
-        for run in buffer.layout_runs() {
-            // Высота — по метрикам строки (line_top + line height): боксы
-            // глифов baseline-относительные, по ним высота уходит в 0.
-            out.height = out.height.max(run.line_top + size * 1.25);
-            for glyph in run.glyphs.iter() {
-                let physical = glyph.physical((0.0, run.line_top), 1.0);
-                let Some(img) = self.swash.get_image(&mut self.font_system, physical.cache_key).clone()
-                else {
-                    continue;
-                };
-                if img.placement.width == 0 || img.placement.height == 0 {
-                    continue;
-                }
-                // Носик имиджа относительно origin глифа:
-                // (placement.left, -placement.top) — см. SwashCache::with_pixels.
-                let x = physical.x as f32 + img.placement.left as f32;
-                let y = physical.y as f32 - img.placement.top as f32;
-                let w = img.placement.width as f32;
-                let h = img.placement.height as f32;
-                out.width = out.width.max(x + w);
-                out.glyphs.push(GlyphQuad {
-                    cache_key: physical.cache_key,
-                    x,
-                    y,
-                    w,
-                    h,
-                    color: [1.0; 4],
-                });
-            }
-        }
-        out
     }
 
     /// Раскладка RichText: сегменты шейпятся единым буфером (переносы и
@@ -221,7 +190,7 @@ impl CosmicFonts {
             acc += t.len();
             bounds.push((acc, *c));
         }
-        let layout = Rc::new(self.layout_colored(size, &full, max_width, |start| {
+        let layout = Rc::new(self.layout_colored(font, size, &full, max_width, |start| {
             // Сегмент = первый с границей > start (глиф начинается в нём).
             let i = bounds.partition_point(|(b, _)| *b <= start);
             bounds[i.min(bounds.len().saturating_sub(1))].1
@@ -230,10 +199,13 @@ impl CosmicFonts {
         layout
     }
 
-    /// Общий ход раскладки: как `layout_uncached`, но с тинтом глифа из
-    /// колбэка по байтовому смещению кластера.
+    /// Общий ход раскладки: как прежний `layout_uncached`, но с тинтом глифа
+    /// из колбэка по байтовому смещению кластера и MSDF-веткой: глиф, есть
+    /// он в таблице MSDF-шрифта ключа, кладётся квадом из em-bounds плашки
+    /// (носик origin'а swash не участвует), bitmap-фолбэк — прежним путём.
     fn layout_colored(
         &mut self,
+        font: &str,
         size: f32,
         text: &str,
         max_width: Option<f32>,
@@ -265,29 +237,74 @@ impl CosmicFonts {
             out.height = out.height.max(run.line_top + size * 1.25);
             for glyph in run.glyphs.iter() {
                 let physical = glyph.physical((0.0, run.line_top), 1.0);
-                let Some(img) = self.swash.get_image(&mut self.font_system, physical.cache_key).clone()
-                else {
-                    continue;
-                };
-                if img.placement.width == 0 || img.placement.height == 0 {
+                let color = color_of(glyph.start);
+                if let Some(&fidx) = self.msdf_by_key.get(font) {
+                    let Some(mg) = self.msdf_fonts[fidx as usize]
+                        .glyphs
+                        .get(&physical.cache_key.glyph_id)
+                    else {
+                        // Глифа нет в таблице MSDF — обычный bitmap-растр.
+                        self.push_bitmap_glyph(&mut out, physical, color);
+                        continue;
+                    };
+                    // Квад из em-bounds: origin на baseline, em = size px.
+                    let b = mg.bounds;
+                    let x = physical.x as f32 + b[0] * size;
+                    let y = physical.y as f32 - b[3] * size;
+                    let w = (b[2] - b[0]) * size;
+                    let h = (b[3] - b[1]) * size;
+                    out.width = out.width.max(x + w);
+                    out.glyphs.push(GlyphQuad {
+                        cache_key: physical.cache_key,
+                        x,
+                        y,
+                        w,
+                        h,
+                        color,
+                        msdf: Some(MsdfRef {
+                            font_idx: fidx,
+                            glyph_id: physical.cache_key.glyph_id,
+                            range_screen: mg.range_em * size,
+                        }),
+                    });
                     continue;
                 }
-                let x = physical.x as f32 + img.placement.left as f32;
-                let y = physical.y as f32 - img.placement.top as f32;
-                let w = img.placement.width as f32;
-                let h = img.placement.height as f32;
-                out.width = out.width.max(x + w);
-                out.glyphs.push(GlyphQuad {
-                    cache_key: physical.cache_key,
-                    x,
-                    y,
-                    w,
-                    h,
-                    color: color_of(glyph.start),
-                });
+                self.push_bitmap_glyph(&mut out, physical, color);
             }
         }
         out
+    }
+
+    /// Bitmap-путь глифа: swash-растр, hitbox по placement-носику.
+    fn push_bitmap_glyph(
+        &mut self,
+        out: &mut TextLayout,
+        physical: cosmic_text::PhysicalGlyph,
+        color: [f32; 4],
+    ) {
+        let Some(img) = self.swash.get_image(&mut self.font_system, physical.cache_key).clone()
+        else {
+            return;
+        };
+        if img.placement.width == 0 || img.placement.height == 0 {
+            return;
+        }
+        // Носик имиджа относительно origin глифа:
+        // (placement.left, -placement.top) — см. SwashCache::with_pixels.
+        let x = physical.x as f32 + img.placement.left as f32;
+        let y = physical.y as f32 - img.placement.top as f32;
+        let w = img.placement.width as f32;
+        let h = img.placement.height as f32;
+        out.width = out.width.max(x + w);
+        out.glyphs.push(GlyphQuad {
+            cache_key: physical.cache_key,
+            x,
+            y,
+            w,
+            h,
+            color,
+            msdf: None,
+        });
     }
 
     /// Растеризовать глиф по cache_key (кэшируется внутри SwashCache;

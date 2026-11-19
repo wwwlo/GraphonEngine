@@ -113,15 +113,18 @@ fn run_into(
     }
 
     // px → NDC (y вниз → вверх) и упаковка в буферы. Размер таргета —
-    // аргумент (экранный UI — полный размер вне render scale).
-    let mut verts = vec![0.0f32; frame.verts.len() * 8];
+    // аргумент (экранный UI — полный размер вне render scale). 10 f32 на
+    // вершину (stride 40, см. frame_init: pos2/uv2/color4/extra2).
+    let mut verts = vec![0.0f32; frame.verts.len() * 10];
     for (i, v) in frame.verts.iter().enumerate() {
-        let o = i * 8;
+        let o = i * 10;
         verts[o] = (v.pos[0] / w) * 2.0 - 1.0;
         verts[o + 1] = 1.0 - (v.pos[1] / h) * 2.0;
         verts[o + 2] = v.uv[0];
         verts[o + 3] = v.uv[1];
         verts[o + 4..o + 8].copy_from_slice(&v.color);
+        verts[o + 8] = v.extra[0];
+        verts[o + 9] = v.extra[1];
     }
     let bytes = unsafe {
         std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4)

@@ -1494,6 +1494,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glyphux"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17748432d186839ec037196114a626d603b2363c284389b9171f32961ed21bf7"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1520,6 +1529,7 @@ dependencies = [
  "gilrs",
  "glam",
  "gltf",
+ "glyphux",
  "graphon_audio",
  "graphon_behavior",
  "graphon_gfx",

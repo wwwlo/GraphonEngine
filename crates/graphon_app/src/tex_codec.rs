@@ -119,7 +119,12 @@ pub fn write_gtex(path: &Path, image: &GtexImage) -> Result<(), String> {
 
 /// Прочитать `.gtex`. None — файла нет/битый/чужая версия.
 pub fn read_gtex(path: &Path) -> Option<GtexImage> {
-    let bytes = std::fs::read(path).ok()?;
+    parse_gtex(&std::fs::read(path).ok()?).map(|(img, _)| img)
+}
+
+/// Разбор `.gtex` из памяти; второй элемент — смещение за уровнями
+/// (хвостовые чанки, см. [`read_gtex_font`], старые читатели их игнорируют).
+fn parse_gtex(bytes: &[u8]) -> Option<(GtexImage, usize)> {
     if bytes.len() < 28 || &bytes[0..4] != b"GTEX" {
         return None;
     }
@@ -154,14 +159,137 @@ pub fn read_gtex(path: &Path) -> Option<GtexImage> {
         });
         pos += size;
     }
-    Some(GtexImage {
-        format,
-        srgb: flags & 1 != 0,
-        invert_g: flags & 2 != 0,
-        width,
-        height,
-        levels,
-    })
+    Some((
+        GtexImage {
+            format,
+            srgb: flags & 1 != 0,
+            invert_g: flags & 2 != 0,
+            width,
+            height,
+            levels,
+        },
+        pos,
+    ))
+}
+
+// ─── Чанк `GFNT` — MSDF-шрифт (волна 3 текста, docs/ui.md) ─────────────────
+//
+// Шрифтовой `.gtex` = обычный контейнер (level 0 — атлас плашек, RGB = поля
+// расстояний, A = 255, srgb = false) + хвостовой чанк с таблицей глифов.
+// Старые read_gtex хвост игнорируют — совместимость по чтению бесплатна.
+
+pub const GFNT_VERSION: u32 = 1;
+
+/// Запись таблицы: глиф → плашка + метрики (см. `graphon_ui::MsdfGlyph`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GtexGlyph {
+    pub glyph_id: u16,
+    pub codepoint: u32,
+    /// Плашка в атласе, px: [x, y, w, h] (y-down).
+    pub plate: [u32; 4],
+    /// Глиф внутри плашки, plate px, y-down: [x0, y0, x1, y1].
+    pub inner: [f32; 4],
+    /// Ограничивающий бокс, em, y-up: [left, bottom, right, top].
+    pub bounds: [f32; 4],
+    pub advance: f32,
+    /// Ширина диапазона расстояний, em.
+    pub range_em: f32,
+}
+
+/// Декодированный чанк `GFNT`.
+#[derive(Clone, Debug)]
+pub struct GtexFont {
+    pub plate_px: u32,
+    pub glyphs: Vec<GtexGlyph>,
+}
+
+/// Записать `.gtex` шрифта: контейнер + чанк `GFNT`.
+pub fn write_gtex_font(
+    path: &Path,
+    image: &GtexImage,
+    plate_px: u32,
+    glyphs: &[GtexGlyph],
+) -> Result<(), String> {
+    write_gtex(path, image)?;
+    let mut out = std::fs::read(path).map_err(|e| format!("{path:?}: {e}"))?;
+    out.extend_from_slice(b"GFNT");
+    out.extend_from_slice(&GFNT_VERSION.to_le_bytes());
+    out.extend_from_slice(&plate_px.to_le_bytes());
+    out.extend_from_slice(&(glyphs.len() as u32).to_le_bytes());
+    for g in glyphs {
+        out.extend_from_slice(&g.glyph_id.to_le_bytes());
+        out.extend_from_slice(&g.codepoint.to_le_bytes());
+        for v in g.plate {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in g.inner {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in g.bounds {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&g.advance.to_le_bytes());
+        out.extend_from_slice(&g.range_em.to_le_bytes());
+    }
+    std::fs::write(path, out).map_err(|e| format!("{path:?}: {e}"))
+}
+
+/// Прочитать `.gtex` шрифта: контейнер + чанк. None — файла нет, битый,
+/// чужая версия или нет чанка `GFNT` (тогда это не шрифт).
+pub fn read_gtex_font(path: &Path) -> Option<(GtexImage, GtexFont)> {
+    let bytes = std::fs::read(path).ok()?;
+    let (img, mut pos) = parse_gtex(&bytes)?;
+    if pos + 12 > bytes.len() || &bytes[pos..pos + 4] != b"GFNT" {
+        return None;
+    }
+    let u32_at = |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+    if u32_at(pos + 4) != GFNT_VERSION {
+        return None;
+    }
+    let plate_px = u32_at(pos + 8);
+    let count = u32_at(pos + 12) as usize;
+    pos += 16;
+    let rec = 2 + 4 + 16 + 16 + 16 + 4 + 4;
+    if pos + count * rec > bytes.len() {
+        return None;
+    }
+    let mut glyphs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let glyph_id = u16::from_le_bytes(bytes[pos..pos + 2].try_into().unwrap());
+        let codepoint = u32_at(pos + 2);
+        let mut f = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let plate = [
+            u32_at(pos + 6),
+            u32_at(pos + 10),
+            u32_at(pos + 14),
+            u32_at(pos + 18),
+        ];
+        let inner = [
+            f(pos + 22),
+            f(pos + 26),
+            f(pos + 30),
+            f(pos + 34),
+        ];
+        let bounds = [
+            f(pos + 38),
+            f(pos + 42),
+            f(pos + 46),
+            f(pos + 50),
+        ];
+        let advance = f(pos + 54);
+        let range_em = f(pos + 58);
+        glyphs.push(GtexGlyph {
+            glyph_id,
+            codepoint,
+            plate,
+            inner,
+            bounds,
+            advance,
+            range_em,
+        });
+        pos += rec;
+    }
+    Some((img, GtexFont { plate_px, glyphs }))
 }
 
 // ─── Размеры и ресемплинг ───────────────────────────────────────────────────
@@ -1002,6 +1130,62 @@ mod tests {
         assert!(back.invert_g);
         assert_eq!(back.levels.len(), 1);
         assert_eq!(back.levels[0].data, vec![7u8; 64]);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Чанк `GFNT`: write → read возвращает таблицу; старый read_gtex чанк
+    /// игнорирует (хвостовая совместимость).
+    #[test]
+    fn gfnt_chunk_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("gtex_font_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("f.gtex");
+        let image = GtexImage {
+            format: GtexFormat::Rgba8,
+            srgb: false,
+            invert_g: false,
+            width: 16,
+            height: 16,
+            levels: vec![GtexLevel {
+                width: 16,
+                height: 16,
+                data: vec![9u8; 16 * 16 * 4],
+            }],
+        };
+        let glyphs = vec![
+            GtexGlyph {
+                glyph_id: 37,
+                codepoint: 'A' as u32,
+                plate: [0, 0, 48, 48],
+                inner: [4.0, 4.5, 44.25, 44.0],
+                bounds: [0.05, -0.01, 0.65, 0.71],
+                advance: 0.7,
+                range_em: 0.125,
+            },
+            GtexGlyph {
+                glyph_id: 42,
+                codepoint: 0x410,
+                plate: [48, 0, 48, 48],
+                inner: [4.0, 4.0, 44.0, 44.0],
+                bounds: [0.0, 0.0, 0.6, 0.7],
+                advance: 0.68,
+                range_em: 0.125,
+            },
+        ];
+        write_gtex_font(&path, &image, 48, &glyphs).expect("запись");
+        let (img, fnt) = read_gtex_font(&path).expect("чтение шрифта");
+        assert_eq!(img.format, GtexFormat::Rgba8);
+        assert!(!img.srgb, "поля расстояний — данные, не цвет");
+        assert_eq!(img.levels[0].data, vec![9u8; 16 * 16 * 4]);
+        assert_eq!(fnt.plate_px, 48);
+        assert_eq!(fnt.glyphs, glyphs);
+        // Старый читатель: контейнер читается, чанк молча игнорируется.
+        let plain = read_gtex(&path).expect("plain read");
+        assert_eq!(plain.levels.len(), 1);
+        // Не-шрифт (без чанка) — read_gtex_font отказывает.
+        let plain_path = tmp.join("plain.gtex");
+        write_gtex(&plain_path, &image).unwrap();
+        assert!(read_gtex_font(&plain_path).is_none());
         std::fs::remove_dir_all(&tmp).ok();
     }
 

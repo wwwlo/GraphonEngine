@@ -2444,6 +2444,9 @@ fn hover_state(rt: &UiRuntime, el: &UiElement) -> HoverState {
 }
 
 /// Квады глифов раскладки: atlas-промах → растеризация → дельта.
+/// MSDF-глиф: плашка копируется в атлас один раз на (шрифт, glyph_id) —
+/// на все кегли; uv квада — inner-rect плашки (паритет GPU/CPU в
+/// median-триселекте, см. ui.wgsl).
 fn emit_glyphs(
     rt: &mut UiRuntime,
     builder: &mut BatchBuilder,
@@ -2453,6 +2456,60 @@ fn emit_glyphs(
     clip: Option<UiRect>,
 ) {
     for g in &layout.glyphs {
+        // Итоговый тинт = цвет компонента × цвет сегмента (RichText; у
+        // обычного текста сегмент — белый).
+        let c = [
+            color[0] * g.color[0],
+            color[1] * g.color[1],
+            color[2] * g.color[2],
+            color[3] * g.color[3],
+        ];
+        let rect = UiRect {
+            x: offset[0] + g.x,
+            y: offset[1] + g.y,
+            w: g.w,
+            h: g.h,
+        };
+        if let Some(m) = g.msdf {
+            let slot_key = AtlasKey::Glyph(((m.font_idx as u64) << 32) | m.glyph_id as u64);
+            if rt.atlas.uv(&slot_key).is_none() {
+                let plate = rt
+                    .fonts
+                    .msdf_font(m.font_idx)
+                    .and_then(|f| f.plate_rgba(m.glyph_id));
+                match plate {
+                    Some((w, h, rgba)) => {
+                        let _ = rt.atlas.glyph_slot(slot_key.clone(), w, h, Some(rgba));
+                    }
+                    None => {
+                        rt.warn_once("msdf-plate", "UI-текст: плашка MSDF не найдена");
+                        continue;
+                    }
+                }
+            }
+            let Some(uv) = rt.atlas.uv(&slot_key) else {
+                rt.warn_once("glyph-atlas-full", "UI-атлас переполнен");
+                continue;
+            };
+            let Some(font) = rt.fonts.msdf_font(m.font_idx) else {
+                continue;
+            };
+            let Some(mg) = font.glyphs.get(&m.glyph_id) else {
+                continue;
+            };
+            // Inner-rect плашки → uv (нормирован внутрь uv-rect слота).
+            let p = font.plate_px as f32;
+            let du = uv[2] - uv[0];
+            let dv = uv[3] - uv[1];
+            let quv = [
+                uv[0] + mg.inner[0] / p * du,
+                uv[1] + mg.inner[1] / p * dv,
+                uv[0] + mg.inner[2] / p * du,
+                uv[1] + mg.inner[3] / p * dv,
+            ];
+            builder.push_extra(rect, quv, c, [1.0, m.range_screen], clip);
+            continue;
+        }
         let mut hasher = DefaultHasher::new();
         g.cache_key.hash(&mut hasher);
         let key = AtlasKey::Glyph(hasher.finish());
@@ -2471,25 +2528,7 @@ fn emit_glyphs(
             rt.warn_once("glyph-atlas-full", "UI-атлас переполнен");
             continue;
         };
-        // Итоговый тинт = цвет компонента × цвет сегмента (RichText; у
-        // обычного текста сегмент — белый).
-        let c = [
-            color[0] * g.color[0],
-            color[1] * g.color[1],
-            color[2] * g.color[2],
-            color[3] * g.color[3],
-        ];
-        builder.push(
-            UiRect {
-                x: offset[0] + g.x,
-                y: offset[1] + g.y,
-                w: g.w,
-                h: g.h,
-            },
-            uv,
-            c,
-            clip,
-        );
+        builder.push(rect, uv, c, clip);
     }
 }
 

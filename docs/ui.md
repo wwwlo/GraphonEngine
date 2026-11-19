@@ -7,8 +7,9 @@ slices-префабы, UI-анимация; **FyroxEd** (MIT/Apache) — UI-до
 ## Зафиксированные решения (11-16)
 
 - **Shaping текста:** `cosmic-text` (чистый Rust).
-- **Глифы:** MSDF. Офлайн-тул — Rust-порт msdfgen (генерация редкая; конкретный
-  крейт выбирается в Этапе 1.4). Не обычный SDF: чёткие углы на малых кеглях.
+- **Глифы:** MSDF. Не обычный SDF: чёткие углы на малых кеглях. Волна 3
+  (11-19) закрыта: тул `font_bake` (glyphux — чистый Rust, ttf-parser уже
+  в дереве), формат — см. «MSDF-шрифты» ниже.
 - **Атлас UI-текстур:** крейт `etagere` (аллокатор из экосистемы WebRender).
 - **Слоение:** отдельная `ui overlay`-текстура (`Bgra8UnormSrgb`, полный размер,
   вне render scale). Композит в `blit.wgsl` (`output_final`) — ui_tex **до**
@@ -670,8 +671,8 @@ docked в UiPrefs, GRAPHON_PANEL=ui), двойной клик по .gui в бр�
   opaque-first, сплиты по scissor (ClipRect-цепи).
 - **text**: cosmic-text (FontSystem с пустой fontdb — шрифты из assets/fonts,
   «default» → roboto-regular.ttf, Apache-2.0 через jsdelivr; family первого
-  шрифта — дефолт, пустая db не резолвит sans-serif-fallback!). Bitmap-растр
-  в атлас (shortcut: без MSDF — волна текста).
+  шрифта — дефолт, пустая db не резолвит sans-serif-fallback!). Глифы двух
+  путей: bitmap (swash-растр 1:1) и MSDF-плашки — см. «MSDF-шрифты».
 - **runtime**: UiRuntime (RefCell в World) — hittest/click/hover с учётом
   clip-цепи, set/get_property "элемент.компонент.поле", bake → RenderFrame.
 
@@ -683,6 +684,44 @@ write_buffer, scissor-батчи) → blit.wgsl (ui_tex binding 3 bgl_blit И bg
 play_bg_tick; ноды ui-set-text/ui-set-number/ui-get-text/ui-get-number
 (BgNodeCategory::Ui, реестр 115). Демо: assets/ui/demo.gui (панель по центру —
 углы заняты панелями egui, которые рисуют поверх игрового UI!).
+
+### MSDF-шрифты (волна 3, 11-19)
+
+Пайплайн: `cargo run --bin font_bake -- assets/fonts/roboto-regular.ttf
+assets/fonts/default.gtex [--plate 48] [--range 4] [--chars "строка"]`
+(glyphux — чистый Rust, генерация редкая). Набор по умолчанию: printable
+ASCII + кириллица. Выдача — `.gtex` (level 0 = атлас квадратных плашек,
+RGB = поля расстояний, A = 255, **srgb = false — поля данные, не цвет**) +
+хвостовой чанк `GFNT` (таблица: plate-rect, inner-rect в плашке, bounds в em
+y-up, advance, range_em). Старый `read_gtex` чанк игнорирует — чтение
+старых файлов не ломается.
+
+Подключение: ключ шрифта в `.gui` ищет `{key}.ttf` (шейпинг cosmic-text) и
+опционально `{key}.gtex` (плашки) в assets/fonts. Глиф, есть он в таблице,
+кладётся квадом из em-bounds (носик origin'а swash не участвует — малые
+кегли ровнее bitmap-пути); глифа нет — bitmap-фолбэк.
+
+Рендер: плашка копируется в etagere-атлас ОДИН раз на (шрифт, glyph_id) —
+на все кегли; вершина несёт `extra = (msdf-флаг, screen px_range)`,
+stride 40 (pos2/uv2/color4/extra2; три места в graphon_render: пайплайн
+frame_init, упаковка passes/ui, бейкер ui_designer). Край —
+median-триселект ПОСЛЕ билинейного сэмпла: `a = clamp(0.5 + (median −
+0.5)·range)`, rgb из тинта (поля — не цвет). CPU-растр дизайнера —
+та же формула (`graphon_ui::rasterize`), паритет проверен GPU-смоком
+`ui_msdf_smoke` (8 пикселей внутри штриха, ±2 байта).
+
+Ловушки (кровью): (1) inner-rect = проекция bounds БЕЗ поправок на
+полпикселя — texel-координаты glyphux (центры в n+0.5) совпадают с
+непрерывными image-координатами uv (±0.5 плашки = систематический сдвиг
+края на дробный px); (2) строки readback кратны 256 (stride ≠ W·4);
+(3) первый bake смока нельзя бросать — дельты атласа пропадут (в приложении
+каждый bake едет в пасс); (4) image-строки плашки top-to-bottom, y-down —
+совпадает с etagere/uv, инверсии не нужно (font-шейпы glyphux y-up,
+`inverse_y = false`).
+
+Тесты: graphon_ui 54 (+5: em-bounds-квад, слот-плашка в bake, median3,
+CPU median внутрь/наружу/край), app +3 (GFNT round-trip, выпечка 2 глифов
++ round-trip до MsdfFont, glyph_id == cosmic glyph_id).
 
 Тесты: graphon_ui 10 (anchors/layout/батчер/клик/clip/props/шейпинг), app
 1080 (+ui_doc roundtrip, мост BgHost↔UiRuntime, события в шине), render 611.

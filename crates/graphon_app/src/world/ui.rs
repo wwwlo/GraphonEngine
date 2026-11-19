@@ -450,6 +450,54 @@ pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicF
             }
             Err(e) => log::warn!("шрифт UI «{key}» ({file}): {e}"),
         }
+        // MSDF-плашки (волна 3 текста, docs/ui.md): опциональный `{key}.gtex`
+        // рядом с TTF — глифы из его таблицы рисуются плашками, остальные
+        // bitmap-фолбэком. Нет файла — не ошибка, шрифт bitmap-only.
+        let gpath = fonts_root().join(format!("{key}.gtex"));
+        if gpath.is_file() {
+            let loaded = crate::tex_codec::read_gtex_font(&gpath)
+                .and_then(|(img, fnt)| msdf_font_from_gtex(&img, &fnt));
+            match loaded {
+                Some(font) => {
+                    fonts.add_msdf_font(&key, font);
+                }
+                None => log::warn!("MSDF-шрифт UI «{key}» ({gpath:?}): битый/нет чанка GFNT/не Rgba8"),
+            }
+        }
     }
     fonts
+}
+
+/// Собрать `graphon_ui::MsdfFont` из декодированного `.gtex`-шрифта.
+/// None — формат не тот (уровень 0 должен быть чистым RGBA8). Экспортирована
+/// для смоук-бинов (паритет с путём collect_fonts).
+pub fn msdf_font_from_gtex(
+    img: &crate::tex_codec::GtexImage,
+    fnt: &crate::tex_codec::GtexFont,
+) -> Option<graphon_ui::MsdfFont> {
+    if img.format != crate::tex_codec::GtexFormat::Rgba8 || img.levels.is_empty() {
+        return None;
+    }
+    let glyphs: std::collections::HashMap<u16, graphon_ui::MsdfGlyph> = fnt
+        .glyphs
+        .iter()
+        .map(|g| {
+            (
+                g.glyph_id,
+                graphon_ui::MsdfGlyph {
+                    plate: g.plate,
+                    inner: g.inner,
+                    bounds: g.bounds,
+                    advance: g.advance,
+                    range_em: g.range_em,
+                },
+            )
+        })
+        .collect();
+    Some(graphon_ui::MsdfFont {
+        image: img.levels[0].data.clone(),
+        side: img.width,
+        plate_px: fnt.plate_px,
+        glyphs,
+    })
 }

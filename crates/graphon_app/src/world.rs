@@ -60,6 +60,7 @@ pub(crate) use machine::{
 pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 pub use save_data::{SaveFile, GESAVE_VERSION};
+pub use ui::msdf_font_from_gtex;
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
 /// пустышка/камера/пост-вольюм/туманный объём).

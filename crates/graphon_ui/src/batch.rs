@@ -5,12 +5,15 @@
 
 use crate::layout::UiRect;
 
-/// Вершина UI: pos px, uv в атласе, tint (прямой альфа; premultiply в шейдере).
+/// Вершина UI: pos px, uv в атласе, tint (прямой альфа; premultiply в
+/// шейдере), extra — (msdf-флаг, screen px_range): 0 у обычных квадов;
+/// у MSDF-глифа (1, range) — fs берёт альфу median-триселектом полей.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UiVertex {
     pub pos: [f32; 2],
     pub uv: [f32; 2],
     pub color: [f32; 4],
+    pub extra: [f32; 2],
 }
 
 /// Диапазон индексов с одним scissor (None — весь viewport).
@@ -43,6 +46,7 @@ struct Quad {
     /// [u0, v0, u1, v1]
     uv: [f32; 4],
     color: [f32; 4],
+    extra: [f32; 2],
     scissor: Option<UiRect>,
     opaque: bool,
 }
@@ -59,6 +63,18 @@ impl BatchBuilder {
 
     /// Добавить прямоугольник. uv — [u0,v0,u1,v1]; scissor — текущий clip.
     pub fn push(&mut self, rect: UiRect, uv: [f32; 4], color: [f32; 4], scissor: Option<UiRect>) {
+        self.push_extra(rect, uv, color, [0.0; 2], scissor);
+    }
+
+    /// Как [`Self::push`], с явным `extra` (MSDF-глифы).
+    pub fn push_extra(
+        &mut self,
+        rect: UiRect,
+        uv: [f32; 4],
+        color: [f32; 4],
+        extra: [f32; 2],
+        scissor: Option<UiRect>,
+    ) {
         if rect.w <= 0.0 || rect.h <= 0.0 {
             return;
         }
@@ -67,6 +83,7 @@ impl BatchBuilder {
             rect,
             uv,
             color,
+            extra,
             scissor,
             opaque,
         });
@@ -120,11 +137,12 @@ impl BatchBuilder {
             let (x0, y0, x1, y1) = (q.rect.x, q.rect.y, q.rect.x + q.rect.w, q.rect.y + q.rect.h);
             let (u0, v0, u1, v1) = (q.uv[0], q.uv[1], q.uv[2], q.uv[3]);
             let c = q.color;
+            let e = q.extra;
             verts.extend_from_slice(&[
-                UiVertex { pos: [x0, y0], uv: [u0, v0], color: c },
-                UiVertex { pos: [x1, y0], uv: [u1, v0], color: c },
-                UiVertex { pos: [x1, y1], uv: [u1, v1], color: c },
-                UiVertex { pos: [x0, y1], uv: [u0, v1], color: c },
+                UiVertex { pos: [x0, y0], uv: [u0, v0], color: c, extra: e },
+                UiVertex { pos: [x1, y0], uv: [u1, v0], color: c, extra: e },
+                UiVertex { pos: [x1, y1], uv: [u1, v1], color: c, extra: e },
+                UiVertex { pos: [x0, y1], uv: [u0, v1], color: c, extra: e },
             ]);
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }

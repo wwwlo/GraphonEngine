@@ -29,10 +29,10 @@ fn quad(
     let (u0, v0, u1, v1) = (uv[0], uv[1], uv[2], uv[3]);
     let c = color;
     frame.verts.extend_from_slice(&[
-        UiVertex { pos: [x0, y0], uv: [u0, v0], color: c },
-        UiVertex { pos: [x1, y0], uv: [u1, v0], color: c },
-        UiVertex { pos: [x1, y1], uv: [u1, v1], color: c },
-        UiVertex { pos: [x0, y1], uv: [u0, v1], color: c },
+        UiVertex { pos: [x0, y0], uv: [u0, v0], color: c, extra: [0.0; 2] },
+        UiVertex { pos: [x1, y0], uv: [u1, v0], color: c, extra: [0.0; 2] },
+        UiVertex { pos: [x1, y1], uv: [u1, v1], color: c, extra: [0.0; 2] },
+        UiVertex { pos: [x0, y1], uv: [u0, v1], color: c, extra: [0.0; 2] },
     ]);
     frame.indices.extend_from_slice(&[
         vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3,

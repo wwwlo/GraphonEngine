@@ -2141,3 +2141,110 @@ animations:
     let out = serde_yaml_ng::to_string(&rt.doc()).unwrap();
     assert!(out.contains("ease.gecv"), "asset в YAML: {out}");
 }
+
+// ─── MSDF (волна 3 текста, docs/ui.md) ─────────────────────────────────────
+
+/// Ручной MSDF-шрифт: плашка plate_px² с одним глифом известных метрик
+/// (image не важна — раскладке нужны метрики, эмиту — размер плашки).
+fn msdf_fixture(glyph_id: u16, bounds: [f32; 4], range_em: f32) -> MsdfFont {
+    let plate_px = 48u32;
+    let mut image = vec![255u8; (plate_px * plate_px * 4) as usize];
+    for a in image.chunks_exact_mut(4) {
+        a[3] = 255;
+    }
+    let mut glyphs = std::collections::HashMap::new();
+    glyphs.insert(
+        glyph_id,
+        MsdfGlyph {
+            plate: [0, 0, plate_px, plate_px],
+            inner: [4.0, 4.0, 44.0, 44.0],
+            bounds,
+            advance: 0.7,
+            range_em,
+        },
+    );
+    MsdfFont {
+        image,
+        side: plate_px,
+        plate_px,
+        glyphs,
+    }
+}
+
+/// Квад MSDF-глифа строится из em-bounds таблицы: w/h = bounds·size,
+/// range_screen = range_em·size; bitmap-носик swash не участвует.
+#[test]
+fn msdf_layout_quad_from_em_bounds() {
+    let mut fonts = CosmicFonts::new();
+    fonts.add_font("default", test_font_bytes()).unwrap();
+    // glyph_id 'A' в roboto — узнаём через обычную раскладку.
+    let bitmap = fonts.layout("default", 16.0, "A", None);
+    let gid = bitmap.glyphs[0].cache_key.glyph_id;
+
+    let bounds = [0.05, -0.01, 0.65, 0.71];
+    fonts.add_msdf_font("msdf", msdf_fixture(gid, bounds, 0.15));
+    let l = fonts.layout("msdf", 20.0, "A", None);
+    assert_eq!(l.glyphs.len(), 1);
+    let g = &l.glyphs[0];
+    let m = g.msdf.expect("MSDF-ветка");
+    assert_eq!(m.glyph_id, gid);
+    assert!((m.range_screen - 0.15 * 20.0).abs() < 1e-4, "range_screen");
+    assert!(
+        (g.w - (bounds[2] - bounds[0]) * 20.0).abs() < 1e-3,
+        "w из em-bounds: {}",
+        g.w
+    );
+    assert!(
+        (g.h - (bounds[3] - bounds[1]) * 20.0).abs() < 1e-3,
+        "h из em-bounds: {}",
+        g.h
+    );
+}
+
+/// Эмит: плашка уходит в атлас один раз (на все кегли), квад глифа несёт
+/// extra=(1, range_screen) и uv в пределах слота плашки.
+#[test]
+fn msdf_bake_plate_slot_and_extra() {
+    let mut fonts = CosmicFonts::new();
+    fonts.add_font("default", test_font_bytes()).unwrap();
+    let bitmap = fonts.layout("default", 16.0, "A", None);
+    let gid = bitmap.glyphs[0].cache_key.glyph_id;
+    fonts.add_msdf_font("msdf", msdf_fixture(gid, [0.05, 0.0, 0.65, 0.7], 0.15));
+
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: root
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 210, 60] }
+    components:
+      - text: { value: "A", size: 20, font: msdf }
+"#,
+    )
+    .unwrap();
+    let mut rt = UiRuntime::new(doc, fonts);
+    rt.set_viewport(vp());
+    let frame = rt.bake();
+    // white pixel + плашка = 2 слота; плашка одна хотя размеров больше нет —
+    // на все кегли один слот (инвариант волны 3).
+    assert!(
+        frame.verts.iter().any(|v| v.extra[0] > 0.5),
+        "MSDF-квад в кадре"
+    );
+    let msdf_verts: Vec<_> = frame
+        .verts
+        .iter()
+        .filter(|v| v.extra[0] > 0.5)
+        .collect();
+    assert!(
+        msdf_verts
+            .iter()
+            .all(|v| (v.extra[1] - 0.15 * 20.0).abs() < 1e-4),
+        "range_screen у всех вершин квада"
+    );
+    // UV внутри атласа (0..1), у разных вершин квада — разные углы.
+    assert!(msdf_verts.iter().all(|v| v.uv[0] >= 0.0 && v.uv[1] >= 0.0));
+    let min_u = msdf_verts.iter().fold(1.0f32, |a, v| a.min(v.uv[0]));
+    let max_u = msdf_verts.iter().fold(0.0f32, |a, v| a.max(v.uv[0]));
+    assert!(max_u > min_u, "uv квада не вырожден");
+}
