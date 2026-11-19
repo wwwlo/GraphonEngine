@@ -189,6 +189,9 @@ impl RibbonTab {
 /// Открытый попап ленты (Area рисует frame.rs после всех панелей).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RibbonPopup {
+    /// Меню кнопки «Играть»: стартовая сцена, продолжение сейва,
+    /// пауза/шаг/стоп, сборка и запуск.
+    Play,
     /// Свет: точечный/прожектор.
     Light,
     /// Звук: процедурные буферы.
@@ -267,7 +270,7 @@ pub fn ribbon_ui(
         .resizable(false)
         .exact_size(TAB_ROW_H)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 10.0;
             ui.horizontal(|ui| {
                 for tab in RibbonTab::ALL {
                     let active = session.ribbon.tab == tab;
@@ -301,6 +304,8 @@ pub fn ribbon_ui(
                         }
                     }
                 }
+                // Визуальный разрыв между табами и постоянным кластером.
+                ui.add_space(14.0);
                 // Постоянный кластер игрового редактора: ▶ и 💾 видны на
                 // любом табе. Дублирование табов «Игра»/«Файл» намеренно —
                 // самые частые действия не должны требовать переключения
@@ -327,6 +332,15 @@ pub fn ribbon_ui(
                     .clicked()
                 {
                     session.toggle_play(world);
+                }
+                // Выпадающее меню Play: стартовая сцена, продолжение сейва,
+                // пауза/шаг/стоп, сборка+запуск (модель — «проект▾»).
+                let play_more = ui.add(egui::Button::new("▾")).on_hover_text(
+                    "Действия Play: стартовая сцена, продолжение сейва, \
+                     пауза/шаг/стоп, сборка и запуск",
+                );
+                if play_more.clicked() {
+                    toggle_popup(session, RibbonPopup::Play, play_more.rect);
                 }
                 let save_enabled = !world.playing;
                 if ui
@@ -1560,6 +1574,89 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                             chosen = true;
                         }
                     }
+                    RibbonPopup::Play => {
+                        ui.label(egui::RichText::new("Играть").weak());
+                        ui.separator();
+                        if ui
+                            .add_enabled(!world.playing, egui::Button::new("▶ Играть (F5)"))
+                            .clicked()
+                        {
+                            session.toggle_play(world);
+                            chosen = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !world.playing,
+                                egui::Button::new("▶ Играть из стартовой сцены"),
+                            )
+                            .on_hover_text(
+                                "Открыть стартовую сцену проекта и сразу войти в Play",
+                            )
+                            .clicked()
+                        {
+                            session.play_start_scene(world);
+                            chosen = true;
+                        }
+                        let latest_slot = World::list_save_slots().into_iter().next();
+                        let resume = ui
+                            .add_enabled(
+                                !world.playing && latest_slot.is_some(),
+                                egui::Button::new("⟳ Продолжить с последнего сейва"),
+                            )
+                            .on_hover_text(match &latest_slot {
+                                Some(slot) => {
+                                    format!("Свежайший слот: «{slot}» (saves/{slot}.gesave)")
+                                }
+                                None => {
+                                    "Нет сейвов (saves/*.gesave): сохраняйте из Play \
+                                     (нода «Сохранить игру» или автосейв плеера)"
+                                        .to_string()
+                                }
+                            });
+                        if resume.clicked() {
+                            session.play_from_latest_save(world);
+                            chosen = true;
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(world.playing, egui::Button::new("⏸ Пауза (F6)"))
+                            .clicked()
+                        {
+                            world.paused = !world.paused;
+                            chosen = true;
+                        }
+                        if ui
+                            .add_enabled(world.paused, egui::Button::new("⏭ Шаг кадра (F10)"))
+                            .on_hover_text("Один кадр симуляции из паузы")
+                            .clicked()
+                        {
+                            world.paused = true;
+                            world.step_frames += 1;
+                            chosen = true;
+                        }
+                        if ui
+                            .add_enabled(world.playing, egui::Button::new("⏹ Стоп (Esc)"))
+                            .clicked()
+                        {
+                            session.exit_play(world);
+                            chosen = true;
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                !world.playing,
+                                egui::Button::new("🔧 Собрать и запустить"),
+                            )
+                            .on_hover_text(
+                                "Собрать игру (данные + плеер, фоном) и запустить \
+                                 её из папки сборки",
+                            )
+                            .clicked()
+                        {
+                            crate::build::job::start(session, world, true);
+                            chosen = true;
+                        }
+                    }
                     RibbonPopup::Project => {
                         ui.label(egui::RichText::new("Проект").weak());
                         ui.separator();
@@ -2356,6 +2453,48 @@ mod tests {
         assert!(
             session.ribbon.popup.is_none(),
             "попап закрывается после выбора"
+        );
+    }
+
+    /// Меню кнопки «Играть» (постоянный кластер): открывается по «▾»,
+    /// все пункты видны; «▶ Играть (F5)» входит в Play и закрывает меню.
+    #[test]
+    fn ribbon_play_popup_menu_visible_and_enters_play() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "▾"));
+        assert_eq!(
+            session.ribbon.popup,
+            Some(RibbonPopup::Play),
+            "меню Play не открылось"
+        );
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        // Опорные подписи — снизу меню: продолжение сейва и сборка.
+        for needle in [
+            "Играть из стартовой сцены",
+            "Продолжить с последнего сейва",
+            "Шаг кадра",
+            "Собрать и запустить",
+        ] {
+            assert!(
+                f.texts.iter().any(|t| t.contains(needle)),
+                "пункт «{needle}» не виден: {:?}",
+                f.texts
+            );
+        }
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&f, "▶ Играть (F5)"),
+        );
+        assert!(world.playing, "клик по «Играть (F5)» входит в Play");
+        assert!(
+            session.ribbon.popup.is_none(),
+            "меню закрывается после выбора"
         );
     }
 

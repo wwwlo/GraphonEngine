@@ -272,6 +272,11 @@ mod tests {
     /// Кнопки кэпшена: «✕»/«▢»/«—» у правого края строки табов шлют
     /// Close/Maximized/Minimized; двойной клик по свободной полосе —
     /// Maximized(true) (в тесте окно не максимизировано).
+    /// Координаты кликов — центры кнопок шириной BTN_W=46, уложенных
+    /// right_to_left от правого края полосы (W-8) с питчем BTN_W +
+    /// item_spacing.x строки табов (10): «✕» в W-31, «▢» в W-87,
+    /// «—» в W-143. Смена спейсинга строки сдвигает кнопки — поправь
+    /// и эти константы.
     #[test]
     fn caption_buttons_send_viewport_commands() {
         let mut session = crate::editor::test_session();
@@ -286,19 +291,19 @@ mod tests {
 
         let clicks: Vec<(f32, f32, fn(&egui::ViewportCommand) -> bool, &str)> = vec![
             (
-                W - 23.0,
+                W - 31.0,
                 15.0,
                 |c| matches!(c, egui::ViewportCommand::Close),
                 "«✕» → Close",
             ),
             (
-                W - 69.0,
+                W - 87.0,
                 15.0,
                 |c| matches!(c, egui::ViewportCommand::Maximized(true)),
                 "«▢» → Maximized(true)",
             ),
             (
-                W - 115.0,
+                W - 143.0,
                 15.0,
                 |c| matches!(c, egui::ViewportCommand::Minimized(true)),
                 "«—» → Minimized(true)",

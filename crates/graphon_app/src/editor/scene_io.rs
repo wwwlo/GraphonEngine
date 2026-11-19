@@ -180,6 +180,38 @@ impl EditorSession {
         }
     }
 
+    /// «Продолжить с последнего сейва» (меню кнопки «Играть»): вход в Play
+    /// с применением свежайшего слота saves/*.gesave. Ошибка загрузки —
+    /// тост, в Play не входим.
+    pub fn play_from_latest_save(&mut self, world: &mut World) {
+        match World::latest_save().map(|p| (p.clone(), crate::world::SaveFile::load(&p))) {
+            Some((_, Ok(save))) => self.start_play_with_save(world, &save),
+            Some((path, Err(e))) => {
+                self.add_toast(crate::toast::Kind::Error, format!("Сейв {}: {e}", path.display()));
+            }
+            None => {
+                self.add_toast(crate::toast::Kind::Warn, "Нет ни одного сейва (saves/*.gesave)");
+            }
+        }
+    }
+
+    /// Ядро «продолжить»: снимок → старт Play → apply_save (механика — как
+    /// у ноды «Загрузить сцену», Б6: контент сейва заменяет контент мира
+    /// в памяти, файл текущей сцены не трогается, Stop откатывает
+    /// редакторский снимок, грязный страж сцены не нужен). Ошибка
+    /// применения — выход из Play с откатом к снапшоту.
+    pub fn start_play_with_save(&mut self, world: &mut World, save: &crate::world::SaveFile) {
+        if world.playing {
+            self.exit_play(world);
+        }
+        self.play_snapshot = Some(world.snapshot());
+        world.start_play();
+        if let Err(e) = world.apply_save(save) {
+            log::error!("play: сейв «{}»: {e} — откат к сцене", save.name);
+            self.exit_play(world);
+        }
+    }
+
     /// Файловый диалог (этап 8): выбор .ges-сцены, затем обычная загрузка.
     /// Синхронный диалог блокирует GUI-поток — рендер-поток приостанавливает
     /// заказ кадров (render-driven), после закрытия цикл продолжается.
@@ -611,6 +643,46 @@ mod tests {
         session.play_start_scene(&mut world);
         assert!(!world.playing, "без стартовой Play не стартует");
         assert!(session.pending_guard.is_none());
+    }
+
+    /// «Продолжить с последнего сейва» (меню «Играть»): start_play_with_save
+    /// входит в Play с контентом сейва, exit_play откатывает к сцене
+    /// редактора. Битая версия сейва — откат без входа в Play.
+    #[test]
+    fn play_from_save_applies_and_exit_play_restores() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let editor_objs = world.instances.len();
+        assert!(editor_objs > 0, "демо-сцена не пуста");
+
+        // Сейв с ДРУГИМ контентом (пустая сцена): apply_save заменяет пулы.
+        let other = World::from_scene(&SceneData::empty());
+        let save = other.capture_save("продолжить-тест").unwrap();
+        session.start_play_with_save(&mut world, &save);
+        assert!(world.playing, "вход в Play с сейвом");
+        assert_eq!(
+            world.instances.len(),
+            0,
+            "контент сейва (пустая сцена) применён"
+        );
+        session.exit_play(&mut world);
+        assert!(!world.playing);
+        assert_eq!(
+            world.instances.len(),
+            editor_objs,
+            "Stop откатывает к сцене редактора"
+        );
+
+        // Битая версия формата: apply_save отказывает — откат к сцене.
+        let mut bad = other.capture_save("битый").unwrap();
+        bad.version = crate::world::GESAVE_VERSION + 1;
+        session.start_play_with_save(&mut world, &bad);
+        assert!(!world.playing, "битый сейв — Play не остался");
+        assert_eq!(
+            world.instances.len(),
+            editor_objs,
+            "мир откачен к сцене редактора"
+        );
     }
 
     /// Жизненный цикл флага грязного состояния (страж мультисценности):

@@ -1,12 +1,5 @@
 version: 1
 name: water
-tess:
-  factor: 1
-  mode: dynamic
-  height_scale: 0.1
-  height_bias: 0.0
-  uv_tiling: 1.0
-  stage2: null
 albedo:
 - 0.8
 - 0.8
