@@ -26,8 +26,20 @@ const UI_SPEC: DockSpec = DockSpec {
     pin: Some(("pin_ui_editor", "Прикрепить «Интерфейс» (нижний док)")),
 };
 
-/// Референс-разрешение канваса (дизайн в px; anchors нормированы к нему).
+/// Референс-разрешение канваса по умолчанию (дизайн в px; anchors
+/// нормированы к нему). Превью разрешения (волна 2) — настройка панели:
+/// сменный root-size раскладки, зум-вписывание пересчитывается.
 const DESIGN_RES: [f32; 2] = [1920.0, 1080.0];
+
+/// Пресеты превью разрешения (волна 2): «WxH».
+const RESOLUTION_PRESETS: [[f32; 2]; 6] = [
+    [1920.0, 1080.0],
+    [1280.0, 720.0],
+    [2560.0, 1440.0],
+    [1366.0, 768.0],
+    [1170.0, 2532.0], // портрет (телефон)
+    [800.0, 480.0],   // мелкий HUD
+];
 
 /// Состояние панели (живёт в EditorSession — переживает кадры).
 pub struct PanelState {
@@ -72,6 +84,97 @@ pub struct PanelState {
     playing_anims: Vec<String>,
     /// Snap драга к сетке, дизайн-px (0 — выключен).
     snap_step: f32,
+    /// Превью разрешения канваса (волна 2): root-size раскладки/бейка в
+    /// дизайнере. Смена влечёт перераскладку (set_viewport инвалидит).
+    resolution: [f32; 2],
+    /// Оверлей safe-area (волна 2): рамка внутренней безопасной зоны.
+    safe_area: bool,
+}
+
+/// Ручка ресайза гизмо (волна 2): за какие края тянем.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ResizeHandle {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ResizeHandle {
+    /// Курсор для ручки.
+    fn cursor(self) -> egui::CursorIcon {
+        match self {
+            ResizeHandle::Left | ResizeHandle::Right => egui::CursorIcon::ResizeEast,
+            ResizeHandle::Top | ResizeHandle::Bottom => egui::CursorIcon::ResizeNorth,
+            ResizeHandle::TopLeft | ResizeHandle::BottomRight => egui::CursorIcon::ResizeNorthWest,
+            ResizeHandle::TopRight | ResizeHandle::BottomLeft => egui::CursorIcon::ResizeNorthEast,
+        }
+    }
+}
+
+/// Новые offsets элемента при ресайзе ручкой от стартовых offsets и
+/// дельты (дизайн-px). Anchors не трогаем: край = anchor + offset, значит
+/// правится только соответствующая пара offsets. Зажим: размер не меньше
+/// 1 px (второй край — стартовый, дельта не «перепрыгивает» его).
+fn resize_offsets(start: [f32; 4], handle: ResizeHandle, dx: f32, dy: f32) -> [f32; 4] {
+    let mut o = start;
+    match handle {
+        ResizeHandle::Left | ResizeHandle::TopLeft | ResizeHandle::BottomLeft => {
+            o[0] = (start[0] + dx).min(start[2] - 1.0);
+        }
+        _ => {}
+    }
+    match handle {
+        ResizeHandle::Right | ResizeHandle::TopRight | ResizeHandle::BottomRight => {
+            o[2] = (start[2] + dx).max(start[0] + 1.0);
+        }
+        _ => {}
+    }
+    match handle {
+        ResizeHandle::Top | ResizeHandle::TopLeft | ResizeHandle::TopRight => {
+            o[1] = (start[1] + dy).min(start[3] - 1.0);
+        }
+        _ => {}
+    }
+    match handle {
+        ResizeHandle::Bottom | ResizeHandle::BottomLeft | ResizeHandle::BottomRight => {
+            o[3] = (start[3] + dy).max(start[1] + 1.0);
+        }
+        _ => {}
+    }
+    o
+}
+
+/// Сторона квадрата ручки гизмо, экранные px (зум-независимо).
+const HANDLE_PX: f32 = 7.0;
+
+/// 8 хит-зон ручек по экранному rect'у выделения (порядок: углы, края).
+fn handle_rects(rect: egui::Rect) -> [(ResizeHandle, egui::Rect); 8] {
+    let h = HANDLE_PX * 0.5;
+    let c = rect.center();
+    let at = |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(HANDLE_PX, HANDLE_PX));
+    [
+        (ResizeHandle::TopLeft, at(rect.left(), rect.top())),
+        (ResizeHandle::TopRight, at(rect.right(), rect.top())),
+        (ResizeHandle::BottomLeft, at(rect.left(), rect.bottom())),
+        (ResizeHandle::BottomRight, at(rect.right(), rect.bottom())),
+        (ResizeHandle::Left, at(rect.left(), c.y)),
+        (ResizeHandle::Right, at(rect.right(), c.y)),
+        (ResizeHandle::Top, at(c.x, rect.top())),
+        (ResizeHandle::Bottom, at(c.x, rect.bottom())),
+    ]
+}
+
+/// Ручка под экранной точкой (для старта драга и курсора).
+fn handle_at(rect: egui::Rect, p: egui::Pos2) -> Option<ResizeHandle> {
+    handle_rects(rect)
+        .into_iter()
+        .find(|(_, r)| r.expand(2.0).contains(p))
+        .map(|(h, _)| h)
 }
 
 struct DragState {
@@ -81,6 +184,8 @@ struct DragState {
     start_offsets: Vec<(String, [f32; 4])>,
     /// Был ли сдвиг (отличие от простого клика).
     moved: bool,
+    /// Ресайз ручкой (Some) или перемещение (None).
+    handle: Option<ResizeHandle>,
 }
 
 impl Default for PanelState {
@@ -104,6 +209,8 @@ impl Default for PanelState {
             saved_mtime: None,
             playing_anims: Vec::new(),
             snap_step: 0.0,
+            resolution: DESIGN_RES,
+            safe_area: false,
         }
     }
 }
@@ -164,7 +271,10 @@ impl PanelState {
     fn set_doc(&mut self, doc: graphon_ui::UiDocument, rel: &str) {
         let fonts = crate::world::ui::collect_fonts(&doc);
         let mut rt = graphon_ui::UiRuntime::new(doc, fonts);
-        rt.set_viewport(DESIGN_RES);
+        rt.set_viewport(self.resolution);
+        // Кастомные easing-кривые анимаций — LUT в рантайм (превью
+        // сэмплит их как игра; нет файла — линейный фолбэк).
+        crate::world::ui::load_doc_ease_curves(&mut rt);
         self.runtime = Some(rt);
         self.loaded = Some(rel.to_string());
         self.selected.clear();
@@ -399,12 +509,23 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
         if ui.button("Сохранить").clicked() {
             *save = true;
         }
-        ui.weak(format!(
-            "канвас {:.0}×{:.0} · зум {:.0}%",
-            DESIGN_RES[0],
-            DESIGN_RES[1],
-            panel.zoom * 100.0
-        ));
+        ui.weak(format!("зум {:.0}%", panel.zoom * 100.0));
+        // Превью разрешения (волна 2): раскладка/бейк под выбранный
+        // root-size; смена — пересчёт вписывания (zoom=0 → refit).
+        egui::ComboBox::from_id_salt("ui_res_preview")
+            .selected_text(format!("{:.0}×{:.0}", panel.resolution[0], panel.resolution[1]))
+            .show_ui(ui, |ui| {
+                for r in RESOLUTION_PRESETS {
+                    let label = format!("{:.0}×{:.0}", r[0], r[1]);
+                    if ui.selectable_value(&mut panel.resolution, r, label).changed() {
+                        panel.zoom = 0.0; // refit под новый размер
+                        if let Some(rt) = panel.runtime.as_mut() {
+                            rt.set_viewport(panel.resolution);
+                        }
+                    }
+                }
+            });
+        ui.checkbox(&mut panel.safe_area, "Safe area");
         // Snap драга к сетке (0 — выкл). Сетка рисуется на канвасе.
         let mut snap_on = panel.snap_step > 0.0;
         if ui.checkbox(&mut snap_on, "Сетка").changed() {
@@ -980,15 +1101,15 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         return;
     };
 
-    // Инициализация вписывания.
+    // Инициализация вписывания (под превью-разрешение).
     if panel.zoom <= 0.0 {
-        let z = (canvas_rect.width() / DESIGN_RES[0])
-            .min(canvas_rect.height() / DESIGN_RES[1])
+        let z = (canvas_rect.width() / panel.resolution[0])
+            .min(canvas_rect.height() / panel.resolution[1])
             .min(1.0);
         panel.zoom = z;
         panel.origin = egui::pos2(
-            canvas_rect.center().x - DESIGN_RES[0] * z * 0.5,
-            canvas_rect.center().y - DESIGN_RES[1] * z * 0.5,
+            canvas_rect.center().x - panel.resolution[0] * z * 0.5,
+            canvas_rect.center().y - panel.resolution[1] * z * 0.5,
         );
     }
     // Панорама СКМ (кнопку глотает frame.rs).
@@ -1056,11 +1177,11 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     // не падает и лимит текстуры адаптера недостижим (паритет бывшего
     // CPU-растра; кадр печатает рендер-поток — 1 кадр латентности,
     // пока ответ в пути, рисуем прошлую текстуру).
-    rt.set_viewport(DESIGN_RES);
+    rt.set_viewport(panel.resolution);
     let frame = rt.bake();
     let design_rect = egui::Rect::from_min_size(
         egui::Pos2::ZERO,
-        egui::vec2(DESIGN_RES[0], DESIGN_RES[1]),
+        egui::vec2(panel.resolution[0], panel.resolution[1]),
     );
     // Видимый кусок дизайна (дизайн-координаты).
     let vis_min = egui::Pos2::new(
@@ -1119,15 +1240,48 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
 
     // Рамка канваса.
+    let canvas_frame = egui::Rect::from_min_size(
+        panel.origin,
+        egui::vec2(panel.resolution[0] * panel.zoom, panel.resolution[1] * panel.zoom),
+    );
     ui.painter().with_clip_rect(canvas_rect).rect_stroke(
-        egui::Rect::from_min_size(
-            panel.origin,
-            egui::vec2(DESIGN_RES[0] * panel.zoom, DESIGN_RES[1] * panel.zoom),
-        ),
+        canvas_frame,
         0.0,
         egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
         egui::StrokeKind::Inside,
     );
+
+    // Оверлей safe-area (волна 2): внутренняя «безопасная» зона — рамка
+    // с отступами по долям от превью-разрешения (ориентир под мелкие
+    // экраны/чёлки; абсолют в px зависел бы от устройства).
+    if panel.safe_area {
+        let safe = egui::Rect::from_min_max(
+            panel.origin
+                + egui::vec2(
+                    canvas_frame.width() * 0.04,
+                    canvas_frame.height() * 0.06,
+                ),
+            canvas_frame.right_bottom()
+                - egui::vec2(
+                    canvas_frame.width() * 0.04,
+                    canvas_frame.height() * 0.06,
+                ),
+        );
+        let painter = ui.painter().with_clip_rect(canvas_rect);
+        painter.rect_stroke(
+            safe,
+            0.0,
+            egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.8)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            safe.left_top() + egui::vec2(4.0, 2.0),
+            egui::Align2::LEFT_TOP,
+            "safe area",
+            egui::FontId::proportional(10.0),
+            crate::theme::ACCENT.gamma_multiply(0.8),
+        );
+    }
 
     // Сетка snap'а: линии через шаг по видимой области дизайна.
     if panel.snap_step > 0.0 {
@@ -1170,6 +1324,27 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     let design_pos = |p: egui::Pos2| {
         egui::pos2((p.x - panel.origin.x) / panel.zoom, (p.y - panel.origin.y) / panel.zoom)
     };
+    // Курсор ресайза над ручкой гизмо (единичное выделение).
+    if resp.hovered() || resp.dragged() {
+        if let (Some(p), 1) = (resp.interact_pointer_pos(), panel.selected.len()) {
+            let rect = {
+                let name = &panel.selected[0];
+                panel.runtime.as_mut().and_then(|rt| {
+                    rt.doc().find(name).and_then(|i| {
+                        rt.layout_rect(i).map(|r| {
+                            let tl = panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom);
+                            let br = panel.origin
+                                + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom);
+                            egui::Rect::from_min_max(tl, br)
+                        })
+                    })
+                })
+            };
+            if let Some(h) = rect.and_then(|r| handle_at(r, p)) {
+                ui.ctx().set_cursor_icon(h.cursor());
+            }
+        }
+    }
     if resp.double_clicked() {
         // Двойной клик по пустому — снять выделение (по элементу — в редакторе).
         panel.selected.clear();
@@ -1197,31 +1372,70 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             }
         }
     }
-    // Драг: начало — над выделенным элементом.
+    // Драг: ресайз ручкой (единичное выделение) или перемещение выделенных.
     if resp.drag_started() {
-        let over_sel = resp
-            .interact_pointer_pos()
-            .map(design_pos)
-            .and_then(|d| panel.runtime.as_mut().and_then(|rt| rt.element_at([d.x, d.y])))
-            .map(|idx| panel.runtime.as_ref().unwrap().doc().elements[idx].name.clone())
-            .is_some_and(|n| panel.selected.contains(&n));
-        if over_sel {
-            let start_offsets = panel
-                .selected
-                .iter()
-                .filter_map(|n| {
-                    panel
-                        .runtime
-                        .as_ref()
-                        .and_then(|rt| rt.doc().find(n))
-                        .map(|i| (n.clone(), panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets))
+        // Ручки — только при единичном выделении (anchor-box тоже так).
+        let handle = if panel.selected.len() == 1 {
+            let name = &panel.selected[0];
+            panel.runtime.as_mut().and_then(|rt| {
+                rt.doc().find(name).and_then(|i| {
+                    rt.layout_rect(i).map(|r| {
+                        let tl = panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom);
+                        let br = panel.origin
+                            + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom);
+                        egui::Rect::from_min_max(tl, br)
+                    })
                 })
-                .collect();
+            })
+        } else {
+            None
+        }
+        .and_then(|rect| {
+            resp.interact_pointer_pos()
+                .and_then(|p| handle_at(rect, p))
+        });
+        if let Some(handle) = handle {
+            let name = panel.selected[0].clone();
+            let start_offsets = panel
+                .runtime
+                .as_ref()
+                .and_then(|rt| rt.doc().find(&name))
+                .map(|i| {
+                    vec![(name, panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets)]
+                })
+                .unwrap_or_default();
             panel.drag = Some(DragState {
                 start: resp.interact_pointer_pos().map(design_pos).unwrap_or_default(),
                 start_offsets,
                 moved: false,
+                handle: Some(handle),
             });
+        } else {
+            let over_sel = resp
+                .interact_pointer_pos()
+                .map(design_pos)
+                .and_then(|d| panel.runtime.as_mut().and_then(|rt| rt.element_at([d.x, d.y])))
+                .map(|idx| panel.runtime.as_ref().unwrap().doc().elements[idx].name.clone())
+                .is_some_and(|n| panel.selected.contains(&n));
+            if over_sel {
+                let start_offsets = panel
+                    .selected
+                    .iter()
+                    .filter_map(|n| {
+                        panel
+                            .runtime
+                            .as_ref()
+                            .and_then(|rt| rt.doc().find(n))
+                            .map(|i| (n.clone(), panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets))
+                    })
+                    .collect();
+                panel.drag = Some(DragState {
+                    start: resp.interact_pointer_pos().map(design_pos).unwrap_or_default(),
+                    start_offsets,
+                    moved: false,
+                    handle: None,
+                });
+            }
         }
     }
     if let Some(mut drag) = panel.drag.take() {
@@ -1241,12 +1455,15 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                     if let Some(rt) = panel.runtime.as_mut() {
                         for (name, off0) in &drag.start_offsets {
                             if let Some(i) = rt.doc().find(name) {
-                                rt.doc_mut().elements[i].transform.offsets = [
-                                    off0[0] + dx,
-                                    off0[1] + dy,
-                                    off0[2] + dx,
-                                    off0[3] + dy,
-                                ];
+                                rt.doc_mut().elements[i].transform.offsets = match drag.handle {
+                                    Some(h) => resize_offsets(*off0, h, dx, dy),
+                                    None => [
+                                        off0[0] + dx,
+                                        off0[1] + dy,
+                                        off0[2] + dx,
+                                        off0[3] + dy,
+                                    ],
+                                };
                             }
                         }
                         rt.invalidate();
@@ -1301,8 +1518,8 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
                 .unwrap_or(graphon_ui::UiRect {
                     x: 0.0,
                     y: 0.0,
-                    w: DESIGN_RES[0],
-                    h: DESIGN_RES[1],
+                    w: panel.resolution[0],
+                    h: panel.resolution[1],
                 });
             let t = rt.doc().elements[idx].transform;
             let bx_l = parent_rect.x + parent_rect.w * t.anchor_min[0];
@@ -1325,6 +1542,23 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
                 (egui::pos2(a_tl.x, a_br.y), egui::pos2(tl.x, br.y)),
             ] {
                 painter.line_segment([a, b], egui::Stroke::new(1.0, anchor_col.gamma_multiply(0.7)));
+            }
+            // Ручки ресайза: 8 хит-зон (углы + середины краёв), зум-
+            // независимые квадраты по экранному rect'у.
+            let hovered = ui.ctx().pointer_latest_pos();
+            for (_, r) in handle_rects(egui::Rect::from_min_max(tl, br)) {
+                let hot = hovered.is_some_and(|p| r.contains(p));
+                painter.rect_filled(
+                    r,
+                    1.0,
+                    if hot { egui::Color32::WHITE } else { accent },
+                );
+                painter.rect_stroke(
+                    r,
+                    1.0,
+                    egui::Stroke::new(1.0, egui::Color32::BLACK.gamma_multiply(0.6)),
+                    egui::StrokeKind::Inside,
+                );
             }
         }
     }
@@ -2454,9 +2688,10 @@ mod tests {
             // Док-панель обрезает хвост инспектора валиком скролла (ловушка
             // egui-layout-guard) — в доке опоры только из начала списка,
             // полную длину проверяет высокий плавающий вариант (прецедент
-            // wave3_sections_visible).
+            // wave3_sections_visible). Шапка (Safe area / превью-разрешение)
+            // видна в обоих вариантах — опоры волны 2 добавлены в оба.
             let needles: &[&str] = if docked {
-                &["Button", "Подпись"]
+                &["Button", "Подпись", "Safe area", "1920×1080"]
             } else {
                 &[
                     "Tooltip",      // заголовок секции
@@ -2465,6 +2700,8 @@ mod tests {
                     "Вертикальная", // ориентация полосы
                     "RichText",     // заголовок секции
                     "＋ сегмент",   // добавление сегмента
+                    "Safe area",    // тогл оверлея (волна 2)
+                    "1920×1080",    // выбранное превью-разрешение (волна 2)
                 ]
             };
             for needle in needles {
@@ -2474,5 +2711,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Волна 2 (resize-гизмо): математика ресайза — края тянут свои offsets,
+    /// anchors не трогаются, зажим минимального размера 1 px.
+    #[test]
+    fn resize_offsets_edges_and_clamps() {
+        let s = [10.0f32, 20.0, 110.0, 80.0];
+        // Правый край: offsets[2] += dx.
+        assert_eq!(resize_offsets(s, ResizeHandle::Right, 15.0, 0.0), [10.0, 20.0, 125.0, 80.0]);
+        // Левый: offsets[0] += dx.
+        assert_eq!(resize_offsets(s, ResizeHandle::Left, -5.0, 0.0), [5.0, 20.0, 110.0, 80.0]);
+        // Низ: offsets[3] += dy.
+        assert_eq!(resize_offsets(s, ResizeHandle::Bottom, 0.0, 10.0), [10.0, 20.0, 110.0, 90.0]);
+        // Верх: offsets[1] += dy.
+        assert_eq!(resize_offsets(s, ResizeHandle::Top, 0.0, -8.0), [10.0, 12.0, 110.0, 80.0]);
+        // Угол: оба края разом.
+        assert_eq!(
+            resize_offsets(s, ResizeHandle::BottomRight, 20.0, 5.0),
+            [10.0, 20.0, 130.0, 85.0]
+        );
+        // Зажим минимума: левый край не перепрыгивает правый (w >= 1).
+        assert_eq!(
+            resize_offsets(s, ResizeHandle::Left, 500.0, 0.0),
+            [109.0, 20.0, 110.0, 80.0]
+        );
+        assert_eq!(
+            resize_offsets(s, ResizeHandle::Top, 0.0, 500.0),
+            [10.0, 79.0, 110.0, 80.0]
+        );
+        // Дельта 0 — offsets без изменений.
+        assert_eq!(resize_offsets(s, ResizeHandle::TopLeft, 0.0, 0.0), s);
+    }
+
+    /// Хит-зоны ручек: углы и середины краёв по экранному rect'у.
+    #[test]
+    fn handle_hit_zones() {
+        let r = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 80.0));
+        assert_eq!(handle_at(r, egui::pos2(100.0, 100.0)), Some(ResizeHandle::TopLeft));
+        assert_eq!(handle_at(r, egui::pos2(300.0, 180.0)), Some(ResizeHandle::BottomRight));
+        assert_eq!(handle_at(r, egui::pos2(300.0, 140.0)), Some(ResizeHandle::Right));
+        assert_eq!(handle_at(r, egui::pos2(200.0, 100.0)), Some(ResizeHandle::Top));
+        assert_eq!(handle_at(r, egui::pos2(100.0, 180.0)), Some(ResizeHandle::BottomLeft));
+        // Мимо ручек (внутри rect, но не у края).
+        assert_eq!(handle_at(r, egui::pos2(200.0, 140.0)), None);
+        assert_eq!(handle_at(r, egui::pos2(400.0, 140.0)), None);
+        // Всего 8 зон.
+        assert_eq!(handle_rects(r).len(), 8);
     }
 }

@@ -132,6 +132,7 @@ impl World {
             resolve_loc(&mut mega, &self.ui_lang);
             let mut runtime = build_runtime(mega);
             load_doc_images(&mut runtime);
+            load_doc_ease_curves(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
         }
         // Рантайм пересобран — кеш data-binding неактуален (свежая
@@ -378,6 +379,37 @@ fn load_doc_images(runtime: &mut graphon_ui::UiRuntime) {
                 }
             }
             Err(e) => log::warn!("UI-картинка «{rel}»: {e}"),
+        }
+    }
+}
+
+/// Кастомные easing-кривые (волна 2): уникальные .gecv из
+/// `AnimEase::Curve` треков анимаций → LUT в рантайм (детерминированный
+/// сэмпл при r = 0.5 для Between-режимов). Дизайнер зовёт из set_doc.
+pub(crate) fn load_doc_ease_curves(runtime: &mut graphon_ui::UiRuntime) {
+    let mut rels: Vec<String> = Vec::new();
+    for anim in &runtime.doc().animations {
+        for track in &anim.tracks {
+            for key in &track.keys {
+                if let graphon_ui::AnimEase::Curve { asset } = &key.ease {
+                    if !asset.is_empty() && !rels.iter().any(|r| r == asset) {
+                        rels.push(asset.clone());
+                    }
+                }
+            }
+        }
+    }
+    for rel in rels {
+        let path = on_disk(&rel);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match crate::curve::CurveAsset::from_gecv_str(&text) {
+                Ok(crate::curve::CurveAsset::Curve { curve }) => {
+                    runtime.set_ease_curve(&rel, curve.bake_lut());
+                }
+                Ok(_) => log::warn!("UI easing «{rel}»: ассет — градиент, жду кривую"),
+                Err(e) => log::warn!("UI easing «{rel}»: разбор .gecv: {e}"),
+            },
+            Err(e) => log::warn!("UI easing «{rel}» не прочитан: {e}"),
         }
     }
 }

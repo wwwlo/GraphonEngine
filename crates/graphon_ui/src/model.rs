@@ -248,8 +248,13 @@ pub enum AnimValue {
 
 /// Easing сегмента между ключами (Этап 4.6): как именно интерполируется
 /// значение от этого ключа к следующему. Linear — дефолт, не пишется.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Curve (волна 2) — кастомная кривая из `.gecv`-ассета: хост грузит ассет
+/// и отдаёт рантайму LUT через `UiRuntime::set_ease_curve`.
+///
+/// Сериализация ручная (паритет Component): юнит-варианты — строкой
+/// (`ease_in`), Curve — одиночной map (`curve: {asset: ...}`); serde_yaml_ng
+/// требовал бы `!`-теги для структурных вариантов.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum AnimEase {
     #[default]
     Linear,
@@ -261,10 +266,73 @@ pub enum AnimEase {
     EaseInOut,
     /// Дискретный переход к следующему ключу на его t.
     Step,
+    /// Кастомная кривая: rel-путь `.gecv` от assets/ (LUT сэмплится по f).
+    Curve {
+        asset: String,
+    },
+}
+
+impl serde::Serialize for AnimEase {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            AnimEase::Linear => s.serialize_str("linear"),
+            AnimEase::EaseIn => s.serialize_str("ease_in"),
+            AnimEase::EaseOut => s.serialize_str("ease_out"),
+            AnimEase::EaseInOut => s.serialize_str("ease_in_out"),
+            AnimEase::Step => s.serialize_str("step"),
+            AnimEase::Curve { asset } => {
+                let mut m = s.serialize_map(Some(1))?;
+                m.serialize_entry("curve", &serde_yaml_ng::to_value(&CurveRef {
+                    asset: asset.clone(),
+                }).map_err(serde::ser::Error::custom)?)?;
+                m.end()
+            }
+        }
+    }
+}
+
+/// Обертка полей Curve (serde_yaml_ng::Value как промежуток — паритет
+/// ручной сериализации Component).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CurveRef {
+    #[serde(default)]
+    asset: String,
+}
+
+impl<'de> serde::Deserialize<'de> for AnimEase {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let v = serde_yaml_ng::Value::deserialize(d)?;
+        if let Some(s) = v.as_str() {
+            return match s {
+                "linear" => Ok(AnimEase::Linear),
+                "ease_in" => Ok(AnimEase::EaseIn),
+                "ease_out" => Ok(AnimEase::EaseOut),
+                "ease_in_out" => Ok(AnimEase::EaseInOut),
+                "step" => Ok(AnimEase::Step),
+                other => Err(D::Error::custom(format!(
+                    "неизвестный easing '{other}'"
+                ))),
+            };
+        }
+        if let Ok(m) = serde_yaml_ng::from_value::<std::collections::BTreeMap<String, serde_yaml_ng::Value>>(v.clone()) {
+            if m.len() == 1 {
+                if let Some(cv) = m.get("curve") {
+                    let cr: CurveRef = serde_yaml_ng::from_value(cv.clone())
+                        .map_err(D::Error::custom)?;
+                    return Ok(AnimEase::Curve { asset: cr.asset });
+                }
+            }
+        }
+        Err(D::Error::custom(format!(
+            "easing: строка (linear|ease_in|…) или map 'curve: {{asset: …}}', got {v:?}"
+        )))
+    }
 }
 
 /// Ключ трека: время от старта анимации (с) и значение.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimKey {
     pub t: f32,
     pub value: AnimValue,

@@ -2081,3 +2081,63 @@ elements:
         UiValue::F32(0.0)
     );
 }
+
+/// Волна 2: кастомный easing из .gecv-LUT — AnimEase::Curve сэмплит
+/// отданный хостом LUT (в т.ч. детерминированный фолбэк без LUT).
+#[test]
+fn custom_curve_easing_uses_lut() {
+    let gui = r#"
+version: 1
+elements:
+  - name: p
+    components:
+      - panel: {}
+  - name: l
+    components:
+      - text: { value: "v" }
+animations:
+  - name: grow
+    duration: 1.0
+    tracks:
+      - path: "p.panel.color"
+        keys:
+          - { t: 0.0, value: [0, 0, 0, 1], ease: { curve: { asset: "ui/ease.gecv" } } }
+          - { t: 1.0, value: [1, 1, 1, 1] }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    let mut rt = runtime_with_font(doc);
+    // LUT: f=0 → 0, f=0.5 → 1 (остальное линейно) — на t=0.5 значение
+    // уже финальное (в отличие от линейного 0.5).
+    let mut lut = [0.0f32; UiRuntime::EASE_LUT_N];
+    for (i, v) in lut.iter_mut().enumerate() {
+        let f = i as f32 / (UiRuntime::EASE_LUT_N - 1) as f32;
+        *v = if f >= 0.5 { 1.0 } else { f * 2.0 };
+    }
+    rt.set_ease_curve("ui/ease.gecv", lut);
+    rt.set_viewport(vp());
+    rt.play_anim("grow").unwrap();
+    rt.tick_anims(0.5);
+    match rt.get_property("p.panel.color").unwrap() {
+        UiValue::Color(c) => assert!(
+            c[0] > 0.95,
+            "LUT-половина пути даёт финал: {c:?}"
+        ),
+        other => panic!("цвет: {other:?}"),
+    }
+    // Без LUT — линейный фолбэк (без паники): тот же док, свежий рантайм.
+    let doc2: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    let mut rt2 = runtime_with_font(doc2);
+    rt2.set_viewport(vp());
+    rt2.play_anim("grow").unwrap();
+    rt2.tick_anims(0.5);
+    match rt2.get_property("p.panel.color").unwrap() {
+        UiValue::Color(c) => assert!(
+            (c[0] - 0.5).abs() < 0.05,
+            "фолбэк линеен: {c:?}"
+        ),
+        other => panic!("цвет: {other:?}"),
+    }
+    // Serde round-trip Curve (asset не теряется).
+    let out = serde_yaml_ng::to_string(&rt.doc()).unwrap();
+    assert!(out.contains("ease.gecv"), "asset в YAML: {out}");
+}

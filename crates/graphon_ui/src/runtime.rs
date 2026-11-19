@@ -109,6 +109,9 @@ pub struct UiRuntime {
     /// Тултип нарисован в прошлом кадре: переход видимости ставит dirty
     /// (иначе damage-skip пропустит кадр его появления/гасения).
     tip_visible: bool,
+    /// Кастомные easing-кривые (волна 2): rel-путь .gecv → LUT
+    /// EASE_LUT_N сэмплов 0..1→0..1. Отдаёт хост (app грузит ассеты).
+    ease_curves: HashMap<String, std::rc::Rc<[f32; Self::EASE_LUT_N]>>,
 }
 
 struct ActiveAnim {
@@ -119,6 +122,9 @@ struct ActiveAnim {
 impl UiRuntime {
     /// Размер атласа по умолчанию (сторона квадрата, px).
     pub const ATLAS_SIZE: u32 = 2048;
+    /// Число сэмплов LUT кастомных easing-кривых (волна 2, паритет
+    /// CURVE_LUT_SAMPLES частиц на стороне app).
+    pub const EASE_LUT_N: usize = 256;
 
     pub fn new(doc: UiDocument, fonts: CosmicFonts) -> Self {
         Self {
@@ -140,7 +146,15 @@ impl UiRuntime {
             dirty: true,
             tip: None,
             tip_visible: false,
+            ease_curves: HashMap::new(),
         }
+    }
+
+    /// Отдать рантайму LUT кастомной easing-кривой (волна 2): `asset` —
+    /// rel-путь .gecv, совпадает со значением `AnimEase::Curve { asset }`.
+    pub fn set_ease_curve(&mut self, asset: &str, lut: [f32; Self::EASE_LUT_N]) {
+        self.ease_curves
+            .insert(asset.to_string(), std::rc::Rc::new(lut));
     }
 
     pub fn doc(&self) -> &UiDocument {
@@ -1061,7 +1075,7 @@ impl UiRuntime {
                 }
             };
             for track in &tracks {
-                let Some(value) = sample_track(track, sample_t) else {
+                let Some(value) = sample_track(track, sample_t, &self.ease_curves) else {
                     continue;
                 };
                 if let Err(e) = self.set_property(&track.path, value) {
@@ -1749,7 +1763,11 @@ fn scrollbar_value_string(e: &UiElement) -> Option<String> {
 /// Сэмпл трека в момент t (Этап 4.3/4.6): зажим крайними ключами,
 /// интерполяция между соседями по easing ключа (F32 и Color по компонентам;
 /// step — дискретный переход на следующем ключе). Ключей < 1 — None.
-fn sample_track(track: &AnimTrack, t: f32) -> Option<UiValue> {
+fn sample_track(
+    track: &AnimTrack,
+    t: f32,
+    ease_curves: &HashMap<String, std::rc::Rc<[f32; UiRuntime::EASE_LUT_N]>>,
+) -> Option<UiValue> {
     let keys = &track.keys;
     let first = keys.first()?;
     if keys.len() == 1 || t <= first.t {
@@ -1764,7 +1782,7 @@ fn sample_track(track: &AnimTrack, t: f32) -> Option<UiValue> {
         if t <= next.t {
             let span = next.t - prev.t;
             let f = if span > 1e-6 { (t - prev.t) / span } else { 1.0 };
-            let f = apply_ease(prev.ease, f);
+            let f = apply_ease(&prev.ease, f, ease_curves);
             return Some(lerp_value(prev.value, next.value, f));
         }
         prev = next;
@@ -1773,8 +1791,13 @@ fn sample_track(track: &AnimTrack, t: f32) -> Option<UiValue> {
 }
 
 /// Easing-функция (Этап 4.6): квадратичные + smoothstep; step — 0 до
-/// конца сегмента (дискретный переход).
-fn apply_ease(ease: AnimEase, f: f32) -> f32 {
+/// конца сегмента (дискретный переход). Curve (волна 2) — LUT кастомной
+/// кривой; нет LUT в рантайме — линейный фолбэк (warn_once).
+fn apply_ease(
+    ease: &AnimEase,
+    f: f32,
+    ease_curves: &HashMap<String, std::rc::Rc<[f32; UiRuntime::EASE_LUT_N]>>,
+) -> f32 {
     match ease {
         AnimEase::Linear => f,
         AnimEase::EaseIn => f * f,
@@ -1784,6 +1807,18 @@ fn apply_ease(ease: AnimEase, f: f32) -> f32 {
             f * f * (3.0 - 2.0 * f)
         }
         AnimEase::Step => 0.0,
+        AnimEase::Curve { asset } => {
+            let Some(lut) = ease_curves.get(asset).map(|r| &**r) else {
+                return f;
+            };
+            let n = (UiRuntime::EASE_LUT_N - 1) as f32;
+            let x = (f.clamp(0.0, 1.0) * n).min(n);
+            let i = x as usize;
+            let frac = x - i as f32;
+            let a = lut[i];
+            let b = lut[(i + 1).min(UiRuntime::EASE_LUT_N - 1)];
+            a + (b - a) * frac
+        }
     }
 }
 
