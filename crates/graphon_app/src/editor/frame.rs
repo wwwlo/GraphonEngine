@@ -104,6 +104,7 @@ impl EditorUi {
                 },
                 shader_panel: Default::default(),
                 behavior_panel: Default::default(),
+                behavior_debug: Default::default(),
                 behavior_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior"),
                 behavior_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("behavior") {
                     Some(String::new())
@@ -249,6 +250,9 @@ impl EditorUi {
                 selected_fog_volume: None,
                 input_edit_mode: false,
                 input_capture: None,
+                hotkey_rebinds: Default::default(),
+                hotkey_capture: None,
+                hotkey_filter: String::new(),
                 input_draft: None,
                 input_draft_rel: None,
                 input_new_action: String::new(),

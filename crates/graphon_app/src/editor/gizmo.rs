@@ -140,7 +140,7 @@ impl GizmoHandle {
 
 /// Режим гизмо (Q/W/E/R): какие группы ручек показаны и на ком. Combined —
 /// прежнее поведение «все ручки на пивоте выделения», дефолт; повторное
-/// нажатие активной клавиши возвращает сюда (см. viewport_key в hotkeys.rs).
+/// нажатие активной клавиши возвращает сюда (см. EditorAction::Gizmo* в editor_hotkeys).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum GizmoMode {
     /// Все ручки: оси, квады, кольца, лучи масштаба — один гизмо на пивоте.

@@ -227,9 +227,12 @@ struct App {
     audio: graphon_audio::AudioSystem,
     world: World,
     last_frame: Instant,
-    /// Зажатые клавиши полёта: [W, A, S, D] — физические коды (раскладка
-    /// не важна: W = KeyW, даже в ЙЦУКЕН).
-    keys: [bool; 4],
+    /// Зажатые аккорды (клавиатура): спрос held-действий карты хоткеев
+    /// (полёт камеры) на каждом кадре. Exact-match по модификаторам; на
+    /// отпускании чистим по привязке целиком — уходящий модификатор не
+    /// оставляет «вечно летящую» камеру (бывший самозвон keys[] при
+    /// отпускании клавиши под зажатым Ctrl).
+    held_chords: std::collections::HashSet<crate::editor_hotkeys::Chord>,
     /// Геймплей-ввод Play: менеджер по карте ввода (.geim, назначается в
     /// project.gproj) + per-user оверрайды ребиндинга. Собирается из
     /// winit-событий, уходит в `World::play_update` снимком за кадр.
@@ -372,7 +375,7 @@ impl App {
             audio: graphon_audio::AudioSystem::new(),
             world,
             last_frame: Instant::now(),
-            keys: [false; 4],
+            held_chords: Default::default(),
             input: crate::input_map::InputBindings::new(),
             grab: Grab::None,
             was_playing: false,
@@ -523,6 +526,9 @@ impl App {
         // Управление камерой редактора — рабочая копия из сессии
         // (правится окном «Настройки», сеется при старте редактора).
         current.editor_cam = editor.session.editor_cam;
+        // Ребинды хоткеев — рабочая копия из сессии (правится секцией
+        // «Горячие клавиши» окна «Настройки», сеется при старте).
+        current.hotkeys = editor.session.hotkey_rebinds.clone();
         // Окно: в максимизации размер/позиция не обновляются — храним
         // нормальное (восстановленное) состояние; минимизация — не трогаем.
         if window.is_minimized() != Some(true) {
@@ -691,8 +697,12 @@ impl App {
                 // Экранный Y растёт вниз, тангаж вверх — знаки противоположные.
                 (-dy * sens) as f32,
             );
-            let fwd = (self.keys[0] as i32 - self.keys[2] as i32) as f32;
-            let strafe = (self.keys[3] as i32 - self.keys[1] as i32) as f32;
+            let fwd = (self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraForward) as i32
+                - self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraBack) as i32)
+                as f32;
+            let strafe = (self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraRight) as i32
+                - self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraLeft) as i32)
+                as f32;
             self.world.move_camera(fwd, strafe, dt, cam_prefs.speed);
             self.log_throttle -= dt;
             if self.log_throttle <= 0.0 {
@@ -1063,9 +1073,9 @@ impl App {
     fn release_cursor(window: &Window, app: &mut Self) {
         app.grab = Grab::None;
         app.cursor_last = None;
-        // Полёт и взгляд живут только при захвате; залипшие клавиши и
+        // Полёт и взгляд живут только при захвате; залипшие аккорды и
         // недоразобранная дельта мыши не должны сработать после отпускания.
-        app.keys = [false; 4];
+        app.held_chords.clear();
         app.input.manager.release_all();
         app.mouse_delta = (0.0, 0.0);
         app.click_origin = None;
@@ -1351,6 +1361,8 @@ impl ApplicationHandler for App {
             editor.session.window_prefs = self.settings.window.clone();
             // Управление камерой редактора — рабочая копия для окна «Настройки».
             editor.session.editor_cam = self.settings.editor_cam;
+            // Ребинды хоткеев — рабочая копия для секции «Горячие клавиши».
+            editor.session.hotkey_rebinds = self.settings.hotkeys.clone();
         }
         // Состояние UI из настроек (этап 27): env-хуки (GRAPHON_PANEL,
         // GRAPHON_ICONS) сильнее пользовательских настроек — смоки детерминированы.
@@ -1572,7 +1584,8 @@ impl ApplicationHandler for App {
                     return;
                 }
                 // Play (этап 21): игровой ввод по PhysicalKey (раскладка не
-                // важна), из хоткеев живут только Esc/F1/F5. Редакторские
+                // важна), карта .geim; из хоткеев в Play — F5/F6/F10/F1 по
+                // карте ребиндимых (см. play_key), Esc жёстко. Редакторские
                 // Ctrl-команды и пауза по Space мимо — Ctrl это приседание.
                 if self.world.playing {
                     // Клавиатурная навигация UI (Этап 4.4, docs/ui.md):
@@ -1588,35 +1601,34 @@ impl ApplicationHandler for App {
                     self.play_key(pressed, physical_key, &key);
                     return;
                 }
-                // Полёт — без Ctrl: Ctrl+S/D и т.п. не должны вести камеру.
-                if !self.mods.control_key() {
-                    match physical_key {
-                        PhysicalKey::Code(KeyCode::KeyW) => self.keys[0] = pressed,
-                        PhysicalKey::Code(KeyCode::KeyA) => self.keys[1] = pressed,
-                        PhysicalKey::Code(KeyCode::KeyS) => self.keys[2] = pressed,
-                        PhysicalKey::Code(KeyCode::KeyD) => self.keys[3] = pressed,
-                        // F — фокус камеры на выделенном: любые типы +
-                        // мультиселект (объединённая сфера), дистанция по
-                        // FOV. Просмотр через камеру-сущность сбрасываем,
-                        // иначе картинка останется её, а free_cam уедет.
-                        PhysicalKey::Code(KeyCode::KeyF) if pressed => {
-                            if let Some(editor) = self.editor.as_ref() {
-                                if let Some((center, radius)) =
-                                    editor.session.selection_focus_bounds(&self.world)
-                                {
-                                    self.world.view_camera = None;
-                                    self.world.focus_camera_on(center, radius);
-                                }
-                            }
-                        }
-                        _ => {}
+                // Редакторские хоткеи по карте (ребиндимые, editor_hotkeys):
+                // аккорд = физический код + текущие модификаторы, exact-match.
+                // Зажатые аккорды копятся в held-сете (полёт камеры спрашивает
+                // их в frame()); отпускание чистит по привязке целиком.
+                if let PhysicalKey::Code(code) = physical_key {
+                    let chord = crate::editor_hotkeys::Chord::key(
+                        code,
+                        self.mods.control_key(),
+                        self.mods.shift_key(),
+                        self.mods.alt_key(),
+                    );
+                    if pressed {
+                        self.held_chords.insert(chord);
+                    } else {
+                        self.held_chords.retain(|c| c.key != chord.key);
                     }
-                } else if pressed {
-                    self.editor_ctrl_key(physical_key, self.mods.shift_key());
-                    return;
-                }
-                if pressed {
-                    self.viewport_key(event_loop, physical_key, &key);
+                    if pressed {
+                        // Esc — жёстко, вне карты (безопасность): захват
+                        // курсора, попап ленты, attach-pick, выход.
+                        if key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+                        {
+                            self.viewport_esc(event_loop);
+                            return;
+                        }
+                        if self.dispatch_editor_chord(chord) {
+                            return;
+                        }
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -1632,6 +1644,17 @@ impl ApplicationHandler for App {
                     self.input
                         .manager
                         .set_mouse(button, state == ElementState::Pressed);
+                } else if state == ElementState::Pressed {
+                    // Мышиные аккорды редактора (ребиндимые): MouseBack и т.п.
+                    let chord = crate::editor_hotkeys::Chord::mouse(
+                        button,
+                        self.mods.control_key(),
+                        self.mods.shift_key(),
+                        self.mods.alt_key(),
+                    );
+                    if self.dispatch_editor_chord(chord) {
+                        return;
+                    }
                 }
                 match button {
                 // Средняя кнопка — панорама (этап 8): зажатие запоминает
@@ -1804,24 +1827,27 @@ impl ApplicationHandler for App {
             // панелями колесо гейтится (ui_rects, этап 30b), над вьюпортом
             // доходит всегда. В Play шаг колеса — игровая привязка
             // (WheelUp/WheelDown из карты ввода), камера не зумится.
-            // Ctrl+колесо в режиме «Расселение» — радиус кисти (порт
-            // референса), зум камеры не трогается.
+            // Аккорды колеса (ребиндимые): дефолт Ctrl+Wheel — радиус кисти
+            // (инструмент «Расселение»); действие съедает шаг только в нём,
+            // иначе шаг уходит в Play-привязку или зум камеры (как раньше).
             WindowEvent::MouseWheel { delta, .. } => {
                 let units = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                // Захват колеса окном «Ввод» — до Play-фида и зума.
+                // Захват колеса окном «Ввод»/«Настройки» — до Play-фида и зума.
                 if self.input_capture_wheel(units > 0.0) {
                     return;
                 }
-                if self.mods.control_key() {
-                    if let Some(editor) = &mut self.editor {
-                        if editor.session.tool == crate::editor::Tool::Scatter {
-                            let g = &mut editor.session.grass;
-                            g.radius_px = (g.radius_px - units * 24.0).clamp(8.0, 512.0);
-                            return;
-                        }
+                if !self.world.playing && units != 0.0 {
+                    let chord = crate::editor_hotkeys::Chord::wheel(
+                        units > 0.0,
+                        self.mods.control_key(),
+                        self.mods.shift_key(),
+                        self.mods.alt_key(),
+                    );
+                    if self.dispatch_editor_chord(chord) {
+                        return;
                     }
                 }
                 if self.world.playing {

@@ -224,6 +224,8 @@ pub struct EditorSession {
     pub shader_panel: crate::shader_graph_panel::PanelState,
     /// Стейт панели визуальных скриптов (23b, между кадрами).
     pub behavior_panel: crate::behavior_panel::PanelState,
+    /// Отладчик behavior-графов: точки остановки/watch/стек (сессионно).
+    pub behavior_debug: crate::behavior_debug::BgDebugState,
     /// Панель «Конвейер» (RG): открытость и стейт (раскладка, выбор, отчёт).
     pub render_graph_open: bool,
     pub render_graph_panel: crate::render_graph_panel::PanelState,
@@ -509,6 +511,16 @@ pub struct EditorSession {
     /// Цель живого захвата привязки (клавиша/кнопка/колесо → сюда).
     /// Живёт в сессии: app.rs перехватывает ввод, пока Some.
     pub input_capture: Option<crate::input_window::CaptureTarget>,
+    /// Ребинды редакторских хоткеев (editor_hotkeys): рабочая копия
+    /// секции `hotkeys:` настроек — сюда сидится при старте редактора,
+    /// сливается обратно в sync_settings. Пустой Vec у действия = отвязано.
+    pub hotkey_rebinds: crate::editor_hotkeys::Rebinds,
+    /// Цель живого захвата аккорда хоткея (окно «Настройки» → «Горячие
+    /// клавиши»): следующий аккорд уйдёт в hotkey_rebinds. Как input_capture,
+    /// но пишет не .geim-оверрайды, а эту карту.
+    pub hotkey_capture: Option<crate::editor_hotkeys::HotkeyCaptureTarget>,
+    /// Поисковый фильтр секции «Горячие клавиши».
+    pub hotkey_filter: String,
     /// Черновик «Правки карты» (как curve_draft для .gecv).
     pub input_draft: Option<crate::input_map::InputMapAsset>,
     pub input_draft_rel: Option<String>,

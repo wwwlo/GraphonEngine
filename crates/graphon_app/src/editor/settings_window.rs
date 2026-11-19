@@ -113,6 +113,15 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.audio_mixer_open, WIN_AUDIO_MIXER);
             ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
         });
+    egui::CollapsingHeader::new("Горячие клавиши")
+        .id_salt("settings_hotkeys_section")
+        .default_open(false)
+        .show(ui, |ui| {
+            // Ребиндимая карта (editor_hotkeys): поиск, группы, чипы
+            // аккордов с захватом. Секция длинная (~50 действий) — по
+            // умолчанию свёрнута, чтобы окно не разрасталось.
+            crate::editor_hotkeys::settings_section_ui(ui, session);
+        });
 }
 
 #[cfg(test)]
@@ -261,5 +270,77 @@ mod tests {
         let place = [("✕".to_string(), *cross)];
         run(&ctx, &mut world, &mut session, click_at(&place, "✕"));
         assert!(!session.settings_open, "крестик гасит окно настроек");
+    }
+
+    /// Страж секции «Горячие клавиши» (egui-layout-guard): секция свёрнута
+    /// по умолчанию; клик по заголовку раскрывает её, после досвета кадрами
+    /// (ловушка 11 — хвост CollapsingHeader появляется не сразу) верх списка
+    /// в шейпах. Опорные подписи: фильтр и голова списка (полный список ~
+    /// 50 строк в плавающем окне уйдёт под валик — это норма, нижние строки
+    /// добираются фильтром, см. hotkeys_filter_narrows_list).
+    #[test]
+    fn hotkeys_section_visible_headless() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.settings_open = true;
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            !f.places.iter().any(|(t, _)| t.contains("Поиск действия")),
+            "свёрнутая секция не рисует тело: {:?}",
+            f.places.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        let click = click_at(&f.places, "Горячие клавиши");
+        run(&ctx, &mut world, &mut session, click);
+        // Досвет кадрами после раскрытия (ловушка 11 стража).
+        for _ in 0..8 {
+            run(&ctx, &mut world, &mut session, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
+        for needle in ["Поиск действия", "Сохранить сцену", "Камера"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+
+    /// Фильтр секции «Горячие клавиши» сужает список: ввод «шаг» оставляет
+    /// «Шаг кадра» и прячет «Пауза симуляции». Клик по полю фильтра из пробы
+    /// кадра, ввод — синтетическими Event::Text (как у реального IME).
+    #[test]
+    fn hotkeys_filter_narrows_list() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.settings_open = true;
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_at(&f.places, "Горячие клавиши"));
+        for _ in 0..8 {
+            run(&ctx, &mut world, &mut session, vec![]);
+        }
+        // Фокус поля фильтра: клик по его подсказке.
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_at(&f.places, "Поиск действия"),
+        );
+        let mut type_events = vec![egui::Event::Text("шаг".to_string())];
+        // Кадр на ввод, затем проба.
+        let f = run(&ctx, &mut world, &mut session, std::mem::take(&mut type_events));
+        let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Шаг кадра")),
+            "«Шаг кадра» должен остаться после фильтра «шаг»: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Пауза симуляции")),
+            "«Пауза симуляции» должна отфильтроваться: {texts:?}"
+        );
     }
 }

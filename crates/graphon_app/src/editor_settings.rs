@@ -643,6 +643,12 @@ pub struct EditorSettings {
     /// Рендер-переключатели главного окна и debug-режим кадра.
     #[serde(default)]
     pub render: RenderPrefs,
+    /// Ребинды редакторских хоткеев (см. editor_hotkeys): имя действия →
+    /// аккорды. Хранятся только отличия от дефолтной карты; пустой список
+    /// = действие отвязано. Рабочая копия — в сессии (как editor_cam),
+    /// сюда сливает App::sync_settings при выходе.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hotkeys: std::collections::BTreeMap<String, Vec<crate::editor_hotkeys::Chord>>,
 }
 
 impl EditorSettings {
