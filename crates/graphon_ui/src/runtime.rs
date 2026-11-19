@@ -1346,7 +1346,8 @@ impl UiRuntime {
             for c in &doc.elements[i].components {
                 match c {
                     Component::Text(t) => {
-                        let l = fonts.layout(&t.font, t.size, &t.value, None);
+                        let l =
+                            fonts.layout_tracked(&t.font, t.size, &t.value, None, t.letter_spacing);
                         size[0] = size[0].max(l.width);
                         size[1] = size[1].max(l.height);
                     }
@@ -2281,13 +2282,30 @@ fn emit_component(
             }
         }
         Component::Text(t) => {
-            let layout = rt.fonts.layout(&t.font, t.size, &t.value, None);
+            let layout =
+                rt.fonts
+                    .layout_tracked(&t.font, t.size, &t.value, None, t.letter_spacing);
             let dx = match t.align {
                 TextAlign::Left => rect.x,
                 TextAlign::Center => rect.x + (rect.w - layout.width) * 0.5,
                 TextAlign::Right => rect.x + rect.w - layout.width,
             };
-            emit_glyphs(rt, builder, &layout, [dx, rect.y], t.color, clip);
+            // Свечение: полупрозрачный дубль тех же квадов ПОД основным
+            // проходом. Батчер сортирует opaque (alpha >= 0.999) первыми —
+            // с opaque-текстом дубль ушёл бы поверх, поэтому при включённом
+            // свечении основной проход опускаем в прозрачную группу (0.998
+            // неотличимо от opaque при альфа-бленде, но сохраняет z-порядок
+            // пар).
+            if t.glow[3] > 0.0 {
+                emit_glyphs(rt, builder, &layout, [dx, rect.y], t.glow, clip);
+                let mut main = t.color;
+                if main[3] >= 0.999 {
+                    main[3] = 0.998;
+                }
+                emit_glyphs(rt, builder, &layout, [dx, rect.y], main, clip);
+            } else {
+                emit_glyphs(rt, builder, &layout, [dx, rect.y], t.color, clip);
+            }
         }
         Component::RichText(t) => {
             if t.segments.is_empty() {
@@ -2593,6 +2611,8 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "size" => f32_field!(&mut b.size),
             "font" => str_field!(&mut b.font),
             "color" => color_field!(&mut b.color),
+            "letter_spacing" => f32_field!(&mut b.letter_spacing),
+            "glow" => color_field!(&mut b.glow),
         }),
         ("panel", Component::Panel(b)) => field!(b, {
             "color" => color_field!(&mut b.color),
@@ -2750,6 +2770,8 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "size" => Some(UiValue::F32(b.size)),
             "font" => Some(UiValue::Str(b.font.clone())),
             "color" => Some(UiValue::Color(b.color)),
+            "letter_spacing" => Some(UiValue::F32(b.letter_spacing)),
+            "glow" => Some(UiValue::Color(b.glow)),
             _ => None,
         },
         ("panel", Component::Panel(b)) => match field {

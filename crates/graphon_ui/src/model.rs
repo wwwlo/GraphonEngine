@@ -649,6 +649,14 @@ pub struct Text {
     /// Перенос по ширине rect (иначе — одна линия, ширина по содержимому).
     #[serde(default)]
     pub wrap: bool,
+    /// Трекинг (letter-spacing): дополнительный интервал между глифами, px.
+    /// В ширину линии входит и замыкающий интервал (как в CSS).
+    #[serde(default)]
+    pub letter_spacing: f32,
+    /// Свечение: полупрозрачный дубль текста под основным проходом. Цвет
+    /// дубля; alpha 0 — свечение выключено.
+    #[serde(default)]
+    pub glow: [f32; 4],
 }
 
 fn default_font() -> String {
@@ -670,6 +678,8 @@ impl Default for Text {
             color: default_white(),
             align: TextAlign::default(),
             wrap: false,
+            letter_spacing: 0.0,
+            glow: [0.0; 4],
         }
     }
 }

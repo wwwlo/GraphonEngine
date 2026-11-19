@@ -583,6 +583,108 @@ fn text_layout_measures_with_real_font() {
     assert!(r.w > 0 && r.h > 0 && r.rgba.len() == (r.w * r.h * 4) as usize);
 }
 
+/// Трекинг (letter-spacing): глиф i линии сдвинут на spacing·i, в ширину
+/// входит замыкающий интервал. Кэш различает раскладки по spacing.
+#[test]
+fn text_letter_spacing_shifts_glyphs_and_widens() {
+    let mut fonts = CosmicFonts::new();
+    fonts.add_font("default", test_font_bytes()).unwrap();
+    let plain = fonts.layout("default", 16.0, "Hello", None);
+    let tracked = fonts.layout_tracked("default", 16.0, "Hello", None, 4.0);
+    assert_eq!(plain.glyphs.len(), tracked.glyphs.len());
+    // Сдвиг каждого глифа ровно spacing·i (носик placement общий у пары).
+    for (i, (p, t)) in plain.glyphs.iter().zip(tracked.glyphs.iter()).enumerate() {
+        let shift = t.x - p.x;
+        assert!(
+            (shift - 4.0 * i as f32).abs() < 1e-3,
+            "глиф {i}: сдвиг {shift}, ожидалось {}",
+            4.0 * i as f32
+        );
+    }
+    // Ширина выросла на spacing·n (интервал после каждого глифа, линия одна).
+    let dw = tracked.width - plain.width;
+    assert!(
+        (dw - 4.0 * plain.glyphs.len() as f32).abs() < 1.0,
+        "прирост ширины {dw}, ожидалось ~{}",
+        4.0 * plain.glyphs.len() as f32
+    );
+    // Кэш: повторный вызов — та же раскладка; spacing=0 — прежняя ширина.
+    let again = fonts.layout_tracked("default", 16.0, "Hello", None, 4.0);
+    assert_eq!(again.width, tracked.width);
+    let zero = fonts.layout_tracked("default", 16.0, "Hello", None, 0.0);
+    assert_eq!(zero.width, plain.width);
+}
+
+/// Свечение текста: при glow alpha>0 квадов вдвое — полупрозрачный дубль
+/// проходит ПОД основным (оба в прозрачной группе батчера (порог
+/// opaque >= 0.999: основной проход опущен до 0.998), иначе сортировка
+/// opaque-first ушла бы дублем поверх). Property-пути letter_spacing/
+/// glow живые, YAML round-trip с новыми полями.
+#[test]
+fn text_glow_duplicate_under_main_and_fields_roundtrip() {
+    let src = r#"
+version: 1
+elements:
+  - name: t
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 0, 0] }
+    components:
+      - text:
+          value: "Hi"
+          letter_spacing: 2.0
+          glow: [1.0, 0.8, 0.2, 0.45]
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
+    let out = serde_yaml_ng::to_string(&doc).unwrap();
+    let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
+    assert_eq!(doc, doc2, "YAML round-trip с letter_spacing/glow");
+
+    let mut rt = runtime_with_font(doc);
+    assert_eq!(
+        rt.get_property("t.text.letter_spacing").unwrap(),
+        UiValue::F32(2.0)
+    );
+    assert_eq!(
+        rt.get_property("t.text.glow").unwrap(),
+        UiValue::Color([1.0, 0.8, 0.2, 0.45])
+    );
+    let frame = rt.bake();
+    // 2 глифа × 2 прохода × 4 вершины.
+    assert_eq!(frame.verts.len(), 2 * 2 * 4, "дубль-свечение удвоило квады");
+    let glow: Vec<_> = frame
+        .verts
+        .iter()
+        .filter(|v| (v.color[0] - 1.0).abs() < 1e-6 && (v.color[3] - 0.45).abs() < 1e-6)
+        .collect();
+    let main: Vec<_> = frame
+        .verts
+        .iter()
+        .filter(|v| v.color[3] > 0.9)
+        .collect();
+    assert_eq!(glow.len(), 8, "свечение: полупрозрачная копия");
+    assert_eq!(main.len(), 8, "основной проход");
+    // Дубль раньше в потоке вершин (порядок внутри прозрачной группы
+    // стабилен — stable sort по opaque).
+    let first_glow = frame.verts.iter().position(|v| (v.color[3] - 0.45).abs() < 1e-6).unwrap();
+    let first_main = frame.verts.iter().position(|v| v.color[3] > 0.9).unwrap();
+    assert!(first_glow < first_main, "свечение под текстом");
+    // Позиции пар совпадают (тот же layout/offset).
+    assert_eq!(glow[0].pos, main[0].pos);
+
+    // Выключение свечения (alpha=0) — квады снова одинарные.
+    rt.set_property("t.text.glow", UiValue::Color([1.0, 0.8, 0.2, 0.0]))
+        .unwrap();
+    let frame = rt.bake();
+    assert_eq!(frame.verts.len(), 2 * 4);
+    // Трекинг через property-путь двигает глифы (правый край растёт:
+    // первый глиф по определению трекинга на месте).
+    let x0 = frame.verts.iter().map(|v| v.pos[0]).fold(0.0f32, f32::max);
+    rt.set_property("t.text.letter_spacing", UiValue::F32(6.0))
+        .unwrap();
+    let frame = rt.bake();
+    let x1 = frame.verts.iter().map(|v| v.pos[0]).fold(0.0f32, f32::max);
+    assert!(x1 > x0, "трекинг раздвинул глифы: {x0} → {x1}");
+}
+
 /// UI-анимации (Этап 4.3): сэмпл трека (зажим, линейный lerp F32/Color),
 /// play/tick/stop, префиксование имён и треков при мерже канваса.
 #[test]
@@ -2248,3 +2350,4 @@ elements:
     let max_u = msdf_verts.iter().fold(0.0f32, |a, v| a.max(v.uv[0]));
     assert!(max_u > min_u, "uv квада не вырожден");
 }
+

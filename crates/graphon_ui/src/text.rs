@@ -54,6 +54,7 @@ struct TextCacheKey {
     size_bits: u32,
     text: String,
     wrap_bits: u32,
+    spacing_bits: u32,
 }
 
 pub struct CosmicFonts {
@@ -142,16 +143,37 @@ impl CosmicFonts {
         text: &str,
         max_width: Option<f32>,
     ) -> Rc<TextLayout> {
+        self.layout_tracked(font, size, text, max_width, 0.0)
+    }
+
+    /// Раскладка с трекингом (letter-spacing), px между глифами. Трекинг —
+    /// часть ключа кэша: тот же текст с другим интервалом — другая раскладка.
+    pub fn layout_tracked(
+        &mut self,
+        font: &str,
+        size: f32,
+        text: &str,
+        max_width: Option<f32>,
+        letter_spacing: f32,
+    ) -> Rc<TextLayout> {
         let key = TextCacheKey {
             font: font.to_string(),
             size_bits: size.to_bits(),
             text: text.to_string(),
             wrap_bits: max_width.map_or(u32::MAX, f32::to_bits),
+            spacing_bits: letter_spacing.to_bits(),
         };
         if let Some(l) = self.cache.get(&key) {
             return l.clone();
         }
-        let layout = Rc::new(self.layout_colored(font, size, text, max_width, |_| [1.0; 4]));
+        let layout = Rc::new(self.layout_colored(
+            font,
+            size,
+            text,
+            max_width,
+            letter_spacing,
+            |_| [1.0; 4],
+        ));
         self.cache.insert(key, layout.clone());
         layout
     }
@@ -179,6 +201,7 @@ impl CosmicFonts {
             size_bits: size.to_bits(),
             text: format!("{full}\u{1}{color_key}"),
             wrap_bits: max_width.map_or(u32::MAX, f32::to_bits),
+            spacing_bits: 0,
         };
         if let Some(l) = self.cache.get(&key) {
             return l.clone();
@@ -190,11 +213,18 @@ impl CosmicFonts {
             acc += t.len();
             bounds.push((acc, *c));
         }
-        let layout = Rc::new(self.layout_colored(font, size, &full, max_width, |start| {
-            // Сегмент = первый с границей > start (глиф начинается в нём).
-            let i = bounds.partition_point(|(b, _)| *b <= start);
-            bounds[i.min(bounds.len().saturating_sub(1))].1
-        }));
+        let layout = Rc::new(self.layout_colored(
+            font,
+            size,
+            &full,
+            max_width,
+            0.0,
+            |start| {
+                // Сегмент = первый с границей > start (глиф начинается в нём).
+                let i = bounds.partition_point(|(b, _)| *b <= start);
+                bounds[i.min(bounds.len().saturating_sub(1))].1
+            },
+        ));
         self.cache.insert(key, layout.clone());
         layout
     }
@@ -203,12 +233,15 @@ impl CosmicFonts {
     /// из колбэка по байтовому смещению кластера и MSDF-веткой: глиф, есть
     /// он в таблице MSDF-шрифта ключа, кладётся квадом из em-bounds плашки
     /// (носик origin'а swash не участвует), bitmap-фолбэк — прежним путём.
+    /// Трекинг: глиф i линии сдвигается на letter_spacing·i, в ширину линии
+    /// входит замыкающий интервал (как в CSS letter-spacing).
     fn layout_colored(
         &mut self,
         font: &str,
         size: f32,
         text: &str,
         max_width: Option<f32>,
+        letter_spacing: f32,
         color_of: impl Fn(usize) -> [f32; 4],
     ) -> TextLayout {
         if text.is_empty() || self.loaded.is_empty() {
@@ -235,25 +268,34 @@ impl CosmicFonts {
         let mut out = TextLayout::default();
         for run in buffer.layout_runs() {
             out.height = out.height.max(run.line_top + size * 1.25);
-            for glyph in run.glyphs.iter() {
+            let mut line_right = 0.0f32;
+            let mut pushed = 0usize;
+            for (gi, glyph) in run.glyphs.iter().enumerate() {
                 let physical = glyph.physical((0.0, run.line_top), 1.0);
                 let color = color_of(glyph.start);
+                let track_x = letter_spacing * gi as f32;
                 if let Some(&fidx) = self.msdf_by_key.get(font) {
                     let Some(mg) = self.msdf_fonts[fidx as usize]
                         .glyphs
                         .get(&physical.cache_key.glyph_id)
                     else {
                         // Глифа нет в таблице MSDF — обычный bitmap-растр.
-                        self.push_bitmap_glyph(&mut out, physical, color);
+                        if let Some(right) =
+                            self.push_bitmap_glyph(&mut out, physical, track_x, color)
+                        {
+                            line_right = line_right.max(right);
+                            pushed += 1;
+                        }
                         continue;
                     };
                     // Квад из em-bounds: origin на baseline, em = size px.
                     let b = mg.bounds;
-                    let x = physical.x as f32 + b[0] * size;
+                    let x = physical.x as f32 + track_x + b[0] * size;
                     let y = physical.y as f32 - b[3] * size;
                     let w = (b[2] - b[0]) * size;
                     let h = (b[3] - b[1]) * size;
-                    out.width = out.width.max(x + w);
+                    line_right = line_right.max(x + w);
+                    pushed += 1;
                     out.glyphs.push(GlyphQuad {
                         cache_key: physical.cache_key,
                         x,
@@ -269,29 +311,41 @@ impl CosmicFonts {
                     });
                     continue;
                 }
-                self.push_bitmap_glyph(&mut out, physical, color);
+                if let Some(right) = self.push_bitmap_glyph(&mut out, physical, track_x, color) {
+                    line_right = line_right.max(right);
+                    pushed += 1;
+                }
             }
+            // Замыкающий трекинг: ширина линии включает интервал после
+            // последнего глифа (иначе центровка по rect уедет влево).
+            if pushed > 0 {
+                line_right += letter_spacing;
+            }
+            out.width = out.width.max(line_right);
         }
         out
     }
 
-    /// Bitmap-путь глифа: swash-растр, hitbox по placement-носику.
+    /// Bitmap-путь глифа: swash-растр, hitbox по placement-носику. Глиф
+    /// сдвинут на track_x (трекинг). None — глиф пустой и не добавлен;
+    /// Some(правый край) — для ширины линии с трекингом.
     fn push_bitmap_glyph(
         &mut self,
         out: &mut TextLayout,
         physical: cosmic_text::PhysicalGlyph,
+        track_x: f32,
         color: [f32; 4],
-    ) {
+    ) -> Option<f32> {
         let Some(img) = self.swash.get_image(&mut self.font_system, physical.cache_key).clone()
         else {
-            return;
+            return None;
         };
         if img.placement.width == 0 || img.placement.height == 0 {
-            return;
+            return None;
         }
         // Носик имиджа относительно origin глифа:
         // (placement.left, -placement.top) — см. SwashCache::with_pixels.
-        let x = physical.x as f32 + img.placement.left as f32;
+        let x = physical.x as f32 + track_x + img.placement.left as f32;
         let y = physical.y as f32 - img.placement.top as f32;
         let w = img.placement.width as f32;
         let h = img.placement.height as f32;
@@ -305,6 +359,7 @@ impl CosmicFonts {
             color,
             msdf: None,
         });
+        Some(x + w)
     }
 
     /// Растеризовать глиф по cache_key (кэшируется внутри SwashCache;

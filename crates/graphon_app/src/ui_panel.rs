@@ -1844,6 +1844,17 @@ fn component_editor(
             ui.horizontal(|ui| {
                 changed |= ui.checkbox(&mut t.wrap, "Перенос по ширине").changed();
             });
+            ui.horizontal(|ui| {
+                ui.label("Трекинг");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut t.letter_spacing).speed(0.1))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Свечение");
+                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut t.glow);
+                ui.weak("alpha 0 — выкл");
+            });
         }
         graphon_ui::Component::Button(b) => {
             ui.horizontal(|ui| {
@@ -2484,6 +2495,71 @@ mod tests {
                 texts.iter().any(|t| t.contains(needle)),
                 "поле «{needle}» пропало из инспектора (4.7): {texts:?}"
             );
+        }
+    }
+
+    /// Трекинг/свечение текста (11-19): хвост секции Text инспектора —
+    /// «Трекинг» и «Свечение» ниже «Перенос по ширине». Док-вариант режет
+    /// хвост под валиком инспектора (Трансформа съедает высоту) — там якорь
+    /// верха секции, полную длину гоняет плавающее окно с высоким
+    /// persist-rect (паритет стража Этапа 4.7).
+    #[test]
+    fn ui_panel_text_tracking_glow_visible_both_variants() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            session.ui_editor_open = true;
+            session.ui_editor_docked = docked;
+            session.ui_editing = Some(String::new());
+            session.ui_panel.ensure_blank();
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Text);
+            session.float_rects.insert(
+                format!("{} — {}", crate::editor::WIN_UI, "новый"),
+                [8.0, 8.0, 1100.0, 1300.0],
+            );
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1400.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::show(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            // Плавающее окно: первый прогон — sizing-пасс, пробуем второй.
+            let mut texts = run(&mut session, &mut world);
+            if !docked {
+                texts = run(&mut session, &mut world);
+            }
+            let mut needles = vec!["Шрифт"];
+            if !docked {
+                // Хвост секции — ниже сгиба, док его не рендерит.
+                needles.extend(["Перенос по ширине", "Трекинг", "Свечение"]);
+            }
+            for needle in needles {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "поле «{needle}» пропало из инспектора Text (docked={docked}): {texts:?}"
+                );
+            }
         }
     }
 
