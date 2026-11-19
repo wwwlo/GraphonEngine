@@ -11,6 +11,14 @@
 // кадра — fog_params.info.w). Далёкий маленький источник перестаёт
 // «перепрыгивать» между ячейками — усредняется по кадрам, ценой шлейфа
 // ~1/alpha кадров у движущихся источников.
+//
+// У НЕПОДВИЖНОЙ камеры (wind.w < FOG_STATIC_EPS) фаза джиттера и сиды
+// интерлива god rays ЗАМОРОЖЕНЫ: с вращающейся фазой EMA сходится не к
+// точке, а к 64-кадровой орбите — усиление EMA с alpha 0.06 на частоте
+// цикла (~1 Гц при 60 к/с) ≈ 0.53, глаз ловит «трепет» тумана на месте.
+// Застывшая фаза делает значение кадра константой — EMA сходится к
+// неподвижному полю (~1 с), репроекция при статике тождественна. Метрика
+// та же, что у гистерезиса FOG_FAST_LO: м/кадр + хорда направления взгляда.
 
 #import "common.wgsl"
 
@@ -101,6 +109,11 @@ const FOG_JITTER: array<vec3f, 64> = array<vec3f, 64>(
 // (истории нет, как PT_FAST_FRAMES у патhtracer'а), между — плавный ramp.
 const FOG_FAST_LO: f32 = 0.3;
 const FOG_FAST_HI: f32 = 1.5;
+// Порог «камера неподвижна» (та же метрика, wind.w): ниже — фаза джиттера
+// и сиды интерлива заморожены, EMA сходится к точке вместо 64-кадровой
+// орбиты (~1 Гц «трепет», см. заголовок). 1 мм/кадр ≈ 6 см/с при 60 к/с —
+// микродрейф не будит цикл, реальное движение (смоук стрейфит 0.05) — будит.
+const FOG_STATIC_EPS: f32 = 0.001;
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
@@ -120,7 +133,12 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     // Субвоксельный джиттер центра (xy в долях ячейки, z в долях среза):
     // соседние кадры оценивают поле в разных точках вокселя — EMA с историей
     // усредняет дискретизацию сетки вместо скачков на границах ячеек.
-    let jit = FOG_JITTER[(u32(frame.shadows.y) * 13u) % 64u];
+    // У неподвижной камеры фаза ЗАМОРОЖЕНА (фикс «трепета» ~1 Гц: с циклом
+    // фаз EMA сходится к 64-кадровой орбите, см. заголовок файла) — любое
+    // движение выше FOG_STATIC_EPS снимает заморозку.
+    let cam_static = fog_params.wind.w < FOG_STATIC_EPS;
+    let phase_ix = select(u32(frame.shadows.y) * 13u, 0u, cam_static);
+    let jit = FOG_JITTER[phase_ix % 64u];
     let uv = (vec2f(gid.xy) + vec2f(0.5) + jit.xy) / vec2f(dims.xy);
     let ndc_y = 1.0 - uv.y * 2.0;
     let view_z = near + (f32(gid.z) + 0.5 + jit.z) / slices * (far - near);
@@ -236,9 +254,13 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             let spread = 3.0 / tile_px;
             var shadow = 0.0;
             let seed = f32(gid.x) * 13.73 + f32(gid.y) * 7.31 + f32(gid.z) * 3.17;
+            // Кадровый сид интерлива: у неподвижной камеры — константа
+            // (вместе с фазой джиттера), иначе рандом сэмплов даёт белый
+            // остаток EMA (~0.18·σ свежего кадра) по световым шахтам.
+            let fseed = select(f32(frame.shadows.y), 0.0, cam_static);
             for (var s = 0; s < 8; s++) {
-                let h1 = hash12(vec2f(seed + f32(s) * 5.77, f32(frame.shadows.y) + f32(s)));
-                let h2 = hash12(vec2f(seed * 1.71 - f32(s) * 2.93, f32(frame.shadows.y) * 1.31 + f32(s) * 4.1));
+                let h1 = hash12(vec2f(seed + f32(s) * 5.77, fseed + f32(s)));
+                let h2 = hash12(vec2f(seed * 1.71 - f32(s) * 2.93, fseed * 1.31 + f32(s) * 4.1));
                 let jitter = (vec2f(h1, h2) - vec2f(0.5)) * spread;
                 shadow += textureSampleCompareLevel(shadow_atlas, shadow_sampler, uv_tile + jitter, z_ref);
             }

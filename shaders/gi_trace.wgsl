@@ -384,6 +384,15 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     if (mode == 43) {
         return vec4f(proxy_scene_viz(full_uv), 0.0);
     }
+    // Ранний выход при выключенном GI (frame.post.z = 0 — тогл «GI: выкл»
+    // или webray-непрямое вместо SSRTGI): весь марч ниже стоил ~7.5 мс GPU,
+    // а вклад всё равно множится на 0 в gi_apply. Прочие читатели буфера —
+    // только дебаг-вью 11–14 (composite показывает gi как есть) — марч
+    // сохраняют. Возврат в истории не копится: ключ сброса gi_scene_key
+    // включает gi_enabled.
+    if (frame.post.z < 0.5 && (mode < 11 || mode > 14)) {
+        return vec4f(0.0);
+    }
     let depth = surface_depth(full_uv);
     if (depth >= 1.0) {
         return vec4f(0.0); // небо GI не получает

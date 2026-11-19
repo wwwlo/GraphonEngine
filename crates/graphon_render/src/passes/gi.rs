@@ -11,9 +11,11 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 // Webray-непрямое освещение (фаза 5e) живёт в отдельной ветке
 // pathtrace.wgsl + стадии indirect_apply; подавление двойного учёта SSRTGI —
-// через extract() (gi_enabled && !indirect_enabled → frame.post.z = 0),
-// сами стадии gi_trace/gi_apply всегда идут: gi_apply — ещё и проход
-// сцены в gi_applied (вход тумана), его пропуск ломает цепочку.
+// через extract() (gi_enabled && !indirect_enabled → frame.post.z = 0).
+// Обе стадии всё равно идут каждый кадр, но при post.z = 0 шейдер gi_trace
+// рано выходит нулём (весь марш — ~7.5 мс GPU впустую), а gi_apply идти
+// обязан: это ещё и проход сцены в gi_applied (вход тумана), его пропуск
+// ломает цепочку.
 
 pub fn run_trace(ctx: &mut FrameContext) {
     ctx.note_pass("gi trace");

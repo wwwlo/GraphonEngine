@@ -6,13 +6,20 @@
 //!
 //! A/B в одном прогоне: серия B каждый кадр будит fog_scene_key мёртвым
 //! параметром (heightmap_height: без лент и карты высот на рендер не
-//! влияет, см. fog_scatter.wgsl:79-86) — вес нового кадра форсируется
+//! влияет, см. fog_scatter.wgsl) — вес нового кадра форсируется
 //! в 1.0, аккумуляции нет. Метрика — средняя luma топ-64 ярких пикселей
 //! кадра. Пасс-критерий — MAD соседних кадров серии A ≤ 35% от серии B:
 //! именно высокочастотные скачки яркости от кадра к кадру лечит EMA.
 //! (Строгий критерий по std не используем: с 64-фазным джиттером и окном
 //! EMA ~16 кадров остаётся низкочастотная модуляция ~1 Гц — норма для
-//! volumetric fog, см. UE; std её тоже видит.)
+//! volumetric fog, см. UE; std её тоже видит. У припаркованной камеры
+//! модуляции быть не должно вовсе — фаза джиттера заморожена, см.
+//! FOG_STATIC_EPS в fog_scatter.wgsl.)
+//!
+//! Серия C — регрессия «трепета» статикой: камера стоит, MAD соседних
+//! кадров должен обнулиться (EMA сходится к точке; до заморозки фазы
+//! цикл из 64 фаз давал видимую модуляцию ~1 Гц — усиление EMA на частоте
+//! цикла ≈ 0.53). Пасс-критерий — MAD серии C ≤ 20% от серии B.
 //!
 //! Прогон: `cargo run --bin fog_temporal_smoke` из корня репо.
 //! Код возврата 0 — temporal стабилизирует пятно, 1 — нет.
@@ -258,6 +265,18 @@ fn main() {
     // сброса ключа в любом случае (значение уже другое).
     let b = run_series(&mut world, true);
 
+    // Серия C — припаркованная камера: скорость 0 → фаза джиттера и сиды
+    // интерлива заморожены, EMA сходится к неподвижной точке. Скачок с
+    // позиции стрейфа (~4 м) перекрыт прогревом (EMA сходится за ~33 кадра).
+    world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    let mut parked = Vec::with_capacity(MEASURED);
+    for i in 0..WARMUP + MEASURED {
+        let frame = render_frame(&mut world, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        if i >= WARMUP {
+            parked.push(top_mean_luma(&frame));
+        }
+    }
+
     let stats = |v: &[f64]| -> (f64, f64, f64) {
         let mean = v.iter().sum::<f64>() / v.len() as f64;
         let var = v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / v.len() as f64;
@@ -272,10 +291,12 @@ fn main() {
     };
     let (mean_a, std_a, mad_a) = stats(&a);
     let (mean_b, std_b, mad_b) = stats(&b);
+    let (mean_c, std_c, mad_c) = stats(&parked);
     let cv_a = std_a / mean_a;
     let cv_b = std_b / mean_b.max(1e-9);
     println!("temporal on : mean {mean_a:.2} std {std_a:.3} cv {cv_a:.4} mad {mad_a:.3}");
     println!("temporal off: mean {mean_b:.2} std {std_b:.3} cv {cv_b:.4} mad {mad_b:.3}");
+    println!("temporal parked: mean {mean_c:.2} std {std_c:.3} mad {mad_c:.3}");
 
     // Смысл: обе серии должны видеть одно и то же пятно; при выключенной
     // аккумуляции межкадровое мерцание пятна сильнее ≥3×.
@@ -287,6 +308,15 @@ fn main() {
     println!("mad ratio on/off: {mad_ratio:.3} (pass ≤ 0.35)");
     if mad_ratio > 0.35 {
         eprintln!("FAIL: temporal-аккумуляция не стабилизирует пятно");
+        std::process::exit(1);
+    }
+    // Статика: замороженная фаза — трепета быть не должно. Тот же масштаб
+    // мерцания, что у серии B без аккумуляции, означает, что заморозка
+    // не сработала (или EMA не сходится к точке).
+    let parked_ratio = mad_c / mad_b.max(1e-9);
+    println!("mad ratio parked/off: {parked_ratio:.3} (pass ≤ 0.20)");
+    if parked_ratio > 0.20 {
+        eprintln!("FAIL: трепет тумана при неподвижной камере (модуляция не заморожена)");
         std::process::exit(1);
     }
     println!("OK: temporal-аккумуляция стабилизирует пятно свечения");
