@@ -171,11 +171,29 @@ impl EditorSession {
 
     /// Принудительный выход из Play (Esc): восстановление мира из снимка.
     /// Снимок без нужды (уже вне Play) — молча игнор.
+    /// «Играть из стартовой» вернёт и пулы, и идентичность открытой
+    /// сцены (путь/имя/реестр мультисцены/выделение/ракурс) из PlayReturn.
     pub fn exit_play(&mut self, world: &mut World) {
         world.stop_play();
+        self.gizmo_drag = None;
+        if let Some(ret) = self.play_return.take() {
+            world.restore(ret.snap);
+            self.scene_path = ret.scene_path.clone();
+            world.scene_path = ret.scene_path;
+            world.scene_name = ret.scene_name;
+            self.scenes = ret.scenes;
+            self.active_scene = ret.active_scene;
+            self.selected = ret.selected;
+            // Ракурс камеры открытой сцены: на входе он ушёл в
+            // scene_camera_views — возвращаем, как при обычном переключении.
+            if let Some(prefs) = self.scene_camera_views.get(&self.scene_path) {
+                world.apply_editor_camera_prefs(prefs);
+            }
+            log::info!("play: возврат к сцене редактора «{}»", world.scene_name);
+            return;
+        }
         if let Some(snap) = self.play_snapshot.take() {
             world.restore(snap);
-            self.gizmo_drag = None;
             log::info!("play: мир восстановлен из снимка");
         }
     }
@@ -536,14 +554,7 @@ impl EditorSession {
             GuardAction::Open(path) => {
                 self.load_scene_from_now(world, &path);
             }
-            // ПР4: «Играть из стартовой» — после стража грязной сцены сцена
-            // открывается и сразу входит в Play (снимок — как у toggle_play).
-            GuardAction::OpenPlay(path) => {
-                if self.load_scene_from_now(world, &path) && !world.playing {
-                    self.play_snapshot = Some(world.snapshot());
-                    world.start_play();
-                }
-            }
+            GuardAction::OpenPlay(path) => self.enter_play_start_scene(world, &path),
             GuardAction::New => self.new_scene_now(world),
             // Закрытие грязной сцены после решения стража.
             GuardAction::CloseScene(handle) => self.close_scene_now(world, handle),
@@ -568,15 +579,31 @@ impl EditorSession {
         };
         let path = crate::project::scene_file_path(&rel);
         if world.playing || !self.any_dirty() {
-            if self.load_scene_from_now(world, &path) && !world.playing {
-                self.play_snapshot = Some(world.snapshot());
-                world.start_play();
-            }
+            self.enter_play_start_scene(world, &path);
             return;
         }
         self.pending_guard = Some(PendingGuard {
             action: GuardAction::OpenPlay(path),
         });
+    }
+
+    /// Общий вход «играть из стартовой» (сразу и после стража грязной
+    /// сцены): возвратный контекст — снимок пулов и идентичность открытой
+    /// сцены — берётся ДО подмены контента стартовой, иначе Stop вернул бы
+    /// редактор к стартовой, а не к открытой сцене.
+    fn enter_play_start_scene(&mut self, world: &mut World, path: &str) {
+        let ret = PlayReturn {
+            snap: world.snapshot(),
+            scene_path: self.scene_path.clone(),
+            scene_name: world.scene_name.clone(),
+            scenes: self.scenes.clone(),
+            active_scene: self.active_scene,
+            selected: self.selected,
+        };
+        if self.load_scene_from_now(world, path) && !world.playing {
+            self.play_return = Some(ret);
+            world.start_play();
+        }
     }
 }
 
@@ -631,6 +658,15 @@ mod tests {
             "открыта стартовая сцена"
         );
         session.exit_play(&mut world);
+        // Возврат к сцене редактора: правки восстановлены из снимка —
+        // «не сохранять» в страже означало «не писать на диск», а не
+        // «сбросить правки», поэтому сцена снова грязная.
+        assert!(
+            session.any_dirty(),
+            "восстановленные правки — сцена снова грязная"
+        );
+        let i = session.scene_index(session.active_scene).unwrap();
+        session.scenes[i].dirty = false;
 
         // Чистая: без стража, сразу Play.
         session.play_start_scene(&mut world);
@@ -643,6 +679,61 @@ mod tests {
         session.play_start_scene(&mut world);
         assert!(!world.playing, "без стартовой Play не стартует");
         assert!(session.pending_guard.is_none());
+    }
+
+    /// «Играть из стартовой» возвращает редактор к ОТКРЫТОЙ сцене после
+    /// Stop: пулы, путь/имя сцены, реестр мультисцены, выделение.
+    /// Регрессия: снимок брался после подмены контента — Stop возвращал
+    /// стартовую сцену.
+    #[test]
+    fn play_start_scene_returns_to_editor_scene_on_stop() {
+        let mut session = test_session();
+        // Редактор: пустая сцена, отличающаяся от стартовой (demo.ges).
+        let editor_scene = SceneData::empty();
+        let mut world = World::from_scene(&editor_scene);
+        world.scene_path = "editor.ges".into();
+        session.scene_path = "editor.ges".into();
+        session.reset_scenes("editor.ges".into(), &editor_scene, &world);
+        session.selected = Some(0);
+        assert_eq!(world.instances.len(), 0, "сцена редактора пуста");
+        world.project.start_scene = Some(crate::scene::GesRef {
+            uid: 0,
+            path: repo_scene("demo.ges"),
+        });
+
+        // Чистая сцена — сразу Play из стартовой.
+        session.play_start_scene(&mut world);
+        assert!(world.playing, "вход в Play из стартовой");
+        assert!(
+            world.instances.len() > 0,
+            "в мире контент стартовой (demo)"
+        );
+        assert_eq!(
+            session.scenes[0].name, "Демо-сцена фазы 1",
+            "открыта стартовая сцена"
+        );
+
+        session.exit_play(&mut world);
+        assert!(!world.playing);
+        assert_eq!(
+            world.instances.len(),
+            0,
+            "пулы вернулись к сцене редактора"
+        );
+        assert_eq!(session.scene_path, "editor.ges", "путь сцены восстановлен");
+        assert_eq!(world.scene_path, "editor.ges");
+        assert_eq!(world.scene_name, editor_scene.name, "имя сцены восстановлено");
+        assert_eq!(
+            session.scenes.len(),
+            1,
+            "реестр мультисцены — как до входа"
+        );
+        assert_eq!(session.scenes[0].name, editor_scene.name);
+        assert_eq!(session.selected, Some(0), "выделение восстановлено");
+        assert!(
+            session.play_return.is_none(),
+            "возвратный контекст израсходован"
+        );
     }
 
     /// «Продолжить с последнего сейва» (меню «Играть»): start_play_with_save

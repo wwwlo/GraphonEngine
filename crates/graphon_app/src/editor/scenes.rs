@@ -15,6 +15,7 @@ pub type SceneHandle = u32;
 /// НЕактивной сцены: аддитивная загрузка её мир-настройки не применяла,
 /// поэтому при записи подставляются исходные (солнце/небо/туман/пост…),
 /// а не живые настройки активной.
+#[derive(Clone)]
 pub struct LoadedScene {
     pub handle: SceneHandle,
     pub path: String,

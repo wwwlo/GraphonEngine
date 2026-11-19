@@ -68,7 +68,7 @@ pub(crate) use menus::*;
 pub(crate) use session::*;
 pub use session::{
     surface_flash_intensity, surface_flash_verts, EditorSession, GuardAction, NavmeshBakeStats,
-    PendingGuard, SurfaceFlash, SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
+    PendingGuard, PlayReturn, SurfaceFlash, SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
 };
 pub(crate) use undo::*;
 pub(crate) use widgets::*;
@@ -196,6 +196,7 @@ pub fn test_session() -> EditorSession {
         behavior_editing: None,
         behavior_sound_preview: Vec::new(),
         play_snapshot: None,
+        play_return: None,
         project_open: false,
         project_docked: false,
         scene_path: String::new(),

@@ -121,6 +121,7 @@ impl EditorUi {
                 ui_editor_docked: false,
                 behavior_sound_preview: Vec::new(),
                 play_snapshot: None,
+                play_return: None,
                 scene_path: String::new(),
                 scenes: Vec::new(),
                 active_scene: 0,
