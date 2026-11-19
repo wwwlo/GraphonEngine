@@ -606,6 +606,19 @@ impl BehaviorGraph {
         vars
     }
 
+    /// Имена всех слотов переменных (тот же порядок, что у
+    /// [`Self::combined_var_defaults`]): объявленные, затем неявные слоты
+    /// сигнатуры. Watch-окно и снимки переменных используют этот порядок.
+    pub fn combined_var_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.vars.iter().map(|v| v.name.clone()).collect();
+        for p in self.inputs.iter().chain(self.outputs.iter()) {
+            if !self.vars.iter().any(|v| v.name == p.name) {
+                names.push(p.name.clone());
+            }
+        }
+        names
+    }
+
     /// Каноническая запись .geb (узлы по id, рёбра по назначению) —
     /// byte-stable диффы в git, как у .ges/.gsg.
     pub fn to_geb_string(&self) -> Result<String, serde_yaml_ng::Error> {

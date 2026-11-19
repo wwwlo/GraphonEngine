@@ -70,6 +70,7 @@ pub fn tick_fake(
         input,
         events: &[],
         trace: false,
+        debug: None,
     };
     tick(host, 7, plan, rt, &frame);
 }
@@ -98,6 +99,7 @@ pub fn out_of(
         input: &input,
         events: &[],
         trace: false,
+        debug: None,
     };
     eval_out(plan, rt, &frame, host, 7, node, port).unwrap()
 }

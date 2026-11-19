@@ -20,6 +20,134 @@ pub const BG_TRACE_EVENTS: usize = 256;
 /// для совместимости прежних импортов.
 pub use crate::host::BgRayHit;
 
+// ─── Отладчик графов ─────────────────────────────────────────────────────
+
+/// Точка остановки: стоит перед исполнением ноды и отдаёт управление
+/// пользователю (пауза симуляции + закладка в watch).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BgBreakpoint {
+    /// id ноды (как в файле графа).
+    pub node: u64,
+    /// Опциональное условие: продолжать бесшумно, пока переменная с этим
+    /// именем не станет равна `value`. Пусто — обычная безусловная точка.
+    pub var: String,
+    /// Сравниваемое значение условия.
+    pub value: BgValue,
+}
+
+/// Одна запись watch-окна: имя переменной графа.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BgWatchEntry {
+    /// Имя переменной (объявленная или неявный слот сигнатуры).
+    pub name: String,
+}
+
+/// Вид продолжения exec-прохода, сохранённого при остановке. Агрегат не копит
+/// — как только ловушка сработала, следующий тик выполняет сохранённое
+/// продолжение один раз, вместо повторного прохода по активациям.
+#[derive(Clone, Debug)]
+pub enum BgResume {
+    /// Продолжить с walk от (from_node, from_port) — как будто только что
+    /// исполнили ноду-источник и идём по её exec-выходу. Источник —
+    /// нода-активация (OnStart/OnUpdate/Delay), чей выход ведёт в ноду с
+    /// точкой остановки.
+    WalkFrom { from_node: u64, from_port: u32 },
+    /// Продолжить с продолжения созревшего Delay (нода созрела, walk от неё).
+    Delay(u64),
+    /// Продолжить синхронный вызов подграфа (нода RunGraph).
+    CallSub {
+        /// Нода RunGraph — продолжение идёт от её выхода «далее».
+        node: u64,
+        /// Режим вызова: fresh — рантайм создан в payload кадра; persistent
+        /// — подрантайм живёт в local ноды.
+        persistent: bool,
+        /// Путь .geb (идентификация плана на стороне хоста).
+        path: String,
+        /// Имя .geb (для watch-закладки).
+        name: String,
+        /// Стартовые значения переменных подграфа (аргументы вызова).
+        params: BTreeMap<String, BgValue>,
+    },
+}
+
+/// Состояние точек остановки и watch-окна для одного инстанса графа.
+/// Панель редактора владеет определениями (переживают кадры); мир на тик
+/// прокидывает ссылку в ядро через [`BgFrame`].
+#[derive(Clone, Debug, Default)]
+pub struct BgDebugger {
+    /// Точки остановки этого инстанса (главный граф).
+    pub breakpoints: Vec<BgBreakpoint>,
+    /// Watch-записи (имена переменных графа).
+    pub watches: Vec<BgWatchEntry>,
+}
+
+/// Записанная закладка: точка остановки сработала — мир остановил симуляцию
+/// и запомнил, что смотреть. Ключ — идентификатор графа (у .geb-ассета из
+/// asset_db; None у графа, загруженного только в память — отладчик тогда
+/// адресуется по экземпляру, но watch-закладка без ключа не строится).
+#[derive(Clone, Debug)]
+pub struct BgHalt {
+    /// Идентификатор графа (.geb) — выбор закладки в панели.
+    pub graph_uid: Option<u64>,
+    /// Путь .geb (подпись закладки; у RunGraph — путь подграфа).
+    pub rel: String,
+    /// Имя .geb (заголовок закладки).
+    pub name: String,
+    /// Сработавшая точка остановки (нода + условие).
+    pub breakpoint: BgBreakpoint,
+    /// Снимок переменных графа на момент остановки.
+    pub vars: Vec<(String, BgValue)>,
+    /// Стек вызовов: внешний инстанс → … → текущий (корень первым).
+    pub stack: Vec<BgStackFrame>,
+}
+
+/// Кадр стека вызовов отладчика (главный граф + вложенные RunGraph).
+#[derive(Clone, Debug)]
+pub struct BgStackFrame {
+    /// Путь .geb (подпись; главный граф — его путь, подграф — его path).
+    pub rel: String,
+    /// Имя .geb (заголовок).
+    pub name: String,
+    /// Сущность-носитель скрипта.
+    pub entity: u64,
+    /// id ноды, на которой остановились (0 — рамка без ноды).
+    pub node: u64,
+}
+
+/// Режим продолжения после остановки (команда пользователя из watch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BgResumeMode {
+    /// Продолжить исполнение (если безусловная точка остаётся — сработает
+    /// снова на следующем тике; условная снимается достижением значения).
+    Continue,
+    /// Перешагнуть: отключить сработавшую точку на один тик, исполнить
+    /// сохранённое продолжение, вернуть точку. Следующая точка по тому же
+    /// рукаву сработает.
+    StepOver,
+}
+
+/// Активная остановка: сохранённое продолжение + команда пользователя.
+/// Живёт в [`BgRuntime`] инстанса, который ловит точку остановки.
+#[derive(Clone, Debug)]
+pub struct BgSuspend {
+    /// Продолжение, которое заменит обычный проход на следующем тике.
+    pub resume: BgResume,
+    /// Команда: продолжить или перешагнуть.
+    pub mode: BgResumeMode,
+    /// Нода сработавшей точки (для «Перешагнуть» — что подавлять).
+    pub bp_node: u64,
+}
+
+impl BgResume {
+    /// id ноды, с которой продолжится исполнение (0 — нет).
+    pub fn node(&self) -> u64 {
+        match self {
+            BgResume::WalkFrom { from_node, .. } | BgResume::Delay(from_node) => *from_node,
+            BgResume::CallSub { node, .. } => *node,
+        }
+    }
+}
+
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется
 /// и не клонируется (локальное состояние нод — `Box<dyn Any>`).
@@ -50,6 +178,14 @@ pub struct BgRuntime {
     /// Глубина вложенности подграфов (RunGraph персистентный +1 на
     /// уровень; защита от циклов вызовов).
     pub depth: u8,
+    /// Активная остановка отладчика: следующий тик исполняет сохранённое
+    /// продолжение один раз и обрабатывает команду (continue/step_over).
+    /// None — исполнение идёт обычным проходом (активации/Delay).
+    pub suspend: Option<BgSuspend>,
+    /// Нода, чью точку остановки подавить на одном следующем обычном тике
+    /// (команда «Перешагнуть»): продолжение уже исполнило её в кадре
+    /// остановки — повторный halt на этом же проходе не нужен.
+    pub skip_node: Option<u64>,
 }
 
 impl BgRuntime {
@@ -344,6 +480,13 @@ pub struct BgInstanceSnapshot {
     pub pin_values: HashMap<(u64, bool, u8), BgValue>,
     /// Журнал исполнения (копия кольца).
     pub events: Vec<BgTraceEvent>,
+    /// Текущие значения переменных графа (объявленные + неявные слоты
+    /// сигнатуры, тот же порядок, что у [`BgRuntime::from_graph`]).
+    pub vars: Vec<(String, BgValue)>,
+    /// Точки остановки этого инстанса (копия из определений панели).
+    pub breakpoints: Vec<BgBreakpoint>,
+    /// Стек вызовов на момент остановки (пусто — не остановлен).
+    pub stack: Vec<BgStackFrame>,
 }
 
 /// Снимок трассировки всех инстансов одного графа (оверлей отладчика).
@@ -384,6 +527,103 @@ pub fn tick(
     rt.steps = 0;
     if frame.trace {
         rt.trace.tick += 1;
+    }
+    // Остановка отладчика: следующий тик исполняет сохранённое продолжение
+    // один раз (вместо обычного прохода). Sequence/While/RunGraph вернулись
+    // до сохранения точки, так что продолжение единственное источник истины
+    // — повторять активации/Delay нельзя.
+    if let Some(s) = rt.suspend.take() {
+        let resume = s.resume.clone();
+        let mode = s.mode;
+        let bp_node = s.bp_node;
+        // Продолжение исполняется одним проходом БЕЗ проверки точек остановки
+        // (check_bp в walk смотрит frame.debug — здесь его отключаем, иначе
+        // безусловная точка сработала бы снова на этом же тике, блокируя
+        // исполнение). «Перешагнуть» дополнительно подавляет сработавшую
+        // точку на следующем обычном тике (см. BgRuntime::skip_node).
+        let frame = &BgFrame {
+            dt: frame.dt,
+            play_time: frame.play_time,
+            input: frame.input,
+            events: frame.events,
+            trace: frame.trace,
+            debug: None,
+        };
+    match resume {
+            BgResume::WalkFrom {
+                from_node,
+                from_port,
+            } => {
+                let mut cx = ExecCx {
+                    host,
+                    self_id,
+                    plan,
+                    rt,
+                    frame,
+                    node: 0,
+                    skip_bp: None,
+                };
+                if frame.trace {
+                    cx.rt
+                        .trace
+                        .push(frame.play_time, from_node, BgTraceEventKind::Activated);
+                }
+                walk(&mut cx, from_node, from_port);
+            }
+            BgResume::Delay(node) => {
+                let mut cx = ExecCx {
+                    host,
+                    self_id,
+                    plan,
+                    rt,
+                    frame,
+                    node: 0,
+                    skip_bp: None,
+                };
+                if frame.trace {
+                    cx.rt
+                        .trace
+                        .push(frame.play_time, node, BgTraceEventKind::DelayResume);
+                }
+                walk(&mut cx, node, 0);
+            }
+            BgResume::CallSub {
+                node,
+                persistent: _,
+                path,
+                name,
+                params,
+            } => {
+                // Вызываем подграф синхронно (без пролога персистентных —
+                // он уже оттикал в кадре остановки).
+                let Some(sub_plan) = host.behavior_plan(&path) else {
+                    return;
+                };
+                let mut sub_rt = BgRuntime::from_graph_with(&sub_plan.graph, &params);
+                sub_rt.depth = rt_depth_hint(rt);
+                tick_sub_once(host, self_id, &sub_plan, &mut sub_rt, frame);
+                // Результат вызова — в payload ноды кадра.
+                let mut cx = ExecCx {
+                    host,
+                    self_id,
+                    plan,
+                    rt,
+                    frame,
+                    node,
+                    skip_bp: None,
+                };
+                cx.set_payload((sub_plan, Box::new(sub_rt)));
+                if frame.trace {
+                    cx.rt.trace.exec(frame.play_time, node);
+                }
+                walk(&mut cx, node, 0);
+                let _ = name;
+            }
+        }
+        if mode == BgResumeMode::StepOver {
+            rt.skip_node = Some(bp_node);
+        }
+        return;
     }
     // Scratch кадра: payload нод (выстрел, вызов подграфа) очищается
     // целиком; события кадра дефы сканируют сами (BgEvent::first).
@@ -430,6 +670,8 @@ pub fn tick(
         .map(|(_, n)| *n)
         .collect();
     rt.pending.retain(|(t, _)| *t > frame.play_time);
+    // Подавление «Перешагнуть» действует ровно на этот обычный тик.
+    let skip_bp = rt.skip_node.take();
     let mut cx = ExecCx {
         host,
         self_id,
@@ -437,6 +679,129 @@ pub fn tick(
         rt,
         frame,
         node: 0,
+        skip_bp,
+    };
+    for node in due {
+        if frame.trace {
+            cx.rt
+                .trace
+                .push(frame.play_time, node, BgTraceEventKind::DelayResume);
+        }
+        // Точка остановки на ноде созревшего Delay: продолжение — walk от
+        // неё же (как будто Delay только что созрел).
+        if should_break(&mut cx, node, BgResume::Delay(node)) {
+            return;
+        }
+        walk(&mut cx, node, 0);
+        if cx.rt.suspend.is_some() {
+            return;
+        }
+    }
+    for (node, port) in activations {
+        if frame.trace {
+            cx.rt
+                .trace
+                .push(frame.play_time, node, BgTraceEventKind::Activated);
+        }
+        // Точка остановки на событийной ноде (OnStart/OnUpdate/…): продолжение
+        // — её активация (exec ноды + walk от неё). Для не-событийных целей
+        // walk проверяет точки сам (сохраняет (from_node, from_port)).
+        if should_break(&mut cx, node, BgResume::Delay(node)) {
+            return;
+        }
+        walk(&mut cx, node, port);
+        if cx.rt.suspend.is_some() {
+            return;
+        }
+    }
+}
+
+/// Проверка точки остановки перед шагом ноды (вызывается из walk/exec_node).
+/// Условие: переменная с заданным именем должна равняться значению;
+/// безусловная — срабатывает всегда. При срабатывании ядро сохраняет
+/// продолжение и возвращает true (проход прерывается до исполнения ноды).
+fn should_break(cx: &mut ExecCx, node: u64, resume: BgResume) -> bool {
+    let Some(dbg) = &cx.frame.debug else {
+        return false;
+    };
+    // «Перешагнуть»: сработавшая точка отключена на этот обычный тик.
+    if cx.skip_bp == Some(node) {
+        return false;
+    }
+    let bp = match dbg.breakpoints.iter().find(|b| b.node == node) {
+        Some(b) => b.clone(),
+        None => return false,
+    };
+    if !bp.var.is_empty() {
+        // Условная точка: переменная должна совпасть со значением.
+        let idx = cx.plan.graph.var_slot(&bp.var);
+        let cur = idx.and_then(|i| cx.rt.vars.get(i)).cloned();
+        if cur.as_ref() != Some(&bp.value) {
+            return false;
+        }
+    }
+    // Сохраняем продолжение; мир при чтении halt ставит паузу. Режим
+    // продолжения выставляется при возобновлении (watch Continue/StepOver).
+    cx.rt.suspend = Some(BgSuspend {
+        resume,
+        mode: BgResumeMode::Continue,
+        bp_node: node,
+    });
+    true
+}
+
+/// Тик подрантайма без пролога персистентных подграфов (уже оттикали в
+/// кадре сохранения). Для точки остановки внутри синхронного RunGraph:
+/// продолжение однократно исполняет подграф, затем родитель идёт дальше.
+fn tick_sub_once(
+    host: &mut dyn BgHost,
+    self_id: u64,
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+) {
+    rt.steps = 0;
+    if frame.trace {
+        rt.trace.tick += 1;
+    }
+    rt.payloads.clear();
+    // Отложенные Delay подрантайма: не созрели — сброс (однократный тик).
+    let due: Vec<u64> = rt
+        .pending
+        .iter()
+        .filter(|(t, _)| *t <= frame.play_time)
+        .map(|(_, n)| *n)
+        .collect();
+    rt.pending.retain(|(t, _)| *t > frame.play_time);
+    let mut activations: Vec<(u64, u32)> = Vec::new();
+    if !rt.started {
+        rt.started = true;
+        for n in &plan.graph.nodes {
+            let Some(def) = plan.node_defs.get(&n.id) else {
+                continue;
+            };
+            if def.is_event() && def.activates_on_start(n) {
+                activations.push((n.id, 0));
+            }
+        }
+    }
+    for n in &plan.graph.nodes {
+        let Some(def) = plan.node_defs.get(&n.id) else {
+            continue;
+        };
+        if def.is_event() && def.activates_frame(n, frame, self_id, rt) {
+            activations.push((n.id, 0));
+        }
+    }
+    activations.sort_unstable();
+    let mut cx = ExecCx {
+        host,
+        self_id,
+        plan,
+        rt,
+        frame,
+        node: 0,
+        skip_bp: None,
     };
     for node in due {
         if frame.trace {
@@ -457,17 +822,53 @@ pub fn tick(
 }
 
 /// Исполнение exec-выхода (узел, порт): продолжения по рёбрам.
+/// Точки остановки проверяются только когда debug-проход активен (обычный
+/// тик после остановки идёт без проверок — suspend снят, продолжение
+/// исполняется один раз).
 pub(crate) fn walk(cx: &mut ExecCx, from_node: u64, from_port: u32) {
     let plan = cx.plan;
     let Some(edges) = plan.exec_outs.get(&(from_node, from_port)) else {
         return;
     };
+    let check_bp = cx.frame.debug.is_some() && !matches!(from_port, u32::MAX);
     for edge in edges {
+        // Точка остановки на цели: сохраняем (from_node, from_port) — при
+        // возобновлении walk повторится с того же ребра. Точки на run-graph
+        // здесь не проверяем (exec_node сохраняет CallSub) — иначе walk
+        // сохранил бы WalkFrom и продолжение исполнило бы ноду напрямую,
+        // минуя сохранённый вызов подграфа.
+        if check_bp && edge.to_node != from_node {
+            // Точки на run-graph здесь не проверяем: exec_node сохранит
+            // CallSub (вызов подграфа целиком). WalkFrom для run-graph
+            // исполнил бы ноду напрямую, минуя сохранённый вызов.
+            let is_run_graph = plan
+                .node_defs
+                .get(&edge.to_node)
+                .map_or(false, |d| d.kind_id() == "run-graph");
+            if !is_run_graph
+                && should_break(
+                    cx,
+                    edge.to_node,
+                    BgResume::WalkFrom {
+                        from_node,
+                        from_port,
+                    },
+                )
+            {
+                return;
+            }
+        }
         exec_node(cx, edge.to_node);
+        if cx.rt.suspend.is_some() {
+            // Точка остановки внутри exec_node (run-graph): прерываем проход.
+            return;
+        }
     }
 }
 
 /// Исполнение ноды-цели: рукав дефа + переход по «далее» (деф сам).
+/// Точки остановки проверяются в walk (для целей exec-рёбер) и здесь (для
+/// run-graph — сохраняем вызов целиком).
 pub(crate) fn exec_node(cx: &mut ExecCx, node_id: u64) {
     cx.rt.steps += 1;
     if cx.rt.steps > BG_STEP_LIMIT {
@@ -487,6 +888,88 @@ pub(crate) fn exec_node(cx: &mut ExecCx, node_id: u64) {
     let Some(def) = plan.node_defs.get(&node_id) else {
         return;
     };
+    if def.is_event() {
+        // Событийная нода уже активирована (активация/Delay/resume) — здесь
+        // лишь продолжение по выходу. Точки на событиях ловятся раньше.
+        cx.node = node_id;
+        def.exec(node, cx);
+        return;
+    }
+    if def.kind_id() == "run-graph" && cx.frame.debug.is_some() && cx.rt.suspend.is_none() {
+        // Точка остановки перед вызовом подграфа: сохраняем вызов целиком —
+        // params на момент остановки, продолжение — выход «далее».
+        if let Some(bp) = cx
+            .frame
+            .debug
+            .as_ref()
+            .unwrap()
+            .breakpoints
+            .iter()
+            .find(|b| b.node == node_id)
+            .cloned()
+        {
+            let cond_ok = bp.var.is_empty()
+                || plan
+                    .graph
+                    .var_slot(&bp.var)
+                    .and_then(|i| cx.rt.vars.get(i))
+                    .cloned()
+                    .as_ref()
+                    == Some(&bp.value);
+            if cond_ok {
+                let path = node.param_str_or("path", "");
+                let persistent = node.param_str_or("restart", "fresh") == "persistent";
+                // Сигнатурный/legacy ввод: имя порта = имя переменной.
+                let mut params: BTreeMap<String, BgValue> = BTreeMap::new();
+                match cx.plan.dyn_ports.get(&node_id) {
+                    Some(sig) => {
+                        for (i, p) in sig.inputs.iter().enumerate().skip(1) {
+                            if cx.plan.incoming_data.contains_key(&(node_id, i as u32)) {
+                                params.insert(p.name.clone(), cx.eval_in(i as u32));
+                            }
+                        }
+                    }
+                    None => {
+                        for (spec, port) in [
+                            ("f32_var", 1u32),
+                            ("bool_var", 2),
+                            ("vec3_var", 3),
+                            ("entity_var", 4),
+                        ] {
+                            let var = node.param_str_or(spec, "");
+                            if var.is_empty() {
+                                continue;
+                            }
+                            let value = match port {
+                                1 => BgValue::F32(cx.eval_in_f32(port)),
+                                2 => BgValue::Bool(cx.eval_in_bool(port)),
+                                3 => BgValue::Vec3(cx.eval_in_vec3(port)),
+                                _ => BgValue::Entity(cx.eval_in_entity(port)),
+                            };
+                            params.insert(var.to_string(), value);
+                        }
+                    }
+                }
+                cx.rt.suspend = Some(BgSuspend {
+                    resume: BgResume::CallSub {
+                        node: node_id,
+                        persistent,
+                        path: path.to_string(),
+                        name: cx.host.behavior_plan(&path).map(|p| p.graph.name.clone()).unwrap_or_default(),
+                        params,
+                    },
+                    mode: BgResumeMode::Continue,
+                    bp_node: node_id,
+                });
+                return;
+            }
+        }
+    }
     cx.node = node_id;
     def.exec(node, cx);
+}
+
+/// Глубина вложенности подграфа: +1 к текущей (защита от циклов вызовов).
+fn rt_depth_hint(rt: &BgRuntime) -> u8 {
+    rt.depth.saturating_add(1)
 }

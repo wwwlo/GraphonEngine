@@ -1203,6 +1203,7 @@ fn run(
         input,
         events,
         trace: false,
+        debug: None,
     };
     tick(world, id, plan, rt, &ctx);
 }
@@ -2851,6 +2852,7 @@ fn action_nodes_read_input_state() {
         input: &input,
         events: &[],
         trace: false,
+        debug: None,
     };
     assert_eq!(
         eval_out(&plan, &mut rt, &ctx, &world, 0, 1, 0),
@@ -2874,6 +2876,7 @@ fn action_nodes_read_input_state() {
         input: &next,
         events: &[],
         trace: false,
+        debug: None,
     };
     assert_eq!(
         eval_out(&plan, &mut rt, &ctx, &world, 0, 1, 0),
@@ -3785,6 +3788,7 @@ fn camera_ray_follows_play_cam() {
         input: &input,
         events: &[],
         trace: false,
+        debug: None,
     };
     match eval_out(&plan, &mut rt, &ctx, &world, id, 2, 1) {
         Some(BgValue::Vec3(d)) => {
@@ -5778,6 +5782,7 @@ fn trace_records_only_under_flag() {
         input: &input,
         events: &[],
         trace,
+        debug: None,
     };
 
     tick(&mut world, id, &plan, &mut rt, &ctx(0.0, true));

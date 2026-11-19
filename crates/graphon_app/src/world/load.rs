@@ -506,6 +506,7 @@ impl World {
             paused: false,
             step_frames: 0,
             bg_trace: false,
+            behavior_debug: Default::default(),
             taa_enabled: true,
             vsync: VSync::EveryVBlank,
             output_depth: graphon_gfx::OutputDepth::Auto,

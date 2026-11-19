@@ -268,6 +268,12 @@ struct GraphViewer<'a> {
     preview_req: &'a mut Vec<(String, f32, f32)>,
     /// Снапшот трассировки отладчика на кадр (None — оверлей выключен).
     debug: Option<&'a crate::behavior_graph::BgDebugSnapshot>,
+    /// Отладчик behavior-графов: сессионные определения (точки остановки/
+    /// watch) и активная закладка остановки. Панель правит их напрямую;
+    /// мир читает на тик (World::behavior_debug).
+    bdbg: &'a mut crate::behavior_debug::BgDebugState,
+    /// uid открытого графа (0 — нет ассета/не сохранён).
+    graph_uid: u64,
     /// Сигнатуры «Вызвать граф» на кадр (клон кеша панели): путь → полный
     /// список портов вызываемого .geb (None — статические слоты).
     sigs: std::collections::HashMap<String, Option<GraphSignature>>,
@@ -502,6 +508,16 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         _outputs: &[OutPin],
         snarl: &Snarl<BgNode>,
     ) -> egui::Frame {
+        // Точка остановки: жёлтая рамка (поверх/вместо свежести exec).
+        let has_bp = snarl.get_node(node).map_or(false, |n| {
+            self.bdbg.breakpoints_of(self.graph_uid).iter().any(|b| b.node == n.id)
+        });
+        if has_bp {
+            return default.stroke(egui::Stroke::new(
+                2.0,
+                egui::Color32::from_rgb(0xF5, 0xC5, 0x42),
+            ));
+        }
         let fresh = snarl
             .get_node(node)
             .map(|n| self.exec_freshness(n.id))
@@ -634,6 +650,40 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         ui: &mut egui::Ui,
         snarl: &mut Snarl<BgNode>,
     ) {
+        let Some(n) = snarl.get_node(node) else {
+            return;
+        };
+        let uid = self.graph_uid;
+        let has_bp = self.bdbg.breakpoints_of(uid).iter().any(|b| b.node == n.id);
+        if ui
+            .button(if has_bp { "⛔ Снять точку остановки" } else { "⛔ Точка остановки" })
+            .clicked()
+        {
+            self.bdbg.toggle_breakpoint(uid, n.id);
+            ui.close();
+        }
+        if has_bp {
+            ui.separator();
+            // Условие точки остановки: переменная + значение. Пусто —
+            // безусловная.
+            let mut var = self
+                .bdbg
+                .breakpoints_of(uid)
+                .into_iter()
+                .find(|b| b.node == n.id)
+                .map(|b| b.var)
+                .unwrap_or_default();
+            if ui.text_edit_singleline(&mut var).changed() {
+                let value = self
+                    .bdbg
+                    .breakpoints_of(uid)
+                    .into_iter()
+                    .find(|b| b.node == n.id)
+                    .map(|b| b.value)
+                    .unwrap_or(crate::behavior_graph::BgValue::F32(0.0));
+                self.bdbg.set_breakpoint_condition(uid, n.id, &var, value);
+            }
+        }
         if ui.button("Удалить").clicked() {
             ui.close();
             snarl.remove_node(node);
@@ -1130,13 +1180,14 @@ fn body_ui(
     // Драг ноды не должен выделять текст — как на холсте шейдер-графа.
     ui.style_mut().interaction.selectable_labels = false;
     ui.style_mut().interaction.multi_widget_text_select = false;
-    // Журнал — нижняя полоса ДО канваса. Высота из ОСТАТКА (кап 120, пол
-    // канваса 160): оверлей съедает место канваса, а не добавляет спрос —
+    // Watch и журнал — нижние полосы ДО канваса. Высота из ОСТАТКА (кап 120,
+    // пол канваса 160): оверлей съедает место канваса, а не добавляет спрос —
     // иначе включение Отладки растягивает окно (ratchet Resize в egui:
     // desired_size растёт под контент, но не сжимается).
     if panel.debug.open {
         let journal_h = (ui.available_height() - 160.0).clamp(0.0, 120.0);
         if journal_h >= 44.0 {
+            debug_watch_ui(ui, panel, world, debug_uid);
             debug_journal_ui(ui, panel, snapshot.as_ref(), journal_h);
         }
     }
@@ -1160,6 +1211,8 @@ fn body_ui(
         wave_cache: &mut panel.wave_cache,
         preview_req,
         debug: snapshot.as_ref(),
+        bdbg: &mut world.behavior_debug,
+        graph_uid: debug_uid.unwrap_or(0),
         sigs: panel.sig_cache.clone(),
         debug_entity: panel.debug.entity,
         // Якорь — clip тела окна (см. snarl_viewport_shift).
@@ -1504,6 +1557,127 @@ fn debug_journal_ui(
                     }
                 });
         });
+}
+
+/// Watch-окно отладчика: переменные выбранного инстанса + активная
+/// закладка остановки (переменные на момент остановки, стек вызовов,
+/// кнопки «Продолжить»/«Перешагнуть»). Живёт в нижней полосе рядом с
+/// журналом — высота из остатка, не добавляет вертикальный спрос.
+fn debug_watch_ui(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    world: &mut World,
+    debug_uid: Option<u64>,
+) {
+    // Снимок берём сами (нужен и inst.vars для watch-записей, и inst.stack
+    // для отображения стека остановки). У несохранённого графа (uid=None)
+    // снимка нет — закладки и записи рисуем всё равно (как журнал).
+    let snapshot = debug_uid.map(|uid| world.bg_debug_snapshot(uid));
+    let snap = snapshot.as_ref();
+    // Инстанс в Play может отсутствовать — watch всё равно рисуем: записи
+    // с «—», добавление переменных доступно после запуска (ComboBox пустой).
+    let inst = snap.and_then(|s| {
+        s.instances
+            .iter()
+            .find(|i| Some(i.entity) == panel.debug.entity)
+            .or(s.instances.first())
+    });
+    let uid = debug_uid.unwrap_or(0);
+    ui.separator();
+    ui.label(egui::RichText::new("Watch").small().strong());
+    // Закладка остановки: сработавшая точка — переменные + стек.
+    let halt = world.behavior_debug.halt.clone();
+    if let Some(halt) = &halt {
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                crate::theme::STATUS_ERROR,
+                format!("⛔ Остановка: {}", halt.name),
+            );
+            if ui
+                .button("▶ Продолжить")
+                .on_hover_text("Снять паузу и исполнить сохранённое продолжение")
+                .clicked()
+            {
+                for p in &mut world.play_bg {
+                    if let Some(s) = p.rt.suspend.as_mut() {
+                        s.mode = crate::behavior_graph::BgResumeMode::Continue;
+                    }
+                }
+                world.paused = false;
+                world.behavior_debug.resume_continue();
+            }
+            if ui
+                .button("⏭ Перешагнуть")
+                .on_hover_text("Исполнить сохранённое продолжение, не останавливаясь на этой точке")
+                .clicked()
+            {
+                for p in &mut world.play_bg {
+                    if let Some(s) = p.rt.suspend.as_mut() {
+                        s.mode = crate::behavior_graph::BgResumeMode::StepOver;
+                    }
+                }
+                world.paused = false;
+                world.behavior_debug.resume_step_over();
+            }
+        });
+        for (name, v) in &halt.vars {
+            ui.label(
+                egui::RichText::new(format!(
+                    "  {name} = {}",
+                    crate::behavior_graph::format_bg_value(v)
+                ))
+                .small(),
+            );
+        }
+        if !halt.stack.is_empty() {
+            ui.label(egui::RichText::new("Стек:").small().strong());
+            for f in halt.stack.iter().rev() {
+                ui.label(
+                    egui::RichText::new(format!("  {} ({}) · #{}", f.name, f.rel, f.entity))
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        ui.separator();
+    }
+    // Watch-записи: выбранные переменные (сессионно, в behavior_debug).
+    let mut remove: Option<usize> = None;
+    for (i, w) in world.behavior_debug.watches_of(uid).iter().enumerate() {
+        let cur = inst
+            .and_then(|i| i.vars.iter().find(|(n, _)| n == &w.name))
+            .map(|(_, v)| crate::behavior_graph::format_bg_value(v))
+            .unwrap_or_else(|| "—".to_string());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} = {}", w.name, cur)).small());
+            if ui.small_button("✕").on_hover_text("Убрать из watch").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        world.behavior_debug.remove_watch(uid, i);
+    }
+    let var_names: Vec<String> = inst
+        .map(|i| i.vars.iter().map(|(n, _)| n.clone()).collect())
+        .unwrap_or_default();
+    let mut new_watch = String::new();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("+").small());
+        egui::ComboBox::from_id_salt("bg_watch_add")
+            .width(120.0)
+            .selected_text("переменная…")
+            .show_ui(ui, |ui| {
+                for name in var_names {
+                    if ui.selectable_label(false, &name).clicked() {
+                        new_watch = name;
+                    }
+                }
+            });
+    });
+    if !new_watch.is_empty() {
+        world.behavior_debug.add_watch(uid, &new_watch);
+    }
 }
 
 /// Ключи библиотеки звука мира для комбо звуковых нод (37b).
@@ -2566,6 +2740,67 @@ mod tests {
                 "Включите Play (F5)",
                 "Журнал исполнения",
                 "нет инстансов графа в Play",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// Оверлей отладчика behavior-графов: watch-окно с переменными,
+    /// точками остановки и стеком видим — и в доке, и в плавающем окне
+    /// (egui-layout-guard: опорные подписи — нижние секции раскладки).
+    #[test]
+    fn debugger_watch_visible_both_containers() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.behavior_panel.loaded = Some(String::new());
+            session.behavior_panel.debug.open = true;
+            let mut world = crate::world::World::new();
+            world.behavior_debug.add_watch(0, "счёт");
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut last = None;
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                last = Some(full);
+            }
+            let texts: Vec<String> = last
+                .expect("два прогона")
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            // Мир не в Play: watch показывает заглушку, кнопки продолжения
+            // не видны (нет закладки остановки).
+            for needle in [
+                "Watch",
+                "счёт",
+                "переменная…",
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),

@@ -1517,6 +1517,10 @@ pub struct World {
     /// Трассировка отладчика behavior-графов: пишется BgRuntime::trace
     /// каждого инстанса (play_bg_tick прокидывает в BgCtx).
     pub bg_trace: bool,
+    /// Отладчик behavior-графов: сессионные определения (точки остановки,
+    /// watch). Панель правит через &mut World (мир — единый источник на
+    /// тик); на Play stop не сохраняется (как журнал трассировки).
+    pub behavior_debug: crate::behavior_debug::BgDebugState,
     /// TAA (выключается диагностикой и первым кадром).
     pub taa_enabled: bool,
     /// Froxel-туман.

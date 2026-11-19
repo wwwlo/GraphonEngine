@@ -1119,6 +1119,7 @@ impl World {
 
     /// Снимок трассировки отладчика по инстансам графа (uid .geb) — оверлей
     /// панели скрипта клонирует его на кадр (viewer не держит &World).
+    /// Заполняет также переменные/точки остановки/стек (watch-окно).
     pub fn bg_debug_snapshot(&self, graph_uid: u64) -> crate::behavior_graph::BgDebugSnapshot {
         use crate::behavior_graph::BgInstanceSnapshot;
         let mut snap = crate::behavior_graph::BgDebugSnapshot {
@@ -1153,6 +1154,49 @@ impl World {
                         .map(|g| g.name.clone())
                 })
                 .unwrap_or_else(|| format!("#{}", p.entity));
+            // Переменные инстанса: имена из графа (объявленные + неявные
+            // слоты сигнатуры, тот же порядок, что у BgRuntime::from_graph).
+            let vars: Vec<(String, crate::behavior_graph::BgValue)> = p
+                .plan
+                .graph
+                .combined_var_names()
+                .iter()
+                .cloned()
+                .zip(p.rt.vars.iter().cloned())
+                .collect();
+            let bps = if graph_uid != 0 {
+                self.behavior_debug.breakpoints_of(graph_uid)
+            } else {
+                Vec::new()
+            };
+            // Стек вызовов: если этот инстанс остановлен — корень + кадры
+            // из сохранённого продолжения (CallSub — подграф RunGraph).
+            let stack = if p.rt.suspend.is_some() {
+                let rel = self
+                    .behavior_graph_paths
+                    .get(&graph_uid)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut stack = vec![crate::behavior_graph::BgStackFrame {
+                    rel: rel.clone(),
+                    name: p.plan.graph.name.clone(),
+                    entity: p.entity,
+                    node: p.rt.suspend.as_ref().map(|s| s.resume.node()).unwrap_or(0),
+                }];
+                if let Some(crate::behavior_graph::BgResume::CallSub { path, name, node, .. }) =
+                    p.rt.suspend.as_ref().map(|s| s.resume.clone())
+                {
+                    stack.push(crate::behavior_graph::BgStackFrame {
+                        rel: path,
+                        name,
+                        entity: p.entity,
+                        node,
+                    });
+                }
+                stack
+            } else {
+                Vec::new()
+            };
             snap.instances.push(BgInstanceSnapshot {
                 entity: p.entity,
                 name,
@@ -1160,9 +1204,79 @@ impl World {
                 fired: p.rt.trace.fired.clone(),
                 pin_values: p.rt.trace.pin_values.clone(),
                 events: p.rt.trace.events.iter().copied().collect(),
+                vars,
+                breakpoints: bps,
+                stack,
             });
         }
         snap
+    }
+
+    /// Построить закладку остановки: сработавшая точка → снимок переменных
+    /// + стек. Вызывается из play_bg_tick при обнаружении rt.suspend.
+    fn build_halt(&mut self, entry: &crate::world::PlayBg, entity: u64) {
+        let Some(susp) = entry.rt.suspend.clone() else {
+            return;
+        };
+        let uid = entry.plan.plan_uid;
+        let rel = self
+            .behavior_graph_paths
+            .get(&uid)
+            .cloned()
+            .unwrap_or_default();
+        let bp = match &susp.resume {
+            crate::behavior_graph::BgResume::WalkFrom { from_node, .. }
+            | crate::behavior_graph::BgResume::Delay(from_node) => self
+                .behavior_debug
+                .breakpoints_of(uid)
+                .into_iter()
+                .find(|b| b.node == *from_node)
+                .unwrap_or(crate::behavior_graph::BgBreakpoint {
+                    node: *from_node,
+                    var: String::new(),
+                    value: crate::behavior_graph::BgValue::F32(0.0),
+                }),
+            crate::behavior_graph::BgResume::CallSub { node, .. } => self
+                .behavior_debug
+                .breakpoints_of(uid)
+                .into_iter()
+                .find(|b| b.node == *node)
+                .unwrap_or(crate::behavior_graph::BgBreakpoint {
+                    node: *node,
+                    var: String::new(),
+                    value: crate::behavior_graph::BgValue::F32(0.0),
+                }),
+        };
+        let vars: Vec<(String, crate::behavior_graph::BgValue)> = entry
+            .plan
+            .graph
+            .combined_var_names()
+            .iter()
+            .cloned()
+            .zip(entry.rt.vars.iter().cloned())
+            .collect();
+        let mut stack = vec![crate::behavior_graph::BgStackFrame {
+            rel: rel.clone(),
+            name: entry.plan.graph.name.clone(),
+            entity,
+            node: bp.node,
+        }];
+        if let crate::behavior_graph::BgResume::CallSub { path, name, node, .. } = &susp.resume {
+            stack.push(crate::behavior_graph::BgStackFrame {
+                rel: path.clone(),
+                name: name.clone(),
+                entity,
+                node: *node,
+            });
+        }
+        self.behavior_debug.set_halt(
+            (uid != 0).then_some(uid),
+            rel,
+            entry.plan.graph.name.clone(),
+            bp,
+            vars,
+            stack,
+        );
     }
 
     /// Тип физического тела сущности (тесты/диагностика). None — тела нет.
@@ -1671,14 +1785,35 @@ impl World {
             // borrow: entry вынимается — tick требует &mut World целиком.
             let mut entry = self.play_bg.remove(idx);
             let input = self.play_input_state.clone();
+            // Определения отладчика на тик: точки остановки/watch графа
+            // (по uid плана; None — план без uid, тесты/внутренняя компиляция).
+            let dbg_state = &self.behavior_debug;
+            let debug = if entry.plan.plan_uid != 0 {
+                let uid = entry.plan.plan_uid;
+                let bps = dbg_state.breakpoints_of(uid);
+                let watches = dbg_state.watches_of(uid);
+                Some(crate::behavior_graph::BgDebugger {
+                    breakpoints: bps,
+                    watches,
+                })
+            } else {
+                None
+            };
             let frame = crate::behavior_graph::BgFrame {
                 dt,
                 play_time: self.play_time_s,
                 input: &input,
                 events: &bg_events,
                 trace: self.bg_trace,
+                debug: debug.as_ref(),
             };
             crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &frame);
+            // Точка остановки сработала: ядро сохранило продолжение — мир
+            // ставит паузу и строит закладку (снимок переменных + стек).
+            if entry.rt.suspend.is_some() {
+                self.paused = true;
+                self.build_halt(&entry, entity);
+            }
             // События кадра пополнились тиком — следующие сущности их видят.
             if !self.play_events.is_empty() {
                 let fresh = std::mem::take(&mut self.play_events);

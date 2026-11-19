@@ -544,6 +544,7 @@ fn trace_writes_journal_and_pins() {
         input: &input,
         events: &[],
         trace: true,
+        debug: None,
     };
     tick(&mut host, 7, &plan, &mut rt, &frame);
     // Журнал: активация on-start + exec-шаги; значения пинов записаны.
@@ -558,6 +559,295 @@ fn trace_writes_journal_and_pins() {
         rt.trace.pin_values.contains_key(&(3, false, 0)), // выход «результат» ноды add
         "пин-значения не записаны"
     );
+}
+
+// ─── Отладчик: точки остановки, продолжения, стек ───────────────────────
+
+use crate::runtime::{BgBreakpoint, BgDebugger, BgResumeMode, BgWatchEntry};
+
+/// Фрейм с определениями отладчика (точки остановки/watch).
+fn frame_dbg<'a>(
+    play_time: f32,
+    input: &'a FakeInput,
+    dbg: &'a BgDebugger,
+) -> BgFrame<'a> {
+    BgFrame {
+        dt: 1.0 / 60.0,
+        play_time,
+        input,
+        events: &[],
+        trace: false,
+        debug: Some(dbg),
+    }
+}
+
+#[test]
+fn breakpoint_halts_before_node_and_resume_continues() {
+    let g = graph_add_to_var();
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    let input = FakeInput {
+        down: false,
+        pressed: false,
+    };
+    // Точка на set-var (нода 2): on-start активируется, walk идёт к ней —
+    // остановка ДО исполнения (x ещё 0).
+    let dbg = BgDebugger {
+        breakpoints: vec![BgBreakpoint {
+            node: 2,
+            var: String::new(),
+            value: BgValue::F32(0.0),
+        }],
+        watches: vec![],
+    };
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(0.0, &input, &dbg),
+    );
+    assert!(rt.suspend.is_some(), "точка остановки не сработала");
+    assert_eq!(rt.get_var(&plan, "x"), 0.0, "остановка ДО исполнения");
+    // Продолжение: тик исполняет сохранённое продолжение (активация on-start
+    // → set-var → x=3), обычный проход не повторяется.
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(1.0 / 60.0, &input, &dbg),
+    );
+    assert_eq!(rt.get_var(&plan, "x"), 3.0, "продолжение исполнило ветку");
+    assert!(rt.suspend.is_none(), "suspend должен быть снят после тика");
+}
+
+#[test]
+fn conditional_breakpoint_waits_for_value() {
+    let g = graph_add_to_var();
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    let input = FakeInput {
+        down: false,
+        pressed: false,
+    };
+    // Условная точка на set-var: переменная x должна быть 0. На старте x=0 —
+    // сработает; после set-var x=3 — повторная активация OnStart невозможна
+    // (одноразовая), так что проверим лишь первое срабатывание и resume.
+    let dbg = BgDebugger {
+        breakpoints: vec![BgBreakpoint {
+            node: 2,
+            var: "x".to_string(),
+            value: BgValue::F32(0.0),
+        }],
+        watches: vec![],
+    };
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(0.0, &input, &dbg),
+    );
+    assert!(rt.suspend.is_some(), "условная точка (x==0) не сработала");
+    // Меняем условие на невыполнимое (x==5) — продолжение не должно
+    // остановиться снова на этом тике (suspend снят, обычный проход).
+    let dbg2 = BgDebugger {
+        breakpoints: vec![BgBreakpoint {
+            node: 2,
+            var: "x".to_string(),
+            value: BgValue::F32(5.0),
+        }],
+        watches: vec![],
+    };
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(1.0 / 60.0, &input, &dbg2),
+    );
+    assert_eq!(rt.get_var(&plan, "x"), 3.0);
+    assert!(rt.suspend.is_none(), "условие x==5 не должно срабатывать");
+}
+
+#[test]
+fn step_over_disables_breakpoint_for_one_tick() {
+    // on-update: активация КАЖДЫЙ кадр — подавление проверяем по соседним
+    // обычным тикам (у on-start ветка исполнилась бы один раз).
+    let mut g = graph_add_to_var();
+    g.nodes[0] = n(1, "on-update", 0.0, 0.0, &[]);
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    let input = FakeInput {
+        down: false,
+        pressed: false,
+    };
+    let dbg = BgDebugger {
+        breakpoints: vec![BgBreakpoint {
+            node: 2,
+            var: String::new(),
+            value: BgValue::F32(0.0),
+        }],
+        watches: vec![],
+    };
+    // Тик 1: точка ловит set-var до исполнения — halt.
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(0.0, &input, &dbg),
+    );
+    assert!(rt.suspend.is_some());
+    // «Перешагнуть»: продолжение исполняется одним тиком, точка
+    // подавляется на следующем обычном проходе.
+    rt.suspend.as_mut().unwrap().mode = BgResumeMode::StepOver;
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(1.0 / 60.0, &input, &dbg),
+    );
+    assert_eq!(rt.get_var(&plan, "x"), 3.0);
+    assert!(rt.suspend.is_none());
+    // Тик 3 (обычный): подавление ещё действует — проход мимо точки.
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(2.0 / 60.0, &input, &dbg),
+    );
+    assert!(
+        rt.suspend.is_none(),
+        "точка должна быть подавлена ровно на один обычный тик"
+    );
+    // Тик 4: подавление кончилось — та же точка ловит снова.
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(3.0 / 60.0, &input, &dbg),
+    );
+    assert!(rt.suspend.is_some(), "точка не вернулась после шага");
+}
+
+#[test]
+fn watch_def_passes_through_frame() {
+    let g = graph_add_to_var();
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    let input = FakeInput {
+        down: false,
+        pressed: false,
+    };
+    let dbg = BgDebugger {
+        breakpoints: vec![],
+        watches: vec![BgWatchEntry {
+            name: "x".to_string(),
+        }],
+    };
+    // Без точек остановки — обычный проход, watch не мешает.
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(0.0, &input, &dbg),
+    );
+    assert_eq!(rt.get_var(&plan, "x"), 3.0);
+    assert!(rt.suspend.is_none());
+}
+
+#[test]
+fn breakpoint_on_rungraph_saves_call_sub_resume() {
+    // Главный граф вызывает подграф через RunGraph; точка на RunGraph —
+    // сохраняется CallSub, продолжение вызывает подграф и идёт дальше.
+    let mut sub = BehaviorGraph::new("подграф");
+    sub.vars = vec![BgVar {
+        name: "y".into(),
+        value: BgValue::F32(0.0),
+    }];
+    sub.nodes = vec![
+        n(1, "on-start", 0.0, 0.0, &[]),
+        n(
+            2,
+            "set-var",
+            10.0,
+            0.0,
+            &[("var", BgParamValue::Str("y".into()))],
+        ),
+        n(
+            3,
+            "constant-scalar",
+            20.0,
+            0.0,
+            &[("value", BgParamValue::F32(42.0))],
+        ),
+    ];
+    sub.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    let sub_plan = std::sync::Arc::new(compile_core(&sub).unwrap());
+
+    let mut main = BehaviorGraph::new("главный");
+    main.nodes = vec![
+        n(1, "on-start", 0.0, 0.0, &[]),
+        n(
+            2,
+            "run-graph",
+            10.0,
+            0.0,
+            &[
+                ("path", BgParamValue::Str("behaviors/sub.geb".into())),
+                ("f32_var", BgParamValue::Str("y".into())),
+            ],
+        ),
+    ];
+    main.edges = vec![e(1, 0, 2, 0)];
+    let plan = compile_core(&main).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    host.plans
+        .insert("behaviors/sub.geb".to_string(), sub_plan.clone());
+    let input = FakeInput {
+        down: false,
+        pressed: false,
+    };
+    let dbg = BgDebugger {
+        breakpoints: vec![BgBreakpoint {
+            node: 2,
+            var: String::new(),
+            value: BgValue::F32(0.0),
+        }],
+        watches: vec![],
+    };
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(0.0, &input, &dbg),
+    );
+    assert!(rt.suspend.is_some(), "точка на RunGraph не сработала");
+    // Продолжение: вызываем подграф — его set-var исполнится, payload
+    // сохранится.
+    tick(
+        &mut host,
+        7,
+        &plan,
+        &mut rt,
+        &frame_dbg(1.0 / 60.0, &input, &dbg),
+    );
+    assert!(rt.suspend.is_none());
+    // Выход run-graph читает переменные payload-подрантайма.
+    let v = out_of(&plan, &mut rt, &host, 2, 2);
+    assert_eq!(v, BgValue::F32(42.0), "подграф исполнился после продолжения");
 }
 
 #[test]
@@ -626,6 +916,7 @@ fn two_on_events_keep_own_payloads() {
         input: &input,
         events: &events,
         trace: false,
+        debug: None,
     };
     tick(&mut host, 7, &plan, &mut rt, &frame);
     // Каждая нода читает СВОЙ payload: общий слот отдавал бы обеим 22/2.0.

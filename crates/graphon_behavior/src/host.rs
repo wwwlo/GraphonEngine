@@ -3,6 +3,7 @@
 //! конвертируется в [`BgEvent`] на тике; ввод — реализацией [`BgInput`].
 
 use crate::model::BgValue;
+use crate::runtime::BgDebugger;
 use std::collections::BTreeMap;
 
 /// Имена событий шины мира (graphon_app маппит GameEvent ↔ BgEvent).
@@ -157,6 +158,12 @@ pub struct BgFrame<'a> {
     /// Трассировка отладчика графов: писать ли события/значения в
     /// [`crate::runtime::BgTrace`].
     pub trace: bool,
+    /// Определения отладчика для этого инстанса (точки остановки/watch).
+    /// None — отладка выключена (обычный прогон); Some — ядро проверяет
+    /// точки остановки перед шагами активации/Delay и перед вызовом
+    /// подграфа (run-graph). Мир прокидывает ссылку на сессионные
+    /// определения (живут в EditorSession.behavior_debug).
+    pub debug: Option<&'a BgDebugger>,
 }
 
 /// Хост исполнения: адресуемый дефами узлов мир (мутируют только

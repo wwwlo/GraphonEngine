@@ -238,6 +238,7 @@ impl BehaviorGraph {
                 })
                 .collect(),
             data_order: order,
+            plan_uid: 0,
         })
     }
 }
@@ -472,6 +473,11 @@ pub struct BgPlan {
     pub exec_outs: HashMap<(u64, u32), Vec<BgEdge>>,
     /// Узлы в порядке вычисления data-подграфа (зависимости раньше).
     pub data_order: Vec<u64>,
+    /// Идентификатор ассета .geb (uid из asset_db). 0 — план собран вне
+    /// мира (тесты, внутренняя компиляция): отладчик адресуется по
+    /// экземпляру, watch-закладка без ключа не строится. Мир ставит поле
+    /// после компиляции (bg_plan кеш).
+    pub plan_uid: u64,
 }
 
 impl Clone for BgPlan {
@@ -485,6 +491,7 @@ impl Clone for BgPlan {
             incoming_data: self.incoming_data.clone(),
             exec_outs: self.exec_outs.clone(),
             data_order: self.data_order.clone(),
+            plan_uid: self.plan_uid,
         }
     }
 }
