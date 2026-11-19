@@ -139,7 +139,7 @@ nodes:
         tess:
           factor: 8
           mode: static
-          height_scale: 1.2
+          height_scale: 1.76
           height_bias: 0.0
           uv_tiling: 3.0
           stage2: null
