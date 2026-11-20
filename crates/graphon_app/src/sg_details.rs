@@ -1194,6 +1194,16 @@ fn details_node_ui(
                     }
                 });
         }
+        // Custom WGSL (волна 5.2): код, входы, тип выхода — как у свободных
+        // нод, правка в «Детали».
+        Some(SgNodeKind::CustomExpr { .. }) => {
+            egui::CollapsingHeader::new("Custom WGSL")
+                .id_salt(("sg_details_custom", node_id))
+                .default_open(true)
+                .show(ui, |ui| {
+                    custom_expr_ui(ui, panel, idx, node_id, changed);
+                });
+        }
         // Свободные ноды (SG24b): выходные пины и тела — правятся здесь
         // (имена/типы/пути/аргументы), на холсте — только чтение.
         Some(SgNodeKind::FreeOutput { .. }) => {
@@ -1982,6 +1992,103 @@ fn function_call_ui(
     }
 }
 
+/// Редактор Custom WGSL (волна 5.2): код (многострочно), входы
+/// (имя/тип/✕/＋), тип выхода. Удаление входа перецепляет рёбра съехавших
+/// портов (порты — индексные, имена — ключи подстановки; переордера нет —
+/// порты растут порядком добавления).
+fn custom_expr_ui(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    idx: egui_snarl::NodeId,
+    node_id: u64,
+    changed: &mut bool,
+) {
+    let mut remove: Option<usize> = None;
+    let (code_edit, out_ty_edit, name_edits, ty_edits) = {
+        let Some(node) = panel.snarl.get_node_mut(idx) else {
+            return;
+        };
+        let SgNodeKind::CustomExpr {
+            code,
+            inputs,
+            out_ty,
+        } = &mut node.kind
+        else {
+            return;
+        };
+        let mut c = false;
+        ui.label("Код (WGSL-выражение; {имя} — подстановка входа)");
+        c |= ui
+            .add(
+                egui::TextEdit::multiline(code)
+                    .desired_rows(3)
+                    .desired_width(260.0)
+                    .code_editor(),
+            )
+            .changed();
+        ui.horizontal(|ui| {
+            ui.label("Выход:");
+            c |= type_combo(egui::Id::new(("sg_cust_out_ty", node_id)), ui, out_ty);
+        });
+        ui.label("Входы:");
+        for (i, p) in inputs.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                c |= ui.text_edit_singleline(&mut p.name).changed();
+                c |= type_combo(egui::Id::new(("sg_cust_in_ty", node_id, i)), ui, &mut p.ty);
+                if ui.button("✕").on_hover_text("убрать вход").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        (c, (), (), ())
+    };
+    if code_edit {
+        *changed = true;
+    }
+    if let Some(i) = remove {
+        custom_remove_input(panel, idx, i);
+        *changed = true;
+    }
+    if ui.button("+ вход").clicked() {
+        if let Some(node) = panel.snarl.get_node_mut(idx) {
+            if let SgNodeKind::CustomExpr { inputs, .. } = &mut node.kind {
+                inputs.push(SgFnPin {
+                    name: format!("in{}", inputs.len() + 1),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                });
+            }
+        }
+        *changed = true;
+    }
+    let _ = (out_ty_edit, name_edits, ty_edits);
+}
+
+/// Удаление входа Custom WGSL: рёбра после порта съезжают на -1, сам
+/// порт отвязывается (механика remove_output_pin, но для входов ноды).
+fn custom_remove_input(panel: &mut PanelState, idx: egui_snarl::NodeId, port: usize) {
+    let wires: Vec<(egui_snarl::OutPinId, egui_snarl::InPinId)> = panel
+        .snarl
+        .wires()
+        .filter(|(_, i)| i.node == idx && i.input >= port)
+        .collect();
+    for (o, i) in wires {
+        panel.snarl.disconnect(o, i);
+        if i.input > port {
+            panel
+                .snarl
+                .connect(o, egui_snarl::InPinId { node: idx, input: i.input - 1 });
+        }
+    }
+    if let Some(n) = panel.snarl.get_node_mut(idx) {
+        if let SgNodeKind::CustomExpr { inputs, .. } = &mut n.kind {
+            if port < inputs.len() {
+                inputs.remove(port);
+            }
+        }
+    }
+}
+
 /// (входы, выходы) функции из её FunctionInput/FunctionOutput нод.
 /// pub(crate): палитра/дроп .gsf спавнят FunctionCall сразу со снапшотом
 /// сигнатуры (не через «Детали»). Канон порядка аргументов — возрастание
@@ -2109,12 +2216,71 @@ fn function_input_ui(
         }
         ui.end_row();
         ui.label("Дефолт");
-        if ui.text_edit_singleline(default).changed() {
+        if fn_default_edit(ui, egui::Id::new(("sg_fndef", node_id)), name, ty, default) {
             changed = true;
         }
         ui.end_row();
     });
     changed
+}
+
+/// Правка дефолта fn-пина с типизированной подсказкой (волна 5.1):
+/// vec3f/vec4f с именем-цветом (color/tint/цвет) — color-виджет (парс
+/// «vec3f(r, g, b[, a])» ↔ запись); нераспознанный текст и прочие типы —
+/// текстовое поле как раньше. Слайдеров нет: у fn-пинов нет источника
+/// диапазона. Возвращает changed.
+pub(crate) fn fn_default_edit(
+    ui: &mut egui::Ui,
+    salt: egui::Id,
+    name: &str,
+    ty: &str,
+    default: &mut String,
+) -> bool {
+    let lc = name.to_lowercase();
+    let colorish = (ty == "vec3f" || ty == "vec4f")
+        && (lc.contains("color") || lc.contains("tint") || lc.contains("цвет"));
+    let Some(mut c) = (if colorish {
+        parse_wgsl_color(default, ty)
+    } else {
+        None
+    }) else {
+        return ui
+            .add_sized([140.0, 18.0], egui::TextEdit::singleline(default))
+            .changed();
+    };
+    ui.push_id(salt, |ui| {
+        let changed = crate::sg_blackboard::color_edit_linear(ui, &mut c);
+        if changed {
+            *default = write_wgsl_color(c, ty);
+        }
+        changed
+    })
+    .inner
+}
+
+/// «vec3f(r, g, b)» / «vec4f(r, g, b, a)» → [f32; 4] (vec3f: альфа 1).
+/// Не распознано (произвольное WGSL-выражение) — None.
+fn parse_wgsl_color(s: &str, ty: &str) -> Option<[f32; 4]> {
+    let prefix = if ty == "vec4f" { "vec4f(" } else { "vec3f(" };
+    let inner = s.trim().strip_prefix(prefix)?.strip_suffix(')')?;
+    let mut it = inner.split(',').map(|x| x.trim().parse::<f32>().ok());
+    let r = it.next()??;
+    let g = it.next()??;
+    let b = it.next()??;
+    let a = if ty == "vec4f" { it.next()?? } else { 1.0 };
+    if it.next().is_some() {
+        return None;
+    }
+    Some([r, g, b, a])
+}
+
+/// [f32; 4] → канонический литерал цвета (vec3f без альфы).
+fn write_wgsl_color(c: [f32; 4], ty: &str) -> String {
+    if ty == "vec4f" {
+        format!("vec4f({:.4}, {:.4}, {:.4}, {:.4})", c[0], c[1], c[2], c[3])
+    } else {
+        format!("vec3f({:.4}, {:.4}, {:.4})", c[0], c[1], c[2])
+    }
 }
 
 /// Редактор пинов выхода функции: список (имя, тип) + добавление/удаление.
@@ -2312,4 +2478,24 @@ fn drop_stale_input_wires(panel: &mut PanelState, idx: egui_snarl::NodeId, new_c
     for (from, to) in stale {
         panel.snarl.disconnect(from, to);
     }
+}
+
+/// Волна 5.1: парс/запись дефолта-цвета fn-пина; произвольное
+/// WGSL-выражение не распознаётся (возвращается текстовому полю).
+#[test]
+fn wgsl_color_default_parse_write_roundtrip() {
+    let c = parse_wgsl_color("vec3f(0.2, 0.4, 0.8)", "vec3f").expect("vec3f парсится");
+    assert!((c[0] - 0.2).abs() < 1e-5 && (c[2] - 0.8).abs() < 1e-5);
+    assert!((c[3] - 1.0).abs() < 1e-5, "vec3f: альфа 1");
+    let c4 = parse_wgsl_color("vec4f(0.1, 0.2, 0.3, 0.5)", "vec4f").expect("vec4f парсится");
+    assert!((c4[3] - 0.5).abs() < 1e-5);
+    // Запись → канонический литерал того же типа.
+    let s = write_wgsl_color(c4, "vec4f");
+    assert_eq!(parse_wgsl_color(&s, "vec4f"), Some(c4), "roundtrip");
+    assert!(s.starts_with("vec4f("), "{s}");
+    let s3 = write_wgsl_color(c, "vec3f");
+    assert!(s3.starts_with("vec3f(") && s3.matches(',').count() == 2, "vec3f: три канала: {s3}");
+    // Произвольное выражение — None (остаётся текстовое поле).
+    assert_eq!(parse_wgsl_color("vec3f(tint) ", "vec3f"), None);
+    assert_eq!(parse_wgsl_color("0.5", "vec3f"), None);
 }

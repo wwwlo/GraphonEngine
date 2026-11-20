@@ -972,13 +972,16 @@ fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool
                     ) {
                         *changed = true;
                     }
-                    if ui
-                        .add_sized(
-                            [70.0, 18.0],
-                            egui::TextEdit::singleline(default).hint_text("дефолт"),
-                        )
-                        .changed()
-                    {
+                    // Дефолт: типизированная подсказка (волна 5.1) —
+                    // vec3f/vec4f с именем-цветом правятся пикером.
+                    let (name, ty) = (name.clone(), ty.clone());
+                    if crate::sg_details::fn_default_edit(
+                        ui,
+                        egui::Id::new(("sg_sig_def", node.id, i)),
+                        &name,
+                        &ty,
+                        default,
+                    ) {
                         *changed = true;
                     }
                 }

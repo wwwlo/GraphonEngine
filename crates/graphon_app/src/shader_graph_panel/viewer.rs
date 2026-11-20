@@ -287,7 +287,9 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::ChainLoad
         | SgNodeKind::FreeIn { .. }
         | SgNodeKind::FreeGlobal { .. }
-        | SgNodeKind::FunctionInput { .. } => C::Input,
+        | SgNodeKind::FunctionInput { .. }
+        // Custom WGSL (волна 5.2) — нода тела функции, к входам.
+        | SgNodeKind::CustomExpr { .. } => C::Input,
         // Математика и векторная сборка — синяя.
         SgNodeKind::Add
         | SgNodeKind::Subtract

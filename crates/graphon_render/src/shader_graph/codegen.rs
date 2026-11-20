@@ -281,6 +281,18 @@ fn visit_graph(
         if names.contains_key(&key) {
             continue;
         }
+        // Волна 5.3: лимит глубины цепочки вызовов — глубже честная
+        // ошибка (иначе бесконечная рекурсия планирования; 8 хватит
+        // с запасом, реальный потолок — читаемость графа).
+        if stack.len() >= MAX_FN_CALL_DEPTH {
+            return Err(SgError::BadFunction {
+                node: n.id,
+                reason: format!(
+                    "превышена глубина вложенности вызовов функций (>{})",
+                    MAX_FN_CALL_DEPTH
+                ),
+            });
+        }
         let Some(fg) = fns.resolve_fn(*uid, path) else {
             return Err(SgError::FnMissing {
                 node: n.id,
@@ -2300,11 +2312,81 @@ impl<'g> Codegen<'g> {
                 Some("кастомные интерполяторы доступны только surface-графам".to_string())
             } else if kind.sky_only() && graph.kind != SgKind::Sky {
                 Some("направление неба доступно только sky-графам".to_string())
+            } else if matches!(kind, SgNodeKind::CustomExpr { .. }) && graph.kind != SgKind::Function
+            {
+                // Волна 5.2: Custom WGSL — нода тела функции (UE Custom),
+                // в шаблонных классах ей не место — как FunctionInput/Output.
+                Some("Custom WGSL — только в графах-функциях (.gsf)".to_string())
             } else {
                 None
             };
             if let Some(reason) = reason {
                 return Err(SgError::NodeKindForbidden { node: id, reason });
+            }
+            // Custom WGSL (волна 5.2): имена входов — идентификаторы,
+            // плейсхолдеры `{x}` — только объявленные входы, скобки парные.
+            // Иначе подстановка молча промахнётся и WGSL будет битым.
+            if let SgNodeKind::CustomExpr { code, inputs, .. } = kind {
+                let ident_ok = |s: &str| {
+                    s.chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                };
+                for p in inputs {
+                    if !ident_ok(&p.name) {
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "Custom WGSL: имя входа «{}» — не идентификатор WGSL",
+                                p.name
+                            ),
+                        });
+                    }
+                }
+                let names: Vec<&str> = inputs.iter().map(|p| p.name.as_str()).collect();
+                let mut depth = 0usize;
+                let mut token = String::new();
+                for ch in code.chars() {
+                    match ch {
+                        '{' => {
+                            if depth > 0 {
+                                return Err(SgError::NodeKindForbidden {
+                                    node: id,
+                                    reason: "Custom WGSL: вложенная «{» в коде".into(),
+                                });
+                            }
+                            depth += 1;
+                            token.clear();
+                        }
+                        '}' => {
+                            if depth == 0 {
+                                return Err(SgError::NodeKindForbidden {
+                                    node: id,
+                                    reason: "Custom WGSL: лишняя «}» в коде".into(),
+                                });
+                            }
+                            depth -= 1;
+                            if !names.contains(&token.as_str()) {
+                                return Err(SgError::NodeKindForbidden {
+                                    node: id,
+                                    reason: format!(
+                                        "Custom WGSL: плейсхолдер «{token}» не является входом ноды"
+                                    ),
+                                });
+                            }
+                            token.clear();
+                        }
+                        _ if depth > 0 => token.push(ch),
+                        _ => {}
+                    }
+                }
+                if depth != 0 {
+                    return Err(SgError::NodeKindForbidden {
+                        node: id,
+                        reason: "Custom WGSL: незакрытая «{» в коде".into(),
+                    });
+                }
             }
             match kind {
                 // Состояние сэмплера: комбинация обязана быть в таблице

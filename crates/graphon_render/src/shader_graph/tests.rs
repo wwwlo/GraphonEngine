@@ -7442,6 +7442,403 @@ fn sg19_fn_sampler_into_value_port_rejected() {
     assert!(matches!(err, SgError::TypeMismatch { .. }), "{err}");
 }
 
+/// Волна 5.2: Custom WGSL в теле функции — `{имя}` входов подставляются,
+/// модуль валиден naga (k непоключён — дефолт 0.0).
+#[test]
+fn sg19_custom_expr_emits_and_validates() {
+    let mut fn_g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "cust".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    fn_g.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [320.0, 40.0],
+            SgNodeKind::CustomExpr {
+                code: "normalize({c}) * {k}".into(),
+                inputs: vec![
+                    SgFnPin {
+                        name: "c".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "k".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+                out_ty: "vec3f".into(),
+            },
+        ),
+        SgNode::new(
+            3,
+            [600.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    for (f, t, tp) in [(1, 2, 0), (2, 3, 0)] {
+        fn_g.edges.push(SgEdge {
+            from_node: f,
+            from_port: 0,
+            to_node: t,
+            to_port: tp,
+        });
+    }
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        10,
+        [40.0, 200.0],
+        SgNodeKind::ConstantColor {
+            value: [0.9, 0.6, 0.3],
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        11,
+        [260.0, 200.0],
+        SgNodeKind::FunctionCall {
+            name: "cust".into(),
+            uid: 93,
+            path: "shader_graphs/functions/cust.gsf".into(),
+            args: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 10,
+        from_port: 0,
+        to_node: 11,
+        to_port: 0,
+    });
+    g.edges.push(SgEdge {
+        from_node: 11,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/cust.gsf", 93, fn_g.clone())]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("(normalize(sg1_0) * 0.0)"),
+        "подстановка входов в код: {src}"
+    );
+    validate_wgsl(&src).unwrap();
+    // YAML roundtrip ноды.
+    let text = fn_g.to_gsg_string().unwrap();
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    let back_node = back.nodes.iter().find(|n| n.id == 2).unwrap();
+    assert!(
+        matches!(
+            &back_node.kind,
+            SgNodeKind::CustomExpr { code, inputs, out_ty }
+                if code == "normalize({c}) * {k}" && inputs.len() == 2 && out_ty == "vec3f"
+        ),
+        "roundtrip CustomExpr: {:?}",
+        back_node.kind
+    );
+}
+
+/// Волна 5.2 (негатив): плейсхолдер не из входов — ошибка до naga.
+#[test]
+fn sg19_custom_expr_unknown_placeholder_rejected() {
+    let mut fn_g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "cust2".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    fn_g.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [320.0, 40.0],
+            SgNodeKind::CustomExpr {
+                code: "{c} * {ghost}".into(),
+                inputs: vec![SgFnPin {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+                out_ty: "vec3f".into(),
+            },
+        ),
+        SgNode::new(
+            3,
+            [600.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    for (f, t, tp) in [(1, 2, 0), (2, 3, 0)] {
+        fn_g.edges.push(SgEdge {
+            from_node: f,
+            from_port: 0,
+            to_node: t,
+            to_port: tp,
+        });
+    }
+    let g = caller_graph();
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("не является входом"), "{err}");
+}
+
+/// Волна 5.3: цепочка вызовов глубже лимита — честная ошибка.
+#[test]
+fn sg19_fn_chain_depth_limit_is_clear_error() {
+    // fn9 ← fn8 ← … ← fn1; вызов fn1 потребителем уводит рекурсию
+    // планирования на глубину 9 > 8.
+    let mut fns = HashMap::new();
+    for i in 1..=9usize {
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Function,
+            name: format!("deep{i}"),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
+        };
+        g.nodes.push(SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "out".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        if i < 9 {
+            g.nodes.push(SgNode::new(
+                2,
+                [300.0, 40.0],
+                SgNodeKind::FunctionCall {
+                    name: format!("deep{}", i + 1),
+                    uid: 0,
+                    path: format!("shader_graphs/functions/deep{}.gsf", i + 1),
+                    args: vec![],
+                    rets: vec![SgFnPin {
+                        name: "out".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    }],
+                },
+            ));
+            g.edges.push(SgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 1,
+                to_port: 0,
+            });
+        }
+        fns.insert((0u64, format!("shader_graphs/functions/deep{}.gsf", i)), g);
+    }
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        10,
+        [240.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "deep1".into(),
+            uid: 0,
+            path: "shader_graphs/functions/deep1.gsf".into(),
+            args: vec![],
+            rets: vec![SgFnPin {
+                name: "out".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 10,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &FnMap(fns),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("глубина вложенности"), "{err}");
+}
+
+/// Волна 5.3: тело функции в structure_key — ХЭШ, не полный текст: ключ
+/// потребителя короткий при большом теле, семантика смены сохранена.
+#[test]
+fn sg19_structure_key_hashes_fn_body() {
+    // Большое тело: цепочка умножений на 200 нод.
+    let mut fn_g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "tint".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    fn_g.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "c".into(),
+            ty: "vec3f".into(),
+            default: String::new(),
+        },
+    ));
+    for i in 0..200u64 {
+        fn_g.nodes.push(SgNode::new(2 + i, [0.0, 0.0], SgNodeKind::Multiply));
+    }
+    fn_g.nodes.push(SgNode::new(
+        402,
+        [600.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    for i in 0..199u64 {
+        let (a, b) = if i == 0 { (1, 2) } else { (1 + i, 2 + i) };
+        fn_g.edges.push(SgEdge {
+            from_node: a,
+            from_port: 0,
+            to_node: b,
+            to_port: if i == 0 { 0 } else { 1 },
+        });
+    }
+    fn_g.edges.push(SgEdge {
+        from_node: 201,
+        from_port: 0,
+        to_node: 402,
+        to_port: 0,
+    });
+    let g = caller_graph();
+    let src = fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]);
+    let key = g.structure_key_with(&BTreeMap::new(), &src);
+    assert!(
+        key.contains("fn shader_graphs/functions/tint.gsf"),
+        "тело представлено хэш-строкой: {key}"
+    );
+    assert!(
+        key.len() < 2048,
+        "ключ не раздувается телом (200 нод): {} байт",
+        key.len()
+    );
+    // Семантика смены тела сохранена.
+    let other = fn_map(vec![(
+        "shader_graphs/functions/tint.gsf",
+        77,
+        triplanar_like_fn(2.0),
+    )]);
+    assert_ne!(key, g.structure_key_with(&BTreeMap::new(), &other));
+}
+
 /// Handle-тип (sampler) возвратом функции — WGSL запрещает; честная
 /// ошибка кодогена вместо невнятной от naga.
 #[test]
