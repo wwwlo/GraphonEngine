@@ -267,6 +267,78 @@ fn handle_rects(rect: egui::Rect) -> [(ResizeHandle, egui::Rect); 8] {
     ]
 }
 
+/// Смарт-гайды (2v, хвост волны 1): магнит краёв/центров драганных
+/// элементов к краям/центрам ВИДИМЫХ не-выделенных соседей. Порог —
+/// ~6 экранных px в дизайн-px (зажим 2..40). Возвращает скорректированную
+/// дельту и линии гайдов (vertical?, координата в дизайн-px) для отрисовки.
+fn smart_guides(
+    panel: &mut PanelState,
+    drag: &DragState,
+    mut dx: f32,
+    mut dy: f32,
+) -> (f32, f32, Vec<(bool, f32)>) {
+    let thr = (6.0 / panel.zoom.max(0.01)).clamp(2.0, 40.0);
+    let Some(rt) = panel.runtime.as_mut() else {
+        return (dx, dy, Vec::new());
+    };
+    let sel: std::collections::HashSet<&str> = drag
+        .start_rects
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .chain(drag.start_offsets.iter().map(|(n, _)| n.as_str()))
+        .collect();
+    // Кандидаты: левый/центр/правый (верх/центр/низ) соседей.
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
+    for i in 0..rt.doc().elements.len() {
+        let e = &rt.doc().elements[i];
+        if !e.visible || sel.contains(e.name.as_str()) {
+            continue;
+        }
+        let Some(r) = rt.layout_rect(i) else {
+            continue;
+        };
+        xs.push(r.x);
+        xs.push(r.x + r.w * 0.5);
+        xs.push(r.x + r.w);
+        ys.push(r.y);
+        ys.push(r.y + r.h * 0.5);
+        ys.push(r.y + r.h);
+    }
+    // Лучший магнит по каждой оси: минимальная |поправка| среди всех
+    // пар «край драганного ↔ кандидат».
+    let mut adj_x: Option<(f32, f32)> = None; // (поправка к dx, линия)
+    let mut adj_y: Option<(f32, f32)> = None;
+    for (_, r0) in &drag.start_rects {
+        let (x0, y0, w, h) = (r0[0], r0[1], r0[2], r0[3]);
+        for v in [x0 + dx, x0 + w * 0.5 + dx, x0 + w + dx] {
+            for &c in &xs {
+                let d = c - v;
+                if d.abs() <= thr && adj_x.map_or(true, |(bd, _)| d.abs() < bd.abs()) {
+                    adj_x = Some((d, c));
+                }
+            }
+        }
+        for v in [y0 + dy, y0 + h * 0.5 + dy, y0 + h + dy] {
+            for &c in &ys {
+                let d = c - v;
+                if d.abs() <= thr && adj_y.map_or(true, |(bd, _)| d.abs() < bd.abs()) {
+                    adj_y = Some((d, c));
+                }
+            }
+        }
+    }
+    let mut guides = Vec::new();
+    if let Some((d, at)) = adj_x {
+        dx += d;
+        guides.push((true, at));
+    }
+    if let Some((d, at)) = adj_y {
+        dy += d;
+        guides.push((false, at));
+    }
+    (dx, dy, guides)
+}
+
 /// Ручка под экранной точкой (для старта драга и курсора).
 fn handle_at(rect: egui::Rect, p: egui::Pos2) -> Option<ResizeHandle> {
     handle_rects(rect)
@@ -427,6 +499,9 @@ struct DragState {
     start: egui::Pos2,
     /// Оффсеты выделенных на момент захвата (Move/Resize).
     start_offsets: Vec<(String, [f32; 4])>,
+    /// Rect'ы выделенных на момент захвата (Move) — смарт-гайды магнитят
+    /// края/центры драганного к НЕ выделенным соседям.
+    start_rects: Vec<(String, [f32; 4])>,
     /// Был ли сдвиг (отличие от простого клика).
     moved: bool,
     mode: DragMode,
@@ -3145,6 +3220,7 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 drag = Some(DragState {
                     start: p.map(design_pos).unwrap_or_default(),
                     start_offsets,
+                    start_rects: Vec::new(),
                     moved: false,
                     mode: DragMode::Resize(h),
                     group: None,
@@ -3154,6 +3230,7 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 drag = Some(DragState {
                     start: p.map(design_pos).unwrap_or_default(),
                     start_offsets: Vec::new(),
+                    start_rects: Vec::new(),
                     moved: false,
                     mode: DragMode::Anchor(c),
                     group: None,
@@ -3165,6 +3242,7 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 drag = Some(DragState {
                     start: p.map(design_pos).unwrap_or_default(),
                     start_offsets: Vec::new(),
+                    start_rects: Vec::new(),
                     moved: false,
                     mode: DragMode::GroupResize(h),
                     group: sel_group_start(panel),
@@ -3193,9 +3271,22 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                             .map(|i| (n.clone(), panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets))
                     })
                     .collect();
+                // Стартовые rect'ы — для смарт-гайдов (магнит к соседям).
+                let start_rects: Vec<(String, [f32; 4])> = panel
+                    .selected
+                    .iter()
+                    .filter_map(|n| {
+                        panel.runtime.as_mut().and_then(|rt| {
+                            rt.doc().find(n).and_then(|i| {
+                                rt.layout_rect(i).map(|r| (n.clone(), [r.x, r.y, r.w, r.h]))
+                            })
+                        })
+                    })
+                    .collect();
                 drag = Some(DragState {
                     start: resp.interact_pointer_pos().map(design_pos).unwrap_or_default(),
                     start_offsets,
+                    start_rects,
                     moved: false,
                     mode: DragMode::Move,
                     group: None,
@@ -3229,19 +3320,61 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 if dx != 0.0 || dy != 0.0 {
                     drag.moved = true;
                     match drag.mode {
-                        DragMode::Move | DragMode::Resize(_) => {
+                        DragMode::Move => {
+                            // Смарт-гайды (2v): магнит краёв/центров к
+                            // соседям — поверх snap-сетки; линии по видимой
+                            // области канваса.
+                            let (gdx, gdy, guides) = smart_guides(panel, &drag, dx, dy);
+                            let (dx, dy) = (gdx, gdy);
                             if let Some(rt) = panel.runtime.as_mut() {
                                 for (name, off0) in &drag.start_offsets {
                                     if let Some(i) = rt.doc().find(name) {
-                                        rt.doc_mut().elements[i].transform.offsets = match drag.mode {
-                                            DragMode::Resize(h) => resize_offsets(*off0, h, dx, dy),
-                                            _ => [
-                                                off0[0] + dx,
-                                                off0[1] + dy,
-                                                off0[2] + dx,
-                                                off0[3] + dy,
+                                        rt.doc_mut().elements[i].transform.offsets = [
+                                            off0[0] + dx,
+                                            off0[1] + dy,
+                                            off0[2] + dx,
+                                            off0[3] + dy,
+                                        ];
+                                    }
+                                }
+                                rt.invalidate();
+                                *changed = true;
+                            }
+                            if !guides.is_empty() {
+                                let painter = ui.painter().with_clip_rect(canvas_rect);
+                                let col = crate::theme::ACCENT.gamma_multiply(0.85);
+                                for (vertical, at) in guides {
+                                    if vertical {
+                                        let x = panel.origin.x + at * panel.zoom;
+                                        painter.line_segment(
+                                            [
+                                                egui::pos2(x, canvas_rect.top()),
+                                                egui::pos2(x, canvas_rect.bottom()),
                                             ],
-                                        };
+                                            egui::Stroke::new(1.0, col),
+                                        );
+                                    } else {
+                                        let y = panel.origin.y + at * panel.zoom;
+                                        painter.line_segment(
+                                            [
+                                                egui::pos2(canvas_rect.left(), y),
+                                                egui::pos2(canvas_rect.right(), y),
+                                            ],
+                                            egui::Stroke::new(1.0, col),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        DragMode::Resize(_) => {
+                            let DragMode::Resize(h) = drag.mode else {
+                                unreachable!("arm отсёк вариант")
+                            };
+                            if let Some(rt) = panel.runtime.as_mut() {
+                                for (name, off0) in &drag.start_offsets {
+                                    if let Some(i) = rt.doc().find(name) {
+                                        rt.doc_mut().elements[i].transform.offsets =
+                                            resize_offsets(*off0, h, dx, dy);
                                     }
                                 }
                                 rt.invalidate();
