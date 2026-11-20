@@ -1093,6 +1093,125 @@ elements:
 
 /// UI-анимации (Этап 4.3): сэмпл трека (зажим, линейный lerp F32/Color),
 /// play/tick/stop, префиксование имён и треков при мерже канваса.
+/// seek_anim (2v волна 3, скраббинг таймлайна): сэмпл в произвольный t
+/// без событий оси; ▶ с курсора (tick продолжает с seek-позиции);
+/// ping_pong-фаза; anim_time.
+#[test]
+fn ui_anims_seek_scrub() {
+    let gui = r#"
+version: 1
+elements:
+  - name: bar
+    components:
+      - panel: { color: [0, 0, 0, 0] }
+animations:
+  - name: pulse
+    duration: 1.0
+    mode: ping_pong
+    tracks:
+      - path: bar.panel.color
+        keys:
+          - { t: 0.0, value: [0, 0, 0, 0] }
+          - { t: 1.0, value: [0, 0, 0, 1] }
+    events:
+      - { t: 0.5, name: "mid" }
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Скрабб до t=0.25: значение как у тика на 0.25, события НЕ стреляют.
+    rt.seek_anim("pulse", 0.25).unwrap();
+    assert_eq!(rt.anim_time("pulse"), Some(0.25));
+    let alpha = |rt: &UiRuntime| match rt.get_property("bar.panel.color") {
+        Ok(crate::UiValue::Color(c)) => c[3],
+        other => panic!("color: {other:?}"),
+    };
+    assert!((alpha(&rt) - 0.25).abs() < 1e-6);
+    assert!(rt.take_events().is_empty(), "seek не стреляет событиями");
+    // Tick продолжает с seek-позиции: +0.3 → t=0.55 — ping_pong фаза
+    // туда (0.55), alpha 0.55; событие mid (t=0.5) пересечено — стреляет.
+    rt.tick_anims(0.3);
+    assert!((alpha(&rt) - 0.55).abs() < 1e-6);
+    assert!(rt
+        .take_events()
+        .iter()
+        .any(|e| e.kind == UiEventKind::AnimEvent && e.path == "mid"));
+    // Скрабб за пределы duration: ping_pong — треугольная фаза
+    // (t=1.75 → 0.25), once-зажим смотрится в других тестах.
+    rt.seek_anim("pulse", 1.75).unwrap();
+    assert!((alpha(&rt) - 0.25).abs() < 1e-6, "ping_pong t=1.75 → фаза 0.25");
+    // Неизвестная анимация — ошибка; anim_time у неактивной — None.
+    assert!(rt.seek_anim("nope", 0.0).is_err());
+    rt.stop_anim("pulse");
+    assert_eq!(rt.anim_time("pulse"), None);
+}
+
+/// Transform-пути в set/get_property (2v волна 3): «элемент.transform.
+/// offsets.N» — треки таймлайна анимируют позицию/размер.
+#[test]
+fn transform_property_paths() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: box
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 20, 30, 40] }
+    components:
+      - panel: {}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert_eq!(
+        rt.get_property("box.transform.offsets.2"),
+        Ok(crate::UiValue::F32(30.0))
+    );
+    rt.set_property("box.transform.offsets.0", crate::UiValue::F32(111.0))
+        .unwrap();
+    rt.set_property("box.transform.anchor_min.1", crate::UiValue::F32(0.5))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("box.transform.offsets.0"),
+        Ok(crate::UiValue::F32(111.0))
+    );
+    assert_eq!(
+        rt.get_property("box.transform.anchor_min.1"),
+        Ok(crate::UiValue::F32(0.5))
+    );
+    // Ошибки: индекс вне диапазона / не f32 / неизвестное поле.
+    assert!(rt
+        .set_property("box.transform.offsets.4", crate::UiValue::F32(1.0))
+        .is_err());
+    assert!(rt
+        .set_property("box.transform.offsets.0", crate::UiValue::Str("x".into()))
+        .is_err());
+    assert!(rt.get_property("box.transform.rotate.0").is_err());
+    // stop_all_anims: ▶ + очистка всего (anim_time пустеет).
+    let rt2_doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: p
+    components:
+      - panel: { color: [0, 0, 0, 0] }
+animations:
+  - name: a
+    duration: 1.0
+    tracks:
+      - path: p.panel.color
+        keys:
+          - { t: 0.0, value: [0, 0, 0, 0] }
+          - { t: 1.0, value: [0, 0, 0, 1] }
+"#,
+    )
+    .unwrap();
+    let mut rt2 = runtime_with_font(rt2_doc);
+    rt2.play_anim("a").unwrap();
+    rt2.tick_anims(0.1);
+    assert_eq!(rt2.anim_time("a"), Some(0.1));
+    rt2.stop_all_anims();
+    assert_eq!(rt2.anim_time("a"), None);
+}
+
 #[test]
 fn ui_anims_sample_play_and_merge() {
     let gui = r#"

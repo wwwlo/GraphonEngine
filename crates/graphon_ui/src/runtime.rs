@@ -117,6 +117,7 @@ pub struct UiRuntime {
     fade: [f32; 4],
 }
 
+#[derive(Clone, Copy)]
 struct ActiveAnim {
     anim: usize,
     time: f32,
@@ -1095,6 +1096,15 @@ impl UiRuntime {
         }
     }
 
+    /// Остановить ВСЕ активные UI-анимации (дизайнер откатывает doc при
+    /// снятии сэмплов — тикающие анимации ему мешают).
+    pub fn stop_all_anims(&mut self) {
+        if !self.active_anims.is_empty() {
+            self.active_anims.clear();
+            self.dirty = true;
+        }
+    }
+
     /// Тик UI-анимаций: двигает часы, сэмплирует ключи и пишет свойства;
     /// события по оси (Этап 4.6) пересекшие интервал тика уходят в events
     /// (UiEventKind::AnimEvent, path = имя события, value = имя анимации).
@@ -1109,50 +1119,12 @@ impl UiRuntime {
         for mut active in running {
             let t0 = active.time;
             active.time += dt;
-            let t1 = active.time;
-            let (name, duration, tracks, mode, anim_events) = {
+            let (duration, mode) = {
                 let a = &self.doc.animations[active.anim];
-                (
-                    a.name.clone(),
-                    a.duration,
-                    a.tracks.clone(),
-                    a.mode,
-                    a.events.clone(),
-                )
+                (a.duration, a.mode)
             };
-            // Фаза сэмпла: t ∈ [0, duration] (для ping_pong — в обратную сторону).
-            let dur = duration.max(1e-6);
-            let sample_t = match mode {
-                AnimPlayMode::Once => active.time.min(dur),
-                AnimPlayMode::Loop => active.time.rem_euclid(dur),
-                AnimPlayMode::PingPong => {
-                    let cycle = active.time.rem_euclid(dur * 2.0);
-                    if cycle <= dur {
-                        cycle
-                    } else {
-                        dur * 2.0 - cycle
-                    }
-                }
-            };
-            for track in &tracks {
-                let Some(value) = sample_track(track, sample_t, &self.ease_curves) else {
-                    continue;
-                };
-                if let Err(e) = self.set_property(&track.path, value) {
-                    self.warn_once("anim-track", &format!("анимация «{name}»: {e}"));
-                }
-            }
-            for ev in &anim_events {
-                if anim_event_crossed(ev.t, t0, t1, dur, mode) {
-                    self.events.push(UiEvent {
-                        kind: UiEventKind::AnimEvent,
-                        path: ev.name.clone(),
-                        value: Some(name.clone()),
-                    
-                    index: None,                    });
-                }
-            }
-            let done = active.time >= dur;
+            self.sample_anim(active, true, t0);
+            let done = active.time >= duration.max(1e-6);
             match mode {
                 AnimPlayMode::Once => {
                     if !done {
@@ -1168,6 +1140,94 @@ impl UiRuntime {
                 }
             }
         }
+    }
+
+    /// Сэмпл одной активной анимации в её текущее время: пишет свойства
+    /// треков; события оси — только при fire_events (интервал t0..time).
+    fn sample_anim(&mut self, active: ActiveAnim, fire_events: bool, t0: f32) {
+        let (name, duration, tracks, mode, anim_events) = {
+            let a = &self.doc.animations[active.anim];
+            (
+                a.name.clone(),
+                a.duration,
+                a.tracks.clone(),
+                a.mode,
+                a.events.clone(),
+            )
+        };
+        // Фаза сэмпла: t ∈ [0, duration] (для ping_pong — в обратную сторону).
+        let dur = duration.max(1e-6);
+        let sample_t = match mode {
+            AnimPlayMode::Once => active.time.min(dur),
+            AnimPlayMode::Loop => active.time.rem_euclid(dur),
+            AnimPlayMode::PingPong => {
+                let cycle = active.time.rem_euclid(dur * 2.0);
+                if cycle <= dur {
+                    cycle
+                } else {
+                    dur * 2.0 - cycle
+                }
+            }
+        };
+        for track in &tracks {
+            let Some(value) = sample_track(track, sample_t, &self.ease_curves) else {
+                continue;
+            };
+            if let Err(e) = self.set_property(&track.path, value) {
+                self.warn_once("anim-track", &format!("анимация «{name}»: {e}"));
+            }
+        }
+        if fire_events {
+            for ev in &anim_events {
+                if anim_event_crossed(ev.t, t0, active.time, dur, mode) {
+                    self.events.push(UiEvent {
+                        kind: UiEventKind::AnimEvent,
+                        path: ev.name.clone(),
+                        value: Some(name.clone()),
+                        index: None,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Скраббинг (дизайнер 2v волна 3): установить время анимации и
+    /// сэмплировать БЕЗ событий оси (стреляют только при проигрывании
+    /// tick_anims). Активная остаётся на t — следующий tick продолжит с
+    /// него (▶ с курсора; play_anim без аргументов стартует с нуля).
+    pub fn seek_anim(&mut self, name: &str, t: f32) -> Result<(), String> {
+        let idx = self
+            .doc
+            .animations
+            .iter()
+            .position(|a| a.name == name)
+            .ok_or_else(|| format!("анимация UI «{name}» не найдена"))?;
+        let active = match self.active_anims.iter_mut().find(|a| a.anim == idx) {
+            Some(a) => {
+                a.time = t.max(0.0);
+                *a
+            }
+            None => {
+                let a = ActiveAnim {
+                    anim: idx,
+                    time: t.max(0.0),
+                };
+                self.active_anims.push(a);
+                a
+            }
+        };
+        self.dirty = true;
+        self.sample_anim(active, false, active.time);
+        Ok(())
+    }
+
+    /// Текущее время активной анимации (скраббер таймлайна дизайнера).
+    pub fn anim_time(&self, name: &str) -> Option<f32> {
+        let idx = self.doc.animations.iter().position(|a| a.name == name)?;
+        self.active_anims
+            .iter()
+            .find(|a| a.anim == idx)
+            .map(|a| a.time)
     }
 
     /// Установить свойство: путь "элемент.компонент.поле"
@@ -1205,6 +1265,47 @@ impl UiRuntime {
             .doc
             .find(elem)
             .ok_or_else(|| format!("элемент '{elem}' не найден"))?;
+        // Transform — не компонент: «элемент.transform.<поле>» с числовым
+        // индексом (offsets.0..3, anchor_min.0/1, anchor_max.0/1, pivot.0/1).
+        // Пути нужны трекам UI-анимаций (позиция/размер — самый частый кейс
+        // таймлайна) и нодам ui-set-*.
+        if comp == "transform" {
+            let t = &mut self.doc.elements[idx].transform;
+            let res = match field.split_once('.') {
+                Some(("offsets", i)) => {
+                    let i: usize = i.parse().map_err(|_| format!("'{path}': индекс offsets"))?;
+                    match value {
+                        UiValue::F32(x) if i < 4 => {
+                            t.offsets[i] = x;
+                            Ok(())
+                        }
+                        _ => Err(format!("'{path}': offsets.{i} — f32")),
+                    }
+                }
+                Some(("anchor_min", i)) | Some(("anchor_max", i)) | Some(("pivot", i)) => {
+                    let i: usize = i.parse().map_err(|_| format!("'{path}': индекс поля"))?;
+                    let a = match field.split_once('.').map(|(n, _)| n).unwrap() {
+                        "anchor_min" => &mut t.anchor_min,
+                        "anchor_max" => &mut t.anchor_max,
+                        _ => &mut t.pivot,
+                    };
+                    match value {
+                        UiValue::F32(x) if i < 2 => {
+                            a[i] = x;
+                            Ok(())
+                        }
+                        _ => Err(format!("'{path}': индекс-поле — f32")),
+                    }
+                }
+                _ => Err(format!(
+                    "'{path}': поле transform '{field}' (offsets.N/anchor_min.N/anchor_max.N/pivot.N)"
+                )),
+            };
+            res?;
+            self.laid = None;
+            self.dirty = true;
+            return Ok(());
+        }
         let element = &mut self.doc.elements[idx];
         let mut done = false;
         for c in element.components.iter_mut() {
@@ -1277,6 +1378,42 @@ impl UiRuntime {
             .doc
             .find(elem)
             .ok_or_else(|| format!("элемент '{elem}' не найден"))?;
+        // Transform — не компонент: «элемент.transform.<поле>»
+        // (паритет set_property).
+        if comp == "transform" {
+            let t = &self.doc.elements[idx].transform;
+            let get = |a: &[f32; 2], name: &str| -> Result<UiValue, String> {
+                let i: usize = field
+                    .rsplit('.')
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("'{path}': индекс {name}"))?;
+                a.get(i)
+                    .copied()
+                    .map(UiValue::F32)
+                    .ok_or_else(|| format!("'{path}': индекс {name} вне диапазона"))
+            };
+            return match field.split_once('.').map(|(n, _)| n).unwrap_or("") {
+                "offsets" => {
+                    let i: usize = field
+                        .rsplit('.')
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("'{path}': индекс offsets"))?;
+                    t.offsets
+                        .get(i)
+                        .copied()
+                        .map(UiValue::F32)
+                        .ok_or_else(|| format!("'{path}': индекс offsets вне 0..3"))
+                }
+                "anchor_min" => get(&t.anchor_min, "anchor_min"),
+                "anchor_max" => get(&t.anchor_max, "anchor_max"),
+                "pivot" => get(&t.pivot, "pivot"),
+                _ => Err(format!(
+                    "'{path}': поле transform '{field}' (offsets.N/anchor_min.N/anchor_max.N/pivot.N)"
+                )),
+            };
+        }
         let element = &self.doc.elements[idx];
         for c in element.components.iter() {
             if let Some(v) = get_component_field(c, comp, &field) {

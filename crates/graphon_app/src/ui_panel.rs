@@ -35,6 +35,23 @@ const DESIGN_RES: [f32; 2] = [1920.0, 1080.0];
 /// интерактивного превью.
 const PREVIEW_EVENTS_MAX: usize = 8;
 
+/// Snap драга ключей/событий таймлайна, сек.
+const TL_SNAP: f32 = 0.05;
+/// Высота строки дорожки таймлайна.
+const TL_TRACK_H: f32 = 22.0;
+/// Ширина колонки подписей дорожек.
+const TL_LABEL_W: f32 = 150.0;
+
+/// Драг по таймлайну (2v волна 3).
+enum TlDrag {
+    /// Ключ трека: индекс трека + ключа + стартовый t.
+    Key { track: usize, key: usize, start_t: f32 },
+    /// Событие оси: индекс + стартовый t.
+    Event { idx: usize, start_t: f32 },
+    /// Рулер: курсор следует указателю (seek каждый кадр).
+    Ruler,
+}
+
 /// Пресеты превью разрешения (волна 2): «WxH».
 const RESOLUTION_PRESETS: [[f32; 2]; 6] = [
     [1920.0, 1080.0],
@@ -90,6 +107,21 @@ pub struct PanelState {
     playing_anims: Vec<String>,
     /// Snap драга к сетке, дизайн-px (0 — выключен).
     snap_step: f32,
+    /// Таймлайн анимаций (2v волна 3): тогл в шапке + bottom-панель.
+    timeline: bool,
+    /// Анимация, выбранная в таймлайне (None — первая из документа).
+    tl_anim: Option<String>,
+    /// Курсор таймлайна, сек.
+    tl_time: f32,
+    /// Драг по таймлайну (ключ/событие/рулер).
+    tl_drag: Option<TlDrag>,
+    /// Ключ, открытый в редакторе значения (dblclick): [трек, ключ].
+    tl_edit: Option<[usize; 2]>,
+    /// Снимок документа до первой аним-мутации в правке: seek/▶ пишут
+    /// сэмплы прямо в doc — пока снимок жив, «Сохранить» закрыт, а ■/стоп
+    /// откатывает (паритет превью; без этого «Сохранить» писал бы
+    /// sampled-значения в .gui).
+    anim_snapshot: Option<graphon_ui::UiDocument>,
     /// Интерактивное превью (2v волна 2): ввод канваса живёт в рантайме
     /// (клики/скролл/фокус/текст), правки документа заблокированы;
     /// выход — пересбор рантайма из pristine-копии.
@@ -461,6 +493,12 @@ impl Default for PanelState {
             saved_mtime: None,
             playing_anims: Vec::new(),
             snap_step: 0.0,
+            timeline: false,
+            tl_anim: None,
+            tl_time: 0.0,
+            tl_drag: None,
+            tl_edit: None,
+            anim_snapshot: None,
             preview: false,
             preview_doc: None,
             preview_events: Vec::new(),
@@ -545,6 +583,30 @@ impl PanelState {
         self.tree_drag = None;
     }
 
+    /// Снимок документа перед первой аним-мутацией в правке (сэмплы
+    /// seek/▶ пишутся в doc напрямую — без отката «Сохранить» записал бы
+    /// sampled-значения). Пока снимок жив, сохранение закрыто.
+    fn anim_ensure_snapshot(&mut self) {
+        if self.anim_snapshot.is_none() {
+            self.anim_snapshot = self.runtime.as_ref().map(|rt| rt.doc().clone());
+        }
+    }
+
+    /// Откат аним-мутаций (■ / новый ▶ / выключение таймлайна): doc
+    /// возвращается из снимка, активные анимации гаснут. true — был снимок.
+    fn anim_restore(&mut self) -> bool {
+        let Some(snap) = self.anim_snapshot.take() else {
+            return false;
+        };
+        if let Some(rt) = self.runtime.as_mut() {
+            rt.stop_all_anims();
+            *rt.doc_mut() = snap;
+            rt.invalidate();
+        }
+        self.playing_anims.clear();
+        true
+    }
+
     fn set_doc(&mut self, doc: graphon_ui::UiDocument, rel: &str) {
         let fonts = crate::world::ui::collect_fonts(&doc);
         let mut rt = graphon_ui::UiRuntime::new(doc, fonts);
@@ -566,6 +628,10 @@ impl PanelState {
         self.preview = false;
         self.preview_doc = None;
         self.preview_events.clear();
+        // Таймлайн/снимок — к контексту старого документа.
+        self.tl_drag = None;
+        self.tl_edit = None;
+        self.anim_snapshot = None;
     }
 
     /// Забрать ожидающий запрос GPU-бейка (его заберёт app.rs в Job::Frame).
@@ -795,7 +861,10 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
             .unwrap_or("<новый документ>");
         ui.label(name);
         if ui
-            .add_enabled(!panel.preview, egui::Button::new("Сохранить"))
+            .add_enabled(
+                !panel.preview && panel.anim_snapshot.is_none(),
+                egui::Button::new("Сохранить"),
+            )
             .clicked()
         {
             *save = true;
@@ -840,6 +909,16 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
                 panel.snap_step = step.max(2.0);
             }
         }
+        // Таймлайн анимаций (2v волна 3): bottom-панель окна дизайнера.
+        let mut timeline = panel.timeline;
+        if ui.checkbox(&mut timeline, "Таймлайн").changed() {
+            if !timeline {
+                // Выключение с играющей/скрабленной анимацией — откат
+                // сэмплов (документ read-only относительно аним-превью).
+                panel.anim_restore();
+            }
+            panel.timeline = timeline;
+        }
     });
     ui.separator();
     // Палитра — вертикальная панель слева: высоту дока/окна и правую
@@ -848,6 +927,11 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
     // не нужна (паритет read-only: никаких правок из панелей).
     if !panel.preview {
         *changed |= palette_ui(ui, panel);
+    }
+
+    // Таймлайн анимаций — bottom-панель окна (2v волна 3).
+    if panel.timeline {
+        *changed |= timeline_ui(ui, panel);
     }
 
     // Правая колонка — Panel (не ScrollArea в horizontal — ловушка №1
@@ -929,6 +1013,779 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         return true;
     }
     false
+}
+
+/// UiValue → AnimValue: треки ключают только f32/цвет (AnimValue untagged,
+/// паритет BgValue — строку/булево в ключ не записать).
+fn ui_value_to_anim(v: graphon_ui::UiValue) -> Option<graphon_ui::AnimValue> {
+    match v {
+        graphon_ui::UiValue::F32(x) => Some(graphon_ui::AnimValue::F32(x)),
+        graphon_ui::UiValue::Color(c) => Some(graphon_ui::AnimValue::Color(c)),
+        _ => None,
+    }
+}
+
+/// Кандидаты треков для выделенного элемента: transform offsets + поля
+/// компонентов с f32/цветом (булево/строки AnimValue не поддерживает).
+fn track_candidates(rt: &graphon_ui::UiRuntime, elem: &str) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = ["Лево", "Верх", "Право", "Низ"]
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (*l, format!("{elem}.transform.offsets.{i}")))
+        .collect();
+    let Some(idx) = rt.doc().find(elem) else {
+        return out;
+    };
+    for c in &rt.doc().elements[idx].components {
+        let add = match c {
+            graphon_ui::Component::Panel(_) => Some(("Цвет панели", "panel.color")),
+            graphon_ui::Component::Text(_) => Some(("Цвет текста", "text.color")),
+            graphon_ui::Component::ProgressBar(_) => Some(("Значение", "progress_bar.value")),
+            graphon_ui::Component::Slider(_) => Some(("Значение", "slider.value")),
+            _ => None,
+        };
+        if let Some((label, suffix)) = add {
+            out.push((label, format!("{elem}.{suffix}")));
+        }
+    }
+    out
+}
+
+/// Таймлайн UI-анимаций (2v волна 3): bottom-панель окна дизайнера.
+/// Рулер + дорожки ключей + дорожка событий; ▶/■ с курсора, ◆ запись
+/// текущих значений в ключи, ＋ трек/событие/анимация. Правки структуры
+/// (добавление/удаление/перемещение) — через changed → undo-снапшоты;
+/// скраббинг/▶ — рантайм-мутации, откатываются anim_snapshot (■).
+fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
+    let mut changed = false;
+    // Короткий заём рантайма: имена анимаций и данные выбранной.
+    let (anim_names, selected, has_doc) = match panel.runtime.as_ref() {
+        Some(rt) => {
+            let names: Vec<String> =
+                rt.doc().animations.iter().map(|a| a.name.clone()).collect();
+            let sel = panel
+                .tl_anim
+                .clone()
+                .filter(|n| names.contains(n))
+                .or_else(|| names.first().cloned());
+            (names, sel, true)
+        }
+        None => (Vec::new(), None, false),
+    };
+    if !has_doc {
+        ui.weak("нет документа");
+        return false;
+    }
+    let Some(sel) = selected else {
+        ui.horizontal(|ui| {
+            ui.weak("Таймлайн");
+            if ui.small_button("＋ анимация").clicked() {
+                add_anim(panel);
+                changed = true;
+            }
+        });
+        return changed;
+    };
+
+    // ── Тулбар ──
+    let mut add_anim_clicked = false;
+    let mut add_event_clicked = false;
+    ui.horizontal(|ui| {
+        ui.weak("Таймлайн");
+        egui::ComboBox::from_id_salt("ui_tl_anim")
+            .selected_text(&sel)
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                for n in &anim_names {
+                    ui.selectable_value(&mut panel.tl_anim, Some(n.clone()), n);
+                }
+            });
+        // ▶/■ с курсора: снапшот ДО первой мутации, откат на ■.
+        if ui.small_button("▶").on_hover_text("Играть с курсора").clicked() {
+            let t = panel.tl_time;
+            panel.anim_ensure_snapshot();
+            if let Some(rt) = panel.runtime.as_mut() {
+                if rt.seek_anim(&sel, t).is_ok() && !panel.playing_anims.contains(&sel) {
+                    panel.playing_anims.push(sel.clone());
+                }
+            }
+        }
+        if ui.small_button("■").on_hover_text("Стоп и откат сэмплов").clicked() {
+            if let Some(rt) = panel.runtime.as_mut() {
+                rt.stop_anim(&sel);
+            }
+            panel.playing_anims.retain(|n| n != &sel);
+            panel.anim_restore();
+        }
+        if ui
+            .small_button("◆")
+            .on_hover_text("Записать ключи текущих значений треков в курсор")
+            .clicked()
+        {
+            changed |= tl_record_keys(panel, &sel);
+        }
+        let mut t = panel.tl_time;
+        if ui
+            .add(egui::DragValue::new(&mut t).speed(0.01).range(0.0..=f64::MAX as f32).prefix("t "))
+            .changed()
+        {
+            panel.tl_time = t.max(0.0);
+            tl_seek(panel, &sel, panel.tl_time);
+        }
+        // Длительность и режим — правки документа (undo).
+        let mut dur = 0.0f32;
+        let mut mode = graphon_ui::AnimPlayMode::Once;
+        if let Some(rt) = panel.runtime.as_ref() {
+            if let Some(a) = rt.doc().animations.iter().find(|a| a.name == sel) {
+                dur = a.duration;
+                mode = a.mode;
+            }
+        }
+        let mut dur2 = dur;
+        if ui
+            .add(egui::DragValue::new(&mut dur2).speed(0.05).range(0.05..=60.0).prefix("длит "))
+            .changed()
+        {
+            if let Some(rt) = panel.runtime.as_mut() {
+                if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == sel) {
+                    a.duration = dur2;
+                    changed = true;
+                }
+            }
+        }
+        let mut mode2 = mode;
+        egui::ComboBox::from_id_salt("ui_tl_mode").selected_text(tl_mode_label(mode)).show_ui(
+            ui,
+            |ui| {
+                for m in [
+                    graphon_ui::AnimPlayMode::Once,
+                    graphon_ui::AnimPlayMode::Loop,
+                    graphon_ui::AnimPlayMode::PingPong,
+                ] {
+                    ui.selectable_value(&mut mode2, m, tl_mode_label(m));
+                }
+            },
+        );
+        if mode2 != mode {
+            if let Some(rt) = panel.runtime.as_mut() {
+                if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == sel) {
+                    a.mode = mode2;
+                    changed = true;
+                }
+            }
+        }
+        // ＋ трек: кандидаты по единичному выделению.
+        let sel_elem = panel.single_sel();
+        ui.menu_button("＋ трек", |ui| {
+            let Some(elem) = sel_elem.clone() else {
+                ui.weak("выделите элемент");
+                return;
+            };
+            let cands = panel
+                .runtime
+                .as_ref()
+                .map(|rt| track_candidates(rt, &elem))
+                .unwrap_or_default();
+            if cands.is_empty() {
+                ui.weak("нет кандидатов");
+            }
+            for (label, path) in cands {
+                let enabled = panel
+                    .runtime
+                    .as_ref()
+                    .map_or(false, |rt| rt.get_property(&path).is_ok());
+                if ui
+                    .add_enabled(enabled, egui::Button::new(format!("{label} — {path}")))
+                    .clicked()
+                {
+                    let t = panel.tl_time;
+                    if let Some(rt) = panel.runtime.as_mut() {
+                        let v = rt.get_property(&path);
+                        if let (Some(a), Ok(v)) = (
+                            rt.doc_mut().animations.iter_mut().find(|a| a.name == sel),
+                            v,
+                        ) {
+                            if let Some(av) = ui_value_to_anim(v) {
+                                a.tracks.push(graphon_ui::AnimTrack {
+                                    path,
+                                    keys: vec![graphon_ui::AnimKey {
+                                        t,
+                                        value: av,
+                                        ease: Default::default(),
+                                    }],
+                                });
+                                changed = true;
+                            }
+                        }
+                    }
+                    ui.close();
+                }
+            }
+        });
+        add_event_clicked = ui.small_button("＋ событие").clicked();
+        add_anim_clicked = ui.small_button("＋ анимация").clicked();
+    });
+    if add_anim_clicked {
+        add_anim(panel);
+        changed = true;
+    }
+    if add_event_clicked {
+        let t = panel.tl_time;
+        if let Some(rt) = panel.runtime.as_mut() {
+            if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == sel) {
+                let mut n = 1;
+                loop {
+                    let name = if n == 1 { "event".into() } else { format!("event_{n}") };
+                    if !a.events.iter().any(|e| e.name == name) {
+                        a.events.push(graphon_ui::AnimKeyEvent { t, name });
+                        changed = true;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+        }
+    }
+    // Играющая анимация двигает курсор (скраббер живой).
+    if panel.playing_anims.contains(&sel) {
+        if let Some(t) = panel
+            .runtime
+            .as_ref()
+            .and_then(|rt| rt.anim_time(&sel))
+        {
+            panel.tl_time = t;
+        }
+    }
+
+    // ── Рулер + дорожки ──
+    let (duration, n_tracks, n_events) = {
+        let Some(rt) = panel.runtime.as_ref() else {
+            return changed;
+        };
+        rt.doc()
+            .animations
+            .iter()
+            .find(|a| a.name == sel)
+            .map(|a| (a.duration, a.tracks.len(), a.events.len()))
+            .unwrap_or((1.0, 0, 0))
+    };
+    let dur_total = (duration * 1.15).max(1.0);
+    let lane_w = ((ui.available_width() - TL_LABEL_W).max(120.0) / dur_total * dur_total).max(60.0);
+    let px_per_sec = lane_w / dur_total;
+    egui::ScrollArea::horizontal()
+        .id_salt("ui_tl_scroll")
+        .show(ui, |ui| {
+            ui.set_min_width(TL_LABEL_W + lane_w);
+            // Рулер.
+            let (rr, ruler) = ui.allocate_exact_size(
+                egui::vec2(TL_LABEL_W + lane_w, 18.0),
+                egui::Sense::click_and_drag(),
+            );
+            let lane0 = rr.min.x + TL_LABEL_W;
+            let painter = ui.painter();
+            painter.line_segment(
+                [rr.left_bottom(), rr.right_bottom()],
+                egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+            );
+            let mut tick = 0.0f32;
+            while tick <= dur_total {
+                let x = lane0 + tick * px_per_sec;
+                let major = (tick.round() - tick).abs() < 1e-3;
+                painter.line_segment(
+                    [
+                        egui::pos2(x, rr.bottom() - if major { 8.0 } else { 4.0 }),
+                        egui::pos2(x, rr.bottom()),
+                    ],
+                    egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+                );
+                if major && tick < dur_total {
+                    painter.text(
+                        egui::pos2(x + 2.0, rr.top()),
+                        egui::Align2::LEFT_TOP,
+                        format!("{tick:.0}s"),
+                        egui::FontId::proportional(10.0),
+                        ui.visuals().weak_text_color(),
+                    );
+                }
+                tick += 0.5;
+            }
+            // Скраббер.
+            let sx = lane0 + panel.tl_time.min(dur_total) * px_per_sec;
+            painter.line_segment(
+                [egui::pos2(sx, rr.top()), egui::pos2(sx, rr.bottom())],
+                egui::Stroke::new(1.5, crate::theme::ACCENT),
+            );
+            if ruler.drag_started() || (ruler.clicked() && panel.tl_drag.is_none()) {
+                panel.tl_drag = Some(TlDrag::Ruler);
+            }
+            if let Some(TlDrag::Ruler) = panel.tl_drag {
+                if let Some(p) = ruler.interact_pointer_pos() {
+                    let t = (((p.x - lane0) / px_per_sec) / TL_SNAP).round() * TL_SNAP;
+                    panel.tl_time = t.clamp(0.0, duration);
+                    tl_seek(panel, &sel, panel.tl_time);
+                }
+            }
+            if ruler.drag_stopped() {
+                panel.tl_drag = None;
+            }
+
+            // Дорожки ключей.
+            for ti in 0..n_tracks {
+                tl_track_row(ui, panel, &sel, ti, lane0, lane_w, px_per_sec, duration, &mut changed);
+            }
+            // Дорожка событий.
+            if n_events > 0 || true {
+                tl_events_row(ui, panel, &sel, lane0, lane_w, px_per_sec, duration, &mut changed);
+            }
+        });
+
+    // Редактор значения ключа (dblclick по ключу).
+    if let Some([ti, ki]) = panel.tl_edit {
+        let mut open = true;
+        egui::Window::new("Ключ")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                changed |= tl_key_value_editor(ui, panel, &sel, ti, ki);
+            });
+        if !open {
+            panel.tl_edit = None;
+        }
+    }
+    changed
+}
+
+/// Русские подписи режима проигрывания.
+fn tl_mode_label(m: graphon_ui::AnimPlayMode) -> &'static str {
+    match m {
+        graphon_ui::AnimPlayMode::Once => "однократно",
+        graphon_ui::AnimPlayMode::Loop => "по кругу",
+        graphon_ui::AnimPlayMode::PingPong => "туда-обратно",
+    }
+}
+
+/// Добавить анимацию с уникальным именем (anim, anim_2, …).
+fn add_anim(panel: &mut PanelState) {
+    let Some(rt) = panel.runtime.as_mut() else {
+        return;
+    };
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { "anim".into() } else { format!("anim_{n}") };
+        if !rt.doc().animations.iter().any(|a| a.name == name) {
+            rt.doc_mut().animations.push(graphon_ui::UiAnim {
+                name: name.clone(),
+                duration: 1.0,
+                tracks: Vec::new(),
+                events: Vec::new(),
+                mode: Default::default(),
+            });
+            rt.invalidate();
+            panel.tl_anim = Some(name);
+            break;
+        }
+        n += 1;
+    }
+}
+
+/// Скраббинг: снапшот до первой мутации + seek без событий оси.
+fn tl_seek(panel: &mut PanelState, anim: &str, t: f32) {
+    panel.anim_ensure_snapshot();
+    if let Some(rt) = panel.runtime.as_mut() {
+        if let Err(e) = rt.seek_anim(anim, t) {
+            log::warn!("таймлайн: {e}");
+        }
+    }
+}
+
+/// ◆: записать текущие значения свойств треков ключами в позицию курсора
+/// (ключ в пределах TL_SNAP заменяется).
+fn tl_record_keys(panel: &mut PanelState, anim: &str) -> bool {
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    let t = panel.tl_time;
+    let mut changed = false;
+    let Some(a) = rt.doc().animations.iter().find(|a| a.name == anim) else {
+        return false;
+    };
+    let paths: Vec<String> = a.tracks.iter().map(|tr| tr.path.clone()).collect();
+    for (ti, path) in paths.iter().enumerate() {
+        let Ok(v) = rt.get_property(path) else {
+            continue;
+        };
+        let Some(av) = ui_value_to_anim(v) else {
+            continue;
+        };
+        if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+            let keys = &mut a.tracks[ti].keys;
+            if let Some(k) = keys.iter_mut().find(|k| (k.t - t).abs() < TL_SNAP) {
+                k.value = av;
+            } else {
+                keys.push(graphon_ui::AnimKey { t, value: av, ease: Default::default() });
+                keys.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Одна дорожка трека: подпись + полоса с ключами-кружками.
+fn tl_track_row(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    anim: &str,
+    ti: usize,
+    lane0: f32,
+    lane_w: f32,
+    px_per_sec: f32,
+    duration: f32,
+    changed: &mut bool,
+) {
+    let (path, n_keys) = {
+        let Some(rt) = panel.runtime.as_ref() else {
+            return;
+        };
+        let Some(a) = rt.doc().animations.iter().find(|a| a.name == anim) else {
+            return;
+        };
+        let Some(tr) = a.tracks.get(ti) else {
+            return;
+        };
+        (tr.path.clone(), tr.keys.len())
+    };
+    ui.horizontal(|ui| {
+        let (lr, _) = ui.allocate_exact_size(
+            egui::vec2(TL_LABEL_W, TL_TRACK_H),
+            egui::Sense::hover(),
+        );
+        ui.painter().text(
+            lr.min + egui::vec2(2.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            path.clone(),
+            egui::FontId::proportional(11.0),
+            ui.visuals().text_color(),
+        );
+        let (lane, lane_resp) = ui.allocate_exact_size(
+            egui::vec2(lane_w, TL_TRACK_H),
+            egui::Sense::click_and_drag(),
+        );
+        let painter = ui.painter();
+        painter.line_segment(
+            [
+                lane.min + egui::vec2(0.0, TL_TRACK_H * 0.5),
+                lane.max - egui::vec2(0.0, TL_TRACK_H * 0.5),
+            ],
+            egui::Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.6)),
+        );
+        // Dblclick по пустой полосе — ключ со значением текущего свойства.
+        if lane_resp.double_clicked() {
+            let t = (((lane_resp.interact_pointer_pos().unwrap_or(lane.min).x - lane0)
+                / px_per_sec)
+                / TL_SNAP)
+                .round()
+                * TL_SNAP;
+            let t = t.clamp(0.0, duration);
+            if let Some(rt) = panel.runtime.as_mut() {
+                let v = rt.get_property(&path);
+                if let (Some(a), Ok(v)) = (
+                    rt.doc_mut().animations.iter_mut().find(|a| a.name == anim),
+                    v,
+                ) {
+                    if let Some(av) = ui_value_to_anim(v) {
+                        let keys = &mut a.tracks[ti].keys;
+                        keys.push(graphon_ui::AnimKey { t, value: av, ease: Default::default() });
+                        keys.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
+                        *changed = true;
+                    }
+                }
+            }
+        }
+        // Ключи: хит-зоны, драг, dblclick-редактор, ПКМ-easing.
+        for ki in 0..n_keys {
+            let key_t = {
+                let Some(rt) = panel.runtime.as_ref() else {
+                    continue;
+                };
+                rt.doc()
+                    .animations
+                    .iter()
+                    .find(|a| a.name == anim)
+                    .and_then(|a| a.tracks.get(ti))
+                    .and_then(|tr| tr.keys.get(ki))
+                    .map(|k| k.t)
+                    .unwrap_or(0.0)
+            };
+            let cx = lane0 + key_t.min(dur_total_of(duration)) * px_per_sec;
+            let cy = lane.center().y;
+            let kr = egui::Rect::from_center_size(
+                egui::pos2(cx, cy),
+                egui::vec2(11.0, TL_TRACK_H - 4.0),
+            );
+            let resp = ui.interact(kr, ui.id().with(("tl_key", ti, ki)), egui::Sense::click_and_drag());
+            let hot = resp.hovered() || resp.dragged();
+            painter.circle_filled(
+                egui::pos2(cx, cy),
+                if hot { 5.5 } else { 4.5 },
+                if hot { egui::Color32::WHITE } else { crate::theme::ACCENT },
+            );
+            if resp.drag_started() {
+                panel.tl_drag = Some(TlDrag::Key { track: ti, key: ki, start_t: key_t });
+            }
+            if let Some(TlDrag::Key { track, key, .. }) = panel.tl_drag {
+                if track == ti && key == ki && resp.dragged() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let t = (((p.x - lane0) / px_per_sec) / TL_SNAP).round() * TL_SNAP;
+                        let t = t.clamp(0.0, duration);
+                        if let Some(rt) = panel.runtime.as_mut() {
+                            if let Some(a) =
+                                rt.doc_mut().animations.iter_mut().find(|a| a.name == anim)
+                            {
+                                a.tracks[ti].keys[ki].t = t;
+                                *changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                panel.tl_drag = None;
+                // Пересортировка после драга (ключ мог уехать мимо соседа).
+                if let Some(rt) = panel.runtime.as_mut() {
+                    if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                        a.tracks[ti]
+                            .keys
+                            .sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
+                    }
+                }
+            }
+            if resp.double_clicked() {
+                panel.tl_edit = Some([ti, ki]);
+            }
+            resp.context_menu(|ui| {
+                ui.label(format!("Ключ {path} @ {key_t:.2}s"));
+                let cur = panel.runtime.as_ref().and_then(|rt| {
+                    rt.doc().animations.iter().find(|a| a.name == anim)
+                        .and_then(|a| a.tracks.get(ti))
+                        .and_then(|tr| tr.keys.get(ki))
+                        .map(|k| k.ease.clone())
+                });
+                if let Some(cur) = cur {
+                    for (label, make) in [
+                        ("linear", graphon_ui::AnimEase::Linear),
+                        ("ease_in", graphon_ui::AnimEase::EaseIn),
+                        ("ease_out", graphon_ui::AnimEase::EaseOut),
+                        ("ease_in_out", graphon_ui::AnimEase::EaseInOut),
+                        ("step", graphon_ui::AnimEase::Step),
+                    ] {
+                        if ui
+                            .selectable_label(std::mem::discriminant(&cur) == std::mem::discriminant(&make), label)
+                            .clicked()
+                        {
+                            if let Some(rt) = panel.runtime.as_mut() {
+                                if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                                    if let Some(k) = a.tracks.get_mut(ti).and_then(|tr| tr.keys.get_mut(ki)) {
+                                        k.ease = make;
+                                        *changed = true;
+                                    }
+                                }
+                            }
+                            ui.close();
+                        }
+                    }
+                    // Кривая: путь .gecv (ручной ввод — пикера ассетов нет).
+                    let is_curve = matches!(cur, graphon_ui::AnimEase::Curve { .. });
+                    let mut asset = match &cur {
+                        graphon_ui::AnimEase::Curve { asset } => asset.clone(),
+                        _ => String::new(),
+                    };
+                    ui.separator();
+                    ui.label("curve (.gecv):");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut asset).desired_width(140.0))
+                        .changed()
+                    {
+                        if let Some(rt) = panel.runtime.as_mut() {
+                            if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                                if let Some(k) = a.tracks.get_mut(ti).and_then(|tr| tr.keys.get_mut(ki)) {
+                                    k.ease = graphon_ui::AnimEase::Curve { asset: asset.clone() };
+                                    *changed = true;
+                                }
+                            }
+                        }
+                    }
+                    let _ = is_curve;
+                    ui.separator();
+                    if ui.small_button("Удалить ключ").clicked() {
+                        if let Some(rt) = panel.runtime.as_mut() {
+                            if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                                if ti < a.tracks.len() && ki < a.tracks[ti].keys.len() {
+                                    a.tracks[ti].keys.remove(ki);
+                                    *changed = true;
+                                }
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn dur_total_of(duration: f32) -> f32 {
+    (duration * 1.15).max(1.0)
+}
+
+/// Редактор значения ключа (popup по dblclick): тип — по существующему
+/// значению ключа (f32 → DragValue, цвет → color_edit_linear).
+fn tl_key_value_editor(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    anim: &str,
+    ti: usize,
+    ki: usize,
+) -> bool {
+    let mut changed = false;
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) else {
+        return false;
+    };
+    let Some(k) = a.tracks.get_mut(ti).and_then(|tr| tr.keys.get_mut(ki)) else {
+        return false;
+    };
+    match &mut k.value {
+        graphon_ui::AnimValue::F32(v) => {
+            changed |= ui.add(egui::DragValue::new(v).speed(0.1)).changed();
+        }
+        graphon_ui::AnimValue::Color(c) => {
+            changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+        }
+    }
+    changed
+}
+
+/// Дорожка событий оси: маркеры-флажки с именами.
+fn tl_events_row(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    anim: &str,
+    lane0: f32,
+    lane_w: f32,
+    px_per_sec: f32,
+    duration: f32,
+    changed: &mut bool,
+) {
+    let n = {
+        let Some(rt) = panel.runtime.as_ref() else {
+            return;
+        };
+        rt.doc()
+            .animations
+            .iter()
+            .find(|a| a.name == anim)
+            .map(|a| a.events.len())
+            .unwrap_or(0)
+    };
+    ui.horizontal(|ui| {
+        let (lr, _) = ui.allocate_exact_size(
+            egui::vec2(TL_LABEL_W, TL_TRACK_H),
+            egui::Sense::hover(),
+        );
+        ui.painter().text(
+            lr.min + egui::vec2(2.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            "события",
+            egui::FontId::proportional(11.0),
+            ui.visuals().weak_text_color(),
+        );
+        let (lane, _) = ui.allocate_exact_size(
+            egui::vec2(lane_w, TL_TRACK_H),
+            egui::Sense::hover(),
+        );
+        for ei in 0..n {
+            let (et, name) = {
+                let Some(rt) = panel.runtime.as_ref() else {
+                    continue;
+                };
+                rt.doc()
+                    .animations
+                    .iter()
+                    .find(|a| a.name == anim)
+                    .and_then(|a| a.events.get(ei))
+                    .map(|e| (e.t, e.name.clone()))
+                    .unwrap_or((0.0, String::new()))
+            };
+            let cx = lane0 + et.min(dur_total_of(duration)) * px_per_sec;
+            let top = lane.min.y + 3.0;
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(cx - 5.0, top),
+                egui::vec2(120.0f32.min(lane.right() - cx + 5.0), TL_TRACK_H - 4.0),
+            );
+            let resp = ui.interact(rect, ui.id().with(("tl_ev", ei)), egui::Sense::click_and_drag());
+            let col = egui::Color32::from_rgb(0x7c, 0x5c, 0xd8);
+            let painter = ui.painter();
+            // Флажок: штырь + треугольник.
+            painter.line_segment(
+                [egui::pos2(cx, top), egui::pos2(cx, top + 14.0)],
+                egui::Stroke::new(1.5, col),
+            );
+            painter.text(
+                egui::pos2(cx + 4.0, top),
+                egui::Align2::LEFT_TOP,
+                format!("⚑ {name}"),
+                egui::FontId::proportional(11.0),
+                col,
+            );
+            if resp.drag_started() {
+                panel.tl_drag = Some(TlDrag::Event { idx: ei, start_t: et });
+            }
+            if let Some(TlDrag::Event { idx, .. }) = panel.tl_drag {
+                if idx == ei && resp.dragged() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let t = (((p.x - lane0) / px_per_sec) / TL_SNAP).round() * TL_SNAP;
+                        let t = t.clamp(0.0, duration);
+                        if let Some(rt) = panel.runtime.as_mut() {
+                            if let Some(a) =
+                                rt.doc_mut().animations.iter_mut().find(|a| a.name == anim)
+                            {
+                                if let Some(e) = a.events.get_mut(ei) {
+                                    e.t = t;
+                                    *changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                panel.tl_drag = None;
+                if let Some(rt) = panel.runtime.as_mut() {
+                    if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                        a.events.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
+                    }
+                }
+            }
+            resp.context_menu(|ui| {
+                ui.label(format!("Событие «{name}»"));
+                if ui.small_button("Удалить").clicked() {
+                    if let Some(rt) = panel.runtime.as_mut() {
+                        if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                            if ei < a.events.len() {
+                                a.events.remove(ei);
+                                *changed = true;
+                            }
+                        }
+                    }
+                    ui.close();
+                }
+            });
+        }
+    });
 }
 
 /// Дерево элементов (корни → дети по parent). Выделение, контекстное меню,
@@ -1303,37 +2160,52 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate, 
 /// Превью — рантайм-мутация (как hover/press на канвасе): в undo не идёт,
 /// undo/redo просто пересоберёт рантайм из документа (анимации сдут).
 fn anims_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
-    let Some(rt) = panel.runtime.as_mut() else {
-        return;
-    };
-    if rt.doc().animations.is_empty() {
+    if panel
+        .runtime
+        .as_ref()
+        .map_or(true, |rt| rt.doc().animations.is_empty())
+    {
         return;
     }
     ui.label("Анимации");
     // Убрали анимацию из документа — выкинуть из превью.
-    panel
-        .playing_anims
-        .retain(|n| rt.doc().animations.iter().any(|a| &a.name == n));
-    let names: Vec<String> = rt.doc().animations.iter().map(|a| a.name.clone()).collect();
-    for name in names {
+    let valid: Vec<String> = panel
+        .runtime
+        .as_ref()
+        .map(|rt| rt.doc().animations.iter().map(|a| a.name.clone()).collect())
+        .unwrap_or_default();
+    panel.playing_anims.retain(|n| valid.contains(n));
+    for name in valid {
         let playing = panel.playing_anims.iter().any(|n| *n == name);
         let btn = if playing { "■" } else { "▶" };
         ui.horizontal(|ui| {
             if ui.small_button(btn).clicked() {
                 if playing {
-                    rt.stop_anim(&name);
-                    panel.playing_anims.retain(|n| *n != name);
+                    if let Some(rt) = panel.runtime.as_mut() {
+                        rt.stop_anim(&name);
+                    }
+                    panel.playing_anims.retain(|n| n != &name);
+                    // Откат сэмплов: play писал в doc (сохранение закрыто,
+                    // пока снимок жив).
+                    panel.anim_restore();
                 } else {
-                    match rt.play_anim(&name) {
-                        Ok(()) => panel.playing_anims.push(name.clone()),
-                        Err(e) => log::warn!("превью анимации: {e}"),
+                    // Снимок ДО первой мутации (паритет таймлайна).
+                    panel.anim_ensure_snapshot();
+                    match panel
+                        .runtime
+                        .as_mut()
+                        .map(|rt| rt.play_anim(&name))
+                    {
+                        Some(Ok(())) => panel.playing_anims.push(name.clone()),
+                        Some(Err(e)) => log::warn!("превью анимации: {e}"),
+                        None => {}
                     }
                 }
             }
             ui.label(&name);
         });
     }
-    ui.weak("превью не пишется в undo");
+    ui.weak("превью не пишется в undo; ■ откатывает сэмплы");
 }
 
 /// Панель «События» интерактивного превью (2v волна 2): последние события
@@ -3830,6 +4702,85 @@ mod tests {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// 2v волна 3 (таймлайн): bottom-панель с рулером/дорожками. Оба
+    /// варианта окна; высокий кадр — панель отнимает высоту канваса,
+    /// правая колонка ScrollArea должна показать весь хвост.
+    #[test]
+    fn ui_panel_timeline_visible_both_variants() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            session.ui_editor_open = true;
+            session.ui_editor_docked = docked;
+            session.ui_editing = Some(String::new());
+            session.ui_panel.ensure_blank();
+            session.ui_panel.timeline = true;
+            // Анимация с треком и событием: рулер, дорожка, ＋ трек/событие.
+            {
+                let rt = session.ui_panel.runtime.as_mut().unwrap();
+                rt.doc_mut().animations.push(graphon_ui::UiAnim {
+                    name: "fade".into(),
+                    duration: 1.5,
+                    tracks: vec![graphon_ui::AnimTrack {
+                        path: "canvas.transform.offsets.0".into(),
+                        keys: vec![graphon_ui::AnimKey {
+                            t: 0.0,
+                            value: graphon_ui::AnimValue::F32(0.0),
+                            ease: Default::default(),
+                        }],
+                    }],
+                    events: vec![graphon_ui::AnimKeyEvent { t: 0.5, name: "hit".into() }],
+                    mode: Default::default(),
+                });
+            }
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1700.0, 1300.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::show(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let mut texts = run(&mut session, &mut world);
+            if !docked {
+                texts = run(&mut session, &mut world);
+            }
+            for needle in [
+                "Таймлайн",  // подпись панели (тулбар)
+                "fade",      // выбранная анимация (комбобокс)
+                "длит",      // длительность (тулбар)
+                "canvas.transform.offsets.0", // подпись дорожки
+                "события",   // дорожка событий
+                "＋ трек",   // добавление трека
+                "＋ событие",// добавление события
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "подпись «{needle}» пропала из кадра таймлайна (docked={docked}): {texts:?}"
                 );
             }
         }
