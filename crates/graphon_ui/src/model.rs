@@ -4,11 +4,39 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Типизированное значение свойства (app конвертирует BgValue ↔ UiValue).
+/// Живёт в model.rs: параметры UI-фрагментов (UiParam) сериализуются
+/// в `.gui`, a model не должен зависеть от runtime.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UiValue {
+    F32(f32),
+    Bool(bool),
+    Str(String),
+    Color([f32; 4]),
+}
+
+/// Параметр UI-фрагмента: именованное значение с дефолтом. Документ-
+/// фрагмент объявляет список в `UiDocument::params`; слот-элемент с
+/// компонентом Fragment переопределяет значения по имени. Плейсхолдеры
+/// `{имя}` в строковых полях фрагмента подставляются при раскрытии
+/// (expand_fragments). Untagged — как BgValue: число читается как F32.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiParam {
+    pub name: String,
+    pub value: UiValue,
+}
+
 /// Документ `.gui` (версия 1): плоское дерево элементов.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiDocument {
     #[serde(default = "default_version")]
     pub version: u32,
+    /// Параметры фрагмента (UI-фрагменты 11-20): док может включаться в
+    /// другие через компонент Fragment; здесь — объявленные параметры с
+    /// дефолтами. Пусто — не пишется; обычные документы не имеют поля.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<UiParam>,
     /// Порядок вектора = z-порядок рисования (родитель рисуется раньше детей
     /// при условии, что лежит раньше в векторе — конвенция авторов документа).
     pub elements: Vec<UiElement>,
@@ -498,6 +526,13 @@ pub enum Component {
     /// отличаются только цветом (shaping — единый буфер, краска глифов по
     /// байтовым смещениям кластеров).
     RichText(RichText),
+    /// Слот UI-фрагмента: ссылка на внешний `.gui` (path от assets/), чьё
+    /// содержимое раскрывается в это место дерева при сборке рантайма
+    /// (expand_fragments — мир, до построения UiRuntime). Слот остаётся
+    /// контейнером (transform = геометрия слота), элементы фрагмента
+    /// вставляются с префиксом `#<имя слота>/`. В рантайме не дошедший
+    /// до раскрытия компонент — пустой контейнер (битый файл/цикл).
+    Fragment(Fragment),
 }
 
 impl serde::Serialize for Component {
@@ -523,6 +558,7 @@ impl serde::Serialize for Component {
             Component::Tooltip(c) => ("tooltip", serde_yaml_ng::to_value(c)),
             Component::ScrollBar(c) => ("scroll_bar", serde_yaml_ng::to_value(c)),
             Component::RichText(c) => ("rich_text", serde_yaml_ng::to_value(c)),
+            Component::Fragment(c) => ("fragment", serde_yaml_ng::to_value(c)),
         };
         let value = value.map_err(serde::ser::Error::custom)?;
         let mut m = s.serialize_map(Some(1))?;
@@ -590,6 +626,9 @@ impl<'de> serde::Deserialize<'de> for Component {
                     }
                     "rich_text" => {
                         Component::RichText(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "fragment" => {
+                        Component::Fragment(from_value(&value).map_err(A::Error::custom)?)
                     }
                     other => {
                         return Err(A::Error::custom(format!(
@@ -1364,4 +1403,304 @@ impl Default for RichText {
             wrap: false,
         }
     }
+}
+
+/// Слот UI-фрагмента (компонент): ссылка на `.gui` + переопределения
+/// параметров. Путь — от assets/ (как текстуры/шрифты; читатель .ges даёт
+/// assets/-префикс — мир при загрузке снимает, см. on_disk в world/ui.rs).
+/// Переопределение не из объявленных фрагментом параметров — WARN (опечатка
+/// автора), подстановки не будет.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fragment {
+    #[serde(default)]
+    pub path: String,
+    /// Значения параметров экземпляра (по имени; дефолты — в документе
+    /// фрагмента, UiDocument::params).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<UiParam>,
+}
+
+/// Максимальная глубина вложенности фрагментов (проверка цепочки ловит
+/// циклы раньше; это страховка от экспоненциального раздувания деревьев).
+const FRAGMENT_MAX_DEPTH: usize = 32;
+
+impl UiDocument {
+    /// Раскрыть слоты UI-фрагментов (заменить содержимым внешних `.gui`):
+    /// элемент с компонентом Fragment — слот; элементы фрагмента вставляются
+    /// сразу после него (z-порядок = «дети»), имена с префиксом
+    /// `#<имя слота>/` (уже префиксованное имя слота канваса даёт вложенный
+    /// `#<id>/slot/`), корни подвешиваются к слоту, анимации фрагмента едут
+    /// с тем же префиксом. Компонент Fragment снимается — слот остаётся
+    /// контейнером со своим transform (геометрия слота). Строковые поля
+    /// вставленных элементов проходят подстановку `{параметр}`.
+    ///
+    /// Загрузка внешних документов — через `loader` (ядро диска не касается).
+    /// Отказ любого шага (файл бит/отсутствует, цикл, конфликт имён,
+    /// переопределение неизвестного параметра) — WARN в лог и слот остаётся
+    /// пустым контейнером (паритет битого канваса — мир рисует остальное).
+    /// Пустой path у слота — тихий пропуск (свежий слот до выбора .gui).
+    pub fn expand_fragments(&mut self, loader: &mut dyn FnMut(&str) -> Result<UiDocument, String>) {
+        let mut chain = Vec::new();
+        expand_doc(self, loader, &mut chain);
+    }
+}
+
+/// Итерация по документу с раскрытием слотов (рекурсия — по вложенным
+/// фрагментам через `expand_slot`). Индексы: вставка идёт ПОСЛЕ текущего,
+/// обрабатываемые элементы не сдвигаются.
+fn expand_doc(doc: &mut UiDocument, loader: &mut dyn FnMut(&str) -> Result<UiDocument, String>, chain: &mut Vec<String>) {
+    let mut i = 0;
+    while i < doc.elements.len() {
+        let frag = doc.elements[i]
+            .components
+            .iter()
+            .find_map(|c| match c {
+                Component::Fragment(f) => Some(f.clone()),
+                _ => None,
+            });
+        let Some(frag) = frag else {
+            i += 1;
+            continue;
+        };
+        expand_slot(doc, i, &frag, loader, chain);
+        i += 1;
+    }
+}
+
+/// Раскрытие одного слота по индексу. Все отказы — WARN, слот остаётся
+/// контейнером без компонента (кроме пустого path: компонент тоже снимаем —
+/// слот честный пустой контейнер).
+fn expand_slot(
+    doc: &mut UiDocument,
+    idx: usize,
+    frag: &Fragment,
+    loader: &mut dyn FnMut(&str) -> Result<UiDocument, String>,
+    chain: &mut Vec<String>,
+) {
+    // Снимаем компонент в любом случае: после expand в рантайме не должно
+    // остаться ни одного Fragment (защита от повторного прохода).
+    let comps = &mut doc.elements[idx].components;
+    let pos = comps
+        .iter()
+        .position(|c| matches!(c, Component::Fragment(_)))
+        .expect("слот найден по компоненту");
+    comps.remove(pos);
+
+    if frag.path.is_empty() {
+        return; // свежий слот — тихий пропуск
+    }
+    if chain.len() >= FRAGMENT_MAX_DEPTH {
+        log::warn!(
+            "UI-фрагмент «{}»: глубина вложенности > {FRAGMENT_MAX_DEPTH} — пропуск",
+            frag.path
+        );
+        return;
+    }
+    if chain.iter().any(|p| p == &frag.path) {
+        log::warn!(
+            "UI-фрагмент «{}»: цикл включений ({}) — пропуск",
+            frag.path,
+            chain.join(" → ")
+        );
+        return;
+    }
+    chain.push(frag.path.clone());
+    let loaded = loader(&frag.path);
+    let mut sub = match loaded {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("UI-фрагмент «{}»: {e}", frag.path);
+            chain.pop();
+            return;
+        }
+    };
+    // Вложенные слоты фрагмента раскрываем ДО вставки (общая цепочка —
+    // цикл A→B→A ловится здесь).
+    expand_doc(&mut sub, loader, chain);
+    chain.pop();
+
+    // Параметры: дефолты документа фрагмента, переопределения слота.
+    // Переопределение неизвестного имени — WARN (опечатка), иначе молча
+    // не подставится и автор не узнает.
+    let mut params: std::collections::HashMap<String, UiValue> = std::collections::HashMap::new();
+    for p in &sub.params {
+        params.insert(p.name.clone(), p.value.clone());
+    }
+    let mut warned_unknown = false;
+    for o in &frag.params {
+        if !params.contains_key(&o.name) && !warned_unknown {
+            log::warn!(
+                "UI-фрагмент «{}»: параметр «{}» не объявлен в документе фрагмента",
+                frag.path,
+                o.name
+            );
+            warned_unknown = true;
+        }
+        params.insert(o.name.clone(), o.value.clone());
+    }
+
+    // Префикс: имя слота уже может нести префикс канваса (`#12/slot`) —
+    // префикс = имя + «/», добавляя «#» только если его нет.
+    let slot_name = doc.elements[idx].name.clone();
+    let prefix = if slot_name.starts_with('#') {
+        format!("{slot_name}/")
+    } else {
+        format!("#{slot_name}/")
+    };
+    // Атомарность: конфликт любого имени — слот без содержимого.
+    for fe in &sub.elements {
+        let renamed = format!("{prefix}{}", fe.name);
+        if doc.find(&renamed).is_some() {
+            log::warn!(
+                "UI-фрагмент «{}»: имя «{renamed}» уже занято — слот оставлен пустым",
+                frag.path
+            );
+            return;
+        }
+    }
+    let mut warned_missing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (k, fe) in sub.elements.iter().enumerate() {
+        let mut el = fe.clone();
+        // Вложенное раскрытие внутри фрагмента уже дало имена с '#'
+        // («#inner/leaf») — при композиции префиксов '#' не дублируем:
+        // «#outer/» + «inner/leaf». Имена из .gui '#' не начинаются.
+        let local_name = fe.name.strip_prefix('#').unwrap_or(&fe.name);
+        el.name = format!("{prefix}{local_name}");
+        el.parent = Some(match fe.parent.as_deref() {
+            Some(p) => format!(
+                "{prefix}{}",
+                p.strip_prefix('#').unwrap_or(p)
+            ),
+            None => slot_name.clone(),
+        });
+        substitute_params(&mut el, &params, &mut warned_missing);
+        doc.elements.insert(idx + 1 + k, el);
+    }
+    for mut a in sub.animations {
+        a.name = format!("{prefix}{}", a.name);
+        for t in &mut a.tracks {
+            t.path = format!("{prefix}{}", t.path);
+        }
+        doc.animations.push(a);
+    }
+}
+
+/// Подстановка `{параметр}` во все строковые поля компонентов элемента
+/// (тексты, подписи, пути текстур, пункты списков — единое правило «все
+/// строки»). Токен не из параметров остаётся литералом; похожий на имя
+/// (буква/подчёркивание + буквы/цифры/подчёркивания, без пробелов) — WARN
+/// один раз на имя. Color в строку не подставляется — WARN, литерал.
+fn substitute_params(
+    el: &mut UiElement,
+    params: &std::collections::HashMap<String, UiValue>,
+    warned: &mut std::collections::HashSet<String>,
+) {
+    for c in &mut el.components {
+        match c {
+            Component::Text(t) => sub(&mut t.value, params, warned),
+            Component::Button(b) => {
+                sub(&mut b.text, params, warned);
+                sub(&mut b.font, params, warned);
+                sub(&mut b.image, params, warned);
+                sub(&mut b.hover_image, params, warned);
+                sub(&mut b.pressed_image, params, warned);
+            }
+            Component::CheckBox(b) => {
+                sub(&mut b.text, params, warned);
+                sub(&mut b.font, params, warned);
+            }
+            Component::RadioButton(b) => {
+                sub(&mut b.text, params, warned);
+                sub(&mut b.font, params, warned);
+                sub(&mut b.group, params, warned);
+            }
+            Component::Tabs(t) => {
+                for l in &mut t.labels {
+                    sub(l, params, warned);
+                }
+                sub(&mut t.font, params, warned);
+            }
+            Component::TextInput(t) => {
+                sub(&mut t.value, params, warned);
+                sub(&mut t.placeholder, params, warned);
+                sub(&mut t.font, params, warned);
+            }
+            Component::Dropdown(d) => {
+                for o in &mut d.options {
+                    sub(o, params, warned);
+                }
+                sub(&mut d.font, params, warned);
+            }
+            Component::Image(im) => sub(&mut im.texture, params, warned),
+            Component::NineSlice(ns) => sub(&mut ns.texture, params, warned),
+            Component::Tooltip(t) => {
+                sub(&mut t.text, params, warned);
+                sub(&mut t.font, params, warned);
+            }
+            Component::RichText(t) => {
+                for s in &mut t.segments {
+                    sub(&mut s.text, params, warned);
+                }
+                sub(&mut t.font, params, warned);
+            }
+            // Остальные — без строковых полей; вложенный Fragment не трогаем
+            // (его path читается до подстановки).
+            _ => {}
+        }
+    }
+}
+
+/// Подстановка в одну строку: `{имя}` → значение параметра. `{{`/`}}`
+/// экранирования нет — правило простое: неизвестный токен остаётся как есть.
+fn sub(s: &mut String, params: &std::collections::HashMap<String, UiValue>, warned: &mut std::collections::HashSet<String>) {
+    if !s.contains('{') {
+        return;
+    }
+    let src = std::mem::take(s);
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src.as_str();
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('}') else {
+            // Незакрытая скобка — литерал до конца.
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let name = &after[..end];
+        let name_like = !name.is_empty()
+            && (name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_'))
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        match params.get(name) {
+            Some(UiValue::Str(v)) => out.push_str(v),
+            Some(UiValue::F32(v)) => {
+                if v.fract() == 0.0 && v.abs() < 1e9 {
+                    out.push_str(&format!("{v:.0}"));
+                } else {
+                    out.push_str(&format!("{v}"));
+                }
+            }
+            Some(UiValue::Bool(v)) => out.push_str(if *v { "true" } else { "false" }),
+            Some(UiValue::Color(_)) => {
+                if warned.insert(name.to_string()) {
+                    log::warn!("UI-фрагмент: параметр «{name}» — цвет, в строку не подставляется");
+                }
+                out.push_str(&rest[start..=start + end + 1]);
+            }
+            None if name_like => {
+                if warned.insert(name.to_string()) {
+                    log::warn!("UI-фрагмент: параметр «{name}» не задан — оставлен «{{{name}}}»");
+                }
+                out.push_str(&rest[start..=start + end + 1]);
+            }
+            None => {
+                // Не похоже на имя (пробелы/цифры в начале) — литерал.
+                out.push_str(&rest[start..=start + end + 1]);
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    *s = out;
 }

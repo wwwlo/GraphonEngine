@@ -79,6 +79,7 @@ impl World {
     pub(crate) fn rebuild_ui(&mut self) {
         let mut mega = graphon_ui::UiDocument {
             version: 1,
+            params: Vec::new(),
             elements: Vec::new(),
             animations: Vec::new(),
 };
@@ -125,6 +126,28 @@ impl World {
                 }
                 None => log::warn!("канвас #{id}: документ «{rel}» не загружен — пропуск"),
             }
+        }
+        // UI-фрагменты (11-20): раскрыть слоты ссылок на внешние .gui с
+        // подстановкой параметров — до локали/рантайма (картинки/шрифты/
+        // easing собираются из мега уже раскрытым). Кеш на rebuild: .gui
+        // маленькие, чтение дёшево; вотчер ловит правки фрагментов
+        // (reload_ui_doc_if_active сканирует использования).
+        {
+            let mut frag_cache: std::collections::HashMap<
+                String,
+                Result<graphon_ui::UiDocument, String>,
+            > = std::collections::HashMap::new();
+            let mut frag_loader = |rel: &str| -> Result<graphon_ui::UiDocument, String> {
+                if let Some(r) = frag_cache.get(rel) {
+                    return r.clone();
+                }
+                let r = std::fs::read_to_string(on_disk(rel))
+                    .map_err(|e| format!("{rel}: {e}"))
+                    .and_then(|t| serde_yaml_ng::from_str(&t).map_err(|e| format!("разбор: {e}")));
+                frag_cache.insert(rel.to_string(), r.clone());
+                r
+            };
+            mega.expand_fragments(&mut frag_loader);
         }
         if mega.elements.is_empty() {
             *self.ui.borrow_mut() = None;
@@ -262,12 +285,38 @@ pub fn load_scene_ui(world: &mut World) {
 /// Пересобрать рантайм, только если `rel` — активный документ сцены
 /// (сохранение из дизайнера и правки вотчера чужого .gui не трогают мир).
 /// Этап 3: актуален и для .gui канвасов объектов — реимпорт их ловит.
+/// UI-фрагменты (11-20): пересбор и когда `rel` включён как фрагмент в
+/// любой документ сцены (прямо — или косвенно: в мире есть хоть один
+/// фрагмент, тогда правка любого .gui пересобирает — вложенные включения
+/// иначе протухали бы молча).
 pub fn reload_ui_doc_if_active(world: &mut World, rel: &str) -> Result<(), String> {
-    let is_active = world.ui_doc.as_deref() == Some(rel) || world.canvas_of_any(rel);
+    let is_active = world.ui_doc.as_deref() == Some(rel)
+        || world.canvas_of_any(rel)
+        || (rel.ends_with(".gui") && world_uses_fragments(world));
     if !is_active {
         return Ok(());
     }
+    // Фрагмент: ui_src не трогаем (релоадер читает .gui с диска сам),
+    // пересобираем рантайм — раскрытие свежее.
+    if world.ui_doc.as_deref() != Some(rel) && !world.canvas_of_any(rel) {
+        world.rebuild_ui();
+        return Ok(());
+    }
     world.load_ui_source(rel)
+}
+
+/// Есть ли в документах сцены хотя бы один слот UI-фрагмента.
+fn world_uses_fragments(world: &World) -> bool {
+    world.ui_src.values().any(doc_has_fragment)
+}
+
+/// Документ содержит компонент-слот Fragment (не важно, с каким path).
+fn doc_has_fragment(doc: &graphon_ui::UiDocument) -> bool {
+    doc.elements.iter().any(|e| {
+        e.components
+            .iter()
+            .any(|c| matches!(c, graphon_ui::Component::Fragment(_)))
+    })
 }
 
 /// Путь rel на диске: читатель .ges даёт assets/-префикс (ловушка Этапа 3,

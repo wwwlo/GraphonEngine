@@ -91,6 +91,7 @@ fn append_prefixed_merges_canvas_document() {
     // Пересечение с чужим префиксом: «#» + «12/root» = «#12/root» (занято).
     let mut other = UiDocument {
         version: 1,
+        params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
 };
@@ -105,6 +106,7 @@ fn append_prefixed_merges_canvas_document() {
 fn append_prefixed_two_canvases() {
     let mut mega = UiDocument {
         version: 1,
+        params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
 };
@@ -125,11 +127,13 @@ fn append_prefixed_two_canvases() {
 fn append_prefixed_empty_canvas() {
     let mut mega = UiDocument {
         version: 1,
+        params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
 };
     let empty = UiDocument {
         version: 1,
+        params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
 };
@@ -1121,6 +1125,7 @@ animations:
     // Мерж: имя и треки получают префикс `#<id>/`.
     let mut mega = UiDocument {
         version: 1,
+        params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
     };
@@ -2953,4 +2958,408 @@ elements:
     assert!(!rt.bake().changed, "то же значение — не changed");
     rt.set_fade([0.0, 0.0, 0.0, 0.5]);
     assert!(rt.bake().changed, "смена альфы — changed");
+}
+
+/// UI-фрагменты: сериализация компонента-слота и параметров документа.
+#[test]
+fn fragment_serde_roundtrip() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+params:
+  - { name: caption, value: "Начать" }
+  - { name: max_hp, value: 100 }
+  - { name: enabled, value: true }
+elements:
+  - name: slot
+    components:
+      - fragment:
+          path: ui/fragments/menu_button.gui
+          params:
+            - { name: caption, value: "Играть" }
+"#,
+    )
+    .unwrap();
+    assert_eq!(doc.params.len(), 3, "параметры документа прочитаны");
+    assert_eq!(doc.params[0].value, UiValue::Str("Начать".into()));
+    assert_eq!(doc.params[1].value, UiValue::F32(100.0), "число — F32");
+    assert_eq!(doc.params[2].value, UiValue::Bool(true));
+    let frag = doc.elements[0]
+        .components
+        .iter()
+        .find_map(|c| match c {
+            Component::Fragment(f) => Some(f),
+            _ => None,
+        })
+        .expect("компонент-слот");
+    assert_eq!(frag.path, "ui/fragments/menu_button.gui");
+    assert_eq!(frag.params[0].name, "caption");
+    // Round-trip: пишем и читаем обратно — без потерь.
+    let text = serde_yaml_ng::to_string(&doc).unwrap();
+    let back: UiDocument = serde_yaml_ng::from_str(&text).unwrap();
+    assert_eq!(doc, back);
+    // Старые документы без params/fragment читаются как раньше.
+    let old: UiDocument = serde_yaml_ng::from_str("version: 1\nelements:\n  - name: a\n").unwrap();
+    assert!(old.params.is_empty());
+}
+
+/// Лоадер тестов: таблица документов по пути.
+fn frag_loader<'a>(
+    table: &'a [(&str, UiDocument)],
+) -> impl FnMut(&str) -> Result<UiDocument, String> + 'a {
+    move |path: &str| {
+        table
+            .iter()
+            .find(|(k, _)| *k == path)
+            .map(|(_, d)| d.clone())
+            .ok_or_else(|| format!("нет в таблице: {path}"))
+    }
+}
+
+/// Документ-фрагмент кнопки: параметры с дефолтами + плейсхолдеры.
+fn menu_button_frag() -> UiDocument {
+    serde_yaml_ng::from_str(
+        r#"
+version: 1
+params:
+  - { name: caption, value: "Кнопка" }
+  - { name: width, value: 120 }
+elements:
+  - name: root
+    transform: { anchor_min: [0, 0], anchor_max: [1, 1] }
+    components:
+      - panel: { color: [0.1, 0.1, 0.1, 1] }
+  - name: title
+    parent: root
+    components:
+      - text: { value: "{caption} ({width} px)" }
+"#,
+    )
+    .unwrap()
+}
+
+/// Раскрытие слота: префиксные имена, корни у слота, компонент снят,
+/// параметры подставлены (переопределение слота бьёт дефолт фрагмента).
+#[test]
+fn expand_fragment_basic() {
+    let mut host: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: bg
+  - name: play
+    parent: bg
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 130, 40] }
+    components:
+      - fragment:
+          path: ui/menu_button.gui
+          params:
+            - { name: caption, value: "Играть" }
+"#,
+    )
+    .unwrap();
+    let table = [("ui/menu_button.gui", menu_button_frag())];
+    let mut loader = frag_loader(&table);
+    host.expand_fragments(&mut loader);
+
+    // Слот — контейнер без компонента.
+    let slot = &host.elements[host.find("play").unwrap()];
+    assert!(
+        slot.components
+            .iter()
+            .all(|c| !matches!(c, Component::Fragment(_))),
+        "компонент Fragment снят"
+    );
+    assert_eq!(slot.parent.as_deref(), Some("bg"));
+    // Содержимое с префиксом, корень подвешен к слоту.
+    let root = host.find("#play/root").expect("корень фрагмента");
+    assert_eq!(host.elements[root].parent.as_deref(), Some("play"));
+    let title = host.find("#play/title").unwrap();
+    assert_eq!(host.elements[title].parent.as_deref(), Some("#play/root"));
+    // Подстановка: переопределение caption + дефолт width.
+    let text = host.elements[title]
+        .components
+        .iter()
+        .find_map(|c| match c {
+            Component::Text(t) => Some(t.value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text, "Играть (120 px)");
+    // Нераскрытых слотов не осталось.
+    assert!(host.elements.iter().all(|e| e
+        .components
+        .iter()
+        .all(|c| !matches!(c, Component::Fragment(_)))));
+}
+
+/// Дефолт фрагмента работает без переопределений; числа с дробной частью и
+/// булевы подставляются; неизвестный плейсхолдер остаётся литералом.
+#[test]
+fn expand_fragment_defaults_and_literals() {
+    let mut host: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: s
+    components:
+      - fragment: { path: ui/f.gui }
+"#,
+    )
+    .unwrap();
+    let frag: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+params:
+  - { name: ratio, value: 0.5 }
+  - { name: on, value: false }
+elements:
+  - name: t
+    components:
+      - text: { value: "r={ratio} o={on} {unknown} {не имя}" }
+"#,
+    )
+    .unwrap();
+    let table = [("ui/f.gui", frag)];
+    let mut loader = frag_loader(&table);
+    host.expand_fragments(&mut loader);
+    let t = host.find("#s/t").unwrap();
+    let v = host.elements[t]
+        .components
+        .iter()
+        .find_map(|c| match c {
+            Component::Text(t) => Some(t.value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(v, "r=0.5 o=false {unknown} {не имя}");
+}
+
+/// Вложенные фрагменты: префиксы складываются (`#a/b/…`), цикл включений
+/// отклоняется (слот остаётся пустым контейнером, повторной вставки нет).
+#[test]
+fn expand_fragment_nested_and_cycle() {
+    let mut host: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: outer
+    components:
+      - fragment: { path: ui/a.gui }
+"#,
+    )
+    .unwrap();
+    let frag_a: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: inner_slot
+    components:
+      - fragment: { path: ui/b.gui }
+"#,
+    )
+    .unwrap();
+    let frag_b: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: leaf
+    components:
+      - text: { value: "hi" }
+"#,
+    )
+    .unwrap();
+    let table = [("ui/a.gui", frag_a), ("ui/b.gui", frag_b)];
+    let mut loader = frag_loader(&table);
+    host.expand_fragments(&mut loader);
+    assert!(
+        host.find("#outer/inner_slot/leaf").is_some(),
+        "вложенный префикс"
+    );
+    assert_eq!(
+        host.elements[host.find("#outer/inner_slot/leaf").unwrap()]
+            .parent
+            .as_deref(),
+        Some("#outer/inner_slot")
+    );
+
+    // Цикл A→B→A: второе раскрытие A отклонено, лист вставлен один раз.
+    let mut cyc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: s
+    components:
+      - fragment: { path: ui/cyc_a.gui }
+"#,
+    )
+    .unwrap();
+    let cyc_a: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: x
+    components:
+      - fragment: { path: ui/cyc_b.gui }
+"#,
+    )
+    .unwrap();
+    let cyc_b: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: y
+    components:
+      - fragment: { path: ui/cyc_a.gui }
+"#,
+    )
+    .unwrap();
+    let table = [("ui/cyc_a.gui", cyc_a), ("ui/cyc_b.gui", cyc_b)];
+    let mut loader = frag_loader(&table);
+    cyc.expand_fragments(&mut loader);
+    assert!(cyc.find("#s/x").is_some(), "первый уровень раскрыт");
+    assert!(cyc.find("#s/x/y").is_some(), "второй уровень раскрыт");
+    assert_eq!(
+        cyc.elements.iter().filter(|e| e.name == "#s/x/y").count(),
+        1,
+        "цикл отрезан — элемент один"
+    );
+    // Слот цикла остался пустым контейнером.
+    let y = cyc.find("#s/x/y").unwrap();
+    assert!(cyc.elements[y]
+        .components
+        .iter()
+        .all(|c| !matches!(c, Component::Fragment(_))));
+}
+
+/// Отказы: битый файл, конфликт имён, пустой path — слот остаётся пустым
+/// контейнером, документ не падает.
+#[test]
+fn expand_fragment_failures_are_contained() {
+    let mut host: UiDocument = serde_yaml_ng::from_str(
+        r##"
+version: 1
+elements:
+  - name: broken
+    components:
+      - fragment: { path: ui/missing.gui }
+  - name: clash
+    components:
+      - fragment: { path: ui/f.gui }
+  - name: fresh
+    components:
+      - fragment: { path: "" }
+  - name: "#clash/root"
+"##,
+    )
+    .unwrap();
+    let frag = menu_button_frag();
+    let table = [("ui/f.gui", frag)];
+    let mut loader = frag_loader(&table);
+    host.expand_fragments(&mut loader);
+    // Битый файл: слот без содержимого.
+    assert!(host.find("#broken/root").is_none());
+    // Конфликт имён (элемент #clash/root занят): атомарный отказ.
+    assert!(host.find("#clash/title").is_none());
+    // Пустой path: тихий пропуск, слот жив как контейнер.
+    let fresh = &host.elements[host.find("fresh").unwrap()];
+    assert!(fresh
+        .components
+        .iter()
+        .all(|c| !matches!(c, Component::Fragment(_))));
+}
+
+/// Анимации фрагмента едут с префиксом слота (паритет append_prefixed).
+#[test]
+fn expand_fragment_animations_prefixed() {
+    let mut host: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: slot
+    components:
+      - fragment: { path: ui/anim.gui }
+"#,
+    )
+    .unwrap();
+    let frag: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: t
+    components:
+      - text: { value: x }
+animations:
+  - name: pulse
+    duration: 1
+    tracks:
+      - path: t.text.size
+        keys:
+          - { t: 0, value: 10 }
+"#,
+    )
+    .unwrap();
+    let table = [("ui/anim.gui", frag)];
+    let mut loader = frag_loader(&table);
+    host.expand_fragments(&mut loader);
+    assert_eq!(host.animations.len(), 1);
+    assert_eq!(host.animations[0].name, "#slot/pulse");
+    assert_eq!(host.animations[0].tracks[0].path, "#slot/t.text.size");
+}
+
+/// Подстановка покрывает строковые списки (Tabs.labels) и RichText-сегменты.
+#[test]
+fn expand_fragment_substitutes_string_lists() {
+    let mut host: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: s
+    components:
+      - fragment:
+          path: ui/lists.gui
+          params:
+            - { name: first, value: One }
+"#,
+    )
+    .unwrap();
+    let frag: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+params:
+  - { name: second, value: Two }
+elements:
+  - name: tabs
+    components:
+      - tabs: { labels: ["{first}", "{second}"] }
+  - name: rich
+    components:
+      - rich_text:
+          segments:
+            - { text: "{first}" }
+            - { text: "!" }
+"#,
+    )
+    .unwrap();
+    let table = [("ui/lists.gui", frag)];
+    let mut loader = frag_loader(&table);
+    host.expand_fragments(&mut loader);
+    let tabs = host.elements[host.find("#s/tabs").unwrap()]
+        .components
+        .iter()
+        .find_map(|c| match c {
+            Component::Tabs(t) => Some(t.labels.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(tabs, vec!["One".to_string(), "Two".to_string()]);
+    let rich = &host.elements[host.find("#s/rich").unwrap()].components;
+    let segs = rich
+        .iter()
+        .find_map(|c| match c {
+            Component::RichText(r) => Some(r.segments.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(segs[0].text, "One");
 }

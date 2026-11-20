@@ -89,6 +89,10 @@ pub struct PanelState {
     resolution: [f32; 2],
     /// Оверлей safe-area (волна 2): рамка внутренней безопасной зоны.
     safe_area: bool,
+    /// Кеш документов UI-фрагментов для инспектора (путь → док; None —
+    /// битый/отсутствующий). Диск читаем один раз на путь; смена документа
+    /// чистит (другой контекст).
+    frag_defs: std::collections::HashMap<String, Option<graphon_ui::UiDocument>>,
 }
 
 /// Ручка ресайза гизмо (волна 2): за какие края тянем.
@@ -211,6 +215,7 @@ impl Default for PanelState {
             snap_step: 0.0,
             resolution: DESIGN_RES,
             safe_area: false,
+            frag_defs: std::collections::HashMap::new(),
         }
     }
 }
@@ -219,6 +224,7 @@ impl Default for PanelState {
 fn blank_doc() -> graphon_ui::UiDocument {
     graphon_ui::UiDocument {
         version: 1,
+        params: Vec::new(),
         elements: vec![graphon_ui::UiElement {
             name: "canvas".into(),
             parent: None,
@@ -283,6 +289,8 @@ impl PanelState {
         self.gpu_tex = None;
         // Анимации предыдущего документа к новому не относятся.
         self.playing_anims.clear();
+        // Кеш UI-фрагментов — к контексту старого документа.
+        self.frag_defs.clear();
     }
 
     /// Забрать ожидающий запрос GPU-бейка (его заберёт app.rs в Job::Frame).
@@ -560,6 +568,8 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
                     side_changed |= inspector_ui(ui, panel);
                     ui.separator();
                     anims_ui(ui, panel);
+                    ui.separator();
+                    side_changed |= fragment_params_ui(ui, panel);
                     ui.separator();
                     side_changed |= align_ui(ui, panel);
                 });
@@ -1482,8 +1492,74 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
 }
 
+/// Параметры фрагмента (UI-фрагменты 11-20): открытый .gui может
+/// включаться в другие документы компонентом Fragment — здесь объявляются
+/// его параметры (имя + дефолт-значение). Экземпляры подставляют `{имя}`
+/// в строковых полях фрагмента при раскрытии (expand_fragments).
+fn fragment_params_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
+    let mut changed = false;
+    egui::CollapsingHeader::new("Параметры фрагмента")
+        .id_salt("ui_doc_frag_params")
+        .default_open(true)
+        .show(ui, |ui| {
+            let Some(rt) = panel.runtime.as_mut() else {
+                return;
+            };
+            ui.weak("документ включается в другие .gui (компонент Fragment)");
+            let mut kill = None;
+            for (i, p) in rt.doc_mut().params.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(90.0));
+                    match &mut p.value {
+                        graphon_ui::UiValue::F32(v) => {
+                            changed |= ui.add(egui::DragValue::new(v).speed(0.5)).changed();
+                        }
+                        graphon_ui::UiValue::Bool(v) => {
+                            changed |= ui.checkbox(v, "").changed();
+                        }
+                        graphon_ui::UiValue::Str(v) => {
+                            changed |= ui
+                                .add(egui::TextEdit::singleline(v).desired_width(90.0))
+                                .changed();
+                        }
+                        graphon_ui::UiValue::Color(c) => {
+                            changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                        }
+                    }
+                    if ui.small_button("✕").on_hover_text("Удалить параметр").clicked() {
+                        kill = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = kill {
+                rt.doc_mut().params.remove(i);
+                changed = true;
+            }
+            if ui.small_button("＋ параметр").clicked() {
+                // Уникальное имя: param, param_2, …
+                let mut n = 1;
+                loop {
+                    let name = if n == 1 { "param".into() } else { format!("param_{n}") };
+                    if !rt.doc().params.iter().any(|p| p.name == name) {
+                        rt.doc_mut().params.push(graphon_ui::UiParam {
+                            name,
+                            value: graphon_ui::UiValue::Str(String::new()),
+                        });
+                        break;
+                    }
+                    n += 1;
+                }
+                changed = true;
+            }
+        });
+    changed
+}
+
 /// Гизмо выделения: рамки элементов + anchor-box с линиями оффсетов
 /// (как Godot/LyShine: 4 угла якоря + что реально занимает элемент).
+/// Слоты UI-фрагментов (компонент Fragment) обводим для всех — иначе на
+/// канвасе их не отличить от пустых контейнеров; превью содержимое слота
+/// не раскрывает (в дизайнере правится источник).
 fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rect) {
     let Some(rt) = panel.runtime.as_mut() else {
         return;
@@ -1491,6 +1567,52 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
     let painter = ui.painter().with_clip_rect(canvas_rect);
     let accent = crate::theme::ACCENT;
     let anchor_col = egui::Color32::from_rgb(0xe0, 0x9a, 0x3c);
+    // Слоты фрагментов: пунктир + ярлык с путём.
+    let slot_col = egui::Color32::from_rgb(0x7c, 0x5c, 0xd8);
+    let mut slot_rects: Vec<(egui::Rect, String)> = Vec::new();
+    for i in 0..rt.doc().elements.len() {
+        // Путь клонируем сразу: layout_rect берёт &mut rt (ленивый layout),
+        // дальше имя фрагмента нам уже не нужно.
+        let path = rt.doc().elements[i]
+            .components
+            .iter()
+            .find_map(|c| match c {
+                graphon_ui::Component::Fragment(f) => Some(f.path.clone()),
+                _ => None,
+            });
+        let Some(path) = path else {
+            continue;
+        };
+        let Some(r) = rt.layout_rect(i) else {
+            continue;
+        };
+        let tl = panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom);
+        let br = panel.origin
+            + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom);
+        slot_rects.push((
+            egui::Rect::from_min_max(tl, br),
+            if path.is_empty() {
+                "（пустой слот）".to_string()
+            } else {
+                path
+            },
+        ));
+    }
+    for (rect, label) in &slot_rects {
+        painter.rect_stroke(
+            *rect,
+            0.0,
+            egui::Stroke::new(1.0, slot_col),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            rect.min + egui::vec2(2.0, -14.0),
+            egui::Align2::LEFT_TOP,
+            label,
+            egui::FontId::proportional(11.0),
+            slot_col,
+        );
+    }
     let sel = panel.selected.clone();
     for name in &sel {
         let Some(idx) = rt.doc().find(name) else {
@@ -1577,6 +1699,7 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         }
         return false;
     };
+    let frag_defs = &mut panel.frag_defs;
     let Some(rt) = panel.runtime.as_mut() else {
         return false;
     };
@@ -1653,7 +1776,7 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                         remove_comp = Some(ci);
                     }
                 });
-                changed |= component_editor(ui, rt, idx, ci);
+                changed |= component_editor(ui, rt, frag_defs, idx, ci);
             });
     }
     if let Some(ci) = remove_comp {
@@ -1702,6 +1825,7 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::Tooltip(_) => "Tooltip",
         graphon_ui::Component::ScrollBar(_) => "ScrollBar",
         graphon_ui::Component::RichText(_) => "RichText",
+        graphon_ui::Component::Fragment(_) => "Fragment",
     }
 }
 
@@ -1787,13 +1911,22 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
     if !has(|c| matches!(c, graphon_ui::Component::RichText(_))) {
         out.push(("RichText", graphon_ui::Component::RichText(graphon_ui::RichText::default())));
     }
+    if !has(|c| matches!(c, graphon_ui::Component::Fragment(_))) {
+        out.push((
+            "Fragment",
+            graphon_ui::Component::Fragment(graphon_ui::Fragment::default()),
+        ));
+    }
     out
 }
 
 /// Редактор полей одного компонента. Пишет на месте; вызывающий инвалидирует.
+/// `frag_defs` — кеш документов UI-фрагментов (чтение с диска один раз на
+/// путь; редактор слота показывает объявленные параметры).
 fn component_editor(
     ui: &mut egui::Ui,
     rt: &mut graphon_ui::UiRuntime,
+    frag_defs: &mut std::collections::HashMap<String, Option<graphon_ui::UiDocument>>,
     idx: usize,
     ci: usize,
 ) -> bool {
@@ -2375,8 +2508,115 @@ fn component_editor(
         graphon_ui::Component::Canvas(_) | graphon_ui::Component::ClipRect(_) => {
             ui.weak("параметров нет");
         }
+        graphon_ui::Component::Fragment(f) => {
+            // UI-фрагменты 11-20: путь .gui + значения объявленных
+            // параметров (дефолты — в документе фрагмента; здесь
+            // переопределения экземпляра).
+            ui.horizontal(|ui| {
+                ui.label("Фрагмент");
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut f.path).desired_width(180.0))
+                    .changed();
+            });
+            ui.weak("путь .gui от assets/: ui/fragments/panel.gui");
+            if f.path.is_empty() {
+                ui.weak("путь не задан — слот пустой контейнер");
+                return changed;
+            }
+            let path = f.path.clone();
+            if !frag_defs.contains_key(&path) {
+                let root = crate::world::ui::ui_assets_root();
+                let disk = root.join(path.strip_prefix("assets/").unwrap_or(&path));
+                let loaded = std::fs::read_to_string(&disk)
+                    .map_err(|e| format!("{e}"))
+                    .and_then(|t| {
+                        serde_yaml_ng::from_str::<graphon_ui::UiDocument>(&t).map_err(|e| format!("{e}"))
+                    });
+                if let Err(e) = &loaded {
+                    ui.weak(format!("не прочитан: {e}"));
+                }
+                frag_defs.insert(path.clone(), loaded.ok());
+            }
+            let def = frag_defs.get(&path).and_then(|d| d.as_ref());
+            let Some(def) = def else {
+                return changed;
+            };
+            if def.params.is_empty() {
+                ui.weak("фрагмент не объявляет параметров");
+            } else {
+                ui.weak("подстановка {имя} в строковых полях фрагмента");
+            }
+            for pi in 0..def.params.len() {
+                let (pname, pdef) = (def.params[pi].name.clone(), def.params[pi].value.clone());
+                let overridden = f.params.iter().any(|o| o.name == pname);
+                ui.horizontal(|ui| {
+                    ui.label(&pname);
+                    let mut cur = f
+                        .params
+                        .iter()
+                        .find(|o| o.name == pname)
+                        .map(|o| o.value.clone())
+                        .unwrap_or_else(|| pdef.clone());
+                    let mut edited = false;
+                    match &mut cur {
+                        graphon_ui::UiValue::F32(v) => {
+                            edited |= ui.add(egui::DragValue::new(v).speed(0.5)).changed();
+                        }
+                        graphon_ui::UiValue::Bool(v) => {
+                            edited |= ui.checkbox(v, "").changed();
+                        }
+                        graphon_ui::UiValue::Str(v) => {
+                            edited |= ui
+                                .add(egui::TextEdit::singleline(v).desired_width(120.0))
+                                .changed();
+                        }
+                        graphon_ui::UiValue::Color(c) => {
+                            edited |= crate::sg_blackboard::color_edit_linear(ui, c);
+                        }
+                    }
+                    if edited {
+                        upsert_ui_param(&mut f.params, pname.clone(), cur);
+                        changed = true;
+                    }
+                    if overridden
+                        && ui
+                            .small_button("↺")
+                            .on_hover_text("Сбросить к дефолту фрагмента")
+                            .clicked()
+                    {
+                        f.params.retain(|o| o.name != pname);
+                        changed = true;
+                    }
+                });
+            }
+            // Переопределения, которых фрагмент не объявляет (опечатка?).
+            let mut kill = None;
+            for (oi, o) in f.params.iter().enumerate() {
+                let known = def.params.iter().any(|p| p.name == o.name);
+                if !known {
+                    ui.horizontal(|ui| {
+                        ui.weak(format!("«{}» не объявлен в фрагменте", o.name));
+                        if ui.small_button("✕").clicked() {
+                            kill = Some(oi);
+                        }
+                    });
+                }
+            }
+            if let Some(oi) = kill {
+                f.params.remove(oi);
+                changed = true;
+            }
+        }
     }
     changed
+}
+
+/// Записать параметр слота: по имени — заменить или добавить.
+fn upsert_ui_param(params: &mut Vec<graphon_ui::UiParam>, name: String, value: graphon_ui::UiValue) {
+    match params.iter_mut().find(|o| o.name == name) {
+        Some(o) => o.value = value,
+        None => params.push(graphon_ui::UiParam { name, value }),
+    }
 }
 
 #[cfg(test)]
@@ -2895,6 +3135,125 @@ mod tests {
                 assert!(
                     texts.iter().any(|t| t.contains(*needle)),
                     "поле «{needle}» пропало из инспектора (волна 11-19, docked={docked}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// UI-фрагменты 11-20: редактор слота (путь + объявленные параметры) и
+    /// секция «Параметры фрагмента» документа. Оба варианта окна — правило
+    /// из скилла egui-layout-guard. Фрагмент-фикстура пишется на диск
+    /// (редактор читает его из assets) и удаляется гардом даже при панике.
+    #[test]
+    fn ui_panel_fragment_editor_visible_both_variants() {
+        /// Удаление фикстуры при выходе из теста (в т.ч. после паники).
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let frag_rel = "ui/__frag_guard_tmp.gui";
+        let frag_path = crate::world::ui::ui_assets_root().join(frag_rel);
+        let _cleanup = Cleanup(frag_path.clone());
+        std::fs::create_dir_all(frag_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &frag_path,
+            r#"
+version: 1
+params:
+  - { name: caption, value: "Начать" }
+  - { name: width, value: 120 }
+elements:
+  - name: t
+    components:
+      - text: { value: "{caption}" }
+"#,
+        )
+        .unwrap();
+
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            session.ui_editor_open = true;
+            session.ui_editor_docked = docked;
+            session.ui_editing = Some(String::new());
+            session.ui_panel.ensure_blank();
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+            {
+                let rt = session.ui_panel.runtime.as_mut().unwrap();
+                let sel = session.ui_panel.selected[0].clone();
+                let idx = rt.doc().find(&sel).unwrap();
+                rt.doc_mut().elements[idx].components.push(
+                    graphon_ui::Component::Fragment(graphon_ui::Fragment {
+                        path: frag_rel.to_string(),
+                        params: Vec::new(),
+                    }),
+                );
+                // Параметр открытого документа — для секции «Параметры фрагмента».
+                rt.doc_mut().params.push(graphon_ui::UiParam {
+                    name: "doc_param".into(),
+                    value: graphon_ui::UiValue::F32(1.0),
+                });
+                rt.invalidate();
+            }
+            if !docked {
+                session.float_rects.insert(
+                    format!("{} — {}", crate::editor::WIN_UI, "новый"),
+                    [8.0, 8.0, 1100.0, 1400.0],
+                );
+            }
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1400.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::show(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let mut texts = run(&mut session, &mut world);
+            if !docked {
+                texts = run(&mut session, &mut world);
+            }
+            // Опоры: заголовок секции слота, имя объявленного параметра,
+            // секция параметров документа с её кнопкой добавления и
+            // именем параметра документа. Док-вариант обрезает хвост
+            // инспектора валиком скролла (прецедент wave1) — там опоры из
+            // видимой части, полный набор проверяет высокий плавающий.
+            let needles: &[&str] = if docked {
+                &["Fragment", "ui/__frag_guard_tmp.gui"]
+            } else {
+                &[
+                    "Fragment",            // заголовок секции компонента
+                    "Фрагмент",            // подпись поля пути
+                    "caption",             // объявленный параметр фрагмента
+                    "Параметры фрагмента", // секция документа
+                    "＋ параметр",         // добавление параметра документа
+                    "doc_param",           // параметр документа
+                ]
+            };
+            for needle in needles {
+                assert!(
+                    texts.iter().any(|t| t.contains(*needle)),
+                    "опора «{needle}» пропала из кадра (docked={docked}): {texts:?}"
                 );
             }
         }

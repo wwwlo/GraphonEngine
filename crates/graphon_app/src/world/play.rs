@@ -1766,12 +1766,12 @@ impl World {
                     // CheckBox/Slider (волна 4.12): значение в data.value.
                     graphon_ui::UiEventKind::Change => graphon_behavior::EV_UI_CHANGE,
                 };
-                let (target, path) = match ev.path.split_once('/') {
-                    Some((head, rest)) if head.starts_with('#') => {
-                        (head[1..].parse::<u64>().unwrap_or(0), rest.to_string())
-                    }
-                    _ => (0u64, ev.path),
-                };
+                // «#<id>/путь» — канвас сущности. Прочие '#'-имена
+                // (UI-фрагменты 11-20: раскрытый слот «#slot/внутренность»)
+                // — глобальный UI сцены, путь в data — целиком, иначе
+                // слотный префикс потерялся бы и событие слилось бы с
+                // одноимённым plain-элементом.
+                let (target, path) = ui_event_target(&ev.path);
                 let mut data = std::collections::BTreeMap::new();
                 data.insert("path".to_string(), crate::behavior_graph::BgValue::Str(path));
                 if let Some(v) = ev.value {
@@ -1907,6 +1907,7 @@ impl World {
                 *self.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(
                     graphon_ui::UiDocument {
                         version: 1,
+                        params: Vec::new(),
                         elements: Vec::new(),
                         animations: Vec::new(),
                     },
@@ -3207,5 +3208,50 @@ fn capture_nla_pins(
                 pb.pins.remove(&strip.name);
             }
         }
+    }
+}
+
+
+/// Маршрут UI-события (путь элемента → target сущность + путь в data).
+/// «#<id>/путь» с числовым id — канвас сущности (паритет Этапа 3); любое
+/// другое '#'-имя (раскрытый слот фрагмента «#slot/внутренность») —
+/// глобальный UI: target 0, путь целиком.
+fn ui_event_target(path: &str) -> (u64, String) {
+    match path.split_once('/') {
+        Some((head, rest)) if head.starts_with('#') && head[1..].parse::<u64>().is_ok() => {
+            (head[1..].parse::<u64>().unwrap(), rest.to_string())
+        }
+        _ => (0u64, path.to_string()),
+    }
+}
+
+// ─── Тесты: маршрут UI-событий ─────────────────────────────────────────────
+
+
+#[cfg(test)]
+mod ui_event_route_tests {
+    use super::ui_event_target;
+
+    /// Канвас сущности: «#<id>/путь» → target = id, путь без префикса.
+    #[test]
+    fn numeric_hash_prefix_routes_to_entity() {
+        assert_eq!(ui_event_target("#12/btn"), (12, "btn".to_string()));
+        assert_eq!(
+            ui_event_target("#12/#slot/inner"),
+            (12, "#slot/inner".to_string()),
+            "слоt фрагмента в канвасе: префикс канваса снимается, слотный несётся"
+        );
+    }
+
+    /// Глобальный UI: plain-путь и слот фрагмента («#slot/…» не числовой)
+    /// уходят target 0 с путём целиком — слотный префикс не теряется.
+    #[test]
+    fn non_numeric_hash_keeps_full_path() {
+        assert_eq!(ui_event_target("btn"), (0, "btn".to_string()));
+        assert_eq!(
+            ui_event_target("#slot/inner"),
+            (0, "#slot/inner".to_string())
+        );
+        assert_eq!(ui_event_target("#slot"), (0, "#slot".to_string()));
     }
 }

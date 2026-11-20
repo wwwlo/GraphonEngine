@@ -37,14 +37,10 @@ pub enum UiEventKind {
     AnimEvent,
 }
 
-/// Типизированное значение свойства (app конвертирует BgValue ↔ UiValue).
-#[derive(Clone, Debug, PartialEq)]
-pub enum UiValue {
-    F32(f32),
-    Bool(bool),
-    Str(String),
-    Color([f32; 4]),
-}
+/// Типизированное значение свойства определён в model.rs (параметры
+/// фрагментов сериализуются) — реэкспорт для прежнего пути
+/// `graphon_ui::runtime::UiValue`.
+pub use crate::model::UiValue;
 
 /// Клавиши навигации фокусом (Этап 4.4). Хост маппит физические клавиши/
 /// геймпад-кнопки на этот enum; ядро не знает раскладок. Backspace/Delete/
@@ -2486,7 +2482,10 @@ fn emit_component(
         Component::Canvas(_)
         | Component::LayoutBox(_)
         | Component::ClipRect(_)
-        | Component::Tooltip(_) => {}
+        | Component::Tooltip(_)
+        // Слот фрагмента: раскрывается миром до рантайма; дошедший сюда
+        // (битый файл/цикл) — пустой контейнер.
+        | Component::Fragment(_) => {}
     }
 }
 

@@ -1284,7 +1284,7 @@ mod tests {
         // UI-рантайм нужен для проверки альфы: пустой, если у сцены нет UI.
         if w.ui.borrow().is_none() {
             *w.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(
-                graphon_ui::UiDocument { version: 1, elements: Vec::new(), animations: Vec::new() },
+                graphon_ui::UiDocument { version: 1, params: Vec::new(), elements: Vec::new(), animations: Vec::new() },
                 graphon_ui::CosmicFonts::new(),
             ));
         }
