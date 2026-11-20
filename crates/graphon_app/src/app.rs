@@ -331,6 +331,16 @@ struct App {
     /// Размер окна до входа в полный экран: восстанавливается при возврате
     /// в оконный режим (WM не всегда сам возвращает нормальный размер).
     saved_window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    /// WindowLevel::AlwaysOnTop применён (fullscreen поверх панели задач).
+    /// На неактивном окне topmost ломает композицию (чёрный клиент) —
+    /// ставим его только в рантайм-переходах из активного окна
+    /// (apply_window_mode), стартовый fullscreen обходим иначе.
+    topmost_applied: bool,
+    /// Стартовый fullscreen (attrs) ждёт первой активации: повторный
+    /// set_fullscreen перезванивает MarkFullscreenWindow на активном окне
+    /// (shell убирает панель задач за окно). Без topmost — он на старте
+    /// ломает композицию.
+    startup_fullscreen_pending: bool,
     /// Геймпад-навигация UI (Этап 4.9): gilrs. None — бэкенд не поднялся
     /// (нет геймпад-драйвера): навигация просто неактивна, warn при старте.
     gilrs: Option<gilrs::Gilrs>,
@@ -457,6 +467,8 @@ impl App {
             player_cfg,
             window_mode,
             saved_window_size: None,
+            topmost_applied: false,
+            startup_fullscreen_pending: false,
             last_title: String::new(),
             sent_render_settings: None,
             gilrs: match gilrs::Gilrs::new() {
@@ -582,6 +594,11 @@ impl App {
             self.saved_window_size,
         );
         self.window_mode = actual;
+        self.topmost_applied =
+            matches!(
+                actual,
+                crate::window_mode::WindowMode::Fullscreen | crate::window_mode::WindowMode::Exclusive
+            );
         if sel.is_some() {
             match self.mode {
                 Mode::Editor => {
@@ -1406,9 +1423,6 @@ impl ApplicationHandler for App {
                 false
             }
             crate::window_mode::WindowMode::Exclusive => {
-                // Видеорежим монитора подбираем по сохранённому выбору;
-                // нет совпадения — apply_window_mode откатит на borderless
-                // после создания окна (там есть живый current_monitor).
                 let sel = if self.mode == Mode::Player {
                     self.player_cfg.video_mode
                 } else {
@@ -1475,22 +1489,15 @@ impl ApplicationHandler for App {
             use winit::platform::windows::WindowExtWindows as _;
             window.set_undecorated_shadow(true);
         }
-        // Эксклюзивный старт: атрибут мог не встать — добиваем рантайм-путём
-        // (там же откат на borderless при отсутствии видеорежима).
-        if self.window_mode == crate::window_mode::WindowMode::Exclusive {
-            let sel = if self.mode == Mode::Player {
-                self.player_cfg.video_mode
-            } else {
-                self.settings.window.video_mode
-            };
-            self.window_mode = crate::window_mode::apply_window_mode(
-                &window,
-                crate::window_mode::WindowMode::Exclusive,
-                sel,
-                true,
-                None,
-            );
-        }
+        // Стартовый fullscreen помечен для переприменения по первой
+        // активации: MarkFullscreenWindow на свежесозданном НЕактивном окне
+        // не опускает панель задач (чёрная полоса поверх окна). Повторный
+        // set_fullscreen(None → Some) на уже активном окне перезванивает
+        // его. Topmost не трогаем — на старте он ломает композицию.
+        self.startup_fullscreen_pending = matches!(
+            self.window_mode,
+            crate::window_mode::WindowMode::Fullscreen | crate::window_mode::WindowMode::Exclusive
+        );
 
         // Стартовый масштаб кадра (RenderPrefs; дальше — живой, через
         // snapshot). Env бьёт преф: дебаг/бисект без правки настроек.
@@ -1761,6 +1768,39 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Destroyed => self.render = None,
+            // Первая активация после старта в fullscreen: повторный
+            // set_fullscreen перезванивает MarkFullscreenWindow на уже
+            // активном окне — shell убирает панель задач за окно (на
+            // неактивном свежесозданном окне он игнорируется — отсюда
+            // чёрная полоса поверх стартового fullscreen).
+            WindowEvent::Focused(true) => {
+                if self.startup_fullscreen_pending {
+                    self.startup_fullscreen_pending = false;
+                    if let Some(window) = &self.window {
+                        window.set_fullscreen(None);
+                        window.set_fullscreen(Some(match self.window_mode {
+                            crate::window_mode::WindowMode::Exclusive => {
+                                match window.current_monitor().and_then(|m| {
+                                    let sel = if self.mode == Mode::Player {
+                                        self.player_cfg.video_mode
+                                    } else {
+                                        self.settings.window.video_mode
+                                    };
+                                    crate::window_mode::pick_video_mode(m.video_modes(), sel)
+                                }) {
+                                    Some(vm) => winit::window::Fullscreen::Exclusive(vm),
+                                    None => {
+                                        self.window_mode =
+                                            crate::window_mode::WindowMode::Fullscreen;
+                                        winit::window::Fullscreen::Borderless(None)
+                                    }
+                                }
+                            }
+                            _ => winit::window::Fullscreen::Borderless(None),
+                        }));
+                    }
+                }
+            }
             // Модификаторы: нужен Shift для Ctrl+Shift+O и Shift+P.
             WindowEvent::ModifiersChanged(mods) => {
                 self.mods = mods.state();
