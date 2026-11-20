@@ -18,6 +18,9 @@ pub struct UiEvent {
     pub path: String,
     /// Значение-смысловка (текст кнопки и т.п.).
     pub value: Option<String>,
+    /// Индекс выбранного пункта (Dropdown → Change; меню LOAD: обратный
+    /// маппинг «Перечислить сейвы» → «Загрузить игру»). None — неприменимо.
+    pub index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +243,8 @@ impl UiRuntime {
                     kind: UiEventKind::Hover,
                     path: self.doc.elements[i].name.clone(),
                     value: None,
-                });
+                
+                index: None,                });
             }
         }
     }
@@ -299,14 +303,16 @@ impl UiRuntime {
                         kind: UiEventKind::Change,
                         path: self.doc.elements[i].name.clone(),
                         value: Some(v),
-                    });
+                    
+                    index: None,                    });
                 }
                 if let Some(v) = scrollbar_value_string(&self.doc.elements[i]) {
                     self.events.push(UiEvent {
                         kind: UiEventKind::Change,
                         path: self.doc.elements[i].name.clone(),
                         value: Some(v),
-                    });
+                    
+                    index: None,                    });
                 }
             }
             let released_on = self.hit([x, y]);
@@ -321,7 +327,8 @@ impl UiRuntime {
                     kind: UiEventKind::Click,
                     path: self.doc.elements[i].name.clone(),
                     value: click_label(&self.doc.elements[i]),
-                });
+                
+                index: None,                });
             }
             self.pressed = None;
         }
@@ -374,7 +381,8 @@ impl UiRuntime {
                 kind: UiEventKind::Change,
                 path: el.name.clone(),
                 value: Some(value),
-            });
+            
+            index: None,            });
         }
         self.dirty = true;
     }
@@ -428,7 +436,8 @@ impl UiRuntime {
                 kind: UiEventKind::Change,
                 path: self.doc.elements[i].name.clone(),
                 value: Some(checked.to_string()),
-            });
+            
+            index: None,            });
         }
     }
 
@@ -466,7 +475,8 @@ impl UiRuntime {
                 kind: UiEventKind::Change,
                 path: self.doc.elements[i].name.clone(),
                 value: Some("true".into()),
-            });
+            
+            index: None,            });
         }
     }
 
@@ -502,7 +512,8 @@ impl UiRuntime {
                     kind: UiEventKind::Change,
                     path: el.name.clone(),
                     value: Some(format!("{k}")),
-                });
+                
+                index: None,                });
             }
         }
     }
@@ -533,11 +544,13 @@ impl UiRuntime {
             d.open = false;
             self.dirty = true;
             let value = d.options.get(d.selected).cloned().unwrap_or_default();
+            let selected = d.selected as u32;
             let path = self.doc.elements[i].name.clone();
             self.events.push(UiEvent {
                 kind: UiEventKind::Change,
                 path,
                 value: Some(value),
+                index: Some(selected),
             });
         } else {
             // Клик по кнопке — закрыть без выбора.
@@ -581,12 +594,14 @@ impl UiRuntime {
         d.selected = (d.selected as isize + dir).rem_euclid(n as isize) as usize;
         d.open = true;
         let value = d.options.get(d.selected).cloned().unwrap_or_default();
+        let selected = d.selected as u32;
         let path = el.name.clone();
         self.dirty = true;
         self.events.push(UiEvent {
             kind: UiEventKind::Change,
             path,
             value: Some(value),
+            index: Some(selected),
         });
         true
     }
@@ -656,7 +671,8 @@ impl UiRuntime {
             kind: UiEventKind::Change,
             path: el.name.clone(),
             value: Some(format!("{k}")),
-        });
+        
+        index: None,        });
         true
     }
 
@@ -736,7 +752,8 @@ impl UiRuntime {
                     kind: UiEventKind::Change,
                     path: self.doc.elements[i].name.clone(),
                     value: Some(v),
-                });
+                
+                index: None,                });
             }
             self.dirty = true;
         }
@@ -767,7 +784,8 @@ impl UiRuntime {
                     kind: UiEventKind::Change,
                     path: self.doc.elements[i].name.clone(),
                     value: Some(v),
-                });
+                
+                index: None,                });
             }
             self.dirty = true;
         }
@@ -867,7 +885,8 @@ impl UiRuntime {
                             kind: UiEventKind::Click,
                             path: self.doc.elements[i].name.clone(),
                             value: click_label(&self.doc.elements[i]),
-                        });
+                        
+                        index: None,                        });
                     }
                 }
                 true
@@ -1088,7 +1107,8 @@ impl UiRuntime {
                         kind: UiEventKind::AnimEvent,
                         path: ev.name.clone(),
                         value: Some(name.clone()),
-                    });
+                    
+                    index: None,                    });
                 }
             }
             let done = active.time >= dur;
@@ -1157,6 +1177,36 @@ impl UiRuntime {
                 "'{path}': компонент '{comp}' или поле '{field}' не найдены"
             ));
         }
+        self.laid = None;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Заменить пункты выпадающего списка целиком (меню LOAD: нода
+    /// «UI: пункты списка»; через set_property не достать — у UiValue нет
+    /// списка). Путь — имя элемента. selected зажимается в новый диапазон.
+    pub fn set_dropdown_options(
+        &mut self,
+        path: &str,
+        options: Vec<String>,
+    ) -> Result<(), String> {
+        let idx = self
+            .doc
+            .find(path)
+            .ok_or_else(|| format!("элемент '{path}' не найден"))?;
+        let element = &mut self.doc.elements[idx];
+        let Some(Component::Dropdown(d)) = element
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::Dropdown(_)))
+        else {
+            return Err(format!("элемент '{path}' не содержит dropdown"));
+        };
+        d.options = options;
+        if d.selected >= d.options.len() {
+            d.selected = d.options.len().saturating_sub(1);
+        }
+        d.open = false;
         self.laid = None;
         self.dirty = true;
         Ok(())
@@ -1590,7 +1640,8 @@ impl UiRuntime {
             kind: UiEventKind::Change,
             path,
             value: Some(format!("{}", sb.value)),
-        });
+        
+        index: None,        });
         self.dirty = true;
         true
     }

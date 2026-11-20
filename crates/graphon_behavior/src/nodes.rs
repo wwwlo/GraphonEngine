@@ -933,7 +933,9 @@ impl BgNodeDef for SaveGame {
 
 /// Загрузить игру (Э2 сейв-системы): запрос на загрузку слота; хост
 /// применяет сейв в конце тика — «далее» исполняется ещё на СТАРОМ
-/// состоянии, следующий кадр тикает уже загруженный мир.
+/// состоянии, следующий кадр тикает уже загруженный мир. Слот — параметр
+/// «слот» либо data-пин «слот» (меню LOAD: выбор из «Перечислить сейвы»);
+/// непустой пин побеждает параметр.
 pub struct LoadGame;
 
 impl BgNodeDef for LoadGame {
@@ -947,7 +949,11 @@ impl BgNodeDef for LoadGame {
         BgNodeCategory::Actions
     }
     fn inputs(&self) -> &'static [BgPort] {
-        ONE_IN
+        const IN: &[BgPort] = &[
+            exec_port("пуск"),
+            data_in("слот", BgValue::Str(String::new())),
+        ];
+        IN
     }
     fn outputs(&self) -> &'static [BgPort] {
         NEXT_OUT
@@ -963,8 +969,56 @@ impl BgNodeDef for LoadGame {
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
-        cx.host.load_game_request(node.param_str("slot"));
+        let pin = cx.eval_in_str(1);
+        let slot = if pin.is_empty() {
+            node.param_str("slot").to_string()
+        } else {
+            pin
+        };
+        cx.host.load_game_request(&slot);
         cx.next();
+    }
+}
+
+/// Перечислить сейвы (меню LOAD): читающая нода с доступом по индексу —
+/// типа «список» в BgValue нет. «число» и «есть» граничат цикл перебора;
+/// свежайший сейв первым (как в секции «Сохранения» редактора).
+pub struct ListSaves;
+
+const LIST_SAVES_IN: &[BgPort] = &[data_in("индекс", BgValue::F32(0.0))];
+const LIST_SAVES_OUT: &[BgPort] = &[
+    data_out("слот", BgType::Str),
+    data_out("дата", BgType::Str),
+    data_out("число", BgType::F32),
+    data_out("есть", BgType::Bool),
+];
+
+impl BgNodeDef for ListSaves {
+    fn kind_id(&self) -> &'static str {
+        "list-saves"
+    }
+    fn title(&self) -> &'static str {
+        "Перечислить сейвы"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        LIST_SAVES_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        LIST_SAVES_OUT
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        // Скан saves/ дёшев — на каждом data-ребре перечитываем, кеш не нужен.
+        let slots = cx.host.save_slots();
+        let i = cx.eval_in_f32(0) as usize;
+        Some(match port {
+            0 => BgValue::Str(slots.get(i).map(|s| s.0.clone()).unwrap_or_default()),
+            1 => BgValue::Str(slots.get(i).map(|s| s.1.clone()).unwrap_or_default()),
+            2 => BgValue::F32(slots.len() as f32),
+            _ => BgValue::Bool(i < slots.len()),
+        })
     }
 }
 
@@ -2141,6 +2195,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(SendEvent),
         Arc::new(SaveGame),
         Arc::new(LoadGame),
+        Arc::new(ListSaves),
         Arc::new(LoadScene),
         Arc::new(QuitApp),
         // Данные

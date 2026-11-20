@@ -1970,3 +1970,140 @@ fn quit_app_node_records_request() {
     tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
     assert_eq!(host.quit_app_requests, 1, "запрос дошёл до хоста");
 }
+
+/// Меню LOAD: «Перечислить сейвы» — индексный доступ к слотам хоста
+/// (типа «список» в BgValue нет): слот/дата по индексу, «число» и
+/// граница «есть»; вне диапазона — пустые строки и «есть» = false.
+#[test]
+fn list_saves_node_outputs_by_index() {
+    let mut host = FakeHost::default();
+    host.saves = vec![
+        ("новый".to_string(), "2026-11-20 10:00".to_string()),
+        ("старый".to_string(), "2026-11-19 09:00".to_string()),
+    ];
+    // Индекс из пина — второй слот.
+    let pinned = plan_of(
+        vec![
+            n(1, "list-saves", 0.0, 0.0, &[]),
+            n(
+                2,
+                "constant-scalar",
+                0.0,
+                40.0,
+                &[("value", BgParamValue::F32(1.0))],
+            ),
+        ],
+        vec![e(2, 0, 1, 0)],
+    );
+    let mut rt = BgRuntime::from_graph(&pinned.graph);
+    assert_eq!(
+        out_of(&pinned, &mut rt, &host, 1, 0),
+        BgValue::Str("старый".into()),
+        "слот по индексу 1"
+    );
+    assert_eq!(
+        out_of(&pinned, &mut rt, &host, 1, 1),
+        BgValue::Str("2026-11-19 09:00".into()),
+        "дата по индексу 1"
+    );
+    assert_eq!(
+        out_of(&pinned, &mut rt, &host, 1, 2),
+        BgValue::F32(2.0),
+        "число слотов"
+    );
+    assert_eq!(
+        out_of(&pinned, &mut rt, &host, 1, 3),
+        BgValue::Bool(true),
+        "индекс 1 в диапазоне"
+    );
+    // Вне диапазона.
+    let over = plan_of(
+        vec![
+            n(1, "list-saves", 0.0, 0.0, &[]),
+            n(
+                2,
+                "constant-scalar",
+                0.0,
+                40.0,
+                &[("value", BgParamValue::F32(5.0))],
+            ),
+        ],
+        vec![e(2, 0, 1, 0)],
+    );
+    let mut rt = BgRuntime::from_graph(&over.graph);
+    assert_eq!(
+        out_of(&over, &mut rt, &host, 1, 0),
+        BgValue::Str(String::new()),
+        "вне диапазона — пустой слот"
+    );
+    assert_eq!(
+        out_of(&over, &mut rt, &host, 1, 3),
+        BgValue::Bool(false),
+        "вне диапазона — «есть» = false"
+    );
+    // Без ребра — дефолтный индекс 0.
+    let plain = plan_of(vec![n(1, "list-saves", 0.0, 0.0, &[])], vec![]);
+    let mut rt = BgRuntime::from_graph(&plain.graph);
+    assert_eq!(
+        out_of(&plain, &mut rt, &host, 1, 0),
+        BgValue::Str("новый".into()),
+        "индекс по умолчанию 0 — свежайший первым"
+    );
+}
+
+/// Меню LOAD: «Загрузить игру» — непустой data-пин «слот» побеждает
+/// параметр; пин без ребра (дефолт пустой) — грузится параметр (старые
+/// графы без изменений).
+#[test]
+fn load_game_node_slot_pin_overrides_param() {
+    let pinned = plan_of(
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(
+                2,
+                "constant-str",
+                0.0,
+                40.0,
+                &[("value", BgParamValue::Str("из-списка".into()))],
+            ),
+            n(
+                3,
+                "load-game",
+                20.0,
+                0.0,
+                &[("slot", BgParamValue::Str("параметр".into()))],
+            ),
+        ],
+        vec![e(1, 0, 3, 0), e(2, 0, 3, 1)],
+    );
+    let mut host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&pinned.graph);
+    tick_fake(&mut host, 0.0, &IDLE, &pinned, &mut rt);
+    assert_eq!(
+        host.load_requests,
+        vec!["из-списка".to_string()],
+        "пин победил параметр"
+    );
+
+    let plain = plan_of(
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(
+                2,
+                "load-game",
+                20.0,
+                0.0,
+                &[("slot", BgParamValue::Str("параметр".into()))],
+            ),
+        ],
+        vec![e(1, 0, 2, 0)],
+    );
+    let mut host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&plain.graph);
+    tick_fake(&mut host, 0.0, &IDLE, &plain, &mut rt);
+    assert_eq!(
+        host.load_requests,
+        vec!["параметр".to_string()],
+        "пустой пин — параметр"
+    );
+}

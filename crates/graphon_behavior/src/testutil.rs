@@ -126,6 +126,11 @@ pub struct FakeHost {
     pub decals: usize,
     /// Запросы «Загрузить сцену» (load-scene, Б6).
     pub scene_requests: Vec<String>,
+    /// Слоты сейвов (слот, дата) — ответ save_slots («Перечислить сейвы»).
+    pub saves: Vec<(String, String)>,
+    /// Запросы «Сохранить игру» / «Загрузить игру» (сейв-система).
+    pub save_requests: Vec<String>,
+    pub load_requests: Vec<String>,
     /// Запросы «Выйти из приложения» (quit-app).
     pub quit_app_requests: usize,
     /// Журнал вызовов: «шаг», «тег+», «звук:буфер», «аним:клип» и т.п.
@@ -146,6 +151,9 @@ impl Default for FakeHost {
             fx: 0,
             decals: 0,
             scene_requests: Vec::new(),
+            saves: Vec::new(),
+            save_requests: Vec::new(),
+            load_requests: Vec::new(),
             quit_app_requests: 0,
             journal: Vec::new(),
         }
@@ -161,6 +169,15 @@ impl FakeHost {
 impl BgHost for FakeHost {
     fn load_scene_request(&mut self, scene: &str) {
         self.scene_requests.push(scene.to_string());
+    }
+    fn save_game_request(&mut self, slot: &str) {
+        self.save_requests.push(slot.to_string());
+    }
+    fn load_game_request(&mut self, slot: &str) {
+        self.load_requests.push(slot.to_string());
+    }
+    fn save_slots(&self) -> Vec<(String, String)> {
+        self.saves.clone()
     }
     fn quit_app_request(&mut self) {
         self.quit_app_requests += 1;

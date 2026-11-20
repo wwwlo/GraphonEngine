@@ -27,6 +27,15 @@ pub struct SaveFile {
     pub runtime: RuntimeSave,
 }
 
+/// Слот сейва с датой — для списков (нода «Перечислить сейвы», меню LOAD).
+pub struct SaveSlotInfo {
+    /// Имя файла без «.gesave» — адресует параметр/пин ноды «Загрузить игру».
+    pub slot: String,
+    /// mtime файла в локальной зоне («ГГГГ-ММ-ДД ЧЧ:ММ», format_unix_local);
+    /// в файле `.gesave` поля даты нет — только mtime.
+    pub date: String,
+}
+
 /// Рантайм-состояние, не покрываемое .ges.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
 pub struct RuntimeSave {
@@ -442,9 +451,8 @@ impl World {
         save_slot_path(slot)
     }
 
-    /// Список слотов сейва: имя файла без «.gesave», свежайший первым.
-    /// Нет каталога saves/ — пусто.
-    pub fn list_save_slots() -> Vec<String> {
+    /// Список слотов с датами, свежайший первым. Нет каталога saves/ — пусто.
+    pub fn list_save_infos() -> Vec<SaveSlotInfo> {
         let Ok(entries) = std::fs::read_dir("saves") else {
             return Vec::new();
         };
@@ -458,7 +466,19 @@ impl World {
             })
             .collect();
         slots.sort_by(|a, b| b.0.cmp(&a.0));
-        slots.into_iter().map(|(_, s)| s).collect()
+        slots
+            .into_iter()
+            .map(|(mtime, slot)| SaveSlotInfo {
+                slot,
+                date: crate::content_browser::mtime_text(Some(mtime)),
+            })
+            .collect()
+    }
+
+    /// Список слотов сейва: имя файла без «.gesave», свежайший первым.
+    /// Нет каталога saves/ — пусто.
+    pub fn list_save_slots() -> Vec<String> {
+        Self::list_save_infos().into_iter().map(|i| i.slot).collect()
     }
 
     /// Свежайший сейв (по mtime) — «Продолжить» плеера.

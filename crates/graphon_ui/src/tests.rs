@@ -2251,6 +2251,86 @@ elements:
     );
 }
 
+/// Меню LOAD: Change от Dropdown несёт index выбранного пункта (обратный
+/// маппинг «Перечислить сейвы» → пин «слот» ноды «Загрузить игру»);
+/// set_dropdown_options меняет пункты целиком и зажимает selected.
+#[test]
+fn dropdown_change_carries_index_and_set_options() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: dd
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 300, 126] }
+    components:
+      - dropdown: { options: ["Меч", "Лук", "Посох"], row_height: 26.0 }
+  - name: below
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 300, 200, 332] }
+    components:
+      - button: { text: "B" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Мышь: открыть, выбрать второй пункт — index 1.
+    rt.on_mouse_move(150.0, 110.0);
+    rt.on_mouse_button(0, true, 150.0, 110.0);
+    rt.on_mouse_button(0, false, 150.0, 110.0);
+    rt.take_events();
+    rt.on_mouse_move(150.0, 165.0);
+    rt.on_mouse_button(0, true, 150.0, 165.0);
+    rt.on_mouse_button(0, false, 150.0, 165.0);
+    let ev = rt.take_events();
+    let ch = ev
+        .iter()
+        .find(|e| e.kind == UiEventKind::Change)
+        .expect("Change после выбора");
+    assert_eq!(ch.value.as_deref(), Some("Лук"));
+    assert_eq!(ch.index, Some(1), "index выбранного пункта");
+    // Клавиатура: Tab-фокус на dd, стрелка вниз — index 2.
+    rt.on_key(UiNavKey::Tab);
+    rt.on_key(UiNavKey::ArrowDown);
+    let ev = rt.take_events();
+    let ch = ev
+        .iter()
+        .find(|e| e.kind == UiEventKind::Change)
+        .expect("Change после стрелки");
+    assert_eq!(ch.value.as_deref(), Some("Посох"));
+    assert_eq!(ch.index, Some(2));
+    // Замена пунктов: selected (2) зажат к новому последнему (1).
+    rt.set_dropdown_options(
+        "dd",
+        vec![
+            "a — 01.01.2026 00:00".to_string(),
+            "b — 02.01.2026 00:00".to_string(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        rt.get_property("dd.dropdown.selected").unwrap(),
+        UiValue::F32(1.0),
+        "selected зажат после замены пунктов"
+    );
+    // Пункты реально новые: открыть, клик по первой строке → value/index.
+    rt.on_mouse_move(150.0, 110.0);
+    rt.on_mouse_button(0, true, 150.0, 110.0);
+    rt.on_mouse_button(0, false, 150.0, 110.0);
+    rt.take_events();
+    rt.on_mouse_move(150.0, 139.0);
+    rt.on_mouse_button(0, true, 150.0, 139.0);
+    rt.on_mouse_button(0, false, 150.0, 139.0);
+    let ev = rt.take_events();
+    let ch = ev
+        .iter()
+        .find(|e| e.kind == UiEventKind::Change)
+        .expect("Change по новому списку");
+    assert_eq!(ch.value.as_deref(), Some("a — 01.01.2026 00:00"));
+    assert_eq!(ch.index, Some(0));
+    // Ошибки: нет элемента / нет dropdown в элементе.
+    assert!(rt.set_dropdown_options("nope", vec![]).is_err());
+    assert!(rt.set_dropdown_options("below", vec![]).is_err());
+}
+
 #[test]
 fn text_input_dropdown_serde_and_property_paths() {
     let src = r#"

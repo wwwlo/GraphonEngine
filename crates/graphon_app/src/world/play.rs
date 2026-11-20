@@ -1756,6 +1756,11 @@ impl World {
                 if let Some(v) = ev.value {
                     data.insert("value".to_string(), crate::behavior_graph::BgValue::Str(v));
                 }
+                // Dropdown: индекс выбранного пункта (меню LOAD — обратный
+                // маппинг в «Перечислить сейвы» → «Загрузить игру»).
+                if let Some(i) = ev.index {
+                    data.insert("index".to_string(), crate::behavior_graph::BgValue::F32(i as f32));
+                }
                 bg_events.push(crate::behavior_graph::BgEvent {
                     name: name.to_string(),
                     sender: 0,

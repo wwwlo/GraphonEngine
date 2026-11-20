@@ -6,8 +6,9 @@
 //! «При событии» по имени (фильтр), адрес — target сущности канваса.
 
 use graphon_behavior::{
-    data_in, data_out, exec_port, BgNode, BgNodeCategory, BgNodeDef, BgParamDefault, BgParamSpec,
-    BgParamType, BgPort, BgType, BgValue, EvalCx, ExecCx,
+    data_in, data_out, exec_port, BgEvent, BgFrame, BgNode, BgNodeCategory, BgNodeDef,
+    BgParamDefault, BgParamSpec, BgParamType, BgPort, BgRuntime, BgType, BgValue, EvalCx, ExecCx,
+    EV_UI_CHANGE,
 };
 
 pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
@@ -16,11 +17,13 @@ pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
         std::sync::Arc::new(UiSetNumber),
         std::sync::Arc::new(UiSetVisible),
         std::sync::Arc::new(UiSetColor),
+        std::sync::Arc::new(UiSetDropdownOptions),
         std::sync::Arc::new(UiGetText),
         std::sync::Arc::new(UiGetNumber),
         std::sync::Arc::new(UiGetBool),
         std::sync::Arc::new(UiPlayAnim),
         std::sync::Arc::new(UiStopAnim),
+        std::sync::Arc::new(OnUiChange),
     ]
 }
 
@@ -33,6 +36,7 @@ const SET_BOOL_PORTS: &[BgPort] = &[exec_port("пуск"), data_in("значен
 const SET_COLOR_PORTS: &[BgPort] =
     &[exec_port("пуск"), data_in("значение", BgValue::Vec3([1.0, 1.0, 1.0]))];
 const SET_OUT: &[BgPort] = &[exec_port("далее")];
+const ONE_IN: &[BgPort] = &[exec_port("пуск")];
 const GET_PORTS: &[BgPort] = &[];
 const GET_TEXT_OUT: &[BgPort] = &[data_out("текст", BgType::Str)];
 const GET_NUM_OUT: &[BgPort] = &[data_out("число", BgType::F32)];
@@ -173,6 +177,55 @@ impl BgNodeDef for UiSetColor {
         let path = node.param_str_or("path", "panel.color");
         if let Err(e) = cx.host.ui_set_property(cx.self_id, &path, BgValue::Vec3(value)) {
             log::warn!("ui-set-color «{path}»: {e}");
+        }
+        cx.next();
+    }
+}
+
+/// Заполнить пунктами выпадающий список (меню LOAD): берёт слоты хоста
+/// («Перечислить сейвы») и ставит Dropdown'у элемент-путь `path` пункты
+/// «слот — дата». Выбранное читается событием ui-change (data.value —
+/// подпись, data.index — индекс для обратного маппинга в «Перечислить
+/// сейвы» → пин «слот» ноды «Загрузить игру»). Типа «список» в BgValue нет —
+/// узкая композиция осознанна (общий list-тип — отдельная работа).
+pub struct UiSetDropdownOptions;
+
+impl BgNodeDef for UiSetDropdownOptions {
+    fn kind_id(&self) -> &'static str {
+        "ui-set-dropdown-options"
+    }
+    fn title(&self) -> &'static str {
+        "UI: пункты списка"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "path",
+            BgParamType::Str,
+            BgParamDefault::Str("dropdown"),
+        )
+        .with_label("путь")
+        .with_hint("имя элемента с dropdown")];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let path = node.param_str_or("path", "dropdown");
+        let options: Vec<String> = cx
+            .host
+            .save_slots()
+            .into_iter()
+            .map(|(slot, date)| format!("{slot} — {date}"))
+            .collect();
+        if let Err(e) = cx.host.ui_set_dropdown_options(cx.self_id, &path, options) {
+            log::warn!("ui-set-dropdown-options «{path}»: {e}");
         }
         cx.next();
     }
@@ -339,5 +392,89 @@ impl BgNodeDef for UiStopAnim {
         let name = node.param_str_or("anim", "fade_in");
         cx.host.ui_stop_anim(cx.self_id, &name);
         cx.next();
+    }
+}
+
+/// Поймать изменение виджета (событие шины EV_UI_CHANGE: выбор пункта
+/// Dropdown, коммит TextInput, тогл CheckBox, конец drag Slider).
+/// Фильтр — имя элемента (пусто — любой). Выходы: значение (текст пункта/
+/// строка ввода), индекс (только Dropdown — пункт списка, меню LOAD:
+/// «Перечислить сейвы» → пин «слот» ноды «Загрузить игру»), путь (имя
+/// элемента-источника). Generic-нода «При событии» этого не умеет: её
+/// payload-пины читают фиксированные ключи («f32»/«flag»/…), а UI-шина
+/// кладёт «value»/«index».
+pub struct OnUiChange;
+
+const ON_UI_CHANGE_OUT: &[BgPort] = &[
+    exec_port("далее"),
+    data_out("значение", BgType::Str),
+    data_out("индекс", BgType::F32),
+    data_out("путь", BgType::Str),
+];
+
+impl BgNodeDef for OnUiChange {
+    fn kind_id(&self) -> &'static str {
+        "on-ui-change"
+    }
+    fn title(&self) -> &'static str {
+        "UI: при изменении"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &BgFrame,
+        _self_id: u64,
+        rt: &mut BgRuntime,
+    ) -> bool {
+        let element = node.param_str("element");
+        for ev in frame.events {
+            if ev.name != EV_UI_CHANGE {
+                continue;
+            }
+            // Путь в data — имя элемента без префикса канваса (маршрутизация
+            // в play.rs срезала «#<id>/» и положила его в target).
+            if !element.is_empty() && element != ev.str_of("path") {
+                continue;
+            }
+            rt.payload_set(node.id, ev.clone());
+            return true;
+        }
+        false
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        ON_UI_CHANGE_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "element",
+            BgParamType::Str,
+            BgParamDefault::Str(""),
+        )
+        .with_label("элемент")
+        .with_hint("имя виджета (пусто — любой)")];
+        P
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        // Порт 0 — exec «далее» (data-значения не имеет).
+        let Some(d) = cx.payload::<BgEvent>() else {
+            return Some(match port {
+                2 => BgValue::F32(0.0),
+                _ => BgValue::Str(String::new()),
+            });
+        };
+        Some(match port {
+            1 => BgValue::Str(d.str_of("value").to_string()),
+            2 => BgValue::F32(d.f32_of("index")),
+            _ => BgValue::Str(d.str_of("path").to_string()),
+        })
     }
 }

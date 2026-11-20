@@ -6785,3 +6785,154 @@ elements:
         );
     }
 }
+
+/// Меню LOAD сквозняком: «UI: пункты списка» наполняет Dropdown слотами
+/// сейвов («слот — дата», свежайший первым); выбор пункта шлёт в граф
+/// EV_UI_CHANGE — «UI: при изменении» даёт значение, «Перечислить сейвы»
+/// по индексу маппит выбор обратно в слот (пин «слот» «Загрузить игру» —
+/// см. load_game_node_slot_pin_overrides_param в core-тестах).
+#[test]
+fn load_menu_pipeline_saves_to_dropdown_and_selection_back() {
+    // saves/ пишем во временный CWD под общим замком (cwd-тесты параллельны).
+    let _lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let prev = std::env::current_dir().unwrap();
+    let tmp = std::env::temp_dir().join(format!("graphon_load_menu_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::env::set_current_dir(&tmp).unwrap();
+    struct CwdGuard(std::path::PathBuf);
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let _cwd = CwdGuard(prev);
+    // Содержимое не читается — только имя и mtime; «новый» свежее.
+    std::fs::create_dir_all("saves").unwrap();
+    std::fs::write(World::save_slot_path("старый"), b"version: 1\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(World::save_slot_path("новый"), b"version: 1\n").unwrap();
+
+    let gui = r#"
+version: 1
+elements:
+  - name: dd
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 300, 26] }
+    components:
+      - dropdown: { options: ["пусто"], row_height: 26.0 }
+  - name: sel_label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 60, 400, 90] }
+    components:
+      - text: { value: "до" }
+  - name: slot_label
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 100, 400, 130] }
+    components:
+      - text: { value: "до" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/load_menu.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+    });
+    world.apply_ui_source_str("ui/load_menu.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("меню LOAD");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-start".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-dropdown-options".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("dd".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 3,
+            pos: [0.0, 120.0],
+            kind: "on-ui-change".into(),
+            params: std::collections::BTreeMap::from([(
+                "element".to_string(),
+                BgParamValue::Str("dd".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 4,
+            pos: [160.0, 120.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("sel_label.text.value".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 5,
+            pos: [320.0, 120.0],
+            kind: "list-saves".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+        BgNode {
+            id: 6,
+            pos: [480.0, 120.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("slot_label.text.value".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![
+        e(1, 0, 2, 0),
+        e(3, 0, 4, 0),
+        e(3, 1, 4, 1),
+        e(3, 0, 6, 0),
+        e(3, 2, 5, 0),
+        e(5, 0, 6, 1),
+    ];
+    attach_graph(&mut world, obj_id, &g);
+
+    let read = |world: &World, path: &str| -> String {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        match rt.get_property(&format!("#{obj_id}/{path}")) {
+            Ok(graphon_ui::UiValue::Str(v)) => v,
+            other => panic!("{path}: {other:?}"),
+        }
+    };
+
+    // Первый тик: on-start наполнил список.
+    world.play_bg_tick(1.0 / 60.0);
+    // Выбор первого пункта открытого списка: клик открыть, клик по строке 0.
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(10.0, 10.0);
+        rt.on_mouse_button(0, true, 10.0, 10.0);
+        rt.on_mouse_button(0, false, 10.0, 10.0);
+        rt.on_mouse_move(10.0, 39.0);
+        rt.on_mouse_button(0, true, 10.0, 39.0);
+        rt.on_mouse_button(0, false, 10.0, 39.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+
+    let sel = read(&world, "sel_label.text.value");
+    assert!(
+        sel.starts_with("новый — "),
+        "пункт «слот — дата», свежайший первым: {sel:?}"
+    );
+    assert_eq!(
+        read(&world, "slot_label.text.value"),
+        "новый".to_string(),
+        "индекс выбора → «Перечислить сейвы» → слот"
+    );
+}

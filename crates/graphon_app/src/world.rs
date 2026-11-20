@@ -1906,6 +1906,25 @@ impl crate::behavior_graph::BgHost for World {
         rt.set_property(path, value)
     }
 
+    /// Нода «UI: пункты списка»: маршрутизация — как в ui_set_property
+    /// (канвас сущности префиксом `#<id>/`).
+    fn ui_set_dropdown_options(
+        &mut self,
+        entity: u64,
+        path: &str,
+        options: Vec<String>,
+    ) -> Result<(), String> {
+        if (entity != 0) && self.canvas_of(entity).is_some() {
+            let full_path = format!("#{entity}/{path}");
+            let mut ui = self.ui.borrow_mut();
+            let rt = ui.as_mut().ok_or("UI-документ не загружен")?;
+            return rt.set_dropdown_options(&full_path, options);
+        }
+        let mut ui = self.ui.borrow_mut();
+        let rt = ui.as_mut().ok_or("UI-документ не загружен")?;
+        rt.set_dropdown_options(path, options)
+    }
+
     fn ui_get_property(&self, entity: u64, path: &str) -> Option<crate::behavior_graph::BgValue> {
         let read = |rt: &graphon_ui::UiRuntime, path: &str| match rt.get_property(path) {
             Ok(graphon_ui::UiValue::F32(v)) => Some(crate::behavior_graph::BgValue::F32(v)),
@@ -2397,6 +2416,14 @@ impl crate::behavior_graph::BgHost for World {
     /// Сейвы (Э2): нода «Загрузить игру» — последний запрос тика выигрывает.
     fn load_game_request(&mut self, slot: &str) {
         self.load_request = Some(slot.to_string());
+    }
+
+    /// Сейвы: нода «Перечислить сейвы» — слоты с датами, свежайший первым.
+    fn save_slots(&self) -> Vec<(String, String)> {
+        Self::list_save_infos()
+            .into_iter()
+            .map(|i| (i.slot, i.date))
+            .collect()
     }
 
     /// Сцены (Б6): нода «Загрузить сцену» — последний запрос тика
