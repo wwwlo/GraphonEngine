@@ -296,6 +296,50 @@ elements:
 }
 
 #[test]
+fn elements_in_rect_marquee() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: root
+    transform: { anchor_min: [0, 0], anchor_max: [1, 1], offsets: [0, 0, 0, 0] }
+    components:
+      - panel: {}
+  - name: a
+    parent: root
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 160, 140] }
+    components:
+      - panel: {}
+  - name: b
+    parent: root
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [200, 100, 300, 140] }
+    components:
+      - panel: {}
+  - name: hidden_el
+    parent: root
+    visible: false
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [110, 110, 150, 130] }
+    components:
+      - panel: {}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    // Рамка вокруг a: b частично снаружи — не берём; root больше рамки — не берём.
+    let names = rt.elements_in_rect(UiRect { x: 90.0, y: 90.0, w: 90.0, h: 60.0 });
+    assert_eq!(names, vec!["a".to_string()]);
+    // Рамка на всё вьюпорт: root целиком не влезает, точно влезают a и b.
+    let names = rt.elements_in_rect(UiRect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 });
+    assert!(names.contains(&"a".to_string()) && names.contains(&"b".to_string()));
+    assert!(!names.contains(&"root".to_string()));
+    assert!(!names.contains(&"hidden_el".to_string()));
+    // Вырожденная рамка (просто клик) — ничего.
+    assert!(rt
+        .elements_in_rect(UiRect { x: 120.0, y: 120.0, w: 0.0, h: 0.0 })
+        .is_empty());
+}
+
+#[test]
 fn click_respects_clip_rect() {
     let doc: UiDocument = serde_yaml_ng::from_str(
         r#"

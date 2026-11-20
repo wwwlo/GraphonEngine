@@ -215,6 +215,31 @@ impl UiRuntime {
         None
     }
 
+    /// Элементы, целиком лежащие в прямоугольнике (дизайн-координаты) —
+    /// rubber-band выделение дизайнера. Скрытые пропускаются; порядок —
+    /// как в документе (корневые раньше потомков).
+    pub fn elements_in_rect(&mut self, rect: UiRect) -> Vec<String> {
+        self.ensure_layout();
+        let Some(laid) = self.laid.as_ref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for i in 0..self.doc.elements.len() {
+            if !self.doc.elements[i].visible {
+                continue;
+            }
+            let r = laid.rects[i].rect;
+            if r.x >= rect.x
+                && r.y >= rect.y
+                && r.x + r.w <= rect.x + rect.w
+                && r.y + r.h <= rect.y + rect.h
+            {
+                out.push(self.doc.elements[i].name.clone());
+            }
+        }
+        out
+    }
+
     pub fn fonts_mut(&mut self) -> &mut CosmicFonts {
         &mut self.fonts
     }

@@ -65,6 +65,8 @@ pub struct PanelState {
     pub mmb_last: Option<egui::Pos2>,
     /// Драг перемещения выделенных элементов (дизайн-координаты).
     drag: Option<DragState>,
+    /// Rubber-band выделение: [старт, текущая] в дизайн-координатах.
+    marquee: Option<[egui::Pos2; 2]>,
     /// Драг в дереве (имя тащимого элемента) → репарент по отпусканию.
     tree_drag: Option<String>,
     /// Превью нажатия кнопок на канвасе (прошлое состояние ЛКМ).
@@ -118,6 +120,45 @@ impl ResizeHandle {
             ResizeHandle::TopRight | ResizeHandle::BottomLeft => egui::CursorIcon::ResizeNorthEast,
         }
     }
+
+    /// Ручка тянет левый край (масштаб от правого края bounds).
+    fn pulls_left(self) -> bool {
+        matches!(
+            self,
+            ResizeHandle::Left | ResizeHandle::TopLeft | ResizeHandle::BottomLeft
+        )
+    }
+    /// Ручка тянет правый край.
+    fn pulls_right(self) -> bool {
+        matches!(
+            self,
+            ResizeHandle::Right | ResizeHandle::TopRight | ResizeHandle::BottomRight
+        )
+    }
+    /// Ручка тянет верхний край.
+    fn pulls_top(self) -> bool {
+        matches!(
+            self,
+            ResizeHandle::Top | ResizeHandle::TopLeft | ResizeHandle::TopRight
+        )
+    }
+    /// Ручка тянет нижний край.
+    fn pulls_bottom(self) -> bool {
+        matches!(
+            self,
+            ResizeHandle::Bottom | ResizeHandle::BottomLeft | ResizeHandle::BottomRight
+        )
+    }
+}
+
+/// Угол anchor-box: драг двигает пару anchors этого угла, визуальный
+/// rect элемента удерживается (как в Unity при драге якорей).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AnchorCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 /// Новые offsets элемента при ресайзе ручкой от стартовых offsets и
@@ -181,15 +222,209 @@ fn handle_at(rect: egui::Rect, p: egui::Pos2) -> Option<ResizeHandle> {
         .map(|(h, _)| h)
 }
 
+/// Экранный rect единичного выделения (хит-тест ручек/курсоров).
+fn sel_rect_screen(panel: &mut PanelState) -> Option<egui::Rect> {
+    let name = panel.single_sel()?;
+    panel.runtime.as_mut().and_then(|rt| {
+        rt.doc().find(&name).and_then(|i| {
+            rt.layout_rect(i).map(|r| {
+                egui::Rect::from_min_max(
+                    panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom),
+                    panel.origin
+                        + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom),
+                )
+            })
+        })
+    })
+}
+
+/// 4 угла anchor-box единичного выделения (экранные координаты).
+fn anchor_corners_screen(panel: &mut PanelState) -> Option<[(AnchorCorner, egui::Pos2); 4]> {
+    let name = panel.single_sel()?;
+    let rt = panel.runtime.as_mut()?;
+    let idx = rt.doc().find(&name)?;
+    let t = rt.doc().elements[idx].transform;
+    let parent = rt.doc().elements[idx]
+        .parent
+        .as_deref()
+        .and_then(|p| rt.doc().find(p))
+        .and_then(|pi| rt.layout_rect(pi))
+        .unwrap_or(graphon_ui::UiRect {
+            x: 0.0,
+            y: 0.0,
+            w: panel.resolution[0],
+            h: panel.resolution[1],
+        });
+    let at = |fx: f32, fy: f32| {
+        panel.origin
+            + egui::vec2(
+                (parent.x + parent.w * fx) * panel.zoom,
+                (parent.y + parent.h * fy) * panel.zoom,
+            )
+    };
+    Some([
+        (AnchorCorner::TopLeft, at(t.anchor_min[0], t.anchor_min[1])),
+        (AnchorCorner::TopRight, at(t.anchor_max[0], t.anchor_min[1])),
+        (AnchorCorner::BottomLeft, at(t.anchor_min[0], t.anchor_max[1])),
+        (AnchorCorner::BottomRight, at(t.anchor_max[0], t.anchor_max[1])),
+    ])
+}
+
+/// Угол anchor-box под точкой (хит-тест ручек якоря).
+fn anchor_handle_at(panel: &mut PanelState, p: egui::Pos2) -> Option<AnchorCorner> {
+    anchor_corners_screen(panel)?
+        .into_iter()
+        .find(|(_, c)| {
+            egui::Rect::from_center_size(*c, egui::vec2(HANDLE_PX, HANDLE_PX))
+                .expand(2.0)
+                .contains(p)
+        })
+        .map(|(c, _)| c)
+}
+
+/// Per-item геометрия мультивыделения (rect/parent/anchors, дизайн-px) +
+/// bounds выделения. None — нет рантайма, выделение не полное.
+fn sel_group_start(panel: &mut PanelState) -> Option<GroupDragStart> {
+    let sel = panel.selected.clone();
+    if sel.len() < 2 {
+        return None;
+    }
+    let rt = panel.runtime.as_mut()?;
+    let mut items = Vec::new();
+    let mut b: Option<[f32; 4]> = None; // x0, y0, x1, y1
+    for name in &sel {
+        let idx = rt.doc().find(name)?;
+        let r = rt.layout_rect(idx)?;
+        let parent = rt.doc().elements[idx]
+            .parent
+            .as_deref()
+            .and_then(|p| rt.doc().find(p))
+            .and_then(|pi| rt.layout_rect(pi))
+            .unwrap_or(graphon_ui::UiRect {
+                x: 0.0,
+                y: 0.0,
+                w: panel.resolution[0],
+                h: panel.resolution[1],
+            });
+        let t = rt.doc().elements[idx].transform;
+        items.push(GroupItemStart {
+            name: name.clone(),
+            rect: [r.x, r.y, r.w, r.h],
+            parent: [parent.x, parent.y, parent.w, parent.h],
+            anchor_min: t.anchor_min,
+            anchor_max: t.anchor_max,
+        });
+        let er = [r.x, r.y, r.x + r.w, r.y + r.h];
+        b = Some(match b {
+            None => er,
+            Some(g) => [
+                g[0].min(er[0]),
+                g[1].min(er[1]),
+                g[2].max(er[2]),
+                g[3].max(er[3]),
+            ],
+        });
+    }
+    let b = b?;
+    Some(GroupDragStart {
+        bounds: [b[0], b[1], b[2] - b[0], b[3] - b[1]],
+        items,
+    })
+}
+
+/// Экранный bounds мультивыделения (хит-тест групповых ручек).
+fn group_bounds_screen(panel: &mut PanelState) -> Option<egui::Rect> {
+    let g = sel_group_start(panel)?;
+    Some(egui::Rect::from_min_size(
+        panel.origin + egui::vec2(g.bounds[0] * panel.zoom, g.bounds[1] * panel.zoom),
+        egui::vec2(g.bounds[2] * panel.zoom, g.bounds[3] * panel.zoom),
+    ))
+}
+
+/// Данные Anchor-драга для выделенного (дизайн-px).
+fn anchor_drag_start(panel: &mut PanelState, corner: AnchorCorner) -> Option<AnchorDragStart> {
+    let name = panel.single_sel()?;
+    let rt = panel.runtime.as_mut()?;
+    let idx = rt.doc().find(&name)?;
+    let r = rt.layout_rect(idx)?;
+    let parent = rt.doc().elements[idx]
+        .parent
+        .as_deref()
+        .and_then(|p| rt.doc().find(p))
+        .and_then(|pi| rt.layout_rect(pi))
+        .unwrap_or(graphon_ui::UiRect {
+            x: 0.0,
+            y: 0.0,
+            w: panel.resolution[0],
+            h: panel.resolution[1],
+        });
+    let t = rt.doc().elements[idx].transform;
+    Some(AnchorDragStart {
+        corner,
+        name,
+        rect: [r.x, r.y, r.w, r.h],
+        parent: [parent.x, parent.y, parent.w, parent.h],
+        anchor_min: t.anchor_min,
+        anchor_max: t.anchor_max,
+    })
+}
+
 struct DragState {
     /// Точка захвата в дизайн-координатах.
     start: egui::Pos2,
-    /// Оффсеты выделенных на момент захвата (имя → offsets).
+    /// Оффсеты выделенных на момент захвата (Move/Resize).
     start_offsets: Vec<(String, [f32; 4])>,
     /// Был ли сдвиг (отличие от простого клика).
     moved: bool,
-    /// Ресайз ручкой (Some) или перемещение (None).
-    handle: Option<ResizeHandle>,
+    mode: DragMode,
+    /// Данные GroupResize (bounds + per-item геометрия на момент захвата).
+    group: Option<GroupDragStart>,
+    /// Данные Anchor (rect/parent/anchors на момент захвата).
+    anchor: Option<AnchorDragStart>,
+}
+
+/// Режим драга канваса.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DragMode {
+    /// Перемещение выделенных.
+    Move,
+    /// Ресайз ручкой (единичное выделение).
+    Resize(ResizeHandle),
+    /// Ресайз bounds мультивыделения (масштаб от противоположного края).
+    GroupResize(ResizeHandle),
+    /// Драг угла anchor-box (визуальный rect удерживается).
+    Anchor(AnchorCorner),
+}
+
+/// Захват группового ресайза.
+struct GroupDragStart {
+    /// Bounds выделения на момент захвата (дизайн-px: x, y, w, h).
+    bounds: [f32; 4],
+    items: Vec<GroupItemStart>,
+}
+
+struct GroupItemStart {
+    name: String,
+    /// Визуальный rect (дизайн-px: x, y, w, h).
+    rect: [f32; 4],
+    /// Rect родителя (дизайн-px) — для пересчёта offsets.
+    parent: [f32; 4],
+    anchor_min: [f32; 2],
+    anchor_max: [f32; 2],
+}
+
+/// Захват anchor-драга.
+struct AnchorDragStart {
+    corner: AnchorCorner,
+    /// Имя элемента (взято при захвате — драг не может пережить смену
+    /// единичного выделения).
+    name: String,
+    /// Визуальный rect элемента (дизайн-px) — удерживается.
+    rect: [f32; 4],
+    /// Rect родителя (дизайн-px).
+    parent: [f32; 4],
+    anchor_min: [f32; 2],
+    anchor_max: [f32; 2],
 }
 
 impl Default for PanelState {
@@ -205,6 +440,7 @@ impl Default for PanelState {
             mmb_down: false,
             mmb_last: None,
             drag: None,
+            marquee: None,
             tree_drag: None,
             last_primary_down: false,
             gpu_req: None,
@@ -550,6 +786,10 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
         }
     });
     ui.separator();
+    // Палитра — вертикальная панель слева: высоту дока/окна и правую
+    // колонку не трогаем (стражи хвоста колонки держат компоновку),
+    // канвас отдаёт ~96 px ширины.
+    *changed |= palette_ui(ui, panel);
 
     // Правая колонка — Panel (не ScrollArea в horizontal — ловушка №1
     // egui-layout-guard): честно оставляет канвасу полную высоту.
@@ -578,6 +818,51 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
 
     // Канвас — остаток.
     canvas_ui(ui, panel, changed);
+}
+
+/// Палитра виджетов (2v): вертикальная панель слева от канваса.
+/// Drag&Drop на канвас ставит элемент в точку отпускания; клик — в центр
+/// видимой области канваса. Родитель — как у add_element (выделение →
+/// первый canvas). Панель — слева, чтобы не съедать высоту правой колонки.
+fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
+    let mut clicked: Option<KindTemplate> = None;
+    egui::Panel::left("ui_palette_bar")
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .exact_size(96.0)
+        .show(ui, |ui| {
+            ui.separator();
+            ui.weak("Виджеты");
+            ui.add_space(2.0);
+            for tpl in KindTemplate::ALL {
+                let resp = ui.dnd_drag_source(
+                    egui::Id::new(("ui_palette_item", tpl)),
+                    tpl,
+                    |ui| ui.small_button(tpl.label()),
+                );
+                if resp.inner.clicked() {
+                    clicked = Some(tpl);
+                }
+            }
+        });
+    if let Some(tpl) = clicked {
+        // Центр видимой области канваса в дизайн-координатах (пока
+        // канвас не лейаутился — центр референс-разрешения).
+        let center = panel
+            .canvas_rect
+            .filter(|_| panel.zoom > 0.0)
+            .map(|r| {
+                let c = r.center();
+                egui::pos2(
+                    (c.x - panel.origin.x) / panel.zoom,
+                    (c.y - panel.origin.y) / panel.zoom,
+                )
+            })
+            .unwrap_or(egui::pos2(panel.resolution[0] * 0.5, panel.resolution[1] * 0.5));
+        add_element(panel, None, tpl, Some([center.x, center.y]));
+        return true;
+    }
+    false
 }
 
 /// Дерево элементов (корни → дети по parent). Выделение, контекстное меню,
@@ -625,15 +910,15 @@ fn tree_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("＋ Панель").clicked() {
-            add_element(panel, None, KindTemplate::Panel);
+            add_element(panel, None, KindTemplate::Panel, None);
             changed = true;
         }
         if ui.small_button("＋ Текст").clicked() {
-            add_element(panel, None, KindTemplate::Text);
+            add_element(panel, None, KindTemplate::Text, None);
             changed = true;
         }
         if ui.small_button("＋ Кнопка").clicked() {
-            add_element(panel, None, KindTemplate::Button);
+            add_element(panel, None, KindTemplate::Button, None);
             changed = true;
         }
     });
@@ -694,7 +979,7 @@ fn tree_node(
                 ("Список", KindTemplate::List),
             ] {
                 if ui.button(label).clicked() {
-                    add_element(panel, Some(&name), tpl);
+                    add_element(panel, Some(&name), tpl, None);
                     *changed = true;
                     ui.close();
                 }
@@ -742,6 +1027,9 @@ fn tree_node(
     }
 }
 
+/// Шаблон виджета палитры/контекст-меню. Payload D&D палитры на канвас
+/// (egui dnd требует Any + Send + Sync — enum удовлетворяет).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum KindTemplate {
     Panel,
     Text,
@@ -754,6 +1042,40 @@ enum KindTemplate {
     Tabs,
     Input,
     List,
+}
+
+impl KindTemplate {
+    /// Все шаблоны — порядок палитры (11 вариантов match add_element).
+    const ALL: [KindTemplate; 11] = [
+        KindTemplate::Panel,
+        KindTemplate::Text,
+        KindTemplate::Button,
+        KindTemplate::Progress,
+        KindTemplate::Container,
+        KindTemplate::Clip,
+        KindTemplate::Scroll,
+        KindTemplate::Radio,
+        KindTemplate::Tabs,
+        KindTemplate::Input,
+        KindTemplate::List,
+    ];
+
+    /// Подпись в палитре.
+    fn label(self) -> &'static str {
+        match self {
+            KindTemplate::Panel => "Панель",
+            KindTemplate::Text => "Текст",
+            KindTemplate::Button => "Кнопка",
+            KindTemplate::Progress => "Прогресс",
+            KindTemplate::Container => "Контейнер",
+            KindTemplate::Clip => "Обрезка",
+            KindTemplate::Scroll => "Скролл",
+            KindTemplate::Radio => "Радио",
+            KindTemplate::Tabs => "Вкладки",
+            KindTemplate::Input => "Поле ввода",
+            KindTemplate::List => "Список",
+        }
+    }
 }
 
 /// Дублировать выделенные (Ctrl+D): топовые элементы выделения (чей
@@ -789,7 +1111,8 @@ fn duplicate_selected(panel: &mut PanelState) -> bool {
 }
 
 /// Добавить элемент шаблона; родитель — единственное выделение (иначе корень).
-fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate) {
+/// `pos` — центр в дизайн-координатах (drop палитры); None — [0,0] шаблона.
+fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate, pos: Option<[f32; 2]>) {
     if panel.runtime.is_none() {
         return;
     }
@@ -893,10 +1216,16 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate) 
     };
     let name = rt.doc_mut().add_element(parent.as_deref(), base);
     let idx = rt.doc().find(&name).expect("только добавлен");
-    rt.doc_mut().elements[idx].transform = graphon_ui::Transform2D {
+    let mut tr = graphon_ui::Transform2D {
         offsets: size,
         ..Default::default()
     };
+    if let Some([cx, cy]) = pos {
+        let w = size[2] - size[0];
+        let h = size[3] - size[1];
+        tr.offsets = [cx - w * 0.5, cy - h * 0.5, cx + w * 0.5, cy + h * 0.5];
+    }
+    rt.doc_mut().elements[idx].transform = tr;
     rt.doc_mut().elements[idx].components = comps;
     rt.invalidate();
     panel.selected = vec![name];
@@ -1319,6 +1648,21 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
 
     draw_gizmos(ui, panel, canvas_rect);
+    // Rubber-band рамка (поверх гизмо).
+    if let Some(m) = panel.marquee {
+        let rect = egui::Rect::from_two_pos(
+            panel.origin + m[0].to_vec2() * panel.zoom,
+            panel.origin + m[1].to_vec2() * panel.zoom,
+        );
+        let painter = ui.painter().with_clip_rect(canvas_rect);
+        painter.rect_filled(rect, 0.0, crate::theme::ACCENT.gamma_multiply(0.12));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, crate::theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     // Клик-выделение и драг перемещения.
     let resp = ui.interact(canvas_rect, ui.make_persistent_id("ui_canvas"), egui::Sense::click_and_drag());
@@ -1331,27 +1675,37 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     {
         *changed |= duplicate_selected(panel);
     }
+    // Захват origin/zoom по значению: замыкание не должно заимствовать
+    // panel (дальше уходим в &mut — E0502, ловушка из памяти проекта).
+    let (origin, zoom) = (panel.origin, panel.zoom);
     let design_pos = |p: egui::Pos2| {
-        egui::pos2((p.x - panel.origin.x) / panel.zoom, (p.y - panel.origin.y) / panel.zoom)
+        egui::pos2((p.x - origin.x) / zoom, (p.y - origin.y) / zoom)
     };
-    // Курсор ресайза над ручкой гизмо (единичное выделение).
+    // Drop палитры: виджет в точку отпускания (дизайн-координаты).
+    if let Some(tpl) = resp.dnd_release_payload::<KindTemplate>() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let d = design_pos(p);
+            add_element(panel, None, *tpl, Some([d.x, d.y]));
+            *changed = true;
+        }
+    }
+    // Курсоры ручек: единичное выделение — ресайз/anchor, мульти — группа.
     if resp.hovered() || resp.dragged() {
-        if let (Some(p), 1) = (resp.interact_pointer_pos(), panel.selected.len()) {
-            let rect = {
-                let name = &panel.selected[0];
-                panel.runtime.as_mut().and_then(|rt| {
-                    rt.doc().find(name).and_then(|i| {
-                        rt.layout_rect(i).map(|r| {
-                            let tl = panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom);
-                            let br = panel.origin
-                                + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom);
-                            egui::Rect::from_min_max(tl, br)
-                        })
-                    })
-                })
+        if let Some(p) = resp.interact_pointer_pos() {
+            let icon = if panel.selected.len() == 1 {
+                sel_rect_screen(panel)
+                    .and_then(|r| handle_at(r, p))
+                    .map(|h| h.cursor())
+                    .or_else(|| anchor_handle_at(panel, p).map(|_| egui::CursorIcon::Crosshair))
+            } else if panel.selected.len() > 1 {
+                group_bounds_screen(panel)
+                    .and_then(|r| handle_at(r, p))
+                    .map(|h| h.cursor())
+            } else {
+                None
             };
-            if let Some(h) = rect.and_then(|r| handle_at(r, p)) {
-                ui.ctx().set_cursor_icon(h.cursor());
+            if let Some(icon) = icon {
+                ui.ctx().set_cursor_icon(icon);
             }
         }
     }
@@ -1382,45 +1736,58 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             }
         }
     }
-    // Драг: ресайз ручкой (единичное выделение) или перемещение выделенных.
+    // Драг: ручки (ресайз/anchor/группа), перемещение выделенных, marquee.
     if resp.drag_started() {
-        // Ручки — только при единичном выделении (anchor-box тоже так).
-        let handle = if panel.selected.len() == 1 {
-            let name = &panel.selected[0];
-            panel.runtime.as_mut().and_then(|rt| {
-                rt.doc().find(name).and_then(|i| {
-                    rt.layout_rect(i).map(|r| {
-                        let tl = panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom);
-                        let br = panel.origin
-                            + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom);
-                        egui::Rect::from_min_max(tl, br)
+        let p = resp.interact_pointer_pos();
+        let mut drag: Option<DragState> = None;
+        if panel.selected.len() == 1 {
+            // 1) ручки ресайза элемента, 2) ручки anchors.
+            if let Some(h) = p.and_then(|p| sel_rect_screen(panel).and_then(|r| handle_at(r, p))) {
+                let name = panel.selected[0].clone();
+                let start_offsets = panel
+                    .runtime
+                    .as_ref()
+                    .and_then(|rt| rt.doc().find(&name))
+                    .map(|i| {
+                        vec![(
+                            name,
+                            panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets,
+                        )]
                     })
-                })
-            })
-        } else {
-            None
+                    .unwrap_or_default();
+                drag = Some(DragState {
+                    start: p.map(design_pos).unwrap_or_default(),
+                    start_offsets,
+                    moved: false,
+                    mode: DragMode::Resize(h),
+                    group: None,
+                    anchor: None,
+                });
+            } else if let Some(c) = p.and_then(|p| anchor_handle_at(panel, p)) {
+                drag = Some(DragState {
+                    start: p.map(design_pos).unwrap_or_default(),
+                    start_offsets: Vec::new(),
+                    moved: false,
+                    mode: DragMode::Anchor(c),
+                    group: None,
+                    anchor: anchor_drag_start(panel, c),
+                });
+            }
+        } else if panel.selected.len() > 1 {
+            if let Some(h) = p.and_then(|p| group_bounds_screen(panel).and_then(|r| handle_at(r, p))) {
+                drag = Some(DragState {
+                    start: p.map(design_pos).unwrap_or_default(),
+                    start_offsets: Vec::new(),
+                    moved: false,
+                    mode: DragMode::GroupResize(h),
+                    group: sel_group_start(panel),
+                    anchor: None,
+                });
+            }
         }
-        .and_then(|rect| {
-            resp.interact_pointer_pos()
-                .and_then(|p| handle_at(rect, p))
-        });
-        if let Some(handle) = handle {
-            let name = panel.selected[0].clone();
-            let start_offsets = panel
-                .runtime
-                .as_ref()
-                .and_then(|rt| rt.doc().find(&name))
-                .map(|i| {
-                    vec![(name, panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets)]
-                })
-                .unwrap_or_default();
-            panel.drag = Some(DragState {
-                start: resp.interact_pointer_pos().map(design_pos).unwrap_or_default(),
-                start_offsets,
-                moved: false,
-                handle: Some(handle),
-            });
-        } else {
+        if drag.is_none() {
+            // Перемещение выделенных по элементу выделения; по пустому —
+            // rubber-band выделение.
             let over_sel = resp
                 .interact_pointer_pos()
                 .map(design_pos)
@@ -1439,14 +1806,26 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                             .map(|i| (n.clone(), panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets))
                     })
                     .collect();
-                panel.drag = Some(DragState {
+                drag = Some(DragState {
                     start: resp.interact_pointer_pos().map(design_pos).unwrap_or_default(),
                     start_offsets,
                     moved: false,
-                    handle: None,
+                    mode: DragMode::Move,
+                    group: None,
+                    anchor: None,
                 });
+            } else if let Some(d) = resp.interact_pointer_pos().map(design_pos) {
+                let empty = panel
+                    .runtime
+                    .as_mut()
+                    .and_then(|rt| rt.element_at([d.x, d.y]))
+                    .is_none();
+                if empty {
+                    panel.marquee = Some([d, d]);
+                }
             }
         }
+        panel.drag = drag;
     }
     if let Some(mut drag) = panel.drag.take() {
         if resp.dragged() {
@@ -1462,22 +1841,107 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 }
                 if dx != 0.0 || dy != 0.0 {
                     drag.moved = true;
-                    if let Some(rt) = panel.runtime.as_mut() {
-                        for (name, off0) in &drag.start_offsets {
-                            if let Some(i) = rt.doc().find(name) {
-                                rt.doc_mut().elements[i].transform.offsets = match drag.handle {
-                                    Some(h) => resize_offsets(*off0, h, dx, dy),
-                                    None => [
-                                        off0[0] + dx,
-                                        off0[1] + dy,
-                                        off0[2] + dx,
-                                        off0[3] + dy,
-                                    ],
-                                };
+                    match drag.mode {
+                        DragMode::Move | DragMode::Resize(_) => {
+                            if let Some(rt) = panel.runtime.as_mut() {
+                                for (name, off0) in &drag.start_offsets {
+                                    if let Some(i) = rt.doc().find(name) {
+                                        rt.doc_mut().elements[i].transform.offsets = match drag.mode {
+                                            DragMode::Resize(h) => resize_offsets(*off0, h, dx, dy),
+                                            _ => [
+                                                off0[0] + dx,
+                                                off0[1] + dy,
+                                                off0[2] + dx,
+                                                off0[3] + dy,
+                                            ],
+                                        };
+                                    }
+                                }
+                                rt.invalidate();
+                                *changed = true;
                             }
                         }
-                        rt.invalidate();
-                        *changed = true;
+                        DragMode::GroupResize(h) => {
+                            // Масштаб выделения от противоположного края
+                            // bounds; anchors элементов не трогаем —
+                            // offsets пересчитываются из нового rect.
+                            if let (Some(rt), Some(g)) =
+                                (panel.runtime.as_mut(), drag.group.as_ref())
+                            {
+                                let gw = g.bounds[2].max(1.0);
+                                let gh = g.bounds[3].max(1.0);
+                                let (ox, sx) = if h.pulls_left() {
+                                    (g.bounds[0] + gw, ((gw - dx) / gw).max(0.05))
+                                } else if h.pulls_right() {
+                                    (g.bounds[0], ((gw + dx) / gw).max(0.05))
+                                } else {
+                                    (g.bounds[0], 1.0)
+                                };
+                                let (oy, sy) = if h.pulls_top() {
+                                    (g.bounds[1] + gh, ((gh - dy) / gh).max(0.05))
+                                } else if h.pulls_bottom() {
+                                    (g.bounds[1], ((gh + dy) / gh).max(0.05))
+                                } else {
+                                    (g.bounds[1], 1.0)
+                                };
+                                for it in &g.items {
+                                    if let Some(i) = rt.doc().find(&it.name) {
+                                        let nx0 = ox + (it.rect[0] - ox) * sx;
+                                        let nx1 = ox + (it.rect[0] + it.rect[2] - ox) * sx;
+                                        let ny0 = oy + (it.rect[1] - oy) * sy;
+                                        let ny1 = oy + (it.rect[1] + it.rect[3] - oy) * sy;
+                                        let (amin, amax, p) = (it.anchor_min, it.anchor_max, it.parent);
+                                        rt.doc_mut().elements[i].transform.offsets = [
+                                            nx0 - p[0] - amin[0] * p[2],
+                                            ny0 - p[1] - amin[1] * p[3],
+                                            nx1 - p[0] - amax[0] * p[2],
+                                            ny1 - p[1] - amax[1] * p[3],
+                                        ];
+                                    }
+                                }
+                                rt.invalidate();
+                                *changed = true;
+                            }
+                        }
+                        DragMode::Anchor(_) => {
+                            // Драг угла anchor-box: anchors следуют курсору
+                            // (доли parent rect), визуальный rect удерживается
+                            // пересчётом offsets.
+                            if let (Some(rt), Some(a)) =
+                                (panel.runtime.as_mut(), drag.anchor.as_ref())
+                            {
+                                let fx = ((d.x - a.parent[0]) / a.parent[2]).clamp(0.0, 1.0);
+                                let fy = ((d.y - a.parent[1]) / a.parent[3]).clamp(0.0, 1.0);
+                                let mut amin = a.anchor_min;
+                                let mut amax = a.anchor_max;
+                                match a.corner {
+                                    AnchorCorner::TopLeft => amin = [fx, fy],
+                                    AnchorCorner::TopRight => {
+                                        amax[0] = fx;
+                                        amin[1] = fy;
+                                    }
+                                    AnchorCorner::BottomLeft => {
+                                        amin[0] = fx;
+                                        amax[1] = fy;
+                                    }
+                                    AnchorCorner::BottomRight => amax = [fx, fy],
+                                }
+                                if let Some(i) = rt.doc().find(&a.name) {
+                                    let (r, p) = (a.rect, a.parent);
+                                    let tr = &mut rt.doc_mut().elements[i].transform;
+                                    tr.anchor_min = amin;
+                                    tr.anchor_max = amax;
+                                    tr.offsets = [
+                                        r[0] - p[0] - amin[0] * p[2],
+                                        r[1] - p[1] - amin[1] * p[3],
+                                        r[0] + r[2] - p[0] - amax[0] * p[2],
+                                        r[1] + r[3] - p[1] - amax[1] * p[3],
+                                    ];
+                                }
+                                rt.invalidate();
+                                *changed = true;
+                            }
+                        }
                     }
                 }
             }
@@ -1488,6 +1952,49 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             }
         } else {
             panel.drag = Some(drag);
+        }
+    }
+    // Rubber-band: обновление рамки и выбор по отпусканию.
+    if let Some(m) = panel.marquee.as_mut() {
+        if resp.dragged() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                m[1] = design_pos(p);
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        if let Some(m) = panel.marquee.take() {
+            let rect = egui::Rect::from_two_pos(m[0], m[1]);
+            let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
+            // Микродраг (< ~3 экранных px) — как клик по пустому месту.
+            let tiny = rect.width() * panel.zoom < 3.0 && rect.height() * panel.zoom < 3.0;
+            if tiny {
+                if !additive {
+                    panel.selected.clear();
+                }
+            } else {
+                let names = panel
+                    .runtime
+                    .as_mut()
+                    .map(|rt| {
+                        rt.elements_in_rect(graphon_ui::UiRect {
+                            x: rect.min.x,
+                            y: rect.min.y,
+                            w: rect.width(),
+                            h: rect.height(),
+                        })
+                    })
+                    .unwrap_or_default();
+                if additive {
+                    for n in names {
+                        if !panel.selected.contains(&n) {
+                            panel.selected.push(n);
+                        }
+                    }
+                } else {
+                    panel.selected = names;
+                }
+            }
         }
     }
 }
@@ -1614,6 +2121,9 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
         );
     }
     let sel = panel.selected.clone();
+    let hovered = ui.ctx().pointer_latest_pos();
+    // Bounds мультивыделения: рамка группы + общие ручки ресайза.
+    let mut group: Option<egui::Rect> = None;
     for name in &sel {
         let Some(idx) = rt.doc().find(name) else {
             continue;
@@ -1624,8 +2134,10 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
         let screen = |p: [f32; 2]| panel.origin + egui::vec2(p[0] * panel.zoom, p[1] * panel.zoom);
         let tl = screen([r.x, r.y]);
         let br = screen([r.x + r.w, r.y + r.h]);
+        let er = egui::Rect::from_min_max(tl, br);
+        group = Some(group.map_or(er, |g: egui::Rect| g.union(er)));
         painter.rect_stroke(
-            egui::Rect::from_min_max(tl, br),
+            er,
             0.0,
             egui::Stroke::new(1.5, accent),
             egui::StrokeKind::Inside,
@@ -1665,10 +2177,53 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
             ] {
                 painter.line_segment([a, b], egui::Stroke::new(1.0, anchor_col.gamma_multiply(0.7)));
             }
+            // Ручки anchors: 4 угла anchor-box (драг двигает якоря).
+            // Углы считаем инлайн: rt уже заимствован, helper с &mut panel
+            // здесь не позвать.
+            for c in [
+                egui::pos2(a_tl.x, a_tl.y),
+                egui::pos2(a_br.x, a_tl.y),
+                egui::pos2(a_tl.x, a_br.y),
+                egui::pos2(a_br.x, a_br.y),
+            ] {
+                let hr = egui::Rect::from_center_size(c, egui::vec2(HANDLE_PX, HANDLE_PX));
+                let hot = hovered.is_some_and(|p| hr.expand(2.0).contains(p));
+                painter.rect_filled(hr, 1.0, if hot { egui::Color32::WHITE } else { anchor_col });
+                painter.rect_stroke(
+                    hr,
+                    1.0,
+                    egui::Stroke::new(1.0, egui::Color32::BLACK.gamma_multiply(0.6)),
+                    egui::StrokeKind::Inside,
+                );
+            }
             // Ручки ресайза: 8 хит-зон (углы + середины краёв), зум-
             // независимые квадраты по экранному rect'у.
-            let hovered = ui.ctx().pointer_latest_pos();
             for (_, r) in handle_rects(egui::Rect::from_min_max(tl, br)) {
+                let hot = hovered.is_some_and(|p| r.contains(p));
+                painter.rect_filled(
+                    r,
+                    1.0,
+                    if hot { egui::Color32::WHITE } else { accent },
+                );
+                painter.rect_stroke(
+                    r,
+                    1.0,
+                    egui::Stroke::new(1.0, egui::Color32::BLACK.gamma_multiply(0.6)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
+    // Рамка и ручки bounds мультивыделения (общий ресайз группы).
+    if sel.len() > 1 {
+        if let Some(g) = group {
+            painter.rect_stroke(
+                g,
+                0.0,
+                egui::Stroke::new(1.0, accent.gamma_multiply(0.7)),
+                egui::StrokeKind::Inside,
+            );
+            for (_, r) in handle_rects(g) {
                 let hot = hovered.is_some_and(|p| r.contains(p));
                 painter.rect_filled(
                     r,
@@ -2698,7 +3253,7 @@ mod tests {
         session.ui_editor_docked = false;
         session.ui_editing = Some(String::new());
         session.ui_panel.ensure_blank();
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Button);
+        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Button, None);
         let sel = session.ui_panel.selected.clone();
         assert_eq!(sel, vec!["button".to_string()]);
 
@@ -2809,7 +3364,7 @@ mod tests {
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Text);
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Text, None);
             session.float_rects.insert(
                 format!("{} — {}", crate::editor::WIN_UI, "новый"),
                 [8.0, 8.0, 1100.0, 1300.0],
@@ -2872,7 +3427,7 @@ mod tests {
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
 
             let ctx = egui::Context::default();
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
@@ -2926,9 +3481,9 @@ mod tests {
         session.ui_editing = Some(String::new());
         session.ui_panel.ensure_blank();
         // Два элемента для мульти-выделения (секция «Выровнять»).
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
         let first = session.ui_panel.selected[0].clone();
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
         let second = session.ui_panel.selected[0].clone();
         // Анимация в документе (секция «Анимации»).
         {
@@ -2942,7 +3497,7 @@ mod tests {
             });
         }
         // Третий элемент — редакторы новых виджетов.
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Scroll);
+        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Scroll, None);
         let sv = session.ui_panel.selected[0].clone();
         {
             let rt = session.ui_panel.runtime.as_mut().unwrap();
@@ -3041,6 +3596,62 @@ mod tests {
         }
     }
 
+    /// 2v волна 1 (канвас): палитра виджетов — полоса под шапкой. Оба
+    /// варианта окна (док и плавающее) — правило из скилла egui-layout-guard.
+    #[test]
+    fn ui_panel_palette_visible_both_variants() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            session.ui_editor_open = true;
+            session.ui_editor_docked = docked;
+            session.ui_editing = Some(String::new());
+            session.ui_panel.ensure_blank();
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::show(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            // Плавающее окно: первый прогон — sizing-пасс, пробуем второй.
+            let mut texts = run(&mut session, &mut world);
+            if !docked {
+                texts = run(&mut session, &mut world);
+            }
+            for needle in [
+                "Виджеты",    // подпись палитры
+                "Контейнер",  // кнопка-элемент палитры (середина списка)
+                "Поле ввода", // хвост палитры
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"
+                );
+            }
+        }
+    }
+
     /// Волна виджетов 11-19: редакторы Tooltip/ScrollBar/RichText в
     /// инспекторе. Оба варианта окна (док и плавающее) — правило из скилла
     /// egui-layout-guard; сегмент RichText проверяет кнопку добавления.
@@ -3053,7 +3664,7 @@ mod tests {
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Button);
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Button, None);
             {
                 let rt = session.ui_panel.runtime.as_mut().unwrap();
                 let sel = session.ui_panel.selected[0].clone();
@@ -3179,7 +3790,7 @@ elements:
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel);
+            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
             {
                 let rt = session.ui_panel.runtime.as_mut().unwrap();
                 let sel = session.ui_panel.selected[0].clone();
