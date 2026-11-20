@@ -529,6 +529,116 @@ pub(crate) mod tests {
         );
     }
 
+    /// Волна .gsf-4: .gsf-зависимости вызовов доезжают до пака, включая
+    /// вложенные (.gsf → .gsf) — раньше обход индекса собирал только .gsg,
+    /// и тело вложенной функции в билд не попадало.
+    #[test]
+    fn gsf_fn_deps_reach_the_pack() {
+        use graphon_render::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind, ShaderGraph};
+        let t = golden_tree("gsfdeps");
+        std::fs::create_dir_all(t.assets().join("shader_graphs/functions")).unwrap();
+        write_meta(&t.assets().join("shader_graphs/functions"), "outer.gsf", 60);
+        write_meta(&t.assets().join("shader_graphs/functions"), "inner.gsf", 61);
+        write_meta(&t.assets().join("shader_graphs"), "consumer.gsg", 62);
+        // inner: passthrough (выход из new_function без входов).
+        let inner = ShaderGraph::new_function("inner");
+        // outer: вызывает inner (uid 0 — резолв по пути).
+        let mut outer = ShaderGraph::new_function("outer");
+        outer.nodes.push(SgNode::new(
+            2,
+            [40.0, 40.0],
+            SgNodeKind::FunctionCall {
+                name: "inner".into(),
+                uid: 0,
+                path: "shader_graphs/functions/inner.gsf".into(),
+                args: vec![],
+                rets: vec![SgFnPin {
+                    name: "out".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        outer.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        // consumer: surface, вызывает outer.
+        let mut consumer = ShaderGraph::new_surface("consumer");
+        consumer.nodes.push(SgNode::new(
+            2,
+            [40.0, 40.0],
+            SgNodeKind::FunctionCall {
+                name: "outer".into(),
+                uid: 0,
+                path: "shader_graphs/functions/outer.gsf".into(),
+                args: vec![],
+                rets: vec![SgFnPin {
+                    name: "out".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        consumer.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        std::fs::write(
+            t.assets().join("shader_graphs/functions/inner.gsf"),
+            inner.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            t.assets().join("shader_graphs/functions/outer.gsf"),
+            outer.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            t.assets().join("shader_graphs/consumer.gsg"),
+            consumer.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        // Сцена: inline-материал с шейдером consumer.gsg.
+        let scene = "scene:
+  version: 1
+  name: gsfnodes
+settings:
+  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }
+  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }
+  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }
+nodes:
+  - id: 1
+    name: a
+    kind: mesh
+    mesh:
+      source: { path: \"procedural:cube\" }
+      material: { albedo: [1,1,1], shader: { path: \"shader_graphs/consumer.gsg\" } }
+";
+        std::fs::write(t.assets().join("scenes/gsfnodes.ges"), scene).unwrap();
+        write_meta(&t.assets().join("scenes"), "gsfnodes.ges", 63);
+        let mut p = ProjectSettings::default();
+        p.scenes.push(ges(0, "scenes/gsfnodes.ges"));
+        let plan = collect(&p, &t.assets()).expect("collect");
+        assert!(
+            plan.contains_dst("shader_graphs/consumer.gsg"),
+            "потребитель в паке"
+        );
+        assert!(
+            plan.contains_dst("shader_graphs/functions/outer.gsf"),
+            "тело вызова .gsg → .gsf в паке"
+        );
+        assert!(
+            plan.contains_dst("shader_graphs/functions/inner.gsf"),
+            "вложенное тело .gsf → .gsf доехало: {:?}",
+            plan.entries.iter().map(|e| &e.dst).collect::<Vec<_>>()
+        );
+    }
+
     /// Б4: стартовая НЕ в списке сцен — всё равно попадает в замыкание,
     /// иначе плееру нечего было бы запускать (молчаливый откат на демо).
     #[test]

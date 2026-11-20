@@ -442,7 +442,9 @@ fn walk_decal_materials(root: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Обход дерева: только .gsg — ссылки шейдер-графов (Б2).
+/// Обход дерева: .gsg и .gsf — ссылки шейдер-графов и функций (Б2; волна
+/// .gsf-4: вложенные вызовы .gsf→.gsf обязаны доехать до пака — раньше
+/// обход собирал только .gsg, и тело вложенной функции в билд не попадало).
 fn walk_shader_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
     let dir = if rel.is_empty() {
         root.to_path_buf()
@@ -465,7 +467,7 @@ fn walk_shader_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
         };
         if ft.is_dir() {
             walk_shader_graphs(root, &child, out);
-        } else if name.ends_with(".gsg") {
+        } else if name.ends_with(".gsg") || name.ends_with(".gsf") {
             out.push(child);
         }
     }

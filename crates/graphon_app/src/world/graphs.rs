@@ -435,7 +435,35 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.sg_param_cache.borrow_mut().clear();
         self.material_resolve_cache.borrow_mut().clear();
         self.touch();
+        let g = self.shader_graphs[&uid].clone();
+        self.autoload_fn_deps(&g, path);
         Ok(uid)
+    }
+
+    /// Догрузка .gsf-зависимостей вызовов (волна .gsf-4): граф ссылается
+    /// на функции — отсутствующие тела грузятся из мира ассетов, и
+    /// рекурсивно сами (вложенные цепочки .gsf→.gsf). Служит и плееру:
+    /// тот же World + resolve_asset_path от корня data/ — env
+    /// GRAPHON_SHADER_FUNCTIONS больше не обязателен. Ошибки — warn, не
+    /// фейл загрузки (битый файл честно скажет FnMissing на кодогене).
+    fn autoload_fn_deps(&mut self, graph: &graphon_render::ShaderGraph, origin: &str) {
+        for node in &graph.nodes {
+            let graphon_render::SgNodeKind::FunctionCall { uid, path, .. } = &node.kind else {
+                continue;
+            };
+            if path.is_empty() || !path.ends_with(".gsf") {
+                continue; // плейсхолдер «fn:имя» импортёра — не ассет
+            }
+            let have = (*uid != 0 && self.shader_functions.contains_key(uid))
+                || self.shader_function_uid_of(path) != 0;
+            if have {
+                continue;
+            }
+            match self.load_shader_function(path) {
+                Ok(_) => log::info!("автозагрузка функции {path} (для {origin})"),
+                Err(e) => log::warn!("автозагрузка {path} (для {origin}): {e}"),
+            }
+        }
     }
 
     /// Загрузка рукописного .wgsl (SG16): uid из sidecar .meta (тот же
@@ -775,6 +803,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.shader_function_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
+        // Вложенные цепочки (.gsf→.gsf): тело, которое мы только что
+        // вставили, может само ссылаться на недостающие. Вставка ДО скана
+        // рвёт циклы (повторный вход находит себя в реестре).
+        let g = self.shader_functions[&uid].graph.clone();
+        self.autoload_fn_deps(&g, path);
         Ok(uid)
     }
 
@@ -1139,6 +1172,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.sg_param_cache.borrow_mut().clear();
         self.material_resolve_cache.borrow_mut().clear();
         self.touch();
+        let g = self.shader_graphs[&uid].clone();
+        self.autoload_fn_deps(&g, path);
         Ok(uid)
     }
 

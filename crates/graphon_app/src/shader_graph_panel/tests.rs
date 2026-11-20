@@ -2735,6 +2735,105 @@ use super::*;
         }
     }
 
+    /// Волна .gsf-4: загрузка .gsg сама тянет .gsf-тела вызовов (в т.ч.
+    /// вложенные .gsf→.gsf). Это плеерский путь без env
+    /// GRAPHON_SHADER_FUNCTIONS: тот же World + resolve_asset_path от
+    /// корня (у плеера CWD = data/ билда).
+    #[test]
+    fn gsf_autoload_deps_on_graph_load() {
+        use graphon_render::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
+        let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("ge_gsf_autoload_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        struct T(std::path::PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _keep = T(root.clone());
+        std::fs::create_dir_all(root.join("assets/shader_graphs/functions")).unwrap();
+        let inner = ShaderGraph::new_function("inner");
+        let mut outer = ShaderGraph::new_function("outer");
+        outer.nodes.push(SgNode::new(
+            2,
+            [40.0, 40.0],
+            SgNodeKind::FunctionCall {
+                name: "inner".into(),
+                uid: 0,
+                path: "shader_graphs/functions/inner.gsf".into(),
+                args: vec![],
+                rets: vec![SgFnPin {
+                    name: "out".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        outer.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        let mut consumer = ShaderGraph::new_surface("consumer");
+        consumer.nodes.push(SgNode::new(
+            2,
+            [40.0, 40.0],
+            SgNodeKind::FunctionCall {
+                name: "outer".into(),
+                uid: 0,
+                path: "shader_graphs/functions/outer.gsf".into(),
+                args: vec![],
+                rets: vec![SgFnPin {
+                    name: "out".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        consumer.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        std::fs::write(
+            root.join("assets/shader_graphs/functions/inner.gsf"),
+            inner.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("assets/shader_graphs/functions/outer.gsf"),
+            outer.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("assets/shader_graphs/consumer.gsg"),
+            consumer.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+        let mut world = crate::world::World::new();
+        world
+            .load_shader_graph("shader_graphs/consumer.gsg")
+            .expect("потребитель грузится");
+        assert_ne!(
+            world.shader_function_uid_of("shader_graphs/functions/outer.gsf"),
+            0,
+            "тело вызова подтянулось"
+        );
+        assert_ne!(
+            world.shader_function_uid_of("shader_graphs/functions/inner.gsf"),
+            0,
+            "вложенное тело подтянулось рекурсивно"
+        );
+        std::env::set_current_dir(prev).unwrap();
+    }
+
     /// Волна .gsf-3: соединения ресурсных пинов — SamplerState строго к
     /// сэмплер-портам (в полиморфную арифметику нельзя), mat4 — в mat4-пин
     /// вызова да, в текстурные/векторные порты нет.
