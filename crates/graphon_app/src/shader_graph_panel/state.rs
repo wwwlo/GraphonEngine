@@ -114,9 +114,11 @@ pub struct PanelState {
     /// графов на момент входа.
     pub fn_drill: Vec<FnDrillFrame>,
     /// Несохранённые правки функций, покинутых drill-out'ом: rel →
-    /// (модель, dirty). Восстанавливаются при повторном входе, чистятся
-    /// при сохранении.
-    pub fn_reentry: std::collections::BTreeMap<String, (ShaderGraph, bool)>,
+    /// (модель, dirty, mtime файла на момент ухода). Восстанавливаются
+    /// при повторном входе, чистятся при сохранении; внешняя смена файла
+    /// (mtime разошёлся) — дисковая версия главнее кеша.
+    pub fn_reentry:
+        std::collections::BTreeMap<String, (ShaderGraph, bool, Option<std::time::SystemTime>)>,
 }
 
 /// Кадр drill-down функции (волна .gsf-2): снапшот вызывающего графа на
@@ -133,6 +135,8 @@ pub struct FnDrillFrame {
     pub dirty: bool,
     /// Точка отсчёта внешних смен вызывающего файла (SG24c).
     pub mtime: Option<std::time::SystemTime>,
+    /// Открытый подграф (SG10c) на момент входа: выход возвращает вид.
+    pub open_subgraph: Option<u64>,
 }
 
 /// Фрагмент графа в буфере обмена нодами: сериализация не нужна (буфер
@@ -365,14 +369,24 @@ impl PanelState {
             name: self.name.clone(),
             dirty: self.dirty,
             mtime: self.loaded_mtime,
+            open_subgraph: self.open_subgraph,
         };
         self.fn_drill.push(frame);
-        if let Some((g, dirty)) = self.fn_reentry.remove(rel) {
-            self.load_from(g, rel);
-            self.dirty = dirty;
-        } else {
-            self.load_from(fg, rel);
+        if let Some((g, dirty, cached_mtime)) = self.fn_reentry.remove(rel) {
+            // Кеш главнее, только пока файл не менялся снаружи: смена mtime
+            // = внешняя правка — дисковая версия главнее несохранённых
+            // правок кеша (reload() их уже чистит, это страховка).
+            let cur = std::fs::metadata(crate::gltf::resolve_asset_path(rel))
+                .and_then(|m| m.modified())
+                .ok();
+            if cur == cached_mtime {
+                self.load_from(g, rel);
+                self.dirty = dirty;
+                return;
+            }
+            log::info!("функция {rel} менялась снаружи — правки кеша отброшены");
         }
+        self.load_from(fg, rel);
     }
 
     /// Открыть тело функции .gsf в панели (даблклик по вызову / кнопка в
@@ -413,10 +427,16 @@ impl PanelState {
         if self.dirty {
             if let Some(rel) = self.loaded.clone().filter(|r| !r.is_empty()) {
                 let g = self.model();
-                self.fn_reentry.insert(rel, (g, true));
+                let mtime = std::fs::metadata(crate::gltf::resolve_asset_path(&rel))
+                    .and_then(|m| m.modified())
+                    .ok();
+                self.fn_reentry.insert(rel, (g, true, mtime));
             }
         }
         self.load_from(frame.graph, frame.loaded.as_deref().unwrap_or(""));
+        if let Some(sub) = frame.open_subgraph {
+            self.enter_subgraph(sub);
+        }
         self.dirty = frame.dirty;
         self.loaded_mtime = frame.mtime;
         true

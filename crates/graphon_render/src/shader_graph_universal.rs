@@ -45,6 +45,6 @@ mod emit;
 mod tests;
 
 pub use entry::{wgsl_to_free_graph, FreeImportError};
-pub use emit::{free_source, free_source_surface, is_free_surface};
+pub use emit::{free_source, free_source_surface, is_free_surface, used_fn_bodies};
 pub(crate) use naga_types::*;
 pub(crate) use lower::*;

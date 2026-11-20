@@ -1235,6 +1235,43 @@ pub fn is_free_surface(graph: &ShaderGraph) -> bool {
         && free_surface_missing(graph).is_some_and(|m| m.is_empty())
 }
 
+/// Тела функций для эмиссии вызовов графа (хвост волны 4/5): прямые
+/// вызовы + транзитивно их собственные вызовы (вложенные .gsf→.gsf) —
+/// иначе тело вложенной функции не эмиссится и WGSL ссылается на
+/// неизвестный `sg_fn_*`. Циклы рвёт visited-набор (FnCycle кодогена
+/// скажет своё). Отсутствующее тело молча пропускается — вызывающий
+/// кодоген даст понятную ошибку резолва.
+pub fn used_fn_bodies(
+    graph: &ShaderGraph,
+    fns: &dyn crate::shader_graph::SgFnSource,
+) -> Vec<ShaderGraph> {
+    let mut todo: Vec<(u64, String)> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::FunctionCall { uid, path, .. } => Some((*uid, path.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    while let Some((uid, path)) = todo.pop() {
+        if !seen.insert((uid, path.clone())) {
+            continue;
+        }
+        let Some(g) = fns.resolve_fn(uid, &path) else {
+            continue;
+        };
+        for n in &g.nodes {
+            if let SgNodeKind::FunctionCall { uid, path, .. } = &n.kind {
+                todo.push((*uid, path.clone()));
+            }
+        }
+        out.push(g.clone());
+    }
+    out
+}
+
 /// WGSL материала поверхности из свободного графа (SG21e): кан-тело +
 /// привязка пинов контракта вставляются в %SG-блок шаблона поверхности
 /// (владелец текста — template_for(Surface)). Необязательные n_view и

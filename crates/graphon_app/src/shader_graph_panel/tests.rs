@@ -2642,6 +2642,81 @@ use super::*;
         assert_eq!(session.shader_panel.name, "вызывающий");
     }
 
+    /// Хвосты волны «забытое»: drill-down сохраняет вид подграфа (SG10c) —
+    /// выход из тела возвращает в запись; внешний файл-кеш повторного
+    /// входа инвалидируется (тест ниже, на диске).
+    #[test]
+    fn gsf_drill_preserves_subgraph_view() {
+        let mut session = crate::editor::test_session();
+        let mut caller = ShaderGraph::new_surface("вызывающий");
+        caller.subgraphs.push(shader_graph::SgSubgraph {
+            id: 77,
+            name: "запись".into(),
+            nodes: vec![SgNode::new(5, [0.0, 0.0], SgNodeKind::Uv)],
+            edges: vec![],
+        });
+        session.shader_panel.load_from(caller, "shader_graphs/b.gsg");
+        session.shader_panel.enter_subgraph(77);
+        session.shader_panel.enter_function(
+            ShaderGraph::new_function("fn_x"),
+            "shader_graphs/functions/fn_x.gsf",
+        );
+        session.shader_panel.exit_function();
+        assert_eq!(
+            session.shader_panel.open_subgraph,
+            Some(77),
+            "вид подграфа восстановлен после drill-out"
+        );
+        assert_eq!(session.shader_panel.name, "вызывающий");
+    }
+
+    /// Хвосты волны «забытое»: fn_reentry-кеш живёт, пока файл не менялся
+    /// снаружи; внешняя правка .gsf (mtime разошёлся) — дисковая версия
+    /// главнее несохранённых правок кеша.
+    #[test]
+    fn gsf_reentry_cache_drops_on_external_change() {
+        let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("ge_gsf_reentry_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        struct T(std::path::PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _keep = T(root.clone());
+        std::fs::create_dir_all(root.join("assets/shader_graphs/functions")).unwrap();
+        let rel = "shader_graphs/functions/cache_fn.gsf";
+        let path = root.join("assets").join(rel);
+        std::fs::write(&path, ShaderGraph::new_function("cache_fn").to_gsg_string().unwrap())
+            .unwrap();
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+        let mut panel = PanelState::default();
+        panel.enter_function(ShaderGraph::new_function("cache_fn"), rel);
+        // Несохранённая правка в теле.
+        panel.snarl.insert_node(
+            egui::pos2(40.0, 40.0),
+            SgNode::new(9, [40.0, 40.0], SgNodeKind::Uv),
+        );
+        panel.dirty = true;
+        assert!(panel.exit_function(), "drill-out сработал");
+        // Внешняя правка .gsf (mtime разойдётся).
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::fs::write(&path, ShaderGraph::new_function("cache_fn").to_gsg_string().unwrap())
+            .unwrap();
+        // Повторный вход: мир дал дисковую версию — кеш отброшен.
+        panel.enter_function(ShaderGraph::new_function("cache_fn"), rel);
+        assert!(!panel.dirty, "правки кеша отброшены вместе с ним");
+        assert!(
+            !panel.snarl.nodes().any(|n| matches!(n.kind, SgNodeKind::Uv)),
+            "версия с диска, а не из кеша"
+        );
+        std::env::set_current_dir(prev).unwrap();
+    }
+
     /// Страж (волна .gsf-2): крошки drill-down над холстом и секция
     /// «Сигнатура» в Blackboard — в кадре в обоих вариантах (док +
     /// плавающее окно). Опорные подписи — с обеих сторон предполагаемого

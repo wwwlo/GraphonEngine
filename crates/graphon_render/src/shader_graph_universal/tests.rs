@@ -564,6 +564,100 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         assert!(err.contains("не найдена в списке тел"), "{err}");
     }
 
+    /// Хвост волны 4: used_fn_bodies — прямые вызовы + транзитивные тела
+    /// (вложенные .gsf→.gsf доехали до эмиссии); отсутствующие тела молча
+    /// пропускаются (потребитель скажет FnMissing).
+    #[test]
+    fn used_fn_bodies_closes_nested_calls() {
+        use crate::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
+        let pin_out = || SgFnPin {
+            name: "out".into(),
+            ty: "vec3f".into(),
+            default: String::new(),
+        };
+        let passthrough = |name: &str, id: Option<&str>| {
+            let mut g = ShaderGraph {
+                version: SG_VERSION,
+                kind: SgKind::Function,
+                name: name.into(),
+                params: Vec::new(),
+                consts: Vec::new(),
+                nodes: vec![SgNode::new(
+                    1,
+                    [40.0, 40.0],
+                    SgNodeKind::FunctionOutput {
+                        outputs: vec![pin_out()],
+                    },
+                )],
+                edges: Vec::new(),
+                resources: Vec::new(),
+                entry: String::new(),
+                entry_param_ty: String::new(),
+                entry_result_ty: String::new(),
+                imports: Vec::new(),
+                entry_workgroup: [0; 3],
+                entry_args: Vec::new(),
+                structs: Vec::new(),
+                subgraphs: Vec::new(),
+                render_state: crate::shader_graph::SgRenderState::default(),
+            };
+            if let Some(next) = id {
+                g.nodes.push(SgNode::new(
+                    2,
+                    [300.0, 40.0],
+                    SgNodeKind::FunctionCall {
+                        name: next.into(),
+                        uid: 0,
+                        path: format!("shader_graphs/functions/{next}.gsf"),
+                        args: vec![],
+                        rets: vec![pin_out()],
+                    },
+                ));
+                g.edges.push(SgEdge {
+                    from_node: 2,
+                    from_port: 0,
+                    to_node: 1,
+                    to_port: 0,
+                });
+            }
+            g
+        };
+        let leaf = passthrough("leaf", None);
+        let inner = passthrough("inner", Some("leaf"));
+        let outer = passthrough("outer", Some("inner"));
+        let mut caller = ShaderGraph::new_surface("потребитель");
+        caller.nodes.push(SgNode::new(
+            2,
+            [40.0, 40.0],
+            SgNodeKind::FunctionCall {
+                name: "outer".into(),
+                uid: 0,
+                path: "shader_graphs/functions/outer.gsf".into(),
+                args: vec![],
+                rets: vec![pin_out()],
+            },
+        ));
+        caller.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        let mut map = std::collections::HashMap::new();
+        for (i, g) in [
+            ("shader_graphs/functions/outer.gsf", outer),
+            ("shader_graphs/functions/inner.gsf", inner),
+            ("shader_graphs/functions/leaf.gsf", leaf),
+        ] {
+            map.insert((0u64, i.to_string()), g);
+        }
+        let fns = crate::shader_graph::FnMap(map);
+        let bodies = used_fn_bodies(&caller, &fns);
+        assert_eq!(bodies.len(), 3, "замыкание: outer + inner + leaf");
+        // Отсутствующие тела — тихо (пустой список).
+        assert_eq!(used_fn_bodies(&caller, &crate::shader_graph::NoFnSource).len(), 0);
+    }
+
     /// П.3a: сэмпл и загрузка texture_2d_array лоузерятся в FreeCall
     /// (textureSample ×4, textureLoad ×4 — индекс перед уровнем);
     /// регенерация валидна naga.

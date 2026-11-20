@@ -991,7 +991,7 @@ impl FrameResources {
             }
             let label = format!("sg {uid}@{static_key:x}");
             let pipes = if fg.graph.kind == SgKind::Free {
-                self.compile_forward_free_sg(device, &fg.graph, &label)
+                self.compile_forward_free_sg(device, &fg.graph, &fn_source, &label)
             } else {
                 self.compile_forward_sg(
                     device,
@@ -1906,7 +1906,10 @@ impl FrameResources {
                 );
             }
                 let (template, _) = template_for(SgKind::Surface).expect("surface — шаблонный класс");
-            let src = match crate::shader_graph_universal::free_source_surface(graph, template, &[]) { // shortcut: .gsf-зависимости не подгружаются — свободный материал с fn-вызовом даст ошибку до волны 4
+            // Тела вызовов — из источника мира (автозагрузка волны 4 уже
+            // положила их в реестр), вложенные цепочки — замыканием.
+            let fn_bodies = crate::shader_graph_universal::used_fn_bodies(graph, fns);
+            let src = match crate::shader_graph_universal::free_source_surface(graph, template, &fn_bodies) {
                 Ok(s) => s,
                 Err(e) => return Self::error_variant(uid, static_key, e),
             };
@@ -2456,15 +2459,21 @@ impl FrameResources {
         &self,
         device: &Device,
         graph: &crate::shader_graph::ShaderGraph,
+        fns: &dyn crate::shader_graph::SgFnSource,
         label: &str,
     ) -> Option<crate::resources::SurfaceForwardPipes> {
         use crate::shader_graph::{MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL};
+        let fn_bodies = crate::shader_graph_universal::used_fn_bodies(graph, fns);
         let lit_src =
-            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_WGSL, &[]).ok()?;
-        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
-        let fill_src =
-            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_FILL_WGSL, &[])
+            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_WGSL, &fn_bodies)
                 .ok()?;
+        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
+        let fill_src = crate::shader_graph_universal::free_source_surface(
+            graph,
+            MESH_FORWARD_FILL_WGSL,
+            &fn_bodies,
+        )
+        .ok()?;
         crate::shader_graph::validate_wgsl(&fill_src).ok()?;
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd lit")),
