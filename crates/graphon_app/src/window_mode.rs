@@ -146,6 +146,19 @@ pub fn apply_window_mode(
     decorated_windowed: bool,
     saved_size: Option<PhysicalSize<u32>>,
 ) -> WindowMode {
+    // Z-order: winit при входе в fullscreen шлёт SetWindowPos со
+    // SWP_NOZORDER — окно остаётся там, где стояло. Из развёрнутого
+    // окна это «под панелью задач»: панель остаётся поверх fullscreen и
+    // не перерисовывается (чёрная полоса). Поднимаем окно над панелью
+    // на время fullscreen и возвращаем обычный порядок при выходе.
+    match mode {
+        WindowMode::Fullscreen | WindowMode::Exclusive => {
+            window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        }
+        WindowMode::Windowed | WindowMode::Borderless => {
+            window.set_window_level(winit::window::WindowLevel::Normal);
+        }
+    }
     match mode {
         WindowMode::Fullscreen => {
             window.set_fullscreen(Some(Fullscreen::Borderless(None)));
