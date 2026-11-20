@@ -237,6 +237,16 @@ ui_panel +2 (resize_offsets, handle_hit_zones), страж wave1 расшире�
   Button — фон по hover-состоянию (подпись — глифы поверх), Tooltip — фон
   бокса (текст поверх). Пути: `panel.corner_radius`, `button.corner_radius`,
   `tooltip.corner_radius`.
+- **Button: текстуры состояний** `{…, image(""), hover_image(""),
+  pressed_image("")}` (11-20, меню как в сталкере) — пути от assets/ (png).
+  Задана `image` — фон состояния рисуется текстурой, затинтованной цветом
+  состояния (normal/hover/pressed; белый = без тинта); пустая текстура
+  состояния падает по цепочке pressed→hover→image; все пусты — цветная
+  заливка (прежний путь, corner_radius работает только там). Текстура —
+  прямоугольный квад, скругление с ней не работает. Загрузка в атлас —
+  вместе с Image/NineSlice при rebuild_ui (load_doc_images); set-путь
+  `button.image`/`hover_image`/`pressed_image` из графов работает с уже
+  загруженными (упомянутыми в документе) текстурами.
 - Element-level пути: **`элемент.visible`** (бул) — атрибут элемента, не
   компонент; двухчастные пути в set/get_property.
 

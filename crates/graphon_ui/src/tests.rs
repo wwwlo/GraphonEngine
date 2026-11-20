@@ -2790,3 +2790,118 @@ elements:
 }
 
 
+
+/// Текстуры состояний Button (11-20, меню как в сталкере): image/
+/// hover_image/pressed_image выбираются состоянием; fallback
+/// pressed→hover→image; тинт — цветом состояния; квад фона текстурированный.
+#[test]
+fn button_state_textures_with_fallbacks() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 100, 220, 140] }
+    components:
+      - button:
+          text: ""
+          normal: [1, 1, 1, 1]
+          hover: [1, 0, 0, 1]
+          image: "ui/btn.png"
+          hover_image: "ui/btn_h.png"
+          pressed_image: "ui/btn_p.png"
+  - name: btn2
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [100, 200, 220, 240] }
+    components:
+      - button:
+          text: ""
+          normal: [1, 1, 1, 1]
+          image: "ui/only.png"
+"#,
+    )
+    .unwrap();
+    // Round-trip: новые поля сериализуются, старые доки без них читаются.
+    let yaml = serde_yaml_ng::to_string(&doc).unwrap();
+    assert_eq!(doc, serde_yaml_ng::from_str::<UiDocument>(&yaml).unwrap());
+    let mut rt = runtime_with_font(doc);
+    // Размеры слотов различаемы по uv-пролёту: 8×6 / 8×7 / 9×6.
+    for (rel, w, h) in [
+        ("ui/btn.png", 8u32, 6u32),
+        ("ui/btn_h.png", 8, 7),
+        ("ui/btn_p.png", 9, 6),
+        ("ui/only.png", 8, 6),
+    ] {
+        rt.atlas_mut()
+            .image_slot(rel, w, h, vec![255u8; (w * h * 4) as usize]);
+    }
+    let s = 1.0 / UiRuntime::ATLAS_SIZE as f32;
+    // uv-пролёт квада фона кнопки `btn` (первый push элемента) — (w, h) слота.
+    let bg_span = |rt: &mut UiRuntime| -> (f32, f32) {
+        let frame = rt.bake();
+        assert_eq!(frame.verts.len(), 8, "по одному кваду на кнопку");
+        let us: std::collections::BTreeSet<i32> =
+            frame.verts[..4].iter().map(|v| (v.uv[0] * 1e6).round() as i32).collect();
+        let vs: std::collections::BTreeSet<i32> =
+            frame.verts[..4].iter().map(|v| (v.uv[1] * 1e6).round() as i32).collect();
+        (
+            (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6,
+            (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6,
+        )
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 2e-6;
+
+    // Обычное состояние — image; тинт = normal (белый).
+    let (wu, hv) = bg_span(&mut rt);
+    assert!(near(wu, 8.0 * s) && near(hv, 6.0 * s), "normal → image");
+    assert_eq!(rt.bake().verts[0].color, [1.0, 1.0, 1.0, 1.0]);
+    // Hover — hover_image (8×7); тинт = hover (красный).
+    rt.on_mouse_move(150.0, 120.0);
+    let frame = rt.bake();
+    let us: std::collections::BTreeSet<i32> =
+        frame.verts[..4].iter().map(|v| (v.uv[0] * 1e6).round() as i32).collect();
+    let vs: std::collections::BTreeSet<i32> =
+        frame.verts[..4].iter().map(|v| (v.uv[1] * 1e6).round() as i32).collect();
+    let w = (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6;
+    let h = (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6;
+    assert!(near(w, 8.0 * s) && near(h, 7.0 * s), "hover → hover_image");
+    assert_eq!(frame.verts[0].color, [1.0, 0.0, 0.0, 1.0], "тинт hover-цветом");
+    // Pressed — pressed_image (9×6).
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    let (wu, hv) = bg_span(&mut rt);
+    assert!(near(wu, 9.0 * s) && near(hv, 6.0 * s), "pressed → pressed_image");
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    // btn2 — только image: hover и pressed падают на него же (8×6).
+    rt.on_mouse_move(150.0, 220.0);
+    let frame = rt.bake();
+    let us: std::collections::BTreeSet<i32> = frame.verts[4..8]
+        .iter()
+        .map(|v| (v.uv[0] * 1e6).round() as i32)
+        .collect();
+    let vs: std::collections::BTreeSet<i32> = frame.verts[4..8]
+        .iter()
+        .map(|v| (v.uv[1] * 1e6).round() as i32)
+        .collect();
+    let w = (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6;
+    let h = (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6;
+    assert!(near(w, 8.0 * s) && near(h, 6.0 * s), "hover без hover_image → image");
+    rt.on_mouse_button(0, true, 150.0, 220.0);
+    let frame = rt.bake();
+    let us: std::collections::BTreeSet<i32> = frame.verts[4..8]
+        .iter()
+        .map(|v| (v.uv[0] * 1e6).round() as i32)
+        .collect();
+    let vs: std::collections::BTreeSet<i32> = frame.verts[4..8]
+        .iter()
+        .map(|v| (v.uv[1] * 1e6).round() as i32)
+        .collect();
+    let w = (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6;
+    let h = (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6;
+    assert!(near(w, 8.0 * s) && near(h, 6.0 * s), "pressed без своих → image");
+    // Задание текстуры состояния из графов (property-пути).
+    rt.set_property("btn2.button.hover_image", UiValue::Str("ui/btn_h.png".into()))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("btn2.button.hover_image").unwrap(),
+        UiValue::Str("ui/btn_h.png".into())
+    );
+}

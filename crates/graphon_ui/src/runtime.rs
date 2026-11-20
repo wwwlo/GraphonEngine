@@ -1958,12 +1958,51 @@ fn emit_component(
             }
         }
         Component::Button(b) => {
-            let color = match hover_state(rt, el) {
+            let state = hover_state(rt, el);
+            let color = match state {
                 HoverState::Pressed => b.pressed,
                 HoverState::Hovered | HoverState::Focused => b.hover,
                 HoverState::None => b.normal,
             };
-            emit_rounded_fill(rt, builder, rect, color, b.corner_radius, clip);
+            // Текстура состояния (fallback pressed→hover→image); пустая или
+            // незагруженная — цветная заливка по старому пути.
+            let tex = match state {
+                HoverState::Pressed => {
+                    if !b.pressed_image.is_empty() {
+                        &b.pressed_image
+                    } else if !b.hover_image.is_empty() {
+                        &b.hover_image
+                    } else {
+                        &b.image
+                    }
+                }
+                HoverState::Hovered | HoverState::Focused => {
+                    if !b.hover_image.is_empty() {
+                        &b.hover_image
+                    } else {
+                        &b.image
+                    }
+                }
+                HoverState::None => &b.image,
+            };
+            let mut textured = false;
+            if !tex.is_empty() {
+                match rt.atlas.uv(&crate::atlas::AtlasKey::Image(tex.clone())) {
+                    Some(uv) => {
+                        builder.push(rect, uv, color, clip);
+                        textured = true;
+                    }
+                    None => rt.warn_once(
+                        "ui-image-not-loaded",
+                        &format!(
+                            "UI-картинка «{tex}» не в атласе (загружает app при rebuild_ui)"
+                        ),
+                    ),
+                }
+            }
+            if !textured {
+                emit_rounded_fill(rt, builder, rect, color, b.corner_radius, clip);
+            }
             let layout = rt.fonts.layout(&b.font, b.size, &b.text, None);
             let offset = [
                 rect.x + (rect.w - layout.width) * 0.5,
@@ -2807,6 +2846,11 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "pressed" => color_field!(&mut b.pressed),
             "text_color" => color_field!(&mut b.text_color),
             "corner_radius" => f32_field!(&mut b.corner_radius),
+            // Текстуры: set работает только с уже загруженными в атлас
+            // (т.е. упомянутыми в документе) — регистрация при rebuild_ui.
+            "image" => str_field!(&mut b.image),
+            "hover_image" => str_field!(&mut b.hover_image),
+            "pressed_image" => str_field!(&mut b.pressed_image),
         }),
         ("checkbox", Component::CheckBox(b)) => field!(b, {
             "checked" => bool_field!(&mut b.checked),
@@ -2971,6 +3015,9 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "pressed" => Some(UiValue::Color(b.pressed)),
             "text_color" => Some(UiValue::Color(b.text_color)),
             "corner_radius" => Some(UiValue::F32(b.corner_radius)),
+            "image" => Some(UiValue::Str(b.image.clone())),
+            "hover_image" => Some(UiValue::Str(b.hover_image.clone())),
+            "pressed_image" => Some(UiValue::Str(b.pressed_image.clone())),
             _ => None,
         },
         ("checkbox", Component::CheckBox(b)) => match field {

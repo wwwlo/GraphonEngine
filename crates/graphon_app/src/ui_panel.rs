@@ -1876,6 +1876,21 @@ fn component_editor(
                 ui.label("Кегль");
                 changed |= ui.add(egui::DragValue::new(&mut b.size).speed(0.5).range(4.0..=200.0)).changed();
             });
+            // Текстуры состояний (11-20, меню как в сталкере): пусто —
+            // цветная заливка; цвета состояний затинтовывают текстуру.
+            for (label, t) in [
+                ("Текстура", &mut b.image),
+                ("Текстура нав.", &mut b.hover_image),
+                ("Текстура наж.", &mut b.pressed_image),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(t).desired_width(180.0))
+                        .changed();
+                });
+            }
+            ui.weak("путь от assets/ (png); пусто = заливка цветом");
             for (label, c) in [
                 ("Обычный", &mut b.normal),
                 ("Наведение", &mut b.hover),
@@ -2472,7 +2487,16 @@ mod tests {
         // Первый прогон окна — sizing-пасс, пробуем второй.
         let _ = run(&mut session, &mut world);
         let texts = run(&mut session, &mut world);
-        for needle in ["Button", "Подпись", "Наведение", "Нажатие", "Скругление"] {
+        for needle in [
+            "Button",
+            "Подпись",
+            "Текстура",
+            "Текстура нав.",
+            "Текстура наж.",
+            "Наведение",
+            "Нажатие",
+            "Скругление",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "поле «{needle}» пропало из инспектора: {texts:?}"

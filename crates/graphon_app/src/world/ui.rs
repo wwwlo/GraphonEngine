@@ -346,25 +346,35 @@ fn build_runtime(doc: graphon_ui::UiDocument) -> graphon_ui::UiRuntime {
     graphon_ui::UiRuntime::new(doc, fonts)
 }
 
-/// Картинки Image/NineSlice (Этап 4.7): уникальные rel-пути из документа →
-/// декодинг PNG → слоты UI-атласа (до первой раскладки/bake).
+/// Картинки Image/NineSlice/текстур Button (Этап 4.7 + сталкер-меню
+/// 11-20): уникальные rel-пути из документа → декодинг PNG → слоты
+/// UI-атласа (до первой раскладки/bake).
 fn load_doc_images(runtime: &mut graphon_ui::UiRuntime) {
     let mut image_rels: Vec<String> = Vec::new();
     for el in &runtime.doc().elements {
         for c in &el.components {
-            let rel = match c {
-                graphon_ui::Component::Image(im) if !im.texture.is_empty() => {
-                    Some(im.texture.as_str())
-                }
-                graphon_ui::Component::NineSlice(ns) if !ns.texture.is_empty() => {
-                    Some(ns.texture.as_str())
-                }
-                _ => None,
-            };
-            if let Some(rel) = rel {
+            let mut push = |rel: &str| {
                 if !image_rels.iter().any(|r| r == rel) {
                     image_rels.push(rel.to_string());
                 }
+            };
+            match c {
+                graphon_ui::Component::Image(im) if !im.texture.is_empty() => {
+                    push(&im.texture);
+                }
+                graphon_ui::Component::NineSlice(ns) if !ns.texture.is_empty() => {
+                    push(&ns.texture);
+                }
+                // Все непустые состояния кнопки: fallback-цепочки разрешает
+                // бейк, в атлас нужен каждый упомянутый файл.
+                graphon_ui::Component::Button(b) => {
+                    for t in [&b.image, &b.hover_image, &b.pressed_image] {
+                        if !t.is_empty() {
+                            push(t);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }

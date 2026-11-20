@@ -718,8 +718,20 @@ pub struct Button {
     #[serde(default = "default_white")]
     pub text_color: [f32; 4],
     /// Скругление фона, px (как Panel.corner_radius; 0 — прямые углы).
+    /// С текстурой не работает — квад текстуры прямоугольный.
     #[serde(default)]
     pub corner_radius: f32,
+    /// Текстура фона (путь от assets/, png). Пусто — цветная заливка
+    /// normal/hover/pressed. Задана — состояние рисуется текстурой,
+    /// затинтованной цветом состояния (белый = без тинта).
+    #[serde(default)]
+    pub image: String,
+    /// Текстура при наведении/фокусе; пусто — fallback на `image`.
+    #[serde(default)]
+    pub hover_image: String,
+    /// Текстура при нажатии; пусто — fallback на `hover_image`, затем `image`.
+    #[serde(default)]
+    pub pressed_image: String,
 }
 
 fn default_normal() -> [f32; 4] {
@@ -743,6 +755,9 @@ impl Default for Button {
             pressed: default_pressed(),
             text_color: default_white(),
             corner_radius: 0.0,
+            image: String::new(),
+            hover_image: String::new(),
+            pressed_image: String::new(),
         }
     }
 }
