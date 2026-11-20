@@ -23,6 +23,8 @@ pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
         std::sync::Arc::new(UiGetBool),
         std::sync::Arc::new(UiPlayAnim),
         std::sync::Arc::new(UiStopAnim),
+        std::sync::Arc::new(UiSetCursor),
+        std::sync::Arc::new(UiCursorCaptured),
         std::sync::Arc::new(OnUiChange),
     ]
 }
@@ -391,6 +393,82 @@ impl BgNodeDef for UiStopAnim {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let name = node.param_str_or("anim", "fade_in");
         cx.host.ui_stop_anim(cx.self_id, &name);
+        cx.next();
+    }
+}
+
+/// Сменить курсор игры (кастомный курсор, OS-уровень winit CustomCursor):
+/// rel-путь PNG/.gtex от корня assets + хот-спот (точка клика) в пикселях
+/// картинки. Пустой path — системный курсор. Стартовая картинка задаётся в
+/// «Проекте» (секция «Курсор»); видим в Play курсор становится после ноды
+/// «UI: захват курсора» (false) — иначе курсор захвачен и скрыт.
+pub struct UiSetCursor;
+
+impl BgNodeDef for UiSetCursor {
+    fn kind_id(&self) -> &'static str {
+        "ui-set-cursor"
+    }
+    fn title(&self) -> &'static str {
+        "UI: курсор"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[
+            BgParamSpec::with_default("path", BgParamType::Str, BgParamDefault::Str(""))
+                .with_label("путь")
+                .with_hint("ui/cursor.png — пусто: системный курсор"),
+            BgParamSpec::with_default("hotspot_x", BgParamType::Int, BgParamDefault::Int(0))
+                .with_label("хот-спот x"),
+            BgParamSpec::with_default("hotspot_y", BgParamType::Int, BgParamDefault::Int(0))
+                .with_label("хот-спот y"),
+        ];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let path = node.param_str_or("path", "");
+        let hx = node.param_i64("hotspot_x", 0).clamp(0, u16::MAX as i64) as u16;
+        let hy = node.param_i64("hotspot_y", 0).clamp(0, u16::MAX as i64) as u16;
+        if let Err(e) = cx.host.ui_set_cursor(path, hx, hy) {
+            log::warn!("ui-set-cursor «{path}»: {e}");
+        }
+        cx.next();
+    }
+}
+
+/// Захватить/освободить курсор в Play: false — отпустить grab и показать
+/// (кастомный) курсор для кликабельных меню, true — захватить обратно
+/// (FPS-режим). Авто-возврат: выход из Play отпускает курсор, вход — захваты.
+pub struct UiCursorCaptured;
+
+impl BgNodeDef for UiCursorCaptured {
+    fn kind_id(&self) -> &'static str {
+        "ui-cursor-captured"
+    }
+    fn title(&self) -> &'static str {
+        "UI: захват курсора"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_BOOL_PORTS
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        let captured = cx.eval_in_bool(1);
+        if let Err(e) = cx.host.ui_set_cursor_captured(captured) {
+            log::warn!("ui-cursor-captured: {e}");
+        }
         cx.next();
     }
 }

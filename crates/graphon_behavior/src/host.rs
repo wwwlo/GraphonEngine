@@ -382,6 +382,21 @@ pub trait BgHost {
         let _ = (_entity, _name);
     }
 
+    /// Сменить курсор игры (нода ui-set-cursor): rel-путь PNG/.gtex от
+    /// корня assets + хот-спот в пикселях картинки. Пустой path — системный
+    /// курсор. Применяется хостом отложенно (создание CustomCursor требует
+    /// ActiveEventLoop). Дефолт: UI у хоста нет.
+    fn ui_set_cursor(&mut self, _path: &str, _hotspot_x: u16, _hotspot_y: u16) -> Result<(), String> {
+        Err("кастомный курсор недоступен".to_string())
+    }
+
+    /// Захватить/освободить курсор (нода ui-cursor-captured): false —
+    /// отпустить grab и показать курсор (кликабельное меню в Play), true —
+    /// захватить обратно. Дефолт: недоступно.
+    fn ui_set_cursor_captured(&mut self, _captured: bool) -> Result<(), String> {
+        Err("захват курсора недоступен".to_string())
+    }
+
     /// Путь по навмешу (точки полилинии); None — пути нет. Нода MoveTo.
     /// (Имя nav_path — чтобы не спорить с свойственным `World::nav_find_path`
     /// о приоритете method-вызова.)

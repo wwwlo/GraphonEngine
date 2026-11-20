@@ -122,6 +122,7 @@ fn project_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
             physics_section(ui, world);
             tags_section(ui, world);
             input_section(ui, world);
+            cursor_section(ui, world);
             build_section(ui, world, session);
             saves_section(ui, world, session);
         });
@@ -381,6 +382,46 @@ fn input_section(ui: &mut egui::Ui, world: &mut World) {
                     }
                 });
             ui.small("действия/оси Play: ребиндинг и правка — окно «Ввод»");
+        });
+}
+
+/// Кастомный курсор игры: rel-путь PNG/.gtex от корня assets + хот-спот
+/// (точка клика в пикселях картинки). Пусто — системный курсор. Смена в
+/// рантайме — нода ui-set-cursor, показ в Play — нода ui-cursor-captured.
+fn cursor_section(ui: &mut egui::Ui, world: &mut World) {
+    egui::CollapsingHeader::new("Курсор")
+        .id_salt("project_cursor_section")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Картинка");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut world.project.cursor)
+                            .desired_width(220.0)
+                            .hint_text("ui/cursor.png"),
+                    )
+                    .changed()
+                {
+                    save(world);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Хот-спот");
+                for (i, axis) in ["x", "y"].iter().enumerate() {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut world.project.cursor_hotspot[i])
+                                .prefix(format!("{axis} "))
+                                .range(0..=2047),
+                        )
+                        .changed()
+                    {
+                        save(world);
+                    }
+                }
+            });
+            ui.small("пусто — системный курсор; в Play курсор виден после ноды ui-cursor-captured");
         });
 }
 
@@ -1195,13 +1236,14 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> Frame {
         let mut raw = egui::RawInput::default();
-        // 1400px: док-панель обязана показывать ПОЛНУЮ длину контента (все
-        // секции включая «Сборку» — egui-layout-guard); реальный экран может
-        // быть ниже — там работает скролл, но страж проверяет присутствие
-        // контента целиком.
+        // 1560px: док-панель обязана показывать ПОЛНУЮ длину контента (все
+        // секции включая «Сохранения» — egui-layout-guard; запас над 1400 —
+        // секция «Курсор» и рост тегов/сцен реального project.gproj);
+        // реальный экран может быть ниже — там работает скролл, но страж
+        // проверяет присутствие контента целиком.
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1600.0, 1400.0),
+            egui::vec2(1600.0, 1560.0),
         ));
         raw.events = events;
         let mut full = ctx.run_ui(raw, |ctx| {
@@ -1357,6 +1399,48 @@ mod tests {
             // могут подложить saves/) — не проверяется здесь; список слотов
             // покрывает функциональный тест save_slots_list_latest_delete.
             "в Play загрузка продолжает игру; в редакторе — заменяет контент сцены",
+        ] {
+            assert!(
+                f.texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из кадра: {:?}",
+                f.texts
+            );
+        }
+    }
+
+    /// Страж секции «Курсор» (кастомный курсор игры, egui-layout-guard):
+    /// default-open=false — клик по заголовку, досвет-кадры (ловушка №11).
+    /// Только док-вариант: секция в середине длинного скролла — плавающее
+    /// окно честно режет её валиком (правило стража), как у
+    /// saves_section_visible_headless.
+    #[test]
+    fn cursor_section_visible_headless() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.project_open = true;
+        session.project_docked = true;
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, true, vec![]);
+        run(&ctx, &mut world, &mut session, true, vec![]);
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            click_at(&f.places, "Курсор"),
+        );
+        for _ in 0..8 {
+            run(&ctx, &mut world, &mut session, true, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        for needle in [
+            "Курсор",
+            "Картинка",
+            // Hint пустого поля — cursor в дефолтном проекте пуст.
+            "ui/cursor.png",
+            "Хот-спот",
+            "пусто — системный курсор",
         ] {
             assert!(
                 f.texts.iter().any(|t| t.contains(needle)),

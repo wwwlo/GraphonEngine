@@ -4,6 +4,26 @@
 slices-префабы, UI-анимация; **FyroxEd** (MIT/Apache) — UI-документ как сцена в Rust-редакторе.
 Код не портируем, портируем модели. Полный план — Этапы 0–4 (11-16).
 
+## Кастомный курсор игры (11-20, меню «как в Сталкере»)
+
+OS-кастомный курсор через winit `CustomCursor` (не спрайт поверх кадра):
+`crates/graphon_app/src/cursor.rs` — декод PNG/.gtex в RGBA8 (кламп 2048px,
+`tex_codec::resize_rgba`), кеш по (path, hotspot), apply в **конце App::frame**
+(после egui `handle_platform_output`, иначе перезапишет).
+
+- **Источник:** `project.gproj` — `cursor` + `cursor_hotspot` (секция «Курсор»
+  окна «Проект»); смена в рантайме — нода `ui-set-cursor` (path/hotspot_x/
+  hotspot_y, пустой path — системный курсор).
+- **Показ в Play:** курсор по умолчанию захвачен и скрыт — нода
+  `ui-cursor-captured` (false = отпустить для кликабельного меню, true =
+  захватить обратно). Авто-возврат бесплатен: вход в Play захватывает,
+  выход отпускает (app.rs).
+- Запросы мира → main: one-shot поля `World::cursor_request` /
+  `cursor_capture_request`, drained в конце кадра; создание CustomCursor
+  отложенное (`ActiveEventLoop::create_custom_cursor`) — ensure в resumed и
+  на RedrawRequested. Реестр 128 → 130 (счётчик combat_tests), app-тест
+  `ui_cursor_nodes_write_world_requests`.
+
 ## Зафиксированные решения (11-16)
 
 - **Shaping текста:** `cosmic-text` (чистый Rust).

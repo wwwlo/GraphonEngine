@@ -83,6 +83,18 @@ pub struct ProjectSettings {
     /// хардкод действий/осей), в файл не пишется.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_map: Option<String>,
+    /// Кастомный курсор игры: rel-путь PNG/.gtex от корня assets. Пусто —
+    /// системный курсор (в файл не пишется). Смена в рантайме — нода
+    /// ui-set-cursor; показ в Play — нода ui-cursor-captured.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cursor: String,
+    /// Хот-спот курсора проекта в пикселях картинки (точка клика).
+    #[serde(default, skip_serializing_if = "is_zero_hotspot")]
+    pub cursor_hotspot: [i32; 2],
+}
+
+fn is_zero_hotspot(h: &[i32; 2]) -> bool {
+    h == &[0, 0]
 }
 
 /// Сборка/публикация (Б4): читается сборщиком (Б2–Б3) и фоновой сборкой
@@ -249,6 +261,8 @@ impl Default for ProjectSettings {
             build: BuildSettings::default(),
             audio: AudioMixerSettings::default(),
             input_map: None,
+            cursor: String::new(),
+            cursor_hotspot: [0, 0],
         }
     }
 }

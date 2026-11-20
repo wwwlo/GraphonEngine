@@ -6936,3 +6936,52 @@ elements:
         "индекс выбора → «Перечислить сейвы» → слот"
     );
 }
+
+/// ui-set-cursor / ui-cursor-captured пишут one-shot запросы мира
+/// (CursorManager и захват дёргает main в конце кадра — здесь проверяем
+/// только постановку запросов графом).
+#[test]
+fn ui_cursor_nodes_write_world_requests() {
+    let (mut world, obj_id) = world_with_object();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("курсор");
+    g.nodes = vec![
+        BgNode { id: 1, pos: [0.0, 0.0], kind: "on-start".into(), params: std::collections::BTreeMap::new() },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-cursor".into(),
+            params: std::collections::BTreeMap::from([
+                ("path".to_string(), BgParamValue::Str("ui/cursor.png".to_string())),
+                ("hotspot_x".to_string(), BgParamValue::Int(7)),
+                ("hotspot_y".to_string(), BgParamValue::Int(3)),
+            ]),
+        },
+        BgNode {
+            id: 3,
+            pos: [160.0, 120.0],
+            kind: "ui-cursor-captured".into(),
+            params: std::collections::BTreeMap::new(),
+        },
+        BgNode {
+            id: 4,
+            pos: [320.0, 120.0],
+            kind: "constant-bool".into(),
+            params: std::collections::BTreeMap::from([("value".to_string(), BgParamValue::Bool(false))]),
+        },
+    ];
+    // Параллельные ветки от on-start: set-cursor (exec) и captured (bool=false).
+    g.edges = vec![e(1, 0, 2, 0), e(1, 0, 3, 0), e(4, 0, 3, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    world.play_bg_tick(1.0 / 60.0);
+    let spec = world.cursor_request.take().expect("запрос курсора поставлен");
+    assert_eq!(spec.path, "ui/cursor.png");
+    assert_eq!(spec.hotspot, (7, 3));
+    assert_eq!(
+        world.cursor_capture_request.take(),
+        Some(false),
+        "captured=false из константы"
+    );
+}

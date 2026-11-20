@@ -414,6 +414,8 @@ impl World {
             scene_load_request: None,
             scene_fade: None,
             quit_request: false,
+            cursor_request: None,
+            cursor_capture_request: None,
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),

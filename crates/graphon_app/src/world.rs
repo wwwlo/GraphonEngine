@@ -1264,6 +1264,16 @@ pub struct World {
     /// Запрос «Выйти из приложения» (quit-app): ставится в тике, дренирует
     /// main после world.update — плеер закрывается, редактор стопит Play.
     pub quit_request: bool,
+    /// Запрос смены курсора (нода ui-set-cursor): один на тик, последний
+    /// выигрывает. Дренирует main в конце кадра — CursorManager (курсор
+    /// ставится на окно, поэтому через request: декод+create_custom_cursor
+    /// нужен ActiveEventLoop). None — системный курсор.
+    pub cursor_request: Option<crate::cursor::CursorSpec>,
+    /// Запрос захвата/освобождения курсора (нода ui-cursor-captured): один на
+    /// тик. false — отпустить grab (меню с кликабельным UI в Play), true —
+    /// захватить обратно. Авто-возврат бесплатен: вход в Play захватывает,
+    /// выход отпускает (app.rs).
+    pub cursor_capture_request: Option<bool>,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -2022,6 +2032,24 @@ impl crate::behavior_graph::BgHost for World {
         if let Some(rt) = ui.as_mut() {
             rt.stop_anim(name);
         }
+    }
+
+    /// Кастомный курсор: пишем one-shot запрос, применяет main после тика
+    /// (нода ui-set-cursor; меню «как в Сталкере»).
+    fn ui_set_cursor(&mut self, path: &str, hotspot_x: u16, hotspot_y: u16) -> Result<(), String> {
+        self.cursor_request = Some(crate::cursor::CursorSpec {
+            path: path.to_string(),
+            hotspot: (hotspot_x, hotspot_y),
+        });
+        Ok(())
+    }
+
+    /// Захват/освобождение курсора в Play (нода ui-cursor-captured):
+    /// false — меню с кликабельным UI (курсор отпущен и виден),
+    /// true — вернуть захват (FPS-режим).
+    fn ui_set_cursor_captured(&mut self, captured: bool) -> Result<(), String> {
+        self.cursor_capture_request = Some(captured);
+        Ok(())
     }
 
     /// Событие ядра → шина кадра (та же, что у World::post_event — видна

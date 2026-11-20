@@ -331,6 +331,10 @@ struct App {
     /// Размер окна до входа в полный экран: восстанавливается при возврате
     /// в оконный режим (WM не всегда сам возвращает нормальный размер).
     saved_window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    /// Кастомный курсор игры (меню «как в Сталкере»): желаемое состояние,
+    /// кеш CustomCursor и что реально стоит на окне. Применяется в конце
+    /// frame() — после egui (иначе handle_platform_output перезапишет).
+    cursor: crate::cursor::CursorManager,
     /// WindowLevel::AlwaysOnTop применён (fullscreen поверх панели задач).
     /// На неактивном окне topmost ломает композицию (чёрный клиент) —
     /// ставим его только в рантайм-переходах из активного окна
@@ -467,6 +471,7 @@ impl App {
             player_cfg,
             window_mode,
             saved_window_size: None,
+            cursor: crate::cursor::CursorManager::default(),
             topmost_applied: false,
             startup_fullscreen_pending: false,
             last_title: String::new(),
@@ -1149,6 +1154,23 @@ impl App {
         }
         // Без request_redraw(): следующий кадр закажет рендер-поток после
         // present (render-driven пейсинг) — главный цикл спит до тех пор.
+
+        // Кастомный курсор + захват из графов (ноды ui-set-cursor /
+        // ui-cursor-captured): дрен one-shot запросов мира и применение.
+        // apply — последним, после egui (handle_platform_output ставит свою
+        // иконку каждый кадр — иначе перезапишет кастомный курсор).
+        if let Some(spec) = self.world.cursor_request.take() {
+            self.cursor.request(Some(spec));
+        }
+        if let Some(captured) = self.world.cursor_capture_request.take() {
+            if !captured && self.grab != Grab::None {
+                Self::release_cursor(&window, self);
+            } else if captured && self.world.playing && self.grab == Grab::None {
+                Self::capture_cursor(&window, self);
+            }
+        }
+        let cursor_active = (self.editor.is_none() || self.world.playing) && self.grab == Grab::None;
+        self.cursor.apply(&window, cursor_active);
     }
 
     /// Тик авто-серии фототеста: применяет шаги, чьё время пришло.
@@ -1651,6 +1673,16 @@ impl ApplicationHandler for App {
         }
         self.window = Some(window);
         self.render = Some(render);
+        // Кастомный курсор проекта: создаём сразу (ActiveEventLoop под рукой)
+        // — до первого кадра, чтобы меню стартового экрана встало с курсором.
+        if !self.world.project.cursor.is_empty() {
+            let h = self.world.project.cursor_hotspot;
+            self.cursor.request(Some(crate::cursor::CursorSpec {
+                path: self.world.project.cursor.clone(),
+                hotspot: (h[0].clamp(0, u16::MAX as i32) as u16, h[1].clamp(0, u16::MAX as i32) as u16),
+            }));
+            self.cursor.ensure(event_loop);
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -2212,6 +2244,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Кастомный курсор: добиваем отложенные (декод + create с
+                // ActiveEventLoop), поставленные нодой ui-set-cursor в прошлом
+                // кадре — apply ниже поднимет из кеша.
+                self.cursor.ensure(event_loop);
                 self.frame();
                 // Нода «Выйти из приложения» (quit-app) из графа: плеер
                 // закрывается штатным путём (как CloseRequested — autosave

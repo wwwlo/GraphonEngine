@@ -15,6 +15,7 @@ pub mod build;
 pub mod caption;
 pub mod console;
 pub mod content_browser;
+pub mod cursor;
 pub mod curve;
 pub mod curve_editor;
 pub mod details;
