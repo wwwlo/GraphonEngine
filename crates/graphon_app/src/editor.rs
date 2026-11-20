@@ -149,6 +149,8 @@ pub fn test_session() -> EditorSession {
         behavior_panel: Default::default(),
         behavior_debug: Default::default(),
         ui_panel: Default::default(),
+        ui_tabs: Vec::new(),
+        ui_stash: Default::default(),
         ui_editor_open: false,
         ui_editing: None,
         ui_editor_docked: false,

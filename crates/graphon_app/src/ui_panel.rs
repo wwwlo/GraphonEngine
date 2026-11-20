@@ -122,6 +122,15 @@ pub struct PanelState {
     /// откатывает (паритет превью; без этого «Сохранить» писал бы
     /// sampled-значения в .gui).
     anim_snapshot: Option<graphon_ui::UiDocument>,
+    /// Шаблоны пользователя (2v волна 4): кеш поддеревьев из
+    /// assets/ui_templates/*.yaml (имя файла → BFS-список элементов).
+    templates: Vec<(String, Vec<graphon_ui::UiElement>)>,
+    templates_loaded: bool,
+    /// Стили проекта (2v волна 4): именованные цвета из
+    /// assets/ui_theme.yaml — палитра-сэмплы под color-полями инспектора
+    /// (клик пишет конкретный RGBA; «@имя» в [f32;4] не выразить).
+    themes: Vec<(String, [f32; 4])>,
+    themes_loaded: bool,
     /// Интерактивное превью (2v волна 2): ввод канваса живёт в рантайме
     /// (клики/скролл/фокус/текст), правки документа заблокированы;
     /// выход — пересбор рантайма из pristine-копии.
@@ -499,6 +508,10 @@ impl Default for PanelState {
             tl_drag: None,
             tl_edit: None,
             anim_snapshot: None,
+            templates: Vec::new(),
+            templates_loaded: false,
+            themes: Vec::new(),
+            themes_loaded: false,
             preview: false,
             preview_doc: None,
             preview_events: Vec::new(),
@@ -743,6 +756,25 @@ pub fn docked_ui(
     show_core(ui, world, session, true)
 }
 
+/// Запрос из вкладок мультидока (2v волна 4): переключение/закрытие.
+/// Выполняется в show_core после отрисовки (swap стейта — со следующего кадра).
+enum TabReq {
+    Switch(String),
+    Close(String),
+}
+
+impl EditorSession {
+    /// Открыть .gui в дизайнере (мультидок 2v волна 4): новая вкладка
+    /// (или переключение на уже открытую) + активация.
+    pub fn open_ui_doc(&mut self, rel: &str) {
+        self.ui_editing = Some(rel.to_string());
+        self.ui_editor_open = true;
+        if !rel.is_empty() && !self.ui_tabs.iter().any(|t| t == rel) {
+            self.ui_tabs.push(rel.to_string());
+        }
+    }
+}
+
 /// Общее ядро пары док/окно: загрузка, контейнер, undo, сохранение.
 fn show_core(
     ui: &mut egui::Ui,
@@ -750,6 +782,27 @@ fn show_core(
     session: &mut EditorSession,
     docked: bool,
 ) -> Option<egui::Rect> {
+    // Мультидок (2v волна 4): ui_editing — активная вкладка; смена —
+    // swap активного PanelState со стэшем под rel. Состояния неактивных
+    // документов (включая несохранённые правки) живут в stash.
+    {
+        let rel = session.ui_editing.clone().unwrap_or_default();
+        if session.ui_panel.loaded.as_deref() != Some(rel.as_str()) {
+            let old = session.ui_panel.loaded.clone().unwrap_or_default();
+            let prev = std::mem::take(&mut session.ui_panel);
+            session.ui_stash.insert(old, prev);
+            session.ui_panel = session.ui_stash.remove(&rel).unwrap_or_default();
+            if !rel.is_empty() && !session.ui_tabs.iter().any(|t| t == &rel) {
+                session.ui_tabs.push(rel);
+            }
+        }
+        if session.ui_tabs.is_empty() {
+            // Вкладки не переживают рестарт пустыми: активная прошлой сессии.
+            if let Some(r) = session.ui_editing.clone().filter(|r| !r.is_empty()) {
+                session.ui_tabs.push(r);
+            }
+        }
+    }
     let Some(rel) = session.ui_editing.clone() else {
         session.ui_editor_open = false;
         return None;
@@ -779,10 +832,12 @@ fn show_core(
     let mut changed = false;
     let mut save_requested = false;
     let mut captured: Option<(String, egui::Rect)> = None;
+    let mut tab_req: Option<TabReq> = None;
+    let tabs: Vec<String> = session.ui_tabs.clone();
 
     let dock_rect = if docked {
         crate::editor::docked_window_ui(&UI_SPEC, ui, true, true, |ui| {
-            body_ui(ui, panel, &mut changed, &mut save_requested)
+            body_ui(ui, panel, &mut changed, &mut save_requested, &tabs, &mut tab_req)
         })
     } else {
         let title = float_title.clone().expect("проверено выше");
@@ -794,7 +849,7 @@ fn show_core(
             false,
             title.clone(),
             saved,
-            |ui| body_ui(ui, panel, &mut changed, &mut save_requested),
+            |ui| body_ui(ui, panel, &mut changed, &mut save_requested, &tabs, &mut tab_req),
         );
         if let Some(rect) = out.persist_rect {
             captured = Some((title, rect));
@@ -846,14 +901,56 @@ fn show_core(
     if let Some((t, r)) = captured {
         session.capture_float_rect(&t, r);
     }
+    // Запросы вкладок (мультидок 2v волна 4): swap стейта произойдёт
+    // на входе следующего кадра (здесь panel ещё заимствован).
+    if let Some(req) = tab_req {
+        match req {
+            TabReq::Switch(rel) => session.ui_editing = Some(rel),
+            TabReq::Close(rel) => {
+                session.ui_tabs.retain(|t| t != &rel);
+                if session.ui_editing.as_deref() == Some(rel.as_str()) {
+                    session.ui_editing = session.ui_tabs.last().cloned();
+                    if session.ui_editing.is_none() {
+                        session.ui_editor_open = false;
+                    }
+                }
+            }
+        }
+    }
     dock_rect
 }
 
 // ─── Тело панели ────────────────────────────────────────────────────────────
 
-fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: &mut bool) {
-    // Шапка: имя + сохранить.
+fn body_ui(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    changed: &mut bool,
+    save: &mut bool,
+    tabs: &[String],
+    tab_req: &mut Option<TabReq>,
+) {
+    // Вкладки мультидока — первыми В ШАПКЕ (ширина, не высота: правую
+    // колонку и стражи её хвоста не трогаем).
+    // Шапка: вкладки + имя + сохранить.
     ui.horizontal(|ui| {
+        for tab in tabs {
+            let short = tab.rsplit('/').next().unwrap_or(tab);
+            let active = panel.loaded.as_deref() == Some(tab.as_str());
+            let resp = ui.selectable_label(active, short);
+            if resp.clicked() && !active {
+                *tab_req = Some(TabReq::Switch(tab.clone()));
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Закрыть вкладку").clicked() {
+                    *tab_req = Some(TabReq::Close(tab.clone()));
+                    ui.close();
+                }
+            });
+        }
+        if !tabs.is_empty() {
+            ui.separator();
+        }
         let name = panel
             .loaded
             .as_deref()
@@ -970,12 +1067,149 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
     canvas_ui(ui, panel, changed);
 }
 
+/// Каталог шаблонов пользователя (2v волна 4): assets/ui_templates/.
+fn templates_dir() -> std::path::PathBuf {
+    crate::gltf::resolve_asset_path("ui_templates")
+}
+
+/// Перечитать кеш шаблонов с диска (первый показ палитры / кнопка ⟳).
+fn load_templates(panel: &mut PanelState) {
+    panel.templates.clear();
+    let dir = templates_dir();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "yaml") {
+                if let Ok(text) = std::fs::read_to_string(&p) {
+                    if let Ok(els) =
+                        serde_yaml_ng::from_str::<Vec<graphon_ui::UiElement>>(&text)
+                    {
+                        let name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("шаблон")
+                            .to_string();
+                        panel.templates.push((name, els));
+                    }
+                }
+            }
+        }
+    }
+    panel.templates.sort_by(|a, b| a.0.cmp(&b.0));
+    panel.templates_loaded = true;
+}
+
+/// Сохранить поддерево элемента как шаблон (yaml BFS-списка элементов).
+fn save_template(panel: &mut PanelState, elem: &str) {
+    let Some(rt) = panel.runtime.as_ref() else {
+        return;
+    };
+    let Some(sub) = rt.doc().extract_subtree(elem) else {
+        return;
+    };
+    let dir = templates_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        log::warn!("шаблоны: не создать каталог {}", dir.display());
+        return;
+    }
+    // Имя файла — база имени («panel_2» → «panel»), небуквы → '_'.
+    let base = elem
+        .rfind('_')
+        .filter(|&p| {
+            !elem[p + 1..].is_empty() && elem[p + 1..].chars().all(|c| c.is_ascii_digit())
+        })
+        .map(|p| &elem[..p])
+        .unwrap_or(elem);
+    let safe: String = base
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let path = dir.join(format!("{safe}.yaml"));
+    match serde_yaml_ng::to_string(&sub) {
+        Ok(text) => match std::fs::write(&path, text) {
+            Ok(()) => {
+                log::info!("шаблон сохранён: {}", path.display());
+                panel.templates_loaded = false;
+            }
+            Err(e) => log::warn!("шаблон {}: {e}", path.display()),
+        },
+        Err(e) => log::warn!("шаблон {}: сериализация: {e}", path.display()),
+    }
+}
+
+/// Родитель по умолчанию для вставки (палитра/шаблоны): единичное
+/// выделение → первый канвас в документе.
+fn insert_parent(panel: &PanelState) -> Option<String> {
+    panel.single_sel().or_else(|| {
+        panel.runtime.as_ref().and_then(|rt| {
+            rt.doc()
+                .elements
+                .iter()
+                .find(|e| {
+                    e.components
+                        .iter()
+                        .any(|c| matches!(c, graphon_ui::Component::Canvas(_)))
+                })
+                .map(|e| e.name.clone())
+        })
+    })
+}
+
+/// Файл стилей проекта: assets/ui_theme.yaml (имя → [r,g,b,a] линейные).
+fn theme_file() -> std::path::PathBuf {
+    crate::gltf::resolve_asset_path("ui_theme.yaml")
+}
+
+fn load_themes(panel: &mut PanelState) {
+    panel.themes.clear();
+    let path = theme_file();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(map) = serde_yaml_ng::from_str::<
+            std::collections::BTreeMap<String, [f32; 4]>,
+        >(&text)
+        {
+            panel.themes = map.into_iter().collect();
+        }
+    }
+    panel.themes_loaded = true;
+}
+
+/// Цветовой редактор инспектора дизайнера: пикер + сэмплы стилей проекта
+/// (клик по сэмплу пишет конкретный RGBA — «@имя» в [f32;4] не выразить,
+/// модель цвета в .gui массивная). Темы передаём слайсом: у вызывающих
+/// component_editor рантайм уже заимствован из panel (дизъюнктные поля).
+fn ui_color_edit(ui: &mut egui::Ui, themes: &[(String, [f32; 4])], c: &mut [f32; 4]) -> bool {
+    let mut changed = crate::sg_blackboard::color_edit_linear(ui, c);
+    if !themes.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("стили:");
+            for (name, col) in themes {
+                let col32 = egui::Color32::from_rgb(
+                    (col[0].clamp(0.0, 1.0) * 255.0) as u8,
+                    (col[1].clamp(0.0, 1.0) * 255.0) as u8,
+                    (col[2].clamp(0.0, 1.0) * 255.0) as u8,
+                );
+                if ui
+                    .add(egui::Button::new("  ").fill(col32).min_size(egui::vec2(18.0, 14.0)))
+                    .on_hover_text(name.clone())
+                    .clicked()
+                {
+                    *c = *col;
+                    changed = true;
+                }
+            }
+        });
+    }
+    changed
+}
+
 /// Палитра виджетов (2v): вертикальная панель слева от канваса.
 /// Drag&Drop на канвас ставит элемент в точку отпускания; клик — в центр
 /// видимой области канваса. Родитель — как у add_element (выделение →
 /// первый canvas). Панель — слева, чтобы не съедать высоту правой колонки.
 fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     let mut clicked: Option<KindTemplate> = None;
+    let mut insert_template: Option<usize> = None;
     egui::Panel::left("ui_palette_bar")
         .frame(egui::Frame::NONE)
         .resizable(false)
@@ -992,6 +1226,81 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                 );
                 if resp.inner.clicked() {
                     clicked = Some(tpl);
+                }
+            }
+            // Шаблоны пользователя: вставка из кеша (сохранение — ПКМ
+            // по элементу дерева «Сохранить как шаблон»).
+            ui.separator();
+            ui.weak("Шаблоны");
+            if !panel.templates_loaded {
+                load_templates(panel);
+            }
+            for (i, (name, _)) in panel.templates.iter().enumerate() {
+                if ui.small_button(name).clicked() {
+                    insert_template = Some(i);
+                }
+            }
+            if ui
+                .small_button("⟳")
+                .on_hover_text("Обновить список шаблонов")
+                .clicked()
+            {
+                panel.templates_loaded = false;
+            }
+            // Стили проекта: редактирование assets/ui_theme.yaml — те же
+            // цвета, что сэмплами под пикерами инспектора (правая колонка
+            // не трогаем — высоту дока едим только мы).
+            ui.separator();
+            ui.weak("Стили");
+            if !panel.themes_loaded {
+                load_themes(panel);
+            }
+            let mut theme_dirty = false;
+            let mut kill_theme = None;
+            for (i, (name, col)) in panel.themes.clone().iter().enumerate() {
+                let mut n = name.clone();
+                let mut c = *col;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut n).desired_width(56.0))
+                        .changed()
+                    {
+                        panel.themes[i].0 = n;
+                        theme_dirty = true;
+                    }
+                    if crate::sg_blackboard::color_edit_linear(ui, &mut c) {
+                        panel.themes[i].1 = c;
+                        theme_dirty = true;
+                    }
+                    if ui.small_button("✕").clicked() {
+                        kill_theme = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = kill_theme {
+                panel.themes.remove(i);
+                theme_dirty = true;
+            }
+            if ui.small_button("＋ стиль").clicked() {
+                let mut n = 1;
+                loop {
+                    let name = if n == 1 { "accent".into() } else { format!("accent_{n}") };
+                    if !panel.themes.iter().any(|(t, _)| t == &name) {
+                        panel.themes.push((name, [0.8, 0.5, 0.1, 1.0]));
+                        break;
+                    }
+                    n += 1;
+                }
+                theme_dirty = true;
+            }
+            if theme_dirty {
+                // Сразу на диск (файл — точка общего доступа с миром).
+                let map: std::collections::BTreeMap<String, [f32; 4]> =
+                    panel.themes.iter().cloned().collect();
+                if let Ok(text) = serde_yaml_ng::to_string(&map) {
+                    if let Err(e) = std::fs::write(theme_file(), text) {
+                        log::warn!("ui_theme.yaml: {e}");
+                    }
                 }
             }
         });
@@ -1011,6 +1320,21 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             .unwrap_or(egui::pos2(panel.resolution[0] * 0.5, panel.resolution[1] * 0.5));
         add_element(panel, None, tpl, Some([center.x, center.y]));
         return true;
+    }
+    if let Some(i) = insert_template {
+        let parent = insert_parent(panel);
+        if let Some(rt) = panel.runtime.as_mut() {
+            let sub = panel
+                .templates
+                .get(i)
+                .map(|(_, els)| els.clone())
+                .unwrap_or_default();
+            if let Some(new_root) = rt.doc_mut().insert_subtree(parent.as_deref(), &sub) {
+                rt.invalidate();
+                panel.selected = vec![new_root];
+                return true;
+            }
+        }
     }
     false
 }
@@ -1649,6 +1973,10 @@ fn tl_key_value_editor(
     ki: usize,
 ) -> bool {
     let mut changed = false;
+    if !panel.themes_loaded {
+        load_themes(panel);
+    }
+    let themes = &panel.themes;
     let Some(rt) = panel.runtime.as_mut() else {
         return false;
     };
@@ -1663,7 +1991,7 @@ fn tl_key_value_editor(
             changed |= ui.add(egui::DragValue::new(v).speed(0.1)).changed();
         }
         graphon_ui::AnimValue::Color(c) => {
-            changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+            changed |= ui_color_edit(ui, themes, c);
         }
     }
     changed
@@ -1916,6 +2244,12 @@ fn tree_node(
                         *changed = true;
                     }
                 }
+                ui.close();
+            }
+            // Шаблон пользователя (2v волна 4): поддерево → yaml в
+            // assets/ui_templates/ (палитра показывает кеш).
+            if ui.button("Сохранить как шаблон").clicked() {
+                save_template(panel, &name);
                 ui.close();
             }
             if ui.button("Удалить поддерево").clicked() {
@@ -3062,6 +3396,10 @@ fn fragment_params_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         .id_salt("ui_doc_frag_params")
         .default_open(true)
         .show(ui, |ui| {
+            if !panel.themes_loaded {
+                load_themes(panel);
+            }
+            let themes = &panel.themes;
             let Some(rt) = panel.runtime.as_mut() else {
                 return;
             };
@@ -3083,7 +3421,7 @@ fn fragment_params_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                                 .changed();
                         }
                         graphon_ui::UiValue::Color(c) => {
-                            changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                            changed |= ui_color_edit(ui, themes, c);
                         }
                     }
                     if ui.small_button("✕").on_hover_text("Удалить параметр").clicked() {
@@ -3307,7 +3645,11 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         }
         return false;
     };
+    if !panel.themes_loaded {
+        load_themes(panel);
+    }
     let frag_defs = &mut panel.frag_defs;
+    let themes = &panel.themes;
     let Some(rt) = panel.runtime.as_mut() else {
         return false;
     };
@@ -3384,7 +3726,7 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                         remove_comp = Some(ci);
                     }
                 });
-                changed |= component_editor(ui, rt, frag_defs, idx, ci);
+                changed |= component_editor(ui, rt, frag_defs, idx, ci, themes);
             });
     }
     if let Some(ci) = remove_comp {
@@ -3537,6 +3879,7 @@ fn component_editor(
     frag_defs: &mut std::collections::HashMap<String, Option<graphon_ui::UiDocument>>,
     idx: usize,
     ci: usize,
+    themes: &[(String, [f32; 4])],
 ) -> bool {
     let mut changed = false;
     let Some(comp) = rt.doc_mut().elements[idx].components.get_mut(ci) else {
@@ -3546,7 +3889,7 @@ fn component_editor(
         graphon_ui::Component::Panel(p) => {
             ui.horizontal(|ui| {
                 ui.label("Цвет");
-                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut p.color);
+                changed |= ui_color_edit(ui, themes, &mut p.color);
             });
             ui.horizontal(|ui| {
                 ui.label("Скругление");
@@ -3575,7 +3918,7 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Цвет");
-                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut t.color);
+                changed |= ui_color_edit(ui, themes, &mut t.color);
             });
             ui.horizontal(|ui| {
                 ui.label("Выравнивание");
@@ -3604,7 +3947,7 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Свечение");
-                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut t.glow);
+                changed |= ui_color_edit(ui, themes, &mut t.glow);
                 ui.weak("alpha 0 — выкл");
             });
         }
@@ -3640,7 +3983,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
             ui.horizontal(|ui| {
@@ -3662,11 +4005,11 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Заполнение");
-                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut pb.fill);
+                changed |= ui_color_edit(ui, themes, &mut pb.fill);
             });
             ui.horizontal(|ui| {
                 ui.label("Фон");
-                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut pb.back);
+                changed |= ui_color_edit(ui, themes, &mut pb.back);
             });
         }
         graphon_ui::Component::CheckBox(cb) => {
@@ -3693,7 +4036,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
         }
@@ -3725,7 +4068,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
         }
@@ -3749,7 +4092,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
         }
@@ -3782,7 +4125,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
         }
@@ -3830,7 +4173,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
         }
@@ -3857,7 +4200,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
         }
@@ -3908,7 +4251,7 @@ fn component_editor(
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
         }
@@ -3922,7 +4265,7 @@ fn component_editor(
             ui.weak("путь от assets/ (png): ui/icon.png");
             ui.horizontal(|ui| {
                 ui.label("Тинт");
-                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut im.color);
+                changed |= ui_color_edit(ui, themes, &mut im.color);
             });
         }
         graphon_ui::Component::NineSlice(ns) => {
@@ -3941,7 +4284,7 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Тинт");
-                changed |= crate::sg_blackboard::color_edit_linear(ui, &mut ns.color);
+                changed |= ui_color_edit(ui, themes, &mut ns.color);
             });
         }
         graphon_ui::Component::LayoutBox(lb) => {
@@ -4025,7 +4368,7 @@ fn component_editor(
             for (label, c) in [("Фон", &mut t.bg), ("Текст", &mut t.text_color)] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
             ui.horizontal(|ui| {
@@ -4058,7 +4401,7 @@ fn component_editor(
             for (label, c) in [("Трек", &mut sb.track), ("Ручка", &mut sb.handle)] {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= crate::sg_blackboard::color_edit_linear(ui, c);
+                    changed |= ui_color_edit(ui, themes, c);
                 });
             }
             ui.weak("0..1: драг/клик, колесо, стрелки; Change до графа");
@@ -4077,7 +4420,7 @@ fn component_editor(
                 });
                 ui.horizontal(|ui| {
                     ui.label("    Цвет");
-                    seg_changed |= crate::sg_blackboard::color_edit_linear(ui, &mut seg.color);
+                    seg_changed |= ui_color_edit(ui, themes, &mut seg.color);
                     if si > 0 && ui.small_button("✕").clicked() {
                         kill = Some(si);
                     }
@@ -4179,7 +4522,7 @@ fn component_editor(
                                 .changed();
                         }
                         graphon_ui::UiValue::Color(c) => {
-                            edited |= crate::sg_blackboard::color_edit_linear(ui, c);
+                            edited |= ui_color_edit(ui, themes, c);
                         }
                     }
                     if edited {
@@ -4702,6 +5045,61 @@ mod tests {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// 2v волна 4 (мультидок): вкладки в шапке. Оба варианта окна.
+    #[test]
+    fn ui_panel_tabs_visible_both_variants() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            let mut world = World::new();
+            session.ui_editor_open = true;
+            session.ui_editor_docked = docked;
+            // Две вкладки: вторая активна (файла может не быть — загрузка
+            // WARN'нет, но вкладка рисуется по rel).
+            session.open_ui_doc("ui/hud.gui");
+            session.open_ui_doc("ui/menu.gui");
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::show(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let mut texts = run(&mut session, &mut world);
+            if !docked {
+                texts = run(&mut session, &mut world);
+            }
+            for needle in [
+                "hud.gui",  // неактивная вкладка
+                "menu.gui", // активная вкладка
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "вкладка «{needle}» пропала из кадра (docked={docked}): {texts:?}"
                 );
             }
         }

@@ -308,8 +308,22 @@ pub(crate) fn retarget_open_editors(session: &mut EditorSession, old_rel: &str, 
     if session.behavior_editing.as_deref() == Some(old_rel) {
         session.behavior_editing = Some(new_rel.to_string());
     }
+    if session.ui_tabs.iter().any(|t| t == old_rel) {
+        // Мультидок дизайнера (2v волна 4): вкладка и стейт переименованы.
+        for t in session.ui_tabs.iter_mut() {
+            if t == old_rel {
+                *t = new_rel.to_string();
+            }
+        }
+        if let Some(st) = session.ui_stash.remove(old_rel) {
+            session.ui_stash.insert(new_rel.to_string(), st);
+        }
+    }
     if session.ui_editing.as_deref() == Some(old_rel) {
         session.ui_editing = Some(new_rel.to_string());
+    }
+    if session.ui_panel.loaded.as_deref() == Some(old_rel) {
+        session.ui_panel.loaded = Some(new_rel.to_string());
     }
     // SG17c-хвост: панель инстанса — сам открытый .gsm и ссылка на родителя.
     let p = &mut session.shader_panel;

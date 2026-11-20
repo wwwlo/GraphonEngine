@@ -194,6 +194,62 @@ impl UiDocument {
         new_root
     }
 
+    /// Вырезать поддерево в виде BFS-списка клонов (шаблоны дизайнера 2v):
+    /// корень первым, дети следуют за родителями, имена — оригинальные
+    /// (свободные выдаст insert_subtree при вставке). Не мутирует документ.
+    pub fn extract_subtree(&self, name: &str) -> Option<Vec<UiElement>> {
+        self.find(name)?;
+        let mut out: Vec<UiElement> = vec![self.elements[self.find(name)?].clone()];
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let pname = out[cursor].name.clone();
+            for e in &self.elements {
+                if e.parent.as_deref() == Some(pname.as_str()) {
+                    out.push(e.clone());
+                }
+            }
+            cursor += 1;
+        }
+        Some(out)
+    }
+
+    /// Вставить поддерево (extract_subtree/шаблон): элементам выдаются
+    /// свободные имена, родители перенацеливаются по карте BFS-имён,
+    /// корень подвешивается к `parent` (None — корень документа). Порядок —
+    /// хвост вектора. Возвращает имя нового корня.
+    pub fn insert_subtree(&mut self, parent: Option<&str>, subtree: &[UiElement]) -> Option<String> {
+        let first = subtree.first()?;
+        let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut new_root: Option<String> = None;
+        for (k, el) in subtree.iter().enumerate() {
+            let base = match el.name.rfind('_') {
+                Some(p)
+                    if !el.name[p + 1..].is_empty()
+                        && el.name[p + 1..].chars().all(|c| c.is_ascii_digit()) =>
+                {
+                    &el.name[..p]
+                }
+                _ => el.name.as_str(),
+            };
+            let mut fresh = el.clone();
+            fresh.name = self.unique_name(base);
+            if k == 0 {
+                fresh.parent = parent.map(str::to_string);
+                new_root = Some(fresh.name.clone());
+            } else {
+                fresh.parent = Some(
+                    names
+                        .get(el.parent.as_deref().unwrap_or(""))
+                        .cloned()
+                        .unwrap_or_else(|| el.parent.clone().unwrap_or_default()),
+                );
+            }
+            names.insert(el.name.clone(), fresh.name.clone());
+            self.elements.push(fresh);
+        }
+        new_root
+    }
+
     /// Свободное имя на основе базы («panel» → «panel», «panel_2», …).
     fn unique_name(&self, base: &str) -> String {
         let mut name = base.to_string();

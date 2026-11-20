@@ -295,6 +295,64 @@ elements:
     assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
 }
 
+/// extract_subtree/insert_subtree (2v волна 4, шаблоны дизайнера):
+/// вырезка BFS-клонов без мутации, вставка со свободными именами и
+/// перенацеленными родителями.
+#[test]
+fn subtree_extract_insert_roundtrip() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: root
+    components:
+      - panel: {}
+  - name: grp
+    parent: root
+    components:
+      - panel: {}
+  - name: grp_child
+    parent: grp
+    components:
+      - text: { value: "x" }
+  - name: grp_child_2
+    parent: grp
+    components:
+      - text: { value: "y" }
+"#,
+    )
+    .unwrap();
+    let mut doc = doc;
+    let subtree = doc.extract_subtree("grp").expect("поддерево есть");
+    assert_eq!(subtree.len(), 3, "grp + два ребёнка, BFS");
+    assert_eq!(subtree[0].name, "grp");
+    assert_eq!(subtree[1].parent.as_deref(), Some("grp"));
+    // Вырезка не мутирует.
+    assert!(doc.find("grp_child").is_some());
+    // Вставка под root: имена свободные (grp уже занято → grp_3 и т.п.),
+    // родители внутри копии перенацелены.
+    let new_root = doc.insert_subtree(Some("root"), &subtree).expect("вставка");
+    assert_ne!(new_root, "grp");
+    assert_eq!(
+        doc.elements[doc.find(&new_root).unwrap()].parent.as_deref(),
+        Some("root")
+    );
+    let kids: Vec<String> = doc
+        .elements
+        .iter()
+        .filter(|e| e.parent.as_deref() == Some(new_root.as_str()))
+        .map(|e| e.name.clone())
+        .collect();
+    assert_eq!(kids.len(), 2);
+    // Дети копии указывают на новый корень копии, не на старый grp.
+    for k in &kids {
+        let i = doc.find(k).unwrap();
+        assert_eq!(doc.elements[i].parent.as_deref(), Some(new_root.as_str()));
+    }
+    // Всего элементов: 4 + 3.
+    assert_eq!(doc.elements.len(), 7);
+}
+
 #[test]
 fn elements_in_rect_marquee() {
     let doc: UiDocument = serde_yaml_ng::from_str(

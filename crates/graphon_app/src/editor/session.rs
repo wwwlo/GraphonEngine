@@ -235,6 +235,11 @@ pub struct EditorSession {
     pub ui_editing: Option<String>,
     /// Стейт дизайнера UI (канвас, выделение, рантайм-документ).
     pub ui_panel: crate::ui_panel::PanelState,
+    /// Мультидок дизайнера (2v волна 4): открытые вкладки (порядок =
+    /// порядок открытия; активная — ui_editing). Состояния неактивных
+    /// документов — в ui_stash (per rel); несохранённый новый — под "".
+    pub ui_tabs: Vec<String>,
+    pub ui_stash: std::collections::HashMap<String, crate::ui_panel::PanelState>,
     /// Очередь запросов превью трим-региона из панели поведения
     /// (waveform-трим): (ключ буфера, start, end) секунд. App дренит её
     /// раз в кадр в AudioSystem::toggle_preview_region (рядом с браузерными).

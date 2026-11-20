@@ -1286,8 +1286,7 @@ fn ui_doc_tile(
         },
     );
     if resp.double_clicked() {
-        session.ui_editing = Some(rel.clone());
-        session.ui_editor_open = true;
+        session.open_ui_doc(&rel);
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }

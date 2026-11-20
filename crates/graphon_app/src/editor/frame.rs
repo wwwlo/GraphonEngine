@@ -118,6 +118,8 @@ impl EditorUi {
                     None
                 },
                 ui_panel: Default::default(),
+                ui_tabs: Vec::new(),
+                ui_stash: Default::default(),
                 ui_editor_docked: false,
                 behavior_sound_preview: Vec::new(),
                 play_snapshot: None,
