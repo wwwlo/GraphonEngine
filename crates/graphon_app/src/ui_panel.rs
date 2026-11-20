@@ -66,6 +66,10 @@ const RESOLUTION_PRESETS: [[f32; 2]; 6] = [
 pub struct PanelState {
     /// Какой ассет загружен (rel-путь; пустая строка — новый несохранённый).
     pub loaded: Option<String>,
+    /// Документ отличается от диска (2v хвост): правки/undo после
+    /// последнего «Сохранить». Индикатор ● на вкладке; грязную вкладку
+    /// закрыть можно, но её стейт остаётся в стэше до конца сессии.
+    pub dirty: bool,
     /// Рантайм-документ дизайнера (шрифты + атлас + раскладка).
     pub runtime: Option<graphon_ui::UiRuntime>,
     /// Выделение — имена элементов (индексы плывут при add/remove).
@@ -559,6 +563,7 @@ impl Default for PanelState {
     fn default() -> Self {
         Self {
             loaded: None,
+            dirty: false,
             runtime: None,
             selected: Vec::new(),
             zoom: 0.0,
@@ -695,6 +700,15 @@ impl PanelState {
         true
     }
 
+    /// Пересбор рантайма из YAML-текста (undo/redo команды .gui из
+    /// редактора): вид (zoom/origin) сохраняется, документ заменяется.
+    pub fn reload_from_text(&mut self, text: &str) {
+        if let Ok(doc) = serde_yaml_ng::from_str::<graphon_ui::UiDocument>(text) {
+            let rel = self.loaded.clone().unwrap_or_default();
+            self.set_doc(doc, &rel);
+        }
+    }
+
     fn set_doc(&mut self, doc: graphon_ui::UiDocument, rel: &str) {
         let fonts = crate::world::ui::collect_fonts(&doc);
         let mut rt = graphon_ui::UiRuntime::new(doc, fonts);
@@ -720,6 +734,8 @@ impl PanelState {
         self.tl_drag = None;
         self.tl_edit = None;
         self.anim_snapshot = None;
+        // Документ пришёл с диска/извне — совпадает с источником.
+        self.dirty = false;
     }
 
     /// Забрать ожидающий запрос GPU-бейка (его заберёт app.rs в Job::Frame).
@@ -831,11 +847,13 @@ pub fn docked_ui(
     show_core(ui, world, session, true)
 }
 
-/// Запрос из вкладок мультидока (2v волна 4): переключение/закрытие.
-/// Выполняется в show_core после отрисовки (swap стейта — со следующего кадра).
+/// Запрос из вкладок мультидока (2v волна 4): переключение/закрытие/
+/// переупорядочивание. Выполняется в show_core после отрисовки (swap
+/// стейта — со следующего кадра).
 enum TabReq {
     Switch(String),
     Close(String),
+    Move(String, bool), // (rel, вправо?)
 }
 
 impl EditorSession {
@@ -902,17 +920,37 @@ fn show_core(
         .as_deref()
         .and_then(|t| session.float_rects.get(t).copied());
 
+    let tabs: Vec<String> = session.ui_tabs.clone();
+    // Грязные метки вкладок: активная — из panel, остальные — из стэша.
+    let tabs_dirty: Vec<bool> = tabs
+        .iter()
+        .map(|t| {
+            if session.ui_panel.loaded.as_deref() == Some(t.as_str()) {
+                session.ui_panel.dirty
+            } else {
+                session.ui_stash.get(t).map_or(false, |s| s.dirty)
+            }
+        })
+        .collect();
+
     let panel = &mut session.ui_panel;
     let before = panel.doc_text();
     let mut changed = false;
     let mut save_requested = false;
     let mut captured: Option<(String, egui::Rect)> = None;
     let mut tab_req: Option<TabReq> = None;
-    let tabs: Vec<String> = session.ui_tabs.clone();
 
     let dock_rect = if docked {
         crate::editor::docked_window_ui(&UI_SPEC, ui, true, true, |ui| {
-            body_ui(ui, panel, &mut changed, &mut save_requested, &tabs, &mut tab_req)
+            body_ui(
+                ui,
+                panel,
+                &mut changed,
+                &mut save_requested,
+                &tabs,
+                &tabs_dirty,
+                &mut tab_req,
+            )
         })
     } else {
         let title = float_title.clone().expect("проверено выше");
@@ -924,7 +962,17 @@ fn show_core(
             false,
             title.clone(),
             saved,
-            |ui| body_ui(ui, panel, &mut changed, &mut save_requested, &tabs, &mut tab_req),
+            |ui| {
+                body_ui(
+                    ui,
+                    panel,
+                    &mut changed,
+                    &mut save_requested,
+                    &tabs,
+                    &tabs_dirty,
+                    &mut tab_req,
+                )
+            },
         );
         if let Some(rect) = out.persist_rect {
             captured = Some((title, rect));
@@ -946,6 +994,8 @@ fn show_core(
             Ok(saved_rel) => {
                 log::info!("интерфейс сохранён: {saved_rel}");
                 session.ui_editing = Some(saved_rel.clone());
+                // Документ совпал с диском — индикатор ● гаснет.
+                session.ui_panel.dirty = false;
                 toast = Some((
                     crate::toast::Kind::Success,
                     format!("Интерфейс сохранён: {saved_rel}"),
@@ -970,7 +1020,12 @@ fn show_core(
         let after = panel.doc_text();
         if before != after {
             let rel = panel.loaded.clone().unwrap_or_default();
+            // panel больше не трогаем до конца блока — push берёт session.
             session.push_ui_document(rel, before, after);
+            // Правка ушла в undo-историю — документ отличается от диска
+            // (индикатор ● на вкладке; закрытие грязной вкладки держит
+            // её стейт в стэше до конца сессии).
+            session.ui_panel.dirty = true;
         }
     }
     if let Some((t, r)) = captured {
@@ -983,10 +1038,32 @@ fn show_core(
             TabReq::Switch(rel) => session.ui_editing = Some(rel),
             TabReq::Close(rel) => {
                 session.ui_tabs.retain(|t| t != &rel);
+                // Чистую вкладку закрыли окончательно — стейт не нужен.
+                // Грязную держим в стэше до конца сессии (переоткрытие
+                // вернёт несохранённые правки).
+                if session
+                    .ui_stash
+                    .get(&rel)
+                    .map_or(true, |s| !s.dirty)
+                {
+                    session.ui_stash.remove(&rel);
+                }
                 if session.ui_editing.as_deref() == Some(rel.as_str()) {
                     session.ui_editing = session.ui_tabs.last().cloned();
                     if session.ui_editing.is_none() {
                         session.ui_editor_open = false;
+                    }
+                }
+            }
+            TabReq::Move(rel, right) => {
+                if let Some(i) = session.ui_tabs.iter().position(|t| t == &rel) {
+                    let j = if right {
+                        (i + 1).min(session.ui_tabs.len().saturating_sub(1))
+                    } else {
+                        i.saturating_sub(1)
+                    };
+                    if i != j {
+                        session.ui_tabs.swap(i, j);
                     }
                 }
             }
@@ -1003,22 +1080,38 @@ fn body_ui(
     changed: &mut bool,
     save: &mut bool,
     tabs: &[String],
+    tabs_dirty: &[bool],
     tab_req: &mut Option<TabReq>,
 ) {
     // Вкладки мультидока — первыми В ШАПКЕ (ширина, не высота: правую
     // колонку и стражи её хвоста не трогаем).
     // Шапка: вкладки + имя + сохранить.
     ui.horizontal(|ui| {
-        for tab in tabs {
+        for (i, tab) in tabs.iter().enumerate() {
             let short = tab.rsplit('/').next().unwrap_or(tab);
             let active = panel.loaded.as_deref() == Some(tab.as_str());
-            let resp = ui.selectable_label(active, short);
+            // Грязная метка ●: документ отличается от диска (флаги собраны
+            // в show_core: активная — из panel, неактивные — из стэша).
+            let label = if tabs_dirty.get(i).copied().unwrap_or(false) {
+                format!("{short} ●")
+            } else {
+                short.to_string()
+            };
+            let resp = ui.selectable_label(active, label);
             if resp.clicked() && !active {
                 *tab_req = Some(TabReq::Switch(tab.clone()));
             }
             resp.context_menu(|ui| {
                 if ui.button("Закрыть вкладку").clicked() {
                     *tab_req = Some(TabReq::Close(tab.clone()));
+                    ui.close();
+                }
+                if ui.button("Влево").clicked() {
+                    *tab_req = Some(TabReq::Move(tab.clone(), false));
+                    ui.close();
+                }
+                if ui.button("Вправо").clicked() {
+                    *tab_req = Some(TabReq::Move(tab.clone(), true));
                     ui.close();
                 }
             });
@@ -5195,6 +5288,10 @@ mod tests {
             // WARN'нет, но вкладка рисуется по rel).
             session.open_ui_doc("ui/hud.gui");
             session.open_ui_doc("ui/menu.gui");
+            // Грязная метка активной вкладки (индикатор ●): loaded выставлен
+            // вручную, чтобы swap на входе не унёс флаг в стэш.
+            session.ui_panel.loaded = Some("ui/menu.gui".into());
+            session.ui_panel.dirty = true;
 
             let ctx = egui::Context::default();
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
@@ -5227,8 +5324,8 @@ mod tests {
                 texts = run(&mut session, &mut world);
             }
             for needle in [
-                "hud.gui",  // неактивная вкладка
-                "menu.gui", // активная вкладка
+                "hud.gui",      // неактивная вкладка
+                "menu.gui ●",   // активная вкладка с грязной меткой
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),

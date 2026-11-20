@@ -2556,6 +2556,11 @@ impl EditorSession {
         };
         match apply_command(world, &cmd, true) {
             Ok(()) => {
+                if let Command::UiDocument { rel, before, .. } = &cmd {
+                    // Мультидок дизайнера (2v хвост): активная вкладка
+                    // пересобирается из текста команды; неактивная — в стэше.
+                    self.refresh_ui_doc_panel(rel, before);
+                }
                 self.redo.push(cmd);
                 self.sync_selection(world);
                 log::info!(
@@ -2579,6 +2584,9 @@ impl EditorSession {
         };
         match apply_command(world, &cmd, false) {
             Ok(()) => {
+                if let Command::UiDocument { rel, after, .. } = &cmd {
+                    self.refresh_ui_doc_panel(rel, after);
+                }
                 self.undo.push(cmd);
                 self.sync_selection(world);
                 log::info!(
@@ -2591,6 +2599,19 @@ impl EditorSession {
                 log::warn!("redo: {e}");
                 self.add_toast(crate::toast::Kind::Error, format!("Redo не удался: {e}"));
             }
+        }
+    }
+
+    /// Вкладка дизайнера UI по rel (активная или в стэше): пересбор
+    /// рантайма из текста undo/redo-команды. Открытого документа нет —
+    /// мир уже обновлён apply_command, здесь нечего делать.
+    fn refresh_ui_doc_panel(&mut self, rel: &str, text: &str) {
+        if self.ui_panel.loaded.as_deref() == Some(rel) {
+            self.ui_panel.reload_from_text(text);
+            self.ui_panel.dirty = true;
+        } else if let Some(st) = self.ui_stash.get_mut(rel) {
+            st.reload_from_text(text);
+            st.dirty = true;
         }
     }
 }

@@ -127,6 +127,12 @@ pub struct UiPrefs {
     pub ui_editor_open: bool,
     #[serde(default)]
     pub ui_editor_docked: bool,
+    /// Вкладки дизайнера (2v волна 4): открытые .gui и активная — переживают
+    /// рестарт (состояния неактивных не храним, грузятся с диска).
+    #[serde(default)]
+    pub ui_tabs: Vec<String>,
+    #[serde(default)]
+    pub ui_editing: Option<String>,
     /// Окно «Профайлер» (история кадров, CPU/GPU-тайминги): открытость и
     /// прикрепление (смоук-хук GRAPHON_PANEL=profiler сильше настроек).
     #[serde(default)]
@@ -249,6 +255,8 @@ impl Default for UiPrefs {
             behavior_editor_open: false,
             ui_editor_open: false,
             ui_editor_docked: false,
+            ui_tabs: Vec::new(),
+            ui_editing: None,
             profiler_open: false,
             profiler_docked: false,
             audio_mixer_open: false,

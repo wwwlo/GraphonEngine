@@ -1057,6 +1057,8 @@ impl EditorSession {
             behavior_editor_open: self.behavior_editor_open,
             ui_editor_open: self.ui_editor_open,
             ui_editor_docked: self.ui_editor_docked,
+            ui_tabs: self.ui_tabs.clone(),
+            ui_editing: self.ui_editing.clone(),
             profiler_open: self.profiler_open,
             profiler_docked: self.profiler_docked,
             audio_mixer_open: self.audio_mixer_open,
@@ -1181,6 +1183,8 @@ impl EditorSession {
             self.behavior_editor_docked = ui.behavior_editor_docked;
             self.ui_editor_open = ui.ui_editor_open;
             self.ui_editor_docked = ui.ui_editor_docked;
+            self.ui_tabs = ui.ui_tabs.clone();
+            self.ui_editing = ui.ui_editing.clone();
         }
         self.show_grid = vp.show_grid;
         self.grid_step = vp.grid_step;
