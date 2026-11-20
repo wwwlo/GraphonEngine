@@ -742,9 +742,12 @@ impl App {
             if self.input.needs_sync() {
                 self.input.sync();
             }
-            // Автозахват курсора на входе в Play (как в играх): держится
-            // до выхода из режима, возврат — release ниже и в Esc.
-            if self.grab == Grab::None {
+            // Автозахват ТОЛЬКО на переходе в Play (was_playing ещё false —
+            // обновится в детекторе ниже): дальше свободой управляют Esc,
+            // пауза и нода ui-cursor-captured. Per-frame ре-захват отменял
+            // бы любое отпускание следующим кадром — Esc не отпускал бы
+            // мышь, клики по меню работали бы через кадр.
+            if !self.was_playing && self.grab == Grab::None {
                 Self::capture_cursor_centered(&window, self);
             }
             if self.grab != Grab::None {
@@ -1980,10 +1983,12 @@ impl ApplicationHandler for App {
                     }
                     ElementState::Released => self.pan_last = None,
                 },
-                // ПКМ (этап 30c): три состояния клика. Нажатие запоминает
-                // точку (прицел меню) и захватывает курсор; удержание с
-                // движением — орбита; отпускание с малой дельтой —
-                // контекст-меню объекта под курсором (как в Unity 6+).
+                // ПКМ (этап 30c): hold-жест РЕДАКТОРА (вне Play). Нажатие
+                // запоминает точку (прицел меню) и захватывает курсор;
+                // удержание с движением — орбита; отпускание с малой дельтой
+                // — контекст-меню объекта под курсором (как в Unity 6+).
+                // В Play ПКМ — игровая кнопка (aim в карте ввода): захвата
+                // нет, иначе правый клик по меню снова лочил бы мышь.
                 MouseButton::Right => match state {
                     ElementState::Pressed => {
                         // Точка клика — ДО захвата: Locked обнуляет cursor_pos.
@@ -1994,12 +1999,10 @@ impl ApplicationHandler for App {
                             })
                         });
                         self.rmb_dragged = 0.0;
-                        if self.grab == Grab::None {
+                        if self.grab == Grab::None && !self.world.playing {
                             if let Some(window) = self.window.clone() {
                                 Self::capture_cursor(&window, self);
-                                // В Play редакторская камера спит — захват
-                                // только отдаёт дельты мыши игровой.
-                                if self.grab != Grab::None && !self.world.playing {
+                                if self.grab != Grab::None {
                                     self.world.enable_free_camera();
                                 }
                             }
@@ -2025,9 +2028,9 @@ impl ApplicationHandler for App {
                                     );
                                 }
                             }
-                            // В Play захват держится до выхода из режима
-                            // (Esc/F5/Стоп вернут курсор) — ПКМ здесь взгляд,
-                            // hold-жест редактора к нему не относится.
+                            // В Play захвата по ПКМ нет (кнопка игры), а
+                            // захват входа в Play отпусканием ПКМ не трогаем
+                            // — release здесь только для hold-жеста редактора.
                             if !self.world.playing {
                                 if let Some(window) = self.window.clone() {
                                     Self::release_cursor(&window, self);
