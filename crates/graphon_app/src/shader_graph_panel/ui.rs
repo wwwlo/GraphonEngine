@@ -48,9 +48,13 @@ pub(crate) fn port_match(snarl: &Snarl<SgNode>, from: &OutPin, to: &InPin) -> bo
     // вход — иначе кодоген дал бы vecNf(bool). Свизл принимает любой
     // float-вектор (объявлен vec2 ради дефолта). Рерут проводит любой
     // тип: несовместимость честно покажет кодоген у потребителя.
+    // SamplerState (волна .gsf-3) — строго к сэмплер-портам, как в кодогене
+    // (матрица — на общем пути: в полиморфные ноды она легальна).
     if target_reroute {
         true
     } else if got.is_bool() || want.is_bool() {
+        got == want
+    } else if got == SgType::SamplerState || want == SgType::SamplerState {
         got == want
     } else if target_swizzle {
         matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)

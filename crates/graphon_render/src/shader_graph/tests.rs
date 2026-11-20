@@ -6962,6 +6962,625 @@ fn sg19_fn_call_renamed_arg_is_stale_snapshot() {
     );
 }
 
+// ─── Волна .gsf-3: ресурсные пины (сэмплер, матрица) ─────────────────────
+
+/// Тело функции, сэмплирующее материал по fn-пинам: uv vec2f, слой i32
+/// (текстуры движка — слои пресет-массивов; на границе функции текстура =
+/// слой), сэмплер sampler. Вызов из surface-графа: слой — дефолт снапшота,
+/// сэмплер — ребро от SamplerState (имя пресета в argv).
+#[test]
+fn sg19_fn_resource_pins_sampler_layer_end_to_end() {
+    let mut fn_g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "texfn".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    fn_g.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "uv".into(),
+                ty: "vec2f".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [40.0, 160.0],
+            SgNodeKind::FunctionInput {
+                name: "layer".into(),
+                ty: "i32".into(),
+                default: "2".into(),
+            },
+        ),
+        SgNode::new(
+            3,
+            [40.0, 280.0],
+            SgNodeKind::FunctionInput {
+                name: "smp".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            4,
+            [320.0, 80.0],
+            SgNodeKind::SampleTextureLayer { mip: Default::default() },
+        ),
+        SgNode::new(
+            5,
+            [600.0, 80.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    for (f, fp, t, tp) in [(1, 0, 4, 0), (2, 0, 4, 1), (3, 0, 4, 2), (4, 0, 5, 0)] {
+        fn_g.edges.push(SgEdge {
+            from_node: f,
+            from_port: fp,
+            to_node: t,
+            to_port: tp,
+        });
+    }
+    // Вызывающий: UV, SamplerState (point+clamp), вызов, выход.
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes
+        .push(SgNode::new(10, [40.0, 200.0], SgNodeKind::Uv));
+    g.nodes.push(SgNode::new(
+        11,
+        [40.0, 320.0],
+        SgNodeKind::SamplerState {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Clamp,
+            aniso: SgSmpAniso::None,
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [300.0, 200.0],
+        SgNodeKind::FunctionCall {
+            name: "texfn".into(),
+            uid: 88,
+            path: "shader_graphs/functions/texfn.gsf".into(),
+            args: vec![
+                SgFnPin {
+                    name: "uv".into(),
+                    ty: "vec2f".into(),
+                    default: String::new(),
+                },
+                SgFnPin {
+                    name: "layer".into(),
+                    ty: "i32".into(),
+                    default: "2".into(),
+                },
+                SgFnPin {
+                    name: "smp".into(),
+                    ty: "sampler".into(),
+                    default: String::new(),
+                },
+            ],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 10,
+        from_port: 0,
+        to_node: 12,
+        to_port: 0,
+    });
+    g.edges.push(SgEdge {
+        from_node: 11,
+        from_port: 0,
+        to_node: 12,
+        to_port: 2,
+    });
+    g.edges.push(SgEdge {
+        from_node: 12,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/texfn.gsf", 88, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("fn sg_fn_texfn(uv: vec2f, layer: i32, smp: sampler) -> vec4f {"),
+        "сигнатура с ресурсными параметрами: {src}"
+    );
+    assert!(src.contains("sg_smp_point_clamp"), "argv сэмплера — пресет: {src}");
+    assert!(src.contains(", 2, sg_smp_point_clamp"), "слой — дефолт снапшота: {src}");
+    validate_wgsl(&src).unwrap();
+}
+
+/// Матрица через цепочку вызовов: B(k: f32) -> mat4x4f (identity/к),
+/// поверхность: вызов B → mat-ребро в A(m: mat4x4f, c: vec4f) -> vec4f
+/// (Multiply — `mat4x4f * vec4f`, валидный WGSL без сплата).
+#[test]
+fn sg19_fn_mat4_chain_through_multiply() {
+    let mat_node = |id: u64, name: &str| {
+        SgNode::new(
+            id,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: name.into(),
+                ty: "mat4x4f".into(),
+                default: String::new(),
+            },
+        )
+    };
+    // B: fn(m: mat4x4f, k: f32) -> mat4x4f = m*k (WGSL деления матрицы
+    // не определяет — только умножение), m — непоключённый (identity).
+    let mut b = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "matb".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    b.nodes = vec![
+        mat_node(1, "m"),
+        SgNode::new(
+            2,
+            [40.0, 160.0],
+            SgNodeKind::FunctionInput {
+                name: "k".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(3, [300.0, 80.0], SgNodeKind::Multiply),
+        SgNode::new(
+            4,
+            [560.0, 80.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "out".into(),
+                    ty: "mat4x4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    for (f, t, tp) in [(1, 3, 0), (2, 3, 1), (3, 4, 0)] {
+        b.edges.push(SgEdge {
+            from_node: f,
+            from_port: 0,
+            to_node: t,
+            to_port: tp,
+        });
+    }
+    // A: fn(m: mat4x4f, c: vec4f) -> vec4f = m * c.
+    let mut a = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "mata".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    a.nodes = vec![
+        mat_node(1, "m"),
+        SgNode::new(
+            2,
+            [40.0, 160.0],
+            SgNodeKind::FunctionInput {
+                name: "c".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(3, [300.0, 80.0], SgNodeKind::Multiply),
+        SgNode::new(
+            4,
+            [560.0, 80.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    for (f, t, tp) in [(1, 3, 0), (2, 3, 1), (3, 4, 0)] {
+        a.edges.push(SgEdge {
+            from_node: f,
+            from_port: 0,
+            to_node: t,
+            to_port: tp,
+        });
+    }
+    // Поверхность: вызов B (k — дефолт 0.0), mat-ребро в A, цвет в A.
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        10,
+        [40.0, 320.0],
+        SgNodeKind::ConstantColor {
+            value: [1.0, 1.0, 1.0],
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        11,
+        [220.0, 120.0],
+        SgNodeKind::FunctionCall {
+            name: "matb".into(),
+            uid: 91,
+            path: "shader_graphs/functions/matb.gsf".into(),
+            args: vec![
+                // m в вызове не подключён — дефолт zero_expr(Matrix4),
+                // единичная матрица.
+                SgFnPin {
+                    name: "m".into(),
+                    ty: "mat4x4f".into(),
+                    default: String::new(),
+                },
+                SgFnPin {
+                    name: "k".into(),
+                    ty: "f32".into(),
+                    default: String::new(),
+                },
+            ],
+            rets: vec![SgFnPin {
+                name: "out".into(),
+                ty: "mat4x4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [420.0, 120.0],
+        SgNodeKind::FunctionCall {
+            name: "mata".into(),
+            uid: 92,
+            path: "shader_graphs/functions/mata.gsf".into(),
+            args: vec![
+                SgFnPin {
+                    name: "m".into(),
+                    ty: "mat4x4f".into(),
+                    default: String::new(),
+                },
+                SgFnPin {
+                    name: "c".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                },
+            ],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 10,
+        from_port: 0,
+        to_node: 12,
+        to_port: 1,
+    });
+    g.edges.push(SgEdge {
+        from_node: 11,
+        from_port: 0,
+        to_node: 12,
+        to_port: 0,
+    });
+    g.edges.push(SgEdge {
+        from_node: 12,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![
+            ("shader_graphs/functions/matb.gsf", 91, b),
+            ("shader_graphs/functions/mata.gsf", 92, a),
+        ]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("fn sg_fn_matb(m: mat4x4f, k: f32) -> mat4x4f {"),
+        "mat-сигнатура возврата: {src}"
+    );
+    assert!(
+        src.contains("fn sg_fn_mata(m: mat4x4f, c: vec4f) -> vec4f {"),
+        "mat-сигнатура аргумента: {src}"
+    );
+    assert!(
+        src.contains("sg_fn_mata(sg11_0,"),
+        "mat-ребро между вызовами: {src}"
+    );
+    validate_wgsl(&src).unwrap();
+}
+
+/// Сэмплер-ребро в value-порт — строгая ошибка типов, не мусорный WGSL.
+#[test]
+fn sg19_fn_sampler_into_value_port_rejected() {
+    let mut fn_g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "badsmp".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    fn_g.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "s".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [300.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    // Сэмплер → выход функции (порт vec4f).
+    fn_g.edges.push(SgEdge {
+        from_node: 1,
+        from_port: 0,
+        to_node: 2,
+        to_port: 0,
+    });
+    // Снапшот вызова совпадает с телом — ошибка придёт ИЗ тела
+    // (сэмплер в vec4f-порт), не от сверки сигнатуры.
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        11,
+        [240.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "badsmp".into(),
+            uid: 77,
+            path: "shader_graphs/functions/tint.gsf".into(),
+            args: vec![SgFnPin {
+                name: "s".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            }],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 11,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, SgError::TypeMismatch { .. }), "{err}");
+}
+
+/// Handle-тип (sampler) возвратом функции — WGSL запрещает; честная
+/// ошибка кодогена вместо невнятной от naga.
+#[test]
+fn sg19_fn_handle_return_rejected() {
+    let mut fn_g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "retsmp".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    fn_g.nodes = vec![SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            }],
+        },
+    )];
+    // Потребитель сэмплера: без него вызов был бы недостижим (вычищен).
+    let mut cons = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "smpcons".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    cons.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "sm".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [300.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        11,
+        [220.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "retsmp".into(),
+            uid: 77,
+            path: "shader_graphs/functions/tint.gsf".into(),
+            args: vec![],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [440.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "smpcons".into(),
+            uid: 78,
+            path: "shader_graphs/functions/smpcons.gsf".into(),
+            args: vec![SgFnPin {
+                name: "sm".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            }],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 11,
+        from_port: 0,
+        to_node: 12,
+        to_port: 0,
+    });
+    g.edges.push(SgEdge {
+        from_node: 12,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![
+            ("shader_graphs/functions/tint.gsf", 77, fn_g),
+            ("shader_graphs/functions/smpcons.gsf", 78, cons),
+        ]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, SgError::BadFunction { .. }), "{err}");
+    assert!(err.to_string().contains("handle-типы"), "{err}");
+}
+
 #[test]
 fn sg19_structure_key_tracks_fn_body() {
     let g = caller_graph();

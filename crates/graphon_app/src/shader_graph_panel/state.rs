@@ -756,7 +756,7 @@ impl PanelState {
                     Ok((t, _)) => t.to_string(),
                     Err(reason) => return (String::new(), Some(reason)),
                 };
-                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl)
+                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl, fns)
             } else {
                 graphon_render::shader_graph_universal::free_source(&g, fns)
             };
@@ -815,7 +815,7 @@ impl PanelState {
                     Ok((t, _)) => t.to_string(),
                     Err(reason) => return (String::new(), Some(reason)),
                 };
-                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl)
+                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl, fns)
             } else {
                 graphon_render::shader_graph_universal::free_source(&g, fns)
             };

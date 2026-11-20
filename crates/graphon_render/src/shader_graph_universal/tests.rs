@@ -420,7 +420,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         assert!(is_free_surface(&graph));
         let (template, _) =
             crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let src = free_source_surface(&graph, template).expect("сборка материала с вершиной");
+        let src = free_source_surface(&graph, template, &[]).expect("сборка материала с вершиной");
         // Смещение — в ОБЕ vs-функции.
         assert_eq!(
             src.matches("vs_pos = vs_pos +").count(),
@@ -429,6 +429,139 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         );
         assert!(src.contains("let sg2_0 = in.uv;"), "{src}");
         crate::shader_graph::validate_wgsl(&src).expect("материал с вершиной валиден naga");
+    }
+
+    /// Волна .gsf-3: fn-вызов в свободном surface-графе — тело из списка
+    /// эмиссится на уровень модуля, вызов валиден naga. Отказ при
+    /// отсутствующем теле — понятная ошибка, не битый WGSL.
+    #[test]
+    fn sg_gsf3_free_surface_fn_call_assembles() {
+        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        };
+        let mut graph = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Free,
+            name: "wave_fn".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                SgNode::new(
+                    1,
+                    [0.0, 0.0],
+                    SgNodeKind::FreeOutput {
+                        outputs: vec![
+                            pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
+                            pin("sg_rough", "f32", "0.5"),
+                            pin("sg_metal", "f32", "0.0"),
+                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                        ],
+                    },
+                ),
+                SgNode::new(
+                    2,
+                    [40.0, 0.0],
+                    SgNodeKind::ConstantColor {
+                        value: [0.8, 0.6, 0.4],
+                    },
+                ),
+                SgNode::new(
+                    3,
+                    [80.0, 0.0],
+                    SgNodeKind::FunctionCall {
+                        name: "tint".into(),
+                        uid: 0,
+                        path: "fn:tint".into(),
+                        args: vec![pin("c", "vec3f", "")],
+                        rets: vec![pin("col", "vec3f", "")],
+                    },
+                ),
+            ],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
+        };
+        graph.edges.push(crate::shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        });
+        graph.edges.push(crate::shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        assert!(is_free_surface(&graph));
+        let (template, _) =
+            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+        // Тело tint — passthrough (вход → выход).
+        let mut tint = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Function,
+            name: "tint".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
+        };
+        tint.nodes = vec![
+            SgNode::new(
+                1,
+                [40.0, 40.0],
+                SgNodeKind::FunctionInput {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                },
+            ),
+            SgNode::new(
+                2,
+                [300.0, 40.0],
+                SgNodeKind::FunctionOutput {
+                    outputs: vec![pin("col", "vec3f", "")],
+                },
+            ),
+        ];
+        tint.edges.push(crate::shader_graph::SgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        let src = free_source_surface(&graph, template, &[tint])
+            .expect("free-материал с fn-вызовом");
+        assert!(
+            src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
+            "тело на уровне модуля: {src}"
+        );
+        assert!(src.contains("sg_fn_tint("), "точка вызова: {src}");
+        crate::shader_graph::validate_wgsl(&src).expect("модуль валиден naga");
+        // Нет тела в списке — ошибка резолва, не мусорный WGSL.
+        let err = free_source_surface(&graph, template, &[]).unwrap_err();
+        assert!(err.contains("не найдена в списке тел"), "{err}");
     }
 
     /// П.3a: сэмпл и загрузка texture_2d_array лоузерятся в FreeCall
@@ -1003,7 +1136,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         });
         let (template, _) =
             crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let err = free_source_surface(&graph, template).unwrap_err();
+        let err = free_source_surface(&graph, template, &[]).unwrap_err();
         assert!(err.contains("требует vec3"), "{err}");
         assert!(err.contains("position"), "{err}");
         assert!(err.contains("ширины 2"), "{err}");
@@ -1076,7 +1209,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         }
         let (template, _) =
             crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let err = free_source_surface(&graph, template).expect_err("общая нода — отказ");
+        let err = free_source_surface(&graph, template, &[]).expect_err("общая нода — отказ");
         assert!(err.contains("обеих стадиях"), "{err}");
     }
 
@@ -1139,7 +1272,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         });
         let (template, _) =
             crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let err = free_source_surface(&graph, template).expect_err("dpdx в vs — отказ");
+        let err = free_source_surface(&graph, template, &[]).expect_err("dpdx в vs — отказ");
         assert!(err.contains("небезопасна в вершинной стадии"), "{err}");
     }
 
@@ -1184,7 +1317,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(is_free_surface(&graph));
         let (template, _) =
             crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let src = free_source_surface(&graph, template).expect("сборка surface-материала");
+        let src = free_source_surface(&graph, template, &[]).expect("сборка surface-материала");
         // Тело в блоке: дефолты пинов + достроенные n_view/shading_model.
         assert!(
             src.contains("let sg_albedo = vec3f(0.75, 0.08, 0.08);"),
@@ -1210,7 +1343,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             }
         }
         assert!(!is_free_surface(&broken));
-        assert!(free_source_surface(&broken, template)
+        assert!(free_source_surface(&broken, template, &[])
             .unwrap_err()
             .contains("не покрыты"));
     }
@@ -1880,7 +2013,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             .expect("surface — шаблонный класс")
             .0
             .to_string();
-        let src = free_source_surface(&g, &template).unwrap();
+        let src = free_source_surface(&g, &template, &[]).unwrap();
         let decl_pos = src
             .find("const BOOST: vec3f = vec3f(0.6, 0.2, 0.2);")
             .expect("объявление");

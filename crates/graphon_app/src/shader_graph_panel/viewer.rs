@@ -18,6 +18,7 @@ pub(crate) fn pin_color(t: SgType) -> egui::Color32 {
         SgType::BoolVec3 => crate::theme::PIN_BOOLV3,
         SgType::BoolVec4 => crate::theme::PIN_BOOLV4,
         SgType::SamplerState => crate::theme::PIN_SAMPLER,
+        SgType::Matrix4 => crate::theme::PIN_MATRIX,
     }
 }
 

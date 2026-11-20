@@ -426,6 +426,7 @@ fn type_label(t: SgType) -> &'static str {
         SgType::BoolVec3 => "bvec3",
         SgType::BoolVec4 => "bvec4",
         SgType::SamplerState => "sampler",
+        SgType::Matrix4 => "mat4",
     }
 }
 
@@ -2149,9 +2150,12 @@ fn function_output_ui(ui: &mut egui::Ui, node_id: u64, outputs: &mut Vec<SgFnPin
 }
 
 /// Комбо WGSL-типов пинов функций. pub(crate): секция «Сигнатура»
-/// blackboard'а правит те же поля списком (волна .gsf-2).
+/// blackboard'а правит те же поля списком (волна .gsf-2). Ресурсные типы
+/// (волна .gsf-3): sampler — параметр-хэндл; mat4x4f — матрица.
+/// texture_2d нет: текстуры движка — слои пресет-массивов, на границе
+/// функции текстура = слой (i32) + SampleTextureLayer в теле.
 pub(crate) fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
-    const TYPES: &[&str] = &["f32", "vec2f", "vec3f", "vec4f", "bool", "i32", "u32"];
+    const TYPES: &[&str] = &["f32", "vec2f", "vec3f", "vec4f", "bool", "i32", "u32", "mat4x4f", "sampler"];
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
         .selected_text(ty.clone())

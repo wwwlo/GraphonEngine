@@ -2735,6 +2735,93 @@ use super::*;
         }
     }
 
+    /// Волна .gsf-3: соединения ресурсных пинов — SamplerState строго к
+    /// сэмплер-портам (в полиморфную арифметику нельзя), mat4 — в mat4-пин
+    /// вызова да, в текстурные/векторные порты нет.
+    #[test]
+    fn gsf_resource_pin_port_match() {
+        let mut snarl = Snarl::new();
+        let put = |snarl: &mut Snarl<SgNode>, id: u64, kind: SgNodeKind| {
+            snarl.insert_node(egui::pos2(40.0 * id as f32, 0.0), SgNode::new(id, [0.0, 0.0], kind));
+        };
+        put(
+            &mut snarl,
+            1,
+            SgNodeKind::SamplerState {
+                filter: SgSmpFilter::Point,
+                wrap: SgSmpWrap::Clamp,
+                aniso: SgSmpAniso::None,
+            },
+        );
+        put(&mut snarl, 2, SgNodeKind::Multiply);
+        put(
+            &mut snarl,
+            3,
+            SgNodeKind::FunctionCall {
+                name: "f".into(),
+                uid: 0,
+                path: "fn:f".into(),
+                args: vec![
+                    shader_graph::SgFnPin {
+                        name: "v".into(),
+                        ty: "vec4f".into(),
+                        default: String::new(),
+                    },
+                    shader_graph::SgFnPin {
+                        name: "s".into(),
+                        ty: "sampler".into(),
+                        default: String::new(),
+                    },
+                    shader_graph::SgFnPin {
+                        name: "m".into(),
+                        ty: "mat4x4f".into(),
+                        default: String::new(),
+                    },
+                ],
+                rets: vec![shader_graph::SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        );
+        put(
+            &mut snarl,
+            4,
+            SgNodeKind::FunctionInput {
+                name: "m".into(),
+                ty: "mat4x4f".into(),
+                default: String::new(),
+            },
+        );
+        put(
+            &mut snarl,
+            5,
+            SgNodeKind::SampleTextureLayer {
+                mip: Default::default(),
+            },
+        );
+        let out = |node: usize, output: usize| snarl.out_pin(OutPinId { node: egui_snarl::NodeId(node), output });
+        let inp = |node: usize, input: usize| snarl.in_pin(InPinId { node: egui_snarl::NodeId(node), input });
+        // Сэмплер: в сэмплер-порты вызова и текстурной ноды — да, в
+        // полиморфную арифметику — нет.
+        assert!(port_match(&snarl, &out(0, 0), &inp(2, 1)), "сэмплер → arg сэмплера");
+        assert!(
+            port_match(&snarl, &out(0, 0), &inp(4, 2)),
+            "сэмплер → порт сэмплера SampleTextureLayer"
+        );
+        assert!(
+            !port_match(&snarl, &out(0, 0), &inp(1, 0)),
+            "сэмплер → полиморфный вход запрещён"
+        );
+        // Матрица: в mat4-пин вызова — да; в uv текстуры — нет.
+        assert!(port_match(&snarl, &out(3, 0), &inp(2, 2)), "mat4 → arg mat4x4f");
+        assert!(
+            !port_match(&snarl, &out(3, 0), &inp(4, 0)),
+            "mat4 → uv текстурной ноды запрещён"
+        );
+    }
+
     /// Волна .gsf-2: проблемы сигнатуры до сохранения — дубли имён, не
     /// идентификатор WGSL; чистая функция проблем не даёт.
     #[test]

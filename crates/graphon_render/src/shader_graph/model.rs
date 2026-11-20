@@ -26,6 +26,11 @@ pub enum SgType {
     /// пресета WGSL (статическое), живёт только на рёбрах к портам
     /// «sampler» текстурных нод. В выражения не сплатится, ширина 0.
     SamplerState,
+    /// Матрица 4×4 (волна .gsf-3): тип fn-пинов .gsf — WGSL `mat4x4f`.
+    /// Ширина 0 (не участвует в выводе доминирующей ширины); арифметика
+    /// через полиморфные ноды — операторы `mat4x4f * mat4x4f` и
+    /// `mat4x4f * vecNf` валидны в WGSL, сплат на матрицу не генерируется.
+    Matrix4,
 }
 
 impl SgType {
@@ -40,6 +45,7 @@ impl SgType {
             SgType::BoolVec3 => "vec3<bool>",
             SgType::BoolVec4 => "vec4<bool>",
             SgType::SamplerState => "sampler",
+            SgType::Matrix4 => "mat4x4f",
         }
     }
 
@@ -51,7 +57,7 @@ impl SgType {
             SgType::Vec2 | SgType::BoolVec2 => 2,
             SgType::Vec3 | SgType::BoolVec3 => 3,
             SgType::Vec4 | SgType::BoolVec4 => 4,
-            SgType::SamplerState => 0,
+            SgType::SamplerState | SgType::Matrix4 => 0,
         }
     }
 

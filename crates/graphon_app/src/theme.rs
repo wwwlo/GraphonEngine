@@ -121,6 +121,9 @@ pub const PIN_BOOLV4: Color32 = Color32::from_rgb(0x62, 0x58, 0xac);
 /// Пин состояния сэмплера (шейдер-граф) — лавандовый, рядом с bool-семейством.
 pub const PIN_SAMPLER: Color32 = Color32::from_rgb(0xb0, 0x7a, 0xd8);
 
+/// Пин mat4x4f (fn-пины .gsf, волна .gsf-3) — бирюзовый.
+pub const PIN_MATRIX: Color32 = Color32::from_rgb(0x50, 0xc8, 0xb8);
+
 
 /// Пин «сущность» (визуальный скрипт).
 pub const PIN_ENTITY: Color32 = Color32::from_rgb(0xa8, 0x88, 0xd8);

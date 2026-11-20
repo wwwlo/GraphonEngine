@@ -732,89 +732,22 @@ pub(crate) fn free_vertex_block(graph: &ShaderGraph) -> Result<String, String> {
 }
 
 /// WGSL свободного графа: шапка + ресурсы + entry с телом из нод.
-pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, String> {
-    if graph.kind != SgKind::Free {
-        return Err("free_source: класс графа не Free".into());
-    }
-    // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
-    let graph = &crate::shader_graph::flatten(graph);
-    // SG24f: вершинная стадия осмысленна только в material-режиме —
-    // standalone-модуль одной @fragment-функцией её не выражает (вершине
-    // нужны атрибуты меша из vertex-layout движка).
-    if graph
-        .nodes
-        .iter()
-        .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
-    {
-        return Err(
-            "free_source: граф с вершинной стадией экспортируется только материалом поверхности \
-             (назначь его объекту — тело уйдёт в %SG_VS% mesh.wgsl)"
-                .into(),
-        );
-    }
-    if graph.entry.is_empty() {
-        return Err("free_source: нет entry".into());
-    }
-    // Compute-entry (SG21d): @workgroup_size из атрибутов исходника,
-    // builtin-параметры — в сигнатуре.
-    let is_compute = graph.entry_workgroup[0] > 0;
+/// Тела функций (SG20e/волна .gsf-3): декларации `fn sg_fn_*` на уровень
+/// модуля. `used` — только вызываемые имена (None — все из списка, как
+/// в standalone free_source).
+pub(crate) fn fn_defs_source(
+    fns: &[ShaderGraph],
+    used: Option<&std::collections::BTreeSet<String>>,
+) -> Result<String, String> {
     let mut out = String::new();
-    // Импортированные ресурсы деклараций не получают (их приносит
-    // `#import` ниже) — в шапке и блоке считаем только свои.
-    let own: Vec<_> = graph.resources.iter().filter(|r| !r.imported).collect();
-    out.push_str(&format!(
-        "// Шейдер-граф «{}» (свободный{}, SG20a): {} нод, {} ресурсов.\n",
-        graph.name,
-        if is_compute { " compute, SG21d" } else { "" },
-        graph.nodes.len() - usize::from(!is_compute), // фрагментная несёт выходную ноду
-        own.len()
-    ));
-    for imp in &graph.imports {
-        out.push_str(&format!("#import \"{imp}\"\n"));
-    }
-    out.push('\n');
-    // Константы (SG22e): раньше ресурсов и структур — в типах тех могут
-    // использоваться размеры array<f32, N> по константе.
-    for c in &graph.consts {
-        out.push_str(&c.wgsl_decl());
-        out.push('\n');
-    }
-    if !graph.consts.is_empty() {
-        out.push('\n');
-    }
-    for r in &own {
-        out.push_str(&r.decl());
-        out.push('\n');
-    }
-    if !own.is_empty() {
-        out.push('\n');
-    }
-    // Переменные рабочих групп (П.3c): var<workgroup> — module-scope WGSL.
-    for n in graph
-        .nodes
-        .iter()
-        .filter(|n| matches!(n.kind, SgNodeKind::WorkgroupVar { .. }))
-    {
-        if let SgNodeKind::WorkgroupVar { ty } = &n.kind {
-            out.push_str(&format!(
-                "var<workgroup> sg_wg{}: {ty};
-",
-                n.id
-            ));
-        }
-    }
-    // Пользовательские структуры (SG21d): типы собственных ресурсов.
-    for s in &graph.structs {
-        out.push_str(s);
-        out.push('\n');
-    }
-    if !graph.structs.is_empty() {
-        out.push('\n');
-    }
-    // Функции (SG20e): много-пинные — через return-структуру.
     for g in fns {
         if g.kind != SgKind::Function {
             continue;
+        }
+        if let Some(u) = used {
+            if !u.contains(&g.name) {
+                continue;
+            }
         }
         let Some(out_node) = g
             .nodes
@@ -904,11 +837,8 @@ fn sg_fn_{}({}) -> {} {{
             .map(|i| input_expr(g, out_node, i))
             .collect();
         if outputs.len() == 1 {
-            out.push_str(&format!(
-                "    return {};
-",
-                ret_exprs[0]
-            ));
+            out.push_str(&format!("    return {};
+", ret_exprs[0]));
         } else {
             out.push_str(&format!(
                 "    return SgFnOut_{}({});
@@ -917,11 +847,93 @@ fn sg_fn_{}({}) -> {} {{
                 ret_exprs.join(", ")
             ));
         }
-        out.push_str(
-            "}
-",
+        out.push_str("}
+");
+    }
+    Ok(out)
+}
+
+pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, String> {
+    if graph.kind != SgKind::Free {
+        return Err("free_source: класс графа не Free".into());
+    }
+    // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
+    let graph = &crate::shader_graph::flatten(graph);
+    // SG24f: вершинная стадия осмысленна только в material-режиме —
+    // standalone-модуль одной @fragment-функцией её не выражает (вершине
+    // нужны атрибуты меша из vertex-layout движка).
+    if graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
+    {
+        return Err(
+            "free_source: граф с вершинной стадией экспортируется только материалом поверхности \
+             (назначь его объекту — тело уйдёт в %SG_VS% mesh.wgsl)"
+                .into(),
         );
     }
+    if graph.entry.is_empty() {
+        return Err("free_source: нет entry".into());
+    }
+    // Compute-entry (SG21d): @workgroup_size из атрибутов исходника,
+    // builtin-параметры — в сигнатуре.
+    let is_compute = graph.entry_workgroup[0] > 0;
+    let mut out = String::new();
+    // Импортированные ресурсы деклараций не получают (их приносит
+    // `#import` ниже) — в шапке и блоке считаем только свои.
+    let own: Vec<_> = graph.resources.iter().filter(|r| !r.imported).collect();
+    out.push_str(&format!(
+        "// Шейдер-граф «{}» (свободный{}, SG20a): {} нод, {} ресурсов.\n",
+        graph.name,
+        if is_compute { " compute, SG21d" } else { "" },
+        graph.nodes.len() - usize::from(!is_compute), // фрагментная несёт выходную ноду
+        own.len()
+    ));
+    for imp in &graph.imports {
+        out.push_str(&format!("#import \"{imp}\"\n"));
+    }
+    out.push('\n');
+    // Константы (SG22e): раньше ресурсов и структур — в типах тех могут
+    // использоваться размеры array<f32, N> по константе.
+    for c in &graph.consts {
+        out.push_str(&c.wgsl_decl());
+        out.push('\n');
+    }
+    if !graph.consts.is_empty() {
+        out.push('\n');
+    }
+    for r in &own {
+        out.push_str(&r.decl());
+        out.push('\n');
+    }
+    if !own.is_empty() {
+        out.push('\n');
+    }
+    // Переменные рабочих групп (П.3c): var<workgroup> — module-scope WGSL.
+    for n in graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::WorkgroupVar { .. }))
+    {
+        if let SgNodeKind::WorkgroupVar { ty } = &n.kind {
+            out.push_str(&format!(
+                "var<workgroup> sg_wg{}: {ty};
+",
+                n.id
+            ));
+        }
+    }
+    // Пользовательские структуры (SG21d): типы собственных ресурсов.
+    for s in &graph.structs {
+        out.push_str(s);
+        out.push('\n');
+    }
+    if !graph.structs.is_empty() {
+        out.push('\n');
+    }
+    // Функции (SG20e/волна .gsf-3): тела — на уровень модуля.
+    out.push_str(&fn_defs_source(fns, None)?);
     // П.3d: MRT — FreeOutput с N>1 пинами: return-структура с полями
     // @location(i) по порядку пинов. Имя не пересекается со структурами
     // графа (исходник мог сам объявить struct SgOut).
@@ -1215,7 +1227,7 @@ pub(crate) fn free_surface_missing(graph: &ShaderGraph) -> Option<Vec<&'static s
 
 /// Свободный граф — материал поверхности (SG21e): пины FreeOutput покрывают
 /// контракт, собственных ресурсов нет (лейаут gbuffer-пасса фиксирован),
-/// compute-entry нет. Вызовы fn пока не поддержаны.
+/// compute-entry нет. Фн-вызовы легальны (тела — на уровень модуля).
 pub fn is_free_surface(graph: &ShaderGraph) -> bool {
     graph.kind == SgKind::Free
         && graph.resources.iter().all(|r| r.imported)
@@ -1227,8 +1239,13 @@ pub fn is_free_surface(graph: &ShaderGraph) -> bool {
 /// привязка пинов контракта вставляются в %SG-блок шаблона поверхности
 /// (владелец текста — template_for(Surface)). Необязательные n_view и
 /// sg_shading_model достраиваются из sg_normal/константы — как в дефолтном
-/// блоке шаблона.
-pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String, String> {
+/// блоке шаблона. Фн-вызовы (волна .gsf-3): тела из `fns` — на уровень
+/// модуля, резолв по имени графа.
+pub fn free_source_surface(
+    graph: &ShaderGraph,
+    template: &str,
+    fns: &[ShaderGraph],
+) -> Result<String, String> {
     if graph.kind != SgKind::Free {
         return Err("free_source_surface: класс графа не Free".into());
     }
@@ -1240,13 +1257,20 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
                 .into(),
         );
     }
-    if graph
-        .nodes
-        .iter()
-        .any(|n| matches!(n.kind, SgNodeKind::FunctionCall { .. }))
-    {
-        return Err("free_source_surface: fn-вызовы в surface-графе пока не поддержаны".into());
+    // Резолв вызовов по имени: несуществующая функция — ошибка, не битый
+    // WGSL с неизвестным идентификатором.
+    let mut used = std::collections::BTreeSet::new();
+    for n in &graph.nodes {
+        if let SgNodeKind::FunctionCall { name, .. } = &n.kind {
+            if !fns.iter().any(|f| &f.name == name) {
+                return Err(format!(
+                    "free_source_surface: функция «{name}» не найдена в списке тел"
+                ));
+            }
+            used.insert(name.clone());
+        }
     }
+    let fn_defs = fn_defs_source(fns, Some(&used))?;
     let missing = free_surface_missing(graph);
     match missing {
         None => return Err("free_source_surface: нет ноды FreeOutput".into()),
@@ -1300,6 +1324,9 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
         consts_out.push_str(&c.wgsl_decl());
         consts_out.push('\n');
     }
+    // Тела функций — на уровень модуля (рядом с константами; порядок
+    // module-scope деклараций в WGSL не важен).
+    consts_out.push_str(&fn_defs);
     inject_sg_blocks(template, &block, &vblock, &consts_out)
 }
 

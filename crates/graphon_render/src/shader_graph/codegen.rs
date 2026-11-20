@@ -16,6 +16,10 @@ pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
         "vec2<bool>" => SgType::BoolVec2,
         "vec3<bool>" => SgType::BoolVec3,
         "vec4<bool>" => SgType::BoolVec4,
+        // Ресурсные типы fn-пинов .gsf (волна .gsf-3): раньше падали в
+        // Scalar молча — пин сэмплера не соединялся с SamplerState.
+        "sampler" => SgType::SamplerState,
+        "mat4x4f" => SgType::Matrix4,
         _ => SgType::Scalar,
     }
 }
@@ -32,9 +36,15 @@ pub(crate) fn zero_expr(t: SgType) -> String {
         SgType::BoolVec2 => "vec2<bool>(false)".into(),
         SgType::BoolVec3 => "vec3<bool>(false)".into(),
         SgType::BoolVec4 => "vec4<bool>(false)".into(),
-        // SamplerState не бывает пином .gsf (SgParamType без сэмплеров) —
-        // дефолт пуст: выбор легаси-сэмплера делает эмиссия текстурной ноды.
-        SgType::SamplerState => String::new(),
+        // Сэмплер-пин fn-вызова (волна .gsf-3) без ребра: общий сэмплер
+        // материала — пресет всегда есть в биндингах потребителя.
+        SgType::SamplerState => "material_sampler".into(),
+        // Непоключённый мат-пин — единичная матрица (нейтраль для умножения).
+        SgType::Matrix4 => "mat4x4f(1.0, 0.0, 0.0, 0.0, \
+             0.0, 1.0, 0.0, 0.0, \
+             0.0, 0.0, 1.0, 0.0, \
+             0.0, 0.0, 0.0, 1.0)"
+            .into(),
     }
 }
 
@@ -111,6 +121,12 @@ pub(crate) fn scan_sg_refs(expr: &str) -> Vec<u64> {
 /// Слат скаляра к векторному типу: WGSL не плюёт типы в `+`/`-` сам.
 pub(super) fn splat(expr: &str, from: SgType, to: SgType) -> String {
     if from == to {
+        return expr.to_string();
+    }
+    // Матрица (волна .gsf-3) в сплат не заворачивается: `vecNf(mat4x4f)` —
+    // невалидный WGSL, а осмысленные операции (`m * m`, `m * v`, `m / s`)
+    // и так эмитятся дословно; тип выводит naga.
+    if from == SgType::Matrix4 || to == SgType::Matrix4 {
         return expr.to_string();
     }
     format!("{}({})", to.wgsl_name(), expr)
@@ -472,6 +488,19 @@ fn fn_def(
             _ => unreachable!(),
         })
         .collect();
+    // Волна .gsf-3: handle-типы (sampler/texture) в WGSL — только параметры,
+    // не возвраты: честная ошибка вместо невнятной от naga.
+    for p in outputs {
+        if sg_type_of_wgsl(&p.ty) == SgType::SamplerState || p.ty.contains("texture") {
+            return Err(SgError::BadFunction {
+                node: out_id,
+                reason: format!(
+                    "выход «{}»: {} не может быть возвратом функции (WGSL: handle-типы — только параметры)",
+                    p.name, p.ty
+                ),
+            });
+        }
+    }
     let ret = if outputs.len() == 1 {
         outputs[0].ty.clone()
     } else {
@@ -2673,11 +2702,23 @@ impl<'g> Codegen<'g> {
             | SgNodeKind::SquareWave
             | SgNodeKind::TriangleWave => {
                 let mut w = 1;
+                let mut mat = false;
                 for (i, p) in node.kind.inputs().iter().enumerate() {
                     let t = self.input_type(id, i as u32, p);
+                    if t == SgType::Matrix4 {
+                        mat = true;
+                    }
                     w = w.max(t.width());
                 }
-                SgType::from_width(w)
+                // Матричный вход (волна .gsf-3): m*m и m*скаляр остаются
+                // матрицей (from_width(0/1) дал бы vec4/скаляр; деления
+                // матрицы WGSL не определяет); m*vec4 — вектор ширины
+                // вектора (валидный WGSL mat4x4f * vec4f).
+                if mat && w <= 1 {
+                    SgType::Matrix4
+                } else {
+                    SgType::from_width(w)
+                }
             }
             _ => node.kind.outputs()[port as usize],
         }
@@ -2815,7 +2856,14 @@ impl<'g> Codegen<'g> {
                 }
                 // Float-векторы разной ширины — неявная конвертация
                 // (coerce_vector); булево семейство и vec→scalar строги.
-                if !got.is_bool() && got != SgType::Scalar && port.ty != SgType::Scalar {
+                // Матрица (волна .gsf-3) в векторную конвертацию не
+                // заворачивается — несовпадение даёт честную ошибку.
+                if !got.is_bool()
+                    && got != SgType::Scalar
+                    && port.ty != SgType::Scalar
+                    && got != SgType::Matrix4
+                    && port.ty != SgType::Matrix4
+                {
                     return Ok(coerce_vector(&src, got, port.ty));
                 }
                 Err(SgError::TypeMismatch {
