@@ -279,6 +279,10 @@ struct App {
     /// Мир был в Play в прошлом кадре: детектор выхода — вернуть курсор,
     /// взятый автозахватом при входе (Esc/F5/Стоп — любой путь).
     was_playing: bool,
+    /// Курсор был захвачен при постановке паузы (F6): снятие вернёт захват.
+    /// Графы на паузе не тикают — заявок ui-cursor-captured не прилетит,
+    /// флаг не может разъехаться с фактическим grab.
+    pause_grabbed: bool,
     /// Накопленная дельта мыши с прошлого кадра.
     mouse_delta: (f64, f64),
     cursor_last: Option<(f64, f64)>,
@@ -444,6 +448,7 @@ impl App {
             input: crate::input_map::InputBindings::new(),
             grab: Grab::None,
             was_playing: false,
+            pause_grabbed: false,
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
             cursor_pos: None,
@@ -739,15 +744,7 @@ impl App {
             // Автозахват курсора на входе в Play (как в играх): держится
             // до выхода из режима, возврат — release ниже и в Esc.
             if self.grab == Grab::None {
-                // Центр окна ДО захвата: Locked клеит ClipCursor-рект 1×1
-                // в текущей точке курсора — иначе выход из Play оставил бы
-                // курсор там, где он был при входе (панель, край окна).
-                let size = window.inner_size();
-                let _ = window.set_cursor_position(PhysicalPosition::new(
-                    size.width as f64 / 2.0,
-                    size.height as f64 / 2.0,
-                ));
-                Self::capture_cursor(&window, self);
+                Self::capture_cursor_centered(&window, self);
             }
             if self.grab != Grab::None {
                 let (dx, dy) = self.mouse_delta;
@@ -813,8 +810,12 @@ impl App {
         }
         // Выход из Play возвращает курсор при любом пути (Esc уже делает
         // это сам; F5/кнопка Стоп — здесь): захват брался ради Play.
-        if self.was_playing && !self.world.playing && self.grab != Grab::None {
-            Self::release_cursor(&window, self);
+        // Флаг паузы тоже гасим — следующий Play начнётся с чистого.
+        if self.was_playing && !self.world.playing {
+            if self.grab != Grab::None {
+                Self::release_cursor(&window, self);
+            }
+            self.pause_grabbed = false;
         }
         self.was_playing = self.world.playing;
         // Пошаговое исполнение на паузе (отладчик графов, F10): шаг идёт
@@ -1305,6 +1306,18 @@ impl App {
             app.cursor_last = None;
             app.cursor_pos = None;
         }
+    }
+
+    /// Захват с телепортом курсора в центр окна (вход в Play, снятие паузы):
+    /// Locked клеит ClipCursor-рект 1×1 в текущей точке — без warp выход
+    /// оставил бы курсор там, где он был (панель, край окна).
+    fn capture_cursor_centered(window: &Window, app: &mut Self) {
+        let size = window.inner_size();
+        let _ = window.set_cursor_position(PhysicalPosition::new(
+            size.width as f64 / 2.0,
+            size.height as f64 / 2.0,
+        ));
+        Self::capture_cursor(window, app);
     }
 
     /// Завершение жеста ЛКМ: короткий без дельты — клик по вьюпорту →
@@ -1872,18 +1885,8 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
-                // Плеер: Esc — выход из игры (возврата в редактор нет:
-                // мир живёт только в Play).
-                if self.mode == Mode::Player
-                    && pressed
-                    && key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
-                {
-                    self.player_autosave();
-                    self.persist_player_window_mode();
-                    self.render = None; // Drop отправит Exit и дождётся потока
-                    event_loop.exit();
-                    return;
-                }
+                // Плеер: Esc идёт в play_key наравне с редактором — первый
+                // (при захвате) отпускает курсор, второй выходит из игры.
                 // Захват клавиши окном «Ввод»: нажатие становится привязкой,
                 // событие съедается целиком (Esc внутри — отмена захвата).
                 if self.input_capture_key(pressed, repeat, physical_key, &key) {
@@ -1891,7 +1894,7 @@ impl ApplicationHandler for App {
                 }
                 // Play (этап 21): игровой ввод по PhysicalKey (раскладка не
                 // важна), карта .geim; из хоткеев в Play — F5/F6/F10/F1 по
-                // карте ребиндимых (см. play_key), Esc жёстко. Редакторские
+                // карте ребиндимых и Esc (см. play_key). Редакторские
                 // Ctrl-команды и пауза по Space мимо — Ctrl это приседание.
                 if self.world.playing {
                     // Клавиатурная навигация UI (Этап 4.4, docs/ui.md):
@@ -1904,7 +1907,7 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    self.play_key(pressed, physical_key, &key);
+                    self.play_key(pressed, physical_key, &key, event_loop);
                     return;
                 }
                 // Редакторские хоткеи по карте (ребиндимые, editor_hotkeys):

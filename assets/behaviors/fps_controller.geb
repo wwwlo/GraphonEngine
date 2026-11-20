@@ -325,6 +325,23 @@ nodes:
   kind: get-var
   params:
     var: полувысота
+- id: 200
+  pos:
+  - 0.0
+  - 1080.0
+  kind: on-start
+- id: 201
+  pos:
+  - 220.0
+  - 1080.0
+  kind: constant-bool
+  params:
+    value: true
+- id: 202
+  pos:
+  - 440.0
+  - 1080.0
+  kind: ui-cursor-captured
 edges:
 - from_node: 106
   from_port: 0
@@ -581,4 +598,12 @@ edges:
 - from_node: 116
   from_port: 0
   to_node: 115
+  to_port: 1
+- from_node: 200
+  from_port: 0
+  to_node: 202
+  to_port: 0
+- from_node: 201
+  from_port: 0
+  to_node: 202
   to_port: 1

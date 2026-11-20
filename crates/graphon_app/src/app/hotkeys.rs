@@ -1,5 +1,5 @@
-//! Хоткеи App: Play-ввод (Esc жёстко + F5/F6/F10/F1 по карте) и
-//! диспетчеризация ребиндимой карты редакторских хоткеев
+//! Хоткеи App: Play-ввод (Esc — отпустить захват/выход + F5/F6/F10/F1 по
+//! карте) и диспетчеризация ребиндимой карты редакторских хоткеев
 //! (crate::editor_hotkeys) — вынесены из window_event (этап R3; порядок
 //! воронок и тайминги wants_keyboard_prev/ui_rects не тронуты).
 //!
@@ -8,8 +8,9 @@
 //!
 //! Карта: действие из реестра editor_hotkeys → аккорд(ы). Дефолты в коде,
 //! ребинды — рабочая копия в сессии (сеется из настроек при старте,
-//! сливается в sync_settings). Esc вне карты жёстко: выход из захвата
-//! курсора/Play, выход из приложения.
+//! сливается в sync_settings). Esc вне карты жёстко: в Play 1-е нажатие
+//! отпускает захват курсора (меню открывают графы), 2-е при свободном
+//! курсоре — выход из Play/приложения; вне Play — viewport_esc.
 
 use winit::event::MouseButton;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
@@ -53,10 +54,17 @@ impl App {
 
     /// Игровой ввод Play: физические клавиши уходят в менеджер по карте
     /// ввода (.geim) — действия, оси и грани считает он. Из хоткеев в Play:
-    /// Esc (жёстко — выход из захвата курсора/Play) и ребиндимые
-    /// F5/F6/F10/F1 по карте editor_hotkeys (контекст Play: toggle_play,
-    /// sim_pause, step_frame, toggle_ui).
-    pub(super) fn play_key(&mut self, pressed: bool, physical_key: PhysicalKey, key: &Key) {
+    /// Esc (1-е нажатие при захвате — отпустить курсор, графы ловят через
+    /// on-key/действие `pause` и открывают меню; 2-е при свободном — выход
+    /// из Play/игры) и ребиндимые F5/F6/F10/F1 по карте editor_hotkeys
+    /// (контекст Play: toggle_play, sim_pause, step_frame, toggle_ui).
+    pub(super) fn play_key(
+        &mut self,
+        pressed: bool,
+        physical_key: PhysicalKey,
+        key: &Key,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+    ) {
         if let PhysicalKey::Code(code) = physical_key {
             self.input.manager.set_key(code, pressed);
         }
@@ -70,9 +78,22 @@ impl App {
                 if let Some(window) = self.window.clone() {
                     Self::release_cursor(&window, self);
                 }
+                // release_all стёр грань нажатия вместе со всеми действиями:
+                // вернуть Escape, чтобы графы (on-key / `pause`) увидели
+                // нажатие в этом же кадре — сценарий «Esc открывает меню».
+                if let PhysicalKey::Code(code) = physical_key {
+                    self.input.manager.set_key(code, true);
+                }
+                return;
             }
+            // Курсор уже свободен: второй Esc — выход (аварийный путь).
             if let Some(editor) = &mut self.editor {
                 editor.session.exit_play(&mut self.world);
+            } else {
+                self.player_autosave();
+                self.persist_player_window_mode();
+                self.render = None; // Drop отправит Exit и дождётся потока
+                event_loop.exit();
             }
             return;
         }
@@ -629,6 +650,20 @@ impl App {
             }
             EditorAction::SimPause => {
                 self.world.paused = !self.world.paused;
+                // Пауза отдаёт курсор пользователю (клик по панелям редактора
+                // под паузой), снятие возвращает захват, если он был. Графы
+                // на паузе не тикают — заявок ui-cursor-captured не прилетит.
+                if let Some(window) = self.window.clone() {
+                    if self.world.paused {
+                        if self.grab != Grab::None {
+                            Self::release_cursor(&window, self);
+                            self.pause_grabbed = true;
+                        }
+                    } else if self.pause_grabbed && self.grab == Grab::None {
+                        Self::capture_cursor_centered(&window, self);
+                        self.pause_grabbed = false;
+                    }
+                }
             }
             EditorAction::StepFrame => {
                 self.world.paused = true;

@@ -371,6 +371,22 @@ mod tests {
         assert_eq!(input.axis("move_forward"), 0.0);
     }
 
+    /// release_all стирает грань кадра — повторное нажатие её восстанавливает.
+    /// Механизм Esc-политики (docs/ui.md): отпускание курсора в play_key
+    /// зовёт release_all и тут же восстанавливает грань Escape, чтобы графы
+    /// увидели нажатие в этом же кадре и открыли меню.
+    #[test]
+    fn release_all_then_reset_restores_edge() {
+        let mut input = InputState::with_actions(vec!["pause".to_string()]);
+        input.set_slot(0, true);
+        assert!(input.pressed("pause"));
+        input.release_all();
+        assert!(!input.pressed("pause"), "release_all стирает грань кадра");
+        input.set_slot(0, true);
+        assert!(input.pressed("pause"), "повторное нажатие возвращает грань");
+        assert!(input.action("pause"));
+    }
+
     /// Неизвестное действие/ось — тихий false/0.0 без паники.
     #[test]
     fn unknown_names_are_quiet() {

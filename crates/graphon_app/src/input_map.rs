@@ -108,6 +108,12 @@ impl InputMapAsset {
                     name: "reload".into(),
                     bindings: vec![Binding::Key(KeyCode::KeyR)],
                 },
+                // Политика захвата курсора (docs/ui.md): первый Esc отпускает
+                // мышь — графы узнают об этом через on-key/`pause`.
+                InputAction {
+                    name: "pause".into(),
+                    bindings: vec![Binding::Key(KeyCode::Escape)],
+                },
             ],
             axes: vec![
                 InputAxis {
@@ -446,11 +452,12 @@ mod tests {
         assert!(s.starts_with("version: 1"), "{s}");
     }
 
-    /// Дефолтная карта — ровно бывший хардкод: 6 действий со старыми именами.
+    /// Дефолтная карта — бывший хардкод (6 действий) + `pause` на Esc
+    /// (политика захвата курсора, docs/ui.md).
     #[test]
     fn default_map_matches_legacy_actions() {
         let m = InputMapAsset::default_map();
-        for name in ["jump", "sprint", "crouch", "interact", "fire", "reload"] {
+        for name in ["jump", "sprint", "crouch", "interact", "fire", "reload", "pause"] {
             assert!(m.action(name).is_some(), "нет действия {name}");
         }
         for name in ["move_forward", "move_strafe", "move_up"] {
@@ -527,7 +534,7 @@ mod tests {
         assert!(m.state().action("jump") == false);
         assert_eq!(
             m.state().action_names(),
-            vec!["jump", "sprint", "crouch", "interact", "fire", "reload"]
+            vec!["jump", "sprint", "crouch", "interact", "fire", "reload", "pause"]
         );
         m.set_key(KeyCode::Space, true);
         assert!(m.state().action("jump"));
