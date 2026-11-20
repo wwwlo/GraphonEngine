@@ -7978,6 +7978,340 @@ fn sg19_fn_handle_return_rejected() {
     assert!(err.to_string().contains("handle-типы"), "{err}");
 }
 
+// ─── Волна «Texture2D-пины»: текстура-объект через границу функции ──────
+
+fn fn_shell(name: &str) -> ShaderGraph {
+    ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: name.into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    }
+}
+
+/// Текстурный пин end-to-end: вызывающий подаёт TextureObject{MaterialData}
+/// (argv — `material_data_tex`), тело сэмплит нодой SampleObject (в теле —
+/// через рерут: хэндл в let не заворачивается). Модуль валиден naga.
+#[test]
+fn sg19_fn_texture_object_pin_end_to_end() {
+    let mut fn_g = fn_shell("texfn");
+    fn_g.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "uv".into(),
+                ty: "vec2f".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [40.0, 160.0],
+            SgNodeKind::FunctionInput {
+                name: "tex".into(),
+                ty: "texture_2d_array<f32>".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            3,
+            [40.0, 280.0],
+            SgNodeKind::FunctionInput {
+                name: "smp".into(),
+                ty: "sampler".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            4,
+            [40.0, 400.0],
+            SgNodeKind::FunctionInput {
+                name: "layer".into(),
+                ty: "i32".into(),
+                default: "2".into(),
+            },
+        ),
+        SgNode::new(5, [320.0, 200.0], SgNodeKind::Reroute),
+        SgNode::new(
+            6,
+            [560.0, 160.0],
+            SgNodeKind::SampleObject,
+        ),
+        SgNode::new(
+            7,
+            [820.0, 160.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    // uv→uv, tex→рерут→tex, smp→smp, layer→layer, сэмпл→выход.
+    for (f, t, tp) in [(1, 6, 1), (2, 5, 0), (5, 6, 0), (3, 6, 3), (4, 6, 2), (6, 7, 0)] {
+        fn_g.edges.push(SgEdge {
+            from_node: f,
+            from_port: 0,
+            to_node: t,
+            to_port: tp,
+        });
+    }
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes
+        .push(SgNode::new(10, [40.0, 200.0], SgNodeKind::Uv));
+    g.nodes.push(SgNode::new(
+        11,
+        [40.0, 320.0],
+        SgNodeKind::TextureObject {
+            obj: SgTextureObj::MaterialData,
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [40.0, 440.0],
+        SgNodeKind::SamplerState {
+            filter: SgSmpFilter::Linear,
+            wrap: SgSmpWrap::Repeat,
+            aniso: SgSmpAniso::None,
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        13,
+        [300.0, 260.0],
+        SgNodeKind::FunctionCall {
+            name: "texfn".into(),
+            uid: 95,
+            path: "shader_graphs/functions/texfn.gsf".into(),
+            args: vec![
+                SgFnPin {
+                    name: "uv".into(),
+                    ty: "vec2f".into(),
+                    default: String::new(),
+                },
+                SgFnPin {
+                    name: "tex".into(),
+                    ty: "texture_2d_array<f32>".into(),
+                    default: String::new(),
+                },
+                SgFnPin {
+                    name: "smp".into(),
+                    ty: "sampler".into(),
+                    default: String::new(),
+                },
+                SgFnPin {
+                    name: "layer".into(),
+                    ty: "i32".into(),
+                    default: "2".into(),
+                },
+            ],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    for (f, t, tp) in [(10, 13, 0), (11, 13, 1), (12, 13, 2), (13, out_id, 0)] {
+        g.edges.push(SgEdge {
+            from_node: f,
+            from_port: 0,
+            to_node: t,
+            to_port: tp,
+        });
+    }
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/texfn.gsf", 95, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains(
+            "fn sg_fn_texfn(uv: vec2f, tex: texture_2d_array<f32>, smp: sampler, layer: i32) -> vec4f {"
+        ),
+        "сигнатура с текстурным пином: {src}"
+    );
+    assert!(
+        src.contains("material_data_tex, sg"),
+        "argv текстуры — идентификатор биндинга: {src}"
+    );
+    assert!(
+        src.contains("textureSampleLevel(tex,"),
+        "тело сэмплит параметр (рерут без let): {src}"
+    );
+    validate_wgsl(&src).unwrap();
+}
+
+/// Непоключённый текстурный аргумент вызова — честная ошибка (у хэндла
+/// нет дефолта-значения).
+#[test]
+fn sg19_fn_texture_arg_unconnected_rejected() {
+    let mut fn_g = fn_shell("texfn");
+    fn_g.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "tex".into(),
+                ty: "texture_2d_array<f32>".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [300.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    // Аргумент tex в теле не используется (вывод — константа): проверяем
+    // именно вызов с непоключённым текст-аргументом.
+    fn_g.nodes.push(SgNode::new(
+        3,
+        [40.0, 160.0],
+        SgNodeKind::ConstantColor {
+            value: [0.5, 0.5, 0.5],
+        },
+    ));
+    fn_g.edges.push(SgEdge {
+        from_node: 3,
+        from_port: 0,
+        to_node: 2,
+        to_port: 0,
+    });
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        11,
+        [240.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "texfn".into(),
+            uid: 96,
+            path: "shader_graphs/functions/texfn.gsf".into(),
+            args: vec![SgFnPin {
+                name: "tex".into(),
+                ty: "texture_2d_array<f32>".into(),
+                default: String::new(),
+            }],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 11,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/texfn.gsf", 96, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("обязан быть подключён"), "{err}");
+}
+
+/// Текстурный пин в value-порт — строгий TypeMismatch (хэндл не
+/// сплатится и не коэрсится).
+#[test]
+fn sg19_fn_texture_into_value_port_rejected() {
+    let mut fn_g = fn_shell("badtex");
+    fn_g.nodes = vec![
+        SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "t".into(),
+                ty: "texture_2d_array<f32>".into(),
+                default: String::new(),
+            },
+        ),
+        SgNode::new(
+            2,
+            [300.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+            },
+        ),
+    ];
+    fn_g.edges.push(SgEdge {
+        from_node: 1,
+        from_port: 0,
+        to_node: 2,
+        to_port: 0,
+    });
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        11,
+        [240.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "badtex".into(),
+            uid: 97,
+            path: "shader_graphs/functions/badtex.gsf".into(),
+            args: vec![SgFnPin {
+                name: "t".into(),
+                ty: "texture_2d_array<f32>".into(),
+                default: String::new(),
+            }],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(SgEdge {
+        from_node: 11,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 0,
+    });
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/badtex.gsf", 97, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, SgError::TypeMismatch { .. }), "{err}");
+}
+
 #[test]
 fn sg19_structure_key_tracks_fn_body() {
     let g = caller_graph();

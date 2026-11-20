@@ -20,6 +20,10 @@ pub(crate) fn sg_type_of_wgsl(ty: &str) -> SgType {
         // Scalar молча — пин сэмплера не соединялся с SamplerState.
         "sampler" => SgType::SamplerState,
         "mat4x4f" => SgType::Matrix4,
+        // Текстура-объект (волна «Texture2D-пины»): payload скалярного
+        // типа не различаем (tex2d/u32-массивы — naga проверит).
+        t if t.starts_with("texture_2d_array<") => SgType::Texture2DArray,
+        t if t.starts_with("texture_2d<") => SgType::Texture2DArray,
         _ => SgType::Scalar,
     }
 }
@@ -39,6 +43,10 @@ pub(crate) fn zero_expr(t: SgType) -> String {
         // Сэмплер-пин fn-вызова (волна .gsf-3) без ребра: общий сэмплер
         // материала — пресет всегда есть в биндингах потребителя.
         SgType::SamplerState => "material_sampler".into(),
+        // Текстурный пин без ребра — пусто: у хэндла нет универсального
+        // дефолта; вызов с непоключённым текст-аргументом отвергается
+        // валидацией (check_reachable), не молчаливым мусором.
+        SgType::Texture2DArray => String::new(),
         // Непоключённый мат-пин — единичная матрица (нейтраль для умножения).
         SgType::Matrix4 => "mat4x4f(1.0, 0.0, 0.0, 0.0, \
              0.0, 1.0, 0.0, 0.0, \
@@ -1063,6 +1071,15 @@ fn emit_body<'g>(
         } else {
             let node = ctx.node(id);
             for out_port in 0..node.kind.outputs().len() {
+                // Хэндл-тип (текстура-объект, волна «Texture2D-пины»): let
+                // хэндла в WGSL невалиден — значение инлайнится в
+                // потребителей через src_expr (механика SamplerState).
+                if matches!(
+                    ctx.out_type(id, out_port as u32),
+                    SgType::Texture2DArray
+                ) {
+                    continue;
+                }
                 let expr = ctx.out_expr(id, out_port)?;
                 lines.push(format!("    let sg{id}_{out_port} = {expr};"));
             }
@@ -2220,11 +2237,27 @@ impl<'g> Codegen<'g> {
             if !reachable.contains(&e.to_node) {
                 continue;
             }
+            // Рерут-источник: его статическая таблица — Scalar-заглушка, а
+            // фактический тип chasing'ом даёт out_type у КОНЕЧНОГО
+            // потребителя (input_expr) — там строгая проверка и сработает.
+            if matches!(src.kind, SgNodeKind::Reroute) {
+                continue;
+            }
             let out_ty = src.kind.outputs().get(e.from_port as usize).copied();
             let dst_inputs = dst.kind.inputs();
             let in_decl = dst_inputs.get(e.to_port as usize);
             if let (Some(o), Some(decl)) = (out_ty, in_decl) {
-                if (o == SgType::SamplerState) != (decl.ty == SgType::SamplerState) {
+                // Ресурсные типы (хэндлы): сэмплер и текстура-объект —
+                // строго к своим портам (несмешиваемы с value-типами и
+                // между собой — texture_2d_array ≠ texture_2d). Рерут
+                // проводит любой тип (port_match) — строгий порт за ним.
+                if matches!(nodes[&e.to_node].kind, SgNodeKind::Reroute) {
+                    continue;
+                }
+                let resource = |t: SgType| {
+                    matches!(t, SgType::SamplerState | SgType::Texture2DArray)
+                };
+                if resource(o) != resource(decl.ty) || (resource(o) && o != decl.ty) {
                     return Err(SgError::TypeMismatch {
                         node: e.to_node,
                         port: decl.name.clone(),
@@ -2267,6 +2300,16 @@ impl<'g> Codegen<'g> {
                 // пайплайнов (g1b11..); у post/compute/sky свои линейные
                 // сэмплеры — SamplerState там нечему соответствовать.
                 Some("состояние сэмплера — только surface-графы (пресеты биндит geometry-группа)".to_string())
+            } else if class != SgKind::Surface
+                && matches!(
+                    kind,
+                    SgNodeKind::TextureObject { .. } | SgNodeKind::SampleObject
+                )
+            {
+                // Текстура-объект и её сэмпл (волна «Texture2D-пины»):
+                // material_tex/material_data_tex биндит та же geometry-
+                // группа surface-пайплайнов.
+                Some("текстура-объект — только surface-графы (material_* биндит geometry-группа)".to_string())
             } else if class == SgKind::Compute && kind.fragment_only() {
                 Some("нода недоступна в compute-графе".to_string())
             } else if class != SgKind::Compute && kind.compute_only() {
@@ -2389,6 +2432,37 @@ impl<'g> Codegen<'g> {
                 }
             }
             match kind {
+                // Вызов функции (волна «Texture2D-пины»): текстурный
+                // аргумент обязан быть подключён или иметь снапшот-дефолт
+                // (идентификатор биндинга) — дефолта-значения у хэндла нет,
+                // пустой argv дал бы невалидный WGSL.
+                SgNodeKind::FunctionCall { .. } => {
+                    for (i, p) in kind.inputs().iter().enumerate() {
+                        if !matches!(p.ty, SgType::Texture2DArray) {
+                            continue;
+                        }
+                        let wired = graph
+                            .edges
+                            .iter()
+                            .any(|e| e.to_node == id && e.to_port as usize == i);
+                        // Двухуровневые дефолты SG19c: defaults ноды, затем
+                        // дефолт пина снапшота.
+                        let default = nodes[&id]
+                            .defaults
+                            .get(p.name.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| p.default.clone());
+                        if !wired && default.trim().is_empty() {
+                            return Err(SgError::BadFunction {
+                                node: id,
+                                reason: format!(
+                                    "текстурный аргумент «{}» обязан быть подключён (дефолта-значения у хэндлов нет)",
+                                    p.name
+                                ),
+                            });
+                        }
+                    }
+                }
                 // Состояние сэмплера: комбинация обязана быть в таблице
                 // пресетов (анизо >1 — только Trilinear+Repeat/Clamp;
                 // иное отвергается со списком валидных, как «not all modes
@@ -2820,6 +2894,18 @@ impl<'g> Codegen<'g> {
     /// for-блока: f32(sg{id}_i), валидно только в теле (скоуп проверяет
     /// Codegen::new, LoopIndexLeak).
     fn src_expr(&self, e: SgEdge) -> String {
+        // Хэндл-тип источника (текстура-объект, волна «Texture2D-пины»):
+        // let хэндла невалиден — инлайним выход источника дословно (пин
+        // функции — параметр, TextureObject — имя биндинга, рерут — его
+        // источник).
+        if matches!(
+            self.out_type(e.from_node, e.from_port),
+            SgType::Texture2DArray
+        ) {
+            return self
+                .out_expr(e.from_node, e.from_port as usize)
+                .expect("src_expr: текстурный источник валиден");
+        }
         match &self.node(e.from_node).kind {
             kind @ (SgNodeKind::ConstantScalar { .. }
             | SgNodeKind::ConstantColor { .. }
@@ -2911,14 +2997,21 @@ impl<'g> Codegen<'g> {
                         &self.node(id).kind,
                         SgNodeKind::Loop { .. } if port.name != "count"
                     )
+                    // Рерут проводит любой тип (хэндлы тоже) — строгий
+                    // порт за ним.
+                    || matches!(&self.node(id).kind, SgNodeKind::Reroute)
                 {
                     return Ok(src);
                 }
                 let got = self.out_type(e.from_node, e.from_port);
-                // SamplerState — строгое равенство типов: сплат/коэрсия
-                // к sampler бессмысленны, попытка — честная ошибка, а не
-                // мусорный WGSL на ровном месте.
-                if port.ty == SgType::SamplerState || got == SgType::SamplerState {
+                // SamplerState и текстура-объект (волна «Texture2D-пины») —
+                // строгое равенство типов: сплат/коэрсия к хэндлу
+                // бессмысленны, попытка — честная ошибка, а не мусорный
+                // WGSL на ровном месте.
+                let resource = |t: SgType| {
+                    matches!(t, SgType::SamplerState | SgType::Texture2DArray)
+                };
+                if resource(port.ty) || resource(got) {
                     return if got == port.ty {
                         Ok(src)
                     } else {

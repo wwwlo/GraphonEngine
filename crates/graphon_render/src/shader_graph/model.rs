@@ -31,6 +31,12 @@ pub enum SgType {
     /// через полиморфные ноды — операторы `mat4x4f * mat4x4f` и
     /// `mat4x4f * vecNf` валидны в WGSL, сплат на матрицу не генерируется.
     Matrix4,
+    /// Текстура-объект (волна «Texture2D-пины»): хэндл `texture_2d_array<f32>`
+    /// — движковые материал-текстуры суть пресет-массивы (material_tex /
+    /// material_data_tex). Ширина 0; let хэндла в WGSL невалиден — значение
+    /// ребра инлайнится в потребителя (механика SamplerState). Продюсер —
+    /// нода TextureObject, потребитель — SampleObject / fn-пин.
+    Texture2DArray,
 }
 
 impl SgType {
@@ -46,6 +52,7 @@ impl SgType {
             SgType::BoolVec4 => "vec4<bool>",
             SgType::SamplerState => "sampler",
             SgType::Matrix4 => "mat4x4f",
+            SgType::Texture2DArray => "texture_2d_array<f32>",
         }
     }
 
@@ -57,7 +64,7 @@ impl SgType {
             SgType::Vec2 | SgType::BoolVec2 => 2,
             SgType::Vec3 | SgType::BoolVec3 => 3,
             SgType::Vec4 | SgType::BoolVec4 => 4,
-            SgType::SamplerState | SgType::Matrix4 => 0,
+            SgType::SamplerState | SgType::Matrix4 | SgType::Texture2DArray => 0,
         }
     }
 
@@ -434,6 +441,19 @@ pub enum AtomicOp {
     Add,
     Store,
     Exchange,
+}
+
+/// Объект текстуры (волна «Texture2D-пины»): движковые материал-текстуры —
+/// пресет-биндинги; выбор = идентификатор + класс-гейт (оба material_* —
+/// surface-хосты).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgTextureObj {
+    /// `material_tex` — цветовой (sRGB) массив материала.
+    #[default]
+    MaterialColor,
+    /// `material_data_tex` — линейный data-массив (нормал-карты и пр.).
+    MaterialData,
 }
 
 /// Операция свёртки узла [`SgNodeKind::Loop`] (SG12; Set — SG25).
@@ -2115,6 +2135,20 @@ pub enum SgNodeKind {
         #[serde(default)]
         out_ty: String,
     },
+
+    /// Текстура-объект (волна «Texture2D-пины»): хэндл пресет-биндинга
+    /// материала — значение ребра, инлайнится в потребителя (let хэндла
+    /// невалиден). Источник текстурных fn-пинов; только surface-хосты
+    /// (material_* биндит geometry-группа surface-пайплайнов).
+    TextureObject {
+        /// Какой массив материала отдать.
+        obj: SgTextureObj,
+    },
+    /// Сэмпл текстуры-объекта (волна «Texture2D-пины»): потребитель
+    /// текстурного пина в теле функции — tex с ребра (TextureObject /
+    /// FunctionInput{texture_2d_array}), слой i32, сэмплер — пресет.
+    /// Lod-сэмпл (0.0) — безопасен в любом управлении потоком.
+    SampleObject,
 
     // ── Кастомные параметры (42a) ──
     /// Параметры поверхности: built-in идентификаторы снапшота (object_id,

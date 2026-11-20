@@ -208,6 +208,12 @@ impl SgNodeKind {
         if let SgNodeKind::CustomExpr { .. } = self {
             return Cow::Owned("Custom WGSL".to_string());
         }
+        if let SgNodeKind::TextureObject { obj } = self {
+            return Cow::Owned(match obj {
+                SgTextureObj::MaterialColor => "Текстура материала (цвет)".to_string(),
+                SgTextureObj::MaterialData => "Текстура материала (data)".to_string(),
+            });
+        }
         if let SgNodeKind::FreeIn { name, .. } = self {
             return Cow::Owned(format!("Вход in.{name}"));
         }
@@ -249,6 +255,7 @@ impl SgNodeKind {
             SgNodeKind::ObjectEmissive => "Свечение материала",
             SgNodeKind::SampleTexture { .. } => "Образец текстуры",
             SgNodeKind::SampleTextureLayer { .. } => "Образец текстуры (слой)",
+            SgNodeKind::SampleObject => "Сэмпл текстуры-объекта",
             SgNodeKind::MaterialLayer => "Слой материала",
             SgNodeKind::ConstantTexture { .. } => "Текстура (путь)",
             SgNodeKind::BakedTexture { .. } => "Текстура (слой)",
@@ -507,6 +514,30 @@ impl SgNodeKind {
                     }
                 })
                 .collect(),
+            // Сэмпл текстуры-объекта (волна «Texture2D-пины»): слой — int
+            // литерал по умолчанию (f32 в i32-параметр naga не приведёт).
+            SgNodeKind::SampleObject => vec![
+                SgPortVal {
+                    name: "tex".into(),
+                    ty: SgType::Texture2DArray,
+                    default: zero_expr(SgType::Texture2DArray),
+                },
+                SgPortVal {
+                    name: "uv".into(),
+                    ty: SgType::Vec2,
+                    default: zero_expr(SgType::Vec2),
+                },
+                SgPortVal {
+                    name: "layer".into(),
+                    ty: SgType::Scalar,
+                    default: "0".into(),
+                },
+                SgPortVal {
+                    name: "smp".into(),
+                    ty: SgType::SamplerState,
+                    default: zero_expr(SgType::SamplerState),
+                },
+            ],
             // SG10c: входы ноды-подграфа и входы «Выхода подграфа» — из
             // пинов вида (зафиксированы на сворачивании); «Вход подграфа»
             // входов не имеет.
@@ -1881,6 +1912,9 @@ impl SgNodeKind {
             // Волна 5.2: выход Custom WGSL — из WGSL-типа (неизвестный
             // строкой тип даёт скаляр-порт — комбо редактора знает набор).
             SgNodeKind::CustomExpr { out_ty, .. } => vec![sg_type_of_wgsl(out_ty)],
+            // Текстура-объект (волна «Texture2D-пины»): оба материала —
+            // пресет-массивы texture_2d_array<f32>.
+            SgNodeKind::TextureObject { .. } => vec![SgType::Texture2DArray],
             // Свободные графы (SG20a): чтение поля входа/ресурса — один
             // выход WGSL-типа.
             SgNodeKind::FreeIn { ty, .. } | SgNodeKind::FreeGlobal { ty, .. } => {
@@ -1950,6 +1984,9 @@ impl SgNodeKind {
             SgNodeKind::SampleNormal { .. } => &[SgType::Vec3],
             // Состояние сэмплера: значение — имя статического пресета.
             SgNodeKind::SamplerState { .. } => &[SgType::SamplerState],
+            // Текстура-объект / сэмпл объекта (волна «Texture2D-пины»).
+            SgNodeKind::TextureObject { .. } => &[SgType::Texture2DArray],
+            SgNodeKind::SampleObject => &[SgType::Vec4],
             // Окружение (SG26f): сэмпл по направлению → RGB.
             SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. } => &[SgType::Vec3],
             // Трипланар (SG46): как у обычного текстурника (SG46c:
@@ -2128,6 +2165,7 @@ impl SgNodeKind {
                 // in.local — фрагментный varying (SG46).
                 | SgNodeKind::LocalPosition
                 | SgNodeKind::SceneColor
+                | SgNodeKind::SampleObject
                 | SgNodeKind::SampleTextureLevel
                 | SgNodeKind::NumPointLights
                 | SgNodeKind::PointLightByIndex
@@ -2312,6 +2350,24 @@ impl SgNodeKind {
         )
     }
 
+    /// Текстура-объект и её сэмпл (волна «Texture2D-пины»): значение
+    /// TextureObject — идентификатор пресет-биндинга (инлайнится, let
+    /// хэндла невалиден — как SamplerState); SampleObject — Lod-сэмпл
+    /// массива (0.0 — безопасен в любом управлении потоком тела функции).
+    fn expr_obj(&self, ins: &[String]) -> Option<String> {
+        Some(match self {
+            SgNodeKind::TextureObject { obj } => match obj {
+                SgTextureObj::MaterialColor => "material_tex".into(),
+                SgTextureObj::MaterialData => "material_data_tex".into(),
+            },
+            SgNodeKind::SampleObject => format!(
+                "textureSampleLevel({}, {}, {}, {}, 0.0)",
+                ins[0], ins[3], ins[1], ins[2]
+            ),
+            _ => return None,
+        })
+    }
+
     /// WGSL-выражение ноды с подставленными выражениями входов. `dom` —
     /// доминирующий тип входов (сплат литералов: pow требует совпадения).
     /// Категории — цепочка до первого попадания; ноды, эмитящиеся вне expr
@@ -2323,6 +2379,7 @@ impl SgNodeKind {
     /// совпадали байт-в-байт с шаблонным кодогеном.
     pub(crate) fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
         self.expr_custom(ins)
+            .or_else(|| self.expr_obj(ins))
             .or_else(|| self.expr_input(ins, out))
             .or_else(|| self.expr_compute(ins, out))
             .or_else(|| self.expr_texture(ins, out))
@@ -3167,6 +3224,11 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
                 filter: SgSmpFilter::default(),
                 wrap: SgSmpWrap::default(),
                 aniso: SgSmpAniso::default(),
+            },
+            // Текстура-объект (волна «Texture2D-пины»): хэндл массива
+            // материала — источник текстурных fn-пинов.
+            || SgNodeKind::TextureObject {
+                obj: SgTextureObj::default(),
             },
             || SgNodeKind::SampleNormal {
                 mip: SgMipMode::default(),

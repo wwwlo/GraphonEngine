@@ -19,6 +19,7 @@ pub(crate) fn pin_color(t: SgType) -> egui::Color32 {
         SgType::BoolVec4 => crate::theme::PIN_BOOLV4,
         SgType::SamplerState => crate::theme::PIN_SAMPLER,
         SgType::Matrix4 => crate::theme::PIN_MATRIX,
+        SgType::Texture2DArray => crate::theme::PIN_TEXTURE,
     }
 }
 
@@ -289,7 +290,10 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::FreeGlobal { .. }
         | SgNodeKind::FunctionInput { .. }
         // Custom WGSL (волна 5.2) — нода тела функции, к входам.
-        | SgNodeKind::CustomExpr { .. } => C::Input,
+        | SgNodeKind::CustomExpr { .. }
+        // Текстура-объект и её сэмпл (волна «Texture2D-пины»).
+        | SgNodeKind::TextureObject { .. }
+        | SgNodeKind::SampleObject => C::Texture,
         // Математика и векторная сборка — синяя.
         SgNodeKind::Add
         | SgNodeKind::Subtract

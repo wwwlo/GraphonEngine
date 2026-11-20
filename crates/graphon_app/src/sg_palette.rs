@@ -156,6 +156,8 @@ pub(crate) fn spawnable_categories(
                     }],
                     out_ty: "vec3f".into(),
                 },
+                // Волна «Texture2D-пины»: сэмпл текстуры-объекта.
+                SgNodeKind::SampleObject,
             ],
         ));
     } else {

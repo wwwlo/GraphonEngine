@@ -124,6 +124,9 @@ pub const PIN_SAMPLER: Color32 = Color32::from_rgb(0xb0, 0x7a, 0xd8);
 /// Пин mat4x4f (fn-пины .gsf, волна .gsf-3) — бирюзовый.
 pub const PIN_MATRIX: Color32 = Color32::from_rgb(0x50, 0xc8, 0xb8);
 
+/// Пин текстуры-объекта (texture_2d_array, волна «Texture2D-пины») — травяной.
+pub const PIN_TEXTURE: Color32 = Color32::from_rgb(0x8a, 0xc8, 0x60);
+
 
 /// Пин «сущность» (визуальный скрипт).
 pub const PIN_ENTITY: Color32 = Color32::from_rgb(0xa8, 0x88, 0xd8);
