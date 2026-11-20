@@ -40,7 +40,7 @@ nodes:
     ty: i32
     default: ''
   rets:
-  - name: out
+  - name: col
     ty: vec3f
     default: ''
   defaults:

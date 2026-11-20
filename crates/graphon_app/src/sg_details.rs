@@ -1951,6 +1951,13 @@ fn function_call_ui(
                 }
             }
         });
+    if ui
+        .button("Открыть функцию")
+        .on_hover_text("тело .gsf в этой панели (даблклик по ноде — то же)")
+        .clicked()
+    {
+        panel.enter_function_from_world(world, uid, &path);
+    }
     if ui.button("Обновить сигнатуру").clicked() {
         let rel = if !path.is_empty() {
             path.clone()
@@ -1976,25 +1983,31 @@ fn function_call_ui(
 
 /// (входы, выходы) функции из её FunctionInput/FunctionOutput нод.
 /// pub(crate): палитра/дроп .gsf спавнят FunctionCall сразу со снапшотом
-/// сигнатуры (не через «Детали»).
+/// сигнатуры (не через «Детали»). Канон порядка аргументов — возрастание
+/// id нод, тот же, что у кодогена (fn_def): иначе пины вызова разъезжаются
+/// с параметрами fn.
 pub(crate) fn fn_signature_of(
     fg: &graphon_render::shader_graph::ShaderGraph,
 ) -> (Vec<SgFnPin>, Vec<SgFnPin>) {
-    let mut args: Vec<SgFnPin> = fg
+    let mut args: Vec<(u64, SgFnPin)> = fg
         .nodes
         .iter()
         .filter_map(|n| match &n.kind {
             graphon_render::shader_graph::SgNodeKind::FunctionInput { name, ty, default } => {
-                Some(SgFnPin {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    default: default.clone(),
-                })
+                Some((
+                    n.id,
+                    SgFnPin {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        default: default.clone(),
+                    },
+                ))
             }
             _ => None,
         })
         .collect();
-    args.sort_by(|a, b| a.name.cmp(&b.name));
+    args.sort_by_key(|(id, _)| *id);
+    let args = args.into_iter().map(|(_, p)| p).collect();
     let rets = fg
         .nodes
         .iter()
@@ -2135,8 +2148,9 @@ fn function_output_ui(ui: &mut egui::Ui, node_id: u64, outputs: &mut Vec<SgFnPin
     changed
 }
 
-/// Комбо WGSL-типов пинов функций.
-fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
+/// Комбо WGSL-типов пинов функций. pub(crate): секция «Сигнатура»
+/// blackboard'а правит те же поля списком (волна .gsf-2).
+pub(crate) fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
     const TYPES: &[&str] = &["f32", "vec2f", "vec3f", "vec4f", "bool", "i32", "u32"];
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)

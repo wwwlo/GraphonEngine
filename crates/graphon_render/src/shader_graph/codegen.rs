@@ -271,6 +271,53 @@ fn visit_graph(
                 path: path.clone(),
             });
         };
+        // Сверка снапшота вызова vs тела (волна .gsf-2): расхождение имён/
+        // арности даёт понятную ошибку до naga — иначе вызов с устаревшим
+        // снапшотом падает кривым WGSL («Обновить сигнатуру»).
+        if let SgNodeKind::FunctionCall { args, rets, .. } = &n.kind {
+            let body_args: Vec<&str> = fg
+                .nodes
+                .iter()
+                .filter_map(|b| match &b.kind {
+                    SgNodeKind::FunctionInput { name, .. } => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let body_rets: Vec<&str> = fg
+                .nodes
+                .iter()
+                .find_map(|b| match &b.kind {
+                    SgNodeKind::FunctionOutput { outputs } => {
+                        Some(outputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let snap_args: Vec<&str> = args.iter().map(|p| p.name.as_str()).collect();
+            let snap_rets: Vec<&str> = rets.iter().map(|p| p.name.as_str()).collect();
+            // Имена выходов значимы только при мульти-выходе (доступ к
+            // полям struct); одиночный return в WGSL имени не несёт —
+            // импортер его легитимно изобретает (round-trip .gsg → wgsl →
+            // граф), сверяем только арность.
+            let rets_ok =
+                body_rets.len() == snap_rets.len() && (body_rets.len() <= 1 || body_rets == snap_rets);
+            if snap_args != body_args || !rets_ok {
+                return Err(SgError::BadFunction {
+                    node: n.id,
+                    reason: format!(
+                        "сигнатура вызова устарела: тело даёт {} входов [{}] / {} выходов [{}], снапшот {} [{}] / {} [{}] — «Обновить сигнатуру» в «Деталях» ноды",
+                        body_args.len(),
+                        body_args.join(", "),
+                        body_rets.len(),
+                        body_rets.join(", "),
+                        args.len(),
+                        snap_args.join(", "),
+                        rets.len(),
+                        snap_rets.join(", "),
+                    ),
+                });
+            }
+        }
         // Имя: от имени графа-функции (name ноды — фолбэк), уникальное.
         let base = sanitize_fn_name(if fg.name.is_empty() { name } else { &fg.name });
         let mut candidate = base.clone();

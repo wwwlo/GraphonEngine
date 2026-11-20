@@ -1558,6 +1558,28 @@ pub(crate) fn body_ui(
         });
         ui.separator();
     }
+    // Drill-down функции (волна .gsf-2): крошки по стеку — исходный граф
+    // и промежуточные тела .gsf; клик возвращает на уровень. Кадр-снапшот
+    // восстанавливается вместе с dirty/mtime.
+    if !panel.fn_drill.is_empty() {
+        // Копия подписей: клик мутабельно заимствует панель поверх итерации.
+        let crumbs: Vec<String> = panel.fn_drill.iter().map(|f| f.name.clone()).collect();
+        ui.horizontal(|ui| {
+            for (i, name) in crumbs.iter().enumerate() {
+                if ui
+                    .small_button(name.as_str())
+                    .on_hover_text("вернуться в этот граф")
+                    .clicked()
+                {
+                    panel.exit_function_to(i);
+                }
+                ui.label("›");
+            }
+            ui.strong(panel.name.clone());
+            ui.weak("— тело функции");
+        });
+        ui.separator();
+    }
     ui.horizontal(|ui| {
         ui.label("Имя:");
         if ui.text_edit_singleline(&mut panel.name).changed() {
@@ -2010,6 +2032,34 @@ pub(crate) fn snarl_ui(
                     if insert_reroute_in_wire(&mut panel.snarl, id, out, inp, g).is_some() {
                         *changed = true;
                     }
+                }
+            }
+        }
+        // Даблклик по ноде вызова функции (волна .gsf-2): тело .gsf в этой
+        // же панели — drill-down со стеком (крошки над холстом). Это не
+        // правка графа — dirty не трогаем.
+        if !read_only
+            && ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+            })
+        {
+            if let Some(p) = ui
+                .input(|i| i.pointer.interact_pos())
+                .filter(|p| snarl_rect.contains(*p))
+            {
+                let hit = node_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(p))
+                    .map(|(id, _)| *id);
+                let call = hit.and_then(|id| {
+                    panel.snarl.nodes().find(|n| n.id == id).and_then(|n| match &n.kind {
+                        SgNodeKind::FunctionCall { uid, path, .. } => Some((*uid, path.clone())),
+                        _ => None,
+                    })
+                });
+                if let Some((uid, path)) = call {
+                    panel.enter_function_from_world(world, uid, &path);
                 }
             }
         }

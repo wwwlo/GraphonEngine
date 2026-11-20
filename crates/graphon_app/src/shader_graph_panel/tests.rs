@@ -2578,6 +2578,240 @@ use super::*;
         std::env::set_current_dir(prev).unwrap();
     }
 
+    /// Волна .gsf-2: drill-down функции — стек кадров, возврат с правками
+    /// вызывающего, кеш повторного входа для несохранённой функции.
+    #[test]
+    fn gsf_drill_stack_roundtrip_preserves_edits() {
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(ShaderGraph::new_surface("вызывающий"), "shader_graphs/a.gsg");
+        // Правка вызывающего: нода UV поверх выходной.
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 20.0),
+            SgNode::new(9, [20.0, 20.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.dirty = true;
+        // Вход в тело функции.
+        let fg = ShaderGraph::new_function("fn_drill_t");
+        session
+            .shader_panel
+            .enter_function(fg, "shader_graphs/functions/fn_drill_t.gsf");
+        assert_eq!(session.shader_panel.kind, SgKind::Function);
+        assert_eq!(session.shader_panel.fn_drill.len(), 1);
+        assert_eq!(session.shader_panel.fn_drill[0].name, "вызывающий");
+        assert!(!session.shader_panel.dirty, "тело стартует чистым");
+        // Правка функции: нода UV в теле.
+        let next = session.shader_panel.next_node_id();
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(40.0, 40.0),
+            SgNode::new(next, [40.0, 40.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.dirty = true;
+        // Выход — вызывающий восстановлен с правками и dirty.
+        assert!(session.shader_panel.exit_function());
+        assert_eq!(session.shader_panel.kind, SgKind::Surface);
+        assert_eq!(session.shader_panel.name, "вызывающий");
+        assert!(session.shader_panel.dirty, "dirty вызывающего сохранён");
+        assert!(
+            session
+                .shader_panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::Uv)),
+            "ноды вызывающего на месте"
+        );
+        // Повторный вход — правки функции из кеша повторного входа.
+        let fg2 = ShaderGraph::new_function("fn_drill_t");
+        session
+            .shader_panel
+            .enter_function(fg2, "shader_graphs/functions/fn_drill_t.gsf");
+        assert!(
+            session
+                .shader_panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::Uv)),
+            "правки функции восстановлены из кеша"
+        );
+        assert!(session.shader_panel.dirty);
+        // Крошка «0» — выход в исходный граф целиком.
+        session.shader_panel.exit_function_to(0);
+        assert!(session.shader_panel.fn_drill.is_empty());
+        assert_eq!(session.shader_panel.kind, SgKind::Surface);
+        assert_eq!(session.shader_panel.name, "вызывающий");
+    }
+
+    /// Страж (волна .gsf-2): крошки drill-down над холстом и секция
+    /// «Сигнатура» в Blackboard — в кадре в обоих вариантах (док +
+    /// плавающее окно). Опорные подписи — с обеих сторон предполагаемого
+    /// сгиба: крошки сверху тела, «＋ выход» — хвост секции сигнатуры.
+    #[test]
+    fn gsf_drill_crumbs_and_signature_visible_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(
+            ShaderGraph::new_surface("вызывающий"),
+            "shader_graphs/a.gsg",
+        );
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.palette_open = true;
+        // Drill-in: панель показывает тело функции, крошка — исходный граф.
+        let fg = ShaderGraph::new_function("fn_guard");
+        session
+            .shader_panel
+            .enter_function(fg, "shader_graphs/functions/fn_guard.gsf");
+        assert_eq!(session.shader_panel.kind, SgKind::Function);
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut run = |floating: bool| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if floating {
+                        crate::editor::floating_window_ui(
+                            &SHADER_SPEC,
+                            ui,
+                            true,
+                            false,
+                            "Шейдер-граф",
+                            None,
+                            |ui| {
+                                body_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut session.shader_panel,
+                                    &mut session.browser,
+                                    &Default::default(),
+                                    &mut changed,
+                                    &mut save,
+                                )
+                            },
+                        );
+                    } else {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        );
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for (variant, floating) in [("док", false), ("окно", true)] {
+            // Плавающее окно: первый прогон — sizing-пасс (пусто).
+            let texts = run(floating);
+            let texts = if floating { run(floating) } else { texts };
+            for needle in [
+                "вызывающий",
+                "— тело функции",
+                "Сигнатура",
+                "＋ вход",
+                "＋ выход",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "{variant}: нет «{needle}» в кадре: {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// Волна .gsf-2: проблемы сигнатуры до сохранения — дубли имён, не
+    /// идентификатор WGSL; чистая функция проблем не даёт.
+    #[test]
+    fn gsf_signature_problems_collect() {
+        let mut g = ShaderGraph::new_function("sig");
+        g.nodes.push(SgNode::new(
+            2,
+            [20.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "uv".into(),
+                ty: "vec2f".into(),
+                default: String::new(),
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            3,
+            [20.0, 140.0],
+            SgNodeKind::FunctionInput {
+                name: "uv".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            },
+        ));
+        let probs = fn_signature_problems(&g);
+        assert!(
+            probs.iter().any(|p| p.contains("дубль имени аргумента")),
+            "{probs:?}"
+        );
+        // Не-идентификатор.
+        g.nodes.pop();
+        g.nodes.push(SgNode::new(
+            3,
+            [20.0, 140.0],
+            SgNodeKind::FunctionInput {
+                name: "2bad".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            },
+        ));
+        let probs = fn_signature_problems(&g);
+        assert!(
+            probs.iter().any(|p| p.contains("не идентификатор")),
+            "{probs:?}"
+        );
+        // Дубль выходов.
+        let mut g2 = ShaderGraph::new_function("sig2");
+        if let Some(n) = g2
+            .nodes
+            .iter_mut()
+            .find(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
+        {
+            n.kind = SgNodeKind::FunctionOutput {
+                outputs: vec![
+                    shader_graph::SgFnPin {
+                        name: "out".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                    shader_graph::SgFnPin {
+                        name: "out".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+            };
+        }
+        assert!(
+            fn_signature_problems(&g2)
+                .iter()
+                .any(|p| p.contains("дубль имени выхода")),
+            "{:?}",
+            fn_signature_problems(&g2)
+        );
+        // Чистая функция (один вход-выход) — проблем нет.
+        assert!(fn_signature_problems(&ShaderGraph::new_function("ok")).is_empty());
+    }
+
     /// SG24a: «Экспорт в .wgsl» свободного графа больше не паникует —
     /// источник собирает free_source, он валиден и реимпортируется
     /// обратно в free-граф (круг .wgsl ↔ граф замкнут).

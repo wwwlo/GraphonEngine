@@ -10,7 +10,7 @@ use crate::shader_graph_panel::PanelState;
 use crate::world::World;
 use egui_snarl::Snarl;
 use graphon_render::shader_graph::{
-    self, sg_type_of_wgsl_public, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue,
+    self, sg_type_of_wgsl_public, SgFnPin, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue,
     SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgType, MAX_SG_PARAMS,
 };
 
@@ -937,6 +937,228 @@ fn spawn_node(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool) {
     *changed = true;
 }
 
+// ── Сигнатура функции (волна .gsf-2) ─────────────────────────────────────
+
+/// Редактор сигнатуры .gsf: входы (FunctionInput ноды; канон порядка —
+/// возрастание id, как у кодогена) и выходы (пины FunctionOutput) в одном
+/// списке — правка, реордер, удаление, добавление. Проблемы (не
+/// идентификатор WGSL, дубли имён) подсвечиваются здесь же и гейтят
+/// сохранение ([crate::shader_graph_panel::state::fn_signature_problems]).
+fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
+    ui.separator();
+    ui.strong("Сигнатура");
+    // ── Аргументы ──
+    let mut inputs: Vec<(egui_snarl::NodeId, u64)> = panel
+        .snarl
+        .nodes_pos_ids()
+        .filter(|(_, _, n)| matches!(n.kind, SgNodeKind::FunctionInput { .. }))
+        .map(|(idx, _, n)| (idx, n.id))
+        .collect();
+    inputs.sort_by_key(|(_, id)| *id);
+    for (i, &(idx, _)) in inputs.iter().enumerate() {
+        ui.horizontal(|ui| {
+            if let Some(node) = panel.snarl.get_node_mut(idx) {
+                if let SgNodeKind::FunctionInput { name, ty, default } = &mut node.kind {
+                    if ui
+                        .add_sized([90.0, 18.0], egui::TextEdit::singleline(name))
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                    if crate::sg_details::type_combo(
+                        egui::Id::new(("sg_sig_in_ty", node.id, i)),
+                        ui,
+                        ty,
+                    ) {
+                        *changed = true;
+                    }
+                    if ui
+                        .add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(default).hint_text("дефолт"),
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                }
+            }
+            if i > 0 && small_icon(ui, "↑", "раньше в сигнатуре") {
+                let prev = inputs[i - 1].0;
+                swap_input_ids(panel, prev, idx);
+                *changed = true;
+            }
+            if i + 1 < inputs.len() && small_icon(ui, "↓", "позже в сигнатуре") {
+                let next = inputs[i + 1].0;
+                swap_input_ids(panel, idx, next);
+                *changed = true;
+            }
+            if small_icon(ui, "✕", "убрать аргумент") {
+                panel.snarl.remove_node(idx);
+                *changed = true;
+            }
+        });
+    }
+    if ui.small_button("＋ вход").clicked() {
+        let n = inputs.len();
+        spawn_node(
+            panel,
+            SgNodeKind::FunctionInput {
+                name: format!("arg{}", n + 1),
+                ty: "vec3f".into(),
+                default: String::new(),
+            },
+            changed,
+        );
+    }
+    // ── Выходы ──
+    ui.separator();
+    let out_idx = panel
+        .snarl
+        .nodes_pos_ids()
+        .find(|(_, _, n)| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
+        .map(|(idx, _, _)| idx);
+    match out_idx {
+        None => {
+            ui.weak("выходной ноды нет — добавь «Выход функции» из палитры");
+        }
+        Some(idx) => {
+            let pins = panel
+                .snarl
+                .get_node(idx)
+                .map(|n| match &n.kind {
+                    SgNodeKind::FunctionOutput { outputs } => outputs.len(),
+                    _ => 0,
+                })
+                .unwrap_or(0);
+            for i in 0..pins {
+                ui.horizontal(|ui| {
+                    if let Some(node) = panel.snarl.get_node_mut(idx) {
+                        if let SgNodeKind::FunctionOutput { outputs } = &mut node.kind {
+                            if let Some(pin) = outputs.get_mut(i) {
+                                if ui
+                                    .add_sized([90.0, 18.0], egui::TextEdit::singleline(&mut pin.name))
+                                    .changed()
+                                {
+                                    *changed = true;
+                                }
+                                if crate::sg_details::type_combo(
+                                    egui::Id::new(("sg_sig_out_ty", node.id, i)),
+                                    ui,
+                                    &mut pin.ty,
+                                ) {
+                                    *changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if i > 0 && small_icon(ui, "↑", "раньше в сигнатуре") {
+                        swap_output_pins(panel, idx, i - 1, i);
+                        *changed = true;
+                    }
+                    if i + 1 < pins && small_icon(ui, "↓", "позже в сигнатуре") {
+                        swap_output_pins(panel, idx, i, i + 1);
+                        *changed = true;
+                    }
+                    if small_icon(ui, "✕", "убрать выход") {
+                        remove_output_pin(panel, idx, i);
+                        *changed = true;
+                    }
+                });
+            }
+            if ui.small_button("＋ выход").clicked() {
+                if let Some(node) = panel.snarl.get_node_mut(idx) {
+                    if let SgNodeKind::FunctionOutput { outputs } = &mut node.kind {
+                        outputs.push(SgFnPin {
+                            name: format!("out{}", outputs.len()),
+                            ty: "vec3f".into(),
+                            default: String::new(),
+                        });
+                    }
+                }
+                *changed = true;
+            }
+        }
+    }
+    // Проблемы до сохранения: тот же сборщик, что гейтит Ctrl+S.
+    let g = panel.model();
+    for p in crate::shader_graph_panel::fn_signature_problems(&g) {
+        ui.colored_label(ERROR_RED, p);
+    }
+}
+
+/// Компактная кнопка-действие строки.
+fn small_icon(ui: &mut egui::Ui, label: &str, hint: &str) -> bool {
+    ui.small_button(label).on_hover_text(hint).clicked()
+}
+
+/// Обмен id двух нод-входов: канон порядка сигнатуры — возрастание id
+/// (codegen fn_def), а рёбра снarla ссылаются на индексы, не на id, —
+/// значения (имена) остаются при своих потребителях.
+fn swap_input_ids(panel: &mut PanelState, a: egui_snarl::NodeId, b: egui_snarl::NodeId) {
+    let (ia, ib) = (
+        panel.snarl.get_node(a).map(|n| n.id),
+        panel.snarl.get_node(b).map(|n| n.id),
+    );
+    if let (Some(ia), Some(ib)) = (ia, ib) {
+        if let Some(n) = panel.snarl.get_node_mut(a) {
+            n.id = ib;
+        }
+        if let Some(n) = panel.snarl.get_node_mut(b) {
+            n.id = ia;
+        }
+    }
+}
+
+/// Обмен двух пинов выхода: рёбра следуют за пином (снarla-провода
+/// перецепляются на новые порты), а не за позицией.
+fn swap_output_pins(panel: &mut PanelState, idx: egui_snarl::NodeId, a: usize, b: usize) {
+    let wires: Vec<(egui_snarl::OutPinId, egui_snarl::InPinId)> = panel
+        .snarl
+        .wires()
+        .filter(|(_, i)| i.node == idx && (i.input == a || i.input == b))
+        .collect();
+    for (o, i) in wires {
+        panel.snarl.disconnect(o, i);
+        let port = if i.input == a { b } else { a };
+        panel
+            .snarl
+            .connect(o, egui_snarl::InPinId { node: idx, input: port });
+    }
+    if let Some(n) = panel.snarl.get_node_mut(idx) {
+        if let SgNodeKind::FunctionOutput { outputs } = &mut n.kind {
+            if a < outputs.len() && b < outputs.len() {
+                outputs.swap(a, b);
+            }
+        }
+    }
+}
+
+/// Удаление пина выхода: рёбра после порта съезжают на -1, сам порт
+/// отвязывается (пины — индексные порты снarla).
+fn remove_output_pin(panel: &mut PanelState, idx: egui_snarl::NodeId, port: usize) {
+    let wires: Vec<(egui_snarl::OutPinId, egui_snarl::InPinId)> = panel
+        .snarl
+        .wires()
+        .filter(|(_, i)| i.node == idx && i.input >= port)
+        .collect();
+    for (o, i) in wires {
+        panel.snarl.disconnect(o, i);
+        if i.input > port {
+            panel
+                .snarl
+                .connect(o, egui_snarl::InPinId { node: idx, input: i.input - 1 });
+        }
+    }
+    if let Some(n) = panel.snarl.get_node_mut(idx) {
+        if let SgNodeKind::FunctionOutput { outputs } = &mut n.kind {
+            if port < outputs.len() {
+                outputs.remove(port);
+            }
+        }
+    }
+}
+
 /// Поля структуры из дословного WGSL-определения (`ShaderGraph::structs`):
 /// «struct VsOut {\n  @location(0) pos: vec3f,\n  @builtin(position) …\n}».
 /// Возвращает (атрибут, имя, тип) в порядке объявления; атрибут пустой,
@@ -1102,33 +1324,12 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             }
         }
     } else if panel.kind == SgKind::Function {
-        ui.separator();
-        ui.strong("Фрагментные входы");
-        let mut rows: Vec<SgNodeKind> = Vec::new();
-        for (_, n) in panel.snarl.nodes_pos() {
-            if let SgNodeKind::FunctionInput { name, ty, .. } = &n.kind {
-                if !rows
-                    .iter()
-                    .any(|k| matches!(k, SgNodeKind::FunctionInput { name: n2, .. } if n2 == name))
-                {
-                    rows.push(SgNodeKind::FunctionInput {
-                        name: name.clone(),
-                        ty: ty.clone(),
-                        default: String::new(),
-                    });
-                }
-            }
-        }
-        if rows.is_empty() {
-            ui.weak("аргументы добавляются нодой «Вход функции»");
-        }
-        for k in &rows {
-            let hint = match k {
-                SgNodeKind::FunctionInput { name, .. } => name.clone(),
-                _ => String::new(),
-            };
-            ui.horizontal(|ui| stage_input_row(ui, k, &hint));
-        }
+        // Редактор сигнатуры (волна .gsf-2): входы/выходы в одном месте с
+        // реордером/удалением и подсветкой проблем — вместо разрозненных
+        // полей в телах нод. Выходы здесь же — общий «Фрагментные выходы»
+        // ниже для функции не показывается.
+        fn_signature_ui(ui, panel, changed);
+        return;
     }
 
     // ── Фрагментные выходы ──
@@ -2024,5 +2225,183 @@ mod tests {
             "режим",
             &["низ".into(), "сред".into(), "верх".into()]
         ));
+    }
+
+    /// Волна .gsf-2: реордер аргументов — обмен id нод. Канон порядка
+    /// сигнатуры (возрастание id, как у кодогена) меняется, а рёбра
+    /// следуют за ЗНАЧЕНИЕМ (потребитель читает тот же именованный вход).
+    #[test]
+    fn fn_input_reorder_keeps_value_wiring() {
+        let mut panel = PanelState::default();
+        let mut g = shader_graph::ShaderGraph::new_function("reorder");
+        g.nodes.push(SgNode::new(
+            2,
+            [20.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "first".into(),
+                ty: "vec2f".into(),
+                default: String::new(),
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            3,
+            [20.0, 140.0],
+            SgNodeKind::FunctionInput {
+                name: "second".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            },
+        ));
+        // Потребитель читает «first» (id 2).
+        g.nodes
+            .push(SgNode::new(4, [240.0, 40.0], SgNodeKind::Multiply));
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 4,
+            to_port: 0,
+        });
+        panel.load_from(g, "shader_graphs/functions/reorder.gsf");
+        let idx_of = |panel: &PanelState, name: &str| {
+            panel
+                .snarl
+                .nodes_pos_ids()
+                .find(|(_, _, n)| {
+                    matches!(
+                        &n.kind,
+                        SgNodeKind::FunctionInput { name: nm, .. } if nm == name
+                    )
+                })
+                .map(|(idx, _, _)| idx)
+                .unwrap()
+        };
+        let (ia, ib) = (idx_of(&panel, "first"), idx_of(&panel, "second"));
+        swap_input_ids(&mut panel, ia, ib);
+        let m = panel.model();
+        // Канон порядка сигнатуры перевернулся: second раньше first.
+        let (args, _) = crate::sg_details::fn_signature_of(&m);
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert_eq!(args[0].name, "second", "{args:?}");
+        assert_eq!(args[1].name, "first", "{args:?}");
+        // Ребро осталось у значения «first» — потребитель не перекинулся.
+        let first_id = m
+            .nodes
+            .iter()
+            .find(|n| {
+                matches!(
+                    &n.kind,
+                    SgNodeKind::FunctionInput { name, .. } if name == "first"
+                )
+            })
+            .unwrap()
+            .id;
+        assert!(
+            m.edges.iter().any(|e| e.from_node == first_id && e.to_node == 4),
+            "ребро «first» → потребитель потеряно: {:?}",
+            m.edges
+        );
+    }
+
+    /// Волна .gsf-2: удаление/обмен пинов выхода — рёбра следуют за пином
+    /// (перецепка портов), удаление съезжает хвост на -1.
+    #[test]
+    fn fn_output_pin_swap_and_remove_rewire() {
+        let mut panel = PanelState::default();
+        let mut g = shader_graph::ShaderGraph::new_function("outs");
+        // new_function уже несёт FunctionOutput (id 1) — наращиваем ему
+        // два пина; константы подают значения.
+        if let Some(n) = g
+            .nodes
+            .iter_mut()
+            .find(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
+        {
+            n.kind = SgNodeKind::FunctionOutput {
+                outputs: vec![
+                    shader_graph::SgFnPin {
+                        name: "a".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                    shader_graph::SgFnPin {
+                        name: "b".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+            };
+        }
+        g.nodes.push(SgNode::new(
+            2,
+            [20.0, 40.0],
+            SgNodeKind::ConstantScalar { value: 1.0 },
+        ));
+        g.nodes.push(SgNode::new(
+            3,
+            [20.0, 140.0],
+            SgNodeKind::ConstantScalar { value: 2.0 },
+        ));
+        // a (порт 0) ← 1.0; b (порт 1) ← 2.0.
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 1,
+            to_port: 1,
+        });
+        panel.load_from(g, "shader_graphs/functions/outs.gsf");
+        let out_idx = panel
+            .snarl
+            .nodes_pos_ids()
+            .find(|(_, _, n)| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
+            .map(|(idx, _, _)| idx)
+            .unwrap();
+        // Обмен пинов: константы перецепляются за именами.
+        swap_output_pins(&mut panel, out_idx, 0, 1);
+        let m = panel.model();
+        let edge_const = |c: f32| {
+            m.edges
+                .iter()
+                .find(|e| {
+                    m.nodes.iter().any(|n| {
+                        n.id == e.from_node
+                            && matches!(&n.kind, SgNodeKind::ConstantScalar { value } if *value == c)
+                    })
+                })
+                .unwrap()
+                .to_port
+        };
+        assert_eq!(edge_const(1.0), 1, "константа 1.0 теперь у пина «b» (порт 1)");
+        assert_eq!(edge_const(2.0), 0, "константа 2.0 теперь у пина «a» (порт 0)");
+        let pin_names: Vec<&str> = m
+            .nodes
+            .iter()
+            .find_map(|n| match &n.kind {
+                SgNodeKind::FunctionOutput { outputs } => {
+                    Some(outputs.iter().map(|p| p.name.as_str()).collect())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pin_names, vec!["b", "a"], "пины обменялись местами");
+        // Удаление порта 0: хвост перецепляется, «b» снова порт 0.
+        remove_output_pin(&mut panel, out_idx, 0);
+        let m2 = panel.model();
+        let out = m2
+            .nodes
+            .iter()
+            .find_map(|n| match &n.kind {
+                SgNodeKind::FunctionOutput { outputs } => Some(outputs),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "a");
+        assert_eq!(m2.edges.len(), 1, "висячее ребро удалённого порта отвязано");
+        assert_eq!(m2.edges[0].to_port, 0, "хвост съехал на -1");
     }
 }

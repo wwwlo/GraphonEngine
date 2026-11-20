@@ -369,6 +369,56 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
         let graph =
             graphon_render::ShaderGraph::from_gsg_str(&text).map_err(|e| format!("{path}: {e}"))?;
+        // Сверка арности вызовов vs загруженные тела (волна .gsf-2):
+        // устаревший снапшот даёт WARN до кодогена — иначе фейл naga
+        // непонятен. Функции может ещё не быть (автозагрузка — отдельная
+        // волна) — отсутствие молча, расхождение найденного тела — шум.
+        for node in &graph.nodes {
+            if let graphon_render::SgNodeKind::FunctionCall { name, uid, path: fp, args, rets } =
+                &node.kind
+            {
+                let uid = if *uid != 0 && self.shader_functions.contains_key(uid) {
+                    *uid
+                } else {
+                    self.shader_function_uid_of(fp)
+                };
+                let Some(f) = self.shader_functions.get(&uid) else {
+                    continue;
+                };
+                let body_args = f
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        matches!(
+                            n.kind,
+                            graphon_render::SgNodeKind::FunctionInput { .. }
+                        )
+                    })
+                    .count();
+                let body_rets: usize = f
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter_map(|n| match &n.kind {
+                        graphon_render::SgNodeKind::FunctionOutput { outputs } => {
+                            Some(outputs.len())
+                        }
+                        _ => None,
+                    })
+                    .sum();
+                // Имена выходов значимы только при мульти-выходе (struct-
+                // доступ); одиночный return в WGSL имени не несёт — сверяем
+                // арность (имена при ≥2 проверит кодоген вызова).
+                if args.len() != body_args || rets.len() != body_rets {
+                    log::warn!(
+                        "шейдер-граф «{path}»: вызов «{name}» ({fp}) — сигнатура устарела: тело {body_args} входов / {body_rets} выходов, снапшот {} / {} — «Обновить сигнатуру» в редакторе",
+                        args.len(),
+                        rets.len()
+                    );
+                }
+            }
+        }
         // Текстуры нод ConstantTexture — долив в библиотеки мира: сцена
         // грузит только свои texture_refs (PBR-слоты), пути из графов в
         // них не попадают — после перезапуска слой был бы белым.

@@ -6892,6 +6892,76 @@ fn sg19_function_cycle_detected() {
     assert!(matches!(err, SgError::FnCycle { .. }), "{err}");
 }
 
+/// Волна .gsf-2: устаревший снапшот вызова (арность) — понятная ошибка
+/// кодогена до naga, с подсказкой «Обновить сигнатуру».
+#[test]
+fn sg19_fn_call_stale_arity_is_clear_error() {
+    let fn_g = triplanar_like_fn(2.0);
+    let mut g = caller_graph();
+    // Тело даёт 1 вход «c» — снапшот гонит два других имени.
+    if let Some(node) = g.nodes.iter_mut().find(|n| n.id == 11) {
+        node.kind = SgNodeKind::FunctionCall {
+            name: "tint".into(),
+            uid: 77,
+            path: "shader_graphs/functions/tint.gsf".into(),
+            args: vec![
+                SgFnPin {
+                    name: "old_arg".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                },
+                SgFnPin {
+                    name: "second".into(),
+                    ty: "f32".into(),
+                    default: String::new(),
+                },
+            ],
+            rets: vec![SgFnPin {
+                name: "col".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+        };
+    }
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, SgError::BadFunction { .. }), "{err}");
+    let msg = err.to_string();
+    assert!(msg.contains("сигнатура вызова устарела"), "{msg}");
+    assert!(msg.contains("Обновить сигнатуру"), "{msg}");
+}
+
+/// Волна .gsf-2: расхождение ИМЁН при той же арности (переименовали вход)
+/// — тоже устаревший снапшот, не тихая перекладка значений.
+#[test]
+fn sg19_fn_call_renamed_arg_is_stale_snapshot() {
+    let fn_g = triplanar_like_fn(2.0);
+    let mut g = caller_graph();
+    if let Some(node) = g.nodes.iter_mut().find(|n| n.id == 11) {
+        if let SgNodeKind::FunctionCall { args, .. } = &mut node.kind {
+            args[0].name = "was_c".into();
+        }
+    }
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, fn_g)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, SgError::BadFunction { .. }),
+        "переименованный вход — устаревший снапшот: {err}"
+    );
+}
+
 #[test]
 fn sg19_structure_key_tracks_fn_body() {
     let g = caller_graph();

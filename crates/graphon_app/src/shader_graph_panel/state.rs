@@ -109,6 +109,30 @@ pub struct PanelState {
     /// Счётчик правок графа: в ключе превью — кадр пересчитывается после
     /// каждой структурной/значенческой правки (*changed в body_ui).
     pub mat_preview_seq: u64,
+    /// Стек drill-down функций (волна .gsf-2): даблклик FunctionCall
+    /// открывает тело .gsf в этой же панели; кадры — снапшоты вызывающих
+    /// графов на момент входа.
+    pub fn_drill: Vec<FnDrillFrame>,
+    /// Несохранённые правки функций, покинутых drill-out'ом: rel →
+    /// (модель, dirty). Восстанавливаются при повторном входе, чистятся
+    /// при сохранении.
+    pub fn_reentry: std::collections::BTreeMap<String, (ShaderGraph, bool)>,
+}
+
+/// Кадр drill-down функции (волна .gsf-2): снапшот вызывающего графа на
+/// момент входа — выход восстанавливает его через load_from.
+#[derive(Clone)]
+pub struct FnDrillFrame {
+    /// Модель вызывающего графа (model() на момент входа).
+    pub graph: ShaderGraph,
+    /// rel вызывающего ассета (пусто — несохранённый граф).
+    pub loaded: Option<String>,
+    /// Имя вызывающего графа (текст крошки).
+    pub name: String,
+    /// Были ли правки у вызывающего на момент входа.
+    pub dirty: bool,
+    /// Точка отсчёта внешних смен вызывающего файла (SG24c).
+    pub mtime: Option<std::time::SystemTime>,
 }
 
 /// Фрагмент графа в буфере обмена нодами: сериализация не нужна (буфер
@@ -164,6 +188,8 @@ impl Default for PanelState {
             mat_preview_on: false,
             preview_mesh: graphon_render::mesh::MeshId::SPHERE,
             mat_preview_seq: 0,
+            fn_drill: Vec::new(),
+            fn_reentry: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -171,6 +197,17 @@ impl Default for PanelState {
 impl PanelState {
     /// Загрузить ассет в редактор (если ещё не он).
     pub fn ensure_loaded(&mut self, rel: &str) {
+        // Drill-down функции (волна .gsf-2): панель показывает тело .gsf, а
+        // сессия указывает на вызывающий граф — не перезагружать. Чужой
+        // файл из браузера — стек сбрасывается, грузится запрошенный.
+        if !self.fn_drill.is_empty() {
+            let from = self.fn_drill.last().and_then(|f| f.loaded.as_deref());
+            if from == Some(rel) || self.loaded.as_deref() == Some(rel) {
+                return;
+            }
+            self.fn_drill.clear();
+            self.fn_reentry.clear();
+        }
         if self.loaded.as_deref() == Some(rel) {
             return;
         }
@@ -311,6 +348,83 @@ impl PanelState {
     pub(crate) fn commit_view(&mut self) {
         let g = self.model();
         self.base = Some(g);
+    }
+
+    // ── Drill-down функций (волна .gsf-2) ────────────────────────────────
+
+    /// Войти в тело функции: текущий вид — снапшот в стек, панель
+    /// показывает .gsf. Несохранённые правки этой функции с прошлого визита
+    /// восстанавливаются из кеша повторного входа.
+    pub(crate) fn enter_function(&mut self, fg: ShaderGraph, rel: &str) {
+        if self.conflict {
+            return; // решение по внешней смене — до навигации
+        }
+        let frame = FnDrillFrame {
+            graph: self.model(),
+            loaded: self.loaded.clone(),
+            name: self.name.clone(),
+            dirty: self.dirty,
+            mtime: self.loaded_mtime,
+        };
+        self.fn_drill.push(frame);
+        if let Some((g, dirty)) = self.fn_reentry.remove(rel) {
+            self.load_from(g, rel);
+            self.dirty = dirty;
+        } else {
+            self.load_from(fg, rel);
+        }
+    }
+
+    /// Открыть тело функции .gsf в панели (даблклик по вызову / кнопка в
+    /// «Деталях»): функция догружается в мир, если её ещё нет.
+    pub(crate) fn enter_function_from_world(&mut self, world: &mut World, uid: u64, path: &str) {
+        if self.conflict || self.instance_loaded.is_some() {
+            return;
+        }
+        let uid = if uid != 0 && world.shader_functions.contains_key(&uid) {
+            uid
+        } else {
+            world.shader_function_uid_of(path)
+        };
+        let uid = if uid == 0 || !world.shader_functions.contains_key(&uid) {
+            match world.load_shader_function(path) {
+                Ok(u) => u,
+                Err(e) => {
+                    log::warn!("открыть функцию «{path}»: {e}");
+                    return;
+                }
+            }
+        } else {
+            uid
+        };
+        let Some(f) = world.shader_functions.get(&uid) else {
+            return;
+        };
+        let (fg, rel) = (f.graph.clone(), f.rel.clone());
+        self.enter_function(fg, &rel);
+    }
+
+    /// Выйти из тела функции на уровень выше: текущая функция с правками —
+    /// в кеш повторного входа, кадр стека — обратно в панель.
+    pub(crate) fn exit_function(&mut self) -> bool {
+        let Some(frame) = self.fn_drill.pop() else {
+            return false;
+        };
+        if self.dirty {
+            if let Some(rel) = self.loaded.clone().filter(|r| !r.is_empty()) {
+                let g = self.model();
+                self.fn_reentry.insert(rel, (g, true));
+            }
+        }
+        self.load_from(frame.graph, frame.loaded.as_deref().unwrap_or(""));
+        self.dirty = frame.dirty;
+        self.loaded_mtime = frame.mtime;
+        true
+    }
+
+    /// Вернуться на уровень крошки `depth` (0 — исходный граф).
+    pub(crate) fn exit_function_to(&mut self, depth: usize) {
+        while self.fn_drill.len() > depth && self.exit_function() {}
     }
 
     /// Заменить модель целиком (структурные действия подграфов): base и
@@ -520,6 +634,8 @@ impl PanelState {
         let Some(rel) = self.loaded.clone().filter(|r| !r.is_empty()) else {
             return;
         };
+        // Дисковая версия главнее кеша повторного входа drill-down'а.
+        self.fn_reentry.remove(&rel);
         let resolved = crate::gltf::resolve_asset_path(&rel);
         match std::fs::read_to_string(&resolved)
             .map_err(|e| e.to_string())
@@ -734,17 +850,20 @@ impl PanelState {
     }
 
     /// Записать .gsg на диск (каноническая форма) и обновить мировую копию.
-    pub fn save(&self, world: &mut World) -> Result<String, String> {
+    pub fn save(&mut self, world: &mut World) -> Result<String, String> {
         let g = self.model();
         // SG24a: сохраняем только то, что генерируется в валидный WGSL —
         // битый граф молча записаться не должен (он сломал бы импорт и
-        // рантайм). У функции своего WGSL нет (тело встраивается вызовом).
+        // рантайм). У функции своего WGSL нет (тело встраивается вызовом) —
+        // вместо кодогена проверяется сигнатура (волна .gsf-2).
         if g.kind != shader_graph::SgKind::Function {
             let fns = fn_graphs(world);
             let (_, err) = self.generated_with(&fns);
             if let Some(e) = err {
                 return Err(format!("сохранение: граф не генерируется — {e}"));
             }
+        } else if let Some(e) = fn_signature_problems(&g).into_iter().next() {
+            return Err(format!("сохранение: {e}"));
         }
         let text = g.to_gsg_string().map_err(|e| e.to_string())?;
         let rel = match self.loaded.as_deref() {
@@ -781,6 +900,8 @@ impl PanelState {
         } else {
             world.load_shader_graph(&rel)?;
         }
+        // Свежая запись главнее кеша повторного входа drill-down'а.
+        self.fn_reentry.remove(&rel);
         Ok(rel)
     }
 }
@@ -833,6 +954,60 @@ pub fn save_open_graph(
 /// Расширение rel-пути графа (SG19b): .gsf — функция.
 pub(crate) fn rel_sfx(rel: Option<&str>) -> &str {
     rel.and_then(|r| r.rsplit('.').next()).unwrap_or("")
+}
+
+/// Проблемы сигнатуры .gsf (волна 2): ровно один FunctionOutput, имена
+/// входов/выходов — идентификаторы WGSL без дублей. Полный контракт
+/// (зарезервированные слова, занятость глобалами) проверяет кодоген
+/// вызывающего графа; здесь — гейт до записи файла.
+pub(crate) fn fn_signature_problems(g: &ShaderGraph) -> Vec<String> {
+    let mut problems = Vec::new();
+    let out_n = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
+        .count();
+    if out_n != 1 {
+        problems.push(format!("функция: выходных нод {out_n}, ждётся 1"));
+    }
+    let valid =
+        |s: &str| match s.chars().next() {
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            }
+            _ => false,
+        };
+    let mut args: Vec<&str> = Vec::new();
+    for n in &g.nodes {
+        if let SgNodeKind::FunctionInput { name, .. } = &n.kind {
+            if !valid(name) {
+                problems.push(format!("аргумент «{name}»: не идентификатор WGSL"));
+            }
+            if args.contains(&name.as_str()) {
+                problems.push(format!("дубль имени аргумента: «{name}»"));
+            }
+            args.push(name);
+        }
+    }
+    let rets: &[shader_graph::SgFnPin] = g
+        .nodes
+        .iter()
+        .find_map(|n| match &n.kind {
+            SgNodeKind::FunctionOutput { outputs } => Some(outputs.as_slice()),
+            _ => None,
+        })
+        .unwrap_or(&[]);
+    let mut outs: Vec<&str> = Vec::new();
+    for p in rets {
+        if !valid(&p.name) {
+            problems.push(format!("выход «{}»: не идентификатор WGSL", p.name));
+        }
+        if outs.contains(&p.name.as_str()) {
+            problems.push(format!("дубль имени выхода: «{}»", p.name));
+        }
+        outs.push(&p.name);
+    }
+    problems
 }
 
 /// Графы функций мира (SG24a): free_source резолвит FunctionCall по имени
