@@ -1,16 +1,16 @@
-//! Хоткеи App: Play-ввод (Esc — отпустить захват/выход + F5/F6/F10/F1 по
-//! карте) и диспетчеризация ребиндимой карты редакторских хоткеев
-//! (crate::editor_hotkeys) — вынесены из window_event (этап R3; порядок
-//! воронок и тайминги wants_keyboard_prev/ui_rects не тронуты).
+//! Хоткеи App: Play-ввод (Esc — ключ игры: при захвате отпускает курсор +
+//! F5/F6/F10/F1 по карте) и диспетчеризация ребиндимой карты редакторских
+//! хоткеев (crate::editor_hotkeys) — вынесены из window_event (этап R3;
+//! порядок воронок и тайминги wants_keyboard_prev/ui_rects не тронуты).
 //!
 //! Методы на App из дочернего модуля: приватные поля корня видны
 //! потомкам, отдельный impl-блок — легальный Rust.
 //!
 //! Карта: действие из реестра editor_hotkeys → аккорд(ы). Дефолты в коде,
 //! ребинды — рабочая копия в сессии (сеется из настроек при старте,
-//! сливается в sync_settings). Esc вне карты жёстко: в Play 1-е нажатие
-//! отпускает захват курсора (меню открывают графы), 2-е при свободном
-//! курсоре — выход из Play/приложения; вне Play — viewport_esc.
+//! сливается в sync_settings). Esc вне карты: в Play — ключ игры (при
+//! захвате отпускает курсор, app не выходит — выход F5/⏹/quit-app);
+//! вне Play — viewport_esc (захват, попап ленты, выход из приложения).
 
 use winit::event::MouseButton;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
@@ -54,17 +54,12 @@ impl App {
 
     /// Игровой ввод Play: физические клавиши уходят в менеджер по карте
     /// ввода (.geim) — действия, оси и грани считает он. Из хоткеев в Play:
-    /// Esc (1-е нажатие при захвате — отпустить курсор, графы ловят через
-    /// on-key/действие `pause` и открывают меню; 2-е при свободном — выход
-    /// из Play/игры) и ребиндимые F5/F6/F10/F1 по карте editor_hotkeys
-    /// (контекст Play: toggle_play, sim_pause, step_frame, toggle_ui).
-    pub(super) fn play_key(
-        &mut self,
-        pressed: bool,
-        physical_key: PhysicalKey,
-        key: &Key,
-        event_loop: &winit::event_loop::ActiveEventLoop,
-    ) {
+    /// Esc (ключ игры: при захвате дополнительно отпускает курсор, грань
+    /// доставляется графу — меню открывает/закрывает граф через on-key/
+    /// действие `pause`; app по Esc в Play не выходит) и ребиндимые
+    /// F5/F6/F10/F1 по карте editor_hotkeys (контекст Play: toggle_play,
+    /// sim_pause, step_frame, toggle_ui).
+    pub(super) fn play_key(&mut self, pressed: bool, physical_key: PhysicalKey, key: &Key) {
         if let PhysicalKey::Code(code) = physical_key {
             self.input.manager.set_key(code, pressed);
         }
@@ -74,27 +69,23 @@ impl App {
         // Отладчик графов: F6 — пауза симуляции в Play, F10 — шаг одного
         // кадра (под паузу, dt фиксированный — см. app.rs) — по карте.
         if *key == Key::Named(NamedKey::Escape) {
+            // Esc — ключ игры: грань уже доставлена set_key выше (граф
+            // ловит её через on-key/`pause`). При захвате дополнительно
+            // отдаём курсор пользователю — стандартный цикл «Esc открыл
+            // меню → Esc закрыл + граф вернул захват (ui-cursor-captured)».
             if self.grab != Grab::None {
                 if let Some(window) = self.window.clone() {
                     Self::release_cursor(&window, self);
                 }
                 // release_all стёр грань нажатия вместе со всеми действиями:
                 // вернуть Escape, чтобы графы (on-key / `pause`) увидели
-                // нажатие в этом же кадре — сценарий «Esc открывает меню».
+                // нажатие в этом же кадре.
                 if let PhysicalKey::Code(code) = physical_key {
                     self.input.manager.set_key(code, true);
                 }
-                return;
             }
-            // Курсор уже свободен: второй Esc — выход (аварийный путь).
-            if let Some(editor) = &mut self.editor {
-                editor.session.exit_play(&mut self.world);
-            } else {
-                self.player_autosave();
-                self.persist_player_window_mode();
-                self.render = None; // Drop отправит Exit и дождётся потока
-                event_loop.exit();
-            }
+            // Выхода из Play/плеера по Esc нет: редактор — F5/⏹ Стоп,
+            // плеер — нода quit-app («Выход» в меню) / крестик окна.
             return;
         }
         if let PhysicalKey::Code(code) = physical_key {
