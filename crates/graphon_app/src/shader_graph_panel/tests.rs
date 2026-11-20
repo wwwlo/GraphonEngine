@@ -505,6 +505,7 @@ use super::*;
             params: &[],
             custom: Vec::new(),
             custom_material: Vec::new(),
+            fns: &[],
             transform: egui::emath::TSTransform::IDENTITY,
             viewport_shift: egui::Vec2::ZERO,
             next_id: 4,
@@ -2535,6 +2536,46 @@ use super::*;
         let (ex_src, ex_err) = session.shader_panel.export_source();
         assert!(ex_src.is_empty());
         assert!(ex_err.is_some(), "экспорт функции в .wgsl — ошибка");
+    }
+
+    /// SG19b/волна .gsf: сохранение несохранённой функции пишет .gsf
+    /// (расширение по классу, а не всегда .gsg) и грузит её дорожкой
+    /// load_shader_function.
+    #[test]
+    fn gsf_save_of_unsaved_function_uses_gsf_extension() {
+        let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("ge_gsf_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        struct T(std::path::PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _keep = T(root.clone());
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(ShaderGraph::new_function("gsave_fn"), "");
+        let mut world = crate::world::World::new();
+        let rel = session
+            .shader_panel
+            .save(&mut world)
+            .expect("функция сохраняется");
+        assert_eq!(rel, "shader_graphs/gsave_fn.gsf", "расширение по классу");
+        assert!(root.join("assets").join(&rel).exists(), "файл в дереве");
+        assert_ne!(
+            world.shader_function_uid_of(&rel),
+            0,
+            "функция прогружена в мир"
+        );
+        std::env::set_current_dir(prev).unwrap();
     }
 
     /// SG24a: «Экспорт в .wgsl» свободного графа больше не паникует —

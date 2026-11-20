@@ -1375,6 +1375,17 @@ fn browser_body_ui(
                             new_shader_graph_asset(world, session, &cwd, MaterialPreset::Surface);
                             ui.close();
                         }
+                        // Создать шейдер-функцию (SG19, Unity Create > Sub
+                        // Graph): .gsf без своего пайплайна — вызывается из
+                        // шаблонных графов нодой FunctionCall.
+                        if ui
+                            .button("Создать шейдер-функцию")
+                            .on_hover_text("Функция .gsf — вызывается нодой FunctionCall в шаблонных графах")
+                            .clicked()
+                        {
+                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Function);
+                            ui.close();
+                        }
                         // Пресет «Unlit»: текстура × Tint в emissive, без
                         // света и GI.
                         if ui

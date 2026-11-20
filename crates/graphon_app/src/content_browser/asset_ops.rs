@@ -1462,19 +1462,21 @@ pub(crate) fn duplicate_material(
     new_rel
 }
 
-/// Пресет .gsg для «создать шейдер-граф»: пустая поверхность, Unlit или
-/// Custom Lighting (свет нодами графа — как Unity Shader Graph Custom
-/// Lighting).
-#[derive(Clone, Copy)]
+/// Пресет «создать шейдер-граф»: пустая поверхность, Unlit, Custom Lighting
+/// (свет нодами графа — как Unity Shader Graph Custom Lighting) или
+/// граф-функция .gsf (SG19 — аналог Unity Sub Graph).
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum MaterialPreset {
     Surface,
     Unlit,
     CustomLighting,
+    Function,
 }
 
-/// «Создать шейдер-граф» (Unity Create > Shader Graph) в папке: только
-/// .gsg по пресету — материал создаётся отдельно и выбирает граф пикером
-/// в инспекторе (материалы и шейдеры — независимые ассеты).
+/// «Создать шейдер-граф» / «Создать шейдер-функцию» (Unity Create > Shader
+/// Graph / Sub Graph): .gsg по пресету или .gsf-функция — материал
+/// создаётся отдельно и выбирает граф пикером в инспекторе (материалы
+/// и шейдеры — независимые ассеты).
 pub(crate) fn new_shader_graph_asset(
     world: &mut World,
     session: &mut EditorSession,
@@ -1482,17 +1484,18 @@ pub(crate) fn new_shader_graph_asset(
     preset: MaterialPreset,
 ) {
     let root = PathBuf::from(ROOT);
-    let base_name = match preset {
-        MaterialPreset::Surface => "Новый шейдер-граф",
-        MaterialPreset::Unlit => "Новый unlit шейдер-граф",
-        MaterialPreset::CustomLighting => "Новый custom lighting шейдер-граф",
+    let (base_name, ext) = match preset {
+        MaterialPreset::Surface => ("Новый шейдер-граф", "gsg"),
+        MaterialPreset::Unlit => ("Новый unlit шейдер-граф", "gsg"),
+        MaterialPreset::CustomLighting => ("Новый custom lighting шейдер-граф", "gsg"),
+        MaterialPreset::Function => ("Новая шейдер-функция", "gsf"),
     };
     let mut gsg_rel = String::new();
     for i in 0..1000 {
         let name = if i == 0 {
-            format!("{base_name}.gsg")
+            format!("{base_name}.{ext}")
         } else {
-            format!("{base_name} ({}).gsg", i + 1)
+            format!("{base_name} ({}).{ext}", i + 1)
         };
         let candidate = if dir.is_empty() {
             name
@@ -1508,20 +1511,27 @@ pub(crate) fn new_shader_graph_asset(
         return;
     }
     let stem = last_seg(&gsg_rel)
-        .strip_suffix(".gsg")
+        .strip_suffix(&format!(".{ext}"))
         .unwrap_or(base_name)
         .to_string();
     let g = match preset {
         MaterialPreset::Surface => graphon_render::ShaderGraph::new_surface(&stem),
         MaterialPreset::Unlit => graphon_render::ShaderGraph::new_unlit(&stem),
         MaterialPreset::CustomLighting => graphon_render::ShaderGraph::new_custom_lighting(&stem),
+        MaterialPreset::Function => graphon_render::ShaderGraph::new_function(&stem),
     };
     if let Err(e) = std::fs::write(root.join(&gsg_rel), g.to_gsg_string().unwrap_or_default()) {
         log::warn!("создание {gsg_rel}: {e}");
         return;
     }
-    match world.load_shader_graph(&gsg_rel) {
-        Ok(_) => {
+    // Функция грузится своей дорожкой (SG19): тот же YAML, другой реестр.
+    let load = if preset == MaterialPreset::Function {
+        world.load_shader_function(&gsg_rel).map(|_| ())
+    } else {
+        world.load_shader_graph(&gsg_rel).map(|_| ())
+    };
+    match load {
+        Ok(()) => {
             log::info!("создан шейдер-граф {gsg_rel}");
             session.browser.listing = None;
             session.browser.select_single(&gsg_rel);

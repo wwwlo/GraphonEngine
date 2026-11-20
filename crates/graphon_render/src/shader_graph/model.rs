@@ -2612,6 +2612,40 @@ impl ShaderGraph {
         }
     }
 
+    /// Пустая граф-функция (SG19, ассет .gsf): выход с одним пином «out» —
+    /// стартовая сигнатура правится в редакторе (FunctionInput нодами).
+    pub fn new_function(name: &str) -> Self {
+        ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Function,
+            name: name.to_string(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![SgNode::new(
+                1,
+                [360.0, 160.0],
+                SgNodeKind::FunctionOutput {
+                    outputs: vec![SgFnPin {
+                        name: "out".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    }],
+                },
+            )],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
+        }
+    }
+
     /// Пресет «Unlit» (аналог Unlit Shader Graph в Unity): цвет слота
     /// материала × Tint напрямую в свет, без освещения. Режим 2
     /// (custom_lighting) гасит движку и прямой свет, и GI; туман и пост-стек

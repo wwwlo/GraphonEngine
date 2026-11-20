@@ -516,7 +516,8 @@ pub(crate) fn entry_tiles(
         // импорта/валидации — в модалку отчёта, не в тихий лог.
         AssetKind::ShaderCode => shader_code_tile(ui, world, session, e),
         // Функция (SG19): двойной клик — редактор графа (панель умеет
-        // kind: function), драг — на холст графа (SG19b) / пока лог.
+        // kind: function), драг — на холст шаблонного/свободного графа:
+        // дроп спавнит FunctionCall с сигнатурой (sg_canvas_surface).
         AssetKind::ShaderFunction => shader_function_tile(ui, world, session, e),
         // Кривая/градиент (.gecv): двойной клик — редактор кривой, драг —
         // на поле кривой в панели частиц (пикер забирает груз в том же

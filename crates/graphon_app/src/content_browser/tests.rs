@@ -1511,6 +1511,47 @@ pub(crate) mod sg22i_material_files {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// «Создать шейдер-функцию» (SG19b, Unity Create > Sub Graph): .gsf
+    /// с kind: function, грузится как функция мира; повтор — « (2)».
+    #[test]
+    fn sg22i_create_shader_function_in_folder() {
+        let root = std::env::temp_dir().join(format!("ge_sg22i_deffn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            new_shader_graph_asset(
+                &mut world,
+                &mut session,
+                "shader_graphs",
+                MaterialPreset::Function,
+            );
+            let gsf = PathBuf::from(ROOT).join("shader_graphs/Новая шейдер-функция.gsf");
+            assert!(gsf.exists(), "нет .gsf");
+            let text = std::fs::read_to_string(&gsf).unwrap();
+            let g = graphon_render::ShaderGraph::from_gsg_str(&text).unwrap();
+            assert_eq!(g.kind, graphon_render::shader_graph::SgKind::Function);
+            assert!(g.to_gsg_string().is_ok());
+            assert!(
+                world.shader_function_uid_of("shader_graphs/Новая шейдер-функция.gsf") != 0,
+                "функция прогружена в мир"
+            );
+            // Повтор — имя (2), без перезаписи.
+            new_shader_graph_asset(
+                &mut world,
+                &mut session,
+                "shader_graphs",
+                MaterialPreset::Function,
+            );
+            assert!(PathBuf::from(ROOT)
+                .join("shader_graphs/Новая шейдер-функция (2).gsf")
+                .exists());
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Дроп .gsg на объект (Unity-семантика): создаёт материал-ассет с
     /// этим шейдером рядом с графом и назначает его объекту.
     #[test]

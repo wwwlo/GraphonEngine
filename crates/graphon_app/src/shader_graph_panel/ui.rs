@@ -1787,6 +1787,7 @@ pub(crate) fn snarl_ui(
     let style = crate::theme::snarl_style();
     let mut events = Events::default();
     let tex_names: Vec<String> = world.texture_names();
+    let fn_list = crate::sg_palette::fn_entries(world);
     // Холст инстанса (SG17c-хвост) — только чтение: правки графа делаются
     // в его собственном окне.
     let read_only = panel.instance_loaded.is_some();
@@ -1849,6 +1850,7 @@ pub(crate) fn snarl_ui(
         params: &panel.params,
         custom: crate::sg_palette::snapshot_pins(&world.custom_params.surface),
         custom_material: crate::sg_palette::snapshot_pins(&world.custom_params.material),
+        fns: &fn_list,
         transform: egui::emath::TSTransform::IDENTITY,
         // Якорь — clip тела окна (едет с окном при переносе, стоит при
         // смене раскладки колонок) — см. snarl_viewport_shift.
@@ -2141,6 +2143,59 @@ pub(crate) fn snarl_ui(
                             ),
                         );
                         *changed = true;
+                    }
+                }
+                if released {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                }
+            } else if drag.kind == crate::content_browser::AssetKind::ShaderFunction {
+                // Дроп .gsf на холст (SG19b): вызов функции с заполненной
+                // сигнатурой; функция догружается в мир, если её ещё нет
+                // (как текстура выше догружает библиотеку). В редакторе
+                // функции вызовы не спавним — там входы/выходы.
+                let pos = ui.input(|i| i.pointer.latest_pos());
+                let released = ui.input(|i| i.pointer.any_released());
+                if !read_only
+                    && panel.kind != SgKind::Function
+                    && pos.is_some_and(|p| snarl_rect.contains(p))
+                {
+                    ui.painter().rect_stroke(
+                        snarl_rect,
+                        0.0,
+                        egui::Stroke::new(2.0, crate::theme::ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                    if released {
+                        let p = pos.unwrap();
+                        let snarl_pos = viewer_transform.inverse() * p;
+                        let uid = world.shader_function_uid_of(&drag.rel);
+                        let uid = if uid == 0 {
+                            match world.load_shader_function(&drag.rel) {
+                                Ok(u) => u,
+                                Err(e) => {
+                                    log::warn!("функция {}: {e}", drag.rel);
+                                    0
+                                }
+                            }
+                        } else {
+                            uid
+                        };
+                        if uid != 0 {
+                            if let Some(fg) = world.shader_functions.get(&uid) {
+                                let (args, rets) = crate::sg_details::fn_signature_of(&fg.graph);
+                                let (name, path) = (fg.graph.name.clone(), drag.rel.clone());
+                                let next_id = panel.next_node_id();
+                                panel.snarl.insert_node(
+                                    snarl_pos,
+                                    SgNode::new(
+                                        next_id,
+                                        [snarl_pos.x, snarl_pos.y],
+                                        SgNodeKind::FunctionCall { name, uid, path, args, rets },
+                                    ),
+                                );
+                                *changed = true;
+                            }
+                        }
                     }
                 }
                 if released {

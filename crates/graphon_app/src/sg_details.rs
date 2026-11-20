@@ -1975,7 +1975,11 @@ fn function_call_ui(
 }
 
 /// (входы, выходы) функции из её FunctionInput/FunctionOutput нод.
-fn fn_signature_of(fg: &graphon_render::shader_graph::ShaderGraph) -> (Vec<SgFnPin>, Vec<SgFnPin>) {
+/// pub(crate): палитра/дроп .gsf спавнят FunctionCall сразу со снапшотом
+/// сигнатуры (не через «Детали»).
+pub(crate) fn fn_signature_of(
+    fg: &graphon_render::shader_graph::ShaderGraph,
+) -> (Vec<SgFnPin>, Vec<SgFnPin>) {
     let mut args: Vec<SgFnPin> = fg
         .nodes
         .iter()

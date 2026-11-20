@@ -471,6 +471,9 @@ pub(crate) struct GraphViewer<'a> {
     pub(crate) custom: Vec<shader_graph::SgFnPin>,
     /// Материальный набор (42b) — для «Параметров материала».
     pub(crate) custom_material: Vec<shader_graph::SgFnPin>,
+    /// Библиотека функций .gsf (SG19b): меню нод спавнит FunctionCall сразу
+    /// с сигнатурой — тот же список, что у колонки «Ноды» (sg_palette).
+    pub(crate) fns: &'a [crate::sg_palette::FnEntry],
     /// Текущая трансформация холста (SG22c): снarl сообщает её вьюеру
     /// после pan/zoom — переводит точку дропа из экрана в координаты графа.
     pub(crate) transform: egui::emath::TSTransform,
@@ -1351,9 +1354,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             self.params,
             &self.custom,
             &self.custom_material,
+            self.fns,
         );
         for (category, kinds) in &cats {
-            ui.menu_button(*category, |ui| {
+            ui.menu_button(category.as_str(), |ui| {
                 for k in kinds {
                     if ui.button(k.title()).clicked() {
                         spawn = Some(k.clone());
@@ -1417,9 +1421,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             self.params,
             &self.custom,
             &self.custom_material,
+            self.fns,
         );
         for (category, kinds) in &cats {
-            ui.menu_button(*category, |ui| {
+            ui.menu_button(category.as_str(), |ui| {
                 for k in kinds {
                     if ui.button(k.title()).clicked() {
                         spawn = Some(k.clone());

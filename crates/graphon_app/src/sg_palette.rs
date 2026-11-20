@@ -37,6 +37,65 @@ pub(crate) fn snapshot_pins(list: &[crate::world::CustomParam]) -> Vec<SgFnPin> 
         .collect()
 }
 
+/// Загруженная функция .gsf (SG19b) для палитры/дропа: нода FunctionCall
+/// спавнится сразу с пинами сигнатуры — без хождения в «Детали».
+pub(crate) struct FnEntry {
+    pub(crate) name: String,
+    pub(crate) uid: u64,
+    pub(crate) path: String,
+    pub(crate) args: Vec<SgFnPin>,
+    pub(crate) rets: Vec<SgFnPin>,
+}
+
+impl FnEntry {
+    /// Нода вызова с заполненной сигнатурой.
+    pub(crate) fn call_kind(&self) -> SgNodeKind {
+        SgNodeKind::FunctionCall {
+            name: self.name.clone(),
+            uid: self.uid,
+            path: self.path.clone(),
+            args: self.args.clone(),
+            rets: self.rets.clone(),
+        }
+    }
+}
+
+/// Библиотека функций мира (SG19b): имя/uid/путь + сигнатура из тела.
+pub(crate) fn fn_entries(world: &World) -> Vec<FnEntry> {
+    let mut out: Vec<FnEntry> = world
+        .shader_functions
+        .iter()
+        .map(|(uid, f)| {
+            let (args, rets) = crate::sg_details::fn_signature_of(&f.graph);
+            FnEntry {
+                name: f.graph.name.clone(),
+                uid: *uid,
+                path: f.rel.clone(),
+                args,
+                rets,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Категория функции в палитре: подпапка под shader_graphs/functions/;
+/// всё остальное — «Функции .gsf» (статичная «Функции» каталога — встроенные
+/// ноды, не путать).
+fn fn_category(rel: &str) -> String {
+    let dir = rel.strip_suffix(".gsf").unwrap_or(rel);
+    let dir = match dir.split_once('/') {
+        Some(("shader_graphs", rest)) => rest.strip_prefix("functions/").unwrap_or(""),
+        _ => "",
+    };
+    match dir.split_once('/') {
+        // «gui/x.gsf» → «gui»; корень библиотеки и функции вне неё — общая.
+        Some((cat, _)) => cat.to_string(),
+        _ => "Функции .gsf".to_string(),
+    }
+}
+
 /// Полный список добавляемых нод по категориям для класса графа — единый
 /// источник палитры и ПКМ-меню холста. Пустые категории пропускаются.
 pub(crate) fn spawnable_categories(
@@ -44,8 +103,9 @@ pub(crate) fn spawnable_categories(
     params: &[shader_graph::SgParam],
     custom_surface: &[SgFnPin],
     custom_material: &[SgFnPin],
-) -> Vec<(&'static str, Vec<SgNodeKind>)> {
-    let mut cats: Vec<(&'static str, Vec<SgNodeKind>)> = Vec::new();
+    fns: &[FnEntry],
+) -> Vec<(String, Vec<SgNodeKind>)> {
+    let mut cats: Vec<(String, Vec<SgNodeKind>)> = Vec::new();
     // Статические категории каталога (R3); для Surface «Входы» дополняются
     // кастомными параметрами (42a/42b) — пины из снапшота layout'а.
     for (category, makers) in shader_graph::NODE_MENU {
@@ -63,37 +123,37 @@ pub(crate) fn spawnable_categories(
             });
         }
         if !kinds.is_empty() {
-            cats.push((category, kinds));
+            cats.push(((*category).to_string(), kinds));
         }
     }
-    // Функции .gsf (SG19b): вход/выход — в редакторе функции, вызов —
-    // в любом шаблонном классе (кросс-класс SG19: тело валидируется по
-    // классу потребителя; free-графы резолвят вызовы своей дорожкой).
-    let mut fns = Vec::new();
+    // Функции .gsf (SG19b): вход/выход — в редакторе функции; в шаблонных/
+    // свободных графах — по вызову на каждую загруженную функцию, группа =
+    // подпапка библиотеки (кросс-класс SG19: тело валидируется по классу
+    // потребителя; free-графы резолвят вызовы своей дорожкой).
     if panel_kind == SgKind::Function {
-        fns.push(SgNodeKind::FunctionInput {
-            name: "arg".into(),
-            ty: "vec3f".into(),
-            default: String::new(),
-        });
-        fns.push(SgNodeKind::FunctionOutput {
-            outputs: vec![SgFnPin {
-                name: "out".into(),
-                ty: "vec3f".into(),
-                default: String::new(),
-            }],
-        });
-    } else if panel_kind != SgKind::Function {
-        fns.push(SgNodeKind::FunctionCall {
-            name: String::new(),
-            uid: 0,
-            path: String::new(),
-            args: Vec::new(),
-            rets: Vec::new(),
-        });
-    }
-    if !fns.is_empty() {
-        cats.push(("Функции .gsf", fns));
+        cats.push((
+            "Функции .gsf".to_string(),
+            vec![
+                SgNodeKind::FunctionInput {
+                    name: "arg".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                },
+                SgNodeKind::FunctionOutput {
+                    outputs: vec![SgFnPin {
+                        name: "out".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    }],
+                },
+            ],
+        ));
+    } else {
+        let mut by_cat: std::collections::BTreeMap<String, Vec<SgNodeKind>> = Default::default();
+        for f in fns {
+            by_cat.entry(fn_category(&f.path)).or_default().push(f.call_kind());
+        }
+        cats.extend(by_cat);
     }
     // Переключатели (SG11b/SG27d) — по статическим параметрам: bool-статам
     // — StaticSwitch, Int-статам с вариантами (options) — EnumSwitch.
@@ -117,7 +177,7 @@ pub(crate) fn spawnable_categories(
         .filter(|k| kind_allowed(panel_kind, k))
         .collect();
     if !statics.is_empty() {
-        cats.push(("Переключатели", statics));
+        cats.push(("Переключатели".to_string(), statics));
     }
     // Параметры (SG8) — по ноде на объявленное имя.
     let params_cat: Vec<SgNodeKind> = params
@@ -126,7 +186,7 @@ pub(crate) fn spawnable_categories(
         .filter(|k| kind_allowed(panel_kind, k))
         .collect();
     if !params_cat.is_empty() {
-        cats.push(("Параметры", params_cat));
+        cats.push(("Параметры".to_string(), params_cat));
     }
     // Выходы (SG18b): surface — master stack из двух нод, остальным —
     // по классу.
@@ -152,7 +212,7 @@ pub(crate) fn spawnable_categories(
         .filter(|k| kind_allowed(panel_kind, k))
         .collect();
     if !outs.is_empty() {
-        cats.push(("Выход", outs));
+        cats.push(("Выход".to_string(), outs));
     }
     cats
 }
@@ -169,11 +229,13 @@ pub fn palette_ui(ui: &mut egui::Ui, world: &World, panel: &mut PanelState, chan
         [ui.available_width(), 18.0],
         egui::TextEdit::singleline(&mut panel.palette_search).hint_text("поиск…"),
     );
+    let fns = fn_entries(world);
     let cats = spawnable_categories(
         panel.kind,
         &panel.params,
         &snapshot_pins(&world.custom_params.surface),
         &snapshot_pins(&world.custom_params.material),
+        &fns,
     );
     let search = panel.palette_search.trim().to_lowercase();
     for (category, kinds) in &cats {
@@ -185,7 +247,7 @@ pub fn palette_ui(ui: &mut egui::Ui, world: &World, panel: &mut PanelState, chan
             continue;
         }
         if search.is_empty() {
-            egui::CollapsingHeader::new(*category)
+            egui::CollapsingHeader::new(category.as_str())
                 .default_open(true)
                 .show(ui, |ui| {
                     for k in matched {
@@ -193,7 +255,7 @@ pub fn palette_ui(ui: &mut egui::Ui, world: &World, panel: &mut PanelState, chan
                     }
                 });
         } else {
-            ui.weak(egui::RichText::new(*category).small().weak());
+            ui.weak(egui::RichText::new(category.as_str()).small().weak());
             for k in matched {
                 node_row(ui, k, panel, changed);
             }
@@ -240,7 +302,7 @@ mod tests {
     #[test]
     fn spawnable_filter_and_master_stack() {
         // Compute: ни одной фрагментной ноды.
-        let cats = spawnable_categories(SgKind::Compute, &[], &[], &[]);
+        let cats = spawnable_categories(SgKind::Compute, &[], &[], &[], &[]);
         let all: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();
         assert!(!all.is_empty(), "compute-палитра пуста");
         assert!(
@@ -248,18 +310,18 @@ mod tests {
             "compute-палитра получила фрагментные ноды"
         );
         // Surface: master stack — фрагментный и вершинный выходы.
-        let cats = spawnable_categories(SgKind::Surface, &[], &[], &[]);
+        let cats = spawnable_categories(SgKind::Surface, &[], &[], &[], &[]);
         let (_, outs) = cats
             .iter()
-            .find(|(c, _)| *c == "Выход")
+            .find(|(c, _)| c == "Выход")
             .expect("категория «Выход»");
         assert!(outs.iter().any(|k| matches!(k, SgNodeKind::SurfaceOutput)));
         assert!(outs.iter().any(|k| matches!(k, SgNodeKind::VertexOutput)));
         // Функция: вход/выход есть, «Вызов функции» — нет.
-        let cats = spawnable_categories(SgKind::Function, &[], &[], &[]);
+        let cats = spawnable_categories(SgKind::Function, &[], &[], &[], &[]);
         let (_, fns) = cats
             .iter()
-            .find(|(c, _)| *c == "Функции .gsf")
+            .find(|(c, _)| c == "Функции .gsf")
             .expect("категория функций");
         assert!(fns
             .iter()
@@ -267,5 +329,98 @@ mod tests {
         assert!(!fns
             .iter()
             .any(|k| matches!(k, SgNodeKind::FunctionCall { .. })));
+    }
+
+    /// Библиотека функций (SG19b): вызовы спавнятся с заполненной
+    /// сигнатурой, группа = подпапка под shader_graphs/functions/;
+    /// в редакторе функции вызовов из библиотеки нет.
+    #[test]
+    fn function_library_palette_groups_and_signature() {
+        let pin = |n: &str, ty: &str| SgFnPin {
+            name: n.into(),
+            ty: ty.into(),
+            default: String::new(),
+        };
+        let fns = vec![
+            FnEntry {
+                name: "grid".into(),
+                uid: 7,
+                path: "shader_graphs/functions/gui/grid.gsf".into(),
+                args: vec![pin("uv", "vec2f")],
+                rets: vec![pin("out", "f32")],
+            },
+            FnEntry {
+                name: "root_fn".into(),
+                uid: 8,
+                path: "shader_graphs/functions/root_fn.gsf".into(),
+                args: vec![],
+                rets: vec![],
+            },
+            FnEntry {
+                name: "чужой".into(),
+                uid: 9,
+                path: "materials/чужой.gsf".into(),
+                args: vec![],
+                rets: vec![],
+            },
+        ];
+        let cats = spawnable_categories(SgKind::Surface, &[], &[], &[], &fns);
+        // Подпапка gui → своя группа с вызовом и сигнатурой.
+        let (_, gui) = cats.iter().find(|(c, _)| c == "gui").expect("группа gui");
+        assert!(gui.iter().any(|k| matches!(
+            k,
+            SgNodeKind::FunctionCall { name, uid, path, args, rets }
+                if name == "grid" && *uid == 7
+                    && path == "shader_graphs/functions/gui/grid.gsf"
+                    && args.len() == 1 && rets.len() == 1
+        )));
+        // Корень functions/ и функции вне библиотеки — «Функции .gsf».
+        let (_, misc) = cats
+            .iter()
+            .find(|(c, _)| c == "Функции .gsf")
+            .expect("группа «Функции .gsf»");
+        assert_eq!(misc.len(), 2, "root_fn + чужой");
+        // В редакторе функции библиотека не спавнит вызовов.
+        let cats = spawnable_categories(SgKind::Function, &[], &[], &[], &fns);
+        let all: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();
+        assert!(!all
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::FunctionCall { .. })));
+    }
+
+    /// Библиотека мира (SG19b): fn_entries отдаёт имя/uid/путь загруженного
+    /// .gsf и сигнатуру ровно по FunctionInput/FunctionOutput тела.
+    #[test]
+    fn fn_entries_from_loaded_function() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/shader_graphs/functions/grid_factor.gsf");
+        let mut world = World::new();
+        let uid = world
+            .load_shader_function(path.to_str().unwrap())
+            .expect("gsf грузится");
+        let fns = fn_entries(&world);
+        assert_eq!(fns.len(), 1, "одна функция в мире");
+        let f = &fns[0];
+        assert_eq!(f.uid, uid, "uid из реестра");
+        assert_eq!(f.name, "grid_factor");
+        assert!(f.path.ends_with("grid_factor.gsf"), "{}", f.path);
+        let g = world.shader_functions.get(&uid).unwrap();
+        let n_args = g
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::FunctionInput { .. }))
+            .count();
+        let n_rets: usize = g
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::FunctionOutput { outputs } => Some(outputs.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(f.args.len(), n_args, "аргументы — по FunctionInput нодам");
+        assert_eq!(f.rets.len(), n_rets, "выходы — по пинам FunctionOutput");
     }
 }

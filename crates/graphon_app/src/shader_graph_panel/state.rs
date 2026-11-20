@@ -747,7 +747,6 @@ impl PanelState {
             }
         }
         let text = g.to_gsg_string().map_err(|e| e.to_string())?;
-        let is_fn = rel_sfx(self.loaded.as_deref()) == "gsf";
         let rel = match self.loaded.as_deref() {
             Some(rel) if !rel.is_empty() => rel.to_string(),
             _ => {
@@ -762,9 +761,16 @@ impl PanelState {
                         }
                     })
                     .collect();
-                format!("shader_graphs/{safe}.gsg")
+                // Несохранённый граф (SG19b): расширение по классу —
+                // функция обязана уйти в .gsf, иначе загрузчик её не примет.
+                if self.kind == shader_graph::SgKind::Function {
+                    format!("shader_graphs/{safe}.gsf")
+                } else {
+                    format!("shader_graphs/{safe}.gsg")
+                }
             }
         };
+        let is_fn = rel_sfx(Some(&rel)) == "gsf";
         let path = crate::gltf::resolve_asset_path(&rel);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("каталог: {e}"))?;
