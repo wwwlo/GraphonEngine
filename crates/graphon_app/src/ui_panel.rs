@@ -31,6 +31,10 @@ const UI_SPEC: DockSpec = DockSpec {
 /// сменный root-size раскладки, зум-вписывание пересчитывается.
 const DESIGN_RES: [f32; 2] = [1920.0, 1080.0];
 
+/// Сколько последних событий рантайма показывает панель «События»
+/// интерактивного превью.
+const PREVIEW_EVENTS_MAX: usize = 8;
+
 /// Пресеты превью разрешения (волна 2): «WxH».
 const RESOLUTION_PRESETS: [[f32; 2]; 6] = [
     [1920.0, 1080.0],
@@ -86,6 +90,14 @@ pub struct PanelState {
     playing_anims: Vec<String>,
     /// Snap драга к сетке, дизайн-px (0 — выключен).
     snap_step: f32,
+    /// Интерактивное превью (2v волна 2): ввод канваса живёт в рантайме
+    /// (клики/скролл/фокус/текст), правки документа заблокированы;
+    /// выход — пересбор рантайма из pristine-копии.
+    preview: bool,
+    /// Документ на момент входа в превью (восстанавливается на выходе).
+    preview_doc: Option<graphon_ui::UiDocument>,
+    /// Последние события рантайма превью: «Kind path=value» (новые в конце).
+    preview_events: Vec<String>,
     /// Превью разрешения канваса (волна 2): root-size раскладки/бейка в
     /// дизайнере. Смена влечёт перераскладку (set_viewport инвалидит).
     resolution: [f32; 2],
@@ -449,6 +461,9 @@ impl Default for PanelState {
             saved_mtime: None,
             playing_anims: Vec::new(),
             snap_step: 0.0,
+            preview: false,
+            preview_doc: None,
+            preview_events: Vec::new(),
             resolution: DESIGN_RES,
             safe_area: false,
             frag_defs: std::collections::HashMap::new(),
@@ -510,6 +525,26 @@ impl PanelState {
         self.set_doc(blank_doc(), "");
     }
 
+    /// Вкл/выкл интерактивного превью. Вход — снимок документа; выход —
+    /// пересбор рантайма из снимка (мутации hover/press/edit/анимаций
+    /// сдуты, паритет stop_play → rebuild_ui).
+    pub fn set_preview(&mut self, on: bool) {
+        if on == self.preview {
+            return;
+        }
+        if on {
+            self.preview_doc = self.runtime.as_ref().map(|rt| rt.doc().clone());
+        } else if let Some(doc) = self.preview_doc.take() {
+            let rel = self.loaded.clone().unwrap_or_default();
+            self.set_doc(doc, &rel);
+        }
+        self.preview = on;
+        self.preview_events.clear();
+        self.drag = None;
+        self.marquee = None;
+        self.tree_drag = None;
+    }
+
     fn set_doc(&mut self, doc: graphon_ui::UiDocument, rel: &str) {
         let fonts = crate::world::ui::collect_fonts(&doc);
         let mut rt = graphon_ui::UiRuntime::new(doc, fonts);
@@ -527,6 +562,10 @@ impl PanelState {
         self.playing_anims.clear();
         // Кеш UI-фрагментов — к контексту старого документа.
         self.frag_defs.clear();
+        // Превью относится к конкретному документу: новый — из режима правки.
+        self.preview = false;
+        self.preview_doc = None;
+        self.preview_events.clear();
     }
 
     /// Забрать ожидающий запрос GPU-бейка (его заберёт app.rs в Job::Frame).
@@ -726,6 +765,11 @@ fn show_core(
         session.add_toast(kind, text);
     }
     let panel = &mut session.ui_panel;
+    // Превью — read-only (двойная страховка поверх гейтов body_ui): ни один
+    // путь не должен пушить undo-снапшот с рантайм-мутациями превью.
+    if panel.preview {
+        changed = false;
+    }
     if changed {
         let after = panel.doc_text();
         if before != after {
@@ -750,8 +794,20 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
             .filter(|r| !r.is_empty())
             .unwrap_or("<новый документ>");
         ui.label(name);
-        if ui.button("Сохранить").clicked() {
+        if ui
+            .add_enabled(!panel.preview, egui::Button::new("Сохранить"))
+            .clicked()
+        {
             *save = true;
+        }
+        // Интерактивное превью (2v волна 2): ввод канваса живой, документ
+        // read-only; выход — пересбор рантайма из снимка. Оба виджета
+        // обязаны рендериться каждый кадр (short-circuit || пропустит второй).
+        let mut preview = panel.preview;
+        let c1 = ui.selectable_value(&mut preview, false, "Правка").changed();
+        let c2 = ui.selectable_value(&mut preview, true, "Превью").changed();
+        if c1 || c2 {
+            panel.set_preview(preview);
         }
         ui.weak(format!("зум {:.0}%", panel.zoom * 100.0));
         // Превью разрешения (волна 2): раскладка/бейк под выбранный
@@ -788,8 +844,11 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
     ui.separator();
     // Палитра — вертикальная панель слева: высоту дока/окна и правую
     // колонку не трогаем (стражи хвоста колонки держат компоновку),
-    // канвас отдаёт ~96 px ширины.
-    *changed |= palette_ui(ui, panel);
+    // канвас отдаёт ~96 px ширины. В превью документ read-only — палитра
+    // не нужна (паритет read-only: никаких правок из панелей).
+    if !panel.preview {
+        *changed |= palette_ui(ui, panel);
+    }
 
     // Правая колонка — Panel (не ScrollArea в horizontal — ловушка №1
     // egui-layout-guard): честно оставляет канвасу полную высоту.
@@ -808,12 +867,19 @@ fn body_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool, save: 
                     side_changed |= inspector_ui(ui, panel);
                     ui.separator();
                     anims_ui(ui, panel);
+                    preview_events_ui(ui, panel);
                     ui.separator();
                     side_changed |= fragment_params_ui(ui, panel);
                     ui.separator();
                     side_changed |= align_ui(ui, panel);
                 });
         });
+    // Превью — read-only: правки из панелей (дерево/инспектор/параметры)
+    // не идут в undo и на диск (защита от «правка в превью → снапшот с
+    // рантайм-мутациями»). Заодно закрывает колесо/клавиши полей.
+    if panel.preview {
+        side_changed = false;
+    }
     *changed |= side_changed;
 
     // Канвас — остаток.
@@ -1270,6 +1336,20 @@ fn anims_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.weak("превью не пишется в undo");
 }
 
+/// Панель «События» интерактивного превью (2v волна 2): последние события
+/// рантайма (клики/change/hover/события оси анимаций) — видимость EV_UI_*
+/// без запуска игры. Новые — ниже; за пределами PREVIEW_EVENTS_MAX отрезаются.
+fn preview_events_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
+    if !panel.preview || panel.preview_events.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label("События");
+    for e in panel.preview_events.iter().rev() {
+        ui.weak(e);
+    }
+}
+
 // ─── Выравнивание выделенных ─────────────────────────────────────────────────
 
 /// Панель выравнивания: видна при мульти-выделении. Края/центры — сдвиг
@@ -1459,20 +1539,35 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         }
         panel.mmb_last = p;
     }
-    // Зум колесом под указателем (как холст шейдер-графа).
+    // Зум колесом под указателем (как холст шейдер-графа). В превью
+    // колесо без Ctrl — скролл ближайшего ScrollView (как в игре), зум
+    // остаётся только на Ctrl+колесо.
     if canvas_rect.contains(ui.input(|i| i.pointer.latest_pos()).unwrap_or_default()) {
         ui.input_mut(|i| {
             let scroll = i.smooth_scroll_delta;
             if scroll.y != 0.0 && !i.modifiers.ctrl {
-                i.smooth_scroll_delta = egui::Vec2::ZERO;
-                let pointer = i.pointer.latest_pos().unwrap_or(egui::Pos2::ZERO);
-                let factor = (scroll.y / 200.0).exp();
-                let z0 = panel.zoom;
-                let z1 = (z0 * factor).clamp(0.05, 4.0);
-                // Зум к указателю: design-точка под курсором не движется.
-                let d = (pointer - panel.origin) / z0;
-                panel.zoom = z1;
-                panel.origin = pointer - d * z1;
+                if panel.preview {
+                    // Дизайн-координаты под курсором (как pointer_design
+                    // ниже; здесь раньше, чтобы не глотать чужой скролл).
+                    if let Some(p) = i.pointer.latest_pos() {
+                        let d = egui::pos2(
+                            (p.x - panel.origin.x) / panel.zoom,
+                            (p.y - panel.origin.y) / panel.zoom,
+                        );
+                        rt.on_mouse_wheel(scroll.x, scroll.y, d.x, d.y);
+                    }
+                    i.smooth_scroll_delta = egui::Vec2::ZERO;
+                } else {
+                    i.smooth_scroll_delta = egui::Vec2::ZERO;
+                    let pointer = i.pointer.latest_pos().unwrap_or(egui::Pos2::ZERO);
+                    let factor = (scroll.y / 200.0).exp();
+                    let z0 = panel.zoom;
+                    let z1 = (z0 * factor).clamp(0.05, 4.0);
+                    // Зум к указателю: design-точка под курсором не движется.
+                    let d = (pointer - panel.origin) / z0;
+                    panel.zoom = z1;
+                    panel.origin = pointer - d * z1;
+                }
             }
         });
     }
@@ -1497,7 +1592,84 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             panel.last_primary_down = false;
         }
     }
-    let _ = rt.take_events(); // события превью — не для шины
+    // Превью: клавиатурная навигация и текстовый ввод живут в рантайме
+    // (паритет ui_nav_dispatch в app.rs: edit-клавиши — только при текстовом
+    // фокусе, Enter/Space — только при фокусе; Escape хост себе не оставляет
+    // — не заведён, как в игровом пути).
+    if panel.preview && !ui.ctx().egui_wants_keyboard_input() {
+        let editing = rt.has_text_edit();
+        let has_focus = rt.has_focus();
+        for ev in ui.input(|i| i.events.clone()) {
+            match ev {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } => {
+                    let nav = match key {
+                        egui::Key::Tab => Some(if modifiers.shift {
+                            graphon_ui::UiNavKey::BackTab
+                        } else {
+                            graphon_ui::UiNavKey::Tab
+                        }),
+                        egui::Key::Enter => Some(graphon_ui::UiNavKey::Enter),
+                        egui::Key::Space => Some(graphon_ui::UiNavKey::Space),
+                        egui::Key::ArrowUp => Some(graphon_ui::UiNavKey::ArrowUp),
+                        egui::Key::ArrowDown => Some(graphon_ui::UiNavKey::ArrowDown),
+                        egui::Key::ArrowLeft => Some(graphon_ui::UiNavKey::ArrowLeft),
+                        egui::Key::ArrowRight => Some(graphon_ui::UiNavKey::ArrowRight),
+                        egui::Key::Backspace => Some(graphon_ui::UiNavKey::Backspace),
+                        egui::Key::Delete => Some(graphon_ui::UiNavKey::Delete),
+                        egui::Key::Home => Some(graphon_ui::UiNavKey::Home),
+                        egui::Key::End => Some(graphon_ui::UiNavKey::End),
+                        _ => None,
+                    };
+                    if let Some(nav) = nav {
+                        let edit_key = matches!(
+                            nav,
+                            graphon_ui::UiNavKey::Backspace
+                                | graphon_ui::UiNavKey::Delete
+                                | graphon_ui::UiNavKey::Home
+                                | graphon_ui::UiNavKey::End
+                        );
+                        let activate = matches!(
+                            nav,
+                            graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space
+                        );
+                        if editing || (!edit_key && !(activate && !has_focus)) {
+                            rt.on_key(nav);
+                        }
+                    }
+                }
+                // Текст: обычный (Event::Text) и IME-композиция (Commit).
+                egui::Event::Text(t) => {
+                    rt.on_text_input(&t);
+                }
+                egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
+                    rt.on_text_input(&t);
+                }
+                _ => {}
+            }
+        }
+    }
+    if panel.preview {
+        // События превью — в панель «События» (новые в конец, хвост отрезаем).
+        for ev in rt.take_events() {
+            let mut s = format!("{:?} {}", ev.kind, ev.path);
+            if let Some(v) = ev.value {
+                s.push_str(&format!(" = {v}"));
+            }
+            panel.preview_events.push(s);
+        }
+        if panel.preview_events.len() > PREVIEW_EVENTS_MAX {
+            let cut = panel.preview_events.len() - PREVIEW_EVENTS_MAX;
+            panel.preview_events.drain(..cut);
+        }
+    } else {
+        let _ = rt.take_events(); // события редактора — не для шины
+    }
 
     // Превью анимаций: тикаем играющие (часы — кадр egui; события оси
     // уходят в тот же дрен выше на следующем кадре).
@@ -1647,25 +1819,34 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         }
     }
 
-    draw_gizmos(ui, panel, canvas_rect);
-    // Rubber-band рамка (поверх гизмо).
-    if let Some(m) = panel.marquee {
-        let rect = egui::Rect::from_two_pos(
-            panel.origin + m[0].to_vec2() * panel.zoom,
-            panel.origin + m[1].to_vec2() * panel.zoom,
-        );
-        let painter = ui.painter().with_clip_rect(canvas_rect);
-        painter.rect_filled(rect, 0.0, crate::theme::ACCENT.gamma_multiply(0.12));
-        painter.rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, crate::theme::ACCENT),
-            egui::StrokeKind::Inside,
-        );
+    // В превью канвас — «игровой»: без гизмо/rubber-band и без правок
+    // (выделение/драг/marquee/D&D-палитры/Ctrl+D — всё только в правке).
+    if !panel.preview {
+        draw_gizmos(ui, panel, canvas_rect);
+        // Rubber-band рамка (поверх гизмо).
+        if let Some(m) = panel.marquee {
+            let rect = egui::Rect::from_two_pos(
+                panel.origin + m[0].to_vec2() * panel.zoom,
+                panel.origin + m[1].to_vec2() * panel.zoom,
+            );
+            let painter = ui.painter().with_clip_rect(canvas_rect);
+            painter.rect_filled(rect, 0.0, crate::theme::ACCENT.gamma_multiply(0.12));
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, crate::theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 
     // Клик-выделение и драг перемещения.
     let resp = ui.interact(canvas_rect, ui.make_persistent_id("ui_canvas"), egui::Sense::click_and_drag());
+    if panel.preview {
+        // Канвас в превью интерактивен через рантайм (ввод выше) — правок
+        // и выделения здесь нет. interact оставлен (гейтит скролл родителя).
+        return;
+    }
     // Ctrl+D — дублировать выделенные (верхние в выделении: чей родитель
     // не выделен). Текстовые поля (rename) клавишу глотают сами. До заёма
     // design_pos (замыкание держит panel иммьютабельно).
@@ -3643,6 +3824,8 @@ mod tests {
                 "Виджеты",    // подпись палитры
                 "Контейнер",  // кнопка-элемент палитры (середина списка)
                 "Поле ввода", // хвост палитры
+                "Правка",     // тогл режима превью (шапка)
+                "Превью",     // тогл режима превью (шапка)
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
