@@ -159,6 +159,7 @@ pub enum EditorAction {
     Duplicate,
     DeleteSelected,
     ToggleUi,
+    ToggleFullscreen,
     ToggleConsole,
     ToggleContentBrowser,
     ToggleOutliner,
@@ -235,6 +236,7 @@ pub fn registry() -> &'static [ActionSpec] {
             spec(EditorAction::Duplicate, "duplicate", G_EDIT, "Дублировать", ActionContext::Editor, false),
             spec(EditorAction::DeleteSelected, "delete_selected", G_EDIT, "Удалить выделенное", ActionContext::Editor, false),
             spec(EditorAction::ToggleUi, "toggle_ui", G_VIEW, "Панели редактора", ActionContext::Both, false),
+            spec(EditorAction::ToggleFullscreen, "toggle_fullscreen", G_VIEW, "Полный экран (переключение)", ActionContext::Both, false),
             spec(EditorAction::ToggleRibbon, "toggle_ribbon", G_VIEW, "Сворачивание ленты", ActionContext::Editor, false),
             spec(EditorAction::ToggleConsole, "toggle_console", G_VIEW, "Консоль", ActionContext::Editor, false),
             spec(EditorAction::ToggleContentBrowser, "toggle_content_browser", G_VIEW, "Браузер ассетов", ActionContext::Editor, false),
@@ -336,6 +338,7 @@ pub fn default_chords() -> &'static BTreeMap<&'static str, Vec<Chord>> {
         put(&mut m, "duplicate", vec![k(KeyCode::KeyD, true, false, false)]);
         put(&mut m, "delete_selected", vec![k(KeyCode::Delete, false, false, false)]);
         put(&mut m, "toggle_ui", vec![k(KeyCode::F1, false, false, false)]);
+        put(&mut m, "toggle_fullscreen", vec![k(KeyCode::Enter, false, false, true)]);
         put(&mut m, "toggle_ribbon", vec![k(KeyCode::F1, true, false, false)]);
         put(&mut m, "toggle_console", vec![k(KeyCode::Backquote, true, false, false)]);
         put(&mut m, "toggle_content_browser", vec![k(KeyCode::KeyB, true, false, false)]);

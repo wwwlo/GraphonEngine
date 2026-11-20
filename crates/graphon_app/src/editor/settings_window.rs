@@ -45,12 +45,90 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .id_salt("settings_window_section")
         .default_open(true)
         .show(ui, |ui| {
+            // Режим окна: рабочая копия — session.window_prefs, применение
+            // к живому окну — рельс в App::frame (расхождение с
+            // App.window_mode). Работает и headless (окна нет — правится
+            // только копия, применится при пересоздании окна).
+            let mut mode = session.window_prefs.mode;
+            ui.horizontal(|ui| {
+                ui.label("Режим окна:");
+                egui::ComboBox::from_id_salt("window_mode_combo")
+                    .selected_text(mode.label())
+                    .show_ui(ui, |ui| {
+                        for m in crate::window_mode::WindowMode::ALL {
+                            ui.selectable_value(&mut mode, m, m.label());
+                        }
+                    });
+            });
+            if mode != session.window_prefs.mode {
+                session.window_prefs.mode = mode;
+            }
+            if mode == crate::window_mode::WindowMode::Exclusive {
+                ui.small("видеорежим монитора:");
+                if let Some(window) = session.window.as_ref() {
+                    let modes = crate::window_mode::monitor_video_modes(window);
+                    if modes.is_empty() {
+                        ui.small("видеорежимы монитора недоступны");
+                    } else {
+                        let mut sel = session.window_prefs.video_mode;
+                        let text = sel
+                            .map(|v| format!("{}×{} @ {:.0} Гц", v.width, v.height, v.refresh_mhz as f32 / 1000.0))
+                            .unwrap_or_else(|| "Нативное (макс. частота)".to_string());
+                        egui::ComboBox::from_id_salt("exclusive_video_mode")
+                            .selected_text(text)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut sel,
+                                    None,
+                                    "Нативное (макс. частота)",
+                                );
+                                for v in modes {
+                                    ui.selectable_value(
+                                        &mut sel,
+                                        Some(v),
+                                        format!(
+                                            "{}×{} @ {:.0} Гц",
+                                            v.width,
+                                            v.height,
+                                            v.refresh_mhz as f32 / 1000.0
+                                        ),
+                                    );
+                                }
+                            });
+                        if sel != session.window_prefs.video_mode {
+                            session.window_prefs.video_mode = sel;
+                        }
+                    }
+                } else {
+                    // Headless (тесты) — без живого окна списка монитора нет:
+                    // точный ввод, применится при пересоздании окна.
+                    let mut sel = session.window_prefs.video_mode.unwrap_or(
+                        crate::window_mode::VideoModeSel {
+                            width: 1920,
+                            height: 1080,
+                            refresh_mhz: 60_000,
+                        },
+                    );
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut sel.width).range(640..=8192));
+                        ui.label("×");
+                        ui.add(egui::DragValue::new(&mut sel.height).range(480..=8192));
+                        ui.label("@");
+                        ui.add(
+                            egui::DragValue::new(&mut sel.refresh_mhz)
+                                .range(1..=1_000_000)
+                                .suffix(" мГц"),
+                        );
+                    });
+                    session.window_prefs.video_mode = Some(sel);
+                }
+            }
             ui.checkbox(&mut session.window_prefs.native_frame, "Нативная рамка ОС")
                 .on_hover_text(
                     "Рамку и кнопки окна рисует ОС вместо кэпшена редактора — \
                  аварийный откат при проблемах с рамлесс-окном",
                 );
-            ui.small("применится после перезапуска редактора");
+            ui.small("рамка применится после перезапуска редактора");
         });
     egui::CollapsingHeader::new("Вьюпорт")
         .id_salt("settings_viewport_section")
@@ -215,6 +293,7 @@ mod tests {
         // низ окна теперь секция «Панели».
         for needle in [
             "Нативная рамка ОС",
+            "Режим окна",
             "Скорость",
             "Локальные оси гизмо",
             "Панели",
@@ -241,6 +320,73 @@ mod tests {
         assert!(
             session.window_prefs.native_frame,
             "чекбокс применился в рабочую копию window_prefs"
+        );
+    }
+
+    /// Режимы окна: выбор «Полный экран (эксклюзивный)» в комбо пишет
+    /// mode в рабочую копию и разворачивает редактор видеорежима (headless
+    /// — точный ввод W×H@Гц, живое окно в сессии отсутствует).
+    #[test]
+    fn exclusive_mode_shows_video_mode_editor() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.settings_open = true;
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        // Комбо «Режим окна»: кнопка — выбранный текст справа от лейбла
+        // (house-паттерн label + from_id_salt). Попап открывается кадр
+        // ПОСЛЕ клика (стенд egui 0.36: кадр клика без опций, следующий —
+        // с ними): клик → холостой кадр → проба с опциями.
+        let label = f
+            .places
+            .iter()
+            .find(|(t, _)| t.contains("Режим окна"))
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("лейбл «Режим окна» не найден: {:?}", f.places));
+        let btn = egui::pos2(label.right() + 20.0, label.center().y);
+        let open_click = vec![
+            egui::Event::PointerMoved(btn),
+            egui::Event::PointerButton {
+                pos: btn,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::PointerButton {
+                pos: btn,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        run(&ctx, &mut world, &mut session, open_click);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let pick = click_at(&f.places, "эксклюзивный");
+        run(&ctx, &mut world, &mut session, pick);
+        assert_eq!(
+            session.window_prefs.mode,
+            crate::window_mode::WindowMode::Exclusive,
+            "выбор режима пишется в рабочую копию"
+        );
+        // Досвет кадрами (ловушка 11 стража): редактор видеорежима виден.
+        for _ in 0..4 {
+            run(&ctx, &mut world, &mut session, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            f.places.iter().any(|(t, _)| t.contains("видеорежим монитора")),
+            "после выбора Exclusive виден редактор видеорежима: {:?}",
+            f.places.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            session.window_prefs.video_mode,
+            Some(crate::window_mode::VideoModeSel {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 60_000,
+            }),
+            "headless-дефолт видеорежима — 1920×1080@60"
         );
     }
 

@@ -71,4 +71,5 @@ pub mod theme;
 pub mod waveform;
 pub mod toast;
 pub mod watcher;
+pub mod window_mode;
 pub mod world;

@@ -710,9 +710,57 @@ fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
             ui.label("Плеер");
             let mut p = world.project.build.player.clone();
             let mut edited = false;
-            edited |= ui
-                .checkbox(&mut p.fullscreen, "Полный экран")
-                .changed();
+            // Режим окна: показываем эффективный (legacy fullscreen мапится
+            // в Fullscreen), правка пишет явный mode.
+            let mut mode = p.effective_mode();
+            ui.horizontal(|ui| {
+                ui.label("Режим окна:");
+                egui::ComboBox::from_id_salt("player_window_mode")
+                    .selected_text(mode.label())
+                    .show_ui(ui, |ui| {
+                        for m in crate::window_mode::WindowMode::ALL {
+                            ui.selectable_value(&mut mode, m, m.label());
+                        }
+                    });
+            });
+            if mode != p.effective_mode() {
+                p.mode = Some(mode);
+                edited = true;
+            }
+            if mode == crate::window_mode::WindowMode::Exclusive {
+                // Видеорежим монитора редактора (окно живёт в сессии);
+                // без него — точный ввод уходит в player.cfg как есть.
+                let mut sel = p.video_mode;
+                if let Some(window) = session.window.as_ref() {
+                    let modes = crate::window_mode::monitor_video_modes(window);
+                    if !modes.is_empty() {
+                        let text = sel
+                            .map(|v| format!("{}×{} @ {:.0} Гц", v.width, v.height, v.refresh_mhz as f32 / 1000.0))
+                            .unwrap_or_else(|| "Нативное (макс. частота)".to_string());
+                        egui::ComboBox::from_id_salt("player_video_mode")
+                            .selected_text(text)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut sel, None, "Нативное (макс. частота)");
+                                for v in modes {
+                                    ui.selectable_value(
+                                        &mut sel,
+                                        Some(v),
+                                        format!(
+                                            "{}×{} @ {:.0} Гц",
+                                            v.width,
+                                            v.height,
+                                            v.refresh_mhz as f32 / 1000.0
+                                        ),
+                                    );
+                                }
+                            });
+                    }
+                }
+                if sel != p.video_mode {
+                    p.video_mode = sel;
+                    edited = true;
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label("Размер окна");
                 edited |= ui
@@ -1248,7 +1296,7 @@ mod tests {
                     "Версия",
                     // Плеер (Б5) — поля player.cfg внутри «Сборки».
                     "Плеер",
-                    "Полный экран",
+                    "Режим окна",
                     "Лимит FPS",
                     // Сохранения (Э4) — последняя секция; заголовок виден и
                     // в свёрнутом виде, содержимое открывает отдельный страж.

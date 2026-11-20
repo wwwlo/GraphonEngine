@@ -359,6 +359,11 @@ pub struct EditorSession {
     /// (`native_frame` применяется при пересоздании окна), забирается
     /// sync_settings на выходе.
     pub window_prefs: crate::editor_settings::WindowPrefs,
+    /// Живое окно приложения (сеется в resumed после create_window):
+    /// рантайм-переключение режима окна из секции «Окно» окна «Настройки»
+    /// (window_mode::apply_window_mode мутирует окно; мутации — только с
+    /// главного потока, панели egui живут на нём). None — headless-тесты.
+    pub window: Option<std::sync::Arc<winit::window::Window>>,
     /// Рабочая копия `EditorSettings.editor_cam` (скорость/сенса свободной
     /// камеры): сеется из настроек при старте редактора (app.rs), правится
     /// окном «Настройки», забирается sync_settings на выходе.

@@ -52,11 +52,21 @@ uid источника через карту; в dev-режиме фолбэк �
 уходят в `data/player.cfg` при сборке (не-дефолтные). Файл необязателен:
 битый/отсутствующий — дефолты (borderless fullscreen, vsync, без лимита).
 
-- `fullscreen` — borderless-полноэкранный (иначе окно width×height)
-- `width`/`height` — базовое разрешение окна
+- `mode` — режим окна: `windowed` / `borderless` / `fullscreen` /
+  `exclusive` (эксклюзивный — монитор переключается в `video_mode`).
+  Старые конфиги с `fullscreen: true/false` читаются как
+  fullscreen/windowed. В игре переключается Alt+Enter (ребиндимое
+  «Полный экран (переключение)») — новый режим дописывается в player.cfg
+  при выходе, следующий запуск стартует в нём
+- `video_mode` — выбор для `exclusive`: `width`/`height`/`refresh_mhz`
+  (миллигерцы); отсутствует — нативное разрешение максимальной частоты
+- `width`/`height` — базовое разрешение оконного режима
 - `vsync`, `max_fps` — вертикальная синхронизация и лимит кадров (0 — нет)
 - `autosave_on_exit` — автосейв слота «autosave» при выходе (см. docs/SAVES.md)
 - `continue_last_save` — продолжить с последнего сейва вместо чистого старта
+
+Режимы окна редактора — секция «Окно» окна «Настройки» (тот же Alt+Enter),
+хранятся в `editor_settings.yaml` (`window.mode` / `window.video_mode`).
 
 ## Нода «Загрузить сцену» (Б6)
 

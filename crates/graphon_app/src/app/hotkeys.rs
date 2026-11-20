@@ -386,6 +386,12 @@ impl App {
                     );
                 }
             }
+            EditorAction::ToggleFullscreen => {
+                // Alt+Enter: окно ↔ полный экран. Редактор и плеер (в Play
+                // прилетает через play_key — контекст Both), состояние уходит
+                // в editor_settings.yaml / player.cfg при выходе.
+                self.toggle_window_mode();
+            }
             EditorAction::ToggleRibbon => {
                 // Ctrl+F1 — сворачивание ribbon-ленты (редизайн панели,
                 // этап 3): F1 без Ctrl прячет весь UI редактора, лента под

@@ -228,6 +228,7 @@ pub fn test_session() -> EditorSession {
         anim_open: true,
         settings_open: false,
         window_prefs: Default::default(),
+        window: None,
         editor_cam: Default::default(),
         main_docked: false,
         history_docked: false,

@@ -165,6 +165,7 @@ impl EditorUi {
                 project_open: false,
                 project_docked: false,
                 window_prefs: Default::default(),
+                window: None,
                 editor_cam: Default::default(),
                 // Этап 29: бывшие плавающие окна по умолчанию плавают.
                 main_docked: false,

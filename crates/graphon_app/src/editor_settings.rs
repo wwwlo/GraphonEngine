@@ -57,6 +57,14 @@ pub struct WindowPrefs {
     /// руками в YAML настроек, перезапуск обязателен.
     #[serde(default)]
     pub native_frame: bool,
+    /// Режим окна (окно/без рамки/полный экран/эксклюзивный). Меняется
+    /// из «Настройки → Окно» и Alt+Enter — применяется мгновенно.
+    #[serde(default)]
+    pub mode: crate::window_mode::WindowMode,
+    /// Выбор видеорежима для эксклюзивного полного экрана
+    /// (None — нативное разрешение максимальной частоты).
+    #[serde(default)]
+    pub video_mode: Option<crate::window_mode::VideoModeSel>,
 }
 
 fn default_window_size() -> [u32; 2] {
@@ -71,6 +79,8 @@ impl Default for WindowPrefs {
             pos: None,
             maximized: false,
             native_frame: false,
+            mode: Default::default(),
+            video_mode: None,
         }
     }
 }
@@ -870,6 +880,17 @@ mod tests {
         assert_eq!(back.editor_cam, s.editor_cam, "round-trip клип-плоскостей");
     }
 
+    /// Режимы окна: файл без свежих ключей (старый editor_settings.yaml)
+    /// грузится оконным режимом и пустым выбором видеорежима — bare
+    /// default() тут безопасен (WindowMode::default = Windowed).
+    #[test]
+    fn window_prefs_missing_keys_default_windowed() {
+        let prefs: WindowPrefs = serde_yaml_ng::from_str("{}").expect("пустой WindowPrefs");
+        assert_eq!(prefs.mode, crate::window_mode::WindowMode::Windowed);
+        assert_eq!(prefs.video_mode, None);
+        assert_eq!(WindowPrefs::default(), prefs);
+    }
+
     /// Рендер-пресеты: файл старой версии без свежих ключей грузится
     /// константами мира, а bare `serde(default)` тут — баг (0.0 для
     /// taa_history_alpha замораживал TAA на истории, 0.0 для
@@ -989,6 +1010,12 @@ mod tests {
             pos: Some([100, 50]),
             maximized: true,
             native_frame: false,
+            mode: crate::window_mode::WindowMode::Borderless,
+            video_mode: Some(crate::window_mode::VideoModeSel {
+                width: 2560,
+                height: 1440,
+                refresh_mhz: 144_000,
+            }),
         };
         s.ui.browser_open = true;
         s.ui.anim_open = false;

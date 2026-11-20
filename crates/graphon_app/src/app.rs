@@ -46,9 +46,17 @@ mod hotkeys;
 /// в билд файл кладёт package — когда конфиг не дефолтный.
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
 pub struct PlayerCfg {
-    /// Полноэкранный (borderless) режим. Оконный — width/height ниже.
-    #[serde(default = "default_true")]
+    /// Полноэкранный (borderless) режим. Legacy: читается из старых
+    /// player.cfg, в новые не пишется — вместо него `mode`.
+    #[serde(default = "default_true", skip_serializing)]
     pub fullscreen: bool,
+    /// Режим окна; None = наследовать legacy-флаг `fullscreen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::window_mode::WindowMode>,
+    /// Выбор видеорежима для эксклюзивного полного экрана
+    /// (None — нативное разрешение максимальной частоты).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_mode: Option<crate::window_mode::VideoModeSel>,
     /// Базовое разрешение окна (fullscreen берёт монитор).
     #[serde(default = "default_w")]
     pub width: u32,
@@ -84,6 +92,8 @@ impl Default for PlayerCfg {
     fn default() -> Self {
         Self {
             fullscreen: true,
+            mode: None,
+            video_mode: None,
             width: default_w(),
             height: default_h(),
             vsync: true,
@@ -100,6 +110,16 @@ impl PlayerCfg {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
+
+    /// Эффективный режим окна: новое поле `mode` приоритетнее legacy-флага
+    /// `fullscreen` (старые player.cfg без `mode` читаются как раньше).
+    pub fn effective_mode(&self) -> crate::window_mode::WindowMode {
+        self.mode.unwrap_or(if self.fullscreen {
+            crate::window_mode::WindowMode::Fullscreen
+        } else {
+            crate::window_mode::WindowMode::Windowed
+        })
+    }
 }
 
 /// Чтение player.cfg из CWD (плеер перешёл в data/ до вызова).
@@ -110,6 +130,23 @@ fn load_player_cfg() -> PlayerCfg {
             PlayerCfg::default()
         }),
         Err(_) => PlayerCfg::default(),
+    }
+}
+
+/// Запись player.cfg в CWD (data/ плеера): рантайм-переключение режима
+/// окна (Alt+Enter) сохраняется — следующий запуск стартует в нём.
+/// Legacy-поле `fullscreen` не сериализуется (skip_serializing) — файл
+/// живёт на `mode`.
+fn save_player_cfg(cfg: &PlayerCfg) {
+    let mut cfg = cfg.clone();
+    cfg.mode = Some(cfg.effective_mode());
+    match serde_yaml_ng::to_string(&cfg) {
+        Ok(text) => {
+            if let Err(e) = std::fs::write("player.cfg", text) {
+                log::warn!("player.cfg: {e} — режим окна не сохранён");
+            }
+        }
+        Err(e) => log::warn!("player.cfg: сериализация: {e}"),
     }
 }
 
@@ -287,6 +324,13 @@ struct App {
     mode: Mode,
     /// Конфиг плеера (Б5): fullscreen/разрешение/vsync/лимит FPS из player.cfg.
     player_cfg: PlayerCfg,
+    /// Текущий режим окна (рантайм-переключение Alt+Enter/«Настройки →
+    /// Окно»): стартовый — из player.cfg/WindowPrefs, дальше живёт здесь;
+    /// плеер сливает в player.cfg при выходе, редактор — в WindowPrefs.
+    window_mode: crate::window_mode::WindowMode,
+    /// Размер окна до входа в полный экран: восстанавливается при возврате
+    /// в оконный режим (WM не всегда сам возвращает нормальный размер).
+    saved_window_size: Option<winit::dpi::PhysicalSize<u32>>,
     /// Геймпад-навигация UI (Этап 4.9): gilrs. None — бэкенд не поднялся
     /// (нет геймпад-драйвера): навигация просто неактивна, warn при старте.
     gilrs: Option<gilrs::Gilrs>,
@@ -366,6 +410,13 @@ impl App {
         } else {
             PlayerCfg::default()
         };
+        // Стартовый режим окна: плеер — из player.cfg, редактор —
+        // из WindowPrefs (атрибуты — в resumed).
+        let window_mode = if mode == Mode::Player {
+            player_cfg.effective_mode()
+        } else {
+            settings.window.mode
+        };
         let mut app = Self {
             window: None,
             render: None,
@@ -404,6 +455,8 @@ impl App {
             settings,
             mode,
             player_cfg,
+            window_mode,
+            saved_window_size: None,
             last_title: String::new(),
             sent_render_settings: None,
             gilrs: match gilrs::Gilrs::new() {
@@ -474,6 +527,93 @@ impl App {
         }
     }
 
+    /// Плеер: рантайм-переключение режима окна (Alt+Enter) пишется в
+    /// player.cfg при выходе — следующий запуск стартует в нём. Режим
+    /// не меняли (`mode` остался None) — файл не трогаем: package не кладёт
+    /// дефолтный конфиг в билд, это свойство сохраняем.
+    fn persist_player_window_mode(&mut self) {
+        if self.mode != Mode::Player || self.player_cfg.mode.is_none() {
+            return;
+        }
+        save_player_cfg(&self.player_cfg);
+    }
+
+    /// Применить режим окна к живому окну (главный поток) и записать в
+    /// рабочие копии (player_cfg / session.window_prefs). Выбор видеорежима
+    /// для эксклюзивного режима берётся из рабочей копии самим методом.
+    /// Размер окна запоминается перед входом в полный экран — восстанавли-
+    /// вается при возврате в оконный режим.
+    fn set_window_mode(&mut self, mode: crate::window_mode::WindowMode) {
+        let decorated = match self.mode {
+            Mode::Editor => self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.session.window_prefs.native_frame),
+            Mode::Player => true,
+        };
+        let sel = if mode == crate::window_mode::WindowMode::Exclusive {
+            match self.mode {
+                Mode::Editor => self
+                    .editor
+                    .as_ref()
+                    .and_then(|e| e.session.window_prefs.video_mode),
+                Mode::Player => self.player_cfg.video_mode,
+            }
+        } else {
+            None
+        };
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if matches!(
+            mode,
+            crate::window_mode::WindowMode::Fullscreen | crate::window_mode::WindowMode::Exclusive
+        ) && !matches!(
+            self.window_mode,
+            crate::window_mode::WindowMode::Fullscreen | crate::window_mode::WindowMode::Exclusive
+        ) {
+            self.saved_window_size = Some(window.inner_size());
+        }
+        let actual = crate::window_mode::apply_window_mode(
+            window,
+            mode,
+            sel,
+            decorated,
+            self.saved_window_size,
+        );
+        self.window_mode = actual;
+        if sel.is_some() {
+            match self.mode {
+                Mode::Editor => {
+                    if let Some(e) = &mut self.editor {
+                        e.session.window_prefs.video_mode = sel;
+                    }
+                }
+                Mode::Player => self.player_cfg.video_mode = sel,
+            }
+        }
+        // Фактический режим (эксклюзивный мог откатиться на borderless)
+        // зеркалим в рабочую копию — иначе дифф в frame() будет дёргать
+        // повторное применение каждый кадр.
+        match self.mode {
+            Mode::Editor => {
+                if let Some(e) = &mut self.editor {
+                    e.session.window_prefs.mode = actual;
+                }
+            }
+            Mode::Player => self.player_cfg.mode = Some(actual),
+        }
+    }
+
+    /// Alt+Enter: оконные режимы → полный экран (borderless), полный
+    /// экран → обратно в окно. Рабочие копии: player_cfg у плеера
+    /// (на диск — persist_player_window_mode при выходе), у редактора
+    /// session.window_prefs (sync_settings при выходе).
+    fn toggle_window_mode(&mut self) {
+        let mode = crate::window_mode::toggled(self.window_mode);
+        self.set_window_mode(mode);
+    }
+
     /// Консервация настроек редактора при закрытии: собираем текущее
     /// состояние UI/вьюпорта/окна плюс избранное браузера в EditorSettings
     /// и пишем файл. Периодического тика нет (ракурсы между сценами
@@ -531,7 +671,9 @@ impl App {
         current.hotkeys = editor.session.hotkey_rebinds.clone();
         // Окно: в максимизации размер/позиция не обновляются — храним
         // нормальное (восстановленное) состояние; минимизация — не трогаем.
-        if window.is_minimized() != Some(true) {
+        // В полном экране inner_size — геометрия монитора: снимать нельзя,
+        // иначе «окно» после выхода из fullscreen станет размером с экран.
+        if window.fullscreen().is_none() && window.is_minimized() != Some(true) {
             if window.is_maximized() {
                 current.window.maximized = true;
             } else {
@@ -541,9 +683,12 @@ impl App {
                 current.window.pos = window.inner_position().ok().map(|p| [p.x, p.y]);
             }
         }
-        // Рамка окна ОС — из сессии: её правит окно «Настройки» (применяется
-        // при пересоздании окна), а геометрия выше — от живого окна.
+        // Рамка/режим окна ОС — из сессии: их правит окно «Настройки»
+        // (рамка применяется при пересоздании окна, режим — мгновенно),
+        // а геометрия выше — от живого окна.
         current.window.native_frame = editor.session.window_prefs.native_frame;
+        current.window.mode = editor.session.window_prefs.mode;
+        current.window.video_mode = editor.session.window_prefs.video_mode;
         // Запись безусловно: прогон один, за сессию напрямую мутации
         // (закладки) тоже должны попасть в файл.
         self.settings = current;
@@ -817,6 +962,20 @@ impl App {
                     max_fps: output.2,
                 });
                 self.sent_render_settings = Some(output);
+            }
+        }
+
+        // Режим окна: рабочая копия редактора — session.window_prefs
+        // (правит секция «Окно» окна «Настройки»), у плеера — self.window_mode
+        // (Alt+Enter). Расхождение — применяем к живому окну (рельс и для
+        // UI, и для хоткея: единая точка исполнения миграций режима).
+        let session_mode = self
+            .editor
+            .as_ref()
+            .map(|e| e.session.window_prefs.mode);
+        if let Some(m) = session_mode {
+            if m != self.window_mode {
+                self.set_window_mode(m);
             }
         }
 
@@ -1230,28 +1389,73 @@ impl ApplicationHandler for App {
 
         // Геометрия окна (этап 27): физический размер/позиция из настроек,
         // при первом запуске — дефолт 1280×720 и позиция на усмотрение ОС.
-        // Плеер (Б5): fullscreen из player.cfg или базовое разрешение окна.
+        // Плеер (Б5): режим из player.cfg (окно/без рамки/полный экран/
+        // эксклюзивный) или базовое разрешение окна.
         let win_size = self.settings.window.size;
         let mut attrs = Window::default_attributes()
             .with_title(self.title_string(false))
             .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]))
             .with_window_icon(window_icon());
-        if self.mode == Mode::Player {
-            attrs = if self.player_cfg.fullscreen {
-                attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
-            } else {
-                attrs.with_inner_size(winit::dpi::PhysicalSize::new(
-                    self.player_cfg.width.max(640),
-                    self.player_cfg.height.max(480),
-                ))
-            };
-        }
+        // Рамлесс-режимы (borderless/эксклюзивный тоже без рамки — она
+        // скрывается полным экраном, декорации снимаем сразу).
+        let borderless = match self.window_mode {
+            crate::window_mode::WindowMode::Windowed => false,
+            crate::window_mode::WindowMode::Borderless => true,
+            crate::window_mode::WindowMode::Fullscreen => {
+                attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                false
+            }
+            crate::window_mode::WindowMode::Exclusive => {
+                // Видеорежим монитора подбираем по сохранённому выбору;
+                // нет совпадения — apply_window_mode откатит на borderless
+                // после создания окна (там есть живый current_monitor).
+                let sel = if self.mode == Mode::Player {
+                    self.player_cfg.video_mode
+                } else {
+                    self.settings.window.video_mode
+                };
+                let picked = event_loop
+                    .primary_monitor()
+                    .or_else(|| event_loop.available_monitors().next())
+                    .and_then(|m| crate::window_mode::pick_video_mode(m.video_modes(), sel));
+                match picked {
+                    Some(vm) => {
+                        attrs =
+                            attrs.with_fullscreen(Some(winit::window::Fullscreen::Exclusive(vm)));
+                    }
+                    None => {
+                        log::warn!("эксклюзивный режим: видеорежим {sel:?} не найден — borderless");
+                        attrs =
+                            attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                        self.window_mode = crate::window_mode::WindowMode::Fullscreen;
+                    }
+                }
+                false
+            }
+        };
         // Кастомный кэпшен (рамлесс + строка заголовка в ленте):
         // рамку и кнопки ОС рисует egui; native_frame в YAML — откат.
         // Нативная рамка для плеера принудительно: игровое окно без
         // кастомного кэпшена и грипсов редактора.
-        if self.mode == Mode::Editor && !self.settings.window.native_frame {
+        let undecorated = if self.mode == Mode::Editor {
+            borderless || !self.settings.window.native_frame
+        } else {
+            borderless
+        };
+        if undecorated {
             attrs = attrs.with_decorations(false);
+        }
+        // Оконный плеер берёт базовое разрешение из player.cfg.
+        if self.mode == Mode::Player
+            && matches!(
+                self.window_mode,
+                crate::window_mode::WindowMode::Windowed | crate::window_mode::WindowMode::Borderless
+            )
+        {
+            attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(
+                self.player_cfg.width.max(640),
+                self.player_cfg.height.max(480),
+            ));
         }
         if let Some([x, y]) = self.settings.window.pos {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
@@ -1267,9 +1471,25 @@ impl ApplicationHandler for App {
         // Рамлесс без тени выглядит парящей плашкой: DWM-тень (и
         // скругление углов Win11) для окна без рамки.
         #[cfg(target_os = "windows")]
-        if self.mode == Mode::Editor && !self.settings.window.native_frame {
+        if undecorated {
             use winit::platform::windows::WindowExtWindows as _;
             window.set_undecorated_shadow(true);
+        }
+        // Эксклюзивный старт: атрибут мог не встать — добиваем рантайм-путём
+        // (там же откат на borderless при отсутствии видеорежима).
+        if self.window_mode == crate::window_mode::WindowMode::Exclusive {
+            let sel = if self.mode == Mode::Player {
+                self.player_cfg.video_mode
+            } else {
+                self.settings.window.video_mode
+            };
+            self.window_mode = crate::window_mode::apply_window_mode(
+                &window,
+                crate::window_mode::WindowMode::Exclusive,
+                sel,
+                true,
+                None,
+            );
         }
 
         // Стартовый масштаб кадра (RenderPrefs; дальше — живой, через
@@ -1355,10 +1575,12 @@ impl ApplicationHandler for App {
             // применяются при первом же переключении, новые записи сливаются
             // обратно при закрытии (sync_settings).
             editor.session.scene_camera_views = self.settings.scene_cameras.clone();
-            // Секция окна (рамка ОС) — рабочая копия в сессии для окна
-            // «Настройки»: геометрию на выходе снимает sync_settings с живого
-            // окна, native_frame забирается отсюда.
+            // Секция окна (рамка ОС, режим) — рабочая копия в сессии для
+            // окна «Настройки»: геометрию на выходе снимает sync_settings с
+            // живого окна, native_frame/mode забираются отсюда. Само окно
+            // сеем тоже — рантайм-переключение режима из секции «Окно».
             editor.session.window_prefs = self.settings.window.clone();
+            editor.session.window = Some(Arc::clone(&window));
             // Управление камерой редактора — рабочая копия для окна «Настройки».
             editor.session.editor_cam = self.settings.editor_cam;
             // Ребинды хоткеев — рабочая копия для секции «Горячие клавиши».
@@ -1533,6 +1755,7 @@ impl ApplicationHandler for App {
                 // Финальное сохранение настроек (этап 27): окно ещё живо —
                 // размер/позиция снимаются отсюда, а не из троттлинга.
                 self.player_autosave();
+                self.persist_player_window_mode();
                 self.sync_settings();
                 self.render = None; // Drop отправит Exit и дождётся потока
                 event_loop.exit();
@@ -1555,6 +1778,16 @@ impl ApplicationHandler for App {
                     window.request_redraw();
                 }
             }
+            // Смена DPI (перетаскивание окна между мониторами, смена
+            // масштаба ОС): физический размер может не измениться, но
+            // буфер нужно переконфигурировать под новый scale_factor.
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let (Some(render), Some(window)) = (&self.render, &self.window) {
+                    let size = window.inner_size();
+                    render.send(Job::Resize(size.width, size.height));
+                    window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -1574,6 +1807,7 @@ impl ApplicationHandler for App {
                     && key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
                 {
                     self.player_autosave();
+                    self.persist_player_window_mode();
                     self.render = None; // Drop отправит Exit и дождётся потока
                     event_loop.exit();
                     return;
@@ -2095,6 +2329,29 @@ mod tests {
         .unwrap();
         assert!(cfg.autosave_on_exit);
         assert!(cfg.continue_last_save);
+    }
+
+    /// Режимы окна: старые player.cfg (legacy fullscreen) читаются в
+    /// WindowMode, новое поле mode приоритетнее.
+    #[test]
+    fn player_cfg_window_mode_legacy_and_new() {
+        use crate::window_mode::WindowMode;
+        // Старый конфиг: fullscreen=true → borderless Fullscreen.
+        let cfg: PlayerCfg = serde_yaml_ng::from_str("fullscreen: true\n").unwrap();
+        assert_eq!(cfg.mode, None);
+        assert_eq!(cfg.effective_mode(), WindowMode::Fullscreen);
+        let cfg: PlayerCfg = serde_yaml_ng::from_str("fullscreen: false\n").unwrap();
+        assert_eq!(cfg.effective_mode(), WindowMode::Windowed);
+        // Новый конфиг: mode приоритетнее legacy-флага.
+        let cfg: PlayerCfg =
+            serde_yaml_ng::from_str("fullscreen: false\nmode: exclusive\n").unwrap();
+        assert_eq!(cfg.effective_mode(), WindowMode::Exclusive);
+        // Сериализация: mode пишется, legacy fullscreen — нет.
+        let mut cfg = PlayerCfg::default();
+        cfg.mode = Some(WindowMode::Borderless);
+        let text = serde_yaml_ng::to_string(&cfg).unwrap();
+        assert!(text.contains("mode:"), "{text}");
+        assert!(!text.contains("fullscreen"), "{text}");
     }
 
     /// Б5: вшитая иконка окна декодируется (в репозитории лежит рабочий
