@@ -114,7 +114,7 @@ nodes:
       transmission: 0.0
       ior: 1.5
       material:
-        uid: 1751000000000000020
+        uid: 7093476681123036323
         path: materials/custom_lambert.gmat
 - id: 4
   name: Custom Lambert зелёная (солнце)

@@ -1,0 +1,226 @@
+version: 2
+name: main_menu
+# Главное меню (каркас «как в Сталкере»), живёт на камере меню-сцены.
+# Порты событийных нод: 0 — exec «далее», payload с 1.
+nodes:
+- id: 1
+  pos: [0.0, 0.0]
+  kind: on-start
+- id: 2
+  pos: [220.0, 0.0]
+  kind: constant-bool
+  params:
+    value: false
+- id: 3
+  pos: [440.0, 0.0]
+  kind: ui-cursor-captured
+- id: 4
+  pos: [660.0, 0.0]
+  kind: ui-set-dropdown-options
+  params:
+    path: save_list
+- id: 5
+  pos: [0.0, 160.0]
+  kind: on-ui-click
+  params:
+    element: btn_new
+- id: 6
+  pos: [220.0, 300.0]
+  kind: constant-scalar
+  params:
+    value: 0.6
+- id: 7
+  pos: [440.0, 160.0]
+  kind: load-scene
+  params:
+    scene: scenes/test_play.ges
+- id: 8
+  pos: [0.0, 320.0]
+  kind: on-ui-click
+  params:
+    element: btn_load
+- id: 9
+  pos: [220.0, 460.0]
+  kind: constant-bool
+  params:
+    value: true
+- id: 10
+  pos: [440.0, 320.0]
+  kind: ui-set-visible
+  params:
+    path: load_panel.visible
+- id: 11
+  pos: [660.0, 320.0]
+  kind: ui-set-dropdown-options
+  params:
+    path: save_list
+- id: 12
+  pos: [0.0, 480.0]
+  kind: on-ui-click
+  params:
+    element: btn_options
+- id: 13
+  pos: [440.0, 480.0]
+  kind: ui-set-visible
+  params:
+    path: options_panel.visible
+- id: 14
+  pos: [0.0, 640.0]
+  kind: on-ui-click
+  params:
+    element: btn_quit
+- id: 15
+  pos: [440.0, 640.0]
+  kind: quit-app
+- id: 16
+  pos: [0.0, 800.0]
+  kind: on-ui-click
+  params:
+    element: load_back
+- id: 17
+  pos: [220.0, 940.0]
+  kind: constant-bool
+  params:
+    value: false
+- id: 18
+  pos: [440.0, 800.0]
+  kind: ui-set-visible
+  params:
+    path: load_panel.visible
+- id: 19
+  pos: [0.0, 960.0]
+  kind: on-ui-click
+  params:
+    element: opt_back
+- id: 20
+  pos: [220.0, 1100.0]
+  kind: constant-bool
+  params:
+    value: false
+- id: 21
+  pos: [440.0, 960.0]
+  kind: ui-set-visible
+  params:
+    path: options_panel.visible
+- id: 22
+  pos: [880.0, 160.0]
+  kind: on-ui-change
+  params:
+    element: save_list
+- id: 23
+  pos: [1100.0, 220.0]
+  kind: list-saves
+- id: 24
+  pos: [1320.0, 160.0]
+  kind: load-game
+  params:
+    slot: ''
+- id: 25
+  pos: [880.0, 480.0]
+  kind: on-ui-change
+  params:
+    element: master_vol
+- id: 26
+  pos: [1100.0, 480.0]
+  kind: ui-set-text
+  params:
+    path: master_val.text.value
+- id: 27
+  pos: [880.0, 640.0]
+  kind: on-ui-change
+  params:
+    element: music_vol
+- id: 28
+  pos: [1100.0, 640.0]
+  kind: ui-set-text
+  params:
+    path: music_val.text.value
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 18
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 18
+  to_port: 1
+- from_node: 19
+  from_port: 0
+  to_node: 21
+  to_port: 0
+- from_node: 20
+  from_port: 0
+  to_node: 21
+  to_port: 1
+- from_node: 22
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 22
+  from_port: 2
+  to_node: 23
+  to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 24
+  to_port: 1
+- from_node: 25
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 25
+  from_port: 1
+  to_node: 26
+  to_port: 1
+- from_node: 27
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 27
+  from_port: 1
+  to_node: 28
+  to_port: 1

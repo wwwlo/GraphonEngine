@@ -2,7 +2,9 @@ version: 2
 kind: surface
 name: Новый материал
 params:
-- name: param1
+- name: mult
+  default: 1.0
+- name: power
   default: 1.0
   range:
   - 0.5
@@ -10,9 +12,11 @@ params:
 nodes:
 - id: 1
   pos:
-  - 420.28397
-  - 103.78011
+  - 568.0711
+  - 107.885284
   kind: surface-output
+  defaults:
+    custom_lighting: '0.0'
 - id: 3
   pos:
   - -367.56943
@@ -23,8 +27,8 @@ nodes:
   aniso: none
 - id: 5
   pos:
-  - -182.33055
-  - -20.393812
+  - -78.81019
+  - -51.987667
   kind: constant-texture
   path: assets/Grass/Grass_export_Color.png
   clamp: false
@@ -33,11 +37,11 @@ nodes:
   - 110.202324
   - 363.31903
   kind: param-scalar
-  name: param1
+  name: power
 - id: 7
   pos:
-  - 338.8821
-  - 308.98798
+  - 294.44424
+  - 245.71841
   kind: power
 - id: 9
   pos:
@@ -58,11 +62,26 @@ nodes:
     filter: linear
     wrap: repeat
     aniso: none
+- id: 11
+  pos:
+  - 398.90857
+  - -41.44919
+  kind: multiply
+- id: 12
+  pos:
+  - 232.52536
+  - 98.59394
+  kind: param-scalar
+  name: mult
 edges:
 - from_node: 5
   from_port: 0
   to_node: 1
   to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 1
+  to_port: 3
 - from_node: 10
   from_port: 0
   to_node: 1
@@ -87,6 +106,13 @@ edges:
   from_port: 1
   to_node: 9
   to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 11
+  to_port: 1
 render_state:
   cull: back
-  zwrite: false

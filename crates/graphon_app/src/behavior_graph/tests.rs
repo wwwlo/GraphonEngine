@@ -6937,6 +6937,133 @@ elements:
     );
 }
 
+/// Каркас «меню как в Сталкере» (11-20): три ассета из дерева читаются
+/// и компилируются — .gui (UiDocument), .geb (полный реестр app),
+/// .ges (камера несёт канвас и граф).
+#[test]
+fn main_menu_skeleton_assets_load_and_compile() {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+
+    let gui_src = std::fs::read_to_string(assets.join("ui/main_menu.gui")).unwrap();
+    let doc: graphon_ui::UiDocument = serde_yaml_ng::from_str(&gui_src).unwrap();
+    for el in [
+        "dim", "menu", "btn_new", "btn_load", "btn_options", "btn_quit",
+        "load_panel", "save_list", "load_back", "options_panel", "master_vol",
+        "music_vol", "opt_back",
+    ] {
+        assert!(doc.find(el).is_some(), "элемент «{el}» есть в main_menu.gui");
+    }
+
+    let geb_src = std::fs::read_to_string(assets.join("behaviors/main_menu.geb")).unwrap();
+    let g = BehaviorGraph::from_geb_str(&geb_src).unwrap();
+    g.compile(&bg_registry())
+        .unwrap_or_else(|e| panic!("main_menu.geb компилируется: {e}"));
+
+    let ges_src = std::fs::read_to_string(assets.join("scenes/main_menu.ges")).unwrap();
+    let ges: crate::scene::GesDocument = serde_yaml_ng::from_str(&ges_src).unwrap();
+    let cam = ges
+        .nodes
+        .iter()
+        .find(|n| n.camera.is_some())
+        .expect("камера меню есть");
+    assert!(
+        cam.canvas.as_ref().is_some_and(|c| c.doc.path == "ui/main_menu.gui"),
+        "у камеры канвас main_menu.gui"
+    );
+    assert!(
+        cam.behavior_graph
+            .iter()
+            .any(|r| r.path == "behaviors/main_menu.geb"),
+        "у камеры граф main_menu.geb"
+    );
+}
+
+/// «UI: при клике» — фильтр по элементу для EV_UI_CLICK (generic
+/// «При событии» payload UI-шины не читает). Клик по своей кнопке
+/// срабатывает, по чужой — нет; «значение»/«путь» — из payload.
+#[test]
+fn on_ui_click_filters_element_and_exposes_payload() {
+    let gui = r#"
+version: 1
+elements:
+  - name: btn_a
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 120, 30] }
+    components:
+      - button: { text: "А" }
+  - name: btn_b
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 40, 120, 70] }
+    components:
+      - button: { text: "Б" }
+  - name: out
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 100, 300, 130] }
+    components:
+      - text: { value: "—" }
+"#;
+    let (mut world, obj_id) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/click_menu.gui".into(),
+        order: 0,
+        bindings: Vec::new(),
+    });
+    world.apply_ui_source_str("ui/click_menu.gui", gui).unwrap();
+    world.playing = true;
+
+    let mut g = BehaviorGraph::new("клики меню");
+    g.nodes = vec![
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-ui-click".into(),
+            params: std::collections::BTreeMap::from([(
+                "element".to_string(),
+                BgParamValue::Str("btn_a".to_string()),
+            )]),
+        },
+        BgNode {
+            id: 2,
+            pos: [160.0, 0.0],
+            kind: "ui-set-text".into(),
+            params: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                BgParamValue::Str("out.text.value".to_string()),
+            )]),
+        },
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(1, 1, 2, 1)];
+    attach_graph(&mut world, obj_id, &g);
+
+    // Клик по btn_b — фильтр не пропускает.
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_move(10.0, 55.0);
+        rt.on_mouse_button(0, true, 10.0, 55.0);
+        rt.on_mouse_button(0, false, 10.0, 55.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    let read = |world: &World| -> String {
+        let ui = world.ui.borrow();
+        let rt = ui.as_ref().unwrap();
+        match rt.get_property(&format!("#{obj_id}/out.text.value")) {
+            Ok(graphon_ui::UiValue::Str(v)) => v,
+            other => panic!("out: {other:?}"),
+        }
+    };
+    assert_eq!(read(&world), "—", "чужая кнопка не срабатывает");
+
+    // Клик по btn_a — сработал, «значение» из payload (подпись кнопки).
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.on_mouse_move(10.0, 15.0);
+        rt.on_mouse_button(0, true, 10.0, 15.0);
+        rt.on_mouse_button(0, false, 10.0, 15.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(read(&world), "А", "клик по своей кнопке → payload «значение»");
+}
+
 /// ui-set-cursor / ui-cursor-captured пишут one-shot запросы мира
 /// (CursorManager и захват дёргает main в конце кадра — здесь проверяем
 /// только постановку запросов графом).

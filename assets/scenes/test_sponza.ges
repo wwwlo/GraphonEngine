@@ -252,7 +252,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -318,7 +318,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -384,7 +384,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -494,7 +494,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -538,7 +538,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -582,7 +582,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -626,7 +626,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -670,7 +670,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -714,7 +714,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -758,7 +758,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -802,7 +802,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -846,7 +846,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -890,7 +890,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -934,7 +934,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -1198,7 +1198,7 @@ nodes:
           uid: 13974943732787720556
           path: textures/Sponza/texture_16.png
         texture_normal:
-          uid: 2396901752713748796
+          uid: 4848793750255731586
           path: textures/Sponza/texture_15_normal.png
         texture_mr:
           uid: 151771795381592217
@@ -1322,7 +1322,7 @@ nodes:
         transmission: 0.16
         ior: 1.5
         texture:
-          uid: 7673665749961737629
+          uid: 8224513137567817094
           path: textures/Sponza/texture_40.png
         texture_normal:
           uid: 4758552476697715612
@@ -1388,7 +1388,7 @@ nodes:
         transmission: 0.16
         ior: 1.5
         texture:
-          uid: 7673665749961737629
+          uid: 8224513137567817094
           path: textures/Sponza/texture_40.png
         texture_normal:
           uid: 4758552476697715612
@@ -1433,7 +1433,7 @@ nodes:
         transmission: 0.163
         ior: 1.5
         texture:
-          uid: 7673665749961737629
+          uid: 8224513137567817094
           path: textures/Sponza/texture_40.png
         texture_normal:
           uid: 4758552476697715612

@@ -155,7 +155,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
         material:
-          uid: 7245154037536603690
+          uid: 13486449104320697988
           path: materials/bark_test.gmat
     - index: 1
       name: tree_leaves
@@ -171,7 +171,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
         material:
-          uid: 9316529876982170737
+          uid: 7954370364463058618
           path: materials/leaves_foliage.gmat
     lod_override: 0
 - id: 9367870538264400709

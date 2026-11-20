@@ -651,7 +651,7 @@ nodes:
     body: kinematic
     collider: box
   behavior_graph:
-    uid: 16234739549648637470
+    uid: 14528874028281639191
     path: behaviors/pingpong.geb
   script_params:
     distance: 3.5
@@ -700,7 +700,7 @@ nodes:
     body: kinematic
     collider: box
   behavior_graph:
-    uid: 1028004366331276071
+    uid: 2566671814391621466
     path: behaviors/rotate.geb
 - id: 32
   name: Мишень
@@ -789,7 +789,7 @@ nodes:
     collider: capsule
     mass: 0.01
   behavior_graph:
-    uid: 7580677808611499985
+    uid: 14818318930590016259
     path: behaviors/fps_controller.geb
   children:
   - id: 101
@@ -822,5 +822,5 @@ nodes:
     speed: 6.0
     sensitivity: 2.2
   behavior_graph:
-    uid: 13713509960471943668
+    uid: 3608989433454355770
     path: behaviors/follow_player.geb

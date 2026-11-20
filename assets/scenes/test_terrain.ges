@@ -59,12 +59,12 @@ settings:
     - 100.0
     heightmap_height: 43.5
   ssao:
-    enabled: false
+    enabled: true
     radius: 2.0
     intensity: 3.1
     power: 2.2
   sao:
-    enabled: false
+    enabled: true
     radius: 1.9
     bias: 0.09
     intensity: 0.6
@@ -105641,12 +105641,12 @@ nodes:
     - -1.0129855
     - -39.53806
     rot_x: 0.10769887
-    rot_y: 0.011538327
+    rot_y: 0.011538328
     rot_z: 0.21325336
     scale:
     - 1.0
     - 1.0
-    - 0.9999977
+    - 0.9999976
   mesh:
     source:
       path: procedural:cube

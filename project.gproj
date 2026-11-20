@@ -1,6 +1,6 @@
 start_scene:
-  uid: 5854399991041488519
-  path: scenes/anim_smoke.ges
+  uid: 718692264852476536
+  path: scenes/main_menu.ges
 scenes:
 - uid: 5854399991041488519
   path: scenes/anim_smoke.ges

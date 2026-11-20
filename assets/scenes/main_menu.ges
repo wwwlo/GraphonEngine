@@ -1,0 +1,164 @@
+scene:
+  version: 1
+  name: 'Главное меню'
+settings:
+  camera:
+    orbit_radius: 8.0
+    height: 2.2
+    target:
+    - 0.0
+    - 1.2
+    - 0.0
+  sun:
+    dir:
+    - 0.35
+    - 0.55
+    - 0.45
+    color:
+    - 1.0
+    - 0.82
+    - 0.6
+    intensity: 2.5
+  ambient:
+    sky:
+    - 0.03
+    - 0.035
+    - 0.05
+    sky_gain: 1.0
+    ground:
+    - 0.02
+    - 0.018
+    - 0.015
+    ground_gain: 1.0
+  fog:
+    density: 0.045
+    height_falloff: 0.15
+    wind:
+    - 0.4
+    - 0.15
+    noise_scale: 0.08
+    noise_strength: 0.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+nodes:
+- id: 1
+  name: Камера меню
+  kind: camera
+  transform:
+    pos:
+    - 0.0
+    - 2.2
+    - 7.5
+    rot_x: -0.06
+  camera:
+    fov: 55.0
+    near: 0.1
+    far: 120.0
+    active: true
+    speed: 6.0
+    sensitivity: 2.2
+  behavior_graph:
+  - uid: 14521212330411902512
+    path: behaviors/main_menu.geb
+  canvas:
+    doc:
+      uid: 17779462426064490712
+      path: ui/main_menu.gui
+- id: 2
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 30.0
+    - 1.0
+    - 30.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.09
+      - 0.085
+      - 0.08
+      roughness: 0.95
+      metalness: 0.0
+      emissive: 0.0
+- id: 3
+  name: Блок 1
+  kind: mesh
+  transform:
+    pos:
+    - -3.2
+    - 1.0
+    - -2.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.11
+      - 0.1
+      - 0.09
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+- id: 4
+  name: Блок 2
+  kind: mesh
+  transform:
+    pos:
+    - 2.6
+    - 1.6
+    - -4.5
+    rot_y: 0.5
+    scale:
+    - 1.0
+    - 3.2
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.1
+      - 0.095
+      - 0.085
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+- id: 5
+  name: Блок 3
+  kind: mesh
+  transform:
+    pos:
+    - 0.4
+    - 0.5
+    - -1.2
+    rot_y: 0.9
+    scale:
+    - 1.4
+    - 1.0
+    - 1.4
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.12
+      - 0.11
+      - 0.1
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0

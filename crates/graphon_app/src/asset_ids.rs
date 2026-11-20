@@ -150,6 +150,22 @@ pub fn meta_path_of(file: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Атомарная запись .meta (tmp+rename): параллельный читатель (скан сцены
+/// в тестах, watcher/скан живого редактора) обязан видеть либо старое,
+/// либо новое содержимое целиком — половинная запись не парсится, и минт
+/// нового uid рассинхроняет потребителей (батчи 173b751/89f28f5).
+fn write_meta_body(file: &Path, body: &str) -> Option<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let path = meta_path_of(file);
+    let tmp = path.with_extension(format!("meta-tmp{}", SEQ.fetch_add(1, Ordering::Relaxed)));
+    let written = fs::write(&tmp, body).is_ok() && fs::rename(&tmp, &path).is_ok();
+    if !written {
+        let _ = fs::remove_file(&tmp);
+    }
+    written.then_some(())
+}
+
 /// FNV-1a 64: стабильный хэш без зависимостей (DefaultHasher не даёт
 /// гарантии между версиями Rust, а отпечаток переживает перезапуски).
 /// Каноничная реализация — [`graphon_render::hash::fnv1a`]; имя
@@ -345,7 +361,7 @@ pub fn set_material_mode(file: &Path, mode: MaterialMode) -> bool {
 }
 
 fn set_material_mode_impl(file: &Path, mode: Option<MaterialMode>) -> bool {
-    let meta = match read_meta(file) {
+    let meta = match read_meta_stable(file) {
         Some(m) => MetaFile {
             uid: m.uid,
             kind: m.kind,
@@ -366,7 +382,7 @@ fn set_material_mode_impl(file: &Path, mode: Option<MaterialMode>) -> bool {
             material_mode: mode.map(MaterialMode::as_str).map(str::to_string),
         },
         None => MetaFile {
-            uid: new_uid(),
+            uid: salvaged_uid(file).unwrap_or_else(new_uid),
             kind: meta_kind_of(
                 file.file_name()
                     .and_then(|n| n.to_str())
@@ -382,7 +398,7 @@ fn set_material_mode_impl(file: &Path, mode: Option<MaterialMode>) -> bool {
         },
     };
     match serde_yaml_ng::to_string(&meta) {
-        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Ok(body) => write_meta_body(file, &body).is_some(),
         Err(_) => false,
     }
 }
@@ -492,6 +508,35 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
     })
 }
 
+/// uid из сырого текста .meta, когда структурный разбор упал (порча,
+/// миграция формата): uid — ключ, на который ссылаются сцены и .gproj,
+/// минт нового рассинхроняет всех потребителей (батчи 89f28f5/173b751).
+/// None — файла нет, «uid:» в тексте нет или там 0.
+fn salvaged_uid(file: &Path) -> Option<u64> {
+    let text = fs::read_to_string(meta_path_of(file)).ok()?;
+    let line = text.lines().find(|l| l.trim_start().starts_with("uid:"))?;
+    let uid: u64 = line.trim_start()["uid:".len()..].trim().parse().ok()?;
+    (uid != 0).then_some(uid)
+}
+
+/// Прочитать существующую .meta с ретраями: трансиентная блокировка
+/// (параллельный скан/запись, окно tmp+rename, антивирус) не должна
+/// выглядеть как «меты нет» — минт нового uid на живом файле рассинхроняет
+/// потребителей. None — меты нет или она стабильно не читается.
+fn read_meta_stable(file: &Path) -> Option<MetaRecord> {
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        match read_meta(file) {
+            Some(m) => return Some(m),
+            None if meta_path_of(file).exists() => continue,
+            None => return None,
+        }
+    }
+    None
+}
+
 /// Хэш содержимого файла. None — файл не читается.
 fn hash_file(file: &Path) -> Option<u64> {
     let bytes = fs::read(file).ok()?;
@@ -544,8 +589,10 @@ pub fn file_fingerprint(file: &Path) -> Option<u64> {
 /// относительно записанного хэша (внешняя правка), первое индексирование
 /// свежего ассета её не ставит. None — файл не читается.
 pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
-    let existing = read_meta(file);
-    let uid = existing.as_ref().map_or_else(new_uid, |m| m.uid);
+    let existing = read_meta_stable(file);
+    let uid = existing
+        .as_ref()
+        .map_or_else(|| salvaged_uid(file).unwrap_or_else(new_uid), |m| m.uid);
     let (size, mtime) = size_mtime(file)?;
     // Быстрый путь: mtime+size совпали — хэш из записи, файл не читаем.
     let fast_hash = existing
@@ -600,7 +647,7 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
                 .map(str::to_string),
         })
         .ok()?;
-        fs::write(meta_path_of(file), body).ok()?;
+        write_meta_body(file, &body)?;
     }
     Some(MetaRefresh {
         record: MetaRecord {
@@ -665,10 +712,10 @@ fn set_runtime_impl(
     glb_fp: Option<u64>,
     paint_fp: Option<u64>,
 ) -> bool {
-    let existing = read_meta(file);
+    let existing = read_meta_stable(file);
     let mut meta = existing.as_ref().map_or_else(
         || MetaFile {
-            uid: new_uid(),
+            uid: salvaged_uid(file).unwrap_or_else(new_uid),
             kind: meta_kind_of(
                 file.file_name()
                     .and_then(|n| n.to_str())
@@ -738,7 +785,7 @@ fn set_runtime_impl(
         tex: prev.and_then(|m| m.runtime_tex),
     });
     match serde_yaml_ng::to_string(&meta) {
-        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Ok(body) => write_meta_body(file, &body).is_some(),
         Err(_) => false,
     }
 }
@@ -746,7 +793,7 @@ fn set_runtime_impl(
 /// Записать настройки импорта в .meta (этап 18a): read-modify-write,
 /// остальные поля (uid/отпечаток/runtime) переживают. false — не записать.
 pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
-    let meta = match read_meta(file) {
+    let meta = match read_meta_stable(file) {
         Some(m) => MetaFile {
             uid: m.uid,
             kind: m.kind,
@@ -770,7 +817,7 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
                 .map(str::to_string),
         },
         None => MetaFile {
-            uid: new_uid(),
+            uid: salvaged_uid(file).unwrap_or_else(new_uid),
             kind: meta_kind_of(
                 file.file_name()
                     .and_then(|n| n.to_str())
@@ -786,7 +833,7 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
         },
     };
     match serde_yaml_ng::to_string(&meta) {
-        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Ok(body) => write_meta_body(file, &body).is_some(),
         Err(_) => false,
     }
 }
@@ -794,7 +841,7 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
 /// Записать настройки импорта текстуры в .meta (read-modify-write,
 /// остальные поля переживают). false — не записать.
 pub fn set_tex_settings(file: &Path, settings: &TextureSettings) -> bool {
-    let meta = match read_meta(file) {
+    let meta = match read_meta_stable(file) {
         Some(m) => MetaFile {
             uid: m.uid,
             kind: m.kind,
@@ -818,7 +865,7 @@ pub fn set_tex_settings(file: &Path, settings: &TextureSettings) -> bool {
                 .map(str::to_string),
         },
         None => MetaFile {
-            uid: new_uid(),
+            uid: salvaged_uid(file).unwrap_or_else(new_uid),
             kind: meta_kind_of(
                 file.file_name()
                     .and_then(|n| n.to_str())
@@ -834,7 +881,7 @@ pub fn set_tex_settings(file: &Path, settings: &TextureSettings) -> bool {
         },
     };
     match serde_yaml_ng::to_string(&meta) {
-        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Ok(body) => write_meta_body(file, &body).is_some(),
         Err(_) => false,
     }
 }
@@ -843,10 +890,10 @@ pub fn set_tex_settings(file: &Path, settings: &TextureSettings) -> bool {
 /// хэш source, отпечаток настроек и версия конвертера. Слои мешей
 /// (.gem/.glb) и остальные поля переживают.
 pub fn set_tex_runtime(file: &Path, hash: u64, settings_fp: u64, version: u64) -> bool {
-    let existing = read_meta(file);
+    let existing = read_meta_stable(file);
     let mut meta = existing.as_ref().map_or_else(
         || MetaFile {
-            uid: new_uid(),
+            uid: salvaged_uid(file).unwrap_or_else(new_uid),
             kind: meta_kind_of(
                 file.file_name()
                     .and_then(|n| n.to_str())
@@ -893,7 +940,7 @@ pub fn set_tex_runtime(file: &Path, hash: u64, settings_fp: u64, version: u64) -
         tex: Some(version),
     });
     match serde_yaml_ng::to_string(&meta) {
-        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Ok(body) => write_meta_body(file, &body).is_some(),
         Err(_) => false,
     }
 }
@@ -1125,6 +1172,31 @@ mod tests {
         // Второй скан стабилен: те же uid (читаются из записанных .meta).
         let reg2 = AssetRegistry::scan(&t.0);
         assert_eq!(reg2.uid_of("meshes/crate.glb"), Some(glb_uid));
+    }
+
+    /// Битая .meta (структурный разбор падает, «uid:» в тексте читается):
+    /// перегенерация сохраняет старый uid вместо минта нового — на uid
+    /// ссылаются сцены и .gproj, минт рассинхроняет всех потребителей.
+    #[test]
+    fn broken_meta_keeps_uid_from_raw_text() {
+        let t = TempDir::new("salvage");
+        std::fs::create_dir_all(t.0.join("meshes")).unwrap();
+        let file = t.0.join("meshes/crate.glb");
+        std::fs::write(&file, b"x").unwrap();
+        let old_uid: u64 = 12_375_831_310_596_043_364;
+        std::fs::write(
+            meta_path_of(&file),
+            format!("uid: {old_uid}\nkind: [unclosed\n  hash: oops"),
+        )
+        .unwrap();
+        assert!(read_meta(&file).is_none(), "структурный разбор упал");
+
+        let rec = refresh_meta(&file, MetaKind::Mesh).expect("refresh");
+        assert_eq!(rec.record.uid, old_uid, "uid восстановлен из текста");
+        // Мета снова валидна, uid тот же — второй refresh не меняет его.
+        assert_eq!(read_meta(&file).expect("мета валидна").uid, old_uid);
+        let again = refresh_meta(&file, MetaKind::Mesh).expect("refresh 2");
+        assert_eq!(again.record.uid, old_uid);
     }
 
     /// new_uid: тысяча вызовов — тысяча разных значений, нуля не бывает.

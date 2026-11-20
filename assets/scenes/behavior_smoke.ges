@@ -123,7 +123,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
   behavior_graph:
-    uid: 1028004366331276071
+    uid: 2566671814391621466
     path: behaviors/rotate.geb
   script_params:
     speed:
@@ -168,7 +168,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
   behavior_graph:
-    uid: 16234739549648637470
+    uid: 14528874028281639191
     path: behaviors/pingpong.geb
   script_params:
     distance: 2.0
@@ -215,7 +215,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
   behavior_graph:
-    uid: 5313538334626675796
+    uid: 1841404315420247031
     path: behaviors/demo.geb
 - id: 100
   name: Игровая

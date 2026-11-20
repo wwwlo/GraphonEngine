@@ -403,7 +403,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
   behavior_graph:
-  - uid: 11522015425323062968
+  - uid: 8921719575150616761
     path: behaviors/hopper.geb
   children:
   - id: 23
@@ -742,7 +742,7 @@ nodes:
       - 1.0
     color_over_lifetime:
       asset:
-        uid: 6692345339509882376
+        uid: 17862627696664627353
         path: curves/Костёр_color_over_lifetime.gecv
     gravity:
     - 0.0

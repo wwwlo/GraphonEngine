@@ -8,7 +8,7 @@
 use graphon_behavior::{
     data_in, data_out, exec_port, BgEvent, BgFrame, BgNode, BgNodeCategory, BgNodeDef,
     BgParamDefault, BgParamSpec, BgParamType, BgPort, BgRuntime, BgType, BgValue, EvalCx, ExecCx,
-    EV_UI_CHANGE,
+    EV_UI_CHANGE, EV_UI_CLICK,
 };
 
 pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
@@ -26,6 +26,7 @@ pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
         std::sync::Arc::new(UiSetCursor),
         std::sync::Arc::new(UiCursorCaptured),
         std::sync::Arc::new(OnUiChange),
+        std::sync::Arc::new(OnUiClick),
     ]
 }
 
@@ -552,6 +553,81 @@ impl BgNodeDef for OnUiChange {
         Some(match port {
             1 => BgValue::Str(d.str_of("value").to_string()),
             2 => BgValue::F32(d.f32_of("index")),
+            _ => BgValue::Str(d.str_of("path").to_string()),
+        })
+    }
+}
+
+/// Клик по элементу канваса (меню: кнопки-экраны). Generic «При событии»
+/// фильтра по элементу не имеет (payload-пины читают фиксированные
+/// ключи «f32»/«flag»/…, а UI-шина кладёт «value»/«path») — эта нода
+/// закрывает сценарий «клик по конкретной кнопке → действие».
+pub struct OnUiClick;
+
+const ON_UI_CLICK_OUT: &[BgPort] = &[
+    exec_port("далее"),
+    data_out("значение", BgType::Str),
+    data_out("путь", BgType::Str),
+];
+
+impl BgNodeDef for OnUiClick {
+    fn kind_id(&self) -> &'static str {
+        "on-ui-click"
+    }
+    fn title(&self) -> &'static str {
+        "UI: при клике"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &BgFrame,
+        _self_id: u64,
+        rt: &mut BgRuntime,
+    ) -> bool {
+        let element = node.param_str("element");
+        for ev in frame.events {
+            if ev.name != EV_UI_CLICK {
+                continue;
+            }
+            // Путь в data — имя элемента без префикса канваса (как в
+            // «UI: при изменении»).
+            if !element.is_empty() && element != ev.str_of("path") {
+                continue;
+            }
+            rt.payload_set(node.id, ev.clone());
+            return true;
+        }
+        false
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        ON_UI_CLICK_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "element",
+            BgParamType::Str,
+            BgParamDefault::Str(""),
+        )
+        .with_label("элемент")
+        .with_hint("имя виджета (пусто — любой)")];
+        P
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        // Порт 0 — exec «далее» (data-значения не имеет).
+        let Some(d) = cx.payload::<BgEvent>() else {
+            return Some(BgValue::Str(String::new()));
+        };
+        Some(match port {
+            1 => BgValue::Str(d.str_of("value").to_string()),
             _ => BgValue::Str(d.str_of("path").to_string()),
         })
     }
