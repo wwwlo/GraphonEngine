@@ -1695,6 +1695,9 @@ impl World {
         self.bg_sounds.clear();
         self.play_sound_requests.clear();
         self.pad_rumble_requests.clear();
+        // Фейд смены сцены (11-20): недошедший до свопа — гасим (квад
+        // снимет rebuild_ui ниже; поле чистим здесь).
+        self.scene_fade = None;
         // Игровой UI (Этап 4): рантайм пересобирается из ui_src — мутации
         // нод ui-set-* за сессию Play сброшены, документы дизайнера из
         // ui_src не тронуты (правки «Интерфейса» переживают стоп, как и
@@ -1712,6 +1715,24 @@ impl World {
             return;
         }
         self.play_time_s += dt;
+        // Фейд смены сцены (11-20): тикаем ДО графов — на чёрной точке
+        // Out ставим scene_load_request, тот же тик его дренирует (своп
+        // под полным чёрным), фаза In проявляет уже новую сцену. Мир
+        // между запросом и свопом живёт как обычно (как в SoC).
+        if let Some(f) = self.scene_fade.as_mut() {
+            f.t += dt;
+            match f.phase {
+                crate::world::SceneFadePhase::Out if f.t >= f.out_dur => {
+                    self.scene_load_request = Some(f.rel.clone());
+                    f.phase = crate::world::SceneFadePhase::In;
+                    f.t = 0.0;
+                }
+                crate::world::SceneFadePhase::In if f.t >= f.in_dur => {
+                    self.scene_fade = None;
+                }
+                _ => {}
+            }
+        }
         let entities: Vec<u64> = self.play_bg.iter().map(|p| p.entity).collect();
         // Шина кадра: события (коллизии прошлого кадра) читают все сущности;
         // опубликованные ВО ВРЕМЯ тика (SendEvent/урон/смерть) добавляются в
@@ -1873,6 +1894,38 @@ impl World {
         // вышесказанное новой сценой; apply_save уже отработал на старой).
         if let Some(rel) = std::mem::take(&mut self.scene_load_request) {
             self.load_play_scene(&rel);
+        }
+        // Фейд (11-20): альфа чёрного квада в UI-рантайм. После свопа
+        // рантайм пересобран (rebuild_ui в load_play_scene) — set_fade
+        // применится уже к новому.
+        let fade_a = self.scene_fade.as_ref().map(|f| f.alpha()).unwrap_or(0.0);
+        if fade_a > 0.0 {
+            // Сцена без UI: синтетический пустой рантайм только под квад
+            // фейда. Инвариант: rebuild_ui пустой мега-док ВСЕГДА гасит в
+            // None — пустой doc бывает только у нашего синтетического.
+            if self.ui.borrow().is_none() {
+                *self.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(
+                    graphon_ui::UiDocument {
+                        version: 1,
+                        elements: Vec::new(),
+                        animations: Vec::new(),
+                    },
+                    graphon_ui::CosmicFonts::new(),
+                ));
+            }
+            if let Some(rt) = self.ui.borrow_mut().as_mut() {
+                rt.set_fade([0.0, 0.0, 0.0, fade_a]);
+            }
+        } else if self.scene_fade.is_none() {
+            // Финал фейда: квад погашен — синтетический рантайм убрать
+            // (иначе пустой UI повиснет над сценой без интерфейса).
+            let synthetic =
+                self.ui.borrow().as_ref().is_some_and(|rt| rt.doc().elements.is_empty());
+            if synthetic {
+                *self.ui.borrow_mut() = None;
+            } else if let Some(rt) = self.ui.borrow_mut().as_mut() {
+                rt.set_fade([0.0; 4]);
+            }
         }
     }
 

@@ -1026,7 +1026,8 @@ impl BgNodeDef for ListSaves {
 /// другой сценой; хост применяет в конце тика — замена контента и заново
 /// старт Play, «далее» исполняется ещё на СТАРОМ состоянии (как у
 /// «Загрузить игру»). rel-путь .ges от assets/ — сборщик кладёт сцену в
-/// билд через ссылки .geb (RefsIndex).
+/// билд через ссылки .geb (RefsIndex). Пин «фейд, с» >0 — хост темнит
+/// экран, свопает на чёрной точке и проявляет новую сцену (11-20).
 pub struct LoadScene;
 
 impl BgNodeDef for LoadScene {
@@ -1040,7 +1041,11 @@ impl BgNodeDef for LoadScene {
         BgNodeCategory::Actions
     }
     fn inputs(&self) -> &'static [BgPort] {
-        ONE_IN
+        const IN: &[BgPort] = &[
+            exec_port("пуск"),
+            data_in("фейд, с", BgValue::F32(0.0)),
+        ];
+        IN
     }
     fn outputs(&self) -> &'static [BgPort] {
         NEXT_OUT
@@ -1056,7 +1061,10 @@ impl BgNodeDef for LoadScene {
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
-        cx.host.load_scene_request(node.param_str("scene"));
+        // Фейд (11-20): >0 — затемнение → своп на чёрной точке →
+        // проявление за столько же; 0/не подключён — прежнее мгновенное.
+        let fade_s = cx.eval_in_f32(1).max(0.0);
+        cx.host.load_scene_request(node.param_str("scene"), fade_s);
         cx.next();
     }
 }

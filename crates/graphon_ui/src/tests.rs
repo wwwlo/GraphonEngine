@@ -2905,3 +2905,52 @@ elements:
         UiValue::Str("ui/btn_h.png".into())
     );
 }
+
+/// Фейд смены сцены (11-20): set_fade — полноэкранный квад ПОВЕРХ всего
+/// (вкл. тултип), альфа 1.0 зажата до 0.998 (opaque-first батчера иначе
+/// ушла бы под интерфейс), повторное то же значение — не dirty.
+#[test]
+fn fade_quad_covers_viewport_topmost() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0, 0], anchor_max: [0, 0], offsets: [10, 10, 110, 60] }
+    components:
+      - button: { text: "Ok" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let n = rt.bake().verts.len();
+    assert!(n > 0);
+    // Квад появляется, полный экран (vp), цвет как задан, хвост квадов.
+    rt.set_fade([0.0, 0.0, 0.0, 0.5]);
+    let frame = rt.bake();
+    assert_eq!(frame.verts.len(), n + 4, "один квад фейда");
+    for v in &frame.verts[n..] {
+        assert_eq!(v.color, [0.0, 0.0, 0.0, 0.5], "цвет фейд-квада");
+    }
+    let xs: std::collections::BTreeSet<i32> =
+        frame.verts[n..].iter().map(|v| v.pos[0] as i32).collect();
+    let ys: std::collections::BTreeSet<i32> =
+        frame.verts[n..].iter().map(|v| v.pos[1] as i32).collect();
+    assert_eq!(xs.len(), 2, "квад на весь vp по x");
+    assert_eq!(ys.len(), 2, "квад на весь vp по y");
+    // Порог opaque: 1.0 зажимается до 0.998, иначе батчер уведёт квад
+    // в opaque-группу (рисуется ПЕРВЫМ — под интерфейсом).
+    rt.set_fade([0.0, 0.0, 0.0, 1.0]);
+    let frame = rt.bake();
+    assert_eq!(frame.verts[n..][0].color[3], 0.998, "чёрная точка не opaque");
+    // Гашение: [0;4] — квад пропадает.
+    rt.set_fade([0.0; 4]);
+    assert_eq!(rt.bake().verts.len(), n, "альфа 0 — квада нет");
+    // Стабильность: повторное присвоение не дёргает dirty.
+    rt.set_fade([0.0, 0.0, 0.0, 0.4]);
+    let _ = rt.bake();
+    rt.set_fade([0.0, 0.0, 0.0, 0.4]);
+    assert!(!rt.bake().changed, "то же значение — не changed");
+    rt.set_fade([0.0, 0.0, 0.0, 0.5]);
+    assert!(rt.bake().changed, "смена альфы — changed");
+}

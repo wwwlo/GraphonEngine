@@ -558,9 +558,13 @@ impl World {
             Ok(scene) => {
                 let was_playing = self.playing;
                 let paused = self.paused;
+                // Фейд (11-20): replace_with_scene пересоздаёт весь мир —
+                // фаза In перехода переживает своп (квад над новой сценой).
+                let scene_fade = self.scene_fade.take();
                 let scene_path = std::mem::take(&mut self.scene_path);
                 let scene_name = std::mem::take(&mut self.scene_name);
                 self.replace_with_scene(&scene);
+                self.scene_fade = scene_fade;
                 self.scene_path = scene_path;
                 self.scene_name = scene_name;
                 self.paused = paused;
@@ -1264,6 +1268,73 @@ mod tests {
         w.stop_play();
         w.restore(snap);
         assert_eq!(w.instances.len(), before, "снимок сессии вернул сцену");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Фейд смены сцены (11-20): load-scene с «фейд, с» >0 — затемнение,
+    /// своп ровно на чёрной точке (Out→In), проявление новой сцены,
+    /// к финалу фейд снят и UI-альфа ноль. Мир до свопа жив.
+    #[test]
+    fn load_scene_fade_swaps_at_black_point() {
+        use graphon_behavior::BgHost;
+        let mut w = World::from_scene(&SceneData::demo());
+        w.start_play();
+        let before = w.instances.len();
+        assert!(before > 0, "демо-сцена даёт объекты");
+        // UI-рантайм нужен для проверки альфы: пустой, если у сцены нет UI.
+        if w.ui.borrow().is_none() {
+            *w.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(
+                graphon_ui::UiDocument { version: 1, elements: Vec::new(), animations: Vec::new() },
+                graphon_ui::CosmicFonts::new(),
+            ));
+        }
+
+        // «Уровень 2» — пустая сцена: замена видна по пустому контенту.
+        let tmp = std::env::temp_dir().join(format!(
+            "graphon_load_scene_fade_{}.ges",
+            std::process::id()
+        ));
+        SceneData::empty().save_ges(tmp.to_str().unwrap(), None).unwrap();
+
+        w.load_scene_request(tmp.to_str().unwrap(), 0.5);
+        assert!(w.scene_fade.is_some(), "фейд заведён");
+        assert_eq!(w.instances.len(), before, "свопа ещё нет");
+
+        // Середина Out: альфа 0.5, контент прежний.
+        w.play_bg_tick(0.25);
+        assert_eq!(w.instances.len(), before, "до чёрной точки — старая сцена");
+        assert!(
+            (w.ui.borrow().as_ref().unwrap().fade()[3] - 0.5).abs() < 1e-6,
+            "альфа на середине затемнения"
+        );
+
+        // Чёрная точка: этим же тиком своп, первый кадр новой сцены — 1.0.
+        w.play_bg_tick(0.25);
+        assert!(w.instances.is_empty(), "своп на чёрной точке");
+        assert!(
+            (w.ui.borrow().as_ref().unwrap().fade()[3] - 1.0).abs() < 1e-6,
+            "новая сцена под полным чёрным"
+        );
+
+        // Финал In: фейд снят, квад погашен (синтетический пустой рантайм
+        // убран — None).
+        w.play_bg_tick(0.5);
+        assert!(w.scene_fade.is_none(), "фейд завершён");
+        assert_eq!(
+            w.ui.borrow().as_ref().map(|rt| rt.fade()[3]).unwrap_or(0.0),
+            0.0,
+            "квад погашен"
+        );
+
+        // fade 0 — прежнее мгновенное поведение (без SceneFade): тот же
+        // тик свопает, фейд не заводится.
+        w.load_scene_request(tmp.to_str().unwrap(), 0.0);
+        assert!(w.scene_fade.is_none(), "мгновенный путь — без фейда");
+        w.play_bg_tick(0.016);
+        assert!(w.instances.is_empty(), "мгновенный своп тем же тиком");
+
+        w.stop_play();
+        assert!(w.scene_fade.is_none(), "стоп гасит недошедший фейд");
         let _ = std::fs::remove_file(&tmp);
     }
 }

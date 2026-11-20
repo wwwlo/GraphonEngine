@@ -167,7 +167,7 @@ impl FakeHost {
 }
 
 impl BgHost for FakeHost {
-    fn load_scene_request(&mut self, scene: &str) {
+    fn load_scene_request(&mut self, scene: &str, _fade_s: f32) {
         self.scene_requests.push(scene.to_string());
     }
     fn save_game_request(&mut self, slot: &str) {

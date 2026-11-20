@@ -115,6 +115,10 @@ pub struct UiRuntime {
     /// Кастомные easing-кривые (волна 2): rel-путь .gecv → LUT
     /// EASE_LUT_N сэмплов 0..1→0..1. Отдаёт хост (app грузит ассеты).
     ease_curves: HashMap<String, std::rc::Rc<[f32; Self::EASE_LUT_N]>>,
+    /// Фейд смены сцены (11-20): цвет полноэкранного квада поверх всего
+    /// (вкл. тултип). Alpha 0 — выкл. Пишет хост (World.scene_fade),
+    /// альфа меняется каждый кадр фейда — set_fade ставит dirty.
+    fade: [f32; 4],
 }
 
 struct ActiveAnim {
@@ -150,6 +154,22 @@ impl UiRuntime {
             tip: None,
             tip_visible: false,
             ease_curves: HashMap::new(),
+            fade: [0.0; 4],
+        }
+    }
+
+    /// Фейд смены сцены (11-20): текущий цвет полноэкранного квада.
+    pub fn fade(&self) -> [f32; 4] {
+        self.fade
+    }
+
+    /// Фейд смены сцены (11-20): цвет квада поверх всего (alpha 0 — выкл).
+    /// Кадр фейда меняет альфу — dirty на каждом изменении (damage-skip
+    /// иначе пропустил бы кадр).
+    pub fn set_fade(&mut self, color: [f32; 4]) {
+        if self.fade != color {
+            self.fade = color;
+            self.dirty = true;
         }
     }
 
@@ -1293,6 +1313,20 @@ impl UiRuntime {
         let roots = laid.roots.clone();
         walk(self, &mut builder, &roots, None, white);
         self.emit_tooltip(&mut builder);
+        // Фейд смены сцены (11-20): поверх всего, в т.ч. тултипа. Альфа
+        // зажата до 0.998 — иначе ровно чёрная точка свопа уходила бы в
+        // opaque-группу батчера и рисовалась ПОД интерфейсом (правило
+        // opaque-first, тот же приём что у свечения текста).
+        if self.fade[3] > 0.0 {
+            let mut c = self.fade;
+            c[3] = c[3].min(0.998);
+            builder.push(
+                UiRect { x: 0.0, y: 0.0, w: self.vp[0], h: self.vp[1] },
+                white,
+                c,
+                None,
+            );
+        }
 
         let deltas = self.atlas.take_deltas();
         let mut frame = builder.build(deltas);

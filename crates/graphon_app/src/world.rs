@@ -1154,6 +1154,49 @@ pub enum UiInputMode {
     GameAndUi,
 }
 
+/// Фейд смены сцены (11-20): тикается в play_bg_tick; своп на чёрной
+/// точке (Out→In), проявление новой сцены за in_dur.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneFade {
+    /// rel-путь .ges, который подставится в scene_load_request на точке.
+    pub rel: String,
+    /// Секунды в текущей фазе.
+    pub t: f32,
+    /// Длительность затемнения, с (>0).
+    pub out_dur: f32,
+    /// Длительность проявления, с (>0).
+    pub in_dur: f32,
+    pub phase: SceneFadePhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneFadePhase {
+    /// Затемнение старой сцены; конец фазы — своп.
+    Out,
+    /// Проявление новой сцены.
+    In,
+}
+
+impl SceneFade {
+    pub fn new(rel: &str, dur_s: f32) -> Self {
+        Self {
+            rel: rel.to_string(),
+            t: 0.0,
+            out_dur: dur_s,
+            in_dur: dur_s,
+            phase: SceneFadePhase::Out,
+        }
+    }
+
+    /// Альфа чёрного квада 0..1 (линейная; под своп Out даёт ровно 1).
+    pub fn alpha(&self) -> f32 {
+        match self.phase {
+            SceneFadePhase::Out => (self.t / self.out_dur).min(1.0),
+            SceneFadePhase::In => (1.0 - self.t / self.in_dur).max(0.0),
+        }
+    }
+}
+
 /// Игровой мир: симуляция.
 pub struct World {
     /// Имя сцены (из файла/демо) — панель и заголовок редактора.
@@ -1213,6 +1256,11 @@ pub struct World {
     /// Запрос «Загрузить сцену» (Б6): rel-путь .ges; применяется после
     /// сейвов — замена контента мира + заново старт Play.
     pub scene_load_request: Option<String>,
+    /// Фейд смены сцены (11-20, пин «фейд, с» ноды load-scene): пока Some —
+    /// экран темнеет/проявляется через UI-рантайм (квад поверх всего),
+    /// своп выполняется на чёрной точке Out→In. Тикается в play_bg_tick,
+    /// чистится stop_play.
+    pub scene_fade: Option<SceneFade>,
     /// Запрос «Выйти из приложения» (quit-app): ставится в тике, дренирует
     /// main после world.update — плеер закрывается, редактор стопит Play.
     pub quit_request: bool,
@@ -2427,9 +2475,14 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     /// Сцены (Б6): нода «Загрузить сцену» — последний запрос тика
-    /// выигрывает; применяется в конце play_bg_tick после сейвов.
-    fn load_scene_request(&mut self, scene: &str) {
-        self.scene_load_request = Some(scene.to_string());
+    /// выигрывает; применяется в конце play_bg_tick после сейвов. Фейд >0 —
+    /// не запрос, а SceneFade: своп на чёрной точке (11-20).
+    fn load_scene_request(&mut self, scene: &str, fade_s: f32) {
+        if fade_s > 0.0 {
+            self.scene_fade = Some(SceneFade::new(scene, fade_s));
+        } else {
+            self.scene_load_request = Some(scene.to_string());
+        }
     }
 
     /// Нода «Выйти из приложения»: флаг читает main после world.update —
