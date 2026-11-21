@@ -142,9 +142,11 @@ pub fn test_session() -> EditorSession {
         bookmark_slots: Default::default(),
         pending_bookmark_jump: None,
         ui_rects: Vec::new(),
+        ui_hole_px: None,
         collider_drag: None,
         shader_editor_open: false,
         shader_editing: None,
+        shader_close_pending: false,
         shader_panel: Default::default(),
         behavior_panel: Default::default(),
         behavior_debug: Default::default(),
@@ -2909,7 +2911,7 @@ mod tests {
         session.delete_selected(&mut world); // выделение сброшено — ничто
     }
 
-    /// Камера (этап 21): спавн «＋Камера» → выделение, правка позы гизмо
+    /// Камера (этап 21): спавн «камера» в ленте → выделение, правка позы гизмо
     /// через set_camera_world_transform → одна undo-команда; удаление и
     /// undo/redo; Ctrl+S-авторинг (from_world) несёт камеру в сцену.
     #[test]

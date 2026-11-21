@@ -647,6 +647,31 @@ impl PanelState {
         }
     }
 
+    /// Отбросить несохранённые правки (страж закрытия, «Не сохранять»):
+    /// дисковая версия корневого графа главнее, drill-стек и кеш
+    /// повторного входа сбрасываются; несохранённый граф (rel пуст) —
+    /// свежий пустой. Нечитаемый файл — тоже пустой (правки уже
+    /// отброшены решением пользователя, пустое состояние безопасно).
+    pub fn discard_changes(&mut self) {
+        let root = self
+            .fn_drill
+            .first()
+            .and_then(|f| f.loaded.clone())
+            .or_else(|| self.loaded.clone());
+        self.fn_drill.clear();
+        self.fn_reentry.clear();
+        let g = root
+            .as_deref()
+            .filter(|r| !r.is_empty())
+            .map(crate::gltf::resolve_asset_path)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| ShaderGraph::from_gsg_str(&t).ok());
+        match (g, root) {
+            (Some(g), Some(rel)) => self.load_from(g, &rel),
+            _ => self.load_from(ShaderGraph::new_surface("Новый граф"), ""),
+        }
+    }
+
     /// Перечитать текущий .gsg с диска (SG24c) — в обход same-rel guard
     /// [`PanelState::ensure_loaded`]; сбрасывает dirty/conflict через
     /// [`PanelState::load_from`].

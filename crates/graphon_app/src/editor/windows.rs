@@ -460,7 +460,16 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
     ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
     ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
-    ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
+    let mut sg_open = session.shader_editor_open;
+    if ui.checkbox(&mut sg_open, "Шейдер-граф (Ctrl+G)").changed() {
+        // Снятие галочки при несохранённых правках — в страж закрытия
+        // (окно остаётся открытым до решения модалки).
+        if sg_open {
+            session.shader_editor_open = true;
+        } else {
+            session.request_shader_panel_close();
+        }
+    }
     ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
     ui.checkbox(&mut session.anim_open, WIN_ANIM);
     ui.checkbox(&mut session.behavior_editor_open, WIN_BEHAVIOR);
@@ -1595,6 +1604,60 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
         });
 }
 
+/// Модалка стража закрытия панели шейдер-графа: граф изменён и не записан,
+/// окно закрывают (крестик/тоггл рельсы/Ctrl+G) — ждёт решения «Сохранить /
+/// Не сохранять / Отмена» (паттерн scene guard_ui). «Не сохранять»
+/// отбрасывает правки (дисковая версия главнее); неудачное сохранение
+/// (SG24a-гейт битого графа) оставляет модалку открытой — решение можно
+/// поменять. Пока `shader_close_pending`, окно висит по центру.
+pub(crate) fn shader_guard_ui(
+    ctx: &egui::Context,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+) {
+    if !session.shader_close_pending {
+        return;
+    }
+    let name = session.shader_panel.name.clone();
+    egui::Window::new(egui::RichText::new("Несохранённые изменения").strong())
+        .id(egui::Id::new("shader_guard"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(format!("Шейдер-граф «{name}» изменён."));
+            ui.label("Закрыть редактор графа? Несохранённые правки будут потеряны.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("💾 Сохранить")
+                    .on_hover_text("Записать граф, затем закрыть окно")
+                    .clicked()
+                {
+                    crate::shader_graph_panel::save_open_graph(session, previews, world);
+                    if !session.shader_panel.dirty {
+                        session.shader_editor_open = false;
+                        session.shader_close_pending = false;
+                    }
+                }
+                if ui
+                    .button("Не сохранять")
+                    .on_hover_text("Закрыть без сохранения — правки отбрасываются")
+                    .clicked()
+                {
+                    session.shader_panel.discard_changes();
+                    session.shader_editor_open = false;
+                    session.shader_close_pending = false;
+                }
+                if ui.button("Отмена").clicked() {
+                    session.shader_close_pending = false;
+                }
+            });
+        });
+}
+
 /// Отчёт проверки/ошибки рукописного .wgsl (SG16): отдельное окно — текст
 /// модалки загрузки сцены («мир заменён») не про шейдер. Закрывается ОК
 /// или крестиком.
@@ -1839,11 +1902,7 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
         "Шейдер-граф (Ctrl+G)",
         &paint_shader_graph_icon,
     ) {
-        session.shader_editor_open = !session.shader_editor_open;
-        if session.shader_editor_open && session.shader_editing.is_none() {
-            // Без ассета — новый граф (как Ctrl+G).
-            session.shader_editing = Some(String::new());
-        }
+        session.toggle_shader_panel();
     }
     if toggle(
         ui,
@@ -2119,6 +2178,71 @@ mod tests {
             arrow.is_none(),
             "стрелка сворачивания в шапке окна жива: {arrow:?}"
         );
+    }
+
+    /// Страж видимости модалки стража закрытия шейдер-графа (новое окно,
+    /// egui-layout-guard): при pending — заголовок, текст про граф и три
+    /// кнопки («Сохранить/Не сохранять/Отмена») в кадре; без pending
+    /// модалки нет (scene-страж тут не рисуется — pending_guard None).
+    #[test]
+    fn shader_guard_modal_visible_headless() {
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let mut t = 10.0f64;
+        let mut run = |session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            t += 0.05;
+            raw.time = Some(t);
+            let mut full = ctx.run_ui(raw, |ctx| {
+                super::shader_guard_ui(ctx, &mut world, session, &previews);
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(sh) => Some(sh.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Без pending — модалки нет.
+        let texts = run(&mut session);
+        assert!(
+            !texts.iter().any(|t| t.contains("Несохранённые изменения")),
+            "модалка без pending не рисуется: {texts:?}"
+        );
+        // pending: окно dirty + закрытие отложено. Прогрев — новый Window
+        // первый кадр sizing-пасс (ловушка №3), проверяем после него.
+        session.shader_editing = Some(String::new());
+        session.shader_editor_open = true;
+        session.shader_panel.ensure_blank();
+        session.shader_panel.dirty = true;
+        session.shader_close_pending = true;
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts = run(&mut session);
+        }
+        for needle in [
+            "Несохранённые изменения",
+            "Новый граф",
+            "Закрыть редактор графа",
+            "Сохранить",
+            "Не сохранять",
+            "Отмена",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "модалка стража: «{needle}» пропала из кадра: {texts:?}"
+            );
+        }
     }
 
     /// Секция «Туман» (ленты «река/слой» + шум): заголовок обязан быть в

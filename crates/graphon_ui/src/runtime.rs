@@ -77,6 +77,11 @@ pub struct UiRuntime {
     fonts: CosmicFonts,
     atlas: Atlas,
     vp: [f32; 2],
+    /// Оффсет вьюпорта в физических px таргета (y вниз): раскладка и ввод
+    /// локальны, рендер прибавляет его при выводе (RenderFrame.origin).
+    /// Хост ставит рект видимой области между панелями редактора в Play —
+    /// центр UI совпадает с центром вьюпорта, а не окна.
+    origin: [f32; 2],
     laid: Option<LayoutResult>,
     hover: Option<usize>,
     pressed: Option<usize>,
@@ -136,6 +141,7 @@ impl UiRuntime {
             fonts,
             atlas: Atlas::new(Self::ATLAS_SIZE),
             vp: [0.0; 2],
+            origin: [0.0; 2],
             laid: None,
             hover: None,
             pressed: None,
@@ -264,8 +270,31 @@ impl UiRuntime {
         }
     }
 
-    /// Ввод: движение указателя. Координаты — px, y вниз (оконные).
+    /// Оффсет вьюпорта в физических px таргета (y вниз). Локальная
+    /// раскладка не меняется (dirty не нужен для лейаута), но кадр обязан
+    /// перерисоваться: пасс выводит по frame.origin — при changed=false
+    /// таргет хранит прошлый кадр на старом месте.
+    pub fn set_origin(&mut self, o: [f32; 2]) {
+        if self.origin != o {
+            self.origin = o;
+            self.dirty = true;
+        }
+    }
+
+    /// Текущий оффсет (для хоста — сводить координаты локально).
+    pub fn origin(&self) -> [f32; 2] {
+        self.origin
+    }
+
+    /// Оконные координаты → локальные (минус оффсет).
+    fn to_local(&self, x: f32, y: f32) -> [f32; 2] {
+        [x - self.origin[0], y - self.origin[1]]
+    }
+
+    /// Ввод: движение указателя. Координаты — px, y вниз (оконные);
+    /// сводятся в локальные минус оффсет вьюпорта.
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
+        let [x, y] = self.to_local(x, y);
         self.dirty = true;
         self.pointer = [x, y];
         self.ensure_layout();
@@ -292,7 +321,9 @@ impl UiRuntime {
     }
 
     /// Ввод: кнопка мыши (button 0 = ЛКМ; остальные Этап 1 игнорирует).
+    /// Координаты оконные — сводятся в локальные минус оффсет.
     pub fn on_mouse_button(&mut self, button: u8, down: bool, x: f32, y: f32) {
+        let [x, y] = self.to_local(x, y);
         self.dirty = true;
         if button != 0 {
             return;
@@ -1061,6 +1092,7 @@ impl UiRuntime {
     /// Точка над интерактивным элементом? (Маршрутизация ввода app-стороной:
     /// режим Ui поглощает события при попадании.)
     pub fn hit_test(&mut self, x: f32, y: f32) -> bool {
+        let [x, y] = self.to_local(x, y);
         self.ensure_layout();
         self.hit([x, y]).is_some()
     }
@@ -1489,6 +1521,7 @@ impl UiRuntime {
         let deltas = self.atlas.take_deltas();
         let mut frame = builder.build(deltas);
         frame.changed = std::mem::replace(&mut self.dirty, false);
+        frame.origin = self.origin;
         frame
     }
 
@@ -1787,6 +1820,7 @@ impl UiRuntime {
     /// контенту из раскладки); иначе — шагает ScrollBar под точкой.
     /// Возвращает true, если колесо съедено.
     pub fn on_mouse_wheel(&mut self, dx: f32, dy: f32, x: f32, y: f32) -> bool {
+        let [x, y] = self.to_local(x, y);
         self.ensure_layout();
         let Some(i) = self.scroll_hit([x, y]).or_else(|| self.scrollbar_hit([x, y])) else {
             return false;

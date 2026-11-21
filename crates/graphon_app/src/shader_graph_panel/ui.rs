@@ -458,6 +458,12 @@ pub(crate) fn sg_window_ui(
         if out.pin_dock_clicked {
             session.shader_editor_docked = true;
         }
+        if !open && session.shader_panel.dirty {
+            // Страж закрытия: крестик при несохранённых правках — окно
+            // держится открытым до решения модалки (shader_guard_ui).
+            session.shader_close_pending = true;
+            open = true;
+        }
         out.persist_rect
     };
     session.shader_editor_open = open;

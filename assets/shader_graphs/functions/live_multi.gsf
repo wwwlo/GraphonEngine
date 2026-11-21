@@ -15,7 +15,7 @@ nodes:
   - 320.0
   - 40.0
   kind: custom-expr
-  code: 'let t = {c} * 2.0; let {h} = t; let {n} = t.x;'
+  code: let t = {c} * 2.0; let {h} = t; let {n} = t.x;
   inputs:
   - name: c
     ty: vec3f
@@ -39,6 +39,11 @@ nodes:
   - name: n
     ty: f32
     default: ''
+- id: 4
+  pos:
+  - 376.70633
+  - -89.409485
+  kind: reroute
 edges:
 - from_node: 1
   from_port: 0
@@ -52,3 +57,7 @@ edges:
   from_port: 1
   to_node: 3
   to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 4
+  to_port: 0

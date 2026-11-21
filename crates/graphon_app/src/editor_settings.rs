@@ -311,7 +311,7 @@ pub struct ViewportPrefs {
     pub show_icons: bool,
     #[serde(default)]
     pub show_icon_labels: bool,
-    /// Фрустумы камер в вьюпорте (35d), тумблер в футере «Иерархии».
+    /// Фрустумы камер в вьюпорте (35d), тумблер в «Виде» ленты.
     #[serde(default = "default_true")]
     pub show_camera_frustums: bool,
     /// Скелет выделенного скин-объекта (54a): кости — линии к родителю,

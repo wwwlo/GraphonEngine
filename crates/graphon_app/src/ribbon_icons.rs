@@ -33,6 +33,10 @@ pub enum RibIcon {
     Empty,
     Sound,
     Prefab,
+    /// Игровой UI канвас: рамка с вложенным прямоугольником.
+    Canvas,
+    /// Локальный вольюм (пост/туман-сфера): окружность с ядром.
+    Volume,
     // Редактирование
     Undo,
     Redo,
@@ -84,7 +88,7 @@ pub enum RibIcon {
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 60] = [
+    pub const ALL: [RibIcon; 62] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
@@ -105,6 +109,8 @@ impl RibIcon {
         RibIcon::Empty,
         RibIcon::Sound,
         RibIcon::Prefab,
+        RibIcon::Canvas,
+        RibIcon::Volume,
         RibIcon::Undo,
         RibIcon::Redo,
         RibIcon::History,
@@ -429,6 +435,25 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
             closed(p, vec![top, right, bottom, left], s);
             seg(p, left, pos2(cx, cy - 1.5), s);
             seg(p, pos2(cx, cy - 1.5), right, s);
+        }
+        RibIcon::Canvas => {
+            // Канвас: рамка с вложенным заполненным прямоугольником.
+            p.rect_stroke(
+                Rect::from_min_size(pos2(cx - 7.0, cy - 5.5), egui::vec2(14.0, 11.0)),
+                1.5,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.rect_filled(
+                Rect::from_min_size(pos2(cx - 3.0, cy - 1.5), egui::vec2(6.0, 4.0)),
+                1.0,
+                color,
+            );
+        }
+        RibIcon::Volume => {
+            // Локальный вольюм: окружность с ядром-точкой.
+            p.circle_stroke(pos2(cx, cy), 6.5, s);
+            p.circle_filled(pos2(cx, cy), 2.0, color);
         }
         RibIcon::Undo => {
             // Стрелка дугой влево-вверх.

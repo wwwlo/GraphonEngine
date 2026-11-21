@@ -295,6 +295,44 @@ elements:
     assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
 }
 
+/// Оффсет вьюпорта (регресс «кнопки меню не по центру вьюпорта»):
+/// раскладка локальна (vp = размер дырки между панелями), ввод приходит
+/// в ОКОННЫХ координатах и сводится минус оффсет; bake кладёт origin в
+/// RenderFrame — его прибавляет рендер-пасс при выводе.
+#[test]
+fn origin_offsets_layout_input_and_frame() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: btn
+    transform: { anchor_min: [0.5, 0.5], anchor_max: [0.5, 0.5], offsets: [-60, -20, 60, 20] }
+    components:
+      - button: { text: "Пуск" }
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.set_viewport([400.0, 300.0]); // размер дырки
+    rt.set_origin([300.0, 200.0]); // дырка в окне
+    // Центр дырки в ОКОННЫХ координатах (300+200, 200+150) — попадание.
+    rt.on_mouse_move(500.0, 350.0);
+    rt.on_mouse_button(0, true, 500.0, 350.0);
+    rt.on_mouse_button(0, false, 500.0, 350.0);
+    let ev = rt.take_events();
+    assert!(
+        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "btn"),
+        "клик по центру дырки попадает: {ev:?}"
+    );
+    // Точка слева-выше окна дырки (локально отрицательная) — промах.
+    rt.on_mouse_button(0, true, 100.0, 100.0);
+    rt.on_mouse_button(0, false, 100.0, 100.0);
+    assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
+    // bake несёт origin — пасс сдвигает вывод в дырку.
+    let frame = rt.bake();
+    assert_eq!(frame.origin, [300.0, 200.0]);
+}
+
 /// extract_subtree/insert_subtree (2v волна 4, шаблоны дизайнера):
 /// вырезка BFS-клонов без мутации, вставка со свободными именами и
 /// перенацеленными родителями.

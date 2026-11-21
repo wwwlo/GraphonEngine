@@ -890,8 +890,27 @@ impl App {
         let aspect = size.width as f32 / size.height.max(1) as f32;
         // Игровой UI (Этап 1, docs/ui.md): viewport в px для раскладки
         // (physical, y вниз — та же система, что у rect'ов элементов).
+        // В редакторском Play раскладка — по ректу свободного места между
+        // док-панелями (дырка вьюпорта): сцена блитится в полный свопчейн,
+        // панели поверх, и центр UI обязан совпадать с центром видимой
+        // области, а не окна (регресс «кнопки меню не по центру вьюпорта»).
+        // Оффсет — ввод и вывод переводят через UiRuntime.set_origin.
         if let Some(ui) = self.world.ui.borrow_mut().as_mut() {
-            ui.set_viewport([size.width as f32, size.height as f32]);
+            let hole = self
+                .editor
+                .as_ref()
+                .filter(|_| self.world.playing)
+                .and_then(|e| e.session.ui_hole_px);
+            match hole {
+                Some([x, y, w, h]) => {
+                    ui.set_viewport([w.max(1.0), h.max(1.0)]);
+                    ui.set_origin([x.max(0.0), y.max(0.0)]);
+                }
+                None => {
+                    ui.set_viewport([size.width as f32, size.height as f32]);
+                    ui.set_origin([0.0, 0.0]);
+                }
+            }
         }
 
         // Вотчер ассетов (этап 15d): пачка затихших событий → реимпорт

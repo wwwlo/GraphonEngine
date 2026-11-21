@@ -96,12 +96,14 @@ impl EditorUi {
                 box_select: None,
                 pending_context_menu: None,
                 ui_rects: Vec::new(),
+                ui_hole_px: None,
                 shader_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph"),
                 shader_editing: if std::env::var("GRAPHON_PANEL").as_deref() == Ok("shadergraph") {
                     Some(String::new())
                 } else {
                     None
                 },
+                shader_close_pending: false,
                 shader_panel: Default::default(),
                 behavior_panel: Default::default(),
                 behavior_debug: Default::default(),
@@ -538,6 +540,9 @@ impl EditorUi {
                 crate::content_browser::os_drop_overlay(ctx, &session.browser);
             }
             if !session.visible {
+                // UI редактора не рисуется — игровой UI раскладывается на
+                // весь таргет (дырки нет).
+                session.ui_hole_px = None;
                 return;
             }
             // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
@@ -696,6 +701,20 @@ impl EditorUi {
             {
                 session.ui_rects.push(rect);
             }
+            // Рект свободного места после всех док-панелей ([x, y, w, h]
+            // физических px, y вниз) — раскладка игрового UI в Play: сцена
+            // блитится в полный свопчейн, панели поверх; центр UI обязан
+            // совпадать с центром видимой области, а не окна (регресс
+            // «кнопки меню не по центру вьюпорта»). Лаг в кадр —
+            // стандартный для egui: панели не двигаются каждый кадр.
+            let hole = ctx.available_rect_before_wrap();
+            let ppp = ctx.pixels_per_point();
+            session.ui_hole_px = Some([
+                hole.min.x * ppp,
+                hole.min.y * ppp,
+                hole.width() * ppp,
+                hole.height() * ppp,
+            ]);
             // Пины открепления поверх углов прикреплённых панелей (этап 29).
             // Браузер без углового пина — его пин встроен в строку тулбара.
             undock_pin_ui(
@@ -827,6 +846,9 @@ impl EditorUi {
             // же паттерном поверх всего: ждёт «Сохранить / Не сохранять /
             // Отмена» по отложенному действию (open/new/quit).
             guard_ui(ctx, world, session);
+            // Модалка стража закрытия панели шейдер-графа — тем же
+            // паттерном: крестик/тоггл при dirty держит окно до решения.
+            shader_guard_ui(ctx, world, session, &previews);
             // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
             // паттерном поверх всего.
             shader_report_ui(ctx, session);

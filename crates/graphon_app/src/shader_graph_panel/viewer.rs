@@ -553,14 +553,33 @@ impl<'a> GraphViewer<'a> {
         // Состояние поиска — egui-data по глобальному ключу: id-путь popup
         // меню нестабилен между открытиями, make_persistent_id не годится.
         let search_key = egui::Id::new("sg_spawn_menu_search");
+        // Свежее открытие — разрыв кадров: меню рендерится каждый кадр, пока
+        // открыто, и молчит, пока закрыто. Без сброса текст прошлого
+        // открытия фильтровал бы список вчерашним запросом.
+        let frame_key = egui::Id::new("sg_spawn_menu_open_frame");
+        let frame = ui.ctx().cumulative_frame_nr();
+        let prev_frame: Option<u64> = ui.ctx().data(|d| d.get_temp(frame_key));
+        let fresh_open = prev_frame.map_or(true, |prev| frame > prev + 1);
         let mut search: String = ui
             .ctx()
             .data(|d| d.get_temp(search_key).unwrap_or_default());
-        ui.add_sized(
+        if fresh_open {
+            search.clear();
+        }
+        let search_resp = ui.add_sized(
             [ui.available_width(), 18.0],
             egui::TextEdit::singleline(&mut search).hint_text("поиск…"),
         );
-        ui.ctx().data_mut(|d| d.insert_temp(search_key, search.clone()));
+        // Фокус захватываем при открытии: корневой попап закрывается ЛЮБЫМ
+        // кликом (PopupCloseBehavior::CloseOnClick — дефолт egui), клик в
+        // поле убил бы меню. Печать сразу без клика — как в Unity/Blender.
+        if fresh_open {
+            search_resp.request_focus();
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(search_key, search.clone());
+            d.insert_temp(frame_key, frame);
+        });
         let cats = crate::sg_palette::spawnable_categories(
             self.kind,
             self.params,
@@ -591,23 +610,28 @@ impl<'a> GraphViewer<'a> {
                 });
             }
         } else {
-            // Поиск — плоский список совпадений, подпись категории над
-            // группой (как в колонке «Ноды»).
-            for (category, kinds) in &cats {
-                let matched: Vec<&SgNodeKind> = kinds
-                    .iter()
-                    .filter(|k| k.title().to_lowercase().contains(&search_lc))
-                    .collect();
-                if matched.is_empty() {
-                    continue;
-                }
-                ui.weak(egui::RichText::new(category.as_str()).small().weak());
-                for k in matched {
-                    if Self::menu_node_button(ui, k) {
-                        spawn = Some(k.clone());
+            // Поиск — плоский список совпадений с подписью категории над
+            // группой (как в колонке «Ноды»). ScrollArea: попап без него
+            // вылезает за экран, нижние совпадения недостижимы.
+            egui::ScrollArea::vertical()
+                .max_height(ui.input(|i| i.viewport_rect().height()) * 0.5)
+                .show(ui, |ui| {
+                    for (category, kinds) in &cats {
+                        let matched: Vec<&SgNodeKind> = kinds
+                            .iter()
+                            .filter(|k| k.title().to_lowercase().contains(&search_lc))
+                            .collect();
+                        if matched.is_empty() {
+                            continue;
+                        }
+                        ui.weak(egui::RichText::new(category.as_str()).small().weak());
+                        for k in matched {
+                            if Self::menu_node_button(ui, k) {
+                                spawn = Some(k.clone());
+                            }
+                        }
                     }
-                }
-            }
+                });
         }
         spawn
     }

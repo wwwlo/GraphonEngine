@@ -472,14 +472,11 @@ impl App {
                 }
             }
             EditorAction::ToggleShaderGraph => {
-                // Шейдер-граф (SG6): редактор узлов.
+                // Шейдер-граф (SG6): редактор узлов. Выключение при
+                // несохранённых правках — в страж закрытия (модалка).
                 if let Some(editor) = &mut self.editor {
                     let s = &mut editor.session;
-                    s.shader_editor_open = !s.shader_editor_open;
-                    if s.shader_editor_open && s.shader_editing.is_none() {
-                        // Без ассета — новый граф.
-                        s.shader_editing = Some(String::new());
-                    }
+                    s.toggle_shader_panel();
                     log::info!(
                         "шейдер-граф: {}",
                         if s.shader_editor_open { "вкл" } else { "выкл" }

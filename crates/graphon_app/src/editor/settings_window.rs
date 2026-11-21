@@ -184,7 +184,16 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
             ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
             ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
-            ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
+            let mut sg_open = session.shader_editor_open;
+            if ui.checkbox(&mut sg_open, "Шейдер-граф (Ctrl+G)").changed() {
+                // Снятие галочки при несохранённых правках — в страж
+                // закрытия (окно остаётся открытым до решения модалки).
+                if sg_open {
+                    session.shader_editor_open = true;
+                } else {
+                    session.request_shader_panel_close();
+                }
+            }
             ui.checkbox(&mut session.behavior_editor_open, WIN_BEHAVIOR);
             ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
             ui.checkbox(&mut session.profiler_open, WIN_PROFILER);

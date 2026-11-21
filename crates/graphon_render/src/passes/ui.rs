@@ -115,11 +115,15 @@ fn run_into(
     // px → NDC (y вниз → вверх) и упаковка в буферы. Размер таргета —
     // аргумент (экранный UI — полный размер вне render scale). 10 f32 на
     // вершину (stride 40, см. frame_init: pos2/uv2/color4/extra2).
+    // origin — оффсет лейаута в px таргета: рект видимой области между
+    // панелями редактора (см. RenderFrame.origin) — UI центрируется
+    // в вьюпорте, а не в окне.
+    let (ox, oy) = (frame.origin[0], frame.origin[1]);
     let mut verts = vec![0.0f32; frame.verts.len() * 10];
     for (i, v) in frame.verts.iter().enumerate() {
         let o = i * 10;
-        verts[o] = (v.pos[0] / w) * 2.0 - 1.0;
-        verts[o + 1] = 1.0 - (v.pos[1] / h) * 2.0;
+        verts[o] = ((v.pos[0] + ox) / w) * 2.0 - 1.0;
+        verts[o + 1] = 1.0 - ((v.pos[1] + oy) / h) * 2.0;
         verts[o + 2] = v.uv[0];
         verts[o + 3] = v.uv[1];
         verts[o + 4..o + 8].copy_from_slice(&v.color);
@@ -160,12 +164,24 @@ fn run_into(
     pass.set_vertex_buffer(0, vertex_buffer.slice(..));
     pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
     let (tw, th) = (w as u32, h as u32);
+    // Scissor в координатах таргета: локальный рект + оффсет. Отрицательные
+    // (вышел за левый/верхний край дырки) зажимаются в 0 вместе с шириной —
+    // валидация wgpu требует scissor внутри таргета.
     for b in &frame.batches {
         let (sx, sy, sw, sh) = match b.scissor {
-            Some(s) => (s[0], s[1], s[2].max(1), s[3].max(1)),
-            None => (0, 0, tw, th),
+            Some(s) => (
+                (s[0] as f32 + ox) as u32,
+                (s[1] as f32 + oy) as u32,
+                s[2].max(1),
+                s[3].max(1),
+            ),
+            None => (ox as u32, oy as u32, tw - ox.min(0.0) as u32, th - oy.min(0.0) as u32),
         };
-        pass.set_scissor_rect(sx.min(tw - 1), sy.min(th - 1), sw.min(tw - sx), sh.min(th - sy));
+        let sx = sx.min(tw - 1);
+        let sy = sy.min(th - 1);
+        let sw = sw.min(tw - sx).max(1);
+        let sh = sh.min(th - sy).max(1);
+        pass.set_scissor_rect(sx, sy, sw, sh);
         pass.draw_indexed(b.start..b.start + b.count, 0, 0..1);
     }
 }

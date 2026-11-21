@@ -3820,6 +3820,160 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         );
     }
 
+    /// Страж закрытия панели: чистый граф закрывается сразу, dirty —
+    /// окно держится открытым до решения модалки (pending). Тоггл рельсы
+    /// и Ctrl+G идут через один метод.
+    #[test]
+    fn sg_close_guard_dirty_defers_clean_closes() {
+        let mut session = crate::editor::test_session();
+        session.shader_editor_open = true;
+        session.shader_editing = Some(String::new());
+        session.shader_panel.ensure_blank();
+        // Чистый граф — закрытие сразу, без модалки.
+        session.request_shader_panel_close();
+        assert!(!session.shader_editor_open);
+        assert!(!session.shader_close_pending);
+        // Открыть снова, поднять dirty — тоггл: окно держится, модалка.
+        session.toggle_shader_panel();
+        assert!(session.shader_editor_open, "тоггл открыл окно");
+        session.shader_panel.dirty = true;
+        session.toggle_shader_panel();
+        assert!(
+            session.shader_editor_open,
+            "окно держится открытым до решения стража"
+        );
+        assert!(session.shader_close_pending, "модалка стража ждёт");
+    }
+
+    /// Страж закрытия, «Не сохранять» (discard_changes): дисковая версия
+    /// главнее — правки отброшены, dirty снят, rel сохранён. Абсолютный
+    /// rel: resolve_asset_path пропускает существующий путь как есть —
+    /// CWD процесса не трогается (см. sg24c).
+    #[test]
+    fn sg_close_guard_discard_reloads_from_disk() {
+        let root = std::env::temp_dir().join(format!("ge_sg_close_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets").join("shader_graphs")).unwrap();
+        struct T(std::path::PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _t = T(root.clone());
+        let file = root.join("assets").join("shader_graphs").join("sg_close.gsg");
+        let rel = file.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            &file,
+            ShaderGraph::new_surface("с диска").to_gsg_string().unwrap(),
+        )
+        .unwrap();
+
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_loaded(&rel);
+        let next = session.shader_panel.next_node_id();
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 20.0),
+            SgNode::new(next, [20.0, 20.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.dirty = true;
+        // «Не сохранять»: граф перечитан с диска.
+        session.shader_panel.discard_changes();
+        assert!(!session.shader_panel.dirty);
+        assert_eq!(session.shader_panel.name, "с диска");
+        assert!(
+            !session
+                .shader_panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::Uv)),
+            "правка отброшена — версия с диска"
+        );
+    }
+
+    /// «Не сохранять» несохранённого графа (rel пуст): сброс в свежий
+    /// пустой — данные уже отброшены решением пользователя.
+    #[test]
+    fn sg_close_guard_discard_blank_resets() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        let next = session.shader_panel.next_node_id();
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 20.0),
+            SgNode::new(next, [20.0, 20.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.dirty = true;
+        session.shader_panel.discard_changes();
+        assert!(!session.shader_panel.dirty);
+        assert_eq!(session.shader_panel.name, "Новый граф");
+        assert!(
+            !session
+                .shader_panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::Uv)),
+            "правка отброшена вместе с графом"
+        );
+    }
+
+    /// «Не сохранять» в drill-down: дисковая версия КОРНЕВОГО графа
+    /// восстанавливается, стек кадров и кеш повторного входа сброшены —
+    /// правки ни одного уровня не переживают решение.
+    #[test]
+    fn sg_close_guard_discard_in_drill_restores_root() {
+        let root = std::env::temp_dir().join(format!("ge_sg_close_drill_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets").join("shader_graphs")).unwrap();
+        struct T(std::path::PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _t = T(root.clone());
+        let file = root.join("assets").join("shader_graphs").join("sg_root.gsg");
+        let rel = file.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            &file,
+            ShaderGraph::new_surface("корень").to_gsg_string().unwrap(),
+        )
+        .unwrap();
+
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_loaded(&rel);
+        let next = session.shader_panel.next_node_id();
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 20.0),
+            SgNode::new(next, [20.0, 20.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.dirty = true;
+        // Вход в тело функции + правка тела.
+        session.shader_panel.enter_function(
+            ShaderGraph::new_function("fn_close"),
+            "shader_graphs/functions/fn_close.gsf",
+        );
+        let next = session.shader_panel.next_node_id();
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(40.0, 40.0),
+            SgNode::new(next, [40.0, 40.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.dirty = true;
+        // «Не сохранять» из тела функции: корень с диска, стек пуст.
+        session.shader_panel.discard_changes();
+        assert!(!session.shader_panel.dirty);
+        assert!(session.shader_panel.fn_drill.is_empty(), "стек сброшен");
+        assert!(session.shader_panel.fn_reentry.is_empty(), "кеш сброшен");
+        assert_eq!(session.shader_panel.name, "корень");
+        assert!(
+            !session
+                .shader_panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::Uv)),
+            "правки обоих уровней отброшены — корень с диска"
+        );
+    }
+
     /// Конфликт не сбрасывается повторными check_external до решения.
     fn check_external_is_sticky(panel: &mut PanelState) {
         panel.check_external();
@@ -4980,5 +5134,146 @@ mod palette_guard {
         }
         let (first, last) = (widths[0], widths[widths.len() - 1]);
         assert!(last <= first + 1.0, "окно растёт по кадрам: {widths:?}");
+    }
+
+    /// Страж интерактивности меню добавления ноды: ПКМ по фону открывает
+    /// меню, поиск в фокусе сразу (клик в поле закрыл бы попап — дефолт
+    /// egui CloseOnClick), ввод фильтрует, клик по совпадению спавнит ноду
+    /// и закрывает меню, переоткрытие сбрасывает поиск прошлого открытия.
+    #[test]
+    fn spawn_menu_search_focus_filter_and_reset() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.details_open = false;
+        session.shader_panel.blackboard_open = false;
+        session.shader_panel.palette_open = false;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+
+        let frame = |session: &mut crate::editor::EditorSession,
+                     world: &mut crate::world::World,
+                     events: Vec<egui::Event>|
+         -> Vec<(String, egui::Rect)> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.events = events;
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Прогрев: egui выкидывает первый проход, реестр виджетов —
+        // со второго (клик резолвится по виджетам прошлого кадра).
+        frame(&mut session, &mut world, vec![]);
+        frame(&mut session, &mut world, vec![]);
+
+        let rmb = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        // ПКМ по фону холста — дальше от ноды выхода у начала координат.
+        let bg = egui::pos2(1200.0, 700.0);
+        frame(
+            &mut session,
+            &mut world,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::default()), rmb(bg, true)],
+        );
+        frame(&mut session, &mut world, vec![rmb(bg, false)]);
+        let texts = frame(&mut session, &mut world, vec![]);
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("поиск…")),
+            "ПКМ открыла меню с поиском: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Математика")),
+            "категории в меню: {texts:?}"
+        );
+
+        // Печать сразу после открытия: фокус в поиске без клика.
+        frame(&mut session, &mut world, vec![egui::Event::Text("умно".into())]);
+        let texts = frame(&mut session, &mut world, vec![]);
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Умножить")),
+            "фильтр нашёл «Умножить»: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(t, _)| t.contains("Нормаль")),
+            "чужие виды отфильтрованы: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(t, _)| t.contains("Оформление")),
+            "категории без совпадений в поиске скрыты: {texts:?}"
+        );
+
+        // Спавн кликом по совпадению (press/release — разные кадры).
+        let nodes_before = session.shader_panel.snarl.node_ids().count();
+        let Some((_, row)) = texts.iter().find(|(t, _)| t.contains("Умножить")) else {
+            panic!("строка «Умножить» в кадре");
+        };
+        let c = row.center();
+        let lmb = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut session, &mut world, vec![lmb(c, true)]);
+        frame(&mut session, &mut world, vec![lmb(c, false)]);
+        let texts = frame(&mut session, &mut world, vec![]);
+        assert!(
+            !texts.iter().any(|(t, _)| t.contains("поиск…")),
+            "меню закрылось после спавна: {texts:?}"
+        );
+        assert_eq!(
+            session.shader_panel.snarl.node_ids().count(),
+            nodes_before + 1,
+            "нода заспавнилась из поиска"
+        );
+
+        // Переоткрытие: поиск прошлого открытия сброшен — режим категорий
+        // (в shapes видны только заголовки категорий, ноды — в подменю).
+        frame(
+            &mut session,
+            &mut world,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::default()), rmb(bg, true)],
+        );
+        frame(&mut session, &mut world, vec![rmb(bg, false)]);
+        let texts = frame(&mut session, &mut world, vec![]);
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("поиск…")),
+            "поиск пуст после переоткрытия: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Оформление")),
+            "фильтр сброшен — все категории: {texts:?}"
+        );
     }
 }

@@ -16,7 +16,7 @@
 //! редакторская видимость мира), замок (выделение/драг/удаление нельзя),
 //! D&D мультиселектом одной undo-записью, двойной клик — F-фокус камеры,
 //! изоляция выделения (solo), автопрокрутка к выделенному.
-//! Канвас .gui — объект в дереве («＋Canvas», носитель SceneCanvas);
+//! Канвас .gui — объект в дереве (кнопка canvas в ленте, носитель SceneCanvas);
 //! редактируется в инспекторе выделенного.
 
 #[cfg(test)]
@@ -533,152 +533,6 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         };
     });
     ui.separator();
-
-    // Футер кнопок — нижняя полоса панели (резервируется ДО дерева,
-    // иначе ScrollArea выталкивает его за нижний край). Ряд переносим:
-    // док по умолчанию 250 px — в одну строку влезают ~4 кнопки.
-    egui::Panel::bottom("outliner_footer").show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            // Прицел спавна — центр вьюпорта (физ. px; add_* лучат через
-            // точку экрана, размер берут из browser.win_px).
-            let (w, h) = session.browser.win_px;
-            let viewport_px = (w.max(2.0) * 0.5, h.max(2.0) * 0.5);
-            if ui.button("＋Куб").clicked() {
-                session.add_object(world, viewport_px, "cube");
-            }
-            if ui.button("＋Сфера").clicked() {
-                session.add_object(world, viewport_px, "sphere");
-            }
-            if ui.button("＋Пол").clicked() {
-                session.add_object(world, viewport_px, "plane");
-            }
-            // Пустышка (этап 20): transform-only носитель детей.
-            if ui
-                .button("＋Пустышка")
-                .on_hover_text("Узел-группа: несёт детей, ничего не рисует")
-                .clicked()
-            {
-                session.add_group(world, viewport_px);
-            }
-            // Canvas (игровой UI, «как в Unity»): носитель SceneCanvas — .gui
-            // назначается в инспекторе выделенного объекта.
-            if ui
-                .button("＋Canvas")
-                .on_hover_text("Игровой UI канвас (как Canvas в Unity): несёт .gui-документ; правки — в инспекторе")
-                .clicked()
-            {
-                session.add_canvas(world, viewport_px);
-            }
-            // Камера (этап 21): игровая камера — Play рендерит из неё.
-            if ui
-                .button("＋Камера")
-                .on_hover_text("Игровая камера: поза, проекция, поведение Play")
-                .clicked()
-            {
-                session.add_camera(world, viewport_px);
-            }
-            // Свет и декаль (этап 24c): под прицелом, одна undo.
-            if ui
-                .button("＋Свет")
-                .on_hover_text("Точечный огонь под прицелом, 1.8 м над землёй")
-                .clicked()
-            {
-                session.add_light(world, viewport_px);
-            }
-            // Прожектор (36c): тот же спавн с конусом по умолчанию.
-            if ui
-                .button("＋Прожектор")
-                .on_hover_text("Прожектор под прицелом: конус света")
-                .clicked()
-            {
-                session.add_spot_light(world, viewport_px);
-            }
-            if ui
-                .button("＋Декаль")
-                .on_hover_text("Пятно на земле под прицелом")
-                .clicked()
-            {
-                session.add_decal(world, viewport_px);
-            }
-            // Локальные вольюмы: пост (оверрайды пост-параметров) и туман
-            // (сфера с цветным свечением).
-            if ui
-                .button("＋Пост-вольюм")
-                .on_hover_text("Зона локального пост-процесса под прицелом")
-                .clicked()
-            {
-                session.add_post_volume(world, viewport_px);
-            }
-            if ui
-                .button("＋Туман")
-                .on_hover_text("Сфера локального тумана с цветным свечением")
-                .clicked()
-            {
-                session.add_fog_volume(world, viewport_px);
-            }
-            // Частицы (этап 17): «умный костёр» по умолчанию.
-            if ui
-                .button("＋Частицы")
-                .on_hover_text("Партикл-система под прицелом")
-                .clicked()
-            {
-                session.spawn_particles_at(
-                    world,
-                    viewport_px,
-                    (w.max(1.0) as u32, h.max(1.0) as u32),
-                );
-            }
-            // Звук (этап 11d): пинг по умолчанию (буфер меняется в инспекторе).
-            if ui
-                .button("＋Звук")
-                .on_hover_text("Эмиттер звука (ping) под прицелом")
-                .clicked()
-            {
-                session.spawn_emitter_at(
-                    world,
-                    viewport_px,
-                    (w.max(1.0) as u32, h.max(1.0) as u32),
-                    "procedural:ping",
-                    "Пинг",
-                );
-            }
-            // Тот же импорт, что в Content Browser: glTF/GLB/.blend
-            // копируются в assets/ и попадают в библиотеки мира.
-            if ui
-                .button("📂 Импорт")
-                .on_hover_text("Импорт мешей (glTF, blend) в ассеты")
-                .clicked()
-            {
-                crate::content_browser::import_dialog(world, session);
-            }
-        });
-        ui.horizontal(|ui| {
-            // Фрустумы камер (35d) — как в Unity Scene view.
-            ui.checkbox(&mut session.show_camera_frustums, "Фрустумы камер");
-            let has_sel = session.selected.is_some()
-                || session.selected_group.is_some()
-                || session.selected_camera.is_some()
-                || session.selected_light.is_some()
-                || session.selected_emitter.is_some()
-                || session.selected_particles.is_some()
-                || session.selected_decal.is_some();
-            if ui
-                .add_enabled(has_sel, egui::Button::new("⧉ Дубль"))
-                .on_disabled_hover_text("нет выделения")
-                .clicked()
-            {
-                session.duplicate_selected(world);
-            }
-            if ui
-                .add_enabled(has_sel, egui::Button::new("🗑 Удалить"))
-                .on_disabled_hover_text("нет выделения")
-                .clicked()
-            {
-                session.delete_selected(world);
-            }
-        });
-        });
-
 
     // Единый плоский список: объекты, затем пустышки (этап 20).
     let mut flat: Vec<FlatNode> = world
@@ -2067,7 +1921,7 @@ mod tests {
     }
 
     /// Страж новых колонок (глаз/замок — painter-фигуры, в текстах их нет;
-    /// опора — подписи фильтров/футера и индикатор изоляции + оверлей
+    /// опора — подписи фильтров и индикатор изоляции + оверлей
     /// переименования с именем сущности). Оба варианта пары.
     #[test]
     fn columns_rename_overlay_isolation_visible_both_variants() {
@@ -2104,8 +1958,7 @@ mod tests {
                     })
                     .collect();
             }
-            for needle in ["⛶ изоляция", "Фрустумы камер", "Слой: все"]
-            {
+            for needle in ["⛶ изоляция", "Слой: все"] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "док={docked}: «{needle}» пропал: {texts:?}"

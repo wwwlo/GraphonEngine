@@ -737,6 +737,59 @@ fn tab_create(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession)
             session.add_group(world, at);
         }
     });
+    // UI и объёмы (перенос из футера «Иерархии»): канвас игрового UI и
+    // локальные вольюмы — пост и туман.
+    rib_group(ui, "UI и объёмы", |ui| {
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Canvas,
+            "canvas",
+            &tip_for(
+                editable,
+                "Игровой UI канвас (как Canvas в Unity): несёт .gui-документ; \
+                 правки — в инспекторе",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.add_canvas(world, at);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Volume,
+            "пост-вольюм",
+            &tip_for(
+                editable,
+                "Зона локального пост-процесса под прицелом",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.add_post_volume(world, at);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Fog,
+            "туман",
+            &tip_for(
+                editable,
+                "Сфера локального тумана с цветным свечением под прицелом",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.add_fog_volume(world, at);
+        }
+    });
     rib_group(ui, "Звук и префаб", |ui| {
         let r = rib_item(
             ui,
@@ -2051,6 +2104,11 @@ mod tests {
             "Тор",
             "пустышка",
             "префаб",
+            // Группа «UI и объёмы» (перенос из футера «Иерархии»):
+            "UI и объёмы",
+            "canvas",
+            "пост-вольюм",
+            "туман",
             "Свернуть",
         ] {
             assert!(

@@ -223,9 +223,20 @@ pub struct EditorSession {
     /// egui 0.36 панели не Area, гейт мыши над ними делает App
     /// (этап 30b). Пойнты egui; наполняется в build, читает on_window_event.
     pub ui_rects: Vec<egui::Rect>,
+    /// Рект свободного места между док-панелями ([x, y, w, h] физических
+    /// px, y вниз) прошлого кадра — раскладка игрового UI в Play: сцена
+    /// блитится в полный свопчейн, панели поверх; центр UI обязан
+    /// совпадать с центром видимой области, а не окна (регресс «кнопки
+    /// меню не по центру вьюпорта»). None — UI редактора не виден
+    /// (раскладка на весь таргет). Лаг в кадр — стандартный для egui.
+    pub ui_hole_px: Option<[f32; 4]>,
     /// Редактор шейдер-графов (SG6): открыт ли и какой ассет (.gsg rel).
     pub shader_editor_open: bool,
     pub shader_editing: Option<String>,
+    /// Отложенное закрытие панели шейдер-графа (страж): открыта модалка
+    /// «Сохранить / Не сохранять / Отмена» — окно держится открытым.
+    /// Транзиент (в настройки раскладки не пишется).
+    pub shader_close_pending: bool,
     /// Редактор визуальных скриптов (23b): открыт ли и какой ассет (.geb rel).
     pub behavior_editor_open: bool,
     pub behavior_editing: Option<String>,
@@ -735,6 +746,32 @@ impl EditorSession {
             title.to_string(),
             [rect.left(), rect.top(), rect.width(), rect.height()],
         );
+    }
+
+    /// Тумблер окна шейдер-графа (рельса окон / Ctrl+G): включение без
+    /// ассета — новый граф; выключение при несохранённых правках — в
+    /// страж закрытия ([`Self::request_shader_panel_close`]).
+    pub fn toggle_shader_panel(&mut self) {
+        if self.shader_editor_open {
+            self.request_shader_panel_close();
+        } else {
+            self.shader_editor_open = true;
+            if self.shader_editing.is_none() {
+                // Без ассета — новый граф (как Ctrl+G).
+                self.shader_editing = Some(String::new());
+            }
+        }
+    }
+
+    /// Запрос закрытия панели шейдер-графа: при несохранённых правках
+    /// окно держится открытым до решения модалки-стража
+    /// (windows.rs `shader_guard_ui`), иначе закрывается сразу.
+    pub fn request_shader_panel_close(&mut self) {
+        if self.shader_panel.dirty {
+            self.shader_close_pending = true;
+        } else {
+            self.shader_editor_open = false;
+        }
     }
 
     /// Выбор узла «Мир» (этап 39): якорь на глобальные настройки сцены.
