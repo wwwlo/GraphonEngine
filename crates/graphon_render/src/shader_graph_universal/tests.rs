@@ -400,6 +400,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         // Вершинный регион: uv → (x, y, 0) — vec3 в пин позиции (naga
         // проверяет ширину смещения).
@@ -491,6 +492,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         };
         graph.edges.push(crate::shader_graph::SgEdge {
             from_node: 2,
@@ -526,6 +528,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         };
         tint.nodes = vec![
             SgNode::new(
@@ -600,6 +603,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 structs: Vec::new(),
                 subgraphs: Vec::new(),
                 render_state: crate::shader_graph::SgRenderState::default(),
+                probe: None,
             };
             if let Some(next) = id {
                 g.nodes.push(SgNode::new(
@@ -1291,6 +1295,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         // Uv кормит и фрагмент (sg_albedo), и вершину (позиция) — пересечение.
         for to in [(1u64, 0u32), (4u64, 0u32)] {
@@ -1351,6 +1356,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         graph.edges.push(crate::shader_graph::SgEdge {
             from_node: 2,
@@ -1407,6 +1413,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         assert!(is_free_surface(&graph));
         let (template, _) =

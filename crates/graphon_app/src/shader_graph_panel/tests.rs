@@ -2019,6 +2019,122 @@ use super::*;
         assert!(last <= first + 1.0, "окно растёт по кадрам: {widths:?}");
     }
 
+    /// Страж секции «Проба экрана» (SG50): в glass-графе «Детали» показывают
+    /// чекбокс «Свои значения» и ряды шагов/дистанции пробы (док и плавающее
+    /// окно; у surface-графа секции нет).
+    #[test]
+    fn sg50_probe_settings_visible_both_variants() {
+        let mut session = crate::editor::test_session();
+        let g = shader_graph::ShaderGraph::from_gsg_str(
+            "version: 2\nkind: glass\nname: проба\nnodes:\n  - id: 1\n    pos: [40, 40]\n    kind: glass-output\n",
+        )
+        .expect("минимальный glass-граф читается");
+        session.shader_panel.load_from(g, "");
+        session.shader_panel.details_open = true;
+        // Ряды шагов видны при включённой «своей настройке».
+        session.shader_panel.probe = Some(shader_graph::SgProbe::default());
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut run = |floating: bool| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if floating {
+                        crate::editor::floating_window_ui(
+                            &SHADER_SPEC,
+                            ui,
+                            true,
+                            false,
+                            "Шейдер-граф",
+                            None,
+                            |ui| {
+                                body_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut session.shader_panel,
+                                    &mut session.browser,
+                                    &Default::default(),
+                                    &mut changed,
+                                    &mut save,
+                                )
+                            },
+                        );
+                    } else {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        );
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for (variant, floating) in [("док", false), ("окно", true)] {
+            let texts = run(floating);
+            for needle in ["Проба экрана", "Свои значения", "Шагов", "Дистанция"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "{variant}: нет «{needle}» в кадре"
+                );
+            }
+        }
+        // Surface-граф — секции пробы не показывает.
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.details_open = true;
+        let mut world = crate::world::World::new();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let (mut changed, mut save) = (false, false);
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                body_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut session.browser,
+                    &Default::default(),
+                    &mut changed,
+                    &mut save,
+                );
+            });
+        });
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        full.textures_delta.clear();
+        assert!(
+            !texts.iter().any(|t| t.contains("Проба экрана")),
+            "surface: секция «Проба экрана» не должна рисоваться"
+        );
+    }
+
     /// SG22e: секция «Константы» в колонке Blackboard — заголовок, строка
     /// константы в кадре. (Вершинный вход у surface больше не показывается
     /// — см. sg22g_free_file_inputs_and_vertex_entry.)
@@ -4255,6 +4371,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_args: Vec::new(),
             structs: Vec::new(),
             render_state: graphon_render::shader_graph::SgRenderState::default(),
+            probe: None,
         };
         let src0 = {
             let (src, err) = {

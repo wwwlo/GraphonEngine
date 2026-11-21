@@ -332,8 +332,8 @@ fn visit_graph(
             let snap_args: Vec<&str> = args.iter().map(|p| p.name.as_str()).collect();
             let snap_rets: Vec<&str> = rets.iter().map(|p| p.name.as_str()).collect();
             // Имена выходов значимы только при мульти-выходе (доступ к
-            // полям struct); одиночный return в WGSL имени не несёт —
-            // импортер его легитимно изобретает (round-trip .gsg → wgsl →
+            let rets_ok =
+                body_rets.len() == snap_rets.len() && (body_rets.len() <= 1 || body_rets == snap_rets);
             // граф), сверяем только арность.
             let rets_ok =
                 body_rets.len() == snap_rets.len() && (body_rets.len() <= 1 || body_rets == snap_rets);
@@ -630,6 +630,14 @@ fn generate_fragment(
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
     // Vertex-стадия (SG18b): один и тот же блок — в ОБЕИ vs-функции
+    // Константы пробы экрана (SG50, glass): спан %SG_PROBE_*% подменяется
+    // декларациями из настроек графа; у прочих шаблонов маркеров нет —
+    // replace_all_spans no-op. None — дефолтные значения шаблона.
+    out = replace_all_spans(&out, SG_PROBE_BEGIN, SG_PROBE_END, &probe_consts(graph));
+    // Элизия фиксированных проб прелюдии (glass): граф со своими пробами
+    // или своим цветом не читает refr_color/refl_color/f — марш прелюдии
+    // (2×SG_PROBE_STEPS тапов по глубине на пиксель) мёртв.
+    out = elide_fixed_probe_prelude(out, &block);
     // (vs_mesh и vs_mesh_skinned). Нет ноды VertexOutput — маркеры пусты.
     let vblock = vertex_block(graph, statics, inline_consts, custom)?;
     out = replace_all_spans(&out, SG_VS_BEGIN, SG_VS_END, &vblock);
@@ -804,12 +812,81 @@ fn replace_all_spans(base: &str, begin: &str, end: &str, block: &str) -> String 
     out
 }
 
-    /// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
-    /// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
-    /// Post и Sky — b4 bgl_sg_post (sky-бейк переиспользует пост-лейаут),
-    /// Compute — b5 bgl_sg_compute.
-    pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
-        let binding = match kind {
+/// Элизия спана фиксированных проб прелюдии стекла: граф со своими пробами
+/// или своим цветом не читает refr_color/refl_color/f — марш прелюдии
+/// (2×SG_PROBE_STEPS тапов по глубине на пиксель) мёртв. Спан вырезается
+/// целиком, только если блок к нему не обращается (слово-границы: «f» ≠
+/// «vec4f», «refr» ≠ «refr_uv») — обращение сегодня возможно только из
+/// кастомных фрагментов/импорта, но ветка оставлена как страховка. Маркеры
+/// снимаются в обеих ветках — иначе в выводе остались бы строки-маркеры.
+pub(crate) fn elide_fixed_probe_prelude(out: String, block: &str) -> String {
+    const PRELUDE_IDENTS: [&str; 9] = [
+        "refr",
+        "refr_view",
+        "refr_uv",
+        "refr_color",
+        "refl",
+        "refl_view",
+        "refl_uv",
+        "refl_color",
+        "f",
+    ];
+    if !out.contains(SG_FIXED_PROBE_BEGIN) {
+        return out;
+    }
+    if PRELUDE_IDENTS.iter().any(|id| contains_ident(block, id)) {
+        out.replace(&format!("    {SG_FIXED_PROBE_BEGIN}\n"), "")
+            .replace(&format!("    {SG_FIXED_PROBE_END}\n"), "")
+    } else {
+        cut_span_lines(&out, SG_FIXED_PROBE_BEGIN, SG_FIXED_PROBE_END)
+    }
+}
+
+/// Содержит ли текст идентификатор как целое слово: границы — не
+/// `[A-Za-z0-9_]`. «f» не совпадает с «vec4f»/«f32», «refr» — с «refr_uv».
+pub(crate) fn contains_ident(text: &str, ident: &str) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = text[start..].find(ident) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !is_ident(bytes[abs - 1]);
+        let after = abs + ident.len();
+        let after_ok = after >= bytes.len() || !is_ident(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// Вырезает строки маркеров вместе со спаном между ними: от начала строки
+/// begin-маркера до конца строки end-маркера. Элизия фиксированных проб
+/// glass — без «хвоста» из пробелов на месте begin-маркера, как дал бы
+/// replace_all_spans: импортёр сводит генерат с шаблоном построчно, обе
+/// формы (спан на месте / вырезан) после этого срезают одинаково.
+pub fn cut_span_lines(base: &str, begin: &str, end: &str) -> String {
+    let (Some(b), Some(e)) = (base.find(begin), base.find(end)) else {
+        return base.to_string();
+    };
+    let line_start = base[..b].rfind('\n').map_or(0, |i| i + 1);
+    let after = e + end.len();
+    let line_end = base[after..]
+        .find('\n')
+        .map_or(base.len(), |i| after + i + 1);
+    format!("{}{}", &base[..line_start], &base[line_end..])
+}
+
+/// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
+/// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
+/// Post и Sky — b4 bgl_sg_post (sky-бейк переиспользует пост-лейаут),
+/// Compute — b5 bgl_sg_compute.
+pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
+    let binding = match kind {
+        SgKind::Surface => 3,
+        SgKind::Glass => 5,
+        SgKind::Post | SgKind::Sky => 4,
             SgKind::Surface => 3,
             SgKind::Glass => 5,
             SgKind::Post | SgKind::Sky => 4,
@@ -974,10 +1051,24 @@ fn surface_block_mode(
     Ok(s)
 }
 
+/// Константы пробы экрана (SG50): подмена спана %SG_PROBE_*% в glass.wgsl
+/// декларациями из настроек графа. None/нефинитные — дефолт (поведение
+/// прежнее: 16 шагов, шаг 0.12, кап 30.72 view-юнитов).
+fn probe_consts(graph: &ShaderGraph) -> String {
+    let p = graph.probe.unwrap_or_default().sanitized();
+    // Без имени графа: round-trip WGSL→граф имя не восстанавливает —
+    // регенерация обязана совпадать бит-в-бит (verify импортёра).
+    format!(
+        "// Константы пробы экрана (SG50): подставлено кодогеном из настроек графа.\nconst SG_PROBE_STEPS: u32 = {}u;\nconst SG_PROBE_STEP0: f32 = {};\nconst SG_PROBE_MAX_T: f32 = {};\n",
+        p.steps, p.step0, p.max_t
+    )
+}
+
 /// Тело vertex-стадии (SG18b): смещения позиции/нормали/тангента. Вставляется
-/// в ОБЕ vs-функции mesh.wgsl между %SG_VS_BEGIN%/%SG_VS_END%; финалы —
-/// операторы `vs_* = vs_* + …`. Нет ноды VertexOutput — пустая строка
-/// (маркеры вырезаются, геометрия бит-в-бит прежняя).
+/// в ОБЕ vs-функции mesh.wgsl (SG18b) и в vs_glass (SG52) между
+/// %SG_VS_BEGIN%/%SG_VS_END%; финалы — операторы `vs_* = vs_* + …`. Нет ноды
+/// VertexOutput — пустая строка (маркеры вырезаются, геометрия бит-в-бит
+/// прежняя).
 fn vertex_block(
     graph: &ShaderGraph,
     statics: &BTreeMap<String, SgParamValue>,
@@ -993,14 +1084,32 @@ fn vertex_block(
     else {
         return Ok(String::new());
     };
-    if graph.kind != SgKind::Surface {
+    // Классы с vertex-стадией: surface (vs_mesh/vs_mesh_skinned — три
+    // локала) и glass (SG52, vs_glass — только позиция/нормаль: у VsIn
+    // стекла нет tangent/color).
+    if !matches!(graph.kind, SgKind::Surface | SgKind::Glass) {
         return Err(SgError::NodeKindForbidden {
             node: out_node.id,
-            reason: "vertex-стадия доступна только в surface-графах".into(),
+            reason: "vertex-стадия доступна в surface- и glass-графах".into(),
         });
     }
     let out_id = out_node.id;
     let ctx = Codegen::new(graph, statics, inline_consts, SgStage::Vertex, custom)?;
+    // У glass-вершины нет vs_tan/in.color — ноды, читающие отсутствующие
+    // атрибуты, в вершинной цепочке запрещены (палитра их тоже скрывает).
+    if graph.kind == SgKind::Glass
+        && ctx.reachable.iter().any(|&id| {
+            matches!(
+                ctx.node(id).kind,
+                SgNodeKind::VertexTangent | SgNodeKind::VertexColor
+            )
+        })
+    {
+        return Err(SgError::NodeKindForbidden {
+            node: out_node.id,
+            reason: "у glass-вершины нет атрибутов tangent/color — ноды недоступны".into(),
+        });
+    }
     let mut lines = emit_body(
         &ctx,
         graph,
@@ -1010,9 +1119,31 @@ fn vertex_block(
             ctx.reachable.len()
         ),
     )?;
-    // Финальные операторы: смещение прибавляется к локалу vs-функции.
-    const VARS: [&str; 3] = ["vs_pos", "vs_nrm", "vs_tan"];
-    for (port, var) in ctx.node(out_id).kind.inputs().iter().zip(VARS) {
+    // Surface — три локала (vs_pos/vs_nrm/vs_tan), glass — два.
+    let vars: &[&str] = match graph.kind {
+        SgKind::Glass => &["vs_pos", "vs_nrm"],
+        _ => &["vs_pos", "vs_nrm", "vs_tan"],
+    };
+    for (i, port) in ctx.node(out_id).kind.inputs().iter().enumerate() {
+        let Some(var) = vars.get(i) else {
+            // Пина-финала в шаблоне класса нет (tangent у стекла):
+            // подключённое ребро — ошибка, неподключённое молча пропускаем.
+            let connected = graph
+                .edges
+                .iter()
+                .any(|e| e.to_node == out_id && e.to_port == i as u32);
+            if connected {
+                return Err(SgError::NodeKindForbidden {
+                    node: out_id,
+                    reason: format!(
+                        "пин «{}» не поддерживается glass-вершиной (нет атрибута)",
+                        port.name
+                    ),
+                });
+            }
+            continue;
+        };
+        // Финальные операторы: смещение прибавляется к локалу vs-функции.
         let expr = ctx.input_expr(out_id, port)?;
         lines.push(format!("    {var} = {var} + {expr};"));
     }
@@ -1072,6 +1203,10 @@ fn emit_body<'g>(
             // Custom WGSL (волна 5.2): много-стейтментная эмиссия, код
             // присваивает выходы сам (`let {имя}` → let sg{id}_{порт}).
             lines.extend(ctx.custom_lines(id, "    ")?);
+        } else if matches!(node.kind, SgNodeKind::ScreenProbe { .. }) {
+            // Проба экрана (SG52): много-стейтментная эмиссия — uv-let до
+            // color-let (цвет сэмплирует по uv, марш один на ноду).
+            lines.extend(ctx.screen_probe_lines(id, "    ")?);
         } else {
             let node = ctx.node(id);
             for out_port in 0..node.kind.outputs().len() {
@@ -1590,13 +1725,7 @@ impl<'g> Codegen<'g> {
             .params
             .iter()
             .filter(|p| !p.is_static)
-            .map(|p| {
-                (
-                    p.name.as_str(),
-                    p.default.ty(),
-                    p.count.unwrap_or(1) as u32,
-                )
-            })
+            .map(|p| (p.name.as_str(), p.default.ty(), p.count.unwrap_or(1) as u32))
             .collect();
         params.sort_by(|a, b| a.0.cmp(b.0));
         let total_rows: u32 = params.iter().map(|(_, _, r)| r).sum();
@@ -2357,6 +2486,11 @@ impl<'g> Codegen<'g> {
                 // SG27g: varying'и объявляет только mesh.wgsl (маркеры
                 // %SG_VSOUT_*%); glass/post/compute шаблоны не трогаем.
                 Some("кастомные интерполяторы доступны только surface-графам".to_string())
+            } else if kind.glass_only() && graph.kind != SgKind::Glass {
+                // SG52: эмиссия пробы ссылается на скоуп fs_glass
+                // (screen_probe/scene_color/прелюда) — прочим шаблонам
+                // нечего ей дать.
+                Some("проба экрана доступна только glass-графам".to_string())
             } else if kind.sky_only() && graph.kind != SgKind::Sky {
                 Some("направление неба доступно только sky-графам".to_string())
             } else if matches!(kind, SgNodeKind::CustomExpr { .. }) && graph.kind != SgKind::Function
@@ -3693,6 +3827,31 @@ impl<'g> Codegen<'g> {
             s = s.replace(&format!("{{{}}}", p.name), &expr);
         }
         Ok(s.lines().map(|l| format!("{indent}{l}")).collect())
+    }
+    /// Эмиссия пробы экрана (SG52): два let'а — uv (марш по глубине) и
+    /// color (сэмпл кадра по uv, промах — miss_radiance). Луч строится из
+    /// поданной нормали (волны) поверх скоупа fs_glass: unit_rd/p_view —
+    /// прелюда шаблона, scene_color/linear_sampler — биндинги b2/b4.
+    fn screen_probe_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
+        let SgNodeKind::ScreenProbe { mode } = &self.node(id).kind else {
+            unreachable!("screen_probe_lines: узел не ScreenProbe")
+        };
+        let ports = self.node(id).kind.inputs();
+        let n = self.input_expr(id, &ports[0])?;
+        let ior = self.input_expr(id, &ports[1])?;
+        // Направление луча (мир): Снелл на входе (η = 1/ior) или зеркало.
+        let dir = match mode {
+            SgProbeMode::Refract => format!("dielectric_refract(unit_rd, {n}, 1.0 / {ior})"),
+            SgProbeMode::Reflect => format!("reflect(unit_rd, {n})"),
+        };
+        Ok(vec![
+            format!(
+                "{indent}let sg{id}_1 = screen_probe(p_view, normalize((frame.view * vec4f({dir}, 0.0)).xyz));"
+            ),
+            format!(
+                "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, 0.0).rgb, miss_radiance({dir}), sg{id}_1.x < 0.0);"
+            ),
+        ])
     }
 
     /// Эмиссия узла Loop (SG12; каналы/prev/cont — SG25): var-аккумуляторы

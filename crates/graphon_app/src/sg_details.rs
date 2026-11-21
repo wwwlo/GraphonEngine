@@ -214,6 +214,60 @@ fn details_graph_ui(
                     ui.end_row();
                 }
             });
+        // Проба экрана (SG50): шаги/шаг/кап марша screen_probe. Чекбокс
+        // включает поле графа (None — дефолты шаблона: 16/0.12/30.72);
+        // значения входят в structure_key — смена пересобирает вариант.
+        if panel.kind == SgKind::Glass {
+            ui.add_space(6.0);
+            ui.strong("Проба экрана");
+            egui::Grid::new("sg_probe")
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    let mut on = panel.probe.is_some();
+                    ui.label("Свои значения")
+                        .on_hover_text("выкл — константы шаблона (16 шагов, шаг 0.12, кап 30.72)");
+                    if ui.checkbox(&mut on, "").changed() {
+                        panel.probe = on.then(shader_graph::SgProbe::default);
+                        *changed = true;
+                    }
+                    ui.end_row();
+                    if let Some(p) = panel.probe.as_mut() {
+                        ui.label("Шагов");
+                        if ui
+                            .add(egui::DragValue::new(&mut p.steps).range(1..=256))
+                            .changed()
+                        {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Начальный шаг");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut p.step0)
+                                    .speed(0.01)
+                                    .range(0.01..=2.0),
+                            )
+                            .changed()
+                        {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Дистанция");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut p.max_t)
+                                    .speed(1.0)
+                                    .range(1.0..=1000.0),
+                            )
+                            .changed()
+                        {
+                            *changed = true;
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
     }
     // Ресурсы свободного графа (SG24e): пользовательские текстуры/сэмплеры
     // запускают граф без реестра движка; текстурному слоту назначается имя

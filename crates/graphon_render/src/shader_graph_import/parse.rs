@@ -72,6 +72,9 @@ pub(crate) struct BlockParse {
     pub(crate) named_consts: BTreeMap<String, SgParamType>,
     /// Локальные let-переменные рукописного кода: имя → синтетический id.
     pub(crate) locals: BTreeMap<String, u64>,
+    /// Отложенные пробы экрана (SG52): узел → (режим, выражение луча) —
+    /// uv-строка кэширует, color-строка сверяет и завершает ноду.
+    pub(crate) pending_probes: BTreeMap<u64, (crate::shader_graph::SgProbeMode, Rhs)>,
     pub(crate) next_local: u64,
     pub(crate) line: usize,
 }
@@ -95,6 +98,7 @@ impl BlockParse {
             consts: BTreeMap::new(),
             named_consts: BTreeMap::new(),
             locals: BTreeMap::new(),
+            pending_probes: BTreeMap::new(),
             next_local: 1,
             line: 0,
         }
@@ -368,8 +372,14 @@ impl BlockParse {
     /// разделяемые ноды приходят в обоих блоках), блоки Loop и финальные
     /// apply-операторы `vs_pos = vs_pos + …` по порядку пинов VertexOutput.
     /// Шапка/сайдкар сняты вызывающим.
-    pub(crate) fn parse_vertex_block(&mut self, block: &str) -> Result<(), SgImportError> {
-        const VARS: [&str; 3] = ["vs_pos", "vs_nrm", "vs_tan"];
+    pub(crate) fn parse_vertex_block(&mut self, block: &str, kind: SgKind) -> Result<(), SgImportError> {
+        // Surface пишет три локала (vs_pos/vs_nrm/vs_tan), glass (SG52) —
+        // два: у VsIn стекла нет tangent, кодоген не эмитит третий финал.
+        let vars: &[&str] = if kind == SgKind::Glass {
+            &["vs_pos", "vs_nrm"]
+        } else {
+            &["vs_pos", "vs_nrm", "vs_tan"]
+        };
         let lines: Vec<&str> = block.lines().collect();
         let mut i = 0;
         if lines
@@ -407,7 +417,7 @@ impl BlockParse {
             let Some(rhs_src) = rhs_src.strip_suffix(';') else {
                 return self.err(t.to_string());
             };
-            let Some(idx) = VARS.iter().position(|v| *v == lhs) else {
+            let Some(idx) = vars.iter().position(|v| *v == lhs) else {
                 return self.err(t.to_string());
             };
             if idx != self.vertex_finals.len() {
@@ -423,12 +433,12 @@ impl BlockParse {
             self.vertex_finals.push(rhs);
             i += 1;
         }
-        if self.vertex_finals.len() != VARS.len() {
+        if self.vertex_finals.len() != vars.len() {
             return Err(SgImportError::Inconsistent {
                 reason: format!(
                     "vertex-финалов {} из {}",
                     self.vertex_finals.len(),
-                    VARS.len()
+                    vars.len()
                 ),
             });
         }
@@ -626,6 +636,22 @@ impl BlockParse {
         let (id, port) = parse_sg_ref(&lhs_eff).ok_or(SgImportError::Inconsistent {
             reason: format!("lhs «{lhs_eff}»"),
         })?;
+        // Проба экрана (SG52): эмиссия содержит normalize/reflect, которые
+        // extract_calls_inner разобрал бы на отдельные ноды — матчим ДО
+        // извлечения, по сырому дереву (обе строки пробы).
+        if let Some(m) = crate::shader_graph_import::match_probe_let(self, &rhs)? {
+            self.outs.insert((id, m.out_port), m.out_ty);
+            if let Some(node) = self.nodes.iter_mut().find(|(nid, _, _)| *nid == id) {
+                if std::mem::discriminant(&node.1) != std::mem::discriminant(&m.kind) {
+                    return Err(SgImportError::Inconsistent {
+                        reason: format!("узел {id} уже разобран другим видом"),
+                    });
+                }
+            } else {
+                self.nodes.push((id, m.kind, m.in_ports));
+            }
+            return Ok(());
+        }
         // Вложенные вызовы — отдельные узлы; верхнеуровневый остаётся
         // match_let'у (там id lhs и мерж много-выходных).
         let top_is_fn = matches!(&rhs, Rhs::Call(n, _) if self.fn_defs.contains_key(n) || codegen_fn_arity(n).is_some());
@@ -671,6 +697,14 @@ impl BlockParse {
             SgNodeKind::ParamScalar { name } => {
                 let slot = param_slot(name).unwrap_or(0);
                 self.param_slots.insert(slot, SgParamValue::Scalar(0.0));
+            }
+            SgNodeKind::ParamVec2 { name } => {
+                let slot = param_slot(name).unwrap_or(0);
+                self.param_slots.insert(slot, SgParamValue::Vec2([0.0; 2]));
+            }
+            SgNodeKind::ParamVec3 { name } => {
+                let slot = param_slot(name).unwrap_or(0);
+                self.param_slots.insert(slot, SgParamValue::Vec3([0.0; 3]));
             }
             SgNodeKind::ParamColor { name } => {
                 let slot = param_slot(name).unwrap_or(0);
@@ -923,6 +957,7 @@ impl BlockParse {
             edges,
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         layout(&mut g);
         Ok(g)
@@ -1260,10 +1295,16 @@ impl BlockParse {
         }
         nodes.push((output_id, out_kind, out_vals));
         // Vertex-стадия (SG18c): apply-финалы — входы ноды VertexOutput
-        // (только surface-граф; кодоген такое обещает).
+        // (только surface/glass-граф; кодоген такое обещает — у glass
+        // tangent-порта нет в эмиссии, финалов на один меньше).
         let mut vertex_out_id: Option<u64> = None;
         if !self.vertex_finals.is_empty() {
-            let vout_ports = SgNodeKind::VertexOutput.inputs();
+            let vout_ports_all = SgNodeKind::VertexOutput.inputs();
+            let vout_ports = if kind == SgKind::Glass {
+                &vout_ports_all[..vout_ports_all.len() - 1]
+            } else {
+                &vout_ports_all[..]
+            };
             if self.vertex_finals.len() != vout_ports.len() {
                 return Err(SgImportError::Inconsistent {
                     reason: format!(
@@ -1275,7 +1316,7 @@ impl BlockParse {
             }
             let vid = output_id + 1;
             let mut vvals: Vec<PortVal> = Vec::new();
-            for (rhs, p) in self.vertex_finals.iter().zip(&vout_ports) {
+            for (rhs, p) in self.vertex_finals.iter().zip(vout_ports.iter()) {
                 vvals.push(self.bind_slot(rhs, &p.default, false)?);
             }
             for (pi, p) in vout_ports.iter().enumerate() {
@@ -1406,6 +1447,7 @@ impl BlockParse {
             edges,
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         // Имя графа — восстанавливается снаружи (из комментария блока).
         layout(&mut g);

@@ -420,6 +420,8 @@ impl<'t> P<'t> {
                     self.pos += 1;
                     return Ok(match c.as_str() {
                         "x" => Rhs::Call("sg_param_x".into(), vec![Rhs::Lit(n)]),
+                        "xy" => Rhs::Call("sg_param_xy".into(), vec![Rhs::Lit(n)]),
+                        "xyz" => Rhs::Call("sg_param_xyz".into(), vec![Rhs::Lit(n)]),
                         "rgb" => Rhs::Call("sg_param_rgb".into(), vec![Rhs::Lit(n)]),
                         _ => return Err(format!("компонента sg_params «{c}»")),
                     });

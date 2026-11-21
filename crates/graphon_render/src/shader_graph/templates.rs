@@ -14,6 +14,19 @@ pub const SG_VS_END: &str = "//%SG_VS_END%";
 /// кодоген заменяет строку на `@location(N) sg_v_<имя>: <тип>,`.
 pub const SG_VSOUT_EXTRA: &str = "//%SG_VSOUT_EXTRA%";
 /// Маркер записей интерполяторов (SG27g) в vs_mesh И vs_mesh_skinned:
+/// Маркеры констант пробы экрана (SG50) в glass.wgsl: спан между ними
+/// (три const SG_PROBE_*) подменяется кодогеном на значения настроек
+/// glass-графа (`SgProbe`); дефолт в шаблоне — прежнее поведение пробы.
+pub const SG_PROBE_BEGIN: &str = "//%SG_PROBE_BEGIN%";
+pub const SG_PROBE_END: &str = "//%SG_PROBE_END%";
+
+/// Маркеры «фиксированных» проб прелюдии стекла (SG52-follow-up) в
+/// glass.wgsl: спан между ними (пробы refr/refl шаблона + Шлик) читает
+/// только дефолтный блок графа; граф со своими пробами/своим цветом к нему
+/// не обращается — кодоген вырезает спан целиком (двойной марш по глубине).
+/// unit_rd/p_view — вне спана: их читает нода «Проба экрана».
+pub const SG_FIXED_PROBE_BEGIN: &str = "//%SG_FIXED_PROBE_BEGIN%";
+pub const SG_FIXED_PROBE_END: &str = "//%SG_FIXED_PROBE_END%";
 /// каждый экземпляр заменяется на `out.sg_v_<имя> = …;` (String::replace
 /// попадает в обе функции).
 pub const SG_VSOUT_INIT: &str = "//%SG_VSOUT_INIT%";
@@ -145,7 +158,7 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
                 "sg_translucency",
             ],
         )),
-        SgKind::Glass => Ok((GLASS_WGSL, &["sg_glass_color"])),
+        SgKind::Glass => Ok((GLASS_WGSL, &["sg_glass_color", "sg_glass_alpha"])),
         SgKind::Post => Ok((POST_WGSL, &["sg_color"])),
         SgKind::Sky => Ok((SKY_WGSL, &["sg_color"])),
         SgKind::Compute => Ok((COMPUTE_WGSL, &["sg_color"])),

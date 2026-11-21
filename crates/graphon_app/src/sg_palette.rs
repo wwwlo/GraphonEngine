@@ -12,17 +12,24 @@ use crate::world::World;
 pub const PALETTE_WIDTH: f32 = 190.0;
 
 /// Нода легальна классу графа (SG15/SG18b/SG24b): compute-шаблон не биндит
-/// фрагментные ресурсы и наоборот; vertex-only — только surface; free-only —
-/// только свободный граф.
+/// фрагментные ресурсы и наоборот; vertex-only — surface и glass (SG52);
+/// free-only — только свободный граф. Glass не показывает ноды отсутствующих
+/// атрибутов (tangent/color в VsIn стекла нет) и glass-only ноды — его прерогатива.
 pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
     (if panel_kind == SgKind::Compute {
         !k.fragment_only()
     } else {
         !k.compute_only()
-    }) && (panel_kind == SgKind::Surface || !k.vertex_only())
+    }) && (matches!(panel_kind, SgKind::Surface | SgKind::Glass) || !k.vertex_only())
         && (panel_kind == SgKind::Free || !k.free_only())
         && (panel_kind == SgKind::Sky || !k.sky_only())
         && (panel_kind == SgKind::Surface || !k.surface_only())
+        && (panel_kind == SgKind::Glass || !k.glass_only())
+        && !(panel_kind == SgKind::Glass
+            && matches!(
+                k,
+                SgNodeKind::VertexTangent | SgNodeKind::VertexColor
+            ))
 }
 
 /// Снапшот пинов кастомных параметров (42a/42b): имена/типы layout'а
@@ -210,7 +217,8 @@ pub(crate) fn spawnable_categories(
     // по классу.
     let outs: &[SgNodeKind] = match panel_kind {
         SgKind::Surface => &[SgNodeKind::SurfaceOutput, SgNodeKind::VertexOutput],
-        SgKind::Glass => &[SgNodeKind::GlassOutput],
+        // SG52: glass — master stack из двух нод (цвет/альфа + смещения).
+        SgKind::Glass => &[SgNodeKind::GlassOutput, SgNodeKind::VertexOutput],
         SgKind::Post => &[SgNodeKind::PostOutput],
         SgKind::Sky => &[SgNodeKind::SkyOutput],
         SgKind::Compute => &[SgNodeKind::ComputeOutput],

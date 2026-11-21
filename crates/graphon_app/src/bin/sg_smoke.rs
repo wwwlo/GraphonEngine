@@ -88,6 +88,7 @@ fn register_red_surface_demo(world: &mut World) -> u64 {
         structs: Vec::new(),
         subgraphs: Vec::new(),
         render_state: graphon_render::shader_graph::SgRenderState::default(),
+        probe: None,
     };
     let uid = 0xF21E_0000_0000_0001;
     world.shader_graphs.insert(uid, graph);

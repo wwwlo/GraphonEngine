@@ -386,6 +386,52 @@ pub(crate) fn strip_vertex_blocks(src: &str) -> String {
     out
 }
 
+/// Срезает спан констант пробы экрана (SG50): в шаблоне это дефолт между
+/// маркерами %SG_PROBE_*%, в генерате — подменённые кодогеном декларации
+/// (свой комментарий и значения графа). Обе формы вырезаются целиком —
+/// остаток совпадает при любой настройке пробы (вернуть её должен разбор
+/// графа: поле probe пишется прикладным слоем, WGSL-значения не парсятся).
+pub(crate) fn strip_probe_span(src: &str) -> String {
+    let (b, e) = (
+        src.find(shader_graph::SG_PROBE_BEGIN),
+        src.find(shader_graph::SG_PROBE_END),
+    );
+    if let (Some(i), Some(j)) = (b, e) {
+        if i < j {
+            return format!(
+                "{}{}",
+                &src[..i],
+                &src[j + shader_graph::SG_PROBE_END.len()..]
+            );
+        }
+    }
+    // Форма генерата: комментарий кодогена … строка const SG_PROBE_MAX_T.
+    if let Some(i) = src.find("// Константы пробы экрана (SG50)") {
+        if let Some(j) = src[i..].find("const SG_PROBE_MAX_T") {
+            let line_end = src[i + j..].find('\n').map_or(src.len(), |k| i + j + k + 1);
+            return format!("{}{}", &src[..i], &src[line_end..]);
+        }
+    }
+    src.to_string()
+}
+
+/// Срез спана фиксированных проб стекла (SG52-follow-up): шаблон теряет
+/// маркерные строки вместе со спаном (cut_span_lines в кодогене), источник —
+/// точное тело спана из шаблона (в генерате маркеров нет: дефолтный блок —
+/// тело на месте, граф со своими пробами/цветом — кодоген вырезал спан
+/// целиком). После среза обе формы генерата совпадают с шаблоном.
+fn strip_fixed_probe_span(src: &str, tpl: &str) -> String {
+    let (Some(b), Some(e)) = (
+        tpl.find(shader_graph::SG_FIXED_PROBE_BEGIN),
+        tpl.find(shader_graph::SG_FIXED_PROBE_END),
+    ) else {
+        return src.to_string();
+    };
+    let body_start = tpl[b..].find('\n').map_or(tpl.len(), |i| b + i + 1);
+    let body_end = tpl[..e].rfind('\n').map_or(0, |i| i + 1);
+    src.replacen(&tpl[body_start..body_end], "", 1)
+}
+
 /// Вставка инжектируемых деклараций после последнего #import — та же
 /// логика, что в generate_fragment (порядок: SHADOW, затем ENV, затем fn).
 pub(crate) fn insert_after_imports(prefix: &str, inject: &str) -> String {
@@ -400,7 +446,9 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
     // SG27g: сравнение идёт по копиям без строк маркеров интерполяторов
     // (в генерате их строк нет — кодоген заменил содержимым); блок шаблона
     // возвращается из ИСХОДНИКА — маркеры %SG_BEGIN%/%SG_END% в нём на месте.
-    let filtered = strip_vsout_markers(src0);
+    // SG50: спан констант пробы экрана вырезается симметрично (шаблон и
+    // генерат различаются значениями/комментарием).
+    let filtered = strip_probe_span(&strip_vsout_markers(src0));
     // Шапка констант графа (SG22e): `enable f16;` и объявления `const …;`
     // стоят ВЫШЕ любого шаблонного префикса — срезаются до матчинга
     // (источник сюда приходит LF-нормализованным).
@@ -445,8 +493,25 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         let (tpl, _) = shader_graph::template_for(kind).expect("класс из списка шаблонных");
         let tpl = tpl.replace("\r\n", "\n");
         // Vertex-спан шаблона срезается так же, как у источника (SG18b);
-        // маркеры интерполяторов (SG27g) — симметрично.
-        let tpl = strip_vertex_blocks(&strip_vsout_markers(&tpl));
+        // маркеры интерполяторов (SG27g) и констант пробы (SG50) — симметрично.
+        let tpl = strip_probe_span(&strip_vertex_blocks(&strip_vsout_markers(&tpl)));
+        // SG52-follow-up: спан фиксированных проб glass нормализуется в обеих
+        // формах генерата (тело на месте / вырезан кодогеном) — тело вырезается
+        // из источника, маркерные строки вместе со спаном — из шаблона.
+        let src_norm;
+        let (tpl, src) = if tpl.contains(shader_graph::SG_FIXED_PROBE_BEGIN) {
+            src_norm = strip_fixed_probe_span(src, &tpl);
+            (
+                shader_graph::cut_span_lines(
+                    &tpl,
+                    shader_graph::SG_FIXED_PROBE_BEGIN,
+                    shader_graph::SG_FIXED_PROBE_END,
+                ),
+                src_norm.as_str(),
+            )
+        } else {
+            (tpl, src)
+        };
         let (Some(b), Some(e)) = (tpl.find(SG_BEGIN), tpl.find(SG_END)) else {
             continue;
         };

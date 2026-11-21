@@ -4,6 +4,196 @@
 //! вызовы .gsf (sg_fn_*/fn_defs), слой материала.
 use super::*;
 
+/// Скелет выражения луча пробы экрана (SG52): dir должен совпадать с
+/// эмиссией кодогена бит-в-бит — `normalize((frame.view * vec4f(
+/// dielectric_refract(unit_rd, N, (1.0 / ior)), 0.0)).xyz)` для преломления
+/// и `…reflect(unit_rd, N)…` для отражения. Возвращает (режим, ссылка
+/// нормали, значение ior-порта). eta — `(1.0 / ior)` (порт на дефолте)
+/// или `(1.0 / <литерал>)` (export-режим инлайнит константную ноду —
+/// восстанавливаем её, значение не теряется). Настройки пробы SG50 не
+/// восстанавливаются.
+fn probe_dir_shape(
+    dir: &Rhs,
+) -> Option<(crate::shader_graph::SgProbeMode, (u64, u32), PortVal)> {
+    let Rhs::Call(name, args) = dir else {
+        return None;
+    };
+    if name != "normalize" || args.len() != 1 {
+        return None;
+    }
+    let Rhs::Comp(inner, comp) = &args[0] else {
+        return None;
+    };
+    if comp != "xyz" {
+        return None;
+    }
+    let Rhs::Bin(op, view, ctor) = &**inner else {
+        return None;
+    };
+    if op != "*" || view.render() != "frame.view" {
+        return None;
+    }
+    let Rhs::Ctor(cn, ca) = &**ctor else {
+        return None;
+    };
+    if cn != "vec4f" || ca.len() != 2 || ca[1].render() != "0.0" {
+        return None;
+    }
+    let Rhs::Call(fn_name, fa) = &ca[0] else {
+        return None;
+    };
+    match (fn_name.as_str(), fa.as_slice()) {
+        ("dielectric_refract", [a, n, eta]) => {
+            if a.render() != "unit_rd" {
+                return None;
+            }
+            let Rhs::Bin(iop, il, ir) = eta else {
+                return None;
+            };
+            if iop != "/" || il.render() != "1.0" {
+                return None;
+            }
+            let ior = match &**ir {
+                Rhs::Raw(s) if s == "ior" => PortVal::Free,
+                Rhs::Lit(v) => PortVal::ConstScalar(v.parse().ok()?),
+                _ => return None,
+            };
+            let Rhs::Ref(nn, np) = n else {
+                return None;
+            };
+            Some((crate::shader_graph::SgProbeMode::Refract, (*nn, *np), ior))
+        }
+        ("reflect", [a, n]) => {
+            if a.render() != "unit_rd" {
+                return None;
+            }
+            let Rhs::Ref(nn, np) = n else {
+                return None;
+            };
+            // ior у Reflect-режима не читается — порт остаётся на дефолте.
+            Some((crate::shader_graph::SgProbeMode::Reflect, (*nn, *np), PortVal::Free))
+        }
+        _ => None,
+    }
+}
+
+/// Плоский мировой луч фолбэка color-строки: `dielectric_refract(unit_rd,
+/// N, (1.0 / ior))` или `reflect(unit_rd, N)` (без view-обёртки).
+fn probe_world_dir_shape(dir: &Rhs) -> Option<(crate::shader_graph::SgProbeMode, (u64, u32))> {
+    let Rhs::Call(name, fa) = dir else {
+        return None;
+    };
+    match (name.as_str(), fa.as_slice()) {
+        ("dielectric_refract", [a, n, eta]) => {
+            if a.render() != "unit_rd" {
+                return None;
+            }
+            let Rhs::Bin(iop, il, ir) = eta else {
+                return None;
+            };
+            if iop != "/" || il.render() != "1.0" {
+                return None;
+            }
+            let Rhs::Ref(nn, np) = n else {
+                return None;
+            };
+            Some((crate::shader_graph::SgProbeMode::Refract, (*nn, *np)))
+        }
+        ("reflect", [a, n]) => {
+            if a.render() != "unit_rd" {
+                return None;
+            }
+            let Rhs::Ref(nn, np) = n else {
+                return None;
+            };
+            Some((crate::shader_graph::SgProbeMode::Reflect, (*nn, *np)))
+        }
+        _ => None,
+    }
+}
+
+/// Матчер строк пробы экрана (SG52) — вызывается ДО extract_calls_inner:
+/// эмиссия содержит normalize/reflect, которые иначе разобрались бы на
+/// отдельные ноды. Две формы:
+///   uv:    `let sgN_1 = screen_probe(p_view, <dir>);`
+///   color: `let sgN_0 = select(textureSampleLevel(scene_color,
+///          linear_sampler, sgN_1, 0.0).rgb, miss_radiance(<dir>),
+///          sgN_1.x < 0.0);`
+pub(crate) fn match_probe_let(
+    im: &mut BlockParse,
+    r: &Rhs,
+) -> Result<Option<Matched>, SgImportError> {
+    // uv-строка: создаёт ноду с ребром нормали.
+    if let Rhs::Call(name, args) = r {
+        if name == "screen_probe" && args.len() == 2 && args[0].render() == "p_view" {
+            let Some((mode, (nn, np), ior)) = probe_dir_shape(&args[1]) else {
+                return im.err(format!(
+                    "screen_probe: луч не из эмиссии кодогена: {}",
+                    args[1].render()
+                ));
+            };
+            let (n, p) = im.resolve(nn, np);
+            return Ok(Some(Matched {
+                kind: SgNodeKind::ScreenProbe { mode },
+                in_ports: vec![PortVal::Edge(n, p), ior],
+                out_port: 1,
+                out_ty: (false, 2),
+            }));
+        }
+    }
+    // color-строка: второй порт той же ноды (входы игнорируются мержем).
+    let Rhs::Call(name, args) = r else {
+        return Ok(None);
+    };
+    if name != "select" || args.len() != 3 {
+        return Ok(None);
+    }
+    let Rhs::Comp(s0, s0c) = &args[0] else {
+        return Ok(None);
+    };
+    let Rhs::Call(sn, sa) = &**s0 else {
+        return Ok(None);
+    };
+    if s0c != "rgb" || sn != "textureSampleLevel"
+        || sa.len() != 4
+        || sa[0].render() != "scene_color"
+        || sa[1].render() != "linear_sampler"
+        || sa[3].render() != "0.0"
+    {
+        return Ok(None);
+    }
+    let Rhs::Ref(un, up) = &sa[2] else {
+        return Ok(None);
+    };
+    if *up != 1 {
+        return Ok(None);
+    }
+    let Rhs::Call(mn, ma) = &args[1] else {
+        return Ok(None);
+    };
+    if mn != "miss_radiance" || ma.len() != 1 {
+        return Ok(None);
+    }
+    let Some((mode, _)) = probe_world_dir_shape(&ma[0]) else {
+        return Ok(None);
+    };
+    let Rhs::Bin(cop, cl, cr) = &args[2] else {
+        return Ok(None);
+    };
+    let Rhs::Comp(cd, cdc) = &**cl else {
+        return Ok(None);
+    };
+    if cop != "<" || cdc != "x" || cd.render() != format!("sg{un}_1") || cr.render() != "0.0" {
+        return Ok(None);
+    }
+    Ok(Some(Matched {
+        kind: SgNodeKind::ScreenProbe { mode },
+        in_ports: Vec::new(),
+        out_port: 0,
+        out_ty: (false, 3),
+    }))
+}
+
 pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
     let Rhs::Call(name, args) = r else {
         return Ok(None);
@@ -11,6 +201,16 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
     if name == "normalize" && args.len() == 1 {
         if let Some(m) = match_sample_normal(im, &args[0])? {
             return Ok(Some(m));
+        }
+        // Направление взгляда (SG26b): нода без входов, эмиссия —
+        // normalize(frame.camera_pos.xyz - in.world).
+        if args[0].render() == "(frame.camera_pos.xyz - in.world)" {
+            return Ok(Some(Matched {
+                kind: SgNodeKind::ViewDirection,
+                in_ports: Vec::new(),
+                out_port: 0,
+                out_ty: (false, 3),
+            }));
         }
     }
     if name == "select" && args.len() == 3 {
@@ -56,6 +256,30 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
                 in_ports: Vec::new(),
                 out_port: 0,
                 out_ty: (false, 1),
+            }));
+        }
+    }
+    if name == "sg_param_xy" && args.len() == 1 {
+        if let Rhs::Lit(slot) = &args[0] {
+            return Ok(Some(Matched {
+                kind: SgNodeKind::ParamVec2 {
+                    name: param_name(slot),
+                },
+                in_ports: Vec::new(),
+                out_port: 0,
+                out_ty: (false, 2),
+            }));
+        }
+    }
+    if name == "sg_param_xyz" && args.len() == 1 {
+        if let Rhs::Lit(slot) = &args[0] {
+            return Ok(Some(Matched {
+                kind: SgNodeKind::ParamVec3 {
+                    name: param_name(slot),
+                },
+                in_ports: Vec::new(),
+                out_port: 0,
+                out_ty: (false, 3),
             }));
         }
     }

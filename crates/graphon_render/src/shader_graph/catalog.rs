@@ -360,6 +360,13 @@ impl SgNodeKind {
             SgNodeKind::ScreenPosition => "Экран UV",
             SgNodeKind::ViewDirection => "Направление взгляда",
             SgNodeKind::BitangentWorld => "Битангент (мир)",
+            // Проба экрана (SG52): название по режиму.
+            SgNodeKind::ScreenProbe {
+                mode: SgProbeMode::Refract,
+            } => "Проба экрана (преломление)",
+            SgNodeKind::ScreenProbe {
+                mode: SgProbeMode::Reflect,
+            } => "Проба экрана (отражение)",
             SgNodeKind::Gradient { .. } => "Градиент",
             // Семейство нормалей (SG43).
             SgNodeKind::NormalStrength => "Сила нормали",
@@ -500,6 +507,11 @@ impl SgNodeKind {
             SgNodeKind::ObjectEmissive => "Свечение материала объекта.",
             SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
             SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
+            SgNodeKind::ScreenProbe { .. } => {
+                "Проба экрана со своей нормалью (волны): марш по глубине до попадания; \
+                 color — сэмпл кадра (промах — небо/глубина), uv — точка попадания \
+                 (для поглощения через «Глубина (линейная)»). Только glass-графы."
+            }
             SgNodeKind::Gradient { .. } => {
                 "Цветовой градиент по t: кусочно-линейная интерполяция ключей (до 4)."
             }
@@ -1131,6 +1143,22 @@ impl SgNodeKind {
                 ty: SgType::Vec2,
                 default: "in.uv",
             }],
+            // Проба экрана (SG52): своя нормаль (волны через
+            // «Нормаль T→мир») + ior материала; у Reflect режимы ior не
+            // читается, порт держим в обоих режимах — индексы рёбер
+            // стабильны при смене режима в «Детали».
+            SgNodeKind::ScreenProbe { .. } => &[
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "geom_n",
+                },
+                SgPort {
+                    name: "ior",
+                    ty: SgType::Scalar,
+                    default: "ior",
+                },
+            ],
             // TextureDimensions — без входов (размер scene_color).
             // Compute (SG15b): пиксельные входы — f32-vec2, конверсия vec2i
             // внутри ноды; дефолт — пиксель вызова (валиден в cs_main).
@@ -2089,11 +2117,21 @@ impl SgNodeKind {
                     default: "0.0",
                 },
             ],
-            SgNodeKind::GlassOutput => &[SgPort {
-                name: "tint",
-                ty: SgType::Vec3,
-                default: "vec3f(1.0)",
-            }],
+            // Стекло (выход): tint — цвет (смесь проб прелюды по умолчанию
+            // выводится в sg_glass_color), alpha — альфа (SG52; оживает при
+            // «Смешение = Alpha» в настройках графа, replace пишет как есть).
+            SgNodeKind::GlassOutput => &[
+                SgPort {
+                    name: "tint",
+                    ty: SgType::Vec3,
+                    default: "vec3f(1.0)",
+                },
+                SgPort {
+                    name: "alpha",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+            ],
             SgNodeKind::PostOutput => &[SgPort {
                 name: "color",
                 ty: SgType::Vec3,
@@ -2297,6 +2335,8 @@ impl SgNodeKind {
             // Экранная геометрия (SG26b): без входов, типы фиксированы.
             SgNodeKind::ScreenPosition => &[SgType::Vec2],
             SgNodeKind::ViewDirection | SgNodeKind::BitangentWorld => &[SgType::Vec3],
+            // Проба экрана (SG52): цвет попадания + UV точки.
+            SgNodeKind::ScreenProbe { .. } => &[SgType::Vec3, SgType::Vec2],
             SgNodeKind::Gradient { .. } => &[SgType::Vec4],
             // Нормали (SG43): тангенс-нормаль.
             SgNodeKind::NormalStrength
@@ -2402,6 +2442,9 @@ impl SgNodeKind {
                 | SgNodeKind::ScreenPosition
                 | SgNodeKind::ViewDirection
                 | SgNodeKind::BitangentWorld
+                // Проба экрана (SG52): скоуп fs_glass (screen_probe,
+                // scene_color) — только фрагмент.
+                | SgNodeKind::ScreenProbe { .. }
                 | SgNodeKind::ObjectAlbedo
                 | SgNodeKind::ObjectRoughness
                 | SgNodeKind::ObjectMetalness
@@ -2491,6 +2534,13 @@ impl SgNodeKind {
     /// (sg_sky_dir), остальным классам не показываются и запрещены кодогеном.
     pub fn sky_only(&self) -> bool {
         matches!(self, SgNodeKind::SkyOutput | SgNodeKind::SkyDir)
+    }
+
+    /// Нода только класса Glass (SG52): эмиссия ссылается на скоуп fs_glass
+    /// (screen_probe/scene_color/прелюда) — прочим шаблонам не показывается
+    /// и запрещена кодогеном.
+    pub fn glass_only(&self) -> bool {
+        matches!(self, SgNodeKind::ScreenProbe { .. })
     }
 
     /// Нода кастомных интерполяторов (SG27g): varying'и объявляет только
@@ -3436,6 +3486,14 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ScreenPosition,
             || SgNodeKind::ViewDirection,
             || SgNodeKind::BitangentWorld,
+            // Проба экрана (SG52): свои пробы стекла — только glass-графы
+            // (kind_allowed скрывает остальным классам).
+            || SgNodeKind::ScreenProbe {
+                mode: SgProbeMode::Refract,
+            },
+            || SgNodeKind::ScreenProbe {
+                mode: SgProbeMode::Reflect,
+            },
             // Градиент (SG26d): функция от t — рядом с Time/Uv.
             || SgNodeKind::Gradient {
                 keys: vec![

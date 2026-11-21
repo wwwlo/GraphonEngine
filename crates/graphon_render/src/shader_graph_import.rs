@@ -115,11 +115,15 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
     };
     // Vertex-стадия (SG18c): в сгенерированном коде вершинных маркеров уже
     // нет — блок ищется по якорям шаблона (текст до маркера и первые строки
-    // после него; блок одинаков в обеих vs-функциях). Для сопоставления
-    // обёртки шаблона текст блока вырезается из источника; verify сверяется
-    // с ПОЛНЫМ источником.
+    // после него; блок одинаков в обеих vs-функциях). Класс на этом этапе ещё
+    // неизвестен (его определяет strip_template ниже) — пробуем оба шаблона с
+    // вершинными маркерами: surface (vs_mesh/vs_mesh_skinned) и glass
+    // (vs_glass, SG52).
     let tpl_lf = shader_graph::MESH_WGSL.replace("\r\n", "\n");
-    let vblock = extract_vertex_block(&cut, &tpl_lf).filter(|s| !s.trim().is_empty());
+    let glass_lf = shader_graph::GLASS_WGSL.replace("\r\n", "\n");
+    let vblock = extract_vertex_block(&cut, &tpl_lf)
+        .or_else(|| extract_vertex_block(&cut, &glass_lf))
+        .filter(|s| !s.trim().is_empty());
     let stripped = match &vblock {
         Some(vb) => cut.replace(vb.as_str(), ""),
         None => cut.clone(),
@@ -156,7 +160,7 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
         for (k, v) in vside {
             bp.defaults_side.insert(k, v);
         }
-        bp.parse_vertex_block(&vb)?;
+        bp.parse_vertex_block(&vb, kind)?;
     }
     let mut g = bp.assemble(kind)?;
     if !header_consts.is_empty() {

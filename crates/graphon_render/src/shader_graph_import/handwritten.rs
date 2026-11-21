@@ -901,6 +901,7 @@ impl BlockParse {
             edges,
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             })
     }
 }

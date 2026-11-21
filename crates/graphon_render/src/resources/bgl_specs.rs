@@ -2031,8 +2031,10 @@ pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         BindGroupLayoutEntry {
+            // SG52: VERTEX_FRAGMENT — Param* ноды читают страницу и в
+            // vertex-стадии стекла (смещения волн параметром).
             binding: 5,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: true,

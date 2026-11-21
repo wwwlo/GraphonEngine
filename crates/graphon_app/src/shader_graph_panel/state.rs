@@ -14,6 +14,8 @@ pub struct PanelState {
     /// Состояние растеризации (SG27f): cull/zwrite (Surface), +blend
     /// (Glass) — настройки графа, как Target Settings в Unity SG.
     pub render_state: shader_graph::SgRenderState,
+    /// Настройки пробы экрана (SG50, Glass): None — дефолты шаблона.
+    pub probe: Option<shader_graph::SgProbe>,
     /// Параметры графа (SG8): таблица редактируется тулбаром панели,
     /// значения дефолтов — прямо в строках.
     pub params: Vec<shader_graph::SgParam>,
@@ -185,6 +187,7 @@ impl Default for PanelState {
             dirty: false,
             conflict: false,
             render_state: shader_graph::SgRenderState::default(),
+            probe: None,
             clipboard: None,
             paste_count: 0,
             minimap_on: false,
@@ -244,6 +247,7 @@ impl PanelState {
         self.name = g.name.clone();
         self.kind = g.kind;
         self.render_state = g.render_state;
+        self.probe = g.probe;
         self.params = g.params.clone();
         self.consts = g.consts.clone();
         self.base = Some(g);
@@ -737,6 +741,7 @@ impl PanelState {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: self.render_state,
+            probe: self.probe,
         };
         // Ресурсы/entry/структуры свободного графа (SG20a) панель не правит —
         // модель сохраняется ЦЕЛИКОМ из загруженного ассета (SG20f; иначе

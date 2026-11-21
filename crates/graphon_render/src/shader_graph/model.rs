@@ -1404,6 +1404,16 @@ pub fn default_note_color() -> [u8; 4] {
     [0xE8, 0xC5, 0x4D, 0xFF]
 }
 
+/// Режим пробы экрана (SG52): луч преломления (Снелл по поданной нормали,
+/// η = 1/ior) или отражения (зеркало).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SgProbeMode {
+    #[serde(rename = "refract")]
+    Refract,
+    #[serde(rename = "reflect")]
+    Reflect,
+}
+
 /// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
 /// Clone без Copy: ConstantTexture несёт путь (String). PartialEq —
 /// сравнение видов в избранных нодах палитры (EditorSettings.favorite_nodes).
@@ -1799,6 +1809,17 @@ pub enum SgNodeKind {
     /// Битангент мира: w·normalize(cross(in.normal, in.tangent.xyz)) — знак
     /// handedness из вершинного тангент (MikkTSpace), зеркальные UV честны.
     BitangentWorld,
+
+    // ── Проба экрана (SG52): только glass (скоуп fs_glass) ──
+    /// Экранная проба луча со СВОЕЙ нормалью (волны): преломлённый/отражённый
+    /// луч по поданной нормали → марш по глубине (screen_probe с константами
+    /// SG50) → сэмпл scene_color; промах — miss_radiance. Выходы color+uv
+    /// (uv — для поглощения по глубине через SceneDepth). Эмиссия — два
+    /// let'а (марш один, без дублей), references скоуп fs_glass:
+    /// unit_rd/p_view/scene_color/linear_sampler.
+    ScreenProbe {
+        mode: SgProbeMode,
+    },
 
     // ── Градиент (SG26d) ──
     /// Цветовой градиент: до 4 ключей [r, g, b, a, t]; на входе t ∈ [0,1],
@@ -2485,6 +2506,42 @@ pub struct SgSubgraph {
     pub edges: Vec<SgEdge>,
 }
 
+/// Настройки пробы экрана glass-графа (SG50): константы марша
+/// screen_probe в glass.wgsl. Частичный YAML допустим — недостающие поля
+/// берутся дефолтом; нефинитные/неположительные санитизируются при эмиссии.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SgProbe {
+    #[serde(default)]
+    pub steps: u32,
+    #[serde(default)]
+    pub step0: f32,
+    #[serde(default)]
+    pub max_t: f32,
+}
+
+impl Default for SgProbe {
+    fn default() -> Self {
+        Self {
+            steps: 16,
+            step0: 0.12,
+            max_t: 30.72,
+        }
+    }
+}
+
+impl SgProbe {
+    /// Санитизация для WGSL-литералов: конечные положительные значения,
+    /// шаги 1..=256 — произвольный u32 из YAML мог бы сломать марш.
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.12 };
+        Self {
+            steps: self.steps.clamp(1, 256),
+            step0: f(self.step0),
+            max_t: f(self.max_t),
+        }
+    }
+}
+
 /// Шейдер-граф как ассет .gsg.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShaderGraph {
@@ -2518,6 +2575,12 @@ pub struct ShaderGraph {
     /// дешевле отдельного state_key — при частых правках вынести).
     #[serde(default, skip_serializing_if = "SgRenderState::is_default")]
     pub render_state: SgRenderState,
+    /// Настройки пробы экрана (SG50, только Glass): шаги/шаг/кап марша
+    /// screen_probe в glass.wgsl. None — дефолты шаблона (прежнее
+    /// поведение: 16 шагов, шаг 0.12, кап 30.72). Сериализуется → входит
+    /// в structure_key: смена значения перекомпилирует вариант.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<SgProbe>,
     // ── Свободные графы (SG20a): пусто у всех остальных классов ──
     /// Ресурсы (@group/@binding), снятые с исходника; кодоген free_source
     /// эмитит их шапкой модуля, SG21a строит по ним BGL.
@@ -2677,6 +2740,7 @@ impl ShaderGraph {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: SgRenderState::default(),
+            probe: None,
         }
     }
 
@@ -2701,6 +2765,7 @@ impl ShaderGraph {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: SgRenderState::default(),
+            probe: None,
         }
     }
 
@@ -2735,6 +2800,7 @@ impl ShaderGraph {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: SgRenderState::default(),
+            probe: None,
         }
     }
 
@@ -3184,6 +3250,7 @@ impl ShaderGraph {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: SgRenderState::default(),
+            probe: None,
         }
     }
 

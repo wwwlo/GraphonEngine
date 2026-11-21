@@ -807,6 +807,7 @@ pub fn wgsl_to_free_graph_impl(
         structs: user_structs,
         subgraphs: Vec::new(),
     render_state: crate::shader_graph::SgRenderState::default(),
+    probe: None,
         };
     graph.nodes.extend(vertex_nodes);
     graph.edges.extend(vertex_edges);
@@ -1168,6 +1169,7 @@ fn lower_user_fn<'a>(
         structs: Vec::new(),
         subgraphs: Vec::new(),
     render_state: crate::shader_graph::SgRenderState::default(),
+    probe: None,
         };
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {

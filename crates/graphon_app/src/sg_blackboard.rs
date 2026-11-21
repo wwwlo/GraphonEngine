@@ -1252,6 +1252,10 @@ const SURFACE_OUT_WGSL: [(&str, &str); 8] = [
     ("translucency", "sg_translucency"),
 ];
 
+/// WGSL-имена финалов glass-выхода (SG52): пин → переменная кодогена.
+const GLASS_OUT_WGSL: [(&str, &str); 2] =
+    [("tint", "sg_glass_color"), ("alpha", "sg_glass_alpha")];
+
 /// Контракт свободного surface-графа (SG21e) — держать в синхроне с
 /// SURFACE_CONTRACT в shader_graph_universal.rs (там приватен).
 const FREE_SURFACE_CONTRACT: [&str; 5] = [
@@ -1401,7 +1405,11 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 .find(|(n, _)| n == name)
                 .map(|(_, w)| *w)
                 .unwrap_or(""),
-            SgKind::Glass => "sg_glass_color",
+            SgKind::Glass => GLASS_OUT_WGSL
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, w)| *w)
+                .unwrap_or(""),
             SgKind::Post | SgKind::Compute => "sg_color",
             _ => "",
         };
@@ -1437,14 +1445,15 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     ui.separator();
     ui.strong("Вершинные выходы");
     // SG24f: свободный граф — своя нода FreeVertexOutput (тот же контракт
-    // mesh.wgsl: смещения vs_pos/vs_nrm/vs_tan).
-    let (vertex_kind, vertex_label) = if panel.kind == SgKind::Free {
-        (SgNodeKind::FreeVertexOutput, "＋ FreeVertexOutput")
-    } else if panel.kind == SgKind::Surface {
-        (SgNodeKind::VertexOutput, "＋ VertexOutput")
-    } else {
-        ui.weak("нет — vertex-стадия только в surface- и свободных графах");
-        return;
+    // mesh.wgsl: смещения vs_pos/vs_nrm/vs_tan). SG52: glass — тоже
+    // VertexOutput, но только position/normal (vs_tan у стекла нет).
+    let (vertex_kind, vertex_label) = match panel.kind {
+        SgKind::Free => (SgNodeKind::FreeVertexOutput, "＋ FreeVertexOutput"),
+        SgKind::Surface | SgKind::Glass => (SgNodeKind::VertexOutput, "＋ VertexOutput"),
+        _ => {
+            ui.weak("нет — vertex-стадия только в surface-, glass- и свободных графах");
+            return;
+        }
     };
     match find_node_idx(&panel.snarl, |k| {
         std::mem::discriminant(k) == std::mem::discriminant(&vertex_kind)
@@ -1455,7 +1464,10 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 let ty_str = p.ty.wgsl_name();
                 ui.horizontal(|ui| pin_row(ui, &p.name, ty_str, p.ty, "", connected));
             }
-            ui.weak("смещения прибавляются к vs_pos/vs_nrm/vs_tan (SG18/SG24f)");
+            ui.weak(match panel.kind {
+                SgKind::Glass => "смещения прибавляются к vs_pos/vs_nrm (SG52)",
+                _ => "смещения прибавляются к vs_pos/vs_nrm/vs_tan (SG18/SG24f)",
+            });
         }
         None => {
             ui.weak("vertex-стадия не активна");

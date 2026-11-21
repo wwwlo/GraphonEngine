@@ -49,11 +49,19 @@ struct GlassVsOut {
 fn vs_glass(in: VsIn, @builtin(instance_index) ii: u32) -> GlassVsOut {
     let oi = cull[ii];
     let object = instances[oi];
-    let world = object.model * vec4f(in.pos, 1.0);
+    // Vertex-стадия графа (SG18b для стекла): смещения прибавляются к
+    // vs_pos/vs_nrm — объектное пространство, до model-трансформа. Пустые
+    // маркеры = бит-в-бит прежняя геометрия. Тангента у стекла нет
+    // (VsIn без tangent) — пин tangent в glass не эмитится.
+    var vs_pos = in.pos;
+    var vs_nrm = in.normal;
+    //%SG_VS_BEGIN%
+    //%SG_VS_END%
+    let world = object.model * vec4f(vs_pos, 1.0);
     var out: GlassVsOut;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
-    out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.obj = oi;
     out.uv = in.uv;
     return out;
@@ -73,16 +81,38 @@ fn schlick_reflectance(cosine: f32, refraction_ratio: f32) -> f32 {
     return r0 + (1.0 - r0) * pow(1.0 - cosine, 5.0);
 }
 
-// Экранный проб луча: 16 шагов квадратичного марша по глубине; попадание —
-// когда точка пересекает поверхность между шагами (спереди-назад), уточнение
-// одной бисекцией. Промах или уход за экран — false.
+// Фолбэк промаха пробы (SG51): выше горизонта — небо, ниже — тёмная
+// «глубина». Локальный хелпер стекла: градиент неба под горизонтом уходит
+// в светло-серый — вода с промахом выглядела серой плёнкой неба.
+// sky_radiance общий, не правится — меняется только фолбэк стекла.
+fn miss_radiance(dir: vec3f) -> vec3f {
+    if (dir.y >= 0.0) {
+        return sky_radiance(dir, 0.0);
+    }
+    return vec3f(0.02, 0.05, 0.07);
+}
+
+//%SG_PROBE_BEGIN%
+// Константы пробы экрана (SG50): кодоген подменяет спан маркеров на
+// декларации из настроек glass-графа. Дефолт — прежнее поведение:
+// 16 шагов, шаг 0.12, кап дистанции 0.12·16² = 30.72 view-юнитов.
+const SG_PROBE_STEPS: u32 = 16u;
+const SG_PROBE_STEP0: f32 = 0.12;
+const SG_PROBE_MAX_T: f32 = 30.72;
+//%SG_PROBE_END%
+
+// Экранный проб луча: SG_PROBE_STEPS шагов квадратичного марша по глубине;
+// попадание — когда точка пересекает поверхность между шагами
+// (спереди-назад), уточнение одной бисекцией. Промах, уход за экран или
+// превышение SG_PROBE_MAX_T — false.
 fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
-    let steps = 16u;
-    let step0 = 0.12;
     var prev_t = 0.0;
     var prev_pos = p_view;
-    for (var i = 1u; i <= steps; i++) {
-        let t = step0 * f32(i * i);
+    for (var i = 1u; i <= SG_PROBE_STEPS; i++) {
+        let t = SG_PROBE_STEP0 * f32(i * i);
+        if (t > SG_PROBE_MAX_T) {
+            return vec2f(-1.0);
+        }
         let pos = p_view + dir_view * t;
         let uv = project_to_uv(pos);
         if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
@@ -135,13 +165,18 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
     }
     let eta = select(1.0 / ior, ior, exiting);
 
-    // Преломлённый луч (мир) → экранная точка → сэмпл сцены.
+    // unit_rd/p_view — скоуп графа (нода «Проба экрана» читает оба), поэтому
+    // ВНЕ элизируемого спана. Фиксированные пробы прелюдии + Шлик — только
+    // для дефолтного смешения: граф со своими пробами/цветом их не читает,
+    // кодоген вырезает спан по маркерам (иначе двойной марш по глубине).
     let unit_rd = normalize(rd);
-    let refr = dielectric_refract(unit_rd, n, eta);
     let p_view = (frame.view * vec4f(in.world, 1.0)).xyz;
+    //%SG_FIXED_PROBE_BEGIN%
+    // Преломлённый луч (мир) → экранная точка → сэмпл сцены.
+    let refr = dielectric_refract(unit_rd, n, eta);
     let refr_view = normalize((frame.view * vec4f(refr, 0.0)).xyz);
     let refr_uv = screen_probe(p_view, refr_view);
-    var refr_color = sky_radiance(refr, 0.0);
+    var refr_color = miss_radiance(refr);
     if (refr_uv.x >= 0.0) {
         refr_color = textureSampleLevel(scene_color, linear_sampler, refr_uv, 0.0).rgb;
     }
@@ -150,17 +185,20 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
     let refl = reflect(unit_rd, n);
     let refl_view = normalize((frame.view * vec4f(refl, 0.0)).xyz);
     let refl_uv = screen_probe(p_view, refl_view);
-    var refl_color = sky_radiance(refl, 0.0);
+    var refl_color = miss_radiance(refl);
     if (refl_uv.x >= 0.0) {
         refl_color = textureSampleLevel(scene_color, linear_sampler, refl_uv, 0.0).rgb;
     }
 
     // Шлик-смесь: на скользящих углах — зеркало, лоб — окно.
     let f = schlick_reflectance(max(dot(-unit_rd, n), 0.0), eta);
+    //%SG_FIXED_PROBE_END%
     // Шейдер-граф (SG3): блок заменяется кодогенератором; итог обязан
-    // определить sg_glass_color (дефолт — чистая смесь).
+    // определить sg_glass_color и sg_glass_alpha (дефолт — чистая смесь,
+    // непрозрачная: альфа оживает при «Смешение = Alpha» в настройках).
     //%SG_BEGIN%
     let sg_glass_color = mix(refr_color, refl_color, f);
+    let sg_glass_alpha = 1.0;
     //%SG_END%
-    return vec4f(sg_glass_color, 1.0);
+    return vec4f(sg_glass_color, sg_glass_alpha);
 }

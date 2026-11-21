@@ -512,6 +512,7 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         }
     }
 

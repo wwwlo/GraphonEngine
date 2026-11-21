@@ -9,9 +9,9 @@ params:
   - 1.0
 - name: param1
   default:
-  - 0.0
-  - 0.0
-  - 0.0
+  - 1.0
+  - 1.0
+  - 1.0
   - 1.0
 - name: roughness
   default: 1.0
@@ -123,7 +123,7 @@ nodes:
   kind: param-scalar
   name: Metal
 edges:
-- from_node: 13
+- from_node: 14
   from_port: 0
   to_node: 1
   to_port: 0

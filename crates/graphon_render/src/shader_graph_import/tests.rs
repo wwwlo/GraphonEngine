@@ -117,6 +117,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -227,6 +228,7 @@
                 structs: Vec::new(),
                 subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
                 }
         };
         for layer in [2u32, 0] {
@@ -315,6 +317,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -476,6 +479,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         let (tpl, _) = shader_graph::template_for(SgKind::Post).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -545,6 +549,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -724,6 +729,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         }
     }
 
@@ -836,6 +842,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
             };
         let mut map = FnMap(std::collections::HashMap::new());
         map.0.insert(
@@ -967,6 +974,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         };
         let src = fragment_source_export(crate::shader_graph::POST_WGSL, &post, &m).unwrap();
         assert!(
@@ -1081,6 +1089,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         };
         // Потребитель: const → sum_to → emissive.
         let g = ShaderGraph {
@@ -1130,6 +1139,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         };
         let mut m = FnMap(std::collections::HashMap::new());
         m.0.insert(
@@ -1231,6 +1241,7 @@
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
         };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,

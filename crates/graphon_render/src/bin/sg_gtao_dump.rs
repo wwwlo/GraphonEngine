@@ -172,6 +172,7 @@ impl Gb {
             structs: Vec::new(),
             subgraphs: Vec::new(),
             render_state: graphon_render::shader_graph::SgRenderState::default(),
+            probe: None,
         }
     }
 }
