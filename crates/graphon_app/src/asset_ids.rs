@@ -150,11 +150,50 @@ pub fn meta_path_of(file: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Под cargo test запись в живую .meta репозитория глушится: сканы
+/// валидации (scene.rs) и cwd-тесты с загрузкой реальных сцен проходят
+/// refresh_meta/ensure_uid по всему дереву assets/ — backfill mtime/hash
+/// даёт вечный git-дифф, а минт на транзиентном сбое чтения перегенерирует
+/// uid и рассинхроняет сцены (батчи 2f544ff/c0e51c2). Минт для отсутствующих
+/// мет не глушится: NLA-тесты кладут пробные ассеты в реальный assets/ и
+/// требуют стабильности uid между перезагрузками (world/nla.rs). Песочницы
+/// (TempDir, TempAssets) не под корнем репо и пишут как раньше.
+#[cfg(test)]
+fn suppress_live_repo_meta_write(file: &Path) -> bool {
+    static REPO_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let root = REPO_ROOT.get_or_init(|| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .map(Path::to_path_buf)
+    });
+    let Some(root) = root.as_ref() else {
+        return false;
+    };
+    // Меты нет — это минт нового ассета, пишем (см. выше).
+    if !meta_path_of(file).exists() {
+        return false;
+    }
+    // file бывает относительным (cwd-тесты) — канонизация резолвит от cwd.
+    let Ok(path) = file.canonicalize() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    path.starts_with(&root)
+}
+
 /// Атомарная запись .meta (tmp+rename): параллельный читатель (скан сцены
 /// в тестах, watcher/скан живого редактора) обязан видеть либо старое,
 /// либо новое содержимое целиком — половинная запись не парсится, и минт
 /// нового uid рассинхроняет потребителей (батчи 173b751/89f28f5).
 fn write_meta_body(file: &Path, body: &str) -> Option<()> {
+    #[cfg(test)]
+    if suppress_live_repo_meta_write(file) {
+        // «Успех» без записи: in-memory поток (реестр, uid) живёт как раньше.
+        return Some(());
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let path = meta_path_of(file);
@@ -511,12 +550,26 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
 /// uid из сырого текста .meta, когда структурный разбор упал (порча,
 /// миграция формата): uid — ключ, на который ссылаются сцены и .gproj,
 /// минт нового рассинхроняет всех потребителей (батчи 89f28f5/173b751).
+/// Ретраи как у read_meta_stable — salvage стоит последним перед минтом,
+/// трансиентный сбой чтения живой меты здесь выглядел бы как «меты нет».
+/// Успешное чтение без «uid:» не ретраится — перечитать его не поможет.
 /// None — файла нет, «uid:» в тексте нет или там 0.
 fn salvaged_uid(file: &Path) -> Option<u64> {
-    let text = fs::read_to_string(meta_path_of(file)).ok()?;
-    let line = text.lines().find(|l| l.trim_start().starts_with("uid:"))?;
-    let uid: u64 = line.trim_start()["uid:".len()..].trim().parse().ok()?;
-    (uid != 0).then_some(uid)
+    for attempt in 0..4 {
+        if attempt > 0 {
+            if !meta_path_of(file).exists() {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let Ok(text) = fs::read_to_string(meta_path_of(file)) else {
+            continue;
+        };
+        let line = text.lines().find(|l| l.trim_start().starts_with("uid:"))?;
+        let uid: u64 = line.trim_start()["uid:".len()..].trim().parse().ok()?;
+        return (uid != 0).then_some(uid);
+    }
+    None
 }
 
 /// Прочитать существующую .meta с ретраями: трансиентная блокировка
@@ -1147,6 +1200,37 @@ mod tests {
         let uid = ensure_uid(&file, MetaKind::Texture).expect("uid после битого meta");
         assert_ne!(uid, 0);
         assert_eq!(ensure_uid(&file, MetaKind::Texture), Some(uid));
+    }
+
+    /// Страж гейта записи (suppress_live_repo_meta_write): cargo test не
+    /// переписывает живые .meta репозитория (backfill mtime/hash давал
+    /// вечный git-дифф, минт на сбое чтения — перегенерацию uid), но минт
+    /// для отсутствующей меты работает — на нём держатся NLA-пробы.
+    #[test]
+    fn live_repo_meta_is_not_rewritten_under_test() {
+        // Проба в assets/anims: там уже живут NLA-пробы, тестов,
+        // перечисляющих папку, нет.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/anims");
+        std::fs::create_dir_all(&dir).unwrap();
+        let asset = dir.join("__uid_gate_live.genla");
+        std::fs::write(&asset, "fps: 24\nlength_frames: 48\n").unwrap();
+        let uid = ensure_uid(&asset, MetaKind::NlaComposition).expect("минт новой меты репо");
+        assert_ne!(uid, 0);
+        let on_disk = std::fs::read(meta_path_of(&asset)).unwrap();
+        // Перезапись поверх живой меты гейтится: «успех», но байты на диске
+        // не тронуты.
+        assert_eq!(write_meta_body(&asset, "uid: 12345\n"), Some(()));
+        assert_eq!(
+            std::fs::read(meta_path_of(&asset)).unwrap(),
+            on_disk,
+            "тестовая запись переписала живую .meta репозитория"
+        );
+        let _ = std::fs::remove_file(meta_path_of(&asset));
+        let _ = std::fs::remove_file(&asset);
     }
 
     /// Скан собирает карту uid→путь с «/»-разделителями и отдаёт обе

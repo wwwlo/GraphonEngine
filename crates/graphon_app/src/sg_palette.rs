@@ -237,7 +237,13 @@ pub(crate) fn spawnable_categories(
 
 /// Колонка «Ноды»: поиск + категории; клик — нода в центре холста,
 /// перетаскивание — нода в точке дропа (дроп обрабатывает [`snarl_ui`]).
-pub fn palette_ui(ui: &mut egui::Ui, world: &World, panel: &mut PanelState, changed: &mut bool) {
+pub fn palette_ui(
+    ui: &mut egui::Ui,
+    world: &World,
+    panel: &mut PanelState,
+    settings: &mut crate::editor_settings::EditorSettings,
+    changed: &mut bool,
+) {
     // Граф инстанса (SG17c) — только чтение: правки в его собственном окне.
     if panel.instance_loaded.is_some() {
         ui.weak("инстанс — только чтение");
@@ -256,6 +262,16 @@ pub fn palette_ui(ui: &mut egui::Ui, world: &World, panel: &mut PanelState, chan
         &fns,
     );
     let search = panel.palette_search.trim().to_lowercase();
+    let favorites = favorite_kinds(&settings.favorite_nodes, &cats);
+    if !favorites.is_empty() && search.is_empty() {
+        egui::CollapsingHeader::new("★ Избранное")
+            .default_open(true)
+            .show(ui, |ui| {
+                for k in &favorites {
+                    node_row(ui, k, panel, Some(&mut *settings), changed);
+                }
+            });
+    }
     for (category, kinds) in &cats {
         let matched: Vec<&SgNodeKind> = kinds
             .iter()
@@ -269,31 +285,77 @@ pub fn palette_ui(ui: &mut egui::Ui, world: &World, panel: &mut PanelState, chan
                 .default_open(true)
                 .show(ui, |ui| {
                     for k in matched {
-                        node_row(ui, k, panel, changed);
+                        node_row(ui, k, panel, Some(&mut *settings), changed);
                     }
                 });
         } else {
             ui.weak(egui::RichText::new(category.as_str()).small().weak());
             for k in matched {
-                node_row(ui, k, panel, changed);
+                node_row(ui, k, panel, None, changed);
             }
         }
     }
 }
 
+/// Избранные ноды, доступные сейчас: порядок списка избранного, без дублей,
+/// только виды, которые спавнятся в этом графе (сталый вид — например,
+/// вызов удалённой функции — молча пропадает).
+pub(crate) fn favorite_kinds(
+    favorites: &[SgNodeKind],
+    cats: &[(String, Vec<SgNodeKind>)],
+) -> Vec<SgNodeKind> {
+    let mut out: Vec<SgNodeKind> = Vec::new();
+    for fav in favorites {
+        if out.contains(fav) {
+            continue;
+        }
+        if cats.iter().any(|(_, kinds)| kinds.iter().any(|k| k == fav)) {
+            out.push(fav.clone());
+        }
+    }
+    out
+}
+
 /// Строка ноды: клик — спавн в центре видимого холста, драг — payload
 /// [`DragStageNode`] (точка дропа обработана в snarl_ui, как у Blackboard).
-fn node_row(ui: &mut egui::Ui, kind: &SgNodeKind, panel: &mut PanelState, changed: &mut bool) {
-    let resp = ui.add_sized(
-        [ui.available_width(), 18.0],
-        egui::Button::new(egui::RichText::new(kind.title()).small())
-            .sense(egui::Sense::click_and_drag()),
-    );
+/// ПКМ — закрепление в избранном (`settings` — None в режиме поиска: там
+/// список не должен открывать меню поверх).
+fn node_row(
+    ui: &mut egui::Ui,
+    kind: &SgNodeKind,
+    panel: &mut PanelState,
+    settings: Option<&mut crate::editor_settings::EditorSettings>,
+    changed: &mut bool,
+) {
+    let resp = ui
+        .add_sized(
+            [ui.available_width(), 18.0],
+            egui::Button::new(egui::RichText::new(kind.title()).small())
+                .sense(egui::Sense::click_and_drag()),
+        )
+        .on_hover_text_at_pointer(kind.description().unwrap_or(kind.title().as_ref()));
     if resp.clicked() {
         spawn_at_center(panel, kind.clone(), changed);
     }
     if resp.drag_started() {
         egui::DragAndDrop::set_payload(ui.ctx(), DragStageNode { kind: kind.clone() });
+    }
+    if let Some(settings) = settings {
+        resp.context_menu(|ui| {
+            let pinned = settings.is_node_favorite(kind);
+            let label = if pinned {
+                "Убрать из избранного"
+            } else {
+                "★ В избранное"
+            };
+            if ui.button(label).clicked() {
+                settings.toggle_node_favorite(kind);
+                // Немедленная запись: шаблон избранного браузера — клик
+                // редкий, файл крошечный.
+                settings.save();
+                ui.close();
+            }
+        });
     }
 }
 
@@ -440,5 +502,60 @@ mod tests {
             .sum();
         assert_eq!(f.args.len(), n_args, "аргументы — по FunctionInput нодам");
         assert_eq!(f.rets.len(), n_rets, "выходы — по пинам FunctionOutput");
+    }
+
+    /// Избранные ноды: сталый вид (функция удалена) молча отфильтрован,
+    /// порядок списка избранного сохранён, дубль схлопнут.
+    #[test]
+    fn favorite_kinds_filters_stale_and_keeps_order() {
+        let cats = spawnable_categories(SgKind::Surface, &[], &[], &[], &[]);
+        let stale_fn = |name: &str| SgNodeKind::FunctionCall {
+            name: name.into(),
+            uid: 0,
+            path: "gone.gsf".into(),
+            args: Vec::new(),
+            rets: Vec::new(),
+        };
+        let favorites = vec![
+            SgNodeKind::Multiply,
+            stale_fn("нет"),
+            SgNodeKind::Uv,
+            SgNodeKind::Multiply,
+        ];
+        let got = favorite_kinds(&favorites, &cats);
+        assert_eq!(
+            got,
+            vec![SgNodeKind::Multiply, SgNodeKind::Uv],
+            "сталый вид и дубль отфильтрованы, порядок сохранён"
+        );
+    }
+
+    /// Описания нод: у спавнимых статических видов есть, у динамических
+    /// (имя в title) — None.
+    #[test]
+    fn node_description_some_for_static_none_for_dynamic() {
+        use graphon_render::shader_graph::SgNodeKind;
+        assert!(SgNodeKind::Multiply.description().is_some());
+        assert!(SgNodeKind::Uv.description().is_some());
+        assert!(
+            SgNodeKind::FunctionCall {
+                name: "x".into(),
+                uid: 0,
+                path: String::new(),
+                args: Vec::new(),
+                rets: Vec::new(),
+            }
+            .description()
+            .is_none(),
+            "имя функции уже в title"
+        );
+        assert!(
+            SgNodeKind::NamedConst {
+                name: "c".into(),
+                ty: shader_graph::SgParamType::Scalar,
+            }
+            .description()
+            .is_none()
+        );
     }
 }

@@ -620,6 +620,11 @@ pub struct EditorSettings {
     /// Избранные ассеты (rel от корня ассетов).
     #[serde(default)]
     pub favorite_assets: Vec<String>,
+    /// Избранные ноды палитры шейдер-графа (виды; закрепление — ПКМ по
+    /// строке колонки «Ноды»). Динамические виды сериализуются с полями,
+    /// сталый (удалённая функция) при рендере отфильтруется.
+    #[serde(default)]
+    pub favorite_nodes: Vec<graphon_render::shader_graph::SgNodeKind>,
     /// Сохранённые поиски (в порядке добавления).
     #[serde(default)]
     pub saved_searches: Vec<SavedSearch>,
@@ -732,6 +737,25 @@ impl EditorSettings {
 
     pub fn is_asset_favorite(&self, rel: &str) -> bool {
         self.favorite_assets.iter().any(|s| s == rel)
+    }
+
+    /// Переключить ноду в избранных палитры шейдер-графа. true — теперь в
+    /// избранном.
+    pub fn toggle_node_favorite(&mut self, kind: &graphon_render::shader_graph::SgNodeKind) -> bool {
+        match self.favorite_nodes.iter().position(|k| k == kind) {
+            Some(i) => {
+                self.favorite_nodes.remove(i);
+                false
+            }
+            None => {
+                self.favorite_nodes.push(kind.clone());
+                true
+            }
+        }
+    }
+
+    pub fn is_node_favorite(&self, kind: &graphon_render::shader_graph::SgNodeKind) -> bool {
+        self.favorite_nodes.iter().any(|k| k == kind)
     }
 
     /// Сохранённый поиск с таким именем — заменяется, иначе добавляется.
@@ -1200,5 +1224,32 @@ mod tests {
             Some(PathBuf::from("H").join(".graphon_editor_settings.yaml"))
         );
         assert_eq!(resolve_config_path(None, None, None), None);
+    }
+
+    /// Избранные ноды палитры шейдер-графа: toggle true→false и round-trip
+    /// через файл (save_to/load_from) — динамические виды сериализуются
+    /// с полями, статические тегом kebab-case.
+    #[test]
+    fn favorite_nodes_toggle_and_yaml_roundtrip() {
+        use graphon_render::shader_graph::SgNodeKind;
+        let mut s = EditorSettings::default();
+        assert!(!s.is_node_favorite(&SgNodeKind::Multiply));
+        assert!(s.toggle_node_favorite(&SgNodeKind::Multiply), "первый toggle — в избранном");
+        assert!(!s.toggle_node_favorite(&SgNodeKind::Multiply), "второй — сняли");
+        assert!(s.favorite_nodes.is_empty());
+
+        s.toggle_node_favorite(&SgNodeKind::Multiply);
+        s.toggle_node_favorite(&SgNodeKind::SampleTexture {
+            mip: Default::default(),
+            ty: Default::default(),
+            space: Default::default(),
+        });
+
+        let dir = TempDir::new("fav_nodes");
+        let path = dir.0.join("s.yaml");
+        s.save_to(&path).expect("сохранение");
+        let back = EditorSettings::load_from(&path).expect("загрузка");
+        assert_eq!(back.favorite_nodes, s.favorite_nodes);
+        assert!(back.is_node_favorite(&SgNodeKind::Multiply));
     }
 }

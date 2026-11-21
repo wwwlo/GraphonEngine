@@ -468,6 +468,257 @@ impl SgNodeKind {
         })
     }
 
+    /// Короткое описание ноды для тултипов палитры «Ноды» и меню «Добавить
+    /// ноду». None — динамические/неспавнимые виды: их title уже несёт
+    /// суть (имя параметра, функции, путь).
+    pub fn description(&self) -> Option<&'static str> {
+        Some(match self {
+            // ── Компоновка ──
+            SgNodeKind::SplitVec2 => "Разбивает vec2 на компоненты x и y.",
+            SgNodeKind::SplitVec3 => "Разбивает vec3 на компоненты x, y, z.",
+            SgNodeKind::SplitVec4 => "Разбивает vec4 на компоненты x, y, z, w.",
+            SgNodeKind::CombineVec2 => "Собирает vec2 из двух компонентов.",
+            SgNodeKind::CombineVec3 => "Собирает vec3 из трёх компонентов.",
+            SgNodeKind::CombineVec4 => "Собирает vec4 из четырёх компонентов.",
+            SgNodeKind::Swizzle { .. } => "Переставляет компоненты вектора по маске, напр. «xyxy».",
+            SgNodeKind::Reroute => "Нода-провод: просто передаёт значение дальше (разводка рёбер).",
+            // ── Входы ──
+            SgNodeKind::Uv => "UV-координаты меша (in.uv).",
+            SgNodeKind::WorldPos => "Мировая позиция пикселя (in.world).",
+            SgNodeKind::Normal => "Мировая нормаль (in.normal).",
+            SgNodeKind::LocalPosition => "Позиция объекта в локальном пространстве.",
+            SgNodeKind::TangentWorld => "Мировой тангент (in.tangent).",
+            SgNodeKind::BitangentWorld => "Мировой битангент (in.bitangent).",
+            SgNodeKind::VertexPosition => "Позиция вершины из вершинного буфера.",
+            SgNodeKind::VertexNormal => "Нормаль вершины из вершинного буфера.",
+            SgNodeKind::VertexTangent => "Тангент вершины из вершинного буфера.",
+            SgNodeKind::VertexColor => "Цвет вершины из вершинного буфера.",
+            SgNodeKind::Time => "Время игры в секундах.",
+            SgNodeKind::ObjectAlbedo => "Базовый цвет материала объекта (in.albedo).",
+            SgNodeKind::ObjectRoughness => "Шероховатость материала объекта.",
+            SgNodeKind::ObjectMetalness => "Металличность материала объекта.",
+            SgNodeKind::ObjectEmissive => "Свечение материала объекта.",
+            SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
+            SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
+            SgNodeKind::Gradient { .. } => {
+                "Цветовой градиент по t: кусочно-линейная интерполяция ключей (до 4)."
+            }
+            SgNodeKind::SkyDir => "Направление на точку неба — для сэмплов кубокарт/equirect.",
+            SgNodeKind::SurfaceParameters { .. } => {
+                "Кастомные параметры поверхности проекта пинами (из layout'а «Мира»)."
+            }
+            SgNodeKind::MaterialParameters { .. } => {
+                "Материальные параметры проекта пинами (двойники «Параметров поверхности»)."
+            }
+            SgNodeKind::ParamGlobal { .. } => "Глобальный параметр движка (blackboard «Мира»).",
+            SgNodeKind::ParamArray { .. } => {
+                "Элемент массива-параметра по индексу (клампится к длине массива)."
+            }
+            // ── Текстуры и экран ──
+            SgNodeKind::SampleTexture { .. } => "Сэмплирует текстуру по UV и сэмплеру.",
+            SgNodeKind::SampleObject { .. } => {
+                "Сэмплирует текстуру-объект материала (LOD 0 — безопасен в любом потоке)."
+            }
+            SgNodeKind::ConstantTexture { .. } => "Текстура по пути к файлу (константа графа).",
+            SgNodeKind::SamplerState { .. } => {
+                "Состояние сэмплера: фильтр и адресация для нод сэмплов."
+            }
+            SgNodeKind::SampleNormal { .. } => {
+                "Нормаль из нормал-карты (выход [-1,1] на порт normal)."
+            }
+            SgNodeKind::SampleCubemap { .. } => {
+                "Сэмплирует окружение (equirect/кубокарту) по направлению."
+            }
+            SgNodeKind::TriplanarTexture { .. } => {
+                "Текстура по трём проекциям (мир) — работает без UV-развертки."
+            }
+            SgNodeKind::SceneColor => "Цвет кадра сцены (пост-граф).",
+            SgNodeKind::SampleTextureLevel => {
+                "Цвет кадра с явным уровнем LOD — блюр по мипам (пост-шаблон)."
+            }
+            SgNodeKind::SceneDepth => "Линейная view-глубина кадра (g_depth + линеаризация).",
+            SgNodeKind::TextureLoad { .. } => "Сырое чтение текселя без сэмплера (textureLoad).",
+            SgNodeKind::TextureDimensions => "Размер кадра/текстуры в пикселях.",
+            SgNodeKind::LinearDepth => "Линеаризация сырой глубины в метры (небо = 1.0).",
+            // ── UV ──
+            SgNodeKind::TilingAndOffset => "Тайлинг и смещение UV: плитки, скролл, анимация.",
+            SgNodeKind::Rotate => "Поворот UV вокруг центра на заданный угол.",
+            SgNodeKind::PolarCoordinates { .. } => "UV → полярные координаты (радиус и угол).",
+            SgNodeKind::Twirl { .. } => {
+                "Закручивание UV: угол поворота пропорционален расстоянию до центра."
+            }
+            SgNodeKind::Spherize { .. } => {
+                "Радиальный warp «fisheye»: раздувание/сжатие UV от центра."
+            }
+            SgNodeKind::Flipbook { .. } => {
+                "Листание кадров атласа по времени (спрайтовая анимация)."
+            }
+            SgNodeKind::ParallaxOffset => {
+                "Смещение UV для параллакса по карте высот (в паре с SampleTexture)."
+            }
+            // ── Нормали ──
+            SgNodeKind::NormalStrength { .. } => {
+                "Усиливает или ослабляет нормал-карту (с renormalize)."
+            }
+            SgNodeKind::NormalFromHeight { .. } => "Нормаль из карты высот по соседним сэмплам.",
+            SgNodeKind::NormalBlend => "Смешивает две нормали: base — нижний слой, detail — верхний.",
+            // ── Цвет ──
+            SgNodeKind::BlendColor { .. } => {
+                "Смешивает два цвета по режиму (обычный, умножение, экран…); альфа — от base."
+            }
+            SgNodeKind::Hue => "Сдвиг оттенка цвета; offset в градусах.",
+            SgNodeKind::Saturation => "Насыщенность: lerp к BT.709-люме (0 — серый, 1 — как есть).",
+            SgNodeKind::InvertColors { .. } => "Инверсия каналов цвета с долей на каждый канал.",
+            SgNodeKind::ColorMask { .. } => {
+                "Обнуляет цвет вне диапазона от mask_color; fuzziness смягчает край."
+            }
+            SgNodeKind::Dither => "Дизеринг: шум против бандинга градиентов.",
+            // ── Процедуры ──
+            SgNodeKind::Ellipse => "Маска эллипса по UV с антиалиасингом fwidth.",
+            SgNodeKind::RoundedRect => "Маска прямоугольника со скруглёнными углами (SDF).",
+            SgNodeKind::Polygon { .. } => "Маска правильного N-угольника (SDF); roundness скругляет углы.",
+            SgNodeKind::Checkerboard { .. } => "Шахматка по UV: период по частоте, цвета A/B.",
+            // ── Математика ──
+            SgNodeKind::Add => "Складывает входы по компонентам.",
+            SgNodeKind::Subtract => "Вычитает: A − B.",
+            SgNodeKind::Multiply => "Перемножает входы по компонентам.",
+            SgNodeKind::Divide => "Делит A на B по компонентам.",
+            SgNodeKind::Min => "Минимум двух значений по компонентам.",
+            SgNodeKind::Max => "Максимум двух значений по компонентам.",
+            SgNodeKind::Power => "A в степени B.",
+            SgNodeKind::Lerp => "Линейная интерполяция A→B по фактору T.",
+            SgNodeKind::SmoothStep => "Плавный шаг между краями: Hermite-интерполяция 0→1.",
+            SgNodeKind::Remap { .. } => "Переводит значение из одного диапазона в другой.",
+            SgNodeKind::Clamp { .. } => "Зажим значения между минимумом и максимумом.",
+            SgNodeKind::Step => "Шаг: 0 ниже порога, 1 выше.",
+            SgNodeKind::Dot => "Скалярное произведение векторов.",
+            SgNodeKind::Distance => "Расстояние между двумя точками.",
+            SgNodeKind::Cross => "Векторное произведение (перпендикуляр к двум векторам).",
+            SgNodeKind::Normalize => "Приводит вектор к длине 1.",
+            SgNodeKind::Length => "Длина вектора.",
+            SgNodeKind::Reflect => "Отражение вектора от нормали.",
+            SgNodeKind::Refract => "Преломление вектора по нормали и коэффициенту преломления.",
+            SgNodeKind::Fresnel => "Френель по Шлику: сила отражения на скользящих углах.",
+            SgNodeKind::Sqrt => "Квадратный корень.",
+            SgNodeKind::InverseSqrt => "Обратный квадратный корень (1/√x).",
+            SgNodeKind::Exp => "Экспонента: e в степени x.",
+            SgNodeKind::Exp2 => "2 в степени x.",
+            SgNodeKind::Log => "Натуральный логарифм (ln).",
+            SgNodeKind::Log2 => "Логарифм по основанию 2.",
+            SgNodeKind::Mod => "Остаток от деления (mod).",
+            SgNodeKind::Sign => "Знак числа: −1, 0 или +1.",
+            SgNodeKind::Ceil => "Округление вверх.",
+            SgNodeKind::Round => "Округление до ближайшего целого.",
+            SgNodeKind::Trunc => "Отбрасывает дробную часть.",
+            SgNodeKind::Atan => "Арктангенс.",
+            SgNodeKind::Atan2 => "Арктангенс y/x: угол вектора в радианах.",
+            SgNodeKind::Asin => "Арксинус.",
+            SgNodeKind::Acos => "Арккосинус.",
+            SgNodeKind::MatTranspose => "Транспонирование матрицы.",
+            SgNodeKind::MatDeterminant => "Определитель матрицы.",
+            SgNodeKind::IsNaN => "true, если x ≠ x — детектор NaN (компонентно).",
+            SgNodeKind::IsInfinite => "Детектор ±бесконечности (компонентно).",
+            SgNodeKind::RandomRange { .. } => {
+                "Псевдослучайное число в диапазоне по seed (стабильно между GPU)."
+            }
+            SgNodeKind::SawtoothWave => "Пилообразная волна: fract(x).",
+            SgNodeKind::SquareWave => "Меандр: step(fract(x), 0.5).",
+            SgNodeKind::TriangleWave => "Треугольная волна: abs(2·fract(x) − 1).",
+            // ── Движок ──
+            SgNodeKind::WorldFromDepth => {
+                "Мировая позиция пикселя из глубины (inv_view_proj; типовой кейс — пост-графы)."
+            }
+            SgNodeKind::ViewFromDepth => "View-позиция пикселя по uv и глубине.",
+            SgNodeKind::ProjectToUv => "Проекция view-точки в экранные uv (SSR/SSAO-марши).",
+            SgNodeKind::EdgeFade => "Маска затухания к краям экрана (швы в пост-эффектах).",
+            SgNodeKind::Hash12 => "Хэш vec2 → скаляр (шум для дизера, случайных направлений).",
+            SgNodeKind::SkyRadiance => "Радианс неба по направлению — фолбэк SSR/GI, скайбоксы.",
+            SgNodeKind::OctDecode => "Октанормаль [0,1]² → vec3 (oct_decode).",
+            SgNodeKind::OctNormalWorld => "Октанормаль сразу в мировом пространстве.",
+            SgNodeKind::PointLightFalloff => "Затухание точечного огня по дистанции и радиусу.",
+            SgNodeKind::FresnelSchlickVec => "Френель Шлика с векторным f0 (металлы, вода).",
+            SgNodeKind::AcesTonemap => "ACES-тонмаппинг HDR → LDR.",
+            SgNodeKind::Grade => "Грейд-коррекция цвета: яркость/контраст/насыщенность (пост).",
+            SgNodeKind::Vignette => "Виньетка: затемнение краёв кадра (пост).",
+            // ── Логика ──
+            SgNodeKind::Compare { .. } => "Сравнение двух значений по выбранному режиму (>, <, =…).",
+            SgNodeKind::Select => "Выбирает A или B по булеву условию.",
+            SgNodeKind::And => "Логическое И: true, только если оба true.",
+            SgNodeKind::Or => "Логическое ИЛИ: true, если хотя бы один true.",
+            SgNodeKind::Not => "Логическое НЕ: инвертирует булево значение.",
+            SgNodeKind::Any => "true, если хоть один компонент ненулевой.",
+            SgNodeKind::All => "true, если все компоненты ненулевые.",
+            // ── Функции ──
+            SgNodeKind::OneMinus => "1 − x по компонентам.",
+            SgNodeKind::Saturate => "Зажим в диапазон 0..1.",
+            SgNodeKind::Abs => "Модуль числа (по компонентам).",
+            SgNodeKind::Fract => "Дробная часть числа.",
+            SgNodeKind::Floor => "Округление вниз.",
+            SgNodeKind::Sin => "Синус (угол в радианах).",
+            SgNodeKind::Cos => "Косинус (угол в радианах).",
+            SgNodeKind::Tan => "Тангенс (угол в радианах).",
+            SgNodeKind::Dpdx => "Производная значения по x экрана (2×2-квадрант пикселей).",
+            SgNodeKind::Dpdy => "Производная значения по y экрана.",
+            SgNodeKind::Fwidth => "Скорость изменения значения на экране: |dpdx| + |dpdy|.",
+            SgNodeKind::Luminance => "Яркость цвета (BT.709-luma).",
+            SgNodeKind::TangentNormalToWorld => "Переводит нормаль из тангентного пространства в мировое.",
+            // ── Константы ──
+            SgNodeKind::ConstantScalar { .. } => "Числовая константа графа.",
+            SgNodeKind::ConstantColor { .. } => "Цветовая константа графа.",
+            SgNodeKind::ConstantVec2 { .. } => "Константа — вектор из двух чисел.",
+            // ── Освещение ──
+            SgNodeKind::SunDirection => "Направление на солнце сцены.",
+            SgNodeKind::SunColor => "Цвет и сила солнца сцены.",
+            SgNodeKind::AmbientSky => "Ambient-свет от неба (верх полусферы).",
+            SgNodeKind::AmbientGround => "Ambient-свет от земли (низ полусферы).",
+            SgNodeKind::CameraPos => "Позиция камеры в мире.",
+            SgNodeKind::FovTan => "tan(FOV/2) камеры — для реконструкции позиций из глубины.",
+            SgNodeKind::CameraAspect => "Соотношение сторон кадра (ширина/высота).",
+            SgNodeKind::NumPointLights => "Число активных точечных огней сцены.",
+            SgNodeKind::PointLightByIndex => {
+                "Параметры точечного огня по индексу — для циклов по огням."
+            }
+            SgNodeKind::ShadowAtten => "Затенение из атласа теней: 0 — в тени, 1 — на свету.",
+            // ── Циклы ──
+            SgNodeKind::Loop { .. } => {
+                "Цикл со свёрткой: N итераций, каналы-аккумуляторы, break по cont."
+            }
+            // ── Биты ──
+            SgNodeKind::Rem => "Остаток от деления (%) — как в WGSL.",
+            SgNodeKind::BitAnd => "Побитовое И.",
+            SgNodeKind::BitOr => "Побитовое ИЛИ.",
+            SgNodeKind::BitXor => "Побитовое исключающее ИЛИ.",
+            SgNodeKind::ShiftLeft => "Сдвиг битов влево.",
+            SgNodeKind::ShiftRight => "Сдвиг битов вправо.",
+            SgNodeKind::BitwiseNot => "Побитовая инверсия (~).",
+            // ── Compute ──
+            SgNodeKind::PixelCoord => "Пиксель вызова compute: vec2f(gid.xy).",
+            SgNodeKind::DepthLoad => "Сырая глубина по пикселю (compute).",
+            SgNodeKind::Gbuffer1Load => "GBuffer1 по пикселю: нормаль (view) и шероховатость.",
+            SgNodeKind::PyramidLoad => "Пирамида глубин по пикселю и уровню мипа (сырое значение).",
+            SgNodeKind::TextureLevels => "Число уровней пирамиды глубин.",
+            SgNodeKind::ChainLoad => "Вход цепочки стека compute-графов (textureLoad chain_in).",
+            // ── Выходы и служебные спавнимые ──
+            SgNodeKind::SurfaceOutput => "Мастер-стек поверхностного шейдера: итоговые свойства поверхности.",
+            SgNodeKind::GlassOutput => "Мастер-стек графа стекла.",
+            SgNodeKind::PostOutput => "Мастер-стек пост-графа.",
+            SgNodeKind::SkyOutput => "Мастер-стек графа неба.",
+            SgNodeKind::ComputeOutput => "Мастер-стек compute-графа.",
+            SgNodeKind::VertexOutput => "Мастер-стек вершинного шейдера.",
+            SgNodeKind::FreeOutput { .. } => "Выход свободного графа (импорт .wgsl).",
+            SgNodeKind::FreeVertexOutput => "Выход вершинной стадии свободного графа.",
+            SgNodeKind::Discard => "Отбрасывает пиксель (alpha-клип по условию).",
+            SgNodeKind::FunctionInput { .. } => "Вход функции .gsf: пин вызова со значением по умолчанию.",
+            SgNodeKind::FunctionOutput { .. } => {
+                "Выход функции .gsf: значение, которое вернёт «Вызов функции»."
+            }
+            SgNodeKind::CustomExpr { .. } => "Кастомный WGSL-фрагмент: let-присваивания становятся выходами.",
+            SgNodeKind::StickyNote { .. } => "Заметка-стикер: текстовое поле для аннотирования графа.",
+            // Динамические (имя в title) и неспавнимые из палитры — без описания.
+            _ => return None,
+        })
+    }
+
     /// Входные порты. У каждого есть значение по умолчанию — граф без
     /// подключений валиден и регенерирует дефолтную поверхность.
     /// Функциональные ноды (SG19) отдают owned-пины из своего вида.

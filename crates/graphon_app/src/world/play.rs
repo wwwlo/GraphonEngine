@@ -2782,6 +2782,9 @@ impl World {
             animators: self.animators.clone(),
             fog_volume_nodes: self.fog_volume_nodes.clone(),
             time_s: self.time_s,
+            ui_doc: self.ui_doc.clone(),
+            ui_lang: self.ui_lang.clone(),
+            ui_src: self.ui_src.clone(),
         }
     }
 
@@ -2801,6 +2804,14 @@ impl World {
         self.animators = s.animators;
         self.fog_volume_nodes = s.fog_volume_nodes;
         self.time_s = s.time_s;
+        // UI-состояние возвращается вместе с контентом: подмены в Play
+        // («Играть из стартовой», «Загрузить сцену») меняли ui_doc/ui_src
+        // вместе с миром. Рантайм пересобирается из вернувшихся ui_src —
+        // та же семантика, что у stop_play для обычного Play.
+        self.ui_doc = s.ui_doc;
+        self.ui_lang = s.ui_lang;
+        self.ui_src = s.ui_src;
+        self.rebuild_ui();
         self.particle_sim = crate::particles::ParticleSimulator::default();
         self.particle_frame = Default::default();
         self.recompute_hierarchy();

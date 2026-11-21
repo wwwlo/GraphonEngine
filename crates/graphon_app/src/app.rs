@@ -661,6 +661,8 @@ impl App {
         // чтобы у файла был единственный писатель с полной картиной.
         current.favorite_folders = editor.session.browser.settings.favorite_folders.clone();
         current.favorite_assets = editor.session.browser.settings.favorite_assets.clone();
+        // Избранные ноды палитры шейдер-графа — из того же browser.settings.
+        current.favorite_nodes = editor.session.browser.settings.favorite_nodes.clone();
         current.saved_searches = editor.session.browser.settings.saved_searches.clone();
         current.ui = editor.session.ui_snapshot();
         current.viewport = editor.session.viewport_snapshot();
@@ -1932,10 +1934,11 @@ impl ApplicationHandler for App {
                     }
                     if pressed {
                         // Esc — жёстко, вне карты (безопасность): захват
-                        // курсора, попап ленты, attach-pick, выход.
+                        // курсора, попап ленты, attach-pick. Выхода из
+                        // приложения нет — крестик окна/CloseRequested.
                         if key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
                         {
-                            self.viewport_esc(event_loop);
+                            self.viewport_esc();
                             return;
                         }
                         if self.dispatch_editor_chord(chord) {

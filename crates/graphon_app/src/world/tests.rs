@@ -5110,3 +5110,44 @@ elements:
         .take_events()
         .is_empty());
 }
+
+/// «Играть из стартовой» → Стоп: UI-состояние редакторской сцены
+/// возвращается вместе с контентом. Регрессия: подмена мира стартовой
+/// (main_menu, канвас меню на «Камере меню») меняла ui_doc/ui_src вместе
+/// с миром; stop_play пересобирал рантайм ЕЩЁ на подменённом мире, а
+/// restore возвращал только контент — меню стартовой висело над
+/// восстановленной сценой в редакторе.
+#[test]
+fn stop_after_start_scene_play_restores_editor_ui_state() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let assets = AssetRegistry::scan(&repo.join("assets"));
+    let scenes = repo.join("assets/scenes");
+    let terrain = SceneData::load(
+        &scenes.join("test_terrain.ges").to_string_lossy(),
+        &assets,
+    )
+    .expect("test_terrain парсится");
+    let menu = SceneData::load(&scenes.join("main_menu.ges").to_string_lossy(), &assets)
+        .expect("main_menu парсится");
+
+    let mut world = World::from_scene(&terrain);
+    assert!(
+        world.ui.borrow().is_none(),
+        "у test_terrain своего UI нет (ui_doc указывает на удалённый ui/demo.gui)"
+    );
+    let snap = world.snapshot();
+
+    // «Играть из стартовой»: мир подменён стартовой и стартует Play.
+    world.replace_with_scene(&menu);
+    world.start_play();
+    assert!(world.ui.borrow().is_some(), "меню стартовой видно в Play");
+
+    // Стоп: restore возвращает контент И UI-состояние; рантайм
+    // пересобирается из вернувшихся ui_src — меню исчезает.
+    world.stop_play();
+    world.restore(snap);
+    assert!(
+        world.ui.borrow().is_none(),
+        "UI стартовой не должен пережить Стоп"
+    );
+}

@@ -90,7 +90,6 @@ settings:
   sky_mode: graph
   sky_env: textures/HDRI/blau_river_4k.exr
   sky_graph: shader_graphs/sky_demo.gsg
-  ui_doc: ui/demo.gui
   sky_intensity: 2.3
 nodes:
 - id: 5352304112436145922

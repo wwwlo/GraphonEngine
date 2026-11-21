@@ -481,6 +481,9 @@ pub(crate) struct GraphViewer<'a> {
     /// Библиотека функций .gsf (SG19b): меню нод спавнит FunctionCall сразу
     /// с сигнатурой — тот же список, что у колонки «Ноды» (sg_palette).
     pub(crate) fns: &'a [crate::sg_palette::FnEntry],
+    /// Избранные ноды (EditorSettings.favorite_nodes): секция «★ Избранное»
+    /// в меню добавления; сталые виды отфильтрует favorite_kinds.
+    pub(crate) favorites: &'a [SgNodeKind],
     /// Текущая трансформация холста (SG22c): снarl сообщает её вьюеру
     /// после pan/zoom — переводит точку дропа из экрана в координаты графа.
     pub(crate) transform: egui::emath::TSTransform,
@@ -539,6 +542,84 @@ impl<'a> GraphViewer<'a> {
                 .unwrap_or(egui::Pos2::ZERO)
         };
         self.pin_pos.insert((is_out, sg, port), center);
+    }
+
+    /// Общее тело меню добавления ноды (ПКМ по холсту и брошенный провод):
+    /// поиск, «★ Избранное», категории с тултипами. Список общий с палитрой
+    /// «Ноды» (sg_palette): класс-фильтр внутри билдера — меню и колонка
+    /// не разъезжаются. Возвращает вид, выбранный для спавна.
+    pub(crate) fn spawn_menu_body(&mut self, ui: &mut egui::Ui) -> Option<SgNodeKind> {
+        ui.set_min_width(180.0);
+        // Состояние поиска — egui-data по глобальному ключу: id-путь popup
+        // меню нестабилен между открытиями, make_persistent_id не годится.
+        let search_key = egui::Id::new("sg_spawn_menu_search");
+        let mut search: String = ui
+            .ctx()
+            .data(|d| d.get_temp(search_key).unwrap_or_default());
+        ui.add_sized(
+            [ui.available_width(), 18.0],
+            egui::TextEdit::singleline(&mut search).hint_text("поиск…"),
+        );
+        ui.ctx().data_mut(|d| d.insert_temp(search_key, search.clone()));
+        let cats = crate::sg_palette::spawnable_categories(
+            self.kind,
+            self.params,
+            &self.custom,
+            &self.custom_material,
+            self.fns,
+        );
+        let search_lc = search.trim().to_lowercase();
+        let mut spawn: Option<SgNodeKind> = None;
+        if search_lc.is_empty() {
+            let favorites = crate::sg_palette::favorite_kinds(self.favorites, &cats);
+            if !favorites.is_empty() {
+                ui.weak(egui::RichText::new("★ Избранное").small().weak());
+                for k in &favorites {
+                    if Self::menu_node_button(ui, k) {
+                        spawn = Some(k.clone());
+                    }
+                }
+                ui.separator();
+            }
+            for (category, kinds) in &cats {
+                ui.menu_button(category.as_str(), |ui| {
+                    for k in kinds {
+                        if Self::menu_node_button(ui, k) {
+                            spawn = Some(k.clone());
+                        }
+                    }
+                });
+            }
+        } else {
+            // Поиск — плоский список совпадений, подпись категории над
+            // группой (как в колонке «Ноды»).
+            for (category, kinds) in &cats {
+                let matched: Vec<&SgNodeKind> = kinds
+                    .iter()
+                    .filter(|k| k.title().to_lowercase().contains(&search_lc))
+                    .collect();
+                if matched.is_empty() {
+                    continue;
+                }
+                ui.weak(egui::RichText::new(category.as_str()).small().weak());
+                for k in matched {
+                    if Self::menu_node_button(ui, k) {
+                        spawn = Some(k.clone());
+                    }
+                }
+            }
+        }
+        spawn
+    }
+
+    /// Строка ноды меню: кнопка + тултип-описание.
+    fn menu_node_button(ui: &mut egui::Ui, kind: &SgNodeKind) -> bool {
+        let resp = ui.button(kind.title());
+        let resp = match kind.description() {
+            Some(d) => resp.on_hover_text(d),
+            None => resp,
+        };
+        resp.clicked()
     }
 }
 
@@ -1345,10 +1426,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         if self.read_only {
             return;
         }
-        ui.set_min_width(150.0);
         ui.label(egui::RichText::new("Добавить ноду").small());
         let next_id = self.next_id;
-        let mut spawn: Option<SgNodeKind> = None;
         let mut align_op: Option<AlignOp> = None;
         // Выравнивание/распределение выделенного (как в Unity SG).
         if self.selected.len() >= 2 {
@@ -1362,24 +1441,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             });
             ui.separator();
         }
-        // Список общий с палитрой «Ноды» (sg_palette): класс-фильтр внутри
-        // билдера — меню и колонка не разъезжаются.
-        let cats = crate::sg_palette::spawnable_categories(
-            self.kind,
-            self.params,
-            &self.custom,
-            &self.custom_material,
-            self.fns,
-        );
-        for (category, kinds) in &cats {
-            ui.menu_button(category.as_str(), |ui| {
-                for k in kinds {
-                    if ui.button(k.title()).clicked() {
-                        spawn = Some(k.clone());
-                    }
-                }
-            });
-        }
+        let spawn = self.spawn_menu_body(ui);
         if let Some(op) = align_op {
             let positions: Vec<(u64, egui::Pos2)> = self
                 .selected
@@ -1425,29 +1487,11 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         if self.read_only {
             return;
         }
-        ui.set_min_width(150.0);
         ui.label(egui::RichText::new("Добавить ноду").small());
         let next_id = self.next_id;
-        let mut spawn: Option<SgNodeKind> = None;
-        // Список общий с палитрой «Ноды» и ПКМ-меню: класс-фильтр внутри
-        // билдера — меню не разъезжаются.
-        let cats = crate::sg_palette::spawnable_categories(
-            self.kind,
-            self.params,
-            &self.custom,
-            &self.custom_material,
-            self.fns,
-        );
-        for (category, kinds) in &cats {
-            ui.menu_button(category.as_str(), |ui| {
-                for k in kinds {
-                    if ui.button(k.title()).clicked() {
-                        spawn = Some(k.clone());
-                    }
-                }
-            });
-        }
-        let Some(kind) = spawn else {
+        // Список общий с палитрой «Ноды» и ПКМ-меню (spawn_menu_body):
+        // класс-фильтр внутри билдера — меню не разъезжаются.
+        let Some(kind) = self.spawn_menu_body(ui) else {
             return;
         };
         let node = snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind));

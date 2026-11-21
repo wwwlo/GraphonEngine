@@ -40,7 +40,6 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
-  ui_doc: ui/demo.gui
 nodes:
 - id: 1
   name: Пол

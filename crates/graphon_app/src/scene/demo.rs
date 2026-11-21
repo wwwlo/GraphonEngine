@@ -221,7 +221,9 @@ impl SceneData {
         let hopper_id = 9;
 
         let mut scene = Self {
-            ui_doc: Some("ui/demo.gui".to_string()),
+            // ui_doc не задаём: ui/demo.gui удалён (4c5ede0), ссылка
+            // WARN'ила при каждой загрузке демо/мир из неё.
+            ui_doc: None,
             ui_lang: crate::scene::default_ui_lang(),
             child_order: Default::default(),
             name: "Демо-сцена фазы 1".to_string(),

@@ -506,6 +506,7 @@ use super::*;
             custom: Vec::new(),
             custom_material: Vec::new(),
             fns: &[],
+            favorites: &[],
             transform: egui::emath::TSTransform::IDENTITY,
             viewport_shift: egui::Vec2::ZERO,
             next_id: 4,
@@ -965,7 +966,7 @@ use super::*;
             full.textures_delta.clear();
             session.shader_panel.canvas_view.unwrap().0.translation
         };
-        assert!(session.shader_panel.minimap_on, "по умолчанию включена");
+        session.shader_panel.minimap_on = true;
         let t0 = frame(&mut session);
         session.shader_panel.minimap_pan = Some(egui::vec2(25.0, -10.0));
         let t1 = frame(&mut session);
@@ -4861,5 +4862,123 @@ mod mat_hashed_guard {
             texts.iter().any(|t| t.contains("Keywords")),
             "плавающее окно: «Keywords» пропал в окне материала: {texts:?}"
         );
+    }
+}
+
+/// Стражи палитры «Ноды» (отдельный модуль: у mat_hashed_guard свои импорты).
+#[cfg(test)]
+mod palette_guard {
+    use super::*;
+
+    /// Страж секций палитры «Ноды»: «★ Избранное» сверху (спавнимые виды
+    /// из favorite_nodes, сталые отфильтрованы), поиск и категории в кадре;
+    /// окно не растёт (док и плавающее окно).
+    #[test]
+    fn palette_favorites_and_rows_visible_both_variants() {
+        use graphon_render::shader_graph::SgNodeKind;
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.palette_open = true;
+        // Спавнимый вид + сталый (функции нет): секция покажет только первый.
+        session
+            .browser
+            .settings
+            .favorite_nodes
+            .push(SgNodeKind::Multiply);
+        session
+            .browser
+            .settings
+            .favorite_nodes
+            .push(SgNodeKind::FunctionCall {
+                name: "нет".into(),
+                uid: 0,
+                path: "gone.gsf".into(),
+                args: Vec::new(),
+                rets: Vec::new(),
+            });
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut run = |floating: bool| -> (Vec<String>, Option<f32>) {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut width = None;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if floating {
+                        let out = crate::editor::floating_window_ui(
+                            &SHADER_SPEC,
+                            ui,
+                            true,
+                            false,
+                            "Шейдер-граф",
+                            None,
+                            |ui| {
+                                body_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut session.shader_panel,
+                                    &mut session.browser,
+                                    &Default::default(),
+                                    &mut changed,
+                                    &mut save,
+                                )
+                            },
+                        );
+                        width = out.shown.map(|r| r.width().round());
+                    } else {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        );
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            let texts = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            (texts, width)
+        };
+        for (variant, floating) in [("док", false), ("окно", true)] {
+            let (texts, _) = run(floating);
+            // Колонка скроллится: категории ниже валика в shapes не обязаны
+            // быть — опорные подписи из видимой верхней части (избранное +
+            // поиск + первые категории).
+            for needle in ["поиск…", "★ Избранное", "Умножить", "Компоновка"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "{variant}: «{needle}» пропал из палитры: {texts:?}"
+                );
+            }
+            assert!(
+                !texts.iter().any(|t| t.contains("ƒ нет")),
+                "{variant}: сталая функция в избранном не показывается"
+            );
+        }
+        // Плавающее окно: несколько кадров — ширина не растёт.
+        let mut widths = Vec::new();
+        for _ in 0..4 {
+            let (_, w) = run(true);
+            if let Some(w) = w {
+                widths.push(w);
+            }
+        }
+        let (first, last) = (widths[0], widths[widths.len() - 1]);
+        assert!(last <= first + 1.0, "окно растёт по кадрам: {widths:?}");
     }
 }

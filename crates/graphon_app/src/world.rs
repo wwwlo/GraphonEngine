@@ -2563,6 +2563,15 @@ pub struct WorldSnapshot {
     /// без этого поля Stop оставлял бы правки сессии в мире.
     pub fog_volume_nodes: Vec<FogVolumeNode>,
     pub time_s: f32,
+    /// UI-состояние мира: подмены контента в Play («Играть из стартовой»,
+    /// нода «Загрузить сцену») меняют ui_doc/ui_src вместе с миром — без
+    /// этих полей Стоп оставлял бы UI чужой сцены висеть над
+    /// восстановленной (stop_play пересобирает рантайм ДО restore, ещё
+    /// на подменённом мире). Рантайм не снимаем — restore пересобирает
+    /// его из ui_src, как stop_play (правки «Интерфейса» переживают стоп).
+    pub ui_doc: Option<String>,
+    pub ui_lang: String,
+    pub ui_src: std::collections::BTreeMap<String, graphon_ui::UiDocument>,
 }
 
 /// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).

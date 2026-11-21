@@ -1405,8 +1405,9 @@ pub fn default_note_color() -> [u8; 4] {
 }
 
 /// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
-/// Clone без Copy: ConstantTexture несёт путь (String).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Clone без Copy: ConstantTexture несёт путь (String). PartialEq —
+/// сравнение видов в избранных нодах палитры (EditorSettings.favorite_nodes).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SgNodeKind {
     // ── Входы фрагмента ──

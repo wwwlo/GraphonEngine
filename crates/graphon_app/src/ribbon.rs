@@ -481,7 +481,7 @@ fn tab_file(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             "открыть",
             &tip_for(
                 editable,
-                "Загрузить сцену по пути из поля «Файл» окна «GraphonEngine» (Ctrl+O)",
+                "Загрузить сцену по пути из поля «Файл» окна «GraphonEngine»",
                 BLOCK_PLAY,
             ),
         )

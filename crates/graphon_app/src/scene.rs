@@ -3716,8 +3716,8 @@ mod ui_doc_tests {
     #[test]
     fn ui_doc_round_trip() {
         let mut scene = tests::scene_with_camera();
-        // Демо-сцена нарочно несёт ui_doc (смок UI из коробки) — сбрасываем
-        // для проверки дефолтного пропуска ключа.
+        // ui_doc в демо/пустой сцене отсутствует (ui/demo.gui удалён) —
+        // сброс для проверки дефолтного пропуска ключа остаётся явным.
         scene.ui_doc = None;
         assert!(
             !scene.to_ges_string(None).unwrap().contains("ui_doc:"),

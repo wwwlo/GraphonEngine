@@ -10,7 +10,8 @@
 //! ребинды — рабочая копия в сессии (сеется из настроек при старте,
 //! сливается в sync_settings). Esc вне карты: в Play — ключ игры (при
 //! захвате отпускает курсор, app не выходит — выход F5/⏹/quit-app);
-//! вне Play — viewport_esc (захват, попап ленты, выход из приложения).
+//! вне Play — viewport_esc (захват курсора, попап ленты, attach-pick; выхода
+//! из приложения нет).
 
 use winit::event::MouseButton;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
@@ -240,40 +241,31 @@ impl App {
         true
     }
 
-    /// Esc вне Play (жёстко, вне карты): отпускает захват курсора; иначе
-    /// закрывает попап ленты / отменяет attach-pick, выход — последним.
-    pub(super) fn viewport_esc(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+    /// Esc вне Play (жёстко, вне карты): отпускает захват курсора, закрывает
+    /// попап ленты, отменяет attach-pick. Выхода из приложения нет — крестик
+    /// окна/CloseRequested: сессия редактора не должна теряться по клавише.
+    pub(super) fn viewport_esc(&mut self) {
         if self.grab != Grab::None {
             if let Some(window) = self.window.clone() {
                 Self::release_cursor(&window, self);
             }
             return;
         }
-        // Лента (этап 3): Esc сначала закрывает её попап и отменяет выбор
-        // цели привязки — выход из приложения идёт последним.
-        let mut consumed = false;
+        // Лента (этап 3): Esc закрывает её попап и отменяет выбор цели
+        // привязки.
         if let Some(editor) = &mut self.editor {
             let s = &mut editor.session;
             if s.ribbon.popup.is_some() {
                 s.ribbon.popup = None;
                 s.ribbon.popup_just_opened = false;
-                consumed = true;
             } else if s.attach_pick {
                 s.attach_pick = false;
                 s.add_toast(
                     crate::toast::Kind::Warn,
                     "Выбор цели привязки отменён (Esc)",
                 );
-                consumed = true;
             }
         }
-        if consumed {
-            return;
-        }
-        // Выход мимо CloseRequested — настройки консервируем здесь.
-        self.sync_settings();
-        self.render = None;
-        event_loop.exit();
     }
 
     /// Обработчик действия карты хоткеев: тела бывших match-рук
@@ -309,8 +301,10 @@ impl App {
                 }
             }
             EditorAction::LoadScene => {
+                // Ctrl+O — файловый диалог выбора сцены (rfd); загрузка по
+                // пути из поля «Файл» осталась кнопке «открыть» ленты.
                 if let Some(editor) = &mut self.editor {
-                    editor.session.load_scene(&mut self.world);
+                    editor.session.browse_and_load_scene(&mut self.world);
                 }
             }
             EditorAction::LoadSceneAdditive => {

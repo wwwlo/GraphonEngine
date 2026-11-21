@@ -1771,7 +1771,7 @@ pub(crate) fn body_ui(
                     ui.set_min_width(width - 8.0);
                     ui.set_max_width(width - 8.0);
                     ui.vertical(|ui| {
-                        crate::sg_palette::palette_ui(ui, world, panel, changed);
+                        crate::sg_palette::palette_ui(ui, world, panel, &mut browser.settings, changed);
                     });
                 });
         }
@@ -1880,6 +1880,7 @@ pub(crate) fn snarl_ui(
         custom: crate::sg_palette::snapshot_pins(&world.custom_params.surface),
         custom_material: crate::sg_palette::snapshot_pins(&world.custom_params.material),
         fns: &fn_list,
+        favorites: &browser.settings.favorite_nodes,
         transform: egui::emath::TSTransform::IDENTITY,
         // Якорь — clip тела окна (едет с окном при переносе, стоит при
         // смене раскладки колонок) — см. snarl_viewport_shift.
