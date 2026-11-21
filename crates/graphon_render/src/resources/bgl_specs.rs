@@ -391,8 +391,8 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
     // деклараций (SG_PRESET_BINDING_BASE + i). Декларируют только варианты
     // с подключённой нодой SamplerState. Статические пресеты: per-material
     // ничего не биндится, слоты не расходуются. Бюджет фрагментной стадии:
-    // 3 (g0/g1 легаси) + 11 = 14 ≤ 16. VERTEX_FRAGMENT: LOD-выборка
-    // текстур в vertex-стадии.
+    // 3 (g0/g1 легаси) + 13 = 16, запас 0 (см. SG_PRESETS).
+    // VERTEX_FRAGMENT: LOD-выборка текстур в vertex-стадии.
     .chain(sg_preset_entries())
     .collect()
 }

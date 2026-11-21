@@ -94,9 +94,9 @@ nodes:
   path: assets/textures/Tile/Gropund_01_AlbedoTransparency.png
   clamp: false
   sampler:
-    filter: linear
+    filter: trilinear
     wrap: repeat
-    aniso: none
+    aniso: a16
 - id: 14
   pos:
   - 396.21692

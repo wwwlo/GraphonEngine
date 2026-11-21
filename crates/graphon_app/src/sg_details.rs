@@ -1086,7 +1086,8 @@ fn details_node_ui(
                     // Состояние сэмплера (по образцу Unity): пресет статический
                     // — смена любого поля пересобирает вариант. Анизо >1 —
                     // только у Trilinear+Repeat/Clamp (лимит слотов, см.
-                    // SG_PRESETS); иной выбор даст ошибку компиляции графа.
+                    // SG_PRESETS): комбо предлагает только допустимые значения.
+                    let (f0, w0) = (*filter, *wrap);
                     if details_row(ui, "Фильтр", |ui| {
                         egui::ComboBox::from_id_salt(("sg_details_smp_filter", node_id))
                             .selected_text(filter.label())
@@ -1111,11 +1112,23 @@ fn details_node_ui(
                     }) {
                         *changed = true;
                     }
+                    // Смена фильтра/адресации, недопустимая для текущей
+                    // анизотропии, сбрасывает её в «Выкл» — иначе комбинация
+                    // уйдёт из таблицы пресетов (ошибка кодогена). Гейт на
+                    // фактическую смену полей: без него невалидное состояние
+                    // из файла «вылечится» прямо при отрисовке.
+                    if (f0 != *filter || w0 != *wrap)
+                        && *aniso != SgSmpAniso::None
+                        && !aniso.allowed(*filter, *wrap)
+                    {
+                        *aniso = SgSmpAniso::None;
+                        *changed = true;
+                    }
                     if details_row(ui, "Анизотропия", |ui| {
                         egui::ComboBox::from_id_salt(("sg_details_smp_aniso", node_id))
                             .selected_text(aniso.label())
                             .show_ui(ui, |ui| {
-                                for a in SgSmpAniso::ALL {
+                                for a in SgSmpAniso::choices(*filter, *wrap) {
                                     ui.selectable_value(aniso, *a, a.label());
                                 }
                             })
@@ -1354,6 +1367,7 @@ fn sampler_hint_rows_ui(
         changed = true;
     }
     if let Some(h) = hint {
+        let (f0, w0) = (h.filter, h.wrap);
         if details_row(ui, "Фильтр", |ui| {
             egui::ComboBox::from_id_salt(("sg_details_hint_f", node_id))
                 .selected_text(h.filter.label())
@@ -1378,11 +1392,22 @@ fn sampler_hint_rows_ui(
         }) {
             changed = true;
         }
+        // Смена фильтра/адресации, недопустимая для текущей анизотропии,
+        // сбрасывает её в «Выкл» — иначе комбинация уйдёт из таблицы
+        // пресетов (ошибка кодогена). Гейт на фактическую смену полей:
+        // без него невалидный хинт из файла «вылечится» при отрисовке.
+        if (f0 != h.filter || w0 != h.wrap)
+            && h.aniso != SgSmpAniso::None
+            && !h.aniso.allowed(h.filter, h.wrap)
+        {
+            h.aniso = SgSmpAniso::None;
+            changed = true;
+        }
         if details_row(ui, "Анизотропия", |ui| {
             egui::ComboBox::from_id_salt(("sg_details_hint_a", node_id))
                 .selected_text(h.aniso.label())
                 .show_ui(ui, |ui| {
-                    for a in SgSmpAniso::ALL {
+                    for a in SgSmpAniso::choices(h.filter, h.wrap) {
                         ui.selectable_value(&mut h.aniso, *a, a.label());
                     }
                 })

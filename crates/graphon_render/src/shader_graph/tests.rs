@@ -834,6 +834,24 @@ fn sg_sampler_state_mip_modes_emit_builtins() {
     }
 }
 
+/// Гвард UI-правила анизотропии: allowed (варианты комбо) обязан совпадать
+/// с таблицей на всех 27 комбинациях — иначе комбо предложит недостижимый
+/// пресет (ошибка кодогена) или скроет достижимый.
+#[test]
+fn sg_aniso_rule_matches_preset_table() {
+    for f in SgSmpFilter::ALL {
+        for w in SgSmpWrap::ALL {
+            for a in SgSmpAniso::ALL {
+                assert_eq!(
+                    a.allowed(*f, *w),
+                    sg_preset_name(*f, *w, *a).is_some(),
+                    "{f:?}/{w:?}/{a:?}: правило UI расходится с SG_PRESETS"
+                );
+            }
+        }
+    }
+}
+
 /// Комбинация вне таблицы пресетов (анизо у Point) — NodeKindForbidden
 /// со списком валидных (как «not all modes on all platforms» у Unity).
 #[test]

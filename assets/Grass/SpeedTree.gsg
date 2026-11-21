@@ -31,7 +31,11 @@ nodes:
   - -51.987667
   kind: constant-texture
   path: assets/Grass/Grass_export_Color.png
-  clamp: false
+  clamp: true
+  sampler:
+    filter: trilinear
+    wrap: clamp
+    aniso: a16
 - id: 6
   pos:
   - 110.202324

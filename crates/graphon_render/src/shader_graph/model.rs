@@ -183,6 +183,25 @@ impl SgSmpAniso {
             Self::A16 => 16,
         }
     }
+
+    /// Допустима ли анизотропия при данных фильтре/адресации: >1 — только
+    /// у Trilinear + Repeat/Clamp (wgpu при anisotropy_clamp > 1 требует
+    /// линейных фильтров на всех трёх уровнях — Point/Linear отпадают;
+    /// Mirror не добили из-за бюджета слотов [`SG_PRESETS`]). Гвард-тест
+    /// держит правило равным таблице.
+    pub fn allowed(self, filter: SgSmpFilter, wrap: SgSmpWrap) -> bool {
+        self == Self::None || (filter == SgSmpFilter::Trilinear && wrap != SgSmpWrap::Mirror)
+    }
+
+    /// Варианты для комбо UI при данных фильтре/адресации: полный список,
+    /// если анизотропия достижима, иначе только «Выкл».
+    pub fn choices(filter: SgSmpFilter, wrap: SgSmpWrap) -> &'static [Self] {
+        if Self::A4.allowed(filter, wrap) {
+            Self::ALL
+        } else {
+            &[Self::None]
+        }
+    }
 }
 
 /// Мип-режим текстурной ноды (по образцу Mip Sampling Mode у Sample
@@ -292,8 +311,10 @@ pub struct SgPreset {
 ///
 /// ЛИМИТ СЛОТОВ: wgpu/D3D12 — 16 сэмплеров на стадию. Фрагмент меш-пасса:
 /// material_sampler + material_sampler_clamp + linear_sampler = 3 занято,
-/// 11 пресетов ниже = 14, запас 2. Добавление пресета сверх — нельзя без
-/// изъятия (вышли бы за 16).
+/// 13 пресетов ниже = 16, запас 0: два слота ушли на добивку ряда
+/// Trilinear × Repeat/Clamp × «Выкл» — иначе комбо UI анизотропии
+/// предлагало недостижимые состояния (см. [`SgSmpAniso::allowed`]).
+/// Добавление пресета сверх — нельзя без изъятия (вышли бы за 16).
 pub const SG_PRESETS: &[SgPreset] = &[
     SgPreset { name: "sg_smp_point_repeat", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::None },
     SgPreset { name: "sg_smp_point_clamp", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
@@ -302,8 +323,10 @@ pub const SG_PRESETS: &[SgPreset] = &[
     SgPreset { name: "sg_smp_linear_clamp", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
     SgPreset { name: "sg_smp_linear_mirror", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
     SgPreset { name: "sg_smp_trilinear_mirror", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_trilinear_repeat", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::None },
     SgPreset { name: "sg_smp_trilinear_repeat_a4", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::A4 },
     SgPreset { name: "sg_smp_trilinear_repeat_a16", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::A16 },
+    SgPreset { name: "sg_smp_trilinear_clamp", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
     SgPreset { name: "sg_smp_trilinear_clamp_a4", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::A4 },
     SgPreset { name: "sg_smp_trilinear_clamp_a16", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::A16 },
 ];

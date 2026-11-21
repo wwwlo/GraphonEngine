@@ -1839,6 +1839,7 @@ pub fn blackboard_ui(
                         }
                     });
                     if let Some(h) = &mut p.sampler {
+                        let mut fch = false;
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
                             let id = egui::Id::new(("bb_smp", i));
@@ -1846,31 +1847,44 @@ pub fn blackboard_ui(
                             // ~320px, шире колонки 300 — окно растёт по
                             // кадрам (ловушка роста окна, см. param_value_ui),
                             // поэтому комбо в два ряда: 2 + 1.
-                            let mut ch = sampler_component(
+                            fch |= sampler_component(
                                 ui,
                                 id.with("f"),
                                 &mut h.filter,
                                 SgSmpFilter::ALL,
                                 SgSmpFilter::label,
                             );
-                            ch |= sampler_component(
+                            fch |= sampler_component(
                                 ui,
                                 id.with("w"),
                                 &mut h.wrap,
                                 SgSmpWrap::ALL,
                                 SgSmpWrap::label,
                             );
-                            if ch {
+                            if fch {
                                 *changed = true;
                             }
                         });
+                        // Смена фильтра/адресации, недопустимая для текущей
+                        // анизотропии, сбрасывает её в «Выкл» — иначе
+                        // комбинация уйдёт из таблицы пресетов (ошибка
+                        // кодогена). Гейт на фактическую смену полей: без
+                        // него невалидный хинт из файла «вылечится» прямо
+                        // при отрисовке (предупреждение не увидеть).
+                        if fch
+                            && h.aniso != SgSmpAniso::None
+                            && !h.aniso.allowed(h.filter, h.wrap)
+                        {
+                            h.aniso = SgSmpAniso::None;
+                            *changed = true;
+                        }
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
                             if sampler_component(
                                 ui,
                                 egui::Id::new(("bb_smp", i)).with("a"),
                                 &mut h.aniso,
-                                SgSmpAniso::ALL,
+                                SgSmpAniso::choices(h.filter, h.wrap),
                                 SgSmpAniso::label,
                             ) {
                                 *changed = true;
