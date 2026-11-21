@@ -1,0 +1,293 @@
+use super::*;
+
+/// Стекло (SG3): пустой glass-граф валиден на шаблоне glass.wgsl,
+/// дефолт — чистая смесь (sg_glass_color = mix(...) без tint).
+#[test]
+fn glass_graph_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Glass,
+        name: "стекло".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_glass_color = sg1_0;"));
+    // UV доступен и стеклу (этап SG3 добавил uv в VsIn).
+    let mut g2 = g.clone();
+    g2.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }));
+    g2.edges = vec![e(3, 0, 2, 0)];
+    validate_wgsl(&fragment_source(GLASS_WGSL, Some(&g2)).unwrap()).unwrap();
+}
+/// Собиратель glass-графа для SG50/SG52-тестов: выход + список нод/рёбер,
+/// настройка пробы (None — дефолты шаблона).
+fn glass_graph_for(
+    nodes: Vec<SgNode>,
+    edges: Vec<SgEdge>,
+    probe: Option<crate::shader_graph::SgProbe>,
+) -> ShaderGraph {
+    ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Glass,
+        name: "стекло".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes,
+        edges,
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe,
+    }
+}
+
+/// SG52: альфа-пин GlassOutput — второй финал sg_glass_alpha, подключённое
+/// ребро задаёт возврат fs_glass; неподключённая альфа — дефолт 1.0
+/// (прежнее поведение бит-в-бит).
+#[test]
+fn glass_alpha_pin_emits_final() {
+    let g = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::Time),
+            n(3, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        vec![e(1, 0, 3, 0), e(2, 0, 3, 1)],
+        None,
+    );
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_glass_color = sg1_0;"));
+    assert!(src.contains("let sg_glass_alpha = sg2_0;"));
+    assert!(src.contains("return vec4f(sg_glass_color, sg_glass_alpha);"));
+    let g2 = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(3, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        vec![e(1, 0, 3, 0)],
+        None,
+    );
+    let src2 = fragment_source(GLASS_WGSL, Some(&g2)).unwrap();
+    validate_wgsl(&src2).unwrap();
+    assert!(src2.contains("let sg_glass_alpha = 1.0;"));
+}
+
+/// SG52: vertex-стадия стекла — смещения vs_pos/vs_nrm в vs_glass
+/// (naga-валидация); пин tangent подключён — ошибка (атрибута у стекла нет).
+#[test]
+fn glass_vertex_stage_emits_offsets() {
+    let g = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::VertexPosition),
+            n(2, 0.0, 0.0, SgNodeKind::VertexNormal),
+            n(4, 0.0, 0.0, SgNodeKind::VertexOutput),
+            n(5, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        vec![e(1, 0, 4, 0), e(2, 0, 4, 1)],
+        None,
+    );
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg1_0 = vs_pos;"));
+    assert!(src.contains("vs_pos = vs_pos + sg1_0;"));
+    assert!(src.contains("vs_nrm = vs_nrm + sg2_0;"));
+    // Маркеры вырезаны и в vs_glass тоже.
+    assert!(!src.contains("%SG_VS_BEGIN%"));
+    let g2 = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::VertexPosition),
+            n(2, 0.0, 0.0, SgNodeKind::VertexTangent),
+            n(4, 0.0, 0.0, SgNodeKind::VertexOutput),
+            n(5, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        vec![e(1, 0, 4, 0), e(2, 0, 4, 2)],
+        None,
+    );
+    assert!(fragment_source(GLASS_WGSL, Some(&g2)).is_err());
+}
+
+/// SG50: настройки пробы подменяют константы SG_PROBE_* шаблона;
+/// None — дефолтные значения (16/0.12/30.72).
+#[test]
+fn glass_probe_consts_from_settings() {
+    let g = glass_graph_for(
+        vec![n(3, 0.0, 0.0, SgNodeKind::GlassOutput)],
+        vec![],
+        Some(crate::shader_graph::SgProbe {
+            steps: 9,
+            step0: 0.3,
+            max_t: 120.0,
+        }),
+    );
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("const SG_PROBE_STEPS: u32 = 9u;"));
+    assert!(src.contains("const SG_PROBE_STEP0: f32 = 0.3;"));
+    assert!(src.contains("const SG_PROBE_MAX_T: f32 = 120;"));
+    let g2 = glass_graph_for(vec![n(3, 0.0, 0.0, SgNodeKind::GlassOutput)], vec![], None);
+    let src2 = fragment_source(GLASS_WGSL, Some(&g2)).unwrap();
+    validate_wgsl(&src2).unwrap();
+    assert!(src2.contains("const SG_PROBE_STEPS: u32 = 16u;"));
+    assert!(src2.contains("const SG_PROBE_STEP0: f32 = 0.12;"));
+    assert!(src2.contains("const SG_PROBE_MAX_T: f32 = 30.72;"));
+}
+
+/// SG52: ScreenProbe — uv-let до color-let (марш один на ноду); в
+/// surface-графе нода запрещена (glass_only).
+#[test]
+fn screen_probe_node_emits_and_gated() {
+    let g = glass_graph_for(
+        vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::ScreenProbe {
+                    mode: crate::shader_graph::SgProbeMode::Refract,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        vec![e(1, 0, 2, 0)],
+        None,
+    );
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg1_1 = screen_probe(p_view, normalize((frame.view * vec4f(dielectric_refract(unit_rd, geom_n, 1.0 / ior), 0.0)).xyz));"));
+    assert!(src.contains("let sg1_0 = select(textureSampleLevel(scene_color, linear_sampler, sg1_1, 0.0).rgb, miss_radiance(dielectric_refract(unit_rd, geom_n, 1.0 / ior)), sg1_1.x < 0.0);"));
+    let g2 = glass_graph_for(
+        vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::ScreenProbe {
+                    mode: crate::shader_graph::SgProbeMode::Reflect,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        vec![e(1, 0, 2, 0)],
+        None,
+    );
+    let src2 = fragment_source(GLASS_WGSL, Some(&g2)).unwrap();
+    validate_wgsl(&src2).unwrap();
+    assert!(src2.contains("reflect(unit_rd, geom_n)"));
+    let mut g3 = glass_graph_for(
+        vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::ScreenProbe {
+                    mode: crate::shader_graph::SgProbeMode::Refract,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        vec![e(1, 0, 2, 0)],
+        None,
+    );
+    g3.kind = SgKind::Surface;
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&g3)).unwrap_err(),
+        SgError::NodeKindForbidden { .. }
+    ));
+}
+
+/// SG52: водный пример assets/shader_graphs/water.gsg — читается, кодоген
+/// на glass-шаблоне валиден naga; пробы преломления/отражения со волновой
+/// нормалью, Френель-смешение и волнистая вершина дошли до кода.
+#[test]
+fn water_gsg_asset_codegen_validates() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/shader_graphs/water.gsg"
+    ))
+    .expect("ассет на месте");
+    let g = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(g.kind, SgKind::Glass);
+    assert_eq!(g.render_state.blend, SgBlend::Alpha);
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Две экранные пробы со волновой нормалью (refract с ior 1.33, reflect)
+    // и фолбэк промаха; Френель Шлика смешивает преломление (затонированное
+    // WATER_DEEP) с отражением; альфа из константы графа.
+    assert!(src.contains("let sg66_1 = screen_probe"));
+    assert!(src.contains("let sg67_1 = screen_probe"));
+    assert!(src.contains("dielectric_refract(unit_rd, sg60_0, 1.0 / sg_params.data[46].x)"));
+    assert!(src.contains("reflect(unit_rd, sg60_0)"));
+    assert!(src.contains("miss_radiance(dielectric_refract"));
+    assert!(src.contains("let sg70_0 = mix(sg69_0, sg67_0, sg64_0);"));
+    assert!(src.contains("let sg_glass_color = sg70_0;"));
+    assert!(src.contains("let sg_glass_alpha = sg_params.data[47].x;"));
+    // Проба не настроена — дефолтные константы шаблона.
+    assert!(src.contains("const SG_PROBE_STEPS: u32 = 16u;"));
+    // Граф со своими пробами не читает прелюдию (refr/refl/Шлик) — спан
+    // вырезан целиком, а не отдан на откуп DCE драйвера; скоуп ноды
+    // «Проба экрана» (unit_rd/p_view) на месте, маркеров в выводе нет.
+    assert!(!src.contains("refr_color"));
+    assert!(!src.contains("refl_color"));
+    assert!(!src.contains("let f = schlick_reflectance"));
+    assert!(!src.contains("//%SG_FIXED_PROBE_BEGIN%"));
+    assert!(src.contains("let sg66_1 = screen_probe(p_view,"));
+    assert!(src.contains("let p_view = (frame.view * vec4f(in.world, 1.0)).xyz;"));
+    // Волнистая вершина: смещение позиции/нормали прибавляются к vs_*.
+    assert!(src.contains("vs_pos = vs_pos + sg30_0;"));
+    assert!(src.contains("vs_nrm = vs_nrm + sg31_0;"));
+}
+
+/// Гейт элизии прелюдии стекла: спан вырезается, только если блок графа
+/// не читает её скоуп. Слово-границы: «f» ≠ «vec4f»/«f32»/«f0», «refr» ≠
+/// «refr_uv» — ложные срабатывания режали бы прелюдию на любом графе.
+/// Обращение к скоупу сегодня возможно только из кастомных фрагментов
+/// (function-only) и импортов — ветка сохранения страхует их.
+#[test]
+fn fixed_probe_prelude_elision_gate() {
+    use super::codegen::{contains_ident, elide_fixed_probe_prelude};
+    let tpl = "head\n    //%SG_FIXED_PROBE_BEGIN%\n    let refr = 1.0;\n    let f = 2.0;\n    //%SG_FIXED_PROBE_END%\n    tail\n";
+    // Блок без обращений (vec4f/f32 не считаются) — спан вырезан целиком.
+    let out = elide_fixed_probe_prelude(tpl.to_string(), "let a = vec4f(1.0) + f32(2);");
+    assert_eq!(out, "head\n    tail\n");
+    // Блок читает f — спан сохранён, маркеров нет.
+    let out = elide_fixed_probe_prelude(tpl.to_string(), "let a = mix(refr_color, refl_color, f);");
+    assert_eq!(
+        out,
+        "head\n    let refr = 1.0;\n    let f = 2.0;\n    tail\n"
+    );
+    // Маркеров нет в шаблоне — текст проходит как есть.
+    assert_eq!(elide_fixed_probe_prelude("plain".into(), ""), "plain");
+    // Границы идентификаторов.
+    assert!(contains_ident("vec3f(x)", "f") == false);
+    assert!(contains_ident("let f0 = 1.0;", "f") == false);
+    assert!(contains_ident("mix(f, b, t)", "f"));
+    assert!(contains_ident("refr_uv.x", "refr") == false);
+    assert!(contains_ident("(refr)", "refr"));
+}
+
+

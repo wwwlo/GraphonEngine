@@ -1,0 +1,342 @@
+use super::*;
+
+/// SG12a: порт custom_lighting — дефолт 0.0 (бит-в-бит стандартный
+/// свет), константа 2.0 доезжает в let sg_shading_model.
+#[test]
+fn custom_lighting_port_and_shading_model() {
+    let src = fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_shading_model = 0.0;"));
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "unlit".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 5)], // custom_lighting
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
+}
+
+/// SG12a: ноды света читают Frame-uniform (те же значения, что
+/// deferred-пасс).
+#[test]
+fn light_nodes_read_frame_uniform() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "свет".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::SunDirection),
+            n(2, 0.0, 0.0, SgNodeKind::SunColor),
+            n(3, 0.0, 0.0, SgNodeKind::Multiply),
+            n(4, 0.0, 0.0, SgNodeKind::AmbientSky),
+            n(5, 0.0, 0.0, SgNodeKind::Add),
+            n(6, 0.0, 0.0, SgNodeKind::CameraPos),
+            n(7, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(8, 0.0, 0.0, SgNodeKind::NumPointLights),
+        ],
+        edges: vec![
+            e(1, 0, 3, 0),
+            e(2, 0, 3, 1),
+            e(3, 0, 5, 0),
+            e(4, 0, 5, 1),
+            e(5, 0, 7, 3), // emissive
+            e(6, 0, 7, 0), // base_color (демо-проводка)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg1_0 = frame.sun_dir.xyz;"));
+    assert!(src.contains("let sg2_0 = (frame.sun_color.rgb * frame.sun_dir.w);"));
+    assert!(src.contains("let sg4_0 = frame.ambient_sky.rgb;"));
+    assert!(src.contains("let sg6_0 = frame.camera_pos.xyz;"));
+    // NumPointLights недостижим от выхода (не подключён) — не эмитится.
+    assert!(!src.contains("frame.params.w"));
+}
+
+/// SG12c: ShadowAtten зовёт хелпер атласа; полный модуль валиден
+/// (биндинги b6/b7 объявлены в mesh.wgsl).
+#[test]
+fn shadow_atten_node_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "тень".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ShadowAtten),
+            n(2, 0.0, 0.0, SgNodeKind::SunColor),
+            n(3, 0.0, 0.0, SgNodeKind::Multiply),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+        ],
+        edges: vec![
+            e(1, 0, 3, 0),
+            e(2, 0, 3, 1),
+            e(3, 0, 4, 3), // emissive = солнце × тень
+            e(5, 0, 4, 5), // custom_lighting = 1
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
+    assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
+}
+
+/// Э4 (v2 forward_lit): кодоген surface-графа на forward-шаблонах валиден
+/// (naga) при группе 2 — световой набор shading.wgsl занимает группу 1,
+/// графовые ресурсы (instances/страница параметров) живут на 2. Ловит
+/// регресс трёхгруппового лейаута вариантных forward-пайплайнов.
+#[test]
+fn forward_source_group2_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "golden-fwd".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        probe: None,
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let lit = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&lit).unwrap();
+    assert!(
+        lit.contains("@group(2) @binding(0) var<storage, read> instances"),
+        "графовые ресурсы обязаны инжектиться на группу 2 (свет — 1)"
+    );
+    let fill = fragment_source_with_group(
+        MESH_FORWARD_FILL_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&fill).unwrap();
+}
+
+/// Э4 (v2 forward_lit): ShadowAtten во forward-SG — атлас инжектится на
+/// группу 2 (b6/b7 зарезервированы в bgl_geometry_sg за атласом; кодоген
+/// переписывает только номер группы). Раньше весь вариантный forward-пасс
+/// молча отваливался на валидации и граф терялся в дефолтных пайплайнах.
+#[test]
+fn forward_shadow_atten_group2_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "fwd-тень".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ShadowAtten),
+            n(2, 0.0, 0.0, SgNodeKind::SunColor),
+            n(3, 0.0, 0.0, SgNodeKind::Multiply),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+        ],
+        edges: vec![
+            e(1, 0, 3, 0),
+            e(2, 0, 3, 1),
+            e(3, 0, 4, 3), // emissive = солнце × тень
+            e(5, 0, 4, 5), // custom_lighting = 1
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        probe: None,
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let lit = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&lit).unwrap();
+    assert!(
+        lit.contains("@group(2) @binding(6) var sg_shadow_atlas: texture_depth_2d"),
+        "атлас ShadowAtten обязан инжектиться на группу 2"
+    );
+    // fill-вариант того же графа тоже валиден (атлас туда же, bgl общий).
+    let fill = fragment_source_with_group(
+        MESH_FORWARD_FILL_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&fill).unwrap();
+}
+
+/// Per-графный срез альфы в тенях: shadow_fragment_source редуцирует блок
+/// обратным DFS до порта «Альфа» — эмиссионная ветка не эмитится, TBN-
+/// эпилог поверхности и инжект теневого атласа отсутствуют, флаг
+/// sg_alpha_from_graph поднят (эпилог снимает текстурный гейт среза).
+#[test]
+fn sg_shadow_alpha_pruning_codegen() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "тень-альфа".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::Uv),
+            n(3, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(4, 0.0, 0.0, SgNodeKind::Time),
+            n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 5, 0), // albedo ← ObjectAlbedo (мёртвая для тени ветка)
+            e(2, 0, 3, 0),
+            e(3, 0, 5, 6), // alpha ← uv.x (живая)
+            e(4, 0, 5, 3), // emissive ← Time (мёртвая)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_alpha = sg3_0;"), "альфа из uv.x:\n{src}");
+    assert!(
+        src.contains("let sg_alpha_from_graph = true;"),
+        "флаг графовой альфы:\n{src}"
+    );
+    assert!(!src.contains("sg4_0"), "Time-ветка (emissive) не эмитится:\n{src}");
+    assert!(!src.contains("sg1_0"), "альбедо-ветка не эмитится:\n{src}");
+    assert!(
+        !src.contains("let n_view = (frame.view * vec4f(sg_n"),
+        "TBN-эпилог поверхности отсутствует:\n{src}"
+    );
+    assert!(
+        !src.contains("sg_shadow_atlas") && !src.contains("sg_custom_shadow"),
+        "инжект теневого атласа отсутствует (feedback с таргетом пасса):\n{src}"
+    );
+    // Маркерные строки заменены полностью (в обеих VS — тоже). Литералы
+    // без // префикса не проверяем: заголовочный комментарий шаблона их
+    // упоминает.
+    for m in ["//%SG_BEGIN%", "//%SG_END%", "//%SG_VS_BEGIN%", "//%SG_VS_END%", "//%SG_VSOUT_EXTRA%", "//%SG_VSOUT_INIT%"] {
+        assert!(!src.contains(m), "маркер {m} не заменён:
+{src}");
+    }
+}
+
+/// Теневой вариант без графовой альфы: порт не подключен — сгенерированный
+/// блок даёт дефолт 1.0, эпилог валиден; чистый шаблон (дефолтное тело =
+/// семантика fs_shadow) валиден сам по себе.
+#[test]
+fn sg_shadow_default_body_valid() {
+    let mut g = ShaderGraph::new_surface("тень-дефолт"); // выход — id 1
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ObjectAlbedo));
+    g.edges.push(e(2, 0, 1, 0)); // только albedo
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(
+        src.contains("let sg_alpha_from_graph = true;"),
+        "флаг поднят и при дефолтной альфе (гейт «слой > 0» эпилога решает):\n{src}"
+    );
+    // Чистый шаблон — общий фолбэк вариантов без теневого модуля.
+    validate_wgsl(SG_SHADOW_WGSL).unwrap();
+}
+

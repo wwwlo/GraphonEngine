@@ -302,9 +302,9 @@ nodes:
   - 1740.0
   kind: constant-color
   value:
-  - 0.02
-  - 0.02
-  - 0.02
+  - 0.019917838
+  - 0.019917838
+  - 0.019917838
 - id: 64
   pos:
   - 740.0
@@ -347,10 +347,10 @@ nodes:
   kind: lerp
 - id: 71
   pos:
-  - 940.0
-  - 1620.0
+  - 1152.1661
+  - 1632.283
   kind: constant-scalar
-  value: 1.0
+  value: 0.1
 - id: 72
   pos:
   - 1340.0
