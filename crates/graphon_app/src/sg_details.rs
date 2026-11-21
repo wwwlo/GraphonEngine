@@ -114,49 +114,7 @@ fn details_graph_ui(
                     if panel.kind == SgKind::Free && before_kind != SgKind::Free {
                         seed_free_base(panel);
                     }
-                    let out_kind = match panel.kind {
-                        SgKind::Surface => SgNodeKind::SurfaceOutput,
-                        SgKind::Glass => SgNodeKind::GlassOutput,
-                        SgKind::Post => SgNodeKind::PostOutput,
-                        SgKind::Sky => SgNodeKind::SkyOutput,
-                        SgKind::Compute => SgNodeKind::ComputeOutput,
-                        SgKind::Function => SgNodeKind::FunctionOutput {
-                            outputs: Vec::new(),
-                        },
-                        SgKind::Free => SgNodeKind::FreeOutput {
-                            outputs: Vec::new(),
-                        },
-                    };
-                    let old: Vec<egui_snarl::NodeId> = panel
-                        .snarl
-                        .nodes()
-                        .filter(|n| {
-                            matches!(
-                                n.kind,
-                                SgNodeKind::SurfaceOutput
-                                | SgNodeKind::GlassOutput
-                                | SgNodeKind::PostOutput
-                                | SgNodeKind::ComputeOutput
-                                // Vertex-выход (SG18b): при смене класса
-                                // уходит вместе с фрагментным, взамен не
-                                // спавнится (добавляется из меню).
-                                | SgNodeKind::VertexOutput
-                            )
-                        })
-                        .map(|n| egui_snarl::NodeId(n.id as usize))
-                        .collect();
-                    let pos = old
-                        .first()
-                        .and_then(|id| panel.snarl.get_node(*id))
-                        .map(|n| egui::Pos2::new(n.pos[0], n.pos[1]))
-                        .unwrap_or(egui::Pos2::new(360.0, 160.0));
-                    for id in old {
-                        panel.snarl.remove_node(id);
-                    }
-                    let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
-                    panel
-                        .snarl
-                        .insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
+                    replace_class_output(panel);
                     *changed = true;
                 }
             }
@@ -365,6 +323,55 @@ fn details_graph_ui(
 /// (SG24e-фикс): панель правит ресурсы/entry только из base (модель
 /// мержит их при равенстве классов) — без минимального entry граф
 /// не сгенерится и «Сохранить» его откажет. Существующие поля не трогаем.
+/// Смена класса: выходная нода старого класса уходит, спавнится выход
+/// нового (позиция и id наследуются). Ключи снarla — СЛОТЫ Slab, а не
+/// node.id: после загрузки файла ids идут с 1, слоты — с 0, ключ по id
+/// попадал в чужой слот («invalid key» — паника на «Новом графе», подмена
+/// ноды — на загруженном; поймано живым редактором 11-21).
+pub(crate) fn replace_class_output(panel: &mut PanelState) {
+    let old: Vec<egui_snarl::NodeId> = panel
+        .snarl
+        .nodes_pos_ids()
+        .filter(|(_, _, n)| {
+            matches!(
+                n.kind,
+                SgNodeKind::SurfaceOutput
+                    | SgNodeKind::GlassOutput
+                    | SgNodeKind::PostOutput
+                    | SgNodeKind::ComputeOutput
+                    // Vertex-выход (SG18b): при смене класса уходит вместе
+                    // с фрагментным, взамен не спавнится (добавляется из
+                    // меню).
+                    | SgNodeKind::VertexOutput
+            )
+        })
+        .map(|(idx, _, _)| idx)
+        .collect();
+    let pos = old
+        .first()
+        .and_then(|id| panel.snarl.get_node(*id))
+        .map(|n| egui::Pos2::new(n.pos[0], n.pos[1]))
+        .unwrap_or(egui::Pos2::new(360.0, 160.0));
+    for id in old {
+        panel.snarl.remove_node(id);
+    }
+    let out_kind = match panel.kind {
+        SgKind::Surface => SgNodeKind::SurfaceOutput,
+        SgKind::Glass => SgNodeKind::GlassOutput,
+        SgKind::Post => SgNodeKind::PostOutput,
+        SgKind::Sky => SgNodeKind::SkyOutput,
+        SgKind::Compute => SgNodeKind::ComputeOutput,
+        SgKind::Function => SgNodeKind::FunctionOutput {
+            outputs: Vec::new(),
+        },
+        SgKind::Free => SgNodeKind::FreeOutput { outputs: Vec::new() },
+    };
+    let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+    panel
+        .snarl
+        .insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
+}
+
 fn seed_free_base(panel: &mut PanelState) {
     let base = panel
         .base
@@ -2008,6 +2015,61 @@ mod tests {
             .unwrap();
         assert_eq!(outs.len(), 1);
         assert_eq!(outs[0].name, "b", "оставшийся пин — «b»");
+    }
+
+    /// Смена класса: удаление старого выхода по СЛОТУ снarla, не по node.id.
+    /// Регрессия «invalid key» — краш живого редактора (11-21: «Новый граф»
+    /// → класс «функция»): у свежего шелла единственная нода id=1 живёт в
+    /// слоте 0, ключ по id бил в пустой слот. На загруженном графе ключ по
+    /// id удалял ЧУЖУЮ ноду (сдвиг на 1 между ids и слотами).
+    #[test]
+    fn class_change_output_removal_uses_snarl_slots() {
+        // 1) Новый граф: смена Surface → Function не паникует.
+        let mut panel = PanelState::default();
+        panel.load_from(ShaderGraph::new_surface("новый"), "");
+        panel.kind = SgKind::Function;
+        replace_class_output(&mut panel);
+        assert!(
+            panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. })),
+            "выход функции заспавнен"
+        );
+        assert!(
+            !panel
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::SurfaceOutput)),
+            "старый выход ушёл"
+        );
+        // 2) Загруженный граф из 3 нод (ids 1..3, слоты 0..2): посторонние
+        // ноды целы, новый выход — id max+1.
+        let mut g = ShaderGraph::new_surface("загруженный");
+        g.nodes.push(SgNode::new(
+            2,
+            [40.0, 40.0],
+            SgNodeKind::ConstantScalar { value: 1.0 },
+        ));
+        g.nodes.push(SgNode::new(
+            3,
+            [80.0, 40.0],
+            SgNodeKind::ConstantScalar { value: 2.0 },
+        ));
+        let mut panel2 = PanelState::default();
+        panel2.load_from(g, "");
+        panel2.kind = SgKind::Function;
+        replace_class_output(&mut panel2);
+        let mut ids: Vec<u64> = panel2.snarl.nodes().map(|n| n.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![2, 3, 4], "константы целы, выход — id 4");
+        assert!(
+            panel2
+                .snarl
+                .nodes()
+                .any(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. })),
+            "выход функции на месте"
+        );
     }
 }
 
