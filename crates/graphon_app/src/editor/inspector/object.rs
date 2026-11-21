@@ -48,6 +48,11 @@ pub(crate) struct ObjectEdits {
     /// (GrassStroke), здесь — только наличие компонента.
     pub(crate) grass: Option<crate::scene::GesGrassField>,
     pub(crate) dirty_grass: bool,
+    /// Игровой UI (канвас .gui): рабочая копия компонента. Секция рисуется
+    /// только при наличии («＋Canvas» или DnD .gui); правки коммитятся с
+    /// пересборкой рантайма UI (world/ui.rs rebuild_ui).
+    pub(crate) canvas: Option<crate::scene::SceneCanvas>,
+    pub(crate) dirty_canvas: bool,
 }
 
 impl ObjectEdits {
@@ -98,6 +103,8 @@ impl ObjectEdits {
             dirty_ragdoll: false,
             grass: obj.grass.clone(),
             dirty_grass: false,
+            canvas: obj.canvas.clone(),
+            dirty_canvas: false,
         }
     }
 
@@ -114,7 +121,8 @@ impl ObjectEdits {
             || self.dirty_lod
             || self.dirty_layer
             || self.dirty_ragdoll
-            || self.dirty_grass)
+            || self.dirty_grass
+            || self.dirty_canvas)
         {
             return;
         }
@@ -164,6 +172,15 @@ impl ObjectEdits {
                 // Поле целиком: None — снять компонент (точки пропадут).
                 obj.grass = self.grass.clone();
             }
+            if self.dirty_canvas {
+                obj.canvas = self.canvas.clone();
+            }
+        }
+        if self.dirty_canvas {
+            // Состав канвасов сцены изменился — единый рантайм UI
+            // пересобирается целиком (world/ui.rs rebuild_ui: глобальный
+            // + канвасы сущностей).
+            world.rebuild_ui();
         }
         if self.dirty_transform {
             // Через мировой трансформ: у объекта с родителем он конвертируется
@@ -202,9 +219,9 @@ pub(crate) fn gui_assets_of(world: &World) -> Vec<String> {
 
 /// Секция «Игровой UI» (Этап 3/4) — переиспользуемый виджет: пикер .gui,
 /// «Снять», порядок перекрытия. `dirty` выставляется при любой правке;
-/// применение и rebuild рантайма — на вызывающей стороне. Хозяин секции —
-/// футер панели «Иерархия» (outliner.rs canvas_footer_ui): коммит undo-
-/// снимками push_entity_edit.
+/// применение и rebuild рантайма — на вызывающей стороне (inspect_object /
+/// inspect_group / inspect_camera: правка коммитится общим снимком секции,
+/// как у прочих полей инспектора).
 pub(crate) fn canvas_section_ui(
     ui: &mut egui::Ui,
     guis: &[String],
@@ -411,6 +428,13 @@ pub(crate) fn inspect_object(
             script_behaviors_section(ui, world, session, idx, &mut edits);
         },
     );
+    // Игровой UI (канвас .gui): секция видна только когда канвас есть
+    // («＋Canvas»-объект или DnD .gui из браузера); правки идут в общий
+    // apply с rebuild_ui.
+    if edits.before.canvas.is_some() {
+        let guis = gui_assets_of(world);
+        canvas_section_ui(ui, &guis, &mut edits.canvas, &mut edits.dirty_canvas);
+    }
     // Боевой слой (этап 45): теги скриптов/AI. Здоровье здесь не живёт —
     // после перевода боя на переменные графа это переменная «hp» в .geb
     // (секция «Скрипт и поведения» → параметры). Теги — чипы из словаря

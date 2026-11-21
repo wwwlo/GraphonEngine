@@ -89,6 +89,10 @@ pub(crate) fn inspect_camera(
     let mut sensitivity = before.sensitivity;
     let mut active = before.active;
     let mut behavior = before.behavior_graph.clone();
+    // Игровой UI (канвас .gui): рабочая копия компонента. Секция видна
+    // только когда канвас есть (DnD .gui из браузера или старые сцены).
+    let mut canvas = before.canvas.clone();
+    let mut dirty_canvas = false;
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
@@ -278,12 +282,18 @@ pub(crate) fn inspect_camera(
 
     let mut tags = before.tags.clone();
     let tags_dirty = tags_edit_section(ui, world, &mut tags);
+    // Игровой UI (канвас .gui): правки идут в общий снимок камеры.
+    if before.canvas.is_some() {
+        let guis = gui_assets_of(world);
+        canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
+    }
     if !dirty_name
         && !dirty_transform
         && !dirty_proj
         && !dirty_fly
         && !dirty_script
         && !tags_dirty
+        && !dirty_canvas
     {
         return;
     }
@@ -291,6 +301,9 @@ pub(crate) fn inspect_camera(
     after.tags = tags;
     if dirty_name {
         after.name = name_edit;
+    }
+    if dirty_canvas {
+        after.canvas = canvas;
     }
     if dirty_transform {
         let rot_rad = vec3(
@@ -332,6 +345,11 @@ pub(crate) fn inspect_camera(
     }
     world.set_entity(slot, EntityValue::Camera(after.clone()));
     world.touch();
+    if dirty_canvas {
+        // Состав канвасов сцены изменился — единый рантайм UI пересобирается
+        // целиком (world/ui.rs rebuild_ui: глобальный + канвасы сущностей).
+        world.rebuild_ui();
+    }
     session.push_entity_edit(world, slot, before_v, EntityValue::Camera(after));
 }
 

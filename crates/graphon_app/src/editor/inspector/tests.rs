@@ -432,3 +432,144 @@ mod nla_section_guard {
         }
     }
 }
+
+#[cfg(test)]
+mod canvas_section_guard {
+    use super::*;
+
+    /// Страж видимости секции «Игровой UI» (egui-layout-guard): канвас —
+    /// объект в иерархии («＋Canvas», носитель SceneCanvas), секция рисуется
+    /// в инспекторе выделенного в ОБЕИХ вариантах окна (док + плавающее).
+    /// Опорные подписи — снизу сгиба секции (хинт биндингов и «+ биндинг»).
+    /// У пустышки без канваса секции нет (гейт на Some).
+    #[test]
+    fn canvas_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        // Носитель: группа с канвасом + камера с канвасом (второй носитель).
+        world.groups.push(crate::world::GroupNode {
+            id: crate::scene::new_scene_id(),
+            name: "меню-группа".into(),
+            canvas: Some(crate::scene::SceneCanvas {
+                doc: "ui/demo.gui".into(),
+                order: 0,
+                bindings: vec![crate::scene::CanvasBinding {
+                    var: "hp".into(),
+                    path: "bar.progress_bar.value".into(),
+                }],
+            }),
+            ..Default::default()
+        });
+        world.cameras.push(crate::world::CameraNode {
+            tags: Vec::new(),
+            id: crate::scene::new_scene_id(),
+            name: "HUD-камера".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            transform: glam::Mat4::IDENTITY,
+            fov: 50.0,
+            near: 0.1,
+            far: 80.0,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+            fly: false,
+            speed: 6.0,
+            sensitivity: 2.2,
+            active: false,
+            behavior_graph: Vec::new(),
+            script_params: Default::default(),
+            canvas: Some(crate::scene::SceneCanvas {
+                doc: "ui/demo.gui".into(),
+                order: 1,
+                bindings: Vec::new(),
+            }),
+        });
+        let ctx = egui::Context::default();
+        let run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1400.0),
+            ));
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .expect("корневой вьюпорт")
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Носитель-группа: заголовок секции, пикер, блок биндингов
+        // (нижняя опора «+ биндинг» — сгиб секции) и тип «Канвас».
+        let gi = world.groups.len() - 1;
+        session.select_entity_slot(&world, EntitySlot::Group(gi));
+        for needle in [
+            "Канвас",
+            "Игровой UI",
+            "канвас",
+            "события и свойства канваса адресуют эту сущность",
+            "биндинги: переменная графа → свойство",
+            "bar.progress_bar.value",
+            "+ биндинг",
+        ] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док (группа): «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Носитель-камера: та же секция.
+        session.select_entity_slot(&world, EntitySlot::Camera(world.cameras.len() - 1));
+        for needle in ["Игровой UI", "события и свойства канваса адресуют эту сущность"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док (камера): «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Пустышка без канваса: секции нет (гейт на Some).
+        world.groups.push(crate::world::GroupNode {
+            id: crate::scene::new_scene_id(),
+            name: "обычная пустышка".into(),
+            ..Default::default()
+        });
+        session.select_entity_slot(&world, EntitySlot::Group(world.groups.len() - 1));
+        let texts = run(&mut world, &mut session);
+        for needle in ["Игровой UI", "+ биндинг"] {
+            assert!(
+                !texts.iter().any(|t| t.contains(needle)),
+                "док (пустышка): секция «{needle}» должна отсутствовать"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго. «+ биндинг» ниже валика скролла окна — опоры из
+        // видимой части, полную длину хвоста проверяет док-вариант.
+        session.select_entity_slot(&world, EntitySlot::Group(gi));
+        session.details.docked = false;
+        let _ = run(&mut world, &mut session);
+        for needle in ["Игровой UI", "канвас", "bar.progress_bar.value"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+    }
+}

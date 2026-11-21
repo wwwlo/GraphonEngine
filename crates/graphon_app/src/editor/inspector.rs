@@ -25,6 +25,11 @@ pub(crate) fn inspect_group(
     let mut dirty_transform = false;
     let mut tags = before.tags.clone();
     let mut dirty_tags = false;
+    // Игровой UI (канвас .gui): рабочая копия компонента. Секция видна
+    // только когда канвас есть — «＋Canvas»-объект; пустышка без канваса
+    // остаётся без секции (UI навешивается объектом или DnD из браузера).
+    let mut canvas = before.canvas.clone();
+    let mut dirty_canvas = false;
 
     // Сущность префаб-инстанса: бейдж + revert (тот же механизм, что у
     // объектов — слоты обобщены).
@@ -47,9 +52,18 @@ pub(crate) fn inspect_group(
     }
 
     let mut name_edit = name.clone();
-    // Общая секция ноды (как у Unigine): имя, тип, id.
+    // Общая секция ноды (как у Unigine): имя, тип, id. Носитель канваса
+    // читается как свой тип («Канвас»), а не безликая пустышка.
     dirty_name |= name_edit_ui(ui, &mut name_edit);
-    type_id_rows_ui(ui, type_label_of(EntitySlot::Group(gi)), before.id);
+    type_id_rows_ui(
+        ui,
+        if before.canvas.is_some() {
+            "Канвас"
+        } else {
+            type_label_of(EntitySlot::Group(gi))
+        },
+        before.id,
+    );
     ui.add_space(4.0);
 
     let mut paste = false;
@@ -67,9 +81,13 @@ pub(crate) fn inspect_group(
     }
 
     node_script_section_ui(ui, world, session, EntitySlot::Group(gi));
+    if before.canvas.is_some() {
+        let guis = gui_assets_of(world);
+        canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
+    }
     dirty_tags = tags_edit_section(ui, world, &mut tags);
 
-    if !dirty_name && !dirty_transform && !dirty_tags {
+    if !dirty_name && !dirty_transform && !dirty_tags && !dirty_canvas {
         return;
     }
     let mut after = before.clone();
@@ -78,6 +96,9 @@ pub(crate) fn inspect_group(
     }
     if dirty_tags {
         after.tags = tags;
+    }
+    if dirty_canvas {
+        after.canvas = canvas;
     }
     if dirty_transform {
         let rot_rad = vec3(
@@ -102,6 +123,11 @@ pub(crate) fn inspect_group(
     world.set_entity(slot, EntityValue::Group(after.clone()));
     world.recompute_hierarchy();
     world.touch();
+    if dirty_canvas {
+        // Состав канвасов сцены изменился — единый рантайм UI пересобирается
+        // целиком (world/ui.rs rebuild_ui: глобальный + канвасы сущностей).
+        world.rebuild_ui();
+    }
     session.push_entity_edit(world, slot, before_v, EntityValue::Group(after));
 }
 
