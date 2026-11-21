@@ -2732,7 +2732,20 @@ use super::*;
         session.shader_panel.blackboard_open = true;
         session.shader_panel.palette_open = true;
         // Drill-in: панель показывает тело функции, крошка — исходный граф.
-        let fg = ShaderGraph::new_function("fn_guard");
+        // Вход с непустым дефолтом: игла «0.5» держит видимость редактора
+        // дефолта в «Сигнатуре» (правка 11-21 — дефолт переехал на свою
+        // строку под именем/типом: перелив строки входа давал петлю роста
+        // окна).
+        let mut fg = ShaderGraph::new_function("fn_guard");
+        fg.nodes.push(SgNode::new(
+            2,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "u".into(),
+                ty: "vec2f".into(),
+                default: "0.5".into(),
+            },
+        ));
         session
             .shader_panel
             .enter_function(fg, "shader_graphs/functions/fn_guard.gsf");
@@ -2801,6 +2814,7 @@ use super::*;
                 "Сигнатура",
                 "＋ вход",
                 "＋ выход",
+                "0.5",
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
@@ -2996,6 +3010,438 @@ use super::*;
                 );
             }
         }
+    }
+
+    /// Страж растягивания окна секцией «Custom WGSL» (регресс 11-21:
+    /// «бесконечное растягивание окна по горизонтали» при выделенной ноде
+    /// Custom WGSL — строки входов/выходов в колонке «Детали»). Выделение
+    /// задаётся panel.selected перед КАЖДЫМ кадром: details_ui читает его
+    /// до snarl.show, который перетирает selected из приватного temp
+    /// egui-snarl после показа холста.
+    #[test]
+    fn custom_wgsl_details_window_does_not_grow() {
+        use graphon_render::shader_graph::{SgFnPin, SgNode, SgNodeKind};
+        let mut session = crate::editor::test_session();
+        let mut fg = ShaderGraph::new_function("cust_grow");
+        // САМЫЙ длинный тип комбо (ловушка 2а: длинный selected_text) +
+        // длинные имена пинов — как в живом сеансе при DPI 2×.
+        let long_ty = "texture_2d_array<f32>";
+        fg.nodes.push(SgNode::new(
+            2,
+            [200.0, 40.0],
+            SgNodeKind::CustomExpr {
+                code: "let {h} = {a};".into(),
+                inputs: vec![SgFnPin {
+                    name: "ambient_factor".into(),
+                    ty: long_ty.into(),
+                    default: String::new(),
+                }],
+                outputs: vec![
+                    SgFnPin {
+                        name: "height_output".into(),
+                        ty: long_ty.into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "slope_output".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+                out_ty: String::new(),
+            },
+        ));
+        session
+            .shader_panel
+            .load_from(fg, "shader_graphs/functions/cust_grow.gsf");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.palette_open = true;
+        session.shader_panel.wgsl_open = true;
+        session.shader_panel.minimap_on = true;
+        session.shader_panel.mat_preview_on = true;
+        let custom = session
+            .shader_panel
+            .snarl
+            .nodes_pos_ids()
+            .find(|(_, _, n)| matches!(n.kind, SgNodeKind::CustomExpr { .. }))
+            .map(|(idx, _, _)| idx)
+            .unwrap();
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        // Живой сеанс идёт при масштабе ОС (2560×1397 → 2×): rounding
+        // галлей при ppp>1 — классический источник +1px/кадр.
+        ctx.set_pixels_per_point(2.0);
+        let mut widths: Vec<f32> = Vec::new();
+        let mut saw_section = false;
+        for _ in 0..10 {
+            session.shader_panel.selected = vec![custom.0];
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        widths.push(rect.width().round());
+                    }
+                });
+            });
+            saw_section |= full.shapes.iter().any(|c| {
+                matches!(&c.shape, egui::epaint::Shape::Text(t)
+                    if t.galley.job.text.contains("Выходы:"))
+            });
+            full.textures_delta.clear();
+        }
+        assert!(widths.len() >= 3, "окно не показалось: {widths:?}");
+        assert!(
+            saw_section,
+            "страж пустой: секция «Custom WGSL» не отрисовалась (выделение не подхватилось)"
+        );
+        let (first, last) = (widths[0], widths[widths.len() - 1]);
+        assert!(
+            last <= first + 1.0,
+            "окно растёт по кадрам с выделенным Custom WGSL: {widths:?}"
+        );
+    }
+
+    /// Тело функции live_multi (демо мульти-выхода; у входа непустой
+    /// дефолт — стражу роста нужна видимая игла редактора дефолта): вход c
+    /// → Custom WGSL (2 выхода) → FunctionOutput с двумя пинами.
+    fn live_multi_body_graph() -> ShaderGraph {
+        use graphon_render::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
+        let mut fg = ShaderGraph::new_function("live_multi");
+        fg.nodes.push(SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::FunctionInput {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: "0.5".into(),
+            },
+        ));
+        fg.nodes.push(SgNode::new(
+            2,
+            [320.0, 40.0],
+            SgNodeKind::CustomExpr {
+                code: "let t = {c} * 2.0; let {h} = t; let {n} = t.x;".into(),
+                inputs: vec![SgFnPin {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+                outputs: vec![
+                    SgFnPin {
+                        name: "h".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "n".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+                out_ty: String::new(),
+            },
+        ));
+        fg.nodes.push(SgNode::new(
+            3,
+            [680.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![
+                    SgFnPin {
+                        name: "h".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "n".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+            },
+        ));
+        for (f, t, fp, tp) in [(1, 2, 0, 0), (2, 3, 0, 0), (2, 3, 1, 1)] {
+            fg.edges.push(SgEdge {
+                from_node: f,
+                from_port: fp,
+                to_node: t,
+                to_port: tp,
+            });
+        }
+        fg
+    }
+
+    /// Страж роста окна в DRILL-виде тела функции (двойной клик по .gsf —
+    /// путь пользователя 11-21): крошки над холстом, «Сигнатура» Blackboard
+    /// (2 выхода), выделенная нода Custom WGSL в «Детали».
+    #[test]
+    fn gsf_drill_body_window_does_not_grow() {
+        use graphon_render::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
+        let mut session = crate::editor::test_session();
+        let fg = live_multi_body_graph();
+        // Вызывающий граф с FunctionCall (как реальный путь drill-down).
+        let mut g = ShaderGraph::new_surface("вызывающий");
+        g.nodes.push(SgNode::new(
+            10,
+            [40.0, 200.0],
+            SgNodeKind::ConstantColor {
+                value: [0.9, 0.6, 0.3],
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            11,
+            [260.0, 200.0],
+            SgNodeKind::FunctionCall {
+                name: "live_multi".into(),
+                uid: 95,
+                path: "shader_graphs/functions/live_multi.gsf".into(),
+                args: vec![SgFnPin {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+                rets: vec![
+                    SgFnPin {
+                        name: "h".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "n".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+            },
+        ));
+        let out_id = g.nodes[0].id;
+        g.edges.push(SgEdge {
+            from_node: 10,
+            from_port: 0,
+            to_node: 11,
+            to_port: 0,
+        });
+        g.edges.push(SgEdge {
+            from_node: 11,
+            from_port: 0,
+            to_node: out_id,
+            to_port: 0,
+        });
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/caller.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.palette_open = true;
+        // Drill-down в тело функции.
+        session
+            .shader_panel
+            .enter_function(fg, "shader_graphs/functions/live_multi.gsf");
+        assert_eq!(session.shader_panel.kind, SgKind::Function);
+        let custom = session
+            .shader_panel
+            .snarl
+            .nodes_pos_ids()
+            .find(|(_, _, n)| matches!(n.kind, SgNodeKind::CustomExpr { .. }))
+            .map(|(idx, _, _)| idx)
+            .unwrap();
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut widths: Vec<f32> = Vec::new();
+        let mut saw_section = false;
+        for _ in 0..10 {
+            session.shader_panel.selected = vec![custom.0];
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        widths.push(rect.width().round());
+                    }
+                });
+            });
+            saw_section |= full.shapes.iter().any(|c| {
+                matches!(&c.shape, egui::epaint::Shape::Text(t)
+                    if t.galley.job.text.contains("Выходы:"))
+            });
+            full.textures_delta.clear();
+        }
+        assert!(widths.len() >= 3, "окно не показалось: {widths:?}");
+        assert!(saw_section, "секция «Custom WGSL» не отрисовалась");
+        let (first, last) = (widths[0], widths[widths.len() - 1]);
+        assert!(
+            last <= first + 1.0,
+            "окно растёт по кадрам в drill-виде: {widths:?}"
+        );
+    }
+
+    /// Страж роста окна при ПРЯМОМ открытии функции .gsf (двойной клик по
+    /// тайлу: load_from тела без вызывающего графа — путь пользователя из
+    /// репорта 11-21 «бесконечное растягивание окна по горизонтали»).
+    /// Перебор комбинаций колонок: петля роста живёт на стыке «холст ↔
+    /// available» (2026-10-29), открытие колонок меняет раскладку.
+    #[test]
+    fn gsf_fn_open_window_does_not_grow() {
+        use graphon_render::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
+        // Варианты-бисекты: что именно в теле функции запускает петлю.
+        let variants: Vec<(&str, ShaderGraph, Option<usize>)> = vec![
+            ("полное тело", live_multi_body_graph(), None),
+            (
+                "без FunctionInput",
+                {
+                    let mut g = live_multi_body_graph();
+                    g.nodes.retain(|n| !matches!(n.kind, SgNodeKind::FunctionInput { .. }));
+                    g.edges
+                        .retain(|e| e.from_node != 1 && e.to_node != 1);
+                    g
+                },
+                None,
+            ),
+            (
+                "выход с одним пином",
+                {
+                    let mut g = live_multi_body_graph();
+                    for n in &mut g.nodes {
+                        if let SgNodeKind::FunctionOutput { outputs } = &mut n.kind {
+                            outputs.truncate(1);
+                        }
+                    }
+                    g
+                },
+                None,
+            ),
+            (
+                "полное тело + выделение custom",
+                live_multi_body_graph(),
+                Some(1), // snarl-индекс CustomExpr (после FunctionInput)
+            ),
+        ];
+        let mut growers = Vec::new();
+        for (name, g, select) in &variants {
+            for (details, blackboard, palette) in [(true, true, true), (true, false, false)] {
+                let mut session = crate::editor::test_session();
+                session
+                    .shader_panel
+                    .load_from(g.clone(), "shader_graphs/functions/live_multi.gsf");
+                session.shader_panel.details_open = details;
+                session.shader_panel.blackboard_open = blackboard;
+                session.shader_panel.palette_open = palette;
+                let custom = session
+                    .shader_panel
+                    .snarl
+                    .nodes_pos_ids()
+                    .find(|(_, _, n)| matches!(n.kind, SgNodeKind::CustomExpr { .. }))
+                    .map(|(idx, _, _)| idx)
+                    .unwrap();
+                let mut world = crate::world::World::new();
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(2.0);
+                let mut widths: Vec<f32> = Vec::new();
+                for _ in 0..12 {
+                    if let Some(sel) = select {
+                        session.shader_panel.selected = vec![custom.0];
+                    }
+                    let mut raw = egui::RawInput::default();
+                    raw.screen_rect = Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 900.0),
+                    ));
+                    let mut changed = false;
+                    let mut save = false;
+                    let mut full = ctx.run_ui(raw, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let out = crate::editor::floating_window_ui(
+                                &SHADER_SPEC,
+                                ui,
+                                true,
+                                false,
+                                "Шейдер-граф",
+                                None,
+                                |ui| {
+                                    body_ui(
+                                        ui,
+                                        &mut world,
+                                        &mut session.shader_panel,
+                                        &mut session.browser,
+                                        &Default::default(),
+                                        &mut changed,
+                                        &mut save,
+                                    )
+                                },
+                            );
+                            if let Some(rect) = out.shown {
+                                widths.push(rect.width().round());
+                            }
+                        });
+                    });
+                    full.textures_delta.clear();
+                }
+                if widths.len() >= 3 {
+                    let (first, last) = (widths[0], widths[widths.len() - 1]);
+                    if last > first + 1.0 {
+                        growers.push(format!(
+                            "{name} (детали/{blackboard}/{palette}): {} → {} за {} кадров",
+                            widths[0],
+                            widths[widths.len() - 1],
+                            widths.len()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            growers.is_empty(),
+            "петля роста воспроизводится в: {growers:?}"
+        );
     }
 
     /// Волна .gsf-4: загрузка .gsg сама тянет .gsf-тела вызовов (в т.ч.

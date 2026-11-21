@@ -958,7 +958,7 @@ fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool
     for (i, &(idx, _)) in inputs.iter().enumerate() {
         ui.horizontal(|ui| {
             if let Some(node) = panel.snarl.get_node_mut(idx) {
-                if let SgNodeKind::FunctionInput { name, ty, default } = &mut node.kind {
+                if let SgNodeKind::FunctionInput { name, ty, .. } = &mut node.kind {
                     if ui
                         .add_sized([90.0, 18.0], egui::TextEdit::singleline(name))
                         .changed()
@@ -969,18 +969,6 @@ fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool
                         egui::Id::new(("sg_sig_in_ty", node.id, i)),
                         ui,
                         ty,
-                    ) {
-                        *changed = true;
-                    }
-                    // Дефолт: типизированная подсказка (волна 5.1) —
-                    // vec3f/vec4f с именем-цветом правятся пикером.
-                    let (name, ty) = (name.clone(), ty.clone());
-                    if crate::sg_details::fn_default_edit(
-                        ui,
-                        egui::Id::new(("sg_sig_def", node.id, i)),
-                        &name,
-                        &ty,
-                        default,
                     ) {
                         *changed = true;
                     }
@@ -999,6 +987,29 @@ fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool
             if small_icon(ui, "✕", "убрать аргумент") {
                 panel.snarl.remove_node(idx);
                 *changed = true;
+            }
+        });
+        // Дефолт — ОТДЕЛЬНОЙ строкой: 90 (имя) + комбо типа + 140 (дефолт)
+        // + три иконки ≈ 380 px в колонке 300 — перелив давал петлю
+        // бесконечного роста окна (+64 px/кадр; 11-21, репорт пользователя,
+        // пойман стражем gsf_fn_open_window_does_not_grow — бисект указал
+        // на ноду FunctionInput).
+        ui.horizontal(|ui| {
+            if let Some(node) = panel.snarl.get_node_mut(idx) {
+                if let SgNodeKind::FunctionInput { name, ty, default } = &mut node.kind {
+                    // Дефолт: типизированная подсказка (волна 5.1) —
+                    // vec3f/vec4f с именем-цветом правятся пикером.
+                    let (name, ty) = (name.clone(), ty.clone());
+                    if crate::sg_details::fn_default_edit(
+                        ui,
+                        egui::Id::new(("sg_sig_def", node.id, i)),
+                        &name,
+                        &ty,
+                        default,
+                    ) {
+                        *changed = true;
+                    }
+                }
             }
         });
     }
