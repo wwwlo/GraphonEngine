@@ -2143,19 +2143,26 @@ pub enum SgNodeKind {
         rets: Vec<SgFnPin>,
     },
 
-    /// Raw WGSL-выражение (волна 5.2, UE Custom): код — WGSL-выражение,
-    /// плейсхолдеры `{имя}` заменяются выражениями подключённых входов.
-    /// Один выход. Только в .gsf — тело инлайнится потребителю, ссылки на
-    /// его биндинги легальны (как у прочих нод тела); в шаблонных классах
-    /// нода запрещена (гейт кодогена, как FunctionInput/Output).
+    /// Raw WGSL-тело (волна 5.2, UE Custom): код присваивает выходы через
+    /// `let {имя} = …;` (промежуточные let свободны), `{имя}` входа
+    /// заменяется выражением ребра, `{имя}` выхода — именем let результата
+    /// (`sg{id}_{порт}`; первое вхождение — объявление, остальные — ссылки,
+    /// выходы могут строиться друг на друге). Только в .gsf — тело
+    /// инлайнится потребителю, ссылки на его биндинги легальны (как у
+    /// прочих нод тела); в шаблонных классах нода запрещена (гейт кодогена,
+    /// как FunctionInput/Output).
     CustomExpr {
-        /// WGSL-выражение выхода; `{имя}` — подстановка входа.
+        /// WGSL-стейтменты; `let {имя}` — объявление выхода.
         code: String,
         /// Входы: имя = плейсхолдер кода, тип = WGSL-тип порта.
         #[serde(default)]
         inputs: Vec<SgFnPin>,
-        /// WGSL-тип выхода (комбо редактора знает известный набор).
+        /// Выходы (порядок = порты); `{имя}` кода → let результата.
         #[serde(default)]
+        outputs: Vec<SgFnPin>,
+        /// Legacy волны 5.2 (один выход-выражение): читается для миграции
+        /// при загрузке (в `outputs` + `let {out} = (…)`), в запись не идёт.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         out_ty: String,
     },
 
@@ -3188,7 +3195,29 @@ impl ShaderGraph {
     }
 
     pub fn from_gsg_str(s: &str) -> Result<Self, serde_yaml_ng::Error> {
-        serde_yaml_ng::from_str(s)
+        let mut g: Self = serde_yaml_ng::from_str(s)?;
+        g.migrate_custom_expr();
+        Ok(g)
+    }
+
+    /// Миграция CustomExpr волны 5.2 (один выход-выражение `out_ty`) к
+    /// let-стейтментам: пин `out` из `out_ty`, код оборачивается
+    /// `let {out} = (…)` (скобки сохраняют приоритет выражения).
+    /// Идемпотентно: после миграции `out_ty` вычищен и не пишется.
+    fn migrate_custom_expr(&mut self) {
+        for n in &mut self.nodes {
+            if let SgNodeKind::CustomExpr { code, inputs: _, outputs, out_ty } = &mut n.kind {
+                if outputs.is_empty() && !out_ty.is_empty() {
+                    *code = format!("let {{out}} = ({code});");
+                    outputs.push(SgFnPin {
+                        name: "out".into(),
+                        ty: out_ty.clone(),
+                        default: String::new(),
+                    });
+                    out_ty.clear();
+                }
+            }
+        }
     }
 
     /// Канонизация: узлы по возрастанию id, рёбра по (to_node, to_port),

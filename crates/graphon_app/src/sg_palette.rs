@@ -146,15 +146,21 @@ pub(crate) fn spawnable_categories(
                         default: String::new(),
                     }],
                 },
-                // Волна 5.2: Raw WGSL (UE Custom) — тело функции.
+                // Волна 5.2: Raw WGSL (UE Custom) — тело функции; выходы
+                // присваиваются в коде через `let {имя}`.
                 SgNodeKind::CustomExpr {
-                    code: "{a} * 2.0".into(),
+                    code: "let {out} = {a} * 2.0;".into(),
                     inputs: vec![SgFnPin {
                         name: "a".into(),
                         ty: "vec3f".into(),
                         default: String::new(),
                     }],
-                    out_ty: "vec3f".into(),
+                    outputs: vec![SgFnPin {
+                        name: "out".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    }],
+                    out_ty: String::new(),
                 },
                 // Волна «Texture2D-пины»: сэмпл текстуры-объекта.
                 SgNodeKind::SampleObject,

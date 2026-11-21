@@ -1930,6 +1930,85 @@ mod tests {
         drop_stale_input_wires(&mut panel, call, inputs);
         assert_eq!(panel.snarl.wires().count(), 1, "ребро в a1 обязано уйти");
     }
+
+    /// Мульти-выход Custom WGSL: удаление выхода перецепляет провода —
+    /// рёбра хвоста съезжают за пином на -1, удалённый порт отвязан
+    /// (механика remove_output_pin, канон-ассерты fn_output_pin_swap…).
+    #[test]
+    fn custom_remove_output_rewires_tail() {
+        use graphon_render::shader_graph::SgFnPin;
+        let mut panel = PanelState::default();
+        let mut g = ShaderGraph::new_function("outs");
+        g.nodes.push(SgNode::new(
+            2,
+            [20.0, 40.0],
+            SgNodeKind::CustomExpr {
+                code: "let {a} = 1.0; let {b} = 2.0;".into(),
+                inputs: vec![],
+                outputs: vec![
+                    SgFnPin {
+                        name: "a".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "b".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+                out_ty: String::new(),
+            },
+        ));
+        panel.load_from(g, "shader_graphs/functions/outs.gsf");
+        let custom = panel
+            .snarl
+            .nodes_pos_ids()
+            .find(|(_, _, n)| matches!(n.kind, SgNodeKind::CustomExpr { .. }))
+            .map(|(idx, _, _)| idx)
+            .unwrap();
+        let out_node = panel
+            .snarl
+            .nodes_pos_ids()
+            .find(|(_, _, n)| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
+            .map(|(idx, _, _)| idx)
+            .unwrap();
+        // a (порт 0) → FunctionOutput порт 0; b (порт 1) → порт 1.
+        for port in [0usize, 1] {
+            panel.snarl.connect(
+                egui_snarl::OutPinId {
+                    node: custom,
+                    output: port,
+                },
+                egui_snarl::InPinId {
+                    node: out_node,
+                    input: port,
+                },
+            );
+        }
+        assert_eq!(panel.snarl.wires().count(), 2);
+        custom_remove_output(&mut panel, custom, 0);
+        assert_eq!(
+            panel.snarl.wires().count(),
+            1,
+            "провод удалённого порта отвязан"
+        );
+        let (o, i) = panel.snarl.wires().next().unwrap();
+        assert_eq!(o.node, custom);
+        assert_eq!(o.output, 0, "хвост «b» съехал с порта 1 на 0");
+        assert_eq!(i.input, 1, "потребительский порт не трогается");
+        let m = panel.model();
+        let outs = m
+            .nodes
+            .iter()
+            .find_map(|n| match &n.kind {
+                SgNodeKind::CustomExpr { outputs, .. } => Some(outputs),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].name, "b", "оставшийся пин — «b»");
+    }
 }
 
 // ─── Функции (SG19b): «Детали» вызова/входа/выхода ──────────────────────
@@ -2018,10 +2097,11 @@ fn function_call_ui(
     }
 }
 
-/// Редактор Custom WGSL (волна 5.2): код (многострочно), входы
-/// (имя/тип/✕/＋), тип выхода. Удаление входа перецепляет рёбра съехавших
-/// портов (порты — индексные, имена — ключи подстановки; переордера нет —
-/// порты растут порядком добавления).
+/// Редактор Custom WGSL (волна 5.2): код (многострочно, `let {имя}` —
+/// объявление выхода), входы и выходы (имя/тип/✕/＋). Удаление входа
+/// перецепляет рёбра съехавших входных портов, удаления выхода — выходных
+/// (порты — индексные, имена — ключи подстановки; переордера нет — порты
+/// растут порядком добавления).
 fn custom_expr_ui(
     ui: &mut egui::Ui,
     panel: &mut PanelState,
@@ -2029,21 +2109,23 @@ fn custom_expr_ui(
     node_id: u64,
     changed: &mut bool,
 ) {
-    let mut remove: Option<usize> = None;
-    let (code_edit, out_ty_edit, name_edits, ty_edits) = {
+    let mut remove_in: Option<usize> = None;
+    let mut remove_out: Option<usize> = None;
+    let code_edit = {
         let Some(node) = panel.snarl.get_node_mut(idx) else {
             return;
         };
         let SgNodeKind::CustomExpr {
             code,
             inputs,
-            out_ty,
+            outputs,
+            ..
         } = &mut node.kind
         else {
             return;
         };
         let mut c = false;
-        ui.label("Код (WGSL-выражение; {имя} — подстановка входа)");
+        ui.label("Код (WGSL; let {имя} — выход; {имя} — подстановка входа)");
         c |= ui
             .add(
                 egui::TextEdit::multiline(code)
@@ -2052,27 +2134,49 @@ fn custom_expr_ui(
                     .code_editor(),
             )
             .changed();
-        ui.horizontal(|ui| {
-            ui.label("Выход:");
-            c |= type_combo(egui::Id::new(("sg_cust_out_ty", node_id)), ui, out_ty);
-        });
+        ui.label("Выходы:");
+        for (i, p) in outputs.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                c |= ui.text_edit_singleline(&mut p.name).changed();
+                c |= type_combo(egui::Id::new(("sg_cust_out_ty", node_id, i)), ui, &mut p.ty);
+                if ui.button("✕").on_hover_text("убрать выход").clicked() {
+                    remove_out = Some(i);
+                }
+            });
+        }
         ui.label("Входы:");
         for (i, p) in inputs.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 c |= ui.text_edit_singleline(&mut p.name).changed();
                 c |= type_combo(egui::Id::new(("sg_cust_in_ty", node_id, i)), ui, &mut p.ty);
                 if ui.button("✕").on_hover_text("убрать вход").clicked() {
-                    remove = Some(i);
+                    remove_in = Some(i);
                 }
             });
         }
-        (c, (), (), ())
+        c
     };
     if code_edit {
         *changed = true;
     }
-    if let Some(i) = remove {
+    if let Some(i) = remove_out {
+        custom_remove_output(panel, idx, i);
+        *changed = true;
+    }
+    if let Some(i) = remove_in {
         custom_remove_input(panel, idx, i);
+        *changed = true;
+    }
+    if ui.button("+ выход").clicked() {
+        if let Some(node) = panel.snarl.get_node_mut(idx) {
+            if let SgNodeKind::CustomExpr { outputs, .. } = &mut node.kind {
+                outputs.push(SgFnPin {
+                    name: format!("out{}", outputs.len() + 1),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                });
+            }
+        }
         *changed = true;
     }
     if ui.button("+ вход").clicked() {
@@ -2087,7 +2191,35 @@ fn custom_expr_ui(
         }
         *changed = true;
     }
-    let _ = (out_ty_edit, name_edits, ty_edits);
+}
+
+/// Удаление выхода Custom WGSL: рёбра после порта съезжают на -1, сам
+/// порт отвязывается (механика remove_output_pin; порты — индексные).
+fn custom_remove_output(panel: &mut PanelState, idx: egui_snarl::NodeId, port: usize) {
+    let wires: Vec<(egui_snarl::OutPinId, egui_snarl::InPinId)> = panel
+        .snarl
+        .wires()
+        .filter(|(o, _)| o.node == idx && o.output >= port)
+        .collect();
+    for (o, i) in wires {
+        panel.snarl.disconnect(o, i);
+        if o.output > port {
+            panel.snarl.connect(
+                egui_snarl::OutPinId {
+                    node: idx,
+                    output: o.output - 1,
+                },
+                i,
+            );
+        }
+    }
+    if let Some(n) = panel.snarl.get_node_mut(idx) {
+        if let SgNodeKind::CustomExpr { outputs, .. } = &mut n.kind {
+            if port < outputs.len() {
+                outputs.remove(port);
+            }
+        }
+    }
 }
 
 /// Удаление входа Custom WGSL: рёбра после порта съезжают на -1, сам

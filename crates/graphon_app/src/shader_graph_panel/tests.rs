@@ -2810,6 +2810,194 @@ use super::*;
         }
     }
 
+    /// Мульти-выход Custom WGSL: имена выходных пинов на холсте и секция
+    /// «Custom WGSL» в «Детали» видны в обоих вариантах окна (док/плавающее)
+    /// (правило egui-layout-guard: опорные подписи — снизу сгиба секции).
+    /// Выделение снarla — приватный temp egui-snarl, снаружи не задать
+    /// (body_ui перетирает panel.selected из него каждый кадр), поэтому
+    /// секция «Детали» проверяется прямым рендером details_ui в узкой
+    /// колонке — обе формы окна.
+    #[test]
+    fn gsf_custom_outputs_visible_both_variants() {
+        use graphon_render::shader_graph::{SgFnPin, SgNode, SgNodeKind};
+        let mut session = crate::editor::test_session();
+        let mut fg = ShaderGraph::new_function("cust_guard");
+        fg.nodes.push(SgNode::new(
+            2,
+            [200.0, 40.0],
+            SgNodeKind::CustomExpr {
+                code: "let {h} = {a};".into(),
+                inputs: vec![SgFnPin {
+                    name: "a".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+                outputs: vec![
+                    SgFnPin {
+                        name: "height".into(),
+                        ty: "vec3f".into(),
+                        default: String::new(),
+                    },
+                    SgFnPin {
+                        name: "slope".into(),
+                        ty: "f32".into(),
+                        default: String::new(),
+                    },
+                ],
+                out_ty: String::new(),
+            },
+        ));
+        session
+            .shader_panel
+            .load_from(fg, "shader_graphs/functions/cust_guard.gsf");
+        session.shader_panel.details_open = true;
+        let custom = session
+            .shader_panel
+            .snarl
+            .nodes_pos_ids()
+            .find(|(_, _, n)| matches!(n.kind, SgNodeKind::CustomExpr { .. }))
+            .map(|(idx, _, _)| idx)
+            .unwrap();
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        // 1) Холст (body_ui) в обоих вариантах: имена выходных пинов ноды.
+        let mut run_body = |floating: bool| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if floating {
+                        crate::editor::floating_window_ui(
+                            &SHADER_SPEC,
+                            ui,
+                            true,
+                            false,
+                            "Шейдер-граф",
+                            None,
+                            |ui| {
+                                body_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut session.shader_panel,
+                                    &mut session.browser,
+                                    &Default::default(),
+                                    &mut changed,
+                                    &mut save,
+                                )
+                            },
+                        );
+                    } else {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        );
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for (variant, floating) in [("док", false), ("окно", true)] {
+            // Плавающее окно: первый прогон — sizing-пасс (пусто).
+            let texts = run_body(floating);
+            let texts = if floating { run_body(floating) } else { texts };
+            for needle in ["Custom WGSL", "height", "slope"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "{variant}: нет «{needle}» на холсте: {texts:?}"
+                );
+            }
+        }
+        // 2) Секция «Custom WGSL» в «Детали»: details_ui напрямую, узкая
+        // колонка (как в окне графа), обе формы окна.
+        session.shader_panel.selected = vec![custom.0];
+        let mut run_details = |floating: bool| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut details = |ui: &mut egui::Ui| {
+                        crate::sg_details::details_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut changed,
+                        );
+                    };
+                    if floating {
+                        crate::editor::floating_window_ui(
+                            &SHADER_SPEC,
+                            ui,
+                            true,
+                            false,
+                            "Шейдер-граф",
+                            None,
+                            |ui| {
+                                egui::Panel::left("sg_details_col_guard")
+                                    .frame(egui::Frame::NONE)
+                                    .resizable(false)
+                                    .exact_size(320.0)
+                                    .show(ui, |ui| details(ui));
+                            },
+                        );
+                    } else {
+                        egui::Panel::left("sg_details_col_guard")
+                            .frame(egui::Frame::NONE)
+                            .resizable(false)
+                            .exact_size(320.0)
+                            .show(ui, |ui| details(ui));
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for (variant, floating) in [("док", false), ("окно", true)] {
+            let texts = run_details(floating);
+            let texts = if floating { run_details(floating) } else { texts };
+            for needle in [
+                "Custom WGSL",
+                "Код (WGSL",
+                "Выходы:",
+                "slope",
+                "+ выход",
+                "Входы:",
+                "+ вход",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "{variant}: нет «{needle}» в «Детали»: {texts:?}"
+                );
+            }
+        }
+    }
+
     /// Волна .gsf-4: загрузка .gsg сама тянет .gsf-тела вызовов (в т.ч.
     /// вложенные .gsf→.gsf). Это плеерский путь без env
     /// GRAPHON_SHADER_FUNCTIONS: тот же World + resolve_asset_path от

@@ -850,6 +850,14 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     SgNodeKind::PointLightByIndex => {
                         ["pos", "radius", "color"][pin.id.output as usize % 3]
                     }
+                    // Custom WGSL (волна 5.2): имена выходных пинов.
+                    SgNodeKind::CustomExpr { outputs, out_ty, .. } => {
+                        let fallback = if out_ty.is_empty() { "out" } else { "?" };
+                        outputs
+                            .get(pin.id.output as usize)
+                            .map(|p| p.name.as_str())
+                            .unwrap_or(fallback)
+                    }
                     // Кастомные параметры (42a/42b): built-in слова, затем —
                     // имена параметров снапшота.
                     SgNodeKind::SurfaceParameters { params }

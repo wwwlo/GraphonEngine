@@ -1909,9 +1909,17 @@ impl SgNodeKind {
                 vec![SgType::Scalar; 2 * n + 1]
             }
             SgNodeKind::FunctionInput { ty, .. } => vec![sg_type_of_wgsl(ty)],
-            // Волна 5.2: выход Custom WGSL — из WGSL-типа (неизвестный
-            // строкой тип даёт скаляр-порт — комбо редактора знает набор).
-            SgNodeKind::CustomExpr { out_ty, .. } => vec![sg_type_of_wgsl(out_ty)],
+            // Волна 5.2: выходы Custom WGSL — пины (порядок = порты);
+            // неизвестный строкой тип даёт скаляр-порт — комбо редактора
+            // знает набор. Фолбэк на legacy out_ty — для ненормализованных
+            // данных (нормальная загрузка мигрирует в outputs).
+            SgNodeKind::CustomExpr { outputs, out_ty, .. } => {
+                if outputs.is_empty() && !out_ty.is_empty() {
+                    vec![sg_type_of_wgsl(out_ty)]
+                } else {
+                    outputs.iter().map(|p| p.sg_type()).collect()
+                }
+            }
             // Текстура-объект (волна «Texture2D-пины»): оба материала —
             // пресет-массивы texture_2d_array<f32>.
             SgNodeKind::TextureObject { .. } => vec![SgType::Texture2DArray],
@@ -2372,14 +2380,14 @@ impl SgNodeKind {
     /// доминирующий тип входов (сплат литералов: pow требует совпадения).
     /// Категории — цепочка до первого попадания; ноды, эмитящиеся вне expr
     /// (Loop — много-стейтментно в surface_block/Codegen::loop_lines;
-    /// параметры SG8 и переключатель SG11b — в Codegen::out_expr, им нужны
-    /// таблица статов/params), дают пустую строку.
+    /// Custom WGSL — стейтментами в Codegen::custom_lines; параметры SG8 и
+    /// переключатель SG11b — в Codegen::out_expr, им нужны таблица
+    /// статов/params), дают пустую строку.
     /// эмиссия выражения узла: единый словарь кодогена шаблонов и свободных
     /// графов (SG20a) — universal-ветка вызывает её же, чтобы значения узлов
     /// совпадали байт-в-байт с шаблонным кодогеном.
     pub(crate) fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
-        self.expr_custom(ins)
-            .or_else(|| self.expr_obj(ins))
+        self.expr_obj(ins)
             .or_else(|| self.expr_input(ins, out))
             .or_else(|| self.expr_compute(ins, out))
             .or_else(|| self.expr_texture(ins, out))
@@ -2389,24 +2397,6 @@ impl SgNodeKind {
             .or_else(|| self.expr_frame(ins, out))
             .or_else(|| self.expr_engine(ins))
             .unwrap_or_default()
-    }
-
-    /// Custom WGSL (волна 5.2): `{имя}` входа заменяется выражением ребра
-    /// (неподключённый — дефолт порта), код — дословно, в скобках.
-    fn expr_custom(&self, ins: &[String]) -> Option<String> {
-        match self {
-            SgNodeKind::CustomExpr { code, inputs, .. } => {
-                let mut s = code.clone();
-                for (i, p) in inputs.iter().enumerate() {
-                    s = s.replace(
-                        &format!("{{{}}}", p.name),
-                        ins.get(i).map(String::as_str).unwrap_or(""),
-                    );
-                }
-                Some(format!("({s})"))
-            }
-            _ => None,
-        }
     }
 
     /// Атрибуты поверхности и объекта.

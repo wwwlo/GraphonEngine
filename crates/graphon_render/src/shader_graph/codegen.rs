@@ -1068,6 +1068,10 @@ fn emit_body<'g>(
             // Состояние сэмплера: значение — имя статического пресета,
             // инлайнится в потребителей через src_expr; let невозможен —
             // sampler не value-тип WGSL.
+        } else if matches!(node.kind, SgNodeKind::CustomExpr { .. }) {
+            // Custom WGSL (волна 5.2): много-стейтментная эмиссия, код
+            // присваивает выходы сам (`let {имя}` → let sg{id}_{порт}).
+            lines.extend(ctx.custom_lines(id, "    ")?);
         } else {
             let node = ctx.node(id);
             for out_port in 0..node.kind.outputs().len() {
@@ -2366,10 +2370,11 @@ impl<'g> Codegen<'g> {
             if let Some(reason) = reason {
                 return Err(SgError::NodeKindForbidden { node: id, reason });
             }
-            // Custom WGSL (волна 5.2): имена входов — идентификаторы,
-            // плейсхолдеры `{x}` — только объявленные входы, скобки парные.
+            // Custom WGSL (волна 5.2): имена входов/выходов — идентификаторы,
+            // плейсхолдеры `{x}` — только объявленные пины, скобки парные,
+            // каждый выход присвоен (`let {имя}` в коде) и не handle-тип.
             // Иначе подстановка молча промахнётся и WGSL будет битым.
-            if let SgNodeKind::CustomExpr { code, inputs, .. } = kind {
+            if let SgNodeKind::CustomExpr { code, inputs, outputs, .. } = kind {
                 let ident_ok = |s: &str| {
                     s.chars()
                         .next()
@@ -2387,7 +2392,72 @@ impl<'g> Codegen<'g> {
                         });
                     }
                 }
-                let names: Vec<&str> = inputs.iter().map(|p| p.name.as_str()).collect();
+                if outputs.is_empty() {
+                    return Err(SgError::NodeKindForbidden {
+                        node: id,
+                        reason: "Custom WGSL: нужен хотя бы один выход".into(),
+                    });
+                }
+                for (pi, p) in outputs.iter().enumerate() {
+                    if !ident_ok(&p.name) {
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "Custom WGSL: имя выхода «{}» — не идентификатор WGSL",
+                                p.name
+                            ),
+                        });
+                    }
+                    // Handle-типы (sampler/texture) — только входы: let хэндла
+                    // в WGSL невалиден, инлайн-механика SamplerState на
+                    // стейтменты не обобщается (как запрет handle-возвратов
+                    // fn_def).
+                    if matches!(
+                        p.sg_type(),
+                        SgType::SamplerState | SgType::Texture2DArray
+                    ) {
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "Custom WGSL: выход «{}» — handle-тип (сэмплеры и текстуры — только входы)",
+                                p.name
+                            ),
+                        });
+                    }
+                    let decl = format!("let {{{}}}", p.name);
+                    if !code.contains(&decl) {
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "Custom WGSL: выход «{}» не присвоен в коде (let {{{}}} = …)",
+                                p.name, p.name
+                            ),
+                        });
+                    }
+                    if inputs.iter().any(|i| i.name == p.name) {
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "Custom WGSL: имя выхода «{}» совпадает с именем входа",
+                                p.name
+                            ),
+                        });
+                    }
+                    if outputs[pi + 1..].iter().any(|q| q.name == p.name) {
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "Custom WGSL: имя выхода «{}» дублируется",
+                                p.name
+                            ),
+                        });
+                    }
+                }
+                let names: Vec<&str> = inputs
+                    .iter()
+                    .chain(outputs.iter())
+                    .map(|p| p.name.as_str())
+                    .collect();
                 let mut depth = 0usize;
                 let mut token = String::new();
                 for ch in code.chars() {
@@ -2414,7 +2484,7 @@ impl<'g> Codegen<'g> {
                                 return Err(SgError::NodeKindForbidden {
                                     node: id,
                                     reason: format!(
-                                        "Custom WGSL: плейсхолдер «{token}» не является входом ноды"
+                                        "Custom WGSL: плейсхолдер «{token}» не является пином ноды (вход/выход)"
                                     ),
                                 });
                             }
@@ -3600,6 +3670,31 @@ impl<'g> Codegen<'g> {
         })
     }
 
+    /// Строки Custom WGSL (волна 5.2): код присваивает выходы сам —
+    /// `{имя}` входа заменяется выражением ребра (неподключённый — дефолт
+    /// порта), `{имя}` выхода — именем let результата (`sg{id}_{порт}`;
+    /// первое вхождение — объявление `let {имя} = …`, остальные — ссылки,
+    /// выходы могут строиться друг на друге). Код эмитится дословно.
+    /// Общий для emit_body и тела Loop (как fn_call_lines).
+    fn custom_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
+        let node = self.node(id);
+        let SgNodeKind::CustomExpr { code, inputs, outputs, .. } = &node.kind else {
+            unreachable!("custom_lines: узел не Custom WGSL")
+        };
+        let mut s = code.clone();
+        // Выходы прежде входов (замены не пересекаются: текст замены без
+        // фигурных скобок).
+        for (i, p) in outputs.iter().enumerate() {
+            s = s.replace(&format!("{{{}}}", p.name), &format!("sg{id}_{i}"));
+        }
+        let ports = node.kind.inputs();
+        for (i, p) in inputs.iter().enumerate() {
+            let expr = self.input_expr(id, &ports[i])?;
+            s = s.replace(&format!("{{{}}}", p.name), &expr);
+        }
+        Ok(s.lines().map(|l| format!("{indent}{l}")).collect())
+    }
+
     /// Эмиссия узла Loop (SG12; каналы/prev/cont — SG25): var-аккумуляторы
     /// по каналам + for-блок, внутри — prev-let'ы (значения начала
     /// итерации), let'ы тела (локальный Кана по СОБСТВЕННОМУ региону),
@@ -3744,6 +3839,11 @@ impl<'g> Codegen<'g> {
             // Состояние сэмплера в теле цикла: как в emit_body — let
             // невозможен (sampler не value-тип), значение инлайнится.
             if matches!(rn.kind, SgNodeKind::SamplerState { .. }) {
+                continue;
+            }
+            // Custom WGSL в теле цикла: стейтменты дословно, как у emit_body.
+            if matches!(rn.kind, SgNodeKind::CustomExpr { .. }) {
+                lines.extend(self.custom_lines(*nid, &body_indent)?);
                 continue;
             }
             for out_port in 0..rn.kind.outputs().len() {
