@@ -2088,6 +2088,12 @@ impl FrameResources {
                         size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
                     }),
                 },
+                // gi_applied — отражённая проба стекла (Этап 4), общий
+                // слот b6 с bgl_glass.
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&rt.gi_applied),
+                },
             ],
         })
     }
@@ -2284,6 +2290,13 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 4,
                     resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    // gi_applied — отражённая проба стекла (Этап 4):
+                    // SSR+GI мира в зеркале стекла (b6 — b5 свободен,
+                    // у SG-лейаута там страница параметров).
+                    binding: 6,
+                    resource: BindingResource::TextureView(&rt.gi_applied),
                 },
             ],
         })

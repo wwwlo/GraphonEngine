@@ -247,7 +247,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 6, Slot::TexDepth),
             (1, 7, Slot::Sampler),
         ],
-        // bgl_glass_sg
+        // bgl_glass_sg (gi_applied на b6 общий с bgl_glass — Этап 4
+        // плана отражений: отражённая проба шаблона читает его всегда)
         SgKind::Glass => vec![
             (1, 0, Slot::StorageRead),
             (1, 1, Slot::StorageRead),
@@ -255,6 +256,7 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 3, Slot::TexDepth),
             (1, 4, Slot::Sampler),
             (1, 5, params),
+            (1, 6, Slot::Tex2d),
         ],
         // bgl_sg_post (sky-бейк делит лейаут с пост-графами)
         SgKind::Post | SgKind::Sky => vec![

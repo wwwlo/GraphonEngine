@@ -835,6 +835,14 @@ fn build_topology() -> Topology {
         "scene_color",
         EdgeKind::SameFrame,
     );
+    // gi_applied — отражённая проба стекла (план отражений Этап 4):
+    // в зеркале стекла видны SSR-отражения и GI мира (псевдо-рекурсия).
+    r(
+        &mut topo,
+        "forward_transparent",
+        "gi_applied",
+        EdgeKind::SameFrame,
+    );
     r(
         &mut topo,
         "forward_transparent",

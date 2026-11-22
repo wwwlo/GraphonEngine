@@ -4,11 +4,20 @@
 //     ior при выходе (фронт по dot(n, rd)); экранная аппроксимация: выходной
 //     луч проецируется в экран, сэмплится копия сцены (scene_color);
 //   • отражение — один экранный проб отражённого луча (марш по глубине,
-//     как в SSR), промах — процедурное небо;
+//     как в SSR), сэмпл — gi_applied (план отражений Этап 4): в отражении
+//     стекла видны SSR-отражения и GI мира (псевдо-рекурсия, один уровень);
+//     промах — процедурное небо;
 //   • смесь — Шлик по cosθ (тот же schlick_reflectance, что в pathtrace.wgsl).
 // Пишет color replace (фон уже внутри refracted-сэмпла), depth read-only —
 // прозрачные глубину и velocity не пишут (фиксируем как ограничение: TAA
 // на стекле держится на общих клампах).
+//
+// Границы (2026-11-22, Этап 4): gi_applied — буфер ДО тумана: отражённые
+// стеклом объекты рисуются БЕЗ тумана (принято: отражения обычно близкие;
+// дистанционное смешивание — отдельная задача). Стекло в стекле нет (один
+// уровень — стекло в gi_applied само себя не видит). Графовые пробы
+// (ScreenProbe, вода) сэмплят scene_color — Этап 4 их не трогал
+// (WIP воды SG50-52); размытие проб по roughness — отложено до закрытия воды.
 //
 // Отладка: GRAPHON_GLASS=0 в screenshot отключает forward-пасс целиком.
 
@@ -20,6 +29,11 @@
 @group(1) @binding(2) var scene_color: texture_2d<f32>; // копия LightBuffer до стекла
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var linear_sampler: sampler;
+// gi_applied (Этап 4): reflect + GI + частицы — источник ОТРАЖЕННОЙ пробы
+// (псевдо-рекурсия: в зеркале стекла видны SSR-отражения мира). Преломлённая
+// проба читает scene_color (туман в преломлении сохраняется). Слот b6, не
+// b5 — b5 у SG-варианта лейаута (bgl_glass_sg) занят страницей параметров.
+@group(1) @binding(6) var gi_applied: texture_2d<f32>;
 // Альбедо-массив материалов (SG3): декларация дублирует mesh.wgsl — слоты
 // g0b3/b4 уже заняты bgl_frame, раскладка не меняется. Нужен шейдер-графам
 // стекла (SampleTexture).
@@ -181,13 +195,14 @@ fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec
         refr_color = textureSampleLevel(scene_color, linear_sampler, refr_uv, 0.0).rgb;
     }
 
-    // Отражённый луч → экранная точка; промах — небо.
+    // Отражённый луч → экранная точка; сэмпл — gi_applied (SSR+GI мира,
+    // псевдо-рекурсия Этапа 4); промах — небо.
     let refl = reflect(unit_rd, n);
     let refl_view = normalize((frame.view * vec4f(refl, 0.0)).xyz);
     let refl_uv = screen_probe(p_view, refl_view);
     var refl_color = miss_radiance(refl);
     if (refl_uv.x >= 0.0) {
-        refl_color = textureSampleLevel(scene_color, linear_sampler, refl_uv, 0.0).rgb;
+        refl_color = textureSampleLevel(gi_applied, linear_sampler, refl_uv, 0.0).rgb;
     }
 
     // Шлик-смесь: на скользящих углах — зеркало, лоб — окно.
