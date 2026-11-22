@@ -78,6 +78,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         include_str!("../../../shaders/proxies.wgsl"),
     ),
     (
+        "proxy_shading.wgsl",
+        include_str!("../../../shaders/proxy_shading.wgsl"),
+    ),
+    (
         "probes.wgsl",
         include_str!("../../../shaders/probes.wgsl"),
     ),

@@ -1518,6 +1518,11 @@ impl FrameResources {
                     binding: 8,
                     resource: BindingResource::Sampler(linear),
                 },
+                BindGroupEntry {
+                    // Префильтр окружения — небо-фолбэк SSR (Этап 3).
+                    binding: 10,
+                    resource: tex(env_spec),
+                },
             ],
         });
         // Паритет 0: читаем A, пишем B; паритет 1: читаем B, пишем A.

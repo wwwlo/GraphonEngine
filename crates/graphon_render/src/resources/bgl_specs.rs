@@ -1800,6 +1800,19 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
+        // Префильтр окружения env_spec — небо-фолбэк (план отражений
+        // Этап 3): тот же радианс, что у IBL/видимого неба, с LOD по
+        // шероховатости пикселя.
+        BindGroupLayoutEntry {
+            binding: 10,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl gi apply` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2262,7 +2275,7 @@ mod tests {
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
         ("bgl_gi_trace", 8),
-        ("bgl_ssr_fallback", 10),
+        ("bgl_ssr_fallback", 11),
         ("bgl_gi_apply", 8),
         ("bgl_pt", 15),
         ("bgl_pt_filter", 9),

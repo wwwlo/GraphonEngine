@@ -182,6 +182,10 @@ mod tests {
                 "proxies.wgsl",
                 include_str!("../../../shaders/proxies.wgsl"),
             ),
+            (
+                "proxy_shading.wgsl",
+                include_str!("../../../shaders/proxy_shading.wgsl"),
+            ),
             ("blit.wgsl", include_str!("../../../shaders/blit.wgsl")),
             ("mesh.wgsl", include_str!("../../../shaders/mesh.wgsl")),
             ("mesh_forward.wgsl", include_str!("../../../shaders/mesh_forward.wgsl")),

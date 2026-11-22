@@ -1,0 +1,106 @@
+scene:
+  version: 1
+  name: SSR fallback smoke (Этап 3 плана отражений)
+settings:
+  camera:
+    orbit_radius: 9.5
+    height: 4.4
+    target:
+    - 0.0
+    - 0.9
+    - 0.0
+  sun:
+    dir:
+    - -0.6
+    - 0.5
+    - -0.62
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.12
+    ground:
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.08
+nodes:
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 40.0
+    - 1.0
+    - 40.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.7
+      - 0.7
+      - 0.7
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 2
+  name: Металл-сфера
+  kind: mesh
+  transform:
+    pos:
+    - -2.4
+    - 1.0
+    - 0.9
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.95
+      - 0.93
+      - 0.9
+      roughness: 0.05
+      metalness: 1.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 3
+  name: Красный куб за камерой
+  kind: mesh
+  transform:
+    pos:
+    - 14.0
+    - 4.0
+    - 14.0
+    scale:
+    - 8.0
+    - 8.0
+    - 8.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.06
+      - 0.05
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 4.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5

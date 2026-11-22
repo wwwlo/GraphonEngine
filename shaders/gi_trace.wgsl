@@ -26,10 +26,11 @@
 
 #import "common.wgsl"
 #import "proxies.wgsl"
+#import "proxy_shading.wgsl"
 #import "probes.wgsl"
 
-// Огни — та же uniform-раскладка, что в light.wgsl/pathtrace.wgsl (bgl_frame).
-@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
+// Огни и прокси-шейдинг (ProxyHit/hit_proxies/proxy_direct_light) живут в
+// proxy_shading.wgsl — общий модуль с SSR-фолбэком (план отражений Этап 3).
 
 @group(1) @binding(0) var scene: texture_2d<f32>;      // reflect (сцена + SSR)
 @group(1) @binding(1) var g_depth: texture_depth_2d;
@@ -229,63 +230,9 @@ fn accumulate_gi(uv: vec2f, fresh: vec3f) -> vec3f {
 }
 
 // === Прокси-ветка: светопередача — зеркало pathtrace.wgsl (webray) ==========
-
-const PI: f32 = 3.14159265;
-
-struct ProxyHit {
-    t: f32,
-    n: vec3f,
-    albedo: vec3f,
-    emissive: vec3f,
-    id: u32,
-}
-
-// Ближайшее попадание по прокси-сцене (мир); t ≤ 0 — промах. Нормали и
-// материалы — те же формулы, что в pathtrace.wgsl, иначе GI расходится
-// с эталоном на одних и тех же поверхностях. Прозрачные прокси GI-луч
-// не трассирует насквозь (там 1 косинус-луч, не МК): стекло подсвечивается
-// как обычная поверхность своим direct_light.
-fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
-    var hit_id: u32;
-    let t = proxy_trace_id(ro, rd, &hit_id);
-    if (t < 0.0) {
-        return ProxyHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0u);
-    }
-    let p = ro + rd * t;
-
-    let header = proxies[0];
-    let num_spheres = u32(header.x);
-    let mat = proxy_material(hit_id);
-    if (hit_id < num_spheres) {
-        let sph = proxies[1u + hit_id];
-        var n = (p - sph.xyz) / sph.w;
-        if (dot(n, rd) > 0.0) {
-            n = -n;
-        }
-        return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, hit_id);
-    }
-
-    // OBB: нормаль — локальная ось входа (доминанта локальной точки).
-    let num_boxes = u32(header.y);
-    let base = 1u + num_spheres + hit_id * 4u;
-    let inv = mat4x4<f32>(proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u]);
-    let lp = (inv * vec4f(p, 1.0)).xyz;
-    var axis = 0u;
-    var val = abs(lp.x);
-    if (abs(lp.y) > val) { axis = 1u; val = abs(lp.y); }
-    if (abs(lp.z) > val) { axis = 2u; val = abs(lp.z); }
-    let axis_comp = select(lp.x, select(lp.y, lp.z, axis == 2u), axis == 1u);
-    let sgn = select(-1.0, 1.0, axis_comp > 0.0);
-    var nl = vec3f(0.0);
-    if (axis == 0u) { nl.x = sgn; }
-    if (axis == 1u) { nl.y = sgn; }
-    if (axis == 2u) { nl.z = sgn; }
-    var n = normalize((transpose(inv) * vec4f(nl, 0.0)).xyz);
-    if (dot(n, rd) > 0.0) {
-        n = -n;
-    }
-    return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, hit_id);
-}
+// Попадание и его подсветка (ProxyHit, hit_proxies, proxy_direct_light) —
+// в proxy_shading.wgsl: общий модуль с SSR-фолбэком, паритет с pathtrace
+// держит он.
 
 // Дебаг gi_proxy: рендер ПРОКСИ-сцены камерными лучами — сферы и k-OBB
 // инстансов (плоскость-земля — такой же k-OBB), ровно те объёмы, что видит
@@ -313,52 +260,8 @@ fn proxy_scene_viz(uv: vec2f) -> vec3f {
     return mix(base * lam, sky, clamp(hit.t / 80.0, 0.0, 0.85));
 }
 
-// Прямая подсветка точки прокси-попадания: emissive + NEE солнца + NEE огней +
-// полусферный ambient — построчно то же direct_light, что в pathtrace.wgsl
-// (константы ambient — эталон pathtrace.rs, не frame).
-fn proxy_direct_light(hit: ProxyHit, surface: vec3f) -> vec3f {
-    var result = hit.emissive;
-
-    let n = hit.n;
-    let shadow_origin = surface + n * 0.01;
-
-    if (frame.sun_dir.w > 0.0) {
-        let l = normalize(frame.sun_dir.xyz);
-        if (!proxy_visible(shadow_origin, l, 1e30)) {
-            let ndotl = max(dot(n, l), 0.0);
-            result += (hit.albedo / PI) * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
-        }
-    }
-
-    let num_lights = u32(frame.params.w + 0.5);
-    for (var j = 0u; j < num_lights; j++) {
-        let pl = point_lights[j];
-        let to_light = pl.pos_radius.xyz - surface;
-        let dist = length(to_light);
-        let r = pl.pos_radius.w;
-        if (dist >= r) {
-            continue;
-        }
-        let l = to_light / dist;
-        let ndotl = max(dot(n, l), 0.0);
-        if (ndotl <= 0.0) {
-            continue;
-        }
-        if (!proxy_visible(shadow_origin, l, dist)) {
-            continue;
-        }
-        result += (hit.albedo / PI) * ndotl * pl.color.rgb
-            * point_light_falloff(dist, r) * spot_factor(pl, l);
-    }
-
-    let hemi = mix(
-        vec3f(0.32, 0.26, 0.20) * 0.08,
-        vec3f(0.34, 0.46, 0.66) * 0.12,
-        n.y * 0.5 + 0.5,
-    );
-    result += hemi * hit.albedo;
-    return result;
-}
+// Прямая подсветка точки прокси-попадания (proxy_direct_light) — в
+// proxy_shading.wgsl; здесь только визуализации для дебаг-режимов.
 
 // Дебаг gi_hits: зелёный — экранное попадание, синий — прокси, красный —
 // небо; к дальним тон светлее (тепловая полоса по дистанции).

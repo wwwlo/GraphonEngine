@@ -4,12 +4,18 @@
 //    упаковываются в список (x | y<<16), счётчик — слово 0 буфера.
 // 2) cs_fallback: поток = элемент списка; отражённый луч трассируется по
 //    прокси-BVH сцены (общий трейсер в proxies.wgsl: земля-плоскость,
-//    сферы, OBB), радианс попадания — проекция в LightBuffer, промах —
-//    небо. Результат пишется storage-записью прямо в reflect.
+//    сферы, OBB). Попадание, спроецированное в экран, читает LightBuffer
+//    (реальный зашейженный объект); ОФФСКРИН-попадание шейдится NEE
+//    (proxy_direct_light из proxy_shading.wgsl — солнце/огни/ambient,
+//    план отражений Этап 3). Промах трассировки — префильтр окружения
+//    env_spec (пасс env_spec, Этап 1): тот же радианс, что у видимого неба
+//    (аналитика/HDRI/sky-граф), с размытием по шероховатости; при
+//    выключенном IBL (frame.sky.w) — процедурное небо.
 // Компакция гарантирует: тяжёлый трейсинг выполняют только потоки промахов.
 
 #import "common.wgsl"
 #import "proxies.wgsl"
+#import "proxy_shading.wgsl"
 
 @group(1) @binding(0) var ssr_mask: texture_2d<f32>;
 @group(1) @binding(1) var<storage, read_write> miss_list: array<atomic<u32>>;
@@ -17,12 +23,17 @@
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(5) var g_metal: texture_2d<f32>;
-// Альбедо для окраски F0 металлов — паритет с ssr.wgsl и shading.wgsl
-// (Этап 2 плана отражений).
+// Альбедо: окраска F0 металлов (паритет с ssr.wgsl/shading.wgsl) и декод
+// шероховатости в режимах RG16/RGB10A2 (g1_rough) — lod неба-фолбэка.
 @group(1) @binding(6) var g_albedo_ao: texture_2d<f32>;
 @group(1) @binding(7) var reflect_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(8) var linear_sampler: sampler;
 // proxies (storage, read) объявлен в proxies.wgsl на group(1) binding(9).
+// Префильтр окружения env_spec (пасс env_spec) — небо-фолбэк, Этап 3.
+@group(1) @binding(10) var env_spec: texture_cube<f32>;
+
+// Зеркало ENV_SPEC_MIPS в env_spec_bake.wgsl/shading.wgsl.
+const ENV_SPEC_MIPS: f32 = 8.0;
 
 @compute @workgroup_size(64)
 fn cs_zero(@builtin(global_invocation_id) gid: vec3u) {
@@ -69,20 +80,35 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     let world = world_pos(uv, depth);
 
     let g1 = textureLoad(g_normal_rough, vec2i(pix), 0);
+    let g0 = textureLoad(g_albedo_ao, vec2i(pix), 0);
     let g2 = textureLoad(g_metal, vec2i(pix), 0);
     let n = g1_normal(g1);
+    let rough = g1_rough(g0, g1);
     let metal = g2.r;
-    let f0 = mix(vec3f(0.04), textureLoad(g_albedo_ao, vec2i(pix), 0).rgb, metal);
+    // F0 металла окрашивается альбедо — паритет с shading.wgsl.
+    let f0 = mix(vec3f(0.04), g0.rgb, metal);
 
     let v = normalize(frame.camera_pos.xyz - world);
     let r = reflect(-v, n);
 
-    // Трасса по прокси-сцене (BVH + земля).
-    let hit_t = proxy_trace(world + n * 0.02, r);
-    var reflection = vec3f(0.0);
-    if (hit_t > 0.0) {
-        let hit = world + r * hit_t;
-        let clip = frame.view_proj * vec4f(hit, 1.0);
+    // Небо-фолбэк: префильтр окружения из пасса env_spec — тот же радианс,
+    // что у видимого неба (аналитика/HDRI/sky-граф, солнечный диск в бейке),
+    // размытие по шероховатости пикселя. Куб актуален только при включённом
+    // IBL (frame.sky.w — иначе бейк мимо GPU); выключен — процедурное небо.
+    let sky_prefilter = textureSampleLevel(
+        env_spec, linear_sampler, r, rough * (ENV_SPEC_MIPS - 1.0),
+    ).rgb;
+    let sky_procedural = sky_radiance(r, frame.sun_dir.w * 0.2) * 0.6;
+    let sky_refl = select(sky_procedural, sky_prefilter, frame.sky.w > 0.5);
+
+    // Трасса по прокси-сцене (BVH + земля); попадание шейдится по месту
+    // попадания (Этап 3): on-screen — LightBuffer, оффскрин — NEE.
+    let hit = hit_proxies(world + n * 0.02, r);
+    var reflection = sky_refl;
+    if (hit.t > 0.0) {
+        // Точка попадания — от СМЕЩЁННОГО начала луча (n·0.02 против acne).
+        let hit_point = world + n * 0.02 + r * hit.t;
+        let clip = frame.view_proj * vec4f(hit_point, 1.0);
         if (clip.w > 0.0) {
             let hc = clip.xy / clip.w;
             let h_uv = vec2f(hc.x * 0.5 + 0.5, 0.5 - hc.y * 0.5);
@@ -90,13 +116,11 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
                 let radiance = textureSampleLevel(scene, linear_sampler, h_uv, 0.0).rgb;
                 reflection = radiance * edge_fade(h_uv, 6.0);
             } else {
-                reflection = sky_radiance(r, frame.sun_dir.w * 0.2) * 0.6;
+                reflection = proxy_direct_light(hit, hit_point);
             }
         } else {
-            reflection = sky_radiance(r, frame.sun_dir.w * 0.2) * 0.6;
+            reflection = proxy_direct_light(hit, hit_point);
         }
-    } else {
-        reflection = sky_radiance(r, frame.sun_dir.w * 0.2) * 0.6;
     }
 
     // Френель Шлика по углу взгляда.

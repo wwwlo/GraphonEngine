@@ -739,8 +739,18 @@ fn build_topology() -> Topology {
     // --- Отражения -----------------------------------------------------------
     // SSR (Этап 2 плана отражений): гейт rough ≤ 0.35 снят — луч джиттерится
     // внутри GGX-лобы (blue-noise, сдвиг по кадру, усредняет TAA); g0 — F0
-    // металлов (окраска альбедо) и rough-декод в режимах 1/2.
-    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "light_buffer", "blue_noise"] {
+    // металлов (окраска альбедо) и rough-декод в режимах 1/2. Фолбэк промахов
+    // (Этап 3) шейдит оффскрин-попадания NEE и берёт небо из префильтра
+    // env_spec — ребро чтения общее с узлом ssr.
+    for res in [
+        "gbuffer0",
+        "gbuffer1",
+        "gbuffer2",
+        "depth",
+        "light_buffer",
+        "blue_noise",
+        "env_spec",
+    ] {
         r(&mut topo, "ssr", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "ssr", "reflect");
