@@ -243,6 +243,67 @@ impl FrameResources {
         let shaders = Self::create_shaders(device);
         let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
         let buffers = Self::create_buffers(device, &layouts, size, &blue_noise_view);
+        // Planar reflections (Этап 5): зеркальный кадр фиксированного
+        // размера (цена не зависит от render scale), второй Frame-uniform
+        // зеркальной камеры, белая 1×1 для ssao/sao/shadow_vis зеркала
+        // (экранные буферы главной камеры ему не принадлежат) и буфер
+        // PlanarParams (зеркальный VP + плоскость — читает нода воды).
+        let planar_reflect_tex = device.create_texture(&TextureDescriptor {
+            label: Some("planar reflection"),
+            size: Extent3d {
+                width: PLANAR_REFLECTION_WIDTH,
+                height: PLANAR_REFLECTION_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            // COPY_SRC — debug-дампы зеркала (debug_dump_targets).
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let planar_reflect_view =
+            planar_reflect_tex.create_view(&TextureViewDescriptor::default());
+        let planar_depth_tex = device.create_texture(&TextureDescriptor {
+            label: Some("planar reflection depth"),
+            size: Extent3d {
+                width: PLANAR_REFLECTION_WIDTH,
+                height: PLANAR_REFLECTION_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: gbuffer_spec::DEPTH_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let planar_reflect_depth =
+            planar_depth_tex.create_view(&TextureViewDescriptor::default());
+        // Белый 1×1 (mapped_at_creation — у new нет queue).
+        let planar_white_tex = device.create_texture(&TextureDescriptor {
+            label: Some("planar white"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let planar_white_view =
+            planar_white_tex.create_view(&TextureViewDescriptor::default());
+
+        let planar_params_buffer = uniform_buffer(device, "planar params", PLANAR_PARAMS_SIZE);
+
+
         let groups = Self::build_groups(
             device,
             &layouts,
@@ -256,6 +317,9 @@ impl FrameResources {
             &brdf_lut_view,
             &blue_noise_view,
             &sg_env_view,
+            &planar_white_view,
+            &planar_params_buffer,
+            &planar_reflect_view,
             &fog_noise_view,
             &fog_heightmap_view,
         );
@@ -268,6 +332,7 @@ impl FrameResources {
 
         // Распаковка пучков: литерал ниже остаётся единой картой полей
         // FrameResources.
+
         let FrameLayouts {
             bgl_frame,
             bgl_geometry,
@@ -341,6 +406,8 @@ impl FrameResources {
             gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline,
             forward_lit_skinned_pipeline,
+            planar_lit_pipeline,
+            planar_lit_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,
@@ -414,6 +481,8 @@ impl FrameResources {
             tessellate_pipeline,
         } = pipelines;
         let FrameBuffers {
+            planar_frame_group,
+            planar_frame_buffer,
             frame_buffer,
             lights_buffer,
             post_params_buffer,
@@ -512,6 +581,7 @@ impl FrameResources {
             smaa_blend_group,
             smaa_weights_group,
             glass_sg_group,
+            planar_fwd_group,
         } = groups;
 
         // Группа бейка спекулярного IBL: источник — 1×1 плейсхолдер неба;
@@ -595,6 +665,8 @@ impl FrameResources {
             gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline,
             forward_lit_skinned_pipeline,
+            planar_lit_pipeline,
+            planar_lit_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,
@@ -767,6 +839,15 @@ impl FrameResources {
             brdf_lut_view,
             env_spec_group,
             env_spec_hash: 0,
+            planar_reflect_tex,
+            planar_reflect_view,
+            planar_reflect_depth,
+            planar_frame_buffer,
+            planar_frame_group,
+            planar_white_tex,
+            planar_white_view,
+            planar_fwd_group,
+            planar_params_buffer,
             textures_uploaded: 0,
             texture_gens: Vec::new(),
             material_data_tex,
@@ -1602,6 +1683,8 @@ impl FrameResources {
             gbuffer_fill_skinned_pipeline: geometry.gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline: geometry.forward_lit_pipeline,
             forward_lit_skinned_pipeline: geometry.forward_lit_skinned_pipeline,
+            planar_lit_pipeline: geometry.planar_lit_pipeline,
+            planar_lit_skinned_pipeline: geometry.planar_lit_skinned_pipeline,
             debug_override_pipeline: geometry.debug_override_pipeline,
             debug_override_skinned_pipeline: geometry.debug_override_skinned_pipeline,
             debug_wireframe_pipeline: geometry.debug_wireframe_pipeline,
@@ -2128,6 +2211,49 @@ impl FrameResources {
             &material_data_tex_view,
             &material_sampler_clamp,
         );
+        // Planar reflections (Etap 5): zerkalnyj frame-uniform i gruppa
+        // (tot zhe nabor, chto u frame group; buffer zerkalnyj).
+        let planar_frame_buffer =
+            uniform_buffer(device, "planar frame uniform", FRAME_UNIFORM_SIZE);
+
+        let planar_frame_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("planar frame group"),
+            layout: &bgl_frame,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: planar_frame_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: lights_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: cluster_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&material_tex_view),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(&material_sampler),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: post_params_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&material_data_tex_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(&material_sampler_clamp),
+                },
+            ],
+        });
         let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group compute"),
             layout: &bgl_frame_compute,
@@ -2309,6 +2435,8 @@ impl FrameResources {
             mapped_at_creation: false,
         });
         FrameBuffers {
+            planar_frame_group,
+            planar_frame_buffer,
             frame_buffer,
             lights_buffer,
             post_params_buffer,

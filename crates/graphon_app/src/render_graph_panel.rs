@@ -974,6 +974,11 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "shadow_csm" | "shadow_taa" => flag(ui, &mut world.shadows_enabled, "Тени"),
         "ssr" => flag(ui, &mut world.ssr_enabled, "SSR"),
         "env_spec" => flag(ui, &mut world.env_spec_enabled, "IBL неба"),
+        "planar_reflection" => {
+            flag(ui, &mut world.planar_reflections_enabled, "Planar");
+            ui.label("Y:");
+            ui.add(egui::DragValue::new(&mut world.planar_plane_y).speed(0.1));
+        }
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
         "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
         "taa" => flag(ui, &mut world.taa_enabled, "TAA"),
@@ -1384,6 +1389,38 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("IBL неба")),
             "строка env_spec без чекбокса: {texts:?}"
+        );
+    }
+
+    /// Строка тоггла planar_reflection в панели (egui-layout-guard):
+    /// чекбокс «Planar» и драг высоты плоскости обязаны быть в кадре
+    /// (гейт кадра — snapshot.planar, таргет зеркала — пасс planar_reflection).
+    #[test]
+    fn planar_pass_toggles_row_renders() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.planar_reflections_enabled = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "planar_reflection");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Planar")),
+            "строка planar_reflection без чекбокса: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains('Y')),
+            "строка planar_reflection без драга высоты (Y): {texts:?}"
         );
     }
 }

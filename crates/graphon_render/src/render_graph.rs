@@ -188,6 +188,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "sao" => ("SAO (второй AO)", PassCategory::Occlusion),
         "shadow_taa" => ("Мягкие тени + TAA", PassCategory::Shadows),
         "env_spec" => ("IBL: бейк отражений неба", PassCategory::Lighting),
+        "planar_reflection" => ("Planar: зеркало воды", PassCategory::Reflection),
         "deferred_light" => ("Освещение", PassCategory::Lighting),
         "indirect_apply" => ("Непрямое (webray)", PassCategory::Indirect),
         "sky_bake" => ("Небо: бейк графа", PassCategory::Lighting),
@@ -263,6 +264,13 @@ fn build_topology() -> Topology {
             title: "Бейк неба (equirect)",
             format: "RGBA16F",
             size_hint: "2048×1024",
+            internal: true,
+        },
+        ResourceNode {
+            id: "planar_reflect",
+            title: "Planar-отражение (зеркальный кадр)",
+            format: "RGBA16F",
+            size_hint: "960×540",
             internal: true,
         },
         ResourceNode {
@@ -700,6 +708,11 @@ fn build_topology() -> Topology {
         "env_spec",
         EdgeKind::SameFrame,
     );
+    // Planar reflections (Этап 5): зеркальный рендер. Списки куллинга
+    // главной камеры (приближение v1 — см. passes/planar.rs), таргет —
+    // собственный, шейдинг воды читает его же (deferred_light).
+    r(&mut topo, "planar_reflection", "cull_list", EdgeKind::SameFrame);
+    w(&mut topo, "planar_reflection", "planar_reflect");
     // deferred_light: Load аддитивного света поверх emissive — и запись, и чтение.
     w(&mut topo, "deferred_light", "light_buffer");
     r(

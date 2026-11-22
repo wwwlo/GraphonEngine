@@ -142,6 +142,11 @@ impl Renderer {
         let mut targets: Vec<(String, wgpu::Texture)> = vec![
             ("gbuffer1".into(), self.resources.rt.gbuffer1_tex.clone()),
             ("gbuffer0".into(), self.resources.rt.gbuffer0_tex.clone()),
+            // Planar reflections (Этап 5): зеркальный кадр воды.
+            (
+                "planar_reflect".into(),
+                self.resources.planar_reflect_tex.clone(),
+            ),
         ];
         for label in ["light buffer", "velocity", "ssao", "shadow vis", "taa a", "taa b", "gbuffer2", "depth"] {
             if let Some((tex, _, _)) = self.readback_source(label) {
@@ -659,6 +664,7 @@ impl Renderer {
             fog_enabled: false,
             ssr_enabled: false,
             env_spec_enabled: false,
+            planar: Default::default(),
             cas_enabled: false,
             shadow_taa_enabled: false,
             shadows: crate::snapshot::ShadowSettings::default(),

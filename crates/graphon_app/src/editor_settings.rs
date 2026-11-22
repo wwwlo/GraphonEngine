@@ -375,6 +375,10 @@ pub struct RenderPrefs {
     pub ssr_enabled: bool,
     #[serde(default = "default_true")]
     pub env_spec_enabled: bool,
+    #[serde(default)]
+    pub planar_reflections_enabled: bool,
+    #[serde(default)]
+    pub planar_plane_y: f32,
     #[serde(default = "default_true")]
     pub cas_enabled: bool,
     #[serde(default = "default_true")]
@@ -511,6 +515,8 @@ impl Default for RenderPrefs {
             glass_enabled: true,
             ssr_enabled: true,
             env_spec_enabled: true,
+            planar_reflections_enabled: false,
+            planar_plane_y: 0.0,
             cas_enabled: true,
             shadow_taa_enabled: true,
             bloom_enabled: true,

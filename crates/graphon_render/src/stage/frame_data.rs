@@ -212,6 +212,15 @@ pub fn default_stages() -> Vec<Stage> {
             name: "env_spec",
             run: crate::passes::env_spec::run,
         },
+        // Planar reflections (Этап 5): зеркальный рендер для воды.
+        // До deferred_light — surface-графы воды шейдятся в свет-пассе
+        // и читают готовый таргет нодой «Планарное отражение». К этому
+        // моменту готовы: cull-списки, атлас солнца (shadow_csm раньше),
+        // frame-группа зеркала (prepare).
+        Stage {
+            name: "planar_reflection",
+            run: crate::passes::planar::run,
+        },
         Stage {
             name: "deferred_light",
             run: crate::passes::light::run,
@@ -432,6 +441,10 @@ pub(crate) fn build_frame_uniform(
     forward_mask_debug: bool,
     manual_srgb: bool,
     photo: bool,
+    // Planar reflections (Этап 5): Some((зеркальная камера, plane_y)) —
+    // сборка uniform для зеркального рендера: флаги post/теней/GI/AO
+    // гасятся (один отскок, без накоплений), output.zw = (plane_y, 1).
+    mirror: Option<(&crate::snapshot::CameraSnapshot, f32)>,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize);
     pub(crate) fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -441,7 +454,7 @@ pub(crate) fn build_frame_uniform(
         u.extend_from_slice(&[x, y, z, w]);
     }
 
-    let cam = &snapshot.camera;
+    let cam = mirror.map(|(c, _)| c).unwrap_or(&snapshot.camera);
     mat(&mut u, view_proj);
     mat(&mut u, inv_view_proj);
     mat(&mut u, &cam.view);
@@ -532,7 +545,9 @@ pub(crate) fn build_frame_uniform(
     // поэтому значение переиспользуется без ветвления (frustum_origin_view,
     // fog_scatter). Флаг ортопроекции — gi_accum.w (см. ниже).
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
-    let fog_density = if snapshot.fog_enabled {
+    // Зеркальный кадр (planar): без тумана — буфер отражения pre-fog.
+    let planar = mirror.is_some();
+    let fog_density = if snapshot.fog_enabled && !planar {
         snapshot.fog.density
     } else {
         0.0
@@ -549,8 +564,9 @@ pub(crate) fn build_frame_uniform(
     // При масштабе < 1 шарпит RCAS после EASU — CAS в ноль.
     let native = internal_size.0 >= output_size.0;
     let cas_strength = if cas_enabled && native { 0.6 } else { 0.0 };
-    let ssr_on = if snapshot.ssr_enabled { 1.0 } else { 0.0 };
-    let gi_on = if snapshot.gi_enabled { 1.0 } else { 0.0 };
+    // Зеркалу SSR/GI не нужны (один отскок, свой буфер без цепочки).
+    let ssr_on = if snapshot.ssr_enabled && !planar { 1.0 } else { 0.0 };
+    let gi_on = if snapshot.gi_enabled && !planar { 1.0 } else { 0.0 };
     let rcas = if cas_enabled && !native {
         RCAS_SHARPNESS
     } else {
@@ -561,7 +577,9 @@ pub(crate) fn build_frame_uniform(
     // y = номер кадра (сид RNG path tracer'а), z = reset накопления PT,
     // w = флаг пространственного денойза (читают cs_filter — identity при 0 —
     // и ветки композита/indirect_apply в этапе B).
-    let shadow_strength = if snapshot.shadows_enabled { 1.0 } else { 0.0 };
+    // Зеркалу накопленная видимость теней главной камеры недоступна —
+    // солнце в отражении без теней (полный свет).
+    let shadow_strength = if snapshot.shadows_enabled && !planar { 1.0 } else { 0.0 };
     // Выключенное накопление кадров (pt_accum_enabled) форсит reset каждый
     // кадр: обе ветки resolve (pathtrace.wgsl 645/795) дают sum = cur, count
     // = 1 — pt_display всегда свежий 1-spp.
@@ -624,7 +642,7 @@ pub(crate) fn build_frame_uniform(
     let ortho = if cam.proj.w_axis.w != 0.0 { 1.0 } else { 0.0 };
     v4(
         &mut u,
-        if snapshot.gi_accum_enabled && snapshot.gi_enabled {
+        if snapshot.gi_accum_enabled && snapshot.gi_enabled && !planar {
             1.0
         } else {
             0.0
@@ -654,7 +672,7 @@ pub(crate) fn build_frame_uniform(
     // радиус/степень зажимаются снизу: нулевые дают NaN в falloff/pow.
     v4(
         &mut u,
-        if snapshot.ssao.enabled { 1.0 } else { 0.0 },
+        if snapshot.ssao.enabled && !planar { 1.0 } else { 0.0 },
         snapshot.ssao.radius.max(0.01),
         snapshot.ssao.intensity.max(0.0),
         snapshot.ssao.power.max(0.1),
@@ -663,7 +681,7 @@ pub(crate) fn build_frame_uniform(
     // выход fs_main (rt.sao = 1); радиус зажат снизу: ноль даёт NaN в rsqrt.
     v4(
         &mut u,
-        if snapshot.sao.enabled { 1.0 } else { 0.0 },
+        if snapshot.sao.enabled && !planar { 1.0 } else { 0.0 },
         snapshot.sao.radius.max(0.01),
         snapshot.sao.bias.max(0.0),
         snapshot.sao.intensity.max(0.0),
@@ -730,13 +748,14 @@ pub(crate) fn build_frame_uniform(
     // не-sRGB (10-битный Rgb10a2Unorm; encode в fs_blit/fs_rcas), 0 у sRGB8
     // (аппаратный sRGB-view кодирует при записи). y = кадр фототеста:
     // финальный блит пропускает бленд egui-оверлея — фото без панелей.
-    // zw — резерв.
+    // z = высота плоскости planar-отражения, w = флаг зеркального кадра
+    // (mesh_forward отсекает фрагменты ниже плоскости; main-кадр держит 0).
     v4(
         &mut u,
         if manual_srgb { 1.0 } else { 0.0 },
         if photo { 1.0 } else { 0.0 },
-        0.0,
-        0.0,
+        mirror.map(|(_, h)| h).unwrap_or(0.0),
+        if planar { 1.0 } else { 0.0 },
     );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
@@ -1571,3 +1590,117 @@ pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_h
     clusters
 }
 
+
+/// Planar reflections (Этап 5): зеркальная камера о горизонтальную
+/// плоскость y = plane_h. Мировая матрица камеры отражается слева:
+/// W' = R·W (R = отражение о плоскости) — позиция (x, 2h−y, z), базис
+/// зеркален. W' несобственный (det < 0) — обмотка треугольников
+/// переворачивается, поэтому проход отражения рисует пайплайнами с
+/// перевёрнутым cull (два варианта пайплайна forward — дёшево).
+/// view' = W'⁻¹ = view·R даёт точную проективную тождественность:
+/// mirror_vp·(R·p) == main_vp·p — нода воды проецирует мировую точку
+/// зеркальным VP без ручных флипов uv. Проекция пересобирается под
+/// фиксированный аспект таргета отражения (FOV по Y из главной).
+/// Зеркалу не нужны TAA-истории: prev_view_proj = view_proj.
+pub(crate) fn mirror_camera(
+    cam: &crate::snapshot::CameraSnapshot,
+    plane_h: f32,
+    aspect: f32,
+) -> crate::snapshot::CameraSnapshot {
+    let r = Mat4::from_translation(glam::vec3(0.0, plane_h, 0.0))
+        * Mat4::from_scale(glam::vec3(1.0, -1.0, 1.0))
+        * Mat4::from_translation(glam::vec3(0.0, -plane_h, 0.0));
+    let view = cam.view * r;
+    let inv_view = r * cam.inv_view;
+    // fov по Y из главной проекции: m[1][1] = 1/tan(fov/2).
+    let fov_y = 2.0 * (1.0 / cam.proj.to_cols_array()[5]).atan();
+    let proj = Mat4::perspective_infinite_reverse_rh(fov_y, aspect, cam.near.max(0.01));
+    let view_proj = proj * view;
+    crate::snapshot::CameraSnapshot {
+        position: r.transform_point3(cam.position),
+        view,
+        inv_view,
+        proj,
+        view_proj,
+        inv_view_proj: view_proj.inverse(),
+        near: cam.near,
+        far: cam.far,
+    }
+}
+
+#[cfg(test)]
+mod planar_tests {
+    use super::*;
+
+    fn test_cam() -> crate::snapshot::CameraSnapshot {
+        let pos = glam::vec3(2.0, 5.0, 3.0);
+        let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 0.0), glam::Vec3::Y);
+        let proj = Mat4::perspective_infinite_reverse_rh(1.1, 16.0 / 9.0, 0.1);
+        let view_proj = proj * view;
+        crate::snapshot::CameraSnapshot {
+            position: pos,
+            inv_view: view.inverse(),
+            view,
+            proj,
+            view_proj,
+            inv_view_proj: view_proj.inverse(),
+            near: 0.1,
+            far: 500.0,
+        }
+    }
+
+    #[test]
+    fn mirror_camera_reflects_position_about_plane() {
+        let m = mirror_camera(&test_cam(), 1.0, 16.0 / 9.0);
+        assert!((m.position.y - (2.0 * 1.0 - 5.0)).abs() < 1e-5);
+        assert!((m.position.x - 2.0).abs() < 1e-5);
+        assert!((m.position.z - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn mirror_camera_planar_identity() {
+        // Планарная тождественность: точка и её отражение о плоскость
+        // проецируются в ОДНУ uv у главной и зеркальной камер — так нода
+        // воды получает цвет поверхностной точки из зеркального кадра.
+        let cam = test_cam();
+        let h = 1.0;
+        let m = mirror_camera(&cam, h, 16.0 / 9.0);
+        let p = glam::vec4(4.0, 2.7, -2.0, 1.0);
+        let p_reflected = glam::vec4(p.x, 2.0 * h - p.y, p.z, 1.0);
+        let uv = |vp: &Mat4, q: glam::Vec4| {
+            let c = *vp * q;
+            glam::vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5)
+        };
+        let a = uv(&cam.view_proj, p);
+        let b = uv(&m.view_proj, p_reflected);
+        let ca = cam.view_proj * p;
+        let cb = m.view_proj * p_reflected;
+        eprintln!("main ndc=({},{}) w={}", ca.x / ca.w, ca.y / ca.w, ca.w);
+        eprintln!("mirror ndc=({},{}) w={}", cb.x / cb.w, cb.y / cb.w, cb.w);
+        assert!((a - b).length() < 1e-3, "uv {a:?} vs {b:?}");
+        // Точка на плоскости у зеркала в поле зрения (w > 0) — край воды
+        // виден зеркалу без разрыва.
+        let on_plane = m.view_proj * glam::vec4(4.0, h, -2.0, 1.0);
+        assert!(on_plane.w > 0.0);
+    }
+
+    #[test]
+    fn mirror_camera_flips_handedness() {
+        // W' = R·W несобственная: det меняет знак — обмотка треугольников
+        // переворачивается, проход отражения рисует пайплайнами с
+        // перевёрнутым cull_mode (зафиксировано в passes/planar.rs).
+        let cam = test_cam();
+        let m = mirror_camera(&cam, 0.0, 16.0 / 9.0);
+        let d0 = cam.view.determinant().signum();
+        let d1 = m.view.determinant().signum();
+        assert_ne!(d0, d1);
+    }
+
+    #[test]
+    fn mirror_camera_symmetric_distance() {
+        // Позиция симметрична о плоскость: y' = 2h − y.
+        let cam = test_cam();
+        let m = mirror_camera(&cam, 2.0, 16.0 / 9.0);
+        assert!((m.position.y + cam.position.y - 4.0).abs() < 1e-5);
+    }
+}

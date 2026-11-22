@@ -750,6 +750,17 @@ fn generate_fragment(
             })
         })
     });
+    // Planar reflections (Этап 5): нода «Планарное отражение» — в графе или
+    // в .gsf-функциях графа.
+    let has_planar = graph.nodes.iter().any(|n| {
+        matches!(n.kind, SgNodeKind::PlanarReflection)
+    }) || plan.order.iter().any(|(_, uid, path)| {
+        fns.resolve_fn(*uid, path).is_some_and(|fg| {
+            fg.nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::PlanarReflection))
+        })
+    });
     // Пресеты сэмплеров (g1b11..): декларации только задействованных —
     // поиск имени в итоговом WGSL (блок + тела функций). Неиспользуемые
     // биндинги layout'а декларировать не требуется (wgpu сверяет только
@@ -766,7 +777,7 @@ fn generate_fragment(
             )
         })
         .collect();
-    if has_shadow || has_env || !fn_defs.is_empty() || !preset_decls.is_empty() {
+    if has_shadow || has_env || has_planar || !fn_defs.is_empty() || !preset_decls.is_empty() {
         let at = out
             .rfind("\n#import")
             .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
@@ -786,6 +797,9 @@ fn generate_fragment(
         }
         if has_env {
             insert.push_str(&rebind(SG_ENV_DECLS));
+        }
+        if has_planar {
+            insert.push_str(&rebind(SG_PLANAR_DECLS));
         }
         insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);
@@ -1207,6 +1221,13 @@ fn emit_body<'g>(
             // Проба экрана (SG52): много-стейтментная эмиссия — uv-let до
             // color-let (цвет сэмплирует по uv, марш один на ноду).
             lines.extend(ctx.screen_probe_lines(id, "    ")?);
+        } else if matches!(node.kind, SgNodeKind::PlanarReflection) {
+            // Планарное отражение (Этап 5): много-стейтментная эмиссия —
+            // проекция мировой позиции пикселя зеркальным VP (планарная
+            // тождественность mirror_vp·(R·p) == main_vp·p — флипов uv
+            // нет), выборка зеркального кадра. Выключенный пасс/uv вне
+            // [0,1]/w ≤ 0 — чёрный (select, без ветвлений).
+            lines.extend(ctx.planar_lines(id, "    ")?);
         } else {
             let node = ctx.node(id);
             for out_port in 0..node.kind.outputs().len() {
@@ -3828,6 +3849,31 @@ impl<'g> Codegen<'g> {
         }
         Ok(s.lines().map(|l| format!("{indent}{l}")).collect())
     }
+    /// Эмиссия ноды «Планарное отражение» (Этап 5 плана отражений): цвет
+    /// зеркального кадра воды в точке поверхности. Проекция in.world
+    /// зеркальным VP из PlanarParams; guard объединяет выключенный пасс,
+    /// точку позади зеркала (w ≤ 0) и uv вне [0,1]. Сэмплер — общий
+    /// material_sampler; select вместо ветвления (dpdx-контракт скоупа).
+    fn planar_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
+        if !matches!(self.node(id).kind, SgNodeKind::PlanarReflection) {
+            unreachable!("planar_lines: узел не PlanarReflection");
+        }
+        Ok(vec![
+            format!(
+                "{indent}let sg{id}_p = planar_params.view_proj * vec4f(in.world, 1.0);"
+            ),
+            format!(
+                "{indent}let sg{id}_uv = sg{id}_p.xy / sg{id}_p.w * vec2f(0.5) + vec2f(0.5);"
+            ),
+            format!(
+                "{indent}let sg{id}_ok = planar_params.enabled > 0.5 && sg{id}_p.w > 0.0 && all(sg{id}_uv >= vec2f(0.0)) && all(sg{id}_uv <= vec2f(1.0));"
+            ),
+            format!(
+                "{indent}let sg{id}_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg{id}_uv, 0.0).rgb, sg{id}_ok);"
+            ),
+        ])
+    }
+
     /// Эмиссия пробы экрана (SG52): два let'а — uv (марш по глубине) и
     /// color (сэмпл кадра по uv, промах — miss_radiance). Луч строится из
     /// поданной нормали (волны) поверх скоупа fs_glass: unit_rd/p_view —

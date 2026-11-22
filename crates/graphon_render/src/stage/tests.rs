@@ -87,6 +87,7 @@ mod pt_scene_tests {
             fog_enabled: false,
             ssr_enabled: true,
             env_spec_enabled: true,
+            planar: Default::default(),
             cas_enabled: true,
             shadow_taa_enabled: true,
             shadows: crate::snapshot::ShadowSettings::default(),
@@ -635,6 +636,7 @@ mod pt_scene_tests {
                 false,
                 false,
                 false,
+                None,
             )
         };
         // pt_temporal — последний vec4 (после shadows): 196..200 флоаты;
@@ -702,6 +704,7 @@ mod pt_scene_tests {
                 false,
                 false,
                 false,
+                None,
             )
         };
         // Смещение gi_accum: pt_temporal (196) + sky (200) → 204.
@@ -762,6 +765,7 @@ mod pt_scene_tests {
                 false,
                 false,
                 false,
+                None,
             )
         };
         // Смещение gtao: gi_accum (204) + shadow_params (208) → 212.
@@ -825,6 +829,7 @@ mod pt_scene_tests {
                 false,
                 false,
                 false,
+                None,
             );
             assert_eq!(
                 u[params_y] as u32,

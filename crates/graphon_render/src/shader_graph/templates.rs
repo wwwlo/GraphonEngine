@@ -110,6 +110,27 @@ pub const SG_ENV_DECLS: &str = concat!(
     "}\n\n",
 );
 
+/// Декларации planar-отражения (Этап 5 плана отражений): инжектятся в
+/// surface-вариант, когда граф использует ноду «Планарное отражение».
+/// PlanarParams (g1b4) пишет prepare зеркальным VP + плоскостью;
+/// planar_reflect_tex (g1b5) — таргет зеркального кадра (960×540 RGBA16F).
+/// Биндит geometry-sg группа (bgl_geometry_sg); дефолтный gbuffer-пайплайн
+/// (bgl_geometry) их не содержит — нода surface_only. Сэмплер —
+/// общий material_sampler (g0b4). Вставляется ПОСЛЕ последнего `#import`
+/// (как SG_ENV_DECLS).
+pub const SG_PLANAR_DECLS: &str = concat!(
+    "\n// Planar-отражение (план отражений, Этап 5): только для графов с нодой.\n",
+    "struct PlanarParams {\n",
+    "    view_proj: mat4x4f,\n",
+    "    plane_y: f32,\n",
+    "    enabled: f32,\n",
+    "    inv_res_x: f32,\n",
+    "    inv_res_y: f32,\n",
+    "}\n\n",
+    "@group(1) @binding(4) var<uniform> planar_params: PlanarParams;\n",
+    "@group(1) @binding(5) var planar_reflect_tex: texture_2d<f32>;\n\n",
+);
+
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
 /// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
 pub const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");

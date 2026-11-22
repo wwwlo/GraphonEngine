@@ -194,6 +194,213 @@ pub(crate) fn match_probe_let(
     }))
 }
 
+/// Лhs промежуточной строки планар-эмиссии (Этап 5): `sg{id}_{p|uv|ok}`.
+/// Финальная строка (`sgN_0`) — обычная sg-ссылка, здесь не участвует.
+/// Нужен parse_block'у: такие lhs не финалы и не sg-ссылки.
+pub(crate) fn planar_prelude_lhs(lhs: &str) -> bool {
+    let Some(rest) = lhs.strip_prefix("sg") else {
+        return false;
+    };
+    let id_s = ["_p", "_uv", "_ok"]
+        .iter()
+        .find_map(|s| rest.strip_suffix(s));
+    matches!(id_s, Some(d) if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Матчер ноды «Планарное отражение» (Этап 5 плана отражений) —
+/// вызывается из parse_let ДО parse_sg_ref: промежуточные let'ы эмиссии
+/// (`sgN_p`, `sgN_uv`, `sgN_ok`) не являются sg-ссылками, а финальная
+/// `sgN_0 = select(...)` распалась бы на бином/сэмпл/вызовы. Форма строк
+/// фиксирована кодогеном (codegen::planar_lines):
+///   p:   `let sgN_p = planar_params.view_proj * vec4f(in.world, 1.0);`
+///   uv:  `let sgN_uv = sgN_p.xy / sgN_p.w * vec2f(0.5) + vec2f(0.5);`
+///   ok:  `let sgN_ok = planar_params.enabled > 0.5 && sgN_p.w > 0.0 &&
+///         all(sgN_uv >= vec2f(0.0)) && all(sgN_uv <= vec2f(1.0));`
+///   out: `let sgN_0 = select(vec3f(0.0),
+///         textureSampleLevel(planar_reflect_tex, material_sampler,
+///         sgN_uv, 0.0).rgb, sgN_ok);`
+/// Строки идут подряд; на out-строке нода встаёт в граф. Возвращает
+/// Ok(false), если lhs не из эмиссии (диспетчер идёт дальше).
+pub(crate) fn match_planar_let(
+    im: &mut BlockParse,
+    lhs: &str,
+    r: &Rhs,
+) -> Result<bool, SgImportError> {
+    let Some(rest) = lhs.strip_prefix("sg") else {
+        return Ok(false);
+    };
+    // Суффикс = стадия прелюдии; «_0» — финальная строка (нода).
+    let (id_s, stage) = if let Some(d) = rest.strip_suffix("_p") {
+        (d, 0u8)
+    } else if let Some(d) = rest.strip_suffix("_uv") {
+        (d, 1u8)
+    } else if let Some(d) = rest.strip_suffix("_ok") {
+        (d, 2u8)
+    } else if let Some(d) = rest.strip_suffix("_0") {
+        (d, 3u8)
+    } else {
+        return Ok(false);
+    };
+    if id_s.is_empty() || !id_s.chars().all(|c| c.is_ascii_digit()) {
+        return Ok(false);
+    }
+    let id: u64 = id_s.parse().unwrap();
+    let expected = if stage == 3 {
+        // Финал без прелюдии — чужой sgN_0, не наш случай.
+        match im.pending_planar.get(&id) {
+            Some(s) if *s == 3 => 3,
+            _ => return Ok(false),
+        }
+    } else {
+        // Прелюдия идёт подряд (p → uv → ok); повтор той же стадии —
+        // битая эмиссия, сверка формы ниже даст ошибку с текстом.
+        stage
+    };
+    if let Err(why) = match expected {
+        0 => planar_shape_p(r).then_some(()).ok_or_else(|| "форма p".to_string()),
+        1 => planar_shape_uv(id, r)
+            .then_some(())
+            .ok_or_else(|| "форма uv".to_string()),
+        2 => planar_shape_ok(id, r),
+        _ => planar_shape_final(id, r)
+            .then_some(())
+            .ok_or_else(|| "форма select".to_string()),
+    } {
+        return im.err(format!(
+            "планар-эмиссия: «{lhs} = {}» не совпала с формой стадии {expected}: {why}",
+            r.render()
+        ));
+    }
+    if expected == 3 {
+        im.pending_planar.remove(&id);
+        im.outs.insert((id, 0), (false, 3));
+        im.nodes.push((id, SgNodeKind::PlanarReflection, Vec::new()));
+    } else {
+        im.pending_planar.insert(id, expected + 1);
+    }
+    Ok(true)
+}
+
+fn raw_is(r: &Rhs, path: &str) -> bool {
+    flatten_raw(r).as_deref() == Some(path)
+}
+
+/// p: `planar_params.view_proj * vec4f(in.world, 1.0)`.
+fn planar_shape_p(r: &Rhs) -> bool {
+    let Rhs::Bin(op, l, rr) = r else {
+        return false;
+    };
+    op == "*"
+        && raw_is(l, "planar_params.view_proj")
+        && matches!(&**rr, Rhs::Ctor(name, args) if name == "vec4f"
+            && args.len() == 2
+            && raw_is(&args[0], "in.world")
+            && args[1].render() == "1.0")
+}
+
+/// uv: `sgN_p.xy / sgN_p.w * vec2f(0.5) + vec2f(0.5)`.
+fn planar_shape_uv(id: u64, r: &Rhs) -> bool {
+    let half = |r: &Rhs| {
+        matches!(r, Rhs::Ctor(name, args) if name == "vec2f"
+            && args.len() == 1 && args[0].render() == "0.5")
+    };
+    let Rhs::Bin(op, l, rr) = r else {
+        return false;
+    };
+    if op != "+" || !half(rr) {
+        return false;
+    }
+    let div = format!("sg{id}_p.xy");
+    let div_w = format!("sg{id}_p.w");
+    matches!(&**l, Rhs::Bin(op2, l2, r2) if op2 == "*" && half(r2)
+        && matches!(&**l2, Rhs::Bin(op3, l3, r3) if op3 == "/"
+            && raw_is(l3, &div) && raw_is(r3, &div_w)))
+}
+
+/// ok: `planar_params.enabled > 0.5 && sgN_p.w > 0.0 &&
+///     all(sgN_uv >= vec2f(0.0)) && all(sgN_uv <= vec2f(1.0))`.
+fn planar_shape_ok(id: u64, r: &Rhs) -> Result<(), String> {
+    // Цепочка && лево-ассоциативна — собираем условия с конца; хвост —
+    // само первое условие (сравнение, не &&).
+    let mut conds = Vec::new();
+    let mut cur = r;
+    while let Rhs::Bin(op, l, rr) = cur {
+        if op != "&&" {
+            break;
+        }
+        conds.push(&**rr);
+        cur = l;
+    }
+    conds.push(cur);
+    conds.reverse();
+    if conds.len() != 4 {
+        return Err(format!("условий {}, ожидалось 4", conds.len()));
+    }
+    let uv = format!("sg{id}_uv");
+    let p_w = format!("sg{id}_p.w");
+    let cmp_lit = |r: &Rhs, path: &str, op: &str, lit: &str| {
+        matches!(r, Rhs::Bin(o, l, rr) if o == op && raw_is(l, path) && rr.render() == lit)
+    };
+    let all_cmp = |r: &Rhs, path: &str, op: &str, lit: &str| {
+        matches!(r, Rhs::Call(name, args) if name == "all" && args.len() == 1
+            && matches!(&args[0], Rhs::Bin(o, l, rr) if o == op
+                && raw_is(l, path)
+                && matches!(&**rr, Rhs::Ctor(cn, ca) if cn == "vec2f"
+                    && ca.len() == 1 && ca[0].render() == lit)))
+    };
+    let checks: [(bool, &str); 4] = [
+        (cmp_lit(conds[0], "planar_params.enabled", ">", "0.5"), "enabled > 0.5"),
+        (cmp_lit(conds[1], &p_w, ">", "0.0"), "p.w > 0.0"),
+        (all_cmp(conds[2], &uv, ">=", "0.0"), "uv >= 0"),
+        (all_cmp(conds[3], &uv, "<=", "1.0"), "uv <= 1"),
+    ];
+    for (ok, what) in checks {
+        if !ok {
+            return Err(format!(
+                "условие «{what}»: фактически {}",
+                conds[checks.iter().position(|(b, _)| !b).unwrap_or(0)].render()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// out: `select(vec3f(0.0), textureSampleLevel(planar_reflect_tex,
+/// material_sampler, sgN_uv, 0.0).rgb, sgN_ok)`.
+fn planar_shape_final(id: u64, r: &Rhs) -> bool {
+    let Rhs::Call(name, args) = r else {
+        return false;
+    };
+    if name != "select" || args.len() != 3 {
+        return false;
+    }
+    if !matches!(&args[0], Rhs::Ctor(name, a) if name == "vec3f"
+        && a.len() == 1 && a[0].render() == "0.0")
+    {
+        return false;
+    }
+    let Rhs::Comp(sample, comp) = &args[1] else {
+        return false;
+    };
+    if comp != "rgb" {
+        return false;
+    }
+    let Rhs::Call(sn, sa) = &**sample else {
+        return false;
+    };
+    let uv = format!("sg{id}_uv");
+    if sn != "textureSampleLevel"
+        || sa.len() != 4
+        || !raw_is(&sa[0], "planar_reflect_tex")
+        || !raw_is(&sa[1], "material_sampler")
+        || !raw_is(&sa[2], &uv)
+        || sa[3].render() != "0.0"
+    {
+        return false;
+    }
+    raw_is(&args[2], &format!("sg{id}_ok"))
+}
+
 pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
     let Rhs::Call(name, args) = r else {
         return Ok(None);

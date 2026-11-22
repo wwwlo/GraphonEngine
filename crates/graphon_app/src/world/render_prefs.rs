@@ -18,6 +18,8 @@ impl World {
             glass_enabled: self.glass_enabled,
             ssr_enabled: self.ssr_enabled,
             env_spec_enabled: self.env_spec_enabled,
+            planar_reflections_enabled: self.planar_reflections_enabled,
+            planar_plane_y: self.planar_plane_y,
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,
             bloom_enabled: self.bloom_enabled,
@@ -57,6 +59,8 @@ impl World {
         self.glass_enabled = prefs.glass_enabled;
         self.ssr_enabled = prefs.ssr_enabled;
         self.env_spec_enabled = prefs.env_spec_enabled;
+        self.planar_reflections_enabled = prefs.planar_reflections_enabled;
+        self.planar_plane_y = prefs.planar_plane_y;
         self.cas_enabled = prefs.cas_enabled;
         self.shadow_taa_enabled = prefs.shadow_taa_enabled;
         self.bloom_enabled = prefs.bloom_enabled;

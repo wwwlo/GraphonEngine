@@ -243,6 +243,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::ViewDirection
         | SgNodeKind::BitangentWorld
         | SgNodeKind::ScreenProbe { .. }
+        | SgNodeKind::PlanarReflection
         | SgNodeKind::Time
         | SgNodeKind::ObjectAlbedo
         | SgNodeKind::ObjectRoughness

@@ -44,6 +44,7 @@ pub mod passes {
     pub mod overdraw;
     pub mod particles;
     pub mod pathtrace;
+    pub mod planar;
     pub mod point_shadow;
     pub mod post;
     pub mod sao;
@@ -132,6 +133,7 @@ mod tests {
                 "sao",
                 "shadow_taa",
                 "env_spec",
+                "planar_reflection",
                 "deferred_light",
                 "indirect_apply",
                 "sky_bake",

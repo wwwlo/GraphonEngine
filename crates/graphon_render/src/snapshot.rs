@@ -755,6 +755,15 @@ fn default_shadow_near_pad() -> f32 {
     DEFAULT_SHADOW_NEAR_PAD
 }
 
+/// Planar reflections (план отражений Этап 5): горизонтальная зеркальная
+/// плоскость (вода), одна на кадр. enabled — флаг узла «Мир»; plane_y —
+/// высота плоскости (мировой Y).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlanarSnapshot {
+    pub enabled: bool,
+    pub plane_y: f32,
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -831,6 +840,8 @@ pub struct RenderSnapshot {
     /// префильтрованной кубмапы + BRDF LUT (пасс env_spec), вклад в
     /// ambient — shading.wgsl env_specular. Гейт в кадре — frame.sky.w.
     pub env_spec_enabled: bool,
+    /// Planar reflections (Этап 5): зеркальный рендер для воды.
+    pub planar: PlanarSnapshot,
     /// CAS-шарпенинг включён (фаза 3).
     pub cas_enabled: bool,
     /// Теневой TAA включён (накопитель мягких теней; false — A/B-фототест).

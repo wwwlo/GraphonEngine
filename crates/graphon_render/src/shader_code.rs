@@ -244,6 +244,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 1, Slot::StorageRead),
             (1, 2, Slot::StorageRead),
             (1, 3, params),
+            (1, 4, Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE))),
+            (1, 5, Slot::Tex2d),
             (1, 6, Slot::TexDepth),
             (1, 7, Slot::Sampler),
         ],

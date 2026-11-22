@@ -517,22 +517,40 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         };
         let prefix = &tpl[..b];
         let suffix = &tpl[e + SG_END.len()..];
-        // Инжекты кодогена (порядок как в generate_fragment: SHADOW, ENV, fn;
-        // fn-вставки матчер префикса не покрывает — тот же предел, что и у
-        // функций с тенями). Комбинации × необязательная sg_params-шапка.
+        // Инжекты кодогена (порядок как в generate_fragment: SHADOW, ENV,
+        // PLANAR, fn; fn-вставки матчер префикса не покрывает — тот же
+        // предел, что и у функций с тенями). Комбинации подмножеств ×
+        // необязательная sg_params-шапка.
         let shadowed = insert_after_imports(prefix, SG_SHADOW_DECLS);
         let envd = insert_after_imports(prefix, SG_ENV_DECLS);
+        let planard = insert_after_imports(prefix, SG_PLANAR_DECLS);
         let both = insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}"));
+        let env_planar =
+            insert_after_imports(prefix, &format!("{SG_ENV_DECLS}{SG_PLANAR_DECLS}"));
+        let shadow_planar =
+            insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{SG_PLANAR_DECLS}"));
+        let all3 = insert_after_imports(
+            prefix,
+            &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}{SG_PLANAR_DECLS}"),
+        );
         let decls = sg_params_decls(kind, 1);
         for pre in [
             prefix.to_string(),
             shadowed.clone(),
             envd.clone(),
+            planard.clone(),
             both.clone(),
+            env_planar.clone(),
+            shadow_planar.clone(),
+            all3.clone(),
             format!("{decls}{prefix}"),
             format!("{decls}{shadowed}"),
             format!("{decls}{envd}"),
+            format!("{decls}{planard}"),
             format!("{decls}{both}"),
+            format!("{decls}{env_planar}"),
+            format!("{decls}{shadow_planar}"),
+            format!("{decls}{all3}"),
         ]
         .into_iter()
         {

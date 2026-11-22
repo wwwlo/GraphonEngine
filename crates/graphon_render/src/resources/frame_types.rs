@@ -384,6 +384,9 @@ pub struct FrameResources {
     /// Forward-пасс (forward_lit): shading поверх gi_applied.
     pub forward_lit_pipeline: RenderPipeline,
     pub forward_lit_skinned_pipeline: RenderPipeline,
+    /// Planar reflections (Этап 5): зеркальные пайплайны (cull флипнут).
+    pub planar_lit_pipeline: RenderPipeline,
+    pub planar_lit_skinned_pipeline: RenderPipeline,
     /// Material override (этап 34c): та же геометрия, атрибут в LightBuffer.
     pub debug_override_pipeline: RenderPipeline,
     pub debug_override_skinned_pipeline: RenderPipeline,
@@ -722,6 +725,26 @@ pub struct FrameResources {
     /// Хэш параметров неба последнего бейка (0 — не запечено). Смена —
     /// перебейк в пассе env_spec.
     pub(crate) env_spec_hash: u64,
+    /// Planar reflections (Этап 5): зеркальный кадр. Таргет ФИКСИРОВАННОГО
+    /// размера (PLANAR_REFLECTION_*, не от кадра) — постоянная цена и нет
+    /// пересборок при ресайзе. Цвет RGBA16F + собственная глубина
+    /// (зеркальная, не главная).
+    pub(crate) planar_reflect_tex: Texture,
+    pub(crate) planar_reflect_view: TextureView,
+    pub(crate) planar_reflect_depth: TextureView,
+    /// Второй Frame-uniform зеркальной камеры (тот же bgl_frame) и его
+    /// группа. Содержимое пишется prepare'ем при включённой плоскости.
+    pub(crate) planar_frame_buffer: Buffer,
+    pub(crate) planar_frame_group: BindGroup,
+    /// Световой набор зеркала: ssao/sao/shadow_vis — белая 1×1 заглушка
+    /// (экранные буферы главной камеры зеркалу не принадлежат), солнце
+    /// без теней (frame.shadows.x=0 в зеркальном uniform). Пересобирается
+    /// там же, где light-пары (смена атласа теней).
+    pub(crate) planar_white_tex: Texture,
+    pub(crate) planar_white_view: TextureView,
+    pub(crate) planar_fwd_group: BindGroup,
+    /// PlanarParams (зеркальный VP + плоскость) — читает нода воды.
+    pub(crate) planar_params_buffer: Buffer,
     /// View массива для групп, которые frame_group не разделяет (SG4: пост).
     pub(crate) material_tex_view: TextureView,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
@@ -961,6 +984,9 @@ pub(crate) struct FramePipelines {
     pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
     pub(crate) forward_lit_pipeline: RenderPipeline,
     pub(crate) forward_lit_skinned_pipeline: RenderPipeline,
+    /// Planar reflections (Этап 5): зеркальные пайплайны (cull флипнут).
+    pub(crate) planar_lit_pipeline: RenderPipeline,
+    pub(crate) planar_lit_skinned_pipeline: RenderPipeline,
     pub(crate) debug_override_pipeline: RenderPipeline,
     pub(crate) debug_override_skinned_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,
@@ -1044,6 +1070,10 @@ pub(crate) struct FramePipelines {
 #[derive(Clone)]
 pub(crate) struct FrameBuffers {
     pub(crate) frame_buffer: Buffer,
+    /// Planar reflections (Etap 5): gruppa zerkalnogo kadra (tot zhe
+    /// bgl_frame, zerkalny buffer na b0, ostalnye sloty - obshie).
+    pub(crate) planar_frame_group: BindGroup,
+    pub(crate) planar_frame_buffer: Buffer,
     pub(crate) lights_buffer: Buffer,
     pub(crate) post_params_buffer: Buffer,
     pub(crate) fog_volumes_buffer: Buffer,
@@ -1161,5 +1191,9 @@ pub(crate) struct FrameGroups {
     /// ресайзе (rebuild_post_groups, если LUT уже есть).
     pub(crate) smaa_weights_group: Option<BindGroup>,
     pub(crate) glass_sg_group: BindGroup,
+    /// Planar reflections (Этап 5): световой набор зеркального кадра
+    /// (белые заглушки ssao/sao/shadow_vis). Пересобирается там же, где
+    /// light-пары (смена атласа теней бьёт в point_atlas b8).
+    pub(crate) planar_fwd_group: BindGroup,
 }
 

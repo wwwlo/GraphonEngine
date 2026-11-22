@@ -41,6 +41,8 @@ impl FrameResources {
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
             &self.sg_env_view,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
             &self.sg_preset_samplers,
         );
     }
@@ -138,6 +140,8 @@ impl FrameResources {
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
             &self.sg_env_view,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
             &self.sg_preset_samplers,
         );
         self.shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
@@ -243,6 +247,20 @@ impl FrameResources {
         );
         self.groups.light_a = light_a;
         self.groups.light_b = light_b;
+        // Planar reflections (Этап 5): зеркальный свет-набор биндит
+        // point_atlas (b8) — пересборка вместе со свет-парами.
+        self.planar_fwd_group = Self::build_planar_fwd_group(
+            device,
+            &self.bgl_forward_light,
+            &self.linear_sampler,
+            &self.comparison_sampler,
+            &self.planar_white_view,
+            &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.env_spec_view,
+            &self.brdf_lut_view,
+        );
     }
 
     /// Гарантирует вместимость cull-буфера и слотов теней (библиотека мешей

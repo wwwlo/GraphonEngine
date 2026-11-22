@@ -28,7 +28,7 @@ use std::fmt;
 use crate::shader_graph::{
     self, fmt_f32, sg_params_decls, SgCmp, SgConst, SgEdge, SgFold, SgKind, SgNode, SgNodeKind,
     SgParam, SgParamType, SgParamValue, SgSamplerHint, ShaderGraph, MAX_SG_PARAMS, SG_BEGIN,
-    SG_END, SG_ENV_DECLS, SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
+    SG_END, SG_ENV_DECLS, SG_PLANAR_DECLS, SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
 };
 
 // ─── Ошибки ──────────────────────────────────────────────────────────────

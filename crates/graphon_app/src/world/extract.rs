@@ -838,6 +838,10 @@ impl World {
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,
             env_spec_enabled: self.env_spec_enabled,
+            planar: graphon_render::snapshot::PlanarSnapshot {
+                enabled: self.planar_reflections_enabled,
+                plane_y: self.planar_plane_y,
+            },
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,
             shadows: self.shadows.validated(),

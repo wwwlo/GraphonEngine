@@ -403,6 +403,7 @@ impl Renderer {
             // (10-битный Rgb10a2Unorm).
             !self.resources.target_format.is_srgb(),
             photo,
+            None,
         );
         if self.frame_index == 0 {
             log::info!(
@@ -425,6 +426,69 @@ impl Renderer {
             0,
             frame_uniform_as_bytes(&frame_uniform),
         );
+        // Planar reflections (Этап 5): зеркальный кадр для воды. Те же
+        // солнце/огни/ambient (мир общий), камера отражена о плоскость;
+        // build_frame_uniform с mirror-параметром гасит post/тени/GI/AO
+        // и кладёт плоскость/флаг в output.zw. Таргет фиксированного
+        // размера — aspect его, viewport его.
+        if snapshot.planar.enabled && snapshot.debug_view == crate::debug_view::DebugView::Final {
+            let mcam = super::frame_data::mirror_camera(
+                &snapshot.camera,
+                snapshot.planar.plane_y,
+                crate::resources::PLANAR_REFLECTION_WIDTH as f32
+                    / crate::resources::PLANAR_REFLECTION_HEIGHT as f32,
+            );
+            let size = (
+                crate::resources::PLANAR_REFLECTION_WIDTH,
+                crate::resources::PLANAR_REFLECTION_HEIGHT,
+            );
+            let mirror_uniform = super::frame_data::build_frame_uniform(
+                snapshot,
+                &csm,
+                num_lights,
+                size.0 as f32 / size.1 as f32,
+                &mcam.view_proj,
+                &mcam.inv_view_proj,
+                &mcam.view_proj,
+                1.0,
+                size,
+                size,
+                false,
+                false,
+                0,
+                true,
+                false,
+                false,
+                true,
+                false,
+                false,
+                false,
+                Some((&mcam, snapshot.planar.plane_y)),
+            );
+            queue.write_buffer(
+                &self.resources.planar_frame_buffer,
+                0,
+                frame_uniform_as_bytes(&mirror_uniform),
+            );
+            // PlanarParams: зеркальный VP (нода воды проецирует им) +
+            // плоскость/флаг/обратный размер. 16 + 4 f32.
+            let mut params = [0.0f32; 24];
+            params[..16].copy_from_slice(&mcam.view_proj.to_cols_array());
+            params[16] = snapshot.planar.plane_y;
+            params[17] = 1.0;
+            params[18] = 1.0 / size.0 as f32;
+            params[19] = 1.0 / size.1 as f32;
+            queue.write_buffer(&self.resources.planar_params_buffer, 0, frame_uniform_as_bytes(&params));
+        } else {
+            // ВЫключенный пасс — нода обязана давать чёрный: без записи
+            // буфер держит протухший enabled=1 (последний включённый
+            // кадр) и вода показывала бы замороженное отражение.
+            queue.write_buffer(
+                &self.resources.planar_params_buffer,
+                0,
+                frame_uniform_as_bytes(&[0.0f32; 24]),
+            );
+        }
         // Blue-noise тайл дизера теней (Э2): создался в new без заливки
         // (там нет queue) — первый prepare генерирует и заливает.
         if !self.resources.blue_noise_uploaded {

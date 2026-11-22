@@ -207,6 +207,9 @@ fn main() {
         if std::env::var("GRAPHON_ENV_SPEC").as_deref() == Ok("0") {
             world.env_spec_enabled = false;
         }
+        if std::env::var("GRAPHON_PLANAR").as_deref() == Ok("1") {
+            world.planar_reflections_enabled = true;
+        }
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }

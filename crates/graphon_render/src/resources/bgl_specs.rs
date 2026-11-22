@@ -341,6 +341,29 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Planar reflections (Etap 5): PlanarParams (zerk. VP +
+        // ploskost) i tekstura zerkalnogo kadra - chitaet noda
+        // «Planarnoe otrazhenie» (injektciya SG_PLANAR_DECLS).
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(crate::resources::PLANAR_PARAMS_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
         // Кастомные параметры поверхностей (42a) и материала (42b): блоки
         // по инстансам, индекс — obj (flat из vs). Читают только
         // surface-варианты с соответствующими нодами; остальным биндинг
@@ -792,7 +815,7 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
 pub(super) fn bgl_shadow_sg_geom_entries() -> Vec<BindGroupLayoutEntry> {
     bgl_geometry_sg_entries()
         .into_iter()
-        .filter(|e| e.binding != 6 && e.binding != 7)
+        .filter(|e| e.binding != 6 && e.binding != 7 && e.binding != 4 && e.binding != 5)
         .collect()
 }
 /// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
@@ -2239,7 +2262,7 @@ mod tests {
         ("bgl_frame", 8),
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
-        ("bgl_geometry_sg", 9 + crate::shader_graph::SG_PRESETS.len()),
+        ("bgl_geometry_sg", 11 + crate::shader_graph::SG_PRESETS.len()),
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 7),
         ("bgl_shadow_sg_vp", 12),

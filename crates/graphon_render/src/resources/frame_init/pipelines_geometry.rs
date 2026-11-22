@@ -15,6 +15,10 @@ pub(crate) struct GeometryPipelines {
     /// Forward-пасс (forward_lit): shading во фрагменте поверх gi_applied.
     pub(crate) forward_lit_pipeline: RenderPipeline,
     pub(crate) forward_lit_skinned_pipeline: RenderPipeline,
+    /// Planar reflections (Этап 5): зеркальные варианты forward_lit
+    /// (перевёрнутый cull — зеркальная камера несобственная).
+    pub(crate) planar_lit_pipeline: RenderPipeline,
+    pub(crate) planar_lit_skinned_pipeline: RenderPipeline,
     pub(crate) debug_override_pipeline: RenderPipeline,
     pub(crate) debug_override_skinned_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,
@@ -242,6 +246,76 @@ impl GeometryPipelines {
                 }),
                 primitive: PrimitiveState::default(),
                 depth_stencil: Some(fwd_depth),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        // Planar reflections (Этап 5): зеркальные варианты forward_lit.
+        // Зеркальная камера несобственная (W' = R·W, det < 0) — обмотка
+        // треугольников перевёрнута, cull флипаем. Таргет — Rgba16Float
+        // планарного буфера.
+        let planar_targets = &[Some(ColorTargetState {
+            format: TextureFormat::Rgba16Float,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let planar_primitive = PrimitiveState {
+            cull_mode: Some(wgpu::Face::Front),
+            ..PrimitiveState::default()
+        };
+        let mk_planar_depth = || DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let planar_lit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("planar reflection"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_forward_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_forward_shader,
+                entry_point: Some("fs_forward"),
+                targets: planar_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: planar_primitive,
+            depth_stencil: Some(mk_planar_depth()),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let planar_lit_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("planar reflection skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_forward_shader,
+                    entry_point: Some("vs_mesh_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_forward_shader,
+                    entry_point: Some("fs_forward"),
+                    targets: planar_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: planar_primitive,
+                depth_stencil: Some(mk_planar_depth()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -670,6 +744,8 @@ impl GeometryPipelines {
             gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline,
             forward_lit_skinned_pipeline,
+            planar_lit_pipeline,
+            planar_lit_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,

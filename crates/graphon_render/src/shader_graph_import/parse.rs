@@ -75,6 +75,9 @@ pub(crate) struct BlockParse {
     /// Отложенные пробы экрана (SG52): узел → (режим, выражение луча) —
     /// uv-строка кэширует, color-строка сверяет и завершает ноду.
     pub(crate) pending_probes: BTreeMap<u64, (crate::shader_graph::SgProbeMode, Rhs)>,
+    /// Планарное отражение (Этап 5): id ноды → число принятых строк
+    /// прелюдии (p → 1, uv → 2, ok → 3); нода встаёт на строке sgN_0.
+    pub(crate) pending_planar: BTreeMap<u64, u8>,
     pub(crate) next_local: u64,
     pub(crate) line: usize,
 }
@@ -99,6 +102,7 @@ impl BlockParse {
             named_consts: BTreeMap::new(),
             locals: BTreeMap::new(),
             pending_probes: BTreeMap::new(),
+            pending_planar: BTreeMap::new(),
             next_local: 1,
             line: 0,
         }
@@ -335,7 +339,11 @@ impl BlockParse {
                     return self.err(t.to_string());
                 };
                 // Финальный let (sg_albedo и т.п.) — не sg{id}_{порт}.
-                if parse_sg_ref(lhs).is_none() {
+                // Промежуточные let'ы планар-эмиссии (Этап 5: sgN_p/uv/ok)
+                // тоже не финалы — их забирает parse_let до parse_sg_ref.
+                if parse_sg_ref(lhs).is_none()
+                    && !crate::shader_graph_import::planar_prelude_lhs(lhs)
+                {
                     let want = final_names.get(final_idx).copied().unwrap_or("<лишний>");
                     if lhs != want {
                         return self.err(t.to_string());
@@ -625,6 +633,12 @@ impl BlockParse {
             text: format!("{rhs_src} — {e}"),
         })?;
         let mut rhs = self.resolve_locals(&rhs_raw);
+        // Планарное отражение (Этап 5 плана отражений): 4-строчная эмиссия
+        // ноды; промежуточные let'ы (sgN_p/uv/ok) — не sg-ссылки, матчим
+        // ДО lhs_eff/parse_sg_ref (нода встаёт на финальной строке sgN_0).
+        if crate::shader_graph_import::match_planar_let(self, lhs, &rhs)? {
+            return Ok(());
+        }
         let lhs_eff = if parse_sg_ref(lhs).is_none() {
             let id = self.next_local;
             self.next_local += 1;

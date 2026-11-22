@@ -18,6 +18,11 @@ impl FrameResources {
         brdf_lut: &TextureView,
         blue_noise: &TextureView,
         sg_env: &TextureView,
+        // Planar reflections (Etap 5): belaya 1x1 dlya ssao/sao/shadow_vis
+        // zerkalnogo svetovogo nabora.
+        planar_white: &TextureView,
+        planar_params: &Buffer,
+        planar_reflect: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
     ) -> FrameGroups {
@@ -161,6 +166,8 @@ impl FrameResources {
             &sg_surface_params_buffer,
             &sg_material_params_buffer,
             sg_env,
+            planar_params,
+            planar_reflect,
             &sg_preset_samplers,
         );
         // Группа 1 теневых SG-пайплайнов: geometry_sg БЕЗ теневого атласа
@@ -352,6 +359,22 @@ impl FrameResources {
             &linear_sampler,
             &graph_params_buffer,
         );
+        // Planar reflections (Этап 5): световой набор зеркала — см.
+        // build_planar_fwd_group. Живёт в FrameGroups (не RtGroups):
+        // point_atlas меняется со сменой атласа — пересборка рядом с
+        // geometry_sg (ensure_shadow_atlas).
+        let planar_fwd_group = Self::build_planar_fwd_group(
+            device,
+            &bgl_forward_light,
+            &linear_sampler,
+            &comparison_sampler,
+            planar_white,
+            &point_shadow_atlas_view,
+            &probe_meta_buffer,
+            &probe_sh_buffer,
+            env_spec,
+            brdf_lut,
+        );
         FrameGroups {
             shadow_atlas,
             shadow_atlas_view,
@@ -376,6 +399,7 @@ impl FrameResources {
             smaa_blend_group,
             smaa_weights_group: None,
             glass_sg_group,
+            planar_fwd_group,
         }
     }
 
@@ -1973,6 +1997,9 @@ impl FrameResources {
         surface_params: &Buffer,
         material_params: &Buffer,
         sg_env_view: &TextureView,
+        // Planar reflections (Etap 5): PlanarParams + zerk. tekstura.
+        planar_params: &Buffer,
+        planar_reflect: &TextureView,
         preset_samplers: &[Sampler],
     ) -> BindGroup {
         // Пресеты сэмплеров (SamplerState): 1:1 к shader_graph::SG_PRESETS,
@@ -2027,6 +2054,15 @@ impl FrameResources {
             BindGroupEntry {
                 binding: 8,
                 resource: BindingResource::TextureView(sg_env_view),
+            },
+            // Planar reflections (Etap 5): noda «Planarnoe otrazhenie».
+            BindGroupEntry {
+                binding: 4,
+                resource: planar_params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: BindingResource::TextureView(planar_reflect),
             },
         ];
         for (i, s) in preset_samplers.iter().enumerate() {
@@ -2094,6 +2130,41 @@ impl FrameResources {
                     binding: 6,
                     resource: BindingResource::TextureView(&rt.gi_applied),
                 },
+            ],
+        })
+    }
+
+    /// Planar reflections (Этап 5): световой набор зеркального кадра.
+    /// b6/b7/b12 — белая 1×1 (AO/shadow_vis главной камеры зеркалу
+    /// чужды; солнце в отражении без теней — frame.shadows.x=0 зеркального
+    /// uniform), b13/14 — общие env_spec/BRDF LUT. Пересборка при смене
+    /// атласа теней (point_atlas на b8).
+    pub(crate) fn build_planar_fwd_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        linear: &Sampler,
+        comparison: &Sampler,
+        planar_white: &TextureView,
+        point_atlas: &TextureView,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
+        env_spec: &TextureView,
+        brdf_lut: &TextureView,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("planar fwd light group"),
+            layout,
+            entries: &[
+                BindGroupEntry { binding: 5, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry { binding: 6, resource: BindingResource::TextureView(planar_white) },
+                BindGroupEntry { binding: 7, resource: BindingResource::TextureView(planar_white) },
+                BindGroupEntry { binding: 8, resource: BindingResource::TextureView(point_atlas) },
+                BindGroupEntry { binding: 9, resource: BindingResource::Sampler(comparison) },
+                BindGroupEntry { binding: 10, resource: probe_meta.as_entire_binding() },
+                BindGroupEntry { binding: 11, resource: probe_sh.as_entire_binding() },
+                BindGroupEntry { binding: 12, resource: BindingResource::TextureView(planar_white) },
+                BindGroupEntry { binding: 13, resource: BindingResource::TextureView(env_spec) },
+                BindGroupEntry { binding: 14, resource: BindingResource::TextureView(brdf_lut) },
             ],
         })
     }

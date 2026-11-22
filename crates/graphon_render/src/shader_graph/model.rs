@@ -1821,6 +1821,14 @@ pub enum SgNodeKind {
         mode: SgProbeMode,
     },
 
+    // ── Planar reflections (Etaz 5 plana otrazheniy) ──
+    /// Plavnoe otrazhenie: cvet zerkalnogo kadra vody v tochke poverhnosti.
+    /// Proekciya mirovoy pozicii pikselya zerkalnym VP (planar_vp iz
+    /// PlanarParams, g1b4) + vyborka planar_reflect_tex (g1b5). Vyklon
+    /// planar-passa ili uv za predelami [0,1] - cherny. Tolko surface-
+    /// skop (mesh.wgsl fs: in.world).
+    PlanarReflection,
+
     // ── Градиент (SG26d) ──
     /// Цветовой градиент: до 4 ключей [r, g, b, a, t]; на входе t ∈ [0,1],
     /// на выходе — RGBA кусочно-линейной интерполяции. Ключи инлайнятся

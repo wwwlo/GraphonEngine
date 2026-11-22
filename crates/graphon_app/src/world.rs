@@ -1592,6 +1592,12 @@ pub struct World {
     /// Спекулярный IBL окружения (план отражений, Этап 1): префильтр
     /// кубмапы неба + BRDF LUT, бейк по хэшу параметров неба.
     pub env_spec_enabled: bool,
+    /// Planar reflections (plan otrazheniy, Etap 5): zerkalny render
+    /// dlya vody o gorizontalnuyu ploskost planar_plane_y. Defolt vykl
+    /// (tsena - pochti polovina forward-rendera na kad).
+    pub planar_reflections_enabled: bool,
+    /// Vysota ploskosti planar-otrazheniya (mirovoy Y) - uroven vody.
+    pub planar_plane_y: f32,
     /// CAS-шарпенинг (фаза 3).
     pub cas_enabled: bool,
     /// Теневой TAA: накопление истории мягких теней. Выключение = вес

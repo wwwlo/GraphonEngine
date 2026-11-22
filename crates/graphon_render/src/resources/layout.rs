@@ -174,6 +174,14 @@ pub const ENV_SPEC_SIZE: u32 = 128;
 pub const ENV_SPEC_MIPS: u32 = 8;
 /// Сторона split-sum BRDF LUT (x = n·v, y = rough).
 pub const BRDF_LUT_SIZE: u32 = 64;
+/// Planar reflections (Этап 5): фиксированный размер таргета отражения
+/// (960×540). НЕ от внутреннего размера кадра — постоянная цена прохода
+/// при любом render scale; при росте требований сделать настраиваемым.
+pub const PLANAR_REFLECTION_WIDTH: u32 = 960;
+pub const PLANAR_REFLECTION_HEIGHT: u32 = 540;
+/// PlanarParams: 16×f32 зеркальный view_proj + plane_y/enabled/inv_res —
+/// 80 Б, слот 96. Пишется prepare'ем каждый кадр при включённой плоскости.
+pub const PLANAR_PARAMS_SIZE: u64 = 96;
 /// Байт-смещение страницы параметров (выравнивание динамического offset'а
 /// uniform — 256 Б).
 pub fn sg_params_page_offset(page: usize) -> u32 {

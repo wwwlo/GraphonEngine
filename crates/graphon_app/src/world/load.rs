@@ -518,6 +518,8 @@ impl World {
             fog_enabled: true,
             ssr_enabled: true,
             env_spec_enabled: true,
+            planar_reflections_enabled: false,
+            planar_plane_y: 0.0,
             cas_enabled: true,
             shadow_taa_enabled: true,
             shadows: scene.shadows.validated(),

@@ -367,6 +367,9 @@ impl SgNodeKind {
             SgNodeKind::ScreenProbe {
                 mode: SgProbeMode::Reflect,
             } => "Проба экрана (отражение)",
+            // Планарное отражение (Этап 5 плана отражений): зеркальный кадр
+            // воды — цвет таргета planar-отражения в точке поверхности.
+            SgNodeKind::PlanarReflection => "Планарное отражение (вода)",
             SgNodeKind::Gradient { .. } => "Градиент",
             // Семейство нормалей (SG43).
             SgNodeKind::NormalStrength => "Сила нормали",
@@ -507,6 +510,14 @@ impl SgNodeKind {
             SgNodeKind::ObjectEmissive => "Свечение материала объекта.",
             SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
             SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
+            // Планарное отражение (Этап 5): проекция мировой позиции пикселя
+            // зеркальным VP (плоскость y = planar_plane_y узла «Мир») и
+            // выборка зеркального кадра. Пасс planar_reflection выключен или
+            // uv за пределами [0,1] — чёрный. Только surface-графы.
+            SgNodeKind::PlanarReflection => {
+                "Планарное отражение воды: выборка зеркального кадра в точке \
+                 поверхности. Требует включённого пасса planar (флаг «Мир»)."
+            }
             SgNodeKind::ScreenProbe { .. } => {
                 "Проба экрана со своей нормалью (волны): марш по глубине до попадания; \
                  color — сэмпл кадра (промах — небо/глубина), uv — точка попадания \
@@ -2337,6 +2348,9 @@ impl SgNodeKind {
             SgNodeKind::ViewDirection | SgNodeKind::BitangentWorld => &[SgType::Vec3],
             // Проба экрана (SG52): цвет попадания + UV точки.
             SgNodeKind::ScreenProbe { .. } => &[SgType::Vec3, SgType::Vec2],
+            // Планарное отражение (Этап 5): один выход — цвет зеркального
+            // кадра в точке поверхности.
+            SgNodeKind::PlanarReflection => &[SgType::Vec3],
             SgNodeKind::Gradient { .. } => &[SgType::Vec4],
             // Нормали (SG43): тангенс-нормаль.
             SgNodeKind::NormalStrength
@@ -2445,6 +2459,11 @@ impl SgNodeKind {
                 // Проба экрана (SG52): скоуп fs_glass (screen_probe,
                 // scene_color) — только фрагмент.
                 | SgNodeKind::ScreenProbe { .. }
+                // Планарное отражение (Этап 5): читает in.world и сэмплит
+                // текстуру — только фрагмент, и только surface (скоуп
+                // mesh.wgsl; glass/post/compute шаблоны PlanarParams не
+                // биндят — surface_only ниже).
+                | SgNodeKind::PlanarReflection
                 | SgNodeKind::ObjectAlbedo
                 | SgNodeKind::ObjectRoughness
                 | SgNodeKind::ObjectMetalness
@@ -2550,7 +2569,7 @@ impl SgNodeKind {
         matches!(
             self,
             SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }
-        )
+        ) || matches!(self, SgNodeKind::PlanarReflection)
     }
 
     pub fn free_only(&self) -> bool {
