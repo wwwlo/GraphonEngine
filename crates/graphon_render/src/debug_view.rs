@@ -478,7 +478,7 @@ impl DebugView {
             DebugView::SpecularF0 => "F0 = mix(0.04, albedo, metal)",
             DebugView::WorldPos => "мировые координаты (fract)",
             DebugView::DepthPyramid => "пирамида глубины (мип 3)",
-            DebugView::LightComplexity => "счёт источников света (/8)",
+            DebugView::LightComplexity => "источники с вкладом (jet, /8)",
             DebugView::NormalWorld => "мировые нормали (0.5n+0.5)",
             DebugView::NormalTangent => "касательный базис (производные)",
             DebugView::Texcoord0 => "UV-развёртка (шахматка 8×8)",

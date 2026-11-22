@@ -274,11 +274,22 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let v = clamp(1.0 - linear_depth(d) / frame.misc.y, 0.0, 1.0);
         color = vec3f(v);
     } else if (mode == 26) {
-        // light_complexity (Производительность, этап 34b): сырой счёт
-        // источников (light-пасс пишет count/8; TAA и свет-стадии скипнуты).
-        let dims = textureDimensions(light_raw);
+        // light_complexity (Производительность, этап 34b): счёт источников
+        // с вкладом (light-пасс пишет count/8; TAA и свет-стадии скипнуты).
+        // Счёт — false-color рампой (jet, как overdraw 32/33): 0 = синий,
+        // 4 = жёлтый, ≥8 = красный. Небо не заполнено (стадия sky в gated)
+        // — красим его отдельным тёмным тоном по глубине, чтобы «нет
+        // поверхности» не читалось как «0 огней».
+        let dims = textureDimensions(g_depth);
         let pix = vec2i(in.uv * vec2f(dims));
-        color = vec3f(textureLoad(light_raw, pix, 0).r);
+        let depth = textureLoad(g_depth, pix, 0);
+        if (depth >= 1.0) {
+            color = vec3f(0.10, 0.12, 0.18);
+        } else {
+            let ldims = textureDimensions(light_raw);
+            let lpix = vec2i(in.uv * vec2f(ldims));
+            color = false_color_ramp(textureLoad(light_raw, lpix, 0).r);
+        }
     } else if (mode >= 27 && mode <= 30) {
         // Материал (этап 34c): override-пайплайн gbuffer-пасса записал
         // атрибут режима прямо в LightBuffer — показываем как есть.

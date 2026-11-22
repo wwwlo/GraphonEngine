@@ -22,7 +22,8 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     let pix = vec2i(in.uv * vec2f(dims));
     let depth = textureLoad(g_depth, pix, 0);
     if (depth >= 1.0) {
-        return vec4f(0.0); // небо заполнит стадия sky
+        return vec4f(0.0); // небо заполнит стадия sky (в light_complexity
+                           // её гейтит — небо красит композит по глубине)
     }
 
     let world = world_pos(in.uv, depth);
@@ -46,9 +47,12 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
 
     // light_complexity (этап 34b, mode 26): число источников с вкладом в
-    // пиксель — солнце при n·l>0 и точечные кластера в радиусе при n·l>0.
-    // Шкала /8: 8 огней = белый. Остальные стадии пропущены гейтом в
-    // encode_stages, композит показывает light_buffer напрямую.
+    // пиксель — солнце при n·l>0 и точечные кластера в радиусе при n·l>0 и
+    // попадании в спот-конус (spot_factor — тот же ворот, что в shading.wgsl:
+    // вне конуса вклад ровно 0). Шкала /8: 8 огней — край рампы. Композит
+    // раскладывает счёт по false-color рампе (как overdraw 32/33); небо он
+    // красит отдельным тоном по глубине — стадия sky в режиме gated, ранний
+    // выход выше оставляет в LightBuffer для неба 0.
     if (i32(frame.params.y + 0.5) == 26) {
         var count = 0.0;
         if (frame.sun_dir.w > 0.0 && dot(n, normalize(frame.sun_dir.xyz)) > 0.0) {
@@ -65,7 +69,8 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
             let pl = point_lights[light_clusters[cluster + 1u + j]];
             let to_light = pl.pos_radius.xyz - world;
             let dist = length(to_light);
-            if (dist < pl.pos_radius.w && dot(n, to_light / max(dist, 1e-5)) > 0.0) {
+            let l_dir = to_light / max(dist, 1e-5);
+            if (dist < pl.pos_radius.w && dot(n, l_dir) > 0.0 && spot_factor(pl, l_dir) > 0.0) {
                 count += 1.0;
             }
         }
