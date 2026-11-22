@@ -1,7 +1,11 @@
 // SSR (фаза 3): screen-space отражения. Мапч отражённого луча по глубине
 // + бинарный рефайн; цвет — из LightBuffer (сцена до тумана). Выход:
-// reflect = scene + отражение (френель по f0/metal из GBuffer2).
-// Roughness-гейт: отражают только гладкие поверхности (< 0.35).
+// reflect = scene + отражение (френель по f0 = mix(0.04, albedo, metal)).
+// Этап 2 плана отражений (2026-11-22): жёсткий гейт rough ≤ 0.35 снят —
+// направление луча джиттерится внутри GGX-лобы ∝ roughness (blue-noise
+// tap + сдвиг по номеру кадра, усреднение даёт итоговый TAA: пасс до
+// TAA, отдельное накопление не нужно). Грубые поверхности отражают наравне
+// с гладкими; толщина полосы попадания растёт с rough (след конуса).
 // Фаза 5c (Tiny Glade §9): вторым таргетом пишется маска промахов —
 // compute-компакция собирает их в список, и BVH-фолбэк трассирует только
 // промахи (см. ssr_fallback.wgsl).
@@ -14,13 +18,34 @@
 @group(1) @binding(3) var g_metal: texture_2d<f32>;
 @group(1) @binding(4) var linear_sampler: sampler;
 // g0 нужен для шероховатости в режимах RG16/RGB10A2 (там она в g0.a —
-// общий декод g1_rough; в режиме 0 читается g1.b, g0 не используется).
+// общий декод g1_rough; в режиме 0 читается g1.b) и для альбедо металлов
+// (окраска F0 отражения, паритет с shading.wgsl).
 @group(1) @binding(5) var g_albedo_ao: texture_2d<f32>;
+// Blue-noise тайл 64² (R8, Repeat) — джиттер луча; сдвиг по кадру из
+// frame.shadows.y, два тапа (второй — пол-плитки в сторону) дают
+// декоррелированную пару (u,v) из одного канала.
+@group(1) @binding(6) var blue_noise: texture_2d<f32>;
 
 struct SsOut {
     @location(0) color: vec4f,   // reflect = scene + отражение
     @location(1) miss: f32,      // маска промахов для BVH-фолбэка
 };
+
+// Джиттер отражённого направления внутри GGX-лобы ∝ a2 (rough⁴) — тот же
+// estimator, что и префильтр IBL (env_spec_bake.importance_ggx, зеркало):
+// MC-оценка конусного интеграла, усредняемая TAA по кадрам.
+fn cone_jitter(d: vec3f, xi: vec2f, a2: f32) -> vec3f {
+    let phi = 6.28318530718 * xi.x;
+    let cos_th = sqrt((1.0 - xi.y) / (1.0 + (a2 - 1.0) * xi.y));
+    let sin_th = sqrt(max(0.0, 1.0 - cos_th * cos_th));
+    let t = normalize(cross(
+        select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(d.y) > 0.999),
+        d,
+    ));
+    let b = cross(d, t);
+    let h = t * (sin_th * cos(phi)) + b * (sin_th * sin(phi)) + d * cos_th;
+    return normalize(2.0 * dot(d, h) * h - d);
+}
 
 @fragment
 fn fs_ssr(in: VsOut) -> SsOut {
@@ -37,17 +62,23 @@ fn fs_ssr(in: VsOut) -> SsOut {
         return out; // небо/выключен: passthrough
     }
 
+    let g0 = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0);
     let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
-    let rough = g1_rough(textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0), g1);
-    if (rough > 0.35) {
-        out.color = vec4f(color, 1.0);
-        return out; // шероховатое не отражает
-    }
+    let rough = g1_rough(g0, g1);
 
     let p_view = view_pos(in.uv, depth);
     let n_view = g1_normal(g1);
     let v_dir = normalize(-p_view);
-    let r_dir = normalize(reflect(-v_dir, n_view));
+    // Микрофасетное отражение вокруг идеального: джиттер ∝ roughness.
+    // a2 = rough⁴ — та же кривая, что у IBL-префильтра (lod=rough*7).
+    let a2 = pow(max(rough, 0.045), 4.0);
+    let bn_uv = (in.pos.xy
+        + vec2f(frame.shadows.y * 13.0, frame.shadows.y * 7.0)) / 64.0;
+    let xi = vec2f(
+        textureSampleLevel(blue_noise, linear_sampler, bn_uv, 0.0).r,
+        textureSampleLevel(blue_noise, linear_sampler, bn_uv + vec2f(0.5, 0.31), 0.0).r,
+    );
+    let r_dir = cone_jitter(normalize(reflect(-v_dir, n_view)), xi, a2);
     if (r_dir.z > -0.05) {
         // Отражённый луч от камеры — кандидат на BVH-фолбэк.
         out.color = vec4f(color, 1.0);
@@ -55,7 +86,10 @@ fn fs_ssr(in: VsOut) -> SsOut {
         return out;
     }
 
-    // Мапч: квадратичный шаг; толщина полосы попадания растёт с дистанцией.
+    // Мапч: квадратичный шаг; толщина полосы попадания растёт с дистанцией
+    // и с rough (след конуса: грубый луч «промахивается» мимо тонких
+    // граней, полоса должна его покрывать).
+    let band_gain = 1.0 + rough * 2.0;
     var hit_uv = vec2f(-1.0);
     var march = p_view;
     for (var i = 1; i <= 32; i++) {
@@ -74,7 +108,7 @@ fn fs_ssr(in: VsOut) -> SsOut {
         let sz = view_pos(uv, sd).z;
         // Пересечение: луч перешёл через поверхность (знак разности сменился),
         // не улетев дальше полосы толщины.
-        let band = 0.5 + 0.05 * t;
+        let band = (0.5 + 0.05 * t) * band_gain;
         if ((prev.z - sz) * (march.z - sz) < 0.0 && abs(march.z - sz) < band) {
             hit_uv = uv;
             break;
@@ -109,7 +143,8 @@ fn fs_ssr(in: VsOut) -> SsOut {
         out.miss = 0.0;
         let g2 = textureSampleLevel(g_metal, linear_sampler, in.uv, 0);
         let metal = g2.r;
-        let f0 = mix(vec3f(0.04), vec3f(1.0), metal);
+        // F0 металла окрашивается альбедо — паритет с shading.wgsl.
+        let f0 = mix(vec3f(0.04), g0.rgb, metal);
         // Френель Шлика по углу взгляда.
         let cos_theta = clamp(dot(n_view, v_dir), 0.0, 1.0);
         let fresnel = fresnel_schlick(cos_theta, f0);

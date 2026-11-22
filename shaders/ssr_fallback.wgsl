@@ -17,6 +17,9 @@
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(5) var g_metal: texture_2d<f32>;
+// Альбедо для окраски F0 металлов — паритет с ssr.wgsl и shading.wgsl
+// (Этап 2 плана отражений).
+@group(1) @binding(6) var g_albedo_ao: texture_2d<f32>;
 @group(1) @binding(7) var reflect_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(8) var linear_sampler: sampler;
 // proxies (storage, read) объявлен в proxies.wgsl на group(1) binding(9).
@@ -69,7 +72,7 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     let g2 = textureLoad(g_metal, vec2i(pix), 0);
     let n = g1_normal(g1);
     let metal = g2.r;
-    let f0 = mix(vec3f(0.04), vec3f(1.0), metal);
+    let f0 = mix(vec3f(0.04), textureLoad(g_albedo_ao, vec2i(pix), 0).rgb, metal);
 
     let v = normalize(frame.camera_pos.xyz - world);
     let r = reflect(-v, n);

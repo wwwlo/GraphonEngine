@@ -273,6 +273,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "blue_noise",
+            title: "Blue-noise тайл (джиттер SSR/теней)",
+            format: "R8",
+            size_hint: "64²",
+            internal: true,
+        },
+        ResourceNode {
             id: "gbuffer0",
             title: "GBuffer0: альбедо+AO",
             format: "RGBA8",
@@ -730,7 +737,10 @@ fn build_topology() -> Topology {
     w(&mut topo, "sky", "light_buffer");
 
     // --- Отражения -----------------------------------------------------------
-    for res in ["gbuffer1", "gbuffer2", "depth", "light_buffer"] {
+    // SSR (Этап 2 плана отражений): гейт rough ≤ 0.35 снят — луч джиттерится
+    // внутри GGX-лобы (blue-noise, сдвиг по кадру, усредняет TAA); g0 — F0
+    // металлов (окраска альбедо) и rough-декод в режимах 1/2.
+    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "light_buffer", "blue_noise"] {
         r(&mut topo, "ssr", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "ssr", "reflect");

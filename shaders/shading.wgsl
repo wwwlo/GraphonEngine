@@ -206,11 +206,12 @@ fn ambient_lighting(
 
 // Спекулярный IBL (split-sum): префильтр окружения по отражённому лучу ×
 // масштаб Френеля из BRDF LUT (f0 применяется здесь, кубмапа запекается
-// при f0=1). Мост с SSR: гладкие пиксели уже отражаются экранным SSR
-// (гейт rough ≤ 0.35 в ssr.wgsl) — IBL добирает только среднешероховатую
-// зону, иначе двойное отражение.
-// shortcut: мост снимается в Этапе 2 — там rough-размытый SSR на всём
-// диапазоне и склейка с IBL по маске промахов.
+// при f0=1). Взаимодействие с SSR (Этап 2 плана отражений): стохастический
+// SSR + BVH-фолбэк оценивают тот же GGX-интеграл, что и этот префильтр,
+// поэтому при включённом SSR (frame.post.y) IBL гасится целиком — сумма
+// дала бы двойной счёт. IBL остаётся путём «SSR выключен» и эталоном
+// для A/B-смоков. Если фолбэк на грубом окажется бедным (небо/прокси
+// без размытия) — вернуть roughness-blend по данным здесь.
 const ENV_SPEC_MIPS: f32 = 8.0; // зеркало ENV_SPEC_MIPS в env_spec_bake.wgsl
 
 fn env_specular(n: vec3f, v: vec3f, rough: f32, f0: vec3f, ao: f32) -> vec3f {
@@ -226,6 +227,6 @@ fn env_specular(n: vec3f, v: vec3f, rough: f32, f0: vec3f, ao: f32) -> vec3f {
         vec2i(vec2f(n_dot_v, rough) * vec2f(dims - vec2u(1u)) + vec2f(0.5)),
         0,
     ).rg;
-    let ssr_bridge = mix(1.0, smoothstep(0.15, 0.35, rough), frame.post.y);
-    return prefiltered * (f0 * brdf.x + brdf.y) * ao * ssr_bridge;
+    let ssr_off = 1.0 - frame.post.y;
+    return prefiltered * (f0 * brdf.x + brdf.y) * ao * ssr_off;
 }

@@ -254,6 +254,7 @@ impl FrameResources {
             &sky_env_view,
             &env_spec_view,
             &brdf_lut_view,
+            &blue_noise_view,
             &sg_env_view,
             &fog_noise_view,
             &fog_heightmap_view,

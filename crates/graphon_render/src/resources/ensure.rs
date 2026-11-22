@@ -745,6 +745,7 @@ impl FrameResources {
             self.sky_env_binding(),
             &self.env_spec_view,
             &self.brdf_lut_view,
+            &self.blue_noise_view,
             &self.fog_noise_view,
             &self.fog_heightmap_view,
             RtLayouts {

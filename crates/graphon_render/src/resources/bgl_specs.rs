@@ -1609,8 +1609,11 @@ pub(super) fn bgl_ssr_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         // g0: шероховатость в режимах RG16/RGB10A2 живёт в g0.a (общий декод
-        // g1_rough; в режиме 0 не используется, но биндинг статичен).
+        // g1_rough; в режиме 0 не используется, но биндинг статичен) и
+        // альбедо для F0 металлов.
         color_tex_entry(5, true),
+        // Blue-noise тайл джиттера луча (Этап 2 плана отражений).
+        color_tex_entry(6, true),
     ]
 }
 /// `bgl cas` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1764,6 +1767,8 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
         },
         compute_tex_entry(4, true), // нормали+roughness
         compute_tex_entry(5, true), // metal/f0
+        // Альбедо для окраски F0 металлов (паритет с ssr.wgsl).
+        compute_tex_entry(6, true),
         BindGroupLayoutEntry {
             // Прокси-сцена: слот общий с gi_trace — объявление
             // буфера живёт в shaders/proxies.wgsl (binding 9).
@@ -2246,7 +2251,7 @@ mod tests {
         ("bgl_decal", 4),
         ("bgl_fog_scatter", 12),
         ("bgl_fog_apply", 5),
-        ("bgl_ssr", 6),
+        ("bgl_ssr", 7),
         ("bgl_cas", 2),
         ("bgl_dlaa", 2),
         ("bgl_smaa_weights", 5),
@@ -2257,7 +2262,7 @@ mod tests {
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
         ("bgl_gi_trace", 8),
-        ("bgl_ssr_fallback", 9),
+        ("bgl_ssr_fallback", 10),
         ("bgl_gi_apply", 8),
         ("bgl_pt", 15),
         ("bgl_pt_filter", 9),

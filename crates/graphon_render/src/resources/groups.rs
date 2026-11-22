@@ -16,6 +16,7 @@ impl FrameResources {
         sky_env: &TextureView,
         env_spec: &TextureView,
         brdf_lut: &TextureView,
+        blue_noise: &TextureView,
         sg_env: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
@@ -222,6 +223,7 @@ impl FrameResources {
             sky_env,
             env_spec,
             brdf_lut,
+            blue_noise,
             fog_noise,
             fog_heightmap,
             RtLayouts {
@@ -449,6 +451,8 @@ impl FrameResources {
         sky_env: &TextureView,
         env_spec: &TextureView,
         brdf_lut: &TextureView,
+        // Blue-noise тайл джиттера SSR (Этап 2 плана отражений).
+        blue_noise: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
         layouts: RtLayouts<'_>,
@@ -952,6 +956,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 5,
                     resource: tex(&rt.gbuffer0),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(blue_noise),
                 },
             ],
         });
@@ -1492,6 +1500,11 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 5,
                     resource: tex(&rt.gbuffer2),
+                },
+                BindGroupEntry {
+                    // Альбедо для F0 металлов (Этап 2 плана отражений).
+                    binding: 6,
+                    resource: tex(&rt.gbuffer0),
                 },
                 BindGroupEntry {
                     binding: 9,
