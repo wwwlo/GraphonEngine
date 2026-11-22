@@ -19,6 +19,8 @@
 //! при движении камеры. Группы задают порядок обхода Tab/B и с номерами
 //! могут не совпадать. Дубли `GBuffer0`/`GBuffer1` (дословно повторяли
 //! `Unlit`/`Normals`) удалены; `GBuffer2` переименован в `MetalF0`.
+//! План отражений добавил группу Отражения 48–51: SSR-карта, маска
+//! промахов SSR, планарное зеркало воды и проба стекла (gi_applied).
 
 /// Группа debug-режимов: одна стадия/семейство конвейера.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +35,9 @@ pub enum DebugCategory {
     Gi,
     /// Трассировка webray: непрямое освещение и полный path tracer.
     Tracing,
+    /// Отражения (план отражений Э1–Э5): SSR, маска промахов, планарное
+    /// зеркало воды и проба стекла (gi_applied).
+    Reflections,
     /// Пост-стек (Beautify): bloom и будущие буферы эффектов.
     Post,
     /// Производительность (этап 34b): пирамида глубины, счёт источников.
@@ -50,12 +55,13 @@ pub enum DebugCategory {
 
 impl DebugCategory {
     /// Порядок обхода клавишей `B`.
-    pub const ALL: [DebugCategory; 10] = [
+    pub const ALL: [DebugCategory; 11] = [
         DebugCategory::Frame,
         DebugCategory::Geometry,
         DebugCategory::Shadows,
         DebugCategory::Gi,
         DebugCategory::Tracing,
+        DebugCategory::Reflections,
         DebugCategory::Post,
         DebugCategory::Perf,
         DebugCategory::Material,
@@ -71,6 +77,7 @@ impl DebugCategory {
             DebugCategory::Shadows => "Тени",
             DebugCategory::Gi => "GI",
             DebugCategory::Tracing => "Трассировка",
+            DebugCategory::Reflections => "Отражения",
             DebugCategory::Post => "Пост",
             DebugCategory::Perf => "Производительность",
             DebugCategory::Material => "Материал",
@@ -87,6 +94,7 @@ impl DebugCategory {
             DebugCategory::Shadows => "shadows",
             DebugCategory::Gi => "gi",
             DebugCategory::Tracing => "tracing",
+            DebugCategory::Reflections => "reflections",
             DebugCategory::Post => "post",
             DebugCategory::Perf => "perf",
             DebugCategory::Material => "material",
@@ -132,6 +140,12 @@ impl DebugCategory {
                 DebugView::GiProxy,
             ],
             DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
+            DebugCategory::Reflections => &[
+                DebugView::Ssr,
+                DebugView::SsrMiss,
+                DebugView::PlanarReflection,
+                DebugView::GlassProbe,
+            ],
             DebugCategory::Post => &[DebugView::Bloom],
             DebugCategory::Perf => &[
                 DebugView::DepthPyramid,
@@ -287,11 +301,24 @@ pub enum DebugView {
     /// Стадия 2 цепной тесселяции активна — зелёные, стадия 1 — бирюзовые,
     /// прочие — тёмно-серые (Object.params5.y/z, override).
     TessStage2,
+    // --- Отражения (mode 48–51, план Э1–Э5) ---
+    /// ИЗОЛИРОВАННЫЙ вклад SSR (reflect − light_raw, как view mode
+    /// «Reflections» в UE) — без базового цвета сцены.
+    Ssr,
+    /// Маска промахов SSR (rt.ssr_miss): красный — промах (BVH-фолбэк/небо),
+    /// зелёный — попадание в экран.
+    SsrMiss,
+    /// Планарное зеркало воды (planar_reflect_tex, 960×540): зеркальный кадр
+    /// из-под плоскости воды. Пасс planar включён и в этом режиме.
+    PlanarReflection,
+    /// ИЗОЛИРОВАННЫЙ вклад GI (gi_applied − reflect, как «DiffuseIndirect»
+    /// в UE) — проба, что сэмплит отражение стекла, без сцены.
+    GlassProbe,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 48] = [
+    pub const ALL: [DebugView; 52] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -324,6 +351,11 @@ impl DebugView {
         // Трассировка
         DebugView::Indirect,
         DebugView::PathTrace,
+        // Отражения
+        DebugView::Ssr,
+        DebugView::SsrMiss,
+        DebugView::PlanarReflection,
+        DebugView::GlassProbe,
         // Пост-стек
         DebugView::Bloom,
         // Производительность
@@ -381,6 +413,10 @@ impl DebugView {
             | DebugView::GiRaw
             | DebugView::GiProxy => DebugCategory::Gi,
             DebugView::Indirect | DebugView::PathTrace => DebugCategory::Tracing,
+            DebugView::Ssr
+            | DebugView::SsrMiss
+            | DebugView::PlanarReflection
+            | DebugView::GlassProbe => DebugCategory::Reflections,
             DebugView::Bloom => DebugCategory::Post,
             DebugView::DepthPyramid | DebugView::LightComplexity => DebugCategory::Perf,
             DebugView::NormalWorld
@@ -456,6 +492,10 @@ impl DebugView {
             DebugView::SegLods => 42,
             DebugView::Tessellated => 44,
             DebugView::TessStage2 => 45,
+            DebugView::Ssr => 48,
+            DebugView::SsrMiss => 49,
+            DebugView::PlanarReflection => 50,
+            DebugView::GlassProbe => 51,
         }
     }
 
@@ -498,6 +538,10 @@ impl DebugView {
             DebugView::GiProxy => "GI: прокси-сцена (k-OBB объёмы)",
             DebugView::Indirect => "webray-непрямое (MC-накопление)",
             DebugView::PathTrace => "path tracer (эталон)",
+            DebugView::Ssr => "SSR — изолированный вклад (как UE Reflections)",
+            DebugView::SsrMiss => "SSR промахи: красный = фолбэк/небо",
+            DebugView::PlanarReflection => "планарное зеркало воды (960×540)",
+            DebugView::GlassProbe => "GI вклад — проба стекла (gi_applied − reflect)",
             DebugView::Bloom => "bloom-пирамида (up0)",
             DebugView::PosCameraWorld => "позиция (Camera World, fract)",
             DebugView::PosObject => "позиция (Object, fract)",
@@ -608,6 +652,10 @@ impl DebugView {
             DebugView::GiProxy => "gi_proxy",
             DebugView::Indirect => "indirect",
             DebugView::PathTrace => "path_trace",
+            DebugView::Ssr => "ssr",
+            DebugView::SsrMiss => "ssr_miss",
+            DebugView::PlanarReflection => "planar_reflection",
+            DebugView::GlassProbe => "glass_probe",
             DebugView::PosCameraWorld => "pos_cam_world",
             DebugView::PosObject => "pos_object",
             DebugView::PosView => "pos_view",
@@ -645,7 +693,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 48);
+        assert_eq!(DebugView::ALL.len(), 52);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

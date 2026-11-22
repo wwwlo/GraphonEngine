@@ -22,7 +22,10 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("planar выключен");
         return;
     }
-    if ctx.snapshot.debug_view != crate::debug_view::DebugView::Final {
+    if !matches!(
+        ctx.snapshot.debug_view,
+        crate::debug_view::DebugView::Final | crate::debug_view::DebugView::PlanarReflection
+    ) {
         ctx.note_skip("не Final-вид");
         return;
     }

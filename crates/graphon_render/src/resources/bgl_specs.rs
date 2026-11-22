@@ -1103,6 +1103,11 @@ pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
         // Атлас направленных теней (debug mode 47). Depth32Float: класс
         // SampleType::Depth (texture_depth_2d в шейдере), чтение textureLoad.
         depth_tex_entry(22),
+        // Отражения (debug modes 48–50): SSR-карта, маска промахов SSR,
+        // планарное зеркало воды. Читаются фильтрующим сэмплером композита.
+        color_tex_entry(13, true), // reflect (сцена + вклад SSR)
+        color_tex_entry(15, true), // ssr_miss (R8Unorm — filterable float)
+        color_tex_entry(23, true), // planar_reflect (960×540)
         BindGroupLayoutEntry {
             binding: 17,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -2275,7 +2280,7 @@ mod tests {
         ("bgl_forward_light", 10),
         ("bgl_env_spec", 11),
         ("bgl_sky", 3),
-        ("bgl_composite", 21),
+        ("bgl_composite", 24),
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 4),

@@ -766,6 +766,7 @@ impl FrameResources {
             &self.blue_noise_view,
             &self.fog_noise_view,
             &self.fog_heightmap_view,
+            &self.planar_reflect_view,
             RtLayouts {
                 light: &self.bgl_light,
                 fwd_light: &self.bgl_forward_light,

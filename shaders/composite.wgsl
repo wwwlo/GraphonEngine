@@ -40,6 +40,13 @@ struct ExposureState {
 // Atlas» Unity). Depth32Float нефильтруем — читаем textureLoad, как
 // depth_pyramid (binding 19).
 @group(1) @binding(22) var shadow_atlas: texture_depth_2d;
+// SSR-карта (debug mode 48, rt.reflect): сцена + вклад SSR до GI/тумана.
+@group(1) @binding(13) var reflect_tex: texture_2d<f32>;
+// Маска промахов SSR (debug mode 49, rt.ssr_miss, R8Unorm): 1 = промах.
+@group(1) @binding(15) var ssr_miss_tex: texture_2d<f32>;
+// Планарное зеркало воды (debug mode 50, 960×540): зеркальный кадр
+// из-под плоскости воды.
+@group(1) @binding(23) var planar_reflect_tex: texture_2d<f32>;
 
 // ACES/грейд/виньетка (SG13e) переехали в common.wgsl: те же функции зовут
 // шейдер-графовые ноды AcesTonemap/Grade/Vignette.
@@ -135,7 +142,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
     //   Кадр 0–5, Геометрия 6–8, Тени 9–10, GI 11–16, Трассировка 17–18,
     //   этап 34: Геометрия 20–22, Кадр 23–24, этап 34f: Пространства 34–38,
-    //   gi_proxy — 43 (визуализация в gi_trace, показывается как 12–14).
+    //   gi_proxy — 43 (визуализация в gi_trace, показывается как 12–14),
+    //   Отражения 48–51 (план Э1–Э5): ssr, ssr_miss, planar_reflection,
+    //   glass_probe — ветки ниже, у текстур 13/15/23.
     //   Позиционные 22 и 34–38 — override-режимы: атрибут из интерполированного
     //   вариинга пишет gbuffer-пасс (реконструкция из глубины давала швы).
     let mode = i32(frame.params.y + 0.5);
@@ -385,6 +394,35 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             )),
             in.uv,
         );
+    } else if (mode == 48) {
+        // ssr (Отражения): ИЗОЛИРОВАННЫЙ вклад SSR — как view mode
+        // «Reflections» в UE: reflect = LightBuffer + SSR, вычитаем light_raw
+        // (тот же момент кадра, оба pre-TAA) — остаётся только отражение.
+        // Базовый цвет сцены не показываем.
+        let refl = textureSampleLevel(reflect_tex, linear_sampler, in.uv, 0.0).rgb;
+        let base = textureSampleLevel(light_raw, linear_sampler, in.uv, 0.0).rgb;
+        color = tonemap_aces(max(refl - base, vec3f(0.0)) * exposure);
+    } else if (mode == 49) {
+        // ssr_miss (Отражения): красный — промах SSR (BVH-фолбэк/небо через
+        // ssr_fallback), зелёный — попадание в экран. Покрытие SSR одним
+        // взглядом; маска пишется пассом ssr (R8Unorm — читаем textureLoad).
+        let dims = vec2i(textureDimensions(ssr_miss_tex));
+        let pix = vec2i(in.uv * vec2f(dims));
+        let miss = textureLoad(ssr_miss_tex, clamp(pix, vec2i(0), dims - vec2i(1)), 0).r;
+        color = select(vec3f(0.05, 0.45, 0.1), vec3f(1.0, 0.12, 0.08), miss > 0.5);
+    } else if (mode == 50) {
+        // planar_reflection (Отражения): зеркальный кадр воды (960×540) —
+        // что реально видит планарная камера из-под плоскости. Пасс planar
+        // включён и в этом режиме (гейт в planar.rs), иначе кадр stale.
+        color = tonemap_aces(textureSampleLevel(planar_reflect_tex, linear_sampler, in.uv, 0.0).rgb * exposure);
+    } else if (mode == 51) {
+        // glass_probe (Отражения): ИЗОЛИРОВАННЫЙ вклад GI — gi_applied −
+        // reflect (оба до тумана, полное разрешение). Это та «проба», что
+        // сэмплит отражение стекла (Этап 4), но без базовой сцены — как
+        // «DiffuseIndirect» в UE.
+        let gi = textureSampleLevel(gi_applied_tex, linear_sampler, in.uv, 0.0).rgb;
+        let refl = textureSampleLevel(reflect_tex, linear_sampler, in.uv, 0.0).rgb;
+        color = tonemap_aces(max(gi - refl, vec3f(0.0)) * exposure);
     }
     return vec4f(srgb_encode(clamp(color, vec3f(0.0), vec3f(1.0))), 1.0);
 }

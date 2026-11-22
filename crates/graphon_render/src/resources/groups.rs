@@ -233,6 +233,7 @@ impl FrameResources {
             blue_noise,
             fog_noise,
             fog_heightmap,
+            planar_reflect,
             RtLayouts {
                 light: &bgl_light,
                 fwd_light: &bgl_forward_light,
@@ -479,6 +480,9 @@ impl FrameResources {
         blue_noise: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
+        // Зеркальный кадр воды: debug-режим «Планарное зеркало» (composite
+        // биндит его в binding 23) читает тот же вью.
+        planar_reflect: &TextureView,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler, &Sampler),
     ) -> RtGroups {
@@ -1169,6 +1173,11 @@ impl FrameResources {
             depth_pyramid: &'a TextureView,
             light_raw: &'a TextureView,
             shadow_atlas: &'a TextureView,
+            // Отражения (debug modes 48–50): rt.reflect, rt.ssr_miss,
+            // зеркальный кадр воды.
+            reflect: &'a TextureView,
+            ssr_miss: &'a TextureView,
+            planar_reflect: &'a TextureView,
             linear: &'a Sampler,
             exposure_state: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
@@ -1254,6 +1263,18 @@ impl FrameResources {
                     resource: tex(shadow_atlas),
                 },
                 BindGroupEntry {
+                    binding: 13,
+                    resource: tex(reflect),
+                },
+                BindGroupEntry {
+                    binding: 15,
+                    resource: tex(ssr_miss),
+                },
+                BindGroupEntry {
+                    binding: 23,
+                    resource: tex(planar_reflect),
+                },
+                BindGroupEntry {
                     binding: 17,
                     resource: exposure_state.as_entire_binding(),
                 },
@@ -1284,6 +1305,9 @@ impl FrameResources {
                 &rt.depth_pyramid,
                 &rt.light_buffer,
                 atlas,
+                &rt.reflect,
+                &rt.ssr_miss,
+                planar_reflect,
                 linear,
                 exposure_buffer,
             ),
@@ -1311,6 +1335,9 @@ impl FrameResources {
                 &rt.depth_pyramid,
                 &rt.light_buffer,
                 atlas,
+                &rt.reflect,
+                &rt.ssr_miss,
+                planar_reflect,
                 linear,
                 exposure_buffer,
             ),

@@ -1179,7 +1179,10 @@ fn resource_debug_views(id: &str) -> Vec<(&'static str, graphon_render::DebugVie
         ],
         "pt_display" | "pt_pol" => vec![("PathTrace", D::PathTrace), ("Indirect", D::Indirect)],
         "depth_pyramid" => vec![("Пирамида", D::DepthPyramid)],
-        "taa_out" | "fogged" | "gi_applied" | "swapchain" => vec![("Финал", D::Final)],
+        "reflect" => vec![("SSR", D::Ssr), ("SSR промахи", D::SsrMiss)],
+        "planar_reflect" => vec![("Планарное", D::PlanarReflection)],
+        "gi_applied" => vec![("Проба стекла", D::GlassProbe), ("Финал", D::Final)],
+        "taa_out" | "fogged" | "swapchain" => vec![("Финал", D::Final)],
         _ => Vec::new(),
     }
 }

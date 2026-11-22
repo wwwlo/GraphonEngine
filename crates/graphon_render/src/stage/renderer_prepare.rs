@@ -431,7 +431,12 @@ impl Renderer {
         // build_frame_uniform с mirror-параметром гасит post/тени/GI/AO
         // и кладёт плоскость/флаг в output.zw. Таргет фиксированного
         // размера — aspect его, viewport его.
-        if snapshot.planar.enabled && snapshot.debug_view == crate::debug_view::DebugView::Final {
+        if snapshot.planar.enabled
+            && matches!(
+                snapshot.debug_view,
+                crate::debug_view::DebugView::Final | crate::debug_view::DebugView::PlanarReflection
+            )
+        {
             let mcam = super::frame_data::mirror_camera(
                 &snapshot.camera,
                 snapshot.planar.plane_y,
