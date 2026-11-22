@@ -80,8 +80,10 @@ fn fs_ssr(in: VsOut) -> SsOut {
     );
     let r_dir = cone_jitter(normalize(reflect(-v_dir, n_view)), xi, a2);
     if (r_dir.z > -0.05) {
-        // ВРЕМЕННАЯ ДИАГНОСТИКА: промахи — маджентой.
-        out.color = vec4f(1.0, 0.0, 1.0, 1.0);
+        // Отражённый луч уходит за верхнюю кромку экрана — попадание
+        // невозможно; цвет сцены passthrough, промах — на BVH-фолбэк
+        // (env-куб / прокси, см. ssr_fallback.wgsl).
+        out.color = vec4f(color, 1.0);
         out.miss = 1.0;
         return out;
     }

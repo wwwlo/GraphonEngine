@@ -13,4 +13,6 @@ params:
   - 0.1
   - 0.2
   - 0.2
-  alpha: 0.2
+  alpha: 0.9
+  distort_mix: 0.4
+  distort_strength: 0.3

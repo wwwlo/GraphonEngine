@@ -222,7 +222,8 @@ fn screen_probe_node_emits_and_gated() {
 
 /// SG52: водный пример assets/shader_graphs/water.gsg — читается, кодоген
 /// на glass-шаблоне валиден naga; пробы преломления/отражения со волновой
-/// нормалью, Френель-смешение и волнистая вершина дошли до кода.
+/// нормалью, one-tap экранное смещение (Godot screen-space refraction),
+/// Френель-смешение и волнистая вершина дошли до кода.
 #[test]
 fn water_gsg_asset_codegen_validates() {
     let text = std::fs::read_to_string(concat!(
@@ -243,9 +244,21 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("dielectric_refract(unit_rd, sg60_0, 1.0 / sg_params.data[46].x)"));
     assert!(src.contains("reflect(unit_rd, sg60_0)"));
     assert!(src.contains("miss_radiance(dielectric_refract"));
-    assert!(src.contains("let sg70_0 = mix(sg69_0, sg67_0, sg64_0);"));
+    assert!(src.contains("let sg70_0 = mix(sg82_0, sg67_0, sg64_0);"));
     assert!(src.contains("let sg_glass_color = sg70_0;"));
-    assert!(src.contains("let sg_glass_alpha = sg_params.data[47].x;"));
+    assert!(src.contains("let sg74_0 = sg_params.data[1].x;"));
+    assert!(src.contains("let sg_glass_alpha = sg74_0;"));
+    // One-tap экранное смещение (рефракция без марша): экранные UV +
+    // нормаль волны xy·sila → один сэмпл scene_color; подмешивается к
+    // преломлённой пробе по ручке distort_mix (0 = чистый марш).
+    assert!(src.contains("let sg75_0 = (in.pos.xy * frame.viewport.zw);"));
+    assert!(src.contains("let sg76_0 = sg60_0.xy;"));
+    assert!(src.contains("let sg77_0 = (sg76_0 * vec2f(sg80_0));"));
+    assert!(src.contains("let sg78_0 = (sg75_0 + sg77_0);"));
+    assert!(
+        src.contains("let sg79_0 = textureSampleLevel(scene_color, linear_sampler, sg78_0, 0.0).rgb;")
+    );
+    assert!(src.contains("let sg82_0 = mix(sg69_0, sg79_0, vec3f(sg81_0));"));
     // Проба не настроена — дефолтные константы шаблона.
     assert!(src.contains("const SG_PROBE_STEPS: u32 = 16u;"));
     // Граф со своими пробами не читает прелюдию (refr/refl/Шлик) — спан

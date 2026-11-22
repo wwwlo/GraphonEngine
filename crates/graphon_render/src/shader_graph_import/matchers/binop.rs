@@ -20,6 +20,24 @@ pub(crate) fn match_binop(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched
             }
         }
     }
+    // Экранные UV (SG26b): (in.pos.xy * frame.viewport.zw) — нода без
+    // входов; без матчера сворачивается в полиморфный Multiply со
+    // scalar-выходом и ломает round-trip сплатом соседних биномов
+    // (water.gsg, экранное смещение refraction).
+    if op == "*" {
+        if let (Some(x), Some(y)) = (flatten_raw(a), flatten_raw(b)) {
+            if (x == "in.pos.xy" && y == "frame.viewport.zw")
+                || (x == "frame.viewport.zw" && y == "in.pos.xy")
+            {
+                return Ok(Some(Matched {
+                    kind: SgNodeKind::ScreenPosition,
+                    in_ports: Vec::new(),
+                    out_port: 0,
+                    out_ty: (false, 2),
+                }));
+            }
+        }
+    }
     if op == "-" && a.render() == "1.0" {
         let x = im.bind_slot(b, "0.0", false)?;
         return Ok(Some(Matched {
