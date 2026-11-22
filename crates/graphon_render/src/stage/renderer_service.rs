@@ -658,6 +658,7 @@ impl Renderer {
             taa_enabled: false,
             fog_enabled: false,
             ssr_enabled: false,
+            env_spec_enabled: false,
             cas_enabled: false,
             shadow_taa_enabled: false,
             shadows: crate::snapshot::ShadowSettings::default(),

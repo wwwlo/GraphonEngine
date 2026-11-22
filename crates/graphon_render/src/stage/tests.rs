@@ -86,6 +86,7 @@ mod pt_scene_tests {
             taa_enabled: true,
             fog_enabled: false,
             ssr_enabled: true,
+            env_spec_enabled: true,
             cas_enabled: true,
             shadow_taa_enabled: true,
             shadows: crate::snapshot::ShadowSettings::default(),

@@ -14,6 +14,8 @@ impl FrameResources {
         full: (u32, u32),
         normals_mode: crate::passes::gbuffer::NormalsMode,
         sky_env: &TextureView,
+        env_spec: &TextureView,
+        brdf_lut: &TextureView,
         sg_env: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
@@ -218,6 +220,8 @@ impl FrameResources {
             &fog_params_buffer,
             &buffers.decal_storage,
             sky_env,
+            env_spec,
+            brdf_lut,
             fog_noise,
             fog_heightmap,
             RtLayouts {
@@ -443,6 +447,8 @@ impl FrameResources {
         fog_params_buffer: &Buffer,
         decal_storage: &Buffer,
         sky_env: &TextureView,
+        env_spec: &TextureView,
+        brdf_lut: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
         layouts: RtLayouts<'_>,
@@ -562,6 +568,8 @@ impl FrameResources {
             point_atlas,
             probe_meta,
             probe_sh,
+            env_spec,
+            brdf_lut,
         );
         // Forward-пасс: тот же световой набор без gbuffer/атласа CSM.
         let (fwd_light_a, fwd_light_b) = Self::build_forward_light_pair(
@@ -573,6 +581,8 @@ impl FrameResources {
             point_atlas,
             probe_meta,
             probe_sh,
+            env_spec,
+            brdf_lut,
         );
         let shadow_march = device.create_bind_group(&BindGroupDescriptor {
             label: Some("shadow march group"),
@@ -1663,6 +1673,8 @@ impl FrameResources {
         point_atlas: &TextureView,
         probe_meta: &Buffer,
         probe_sh: &Buffer,
+        env_spec: &TextureView,
+        brdf_lut: &TextureView,
     ) -> (BindGroup, BindGroup) {
         #[allow(clippy::too_many_arguments)]
         fn entries<'a>(
@@ -1674,6 +1686,8 @@ impl FrameResources {
             probe_meta: &'a Buffer,
             probe_sh: &'a Buffer,
             hist: &'a TextureView,
+            env_spec: &'a TextureView,
+            brdf_lut: &'a TextureView,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
                 BindGroupEntry {
@@ -1729,6 +1743,16 @@ impl FrameResources {
                     binding: 12,
                     resource: BindingResource::TextureView(&rt.sao),
                 },
+                // Спекулярный IBL (shading.wgsl env_specular): префильтр
+                // кубмапы + BRDF LUT — номера общие с bgl_forward_light.
+                BindGroupEntry {
+                    binding: 13,
+                    resource: BindingResource::TextureView(env_spec),
+                },
+                BindGroupEntry {
+                    binding: 14,
+                    resource: BindingResource::TextureView(brdf_lut),
+                },
             ]
         }
         let make = |hist: &TextureView, label: &str| {
@@ -1737,6 +1761,7 @@ impl FrameResources {
                 layout,
                 entries: &entries(
                     rt, atlas, linear, comparison, point_atlas, probe_meta, probe_sh, hist,
+                    env_spec, brdf_lut,
                 ),
             })
         };
@@ -1748,7 +1773,8 @@ impl FrameResources {
 
     /// Световой набор forward-пасса (forward_lit): b5 linear, b6 shadow_vis
     /// (по паритету), b7 ssao, b8/b9 атлас+компаратор точечных теней,
-    /// b10/b11 пробы APV, b12 sao — номера общие с bgl_light (shading.wgsl).
+    /// b10/b11 пробы APV, b12 sao, b13/b14 спекулярный IBL — номера общие
+    /// с bgl_light (shading.wgsl).
     pub(crate) fn build_forward_light_pair(
         device: &Device,
         layout: &BindGroupLayout,
@@ -1758,6 +1784,8 @@ impl FrameResources {
         point_atlas: &TextureView,
         probe_meta: &Buffer,
         probe_sh: &Buffer,
+        env_spec: &TextureView,
+        brdf_lut: &TextureView,
     ) -> (BindGroup, BindGroup) {
         fn entries<'a>(
             rt: &'a RenderTargets,
@@ -1767,6 +1795,8 @@ impl FrameResources {
             probe_meta: &'a Buffer,
             probe_sh: &'a Buffer,
             hist: &'a TextureView,
+            env_spec: &'a TextureView,
+            brdf_lut: &'a TextureView,
         ) -> Vec<BindGroupEntry<'a>> {
             vec![
                 BindGroupEntry {
@@ -1801,13 +1831,22 @@ impl FrameResources {
                     binding: 12,
                     resource: BindingResource::TextureView(&rt.sao),
                 },
+                // Спекулярный IBL — общие номера с bgl_light (shading.wgsl).
+                BindGroupEntry {
+                    binding: 13,
+                    resource: BindingResource::TextureView(env_spec),
+                },
+                BindGroupEntry {
+                    binding: 14,
+                    resource: BindingResource::TextureView(brdf_lut),
+                },
             ]
         }
         let make = |hist: &TextureView, label: &str| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some(label),
                 layout,
-                entries: &entries(rt, linear, comparison, point_atlas, probe_meta, probe_sh, hist),
+                entries: &entries(rt, linear, comparison, point_atlas, probe_meta, probe_sh, hist, env_spec, brdf_lut),
             })
         };
         (

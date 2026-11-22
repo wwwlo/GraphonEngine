@@ -187,6 +187,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "ssao" => ("AO (GTAO / SG-стек)", PassCategory::Occlusion),
         "sao" => ("SAO (второй AO)", PassCategory::Occlusion),
         "shadow_taa" => ("Мягкие тени + TAA", PassCategory::Shadows),
+        "env_spec" => ("IBL: бейк отражений неба", PassCategory::Lighting),
         "deferred_light" => ("Освещение", PassCategory::Lighting),
         "indirect_apply" => ("Непрямое (webray)", PassCategory::Indirect),
         "sky_bake" => ("Небо: бейк графа", PassCategory::Lighting),
@@ -262,6 +263,13 @@ fn build_topology() -> Topology {
             title: "Бейк неба (equirect)",
             format: "RGBA16F",
             size_hint: "2048×1024",
+            internal: true,
+        },
+        ResourceNode {
+            id: "env_spec",
+            title: "IBL: префильтр кубмапы + BRDF LUT",
+            format: "RGBA16F",
+            size_hint: "128⁶×8 мип + 64²",
             internal: true,
         },
         ResourceNode {
@@ -672,6 +680,19 @@ fn build_topology() -> Topology {
     w(&mut topo, "shadow_taa", "shadow_hist");
 
     // --- Свет и непрямое ---------------------------------------------------
+    // env_spec (спекулярный IBL, Этап 1 плана отражений): читает источник
+    // неба — в режиме sky-графа это бейк ПРОШЛОГО кадра (пасс идёт до
+    // deferred_light, а sky_bake — после; лаг один кадр), в HDRI-режиме
+    // статичный env. Пишет кубмапу + BRDF LUT; deferred_light и
+    // forward_lit их читают.
+    r(&mut topo, "env_spec", "sky_bake", EdgeKind::PrevFrame);
+    w(&mut topo, "env_spec", "env_spec");
+    r(
+        &mut topo,
+        "deferred_light",
+        "env_spec",
+        EdgeKind::SameFrame,
+    );
     // deferred_light: Load аддитивного света поверх emissive — и запись, и чтение.
     w(&mut topo, "deferred_light", "light_buffer");
     r(

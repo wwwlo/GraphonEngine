@@ -374,6 +374,8 @@ pub struct RenderPrefs {
     #[serde(default = "default_true")]
     pub ssr_enabled: bool,
     #[serde(default = "default_true")]
+    pub env_spec_enabled: bool,
+    #[serde(default = "default_true")]
     pub cas_enabled: bool,
     #[serde(default = "default_true")]
     pub shadow_taa_enabled: bool,
@@ -508,6 +510,7 @@ impl Default for RenderPrefs {
             shadows_enabled: true,
             glass_enabled: true,
             ssr_enabled: true,
+            env_spec_enabled: true,
             cas_enabled: true,
             shadow_taa_enabled: true,
             bloom_enabled: true,

@@ -102,8 +102,9 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
         // Точечные света через кластеры (тени атласа граней + просвет).
         result += clustered_points(in.uv, linear_depth(depth), world, n, v, f0, rough, albedo, metal, trans);
 
-        // Ambient: APV-пробы при покрытии объёмом, иначе hemi.
-        result += ambient_lighting(world, n, albedo, ao);
+        // Ambient: APV-пробы при покрытии объёмом, иначе hemi; плюс
+        // спекулярный IBL окружения (shading.wgsl).
+        result += ambient_lighting(world, n, v, albedo, rough, f0, ao);
     }
 
     return vec4f(result, 1.0);

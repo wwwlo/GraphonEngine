@@ -29,6 +29,7 @@ pub mod passes {
     pub mod depth_pyramid;
     pub mod dlaa;
     pub mod dof;
+    pub mod env_spec;
     pub mod exposure;
     pub mod flares;
     pub mod forward;
@@ -130,6 +131,7 @@ mod tests {
                 "ssao",
                 "sao",
                 "shadow_taa",
+                "env_spec",
                 "deferred_light",
                 "indirect_apply",
                 "sky_bake",
@@ -190,6 +192,10 @@ mod tests {
             ("shadow.wgsl", include_str!("../../../shaders/shadow.wgsl")),
             ("light.wgsl", include_str!("../../../shaders/light.wgsl")),
             ("sky.wgsl", include_str!("../../../shaders/sky.wgsl")),
+            (
+                "env_spec_bake.wgsl",
+                include_str!("../../../shaders/env_spec_bake.wgsl"),
+            ),
             (
                 "composite.wgsl",
                 include_str!("../../../shaders/composite.wgsl"),

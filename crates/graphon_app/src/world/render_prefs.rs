@@ -17,6 +17,7 @@ impl World {
             shadows_enabled: self.shadows_enabled,
             glass_enabled: self.glass_enabled,
             ssr_enabled: self.ssr_enabled,
+            env_spec_enabled: self.env_spec_enabled,
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,
             bloom_enabled: self.bloom_enabled,
@@ -55,6 +56,7 @@ impl World {
         self.shadows_enabled = prefs.shadows_enabled;
         self.glass_enabled = prefs.glass_enabled;
         self.ssr_enabled = prefs.ssr_enabled;
+        self.env_spec_enabled = prefs.env_spec_enabled;
         self.cas_enabled = prefs.cas_enabled;
         self.shadow_taa_enabled = prefs.shadow_taa_enabled;
         self.bloom_enabled = prefs.bloom_enabled;

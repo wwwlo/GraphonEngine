@@ -34,6 +34,11 @@ const SSS_GAIN: f32 = 6.0;
 @group(1) @binding(8) var point_atlas: texture_depth_2d;   // 38d
 @group(1) @binding(9) var point_cmp: sampler_comparison;   // 38d
 @group(1) @binding(12) var sao_tex: texture_2d<f32>;       // второй AO (GShade SAO)
+// Спекулярный IBL (Этап 1 плана отражений): префильтрованная кубмапа
+// окружения (бейк — env_spec_bake.wgsl) + split-sum BRDF LUT. Биндятся
+// в оба световых набора (bgl_light/bgl_forward_light); номера общие.
+@group(1) @binding(13) var env_spec: texture_cube<f32>;
+@group(1) @binding(14) var brdf_lut: texture_2d<f32>;
 
 // Тени — Tiny Glade (фаза 5b): марч и накопление живут в стадии shadow_taa
 // (экранное разрешение); здесь одна билинейная выборка накопленного поля.
@@ -179,16 +184,48 @@ fn clustered_points(
 }
 
 // Ambient: запечённый объём проб (APV) вместо hemi, когда объём
-// покрывает точку; в режиме ProbeVolume ambient гасим полностью —
-// индирект приходит через gi_apply (иначе двойной счёт).
-fn ambient_lighting(world: vec3f, n: vec3f, albedo: vec3f, ao: f32) -> vec3f {
-    if (frame.gi_accum.z > 0.5) {
-        // Объём проб как GI-режим: ambient здесь не нужен.
-        return vec3f(0.0);
-    } else if (probe_has_volume() && probe_contains(world)) {
-        return probe_irradiance(world, n) * albedo * ao;
-    } else {
-        let hemi = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5);
-        return hemi * albedo * ao;
+// покрывает точку; в режиме ProbeVolume диффузный ambient гасим полностью —
+// индирект приходит через gi_apply (иначе двойной счёт). Спекулярный IBL
+// от окружения в ProbeVolume остаётся: проб-вольюмы хранят только диффузный
+// SH, двойного счёта для глянца нет.
+fn ambient_lighting(
+    world: vec3f, n: vec3f, v: vec3f,
+    albedo: vec3f, rough: f32, f0: vec3f, ao: f32,
+) -> vec3f {
+    var diffuse = vec3f(0.0);
+    if (frame.gi_accum.z < 0.5) {
+        if (probe_has_volume() && probe_contains(world)) {
+            diffuse = probe_irradiance(world, n) * albedo * ao;
+        } else {
+            let hemi = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5);
+            diffuse = hemi * albedo * ao;
+        }
     }
+    return diffuse + env_specular(n, v, rough, f0, ao);
+}
+
+// Спекулярный IBL (split-sum): префильтр окружения по отражённому лучу ×
+// масштаб Френеля из BRDF LUT (f0 применяется здесь, кубмапа запекается
+// при f0=1). Мост с SSR: гладкие пиксели уже отражаются экранным SSR
+// (гейт rough ≤ 0.35 в ssr.wgsl) — IBL добирает только среднешероховатую
+// зону, иначе двойное отражение.
+// shortcut: мост снимается в Этапе 2 — там rough-размытый SSR на всём
+// диапазоне и склейка с IBL по маске промахов.
+const ENV_SPEC_MIPS: f32 = 8.0; // зеркало ENV_SPEC_MIPS в env_spec_bake.wgsl
+
+fn env_specular(n: vec3f, v: vec3f, rough: f32, f0: vec3f, ao: f32) -> vec3f {
+    if (frame.sky.w < 0.5) {
+        return vec3f(0.0);
+    }
+    let r = reflect(-v, n);
+    let prefiltered = textureSampleLevel(env_spec, linear_sampler, r, rough * (ENV_SPEC_MIPS - 1.0)).rgb;
+    let n_dot_v = clamp(dot(n, v), 0.0, 1.0);
+    let dims = textureDimensions(brdf_lut);
+    let brdf = textureLoad(
+        brdf_lut,
+        vec2i(vec2f(n_dot_v, rough) * vec2f(dims - vec2u(1u)) + vec2f(0.5)),
+        0,
+    ).rg;
+    let ssr_bridge = mix(1.0, smoothstep(0.15, 0.35, rough), frame.post.y);
+    return prefiltered * (f0 * brdf.x + brdf.y) * ao * ssr_bridge;
 }

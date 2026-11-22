@@ -9,5 +9,10 @@ albedo:
 roughness: 0.4
 checker: true
 params:
-  Metal: 0.0
+  Metal: 1.0
+  param1:
+  - 0.30054384
+  - 0.30054384
+  - 0.30054384
+  - 1.0
   roughness: 1.0

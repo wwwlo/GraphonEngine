@@ -52,6 +52,20 @@ fn color_tex_entry(binding: u32, filterable: bool) -> BindGroupLayoutEntry {
         count: None,
     }
 }
+/// Фильтруемая float-текстура заданной размерности на фрагментной стадии
+/// (кубмапа спекулярного IBL и др.).
+fn float_tex_entry(binding: u32, dim: TextureViewDimension) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: dim,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
 fn depth_tex_entry(binding: u32) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
         binding,
@@ -857,6 +871,11 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
         storage_ro_entry(11),
         // SAO (второй AO поверх GTAO): ambient *= min(gtao, sao).
         color_tex_entry(12, true),
+        // Спекулярный IBL (план отражений, Этап 1): префильтрованная
+        // кубмапа окружения + split-sum BRDF LUT (сэмплы — shading.wgsl
+        // env_specular; декларации там же, биндинги общие с forward).
+        float_tex_entry(13, TextureViewDimension::Cube),
+        float_tex_entry(14, TextureViewDimension::D2),
     ]
 }
 
@@ -895,7 +914,58 @@ pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
         uniform_ro_entry(10),  // probe_table (probes.wgsl)
         storage_ro_entry(11),  // probe_sh
         color_tex_entry(12, true), // sao
+        // Спекулярный IBL — общие номера с bgl_light (shading.wgsl).
+        float_tex_entry(13, TextureViewDimension::Cube),
+        float_tex_entry(14, TextureViewDimension::D2),
     ]
+}
+
+/// `bgl env spec` — входы compute-пасса бейка спекулярного IBL
+/// (env_spec_bake.wgsl): источник радианса (тот же equirect, что у sky-
+/// группы) + сэмплер, далее один storage-биндинг на мип кубмапы (storage
+/// текстура биндит один уровень — вью собираются на Rust) + BRDF LUT.
+pub(super) fn bgl_env_spec_entries() -> Vec<BindGroupLayoutEntry> {
+    let mut v = vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ];
+    for mip in 0..crate::resources::ENV_SPEC_MIPS {
+        v.push(BindGroupLayoutEntry {
+            binding: 2 + mip,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::Rgba16Float,
+                view_dimension: TextureViewDimension::D2Array,
+            },
+            count: None,
+        });
+    }
+    v.push(BindGroupLayoutEntry {
+        binding: 2 + crate::resources::ENV_SPEC_MIPS,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: TextureFormat::Rgba16Float,
+            view_dimension: TextureViewDimension::D2,
+        },
+        count: None,
+    });
+    v
 }
 /// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_sky_entries() -> Vec<BindGroupLayoutEntry> {
@@ -2092,6 +2162,8 @@ mod tests {
             "bgl_shadow_sg_geom" => bgl_shadow_sg_geom_entries(),
             "bgl_shadow_cull" => bgl_shadow_cull_entries(),
             "bgl_light" => bgl_light_entries(),
+            "bgl_forward_light" => bgl_forward_light_entries(),
+            "bgl_env_spec" => bgl_env_spec_entries(),
             "bgl_sky" => bgl_sky_entries(),
             "bgl_composite" => bgl_composite_entries(),
             "bgl_depth_pyramid_seed" => bgl_depth_pyramid_seed_entries(),
@@ -2151,7 +2223,9 @@ mod tests {
             7 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 13),
+        ("bgl_light", 15),
+        ("bgl_forward_light", 10),
+        ("bgl_env_spec", 11),
         ("bgl_sky", 3),
         ("bgl_composite", 21),
         ("bgl_depth_pyramid_seed", 2),

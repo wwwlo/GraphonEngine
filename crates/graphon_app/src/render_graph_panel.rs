@@ -973,6 +973,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
     match name {
         "shadow_csm" | "shadow_taa" => flag(ui, &mut world.shadows_enabled, "Тени"),
         "ssr" => flag(ui, &mut world.ssr_enabled, "SSR"),
+        "env_spec" => flag(ui, &mut world.env_spec_enabled, "IBL неба"),
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
         "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
         "taa" => flag(ui, &mut world.taa_enabled, "TAA"),
@@ -1356,5 +1357,33 @@ mod tests {
                 "слайдер не показывает world.post ({value}): {texts:?}"
             );
         }
+    }
+
+    /// Строка тоггла env_spec в панели (egui-layout-guard): чекбокс
+    /// «IBL неба» обязан быть в кадре и писать ровно в world.env_spec_enabled
+    /// (гейт кадра — frame.sky.w, бейк — пасс env_spec).
+    #[test]
+    fn env_spec_pass_toggles_row_renders() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.env_spec_enabled = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "env_spec");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("IBL неба")),
+            "строка env_spec без чекбокса: {texts:?}"
+        );
     }
 }

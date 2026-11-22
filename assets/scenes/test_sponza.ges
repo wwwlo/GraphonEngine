@@ -70,6 +70,7 @@ settings:
     intensity: 0.6
   shadows:
     max_distance: 50.0
+    near_pad: 16.0
     cascades: 4
     splits:
     - 5.7

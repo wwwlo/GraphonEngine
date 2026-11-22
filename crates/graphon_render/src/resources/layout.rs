@@ -166,6 +166,14 @@ pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES - 1;
 /// Разрешение equirect-бейка sky-графа.
 pub const SKY_BAKE_WIDTH: u32 = 2048;
 pub const SKY_BAKE_HEIGHT: u32 = 1024;
+/// Спекулярный IBL (план отражений, Этап 1): сторона префильтрованной
+/// кубмапы окружения и число мипов (128..1). Зеркалят ENV_SPEC_* в
+/// shaders/env_spec_bake.wgsl; вью на мип — D2Array на 6 слоёв
+/// (storage-текстура биндит один уровень, поэтому биндинг на мип).
+pub const ENV_SPEC_SIZE: u32 = 128;
+pub const ENV_SPEC_MIPS: u32 = 8;
+/// Сторона split-sum BRDF LUT (x = n·v, y = rough).
+pub const BRDF_LUT_SIZE: u32 = 64;
 /// Байт-смещение страницы параметров (выравнивание динамического offset'а
 /// uniform — 256 Б).
 pub fn sg_params_page_offset(page: usize) -> u32 {

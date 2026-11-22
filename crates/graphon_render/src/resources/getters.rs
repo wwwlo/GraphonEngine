@@ -419,6 +419,12 @@ impl FrameResources {
         }
     }
 
+    /// Группа бейка спекулярного IBL (источник неба + мипы кубмапы +
+    /// BRDF LUT; пересобирается в ensure_sky_env вместе со sky-группой).
+    pub fn env_spec_group(&self) -> &BindGroup {
+        &self.env_spec_group
+    }
+
     /// Группа марча теней (атлас + сэмплер).
     pub fn shadow_march_group(&self) -> &BindGroup {
         &self.groups.shadow_march

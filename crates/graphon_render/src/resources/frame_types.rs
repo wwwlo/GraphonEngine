@@ -322,6 +322,10 @@ pub struct FrameResources {
     /// gbuffer-семейства пайплайнов и SG-кешей (образец ensure_shadow_atlas).
     pub(crate) normals_mode: crate::passes::gbuffer::NormalsMode,
     pub(crate) bgl_sky: BindGroupLayout,
+    /// Бейк спекулярного IBL (env_spec_bake.wgsl): источник неба + мипы
+    /// кубмапы storage + BRDF LUT storage. Хранится в FrameResources, т.к.
+    /// группа пересобирается в ensure_sky_env (как sky-группа).
+    pub(crate) bgl_env_spec: BindGroupLayout,
     pub(crate) bgl_composite: BindGroupLayout,
     pub(crate) bgl_bloom: BindGroupLayout,
     pub(crate) bgl_exposure: BindGroupLayout,
@@ -434,6 +438,9 @@ pub struct FrameResources {
     /// storage-цели 1b) — см. sg_free_light_size.
     pub(crate) sg_free_compute_size: (u32, u32),
     pub sky_pipeline: RenderPipeline,
+    /// Бейк спекулярного IBL: префильтр кубмапы + BRDF LUT (пасс env_spec).
+    pub env_spec_pipeline: ComputePipeline,
+    pub env_spec_brdf_pipeline: ComputePipeline,
     pub composite_pipeline: RenderPipeline,
     pub blit_pipeline: RenderPipeline,
     /// Игровой UI (Этап 1, docs/ui.md): квады из атласа (глифы/заливки).
@@ -698,6 +705,23 @@ pub struct FrameResources {
     pub(crate) sky_bake_view: Option<TextureView>,
     /// Текущий источник sky-группы: true — бейк графа, false — env-текстура.
     pub(crate) sky_group_bake: bool,
+    /// Спекулярный IBL (Этап 1 плана отражений): префильтрованная кубмапа
+    /// окружения ENV_SPEC_SIZE²×6, полная мип-цепочка, rgba16float. Бейк —
+    /// пасс env_spec (shaders/env_spec_bake.wgsl), перебейк по хэшу неба
+    /// (`env_spec_hash`). Вью `env_spec_view` — вся цепочка (сэмпл из
+    /// shading.wgsl); `env_spec_mip_views` — по уровню (storage-биндинги).
+    pub(crate) env_spec_tex: Texture,
+    pub(crate) env_spec_view: TextureView,
+    pub(crate) env_spec_mip_views: [TextureView; ENV_SPEC_MIPS as usize],
+    /// Split-sum BRDF LUT (x = n·v, y = rough; xy = A/B интеграла Karis).
+    pub(crate) brdf_lut_tex: Texture,
+    pub(crate) brdf_lut_view: TextureView,
+    /// Группа бейка env_spec: источник — тот же вью, что у sky-группы
+    /// (`sky_env_binding`), поэтому пересобирается в ensure_sky_env.
+    pub(crate) env_spec_group: BindGroup,
+    /// Хэш параметров неба последнего бейка (0 — не запечено). Смена —
+    /// перебейк в пассе env_spec.
+    pub(crate) env_spec_hash: u64,
     /// View массива для групп, которые frame_group не разделяет (SG4: пост).
     pub(crate) material_tex_view: TextureView,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
@@ -823,6 +847,9 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_light: BindGroupLayout,
     pub(crate) bgl_forward_light: BindGroupLayout,
     pub(crate) bgl_sky: BindGroupLayout,
+    /// Бейк спекулярного IBL (env_spec_bake.wgsl): источник неба + мипы
+    /// кубмапы storage + BRDF LUT storage.
+    pub(crate) bgl_env_spec: BindGroupLayout,
     pub(crate) bgl_composite: BindGroupLayout,
     pub(crate) bgl_blit: BindGroupLayout,
     pub(crate) bgl_ui: BindGroupLayout,
@@ -879,6 +906,7 @@ pub(crate) struct FrameShaders {
     pub(crate) shadow_cull_shader: wgpu::ShaderModule,
     pub(crate) decal_shader: wgpu::ShaderModule,
     pub(crate) dlaa_shader: wgpu::ShaderModule,
+    pub(crate) env_spec_shader: wgpu::ShaderModule,
     pub(crate) smaa_shader: wgpu::ShaderModule,
     pub(crate) dof_shader: wgpu::ShaderModule,
     pub(crate) exposure_shader: wgpu::ShaderModule,
@@ -944,6 +972,10 @@ pub(crate) struct FramePipelines {
     pub(crate) grid_pipeline: RenderPipeline,
     pub(crate) light_pipeline: RenderPipeline,
     pub(crate) sky_pipeline: RenderPipeline,
+    /// Бейк спекулярного IBL: префильтр кубмапы окружения + BRDF LUT
+    /// (два entry одного модуля env_spec_bake.wgsl).
+    pub(crate) env_spec_pipeline: ComputePipeline,
+    pub(crate) env_spec_brdf_pipeline: ComputePipeline,
     pub(crate) composite_pipeline: RenderPipeline,
     pub(crate) post_blit_pipeline: RenderPipeline,
     pub(crate) blit_pipeline: RenderPipeline,

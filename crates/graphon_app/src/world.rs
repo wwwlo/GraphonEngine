@@ -1589,6 +1589,9 @@ pub struct World {
     pub fog_enabled: bool,
     /// SSR (фаза 3).
     pub ssr_enabled: bool,
+    /// Спекулярный IBL окружения (план отражений, Этап 1): префильтр
+    /// кубмапы неба + BRDF LUT, бейк по хэшу параметров неба.
+    pub env_spec_enabled: bool,
     /// CAS-шарпенинг (фаза 3).
     pub cas_enabled: bool,
     /// Теневой TAA: накопление истории мягких теней. Выключение = вес

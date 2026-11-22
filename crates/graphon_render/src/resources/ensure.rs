@@ -238,6 +238,8 @@ impl FrameResources {
             &self.point_shadow_atlas_view,
             &self.probe_meta_buffer,
             &self.probe_sh_buffer,
+            &self.env_spec_view,
+            &self.brdf_lut_view,
         );
         self.groups.light_a = light_a;
         self.groups.light_b = light_b;
@@ -741,6 +743,8 @@ impl FrameResources {
             &self.fog_params_buffer,
             &self.decal_storage,
             self.sky_env_binding(),
+            &self.env_spec_view,
+            &self.brdf_lut_view,
             &self.fog_noise_view,
             &self.fog_heightmap_view,
             RtLayouts {
@@ -1248,6 +1252,8 @@ impl FrameResources {
                             &self.comparison_sampler,
                             &self.probe_meta_buffer,
                             &self.probe_sh_buffer,
+                            &self.env_spec_view,
+                            &self.brdf_lut_view,
                             &user_views,
                             &r.resource.name,
                         ),
@@ -1491,6 +1497,8 @@ impl FrameResources {
                                 &self.comparison_sampler,
                             &self.probe_meta_buffer,
                             &self.probe_sh_buffer,
+                            &self.env_spec_view,
+                            &self.brdf_lut_view,
                                 &user_views,
                                 &r.resource.name,
                             ),
@@ -1833,6 +1841,9 @@ impl FrameResources {
         // Запечённые проб-вольюмы APV (probes.wgsl @group(1)@10/11).
         probe_meta: &'a Buffer,
         probe_sh: &'a Buffer,
+        // Спекулярный IBL (shading.wgsl @group(1)@13/14).
+        env_spec: &'a TextureView,
+        brdf_lut: &'a TextureView,
         // Карта пользовательских текстур: lookup ВНУТРИ руки UserTexture —
         // карта покрывает только SampledTexture-класс (П.3a), жадный
         // аргумент-lookup паниковал на движковых сэмплерах/depth.
@@ -1849,6 +1860,8 @@ impl FrameResources {
             S::RtView(RtView::PointAtlas) => BindingResource::TextureView(point_atlas),
             S::RtView(RtView::ShadowVis) => BindingResource::TextureView(hist),
             S::RtView(RtView::SsaoTex) => BindingResource::TextureView(&rt.ssao),
+            S::EnvSpecCube => BindingResource::TextureView(env_spec),
+            S::EnvSpecBrdfLut => BindingResource::TextureView(brdf_lut),
             S::LinearSampler => BindingResource::Sampler(linear),
             S::ProbeTable => probe_meta.as_entire_binding(),
             S::ProbeSh => probe_sh.as_entire_binding(),
@@ -2958,13 +2971,23 @@ impl FrameResources {
         }
         self.sky_env_key = key;
         self.sky_group_bake = bake;
-        let env_view = self.sky_env_binding();
         self.groups.sky = Self::build_sky_group(
             device,
             &self.bgl_sky,
             &self.rt.depth,
-            env_view,
+            self.sky_env_binding(),
             &self.linear_sampler,
+        );
+        // Источник радианса бейка IBL — тот же вью, что у sky-группы:
+        // пересобираем вместе, иначе после смены HDRI/sky-графа отражения
+        // молча остались бы на старом небе (инвариант sky_env_binding).
+        self.env_spec_group = Self::build_env_spec_group(
+            device,
+            &self.bgl_env_spec,
+            self.sky_env_binding(),
+            &self.linear_sampler,
+            &self.env_spec_mip_views,
+            &self.brdf_lut_view,
         );
     }
 
@@ -3122,6 +3145,44 @@ impl FrameResources {
                     resource: BindingResource::Sampler(linear),
                 },
             ],
+        })
+    }
+
+    /// Группа бейка спекулярного IBL (env_spec_bake.wgsl): источник —
+    /// тот же env-вью, что у sky-группы (`sky_env_binding`), далее мипы
+    /// кубмапы storage (вью на уровень, 6 слоёв) + BRDF LUT storage.
+    pub(crate) fn build_env_spec_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        env: &TextureView,
+        linear: &Sampler,
+        env_spec_mips: &[TextureView; ENV_SPEC_MIPS as usize],
+        brdf_lut: &TextureView,
+    ) -> BindGroup {
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(env),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(linear),
+            },
+        ];
+        for (mip, view) in env_spec_mips.iter().enumerate() {
+            entries.push(BindGroupEntry {
+                binding: 2 + mip as u32,
+                resource: BindingResource::TextureView(view),
+            });
+        }
+        entries.push(BindGroupEntry {
+            binding: 2 + ENV_SPEC_MIPS,
+            resource: BindingResource::TextureView(brdf_lut),
+        });
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("env spec bake group"),
+            layout,
+            entries: &entries,
         })
     }
 

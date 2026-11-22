@@ -204,6 +204,14 @@ pub fn default_stages() -> Vec<Stage> {
             name: "shadow_taa",
             run: crate::passes::shadow_taa::run,
         },
+        // Спекулярный IBL: бейк префильтрованной кубмапы окружения +
+        // BRDF LUT (Этап 1 плана отражений). До deferred_light — свет-пасс
+        // сэмплит кубмапу; в режиме sky-графа читает бейк прошлого кадра
+        // (лаг один кадр). Перебейк по хэшу неба — в самом пассе.
+        Stage {
+            name: "env_spec",
+            run: crate::passes::env_spec::run,
+        },
         Stage {
             name: "deferred_light",
             run: crate::passes::light::run,
@@ -592,7 +600,8 @@ pub(crate) fn build_frame_uniform(
         // sky: x = env-небо (1 = equirect HDRI или бейк sky-графа,
         // 0 = процедурный градиент), y = множитель яркости,
         // z = подсветка forward-пикселей в композите (Э3 v2: чекбокс ленты
-        // «Вид»; маркер — бит 31 mask).
+        // «Вид»; маркер — бит 31 mask), w = спекулярный IBL окружения
+        // (1/0 — гейт env_specular в shading.wgsl).
         v4(
             &mut u,
             if snapshot.sky_env.is_some() || snapshot.sky_graph.is_some() {
@@ -602,7 +611,7 @@ pub(crate) fn build_frame_uniform(
             },
             snapshot.sky_env_intensity,
             if forward_mask_debug { 1.0 } else { 0.0 },
-            0.0,
+            if snapshot.env_spec_enabled { 1.0 } else { 0.0 },
         );
     // gi_accum: временнóе накопление SSRTGI. x — вкл (при активном GI:
     // SSRTGI или объём проб), y — полный сброс (смена камеры/сцены/режима/

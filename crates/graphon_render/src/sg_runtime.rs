@@ -143,6 +143,11 @@ pub enum SgResourceSource {
     /// Граф-собственный буфер (SG21d): var<uniform>/<storage>, которого нет
     /// в реестре — пасс создаёт и наполняет его сам (кэп 4 КиБ).
     GraphOwned,
+    /// Спекулярный IBL (план отражений, Этап 1): префильтрованная кубмапа
+    /// окружения (shading.wgsl env_spec, group(1)@13).
+    EnvSpecCube,
+    /// Split-sum BRDF LUT (shading.wgsl brdf_lut, group(1)@14).
+    EnvSpecBrdfLut,
     /// Пользовательский сэмплер (SG24e): чужого имени в реестре нет — пасс
     /// биндит свой линейный сэмплер.
     UserSampler,
@@ -194,6 +199,9 @@ impl SgResourceSource {
             SgResourceSource::UserSampler => SgResourceClass::Sampler,
             SgResourceSource::UserComparisonSampler => SgResourceClass::ComparisonSampler,
             SgResourceSource::UserTexture => SgResourceClass::SampledTexture,
+            SgResourceSource::EnvSpecCube | SgResourceSource::EnvSpecBrdfLut => {
+                SgResourceClass::SampledTexture
+            }
             SgResourceSource::UserStorageTexture => SgResourceClass::StorageTexture,
             SgResourceSource::LightClusters => SgResourceClass::StorageRead,
             SgResourceSource::RtView(v) => v.class(),
@@ -218,6 +226,8 @@ impl SgResourceSource {
             SgResourceSource::LinearSampler => "sampler",
             SgResourceSource::PointComparisonSampler => "sampler_comparison",
             SgResourceSource::SgChainOut => "texture_storage_2d<rgba8unorm, write>",
+            SgResourceSource::EnvSpecCube => "texture_cube<f32>",
+            SgResourceSource::EnvSpecBrdfLut => "texture_2d<f32>",
             SgResourceSource::GraphOwned => "",
             // Пользовательские: тип сверяется выше явно (сэмплер/текстура
             // движка имеют фиксированную форму), из общей сверки исключены.
@@ -287,6 +297,10 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
         "point_atlas" => SgResourceSource::RtView(RtView::PointAtlas),
         "shadow_vis" => SgResourceSource::RtView(RtView::ShadowVis),
         "ssao_tex" => SgResourceSource::RtView(RtView::SsaoTex),
+        // Спекулярный IBL (Этап 1 плана отражений): кубмапа префильтра и
+        // BRDF LUT — общие биндинги свет-пасса (shading.wgsl @13/14).
+        "env_spec" => SgResourceSource::EnvSpecCube,
+        "brdf_lut" => SgResourceSource::EnvSpecBrdfLut,
         "linear_sampler" => SgResourceSource::LinearSampler,
         "point_cmp" => SgResourceSource::PointComparisonSampler,
         // Цель записи свободного compute-графа в стеке SG15 (SG21d).

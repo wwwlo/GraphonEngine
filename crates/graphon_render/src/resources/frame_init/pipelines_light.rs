@@ -6,6 +6,10 @@ use super::*;
 pub(crate) struct LightPipelines {
     pub(crate) light_pipeline: RenderPipeline,
     pub(crate) sky_pipeline: RenderPipeline,
+    /// Бейк спекулярного IBL (план отражений, Этап 1): префильтр кубмапы
+    /// окружения + BRDF LUT — два entry модуля env_spec_bake.wgsl.
+    pub(crate) env_spec_pipeline: ComputePipeline,
+    pub(crate) env_spec_brdf_pipeline: ComputePipeline,
     pub(crate) fog_scatter_pipeline: ComputePipeline,
     pub(crate) fog_apply_pipeline: RenderPipeline,
     pub(crate) gtao_main_pipeline: ComputePipeline,
@@ -27,6 +31,7 @@ impl LightPipelines {
             bgl_frame_compute,
             bgl_light,
             bgl_sky,
+            bgl_env_spec,
             bgl_blit,
             bgl_gtao_main,
             bgl_gtao_denoise,
@@ -43,6 +48,7 @@ impl LightPipelines {
             blit_shader,
             fog_apply_shader,
             fog_scatter_shader,
+            env_spec_shader,
             gi_apply_shader,
             gi_trace_shader,
             indirect_apply_shader,
@@ -101,6 +107,30 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
+            cache: None,
+        });
+
+        // Бейк спекулярного IBL: префильтр кубмапы окружения (диспетч:
+        // 128²/64 × 6 граней × 8 мипов) и BRDF LUT (64²). Перебейк — по
+        // хэшу неба в пассе env_spec; здесь пайплайны статичны.
+        let env_spec_layout = pipeline_layout(
+            device,
+            &[Some(&bgl_frame_compute), Some(&bgl_env_spec)],
+        );
+        let env_spec_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("env spec bake"),
+            layout: Some(&env_spec_layout),
+            module: &env_spec_shader,
+            entry_point: Some("cs_env_spec"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let env_spec_brdf_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("env spec brdf lut"),
+            layout: Some(&env_spec_layout),
+            module: &env_spec_shader,
+            entry_point: Some("cs_brdf_lut"),
+            compilation_options: Default::default(),
             cache: None,
         });
 
@@ -340,6 +370,8 @@ impl LightPipelines {
         Self {
             light_pipeline,
             sky_pipeline,
+            env_spec_pipeline,
+            env_spec_brdf_pipeline,
             fog_scatter_pipeline,
             fog_apply_pipeline,
             gtao_main_pipeline,

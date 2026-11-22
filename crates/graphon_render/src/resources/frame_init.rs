@@ -184,6 +184,62 @@ impl FrameResources {
             view_formats: &[],
         });
         let blue_noise_view = blue_noise_tex.create_view(&TextureViewDescriptor::default());
+        // Спекулярный IBL (Этап 1 плана отражений): префильтрованная
+        // кубмапа окружения (полная мип-цепочка; вью на каждый уровень —
+        // storage-биндинг пасса бейка) + BRDF LUT. Содержимое — бейк
+        // env_spec по хэшу неба; до первого бейка кубмапа неинициализирована,
+        // но чтение защищено гейтом frame.sky.w.
+        let env_spec_tex = device.create_texture(&TextureDescriptor {
+            label: Some("env spec cube"),
+            size: Extent3d {
+                width: ENV_SPEC_SIZE,
+                height: ENV_SPEC_SIZE,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: ENV_SPEC_MIPS,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
+                | TextureUsages::COPY_SRC, // readback-проверки бейка
+            view_formats: &[],
+        });
+        let env_spec_view = env_spec_tex.create_view(&TextureViewDescriptor {
+            label: Some("env spec cube view"),
+            dimension: Some(TextureViewDimension::Cube),
+            ..Default::default()
+        });
+        let env_spec_mip_views: [TextureView; ENV_SPEC_MIPS as usize] = std::array::from_fn(
+            |mip| {
+                env_spec_tex.create_view(&TextureViewDescriptor {
+                    label: Some("env spec mip"),
+                    dimension: Some(TextureViewDimension::D2Array),
+                    base_mip_level: mip as u32,
+                    mip_level_count: Some(1),
+                    base_array_layer: 0,
+                    array_layer_count: Some(6),
+                    ..Default::default()
+                })
+            },
+        );
+        let brdf_lut_tex = device.create_texture(&TextureDescriptor {
+            label: Some("env spec brdf lut"),
+            size: Extent3d {
+                width: BRDF_LUT_SIZE,
+                height: BRDF_LUT_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let brdf_lut_view = brdf_lut_tex.create_view(&TextureViewDescriptor::default());
         let shaders = Self::create_shaders(device);
         let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
         let buffers = Self::create_buffers(device, &layouts, size, &blue_noise_view);
@@ -196,6 +252,8 @@ impl FrameResources {
             full,
             normals_mode,
             &sky_env_view,
+            &env_spec_view,
+            &brdf_lut_view,
             &sg_env_view,
             &fog_noise_view,
             &fog_heightmap_view,
@@ -221,6 +279,7 @@ impl FrameResources {
             bgl_light,
             bgl_forward_light,
             bgl_sky,
+            bgl_env_spec,
             bgl_composite,
             bgl_blit,
             bgl_ui: _,
@@ -292,6 +351,8 @@ impl FrameResources {
             grid_pipeline,
             light_pipeline,
             sky_pipeline,
+            env_spec_pipeline,
+            env_spec_brdf_pipeline,
             composite_pipeline,
             post_blit_pipeline,
             blit_pipeline,
@@ -452,6 +513,18 @@ impl FrameResources {
             glass_sg_group,
         } = groups;
 
+        // Группа бейка спекулярного IBL: источник — 1×1 плейсхолдер неба;
+        // первый prepare пересоберёт её через ensure_sky_env (тот же вью,
+        // что у sky-группы, — инвариант sky_env_binding).
+        let env_spec_group = Self::build_env_spec_group(
+            device,
+            &bgl_env_spec,
+            &sky_env_view,
+            &linear_sampler,
+            &env_spec_mip_views,
+            &brdf_lut_view,
+        );
+
         // Контур выделения: маска кадра под сэмплер края (пересобирается
         // в ensure_size вместе с rt).
         let outline_mask_group = device.create_bind_group(&BindGroupDescriptor {
@@ -472,6 +545,7 @@ impl FrameResources {
             bgl_forward_light,
             normals_mode,
             bgl_sky,
+            bgl_env_spec,
             bgl_composite,
             bgl_bloom,
             bgl_exposure,
@@ -547,6 +621,8 @@ impl FrameResources {
             sg_free_compute: Vec::new(),
             sg_free_compute_size: (0, 0),
             sky_pipeline,
+            env_spec_pipeline,
+            env_spec_brdf_pipeline,
             composite_pipeline,
             bloom_down0_pipeline,
             bloom_down_pipeline,
@@ -683,6 +759,13 @@ impl FrameResources {
             sky_bake_tex: None,
             sky_bake_view: None,
             sky_group_bake: false,
+            env_spec_tex,
+            env_spec_view,
+            env_spec_mip_views,
+            brdf_lut_tex,
+            brdf_lut_view,
+            env_spec_group,
+            env_spec_hash: 0,
             textures_uploaded: 0,
             texture_gens: Vec::new(),
             material_data_tex,
@@ -827,6 +910,13 @@ impl FrameResources {
         let bgl_sky = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl sky"),
             entries: &bgl_sky_entries(),
+        });
+
+        // Бейк спекулярного IBL (env_spec_bake.wgsl): env-источник +
+        // сэмплер, мипы кубмапы storage, BRDF LUT storage.
+        let bgl_env_spec = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl env spec"),
+            entries: &bgl_env_spec_entries(),
         });
 
         let bgl_composite = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -1105,6 +1195,7 @@ impl FrameResources {
             bgl_light,
             bgl_forward_light,
             bgl_sky,
+            bgl_env_spec,
             bgl_composite,
             bgl_blit,
             bgl_ui,
@@ -1283,6 +1374,13 @@ impl FrameResources {
             "dlaa.wgsl",
             include_str!("../../../../shaders/dlaa.wgsl"),
         );
+        // Бейк спекулярного IBL: префильтр кубмапы + BRDF LUT (план
+        // отражений, Этап 1) — два entry одного модуля.
+        let env_spec_shader = shader(
+            device,
+            "env_spec_bake.wgsl",
+            include_str!("../../../../shaders/env_spec_bake.wgsl"),
+        );
         let smaa_shader = shader(
             device,
             "smaa.wgsl",
@@ -1358,6 +1456,7 @@ impl FrameResources {
             shadow_cull_shader,
             decal_shader,
             dlaa_shader,
+            env_spec_shader,
             smaa_shader,
             dof_shader,
             exposure_shader,
@@ -1513,6 +1612,8 @@ impl FrameResources {
             grid_pipeline: editor.grid_pipeline,
             light_pipeline: light.light_pipeline,
             sky_pipeline: light.sky_pipeline,
+            env_spec_pipeline: light.env_spec_pipeline,
+            env_spec_brdf_pipeline: light.env_spec_brdf_pipeline,
             composite_pipeline: post.composite_pipeline,
             post_blit_pipeline: post.post_blit_pipeline,
             blit_pipeline: post.blit_pipeline,

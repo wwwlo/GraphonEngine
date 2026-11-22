@@ -827,6 +827,10 @@ pub struct RenderSnapshot {
     pub fog_enabled: bool,
     /// SSR включён (фаза 3).
     pub ssr_enabled: bool,
+    /// Спекулярный IBL окружения (план отражений, Этап 1): бейк
+    /// префильтрованной кубмапы + BRDF LUT (пасс env_spec), вклад в
+    /// ambient — shading.wgsl env_specular. Гейт в кадре — frame.sky.w.
+    pub env_spec_enabled: bool,
     /// CAS-шарпенинг включён (фаза 3).
     pub cas_enabled: bool,
     /// Теневой TAA включён (накопитель мягких теней; false — A/B-фототест).

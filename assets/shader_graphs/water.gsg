@@ -1,12 +1,14 @@
 version: 2
 kind: glass
 name: Вода (преломление + отражение, волны)
-consts:
+params:
 - name: WATER_DEEP
-  value:
+  default:
   - 0.04
   - 0.12
   - 0.18
+- name: alpha
+  default: 0.5
 nodes:
 - id: 1
   pos:
@@ -262,8 +264,8 @@ nodes:
   kind: multiply
 - id: 56
   pos:
-  - -660.0
-  - 1640.0
+  - 103.175476
+  - 1297.488
   kind: constant-scalar
   value: 0.0
 - id: 57
@@ -283,8 +285,8 @@ nodes:
   kind: add
 - id: 60
   pos:
-  - 740.0
-  - 1290.0
+  - 685.44403
+  - 1300.9111
   kind: normalize
 - id: 61
   pos:
@@ -312,29 +314,22 @@ nodes:
   kind: fresnel-schlick-vec
 - id: 65
   pos:
-  - -60.0
-  - 1740.0
+  - 558.81006
+  - 1131.1302
   kind: constant-scalar
   value: 1.33
 - id: 66
   pos:
-  - 940.0
-  - 1170.0
+  - 805.6059
+  - 1169.9999
   kind: screen-probe
   mode: refract
 - id: 67
   pos:
-  - 940.0
-  - 1420.0
+  - 894.03723
+  - 1385.0682
   kind: screen-probe
   mode: reflect
-- id: 68
-  pos:
-  - -860.0
-  - 1640.0
-  kind: named-const
-  name: WATER_DEEP
-  ty: vec3
 - id: 69
   pos:
   - 1140.0
@@ -345,17 +340,23 @@ nodes:
   - 1140.0
   - 1360.0
   kind: lerp
-- id: 71
-  pos:
-  - 1152.1661
-  - 1632.283
-  kind: constant-scalar
-  value: 0.1
 - id: 72
   pos:
   - 1340.0
   - 1290.0
   kind: glass-output
+- id: 73
+  pos:
+  - 872.5454
+  - 964.8414
+  kind: param-vec3
+  name: WATER_DEEP
+- id: 74
+  pos:
+  - 1206.4801
+  - 996.08795
+  kind: param-scalar
+  name: alpha
 edges:
 - from_node: 2
   from_port: 0
@@ -645,7 +646,7 @@ edges:
   from_port: 0
   to_node: 69
   to_port: 0
-- from_node: 68
+- from_node: 73
   from_port: 0
   to_node: 69
   to_port: 1
@@ -665,7 +666,7 @@ edges:
   from_port: 0
   to_node: 72
   to_port: 0
-- from_node: 71
+- from_node: 74
   from_port: 0
   to_node: 72
   to_port: 1

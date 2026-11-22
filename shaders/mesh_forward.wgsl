@@ -247,6 +247,6 @@ fn fs_forward(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0)
         result += sun_lighting(n, l, v, f0, rough, sg_albedo, metal, sg_translucency, in.world, view_dist, screen_uv);
     }
     result += clustered_points(screen_uv, view_dist, in.world, n, v, f0, rough, sg_albedo, metal, sg_translucency);
-    result += ambient_lighting(in.world, n, sg_albedo, ao);
+    result += ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);
     return vec4f(result, 1.0);
 }

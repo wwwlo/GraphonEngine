@@ -204,6 +204,9 @@ fn main() {
         if std::env::var("GRAPHON_SSR").as_deref() == Ok("0") {
             world.ssr_enabled = false;
         }
+        if std::env::var("GRAPHON_ENV_SPEC").as_deref() == Ok("0") {
+            world.env_spec_enabled = false;
+        }
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }

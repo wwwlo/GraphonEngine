@@ -44,7 +44,10 @@ struct Frame {
     sky: vec4f,         // x = HDRI-небо (1 = equirect env в sky-пассе,
                         // 0 = процедурный градиент), y = множитель яркости,
                         // z = подсветка forward-пикселей в композите
-                        // (Э3 v2: чекбокс ленты «Вид», MASK_BIT_FORWARD)
+                        // (Э3 v2: чекбокс ленты «Вид», MASK_BIT_FORWARD),
+                        // w = спекулярный IBL окружения (1/0, план отражений
+                        // Этап 1: бейк env_spec_bake.wgsl, шейдинг —
+                        // shading.wgsl env_specular)
     gi_accum: vec4f,    // временнóе накопление SSRTGI: x = вкл (1/0),
                         // y = полный сброс (смена сцены/камеры/режима),
                         // z = ProbeVolume (GI из запечённых проб),
