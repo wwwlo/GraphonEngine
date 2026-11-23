@@ -147,6 +147,16 @@ pub(crate) struct SurfaceForwardPipes {
     pub(crate) lit_skinned: RenderPipeline,
 }
 
+/// Planar-зеркальные копии lit-пайплайнов surface-варианта (доработка
+/// отражений, Этап 8): те же модули fs_forward, cull перевернут
+/// (зеркальная камера несобственная, обмотка треугольников flip), таргет —
+/// Rgba16Float зеркала 960×540, глубина с записью (в зеркале нет
+/// fill-заливки глубины, окклюзия — собственная зеркальная).
+pub(crate) struct SurfacePlanarPipes {
+    pub(crate) lit: RenderPipeline,
+    pub(crate) lit_skinned: RenderPipeline,
+}
+
 pub(crate) struct SurfaceVariant {
     pub uid: u64,
     /// Хэш набора статических значений (SG11b): 0 — дефолты.
@@ -178,6 +188,15 @@ pub(crate) struct SurfaceVariant {
     /// (правка графа/статиков перекомпилирует вариант, маркер встаёт
     /// заново вместе с forward: None).
     pub forward_attempted: bool,
+    /// Planar-зеркальные lit-пайплайны (доработка отражений, Этап 8):
+    /// ленивая сборка в ensure_planar_pipes по бакетам зеркала
+    /// (graph_draws + forward_graph_draws), только при включённом planar.
+    /// None — дро в зеркале падает на дефолтный planar-вариант кадра
+    /// (паритет фолбэков main-путей: битый/raw-вариант виден дефолтным
+    /// материалом, а не исчезает из отражения).
+    pub planar: Option<SurfacePlanarPipes>,
+    /// Маркер ленивой сборки зеркальных пайплайнов (как forward_attempted).
+    pub planar_attempted: bool,
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
     pub post: Option<RenderPipeline>,
     /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
@@ -745,6 +764,12 @@ pub struct FrameResources {
     pub(crate) planar_fwd_group: BindGroup,
     /// PlanarParams (зеркальный VP + плоскость) — читает нода воды.
     pub(crate) planar_params_buffer: Buffer,
+    /// Обнулённые PlanarParams (enabled=0): биндинг b4 «зеркально-безопасной»
+    /// geometry_sg-группы (planar_geometry_sg_group) — SG-шейдеры с нодой
+    /// «Планарное отражение», нарисованные В зеркало, получают «пасс выкл»,
+    /// а не сам таргет пасса (иначе feedback: текстура одновременно
+    /// attachment и sampled — ошибка валидации wgpu).
+    pub(crate) planar_zero_params_buffer: Buffer,
     /// View массива для групп, которые frame_group не разделяет (SG4: пост).
     pub(crate) material_tex_view: TextureView,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
@@ -793,6 +818,12 @@ pub struct FrameResources {
     /// То же + страница параметров графов (SG8): только для draw'ов
     /// surface-вариантов (второй динамический offset).
     pub(crate) geometry_sg_group: BindGroup,
+    /// Зеркально-безопасная копия geometry_sg_group (доработка отражений,
+    /// Этап 8): тот же bgl_geometry_sg, но b4/b5 (PlanarParams/зеркальная
+    /// текстура) — нулевые параметры и белая 1×1 (нода даёт 0 вместо
+    /// рекурсивного сэмпла таргета пасса). Биндится пассом planar reflection
+    /// для SG-draw'ов; пересобирается вместе с geometry_sg_group.
+    pub(crate) planar_geometry_sg_group: BindGroup,
     /// Стекло SG-вариантов (SG8): страница параметров вторым offset'ом.
     pub(crate) glass_sg_group: BindGroup,
     pub(crate) cull_group: BindGroup,
@@ -1166,6 +1197,10 @@ pub(crate) struct FrameGroups {
     pub(crate) linear_sampler: Sampler,
     pub(crate) comparison_sampler: Sampler,
     pub(crate) geometry_sg_group: BindGroup,
+    /// Зеркально-безопасная копия geometry_sg_group (Этап 8 доработки
+    /// отражений): нулевые PlanarParams + белая 1×1 в b4/b5 — биндится
+    /// пассом planar reflection для SG-draw'ов (нет feedback-рекурсии).
+    pub(crate) planar_geometry_sg_group: BindGroup,
     /// Группа 1 теневых SG-пайплайнов (geometry_sg без теневого атласа) —
     /// строится в build_groups, т.к. биндит sg_env (как geometry_sg_group).
     pub(crate) shadow_sg_geom_group: BindGroup,

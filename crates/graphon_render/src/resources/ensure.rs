@@ -45,6 +45,23 @@ impl FrameResources {
             &self.planar_reflect_view,
             &self.sg_preset_samplers,
         );
+        // Зеркально-безопасная копия — см. rebuild_geometry_sg_group.
+        self.planar_geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
+            &self.sg_preset_samplers,
+        );
     }
 
     /// Гарантирует вместимость буфера кастомных параметров (42a): рост
@@ -142,6 +159,24 @@ impl FrameResources {
             &self.sg_env_view,
             &self.planar_params_buffer,
             &self.planar_reflect_view,
+            &self.sg_preset_samplers,
+        );
+        // Зеркально-безопасная копия — в боке с боевой (тот же набор
+        // буферов, отличие только в b4/b5: нули + белая 1×1).
+        self.planar_geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
             &self.sg_preset_samplers,
         );
         self.shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
@@ -1047,6 +1082,106 @@ impl FrameResources {
                 continue;
             };
             if v.error.is_none() && !v.forward_attempted {
+                pending.push(vi);
+            }
+        }
+        pending
+    }
+
+    /// Ленивая сборка planar-зеркальных lit-пайплайнов surface-вариантов
+    /// (доработка отражений, Этап 8): копии forward-lit (те же модули
+    /// fs_forward), но cull перевернут, таргет — Rgba16Float зеркала 960×540,
+    /// глубина с записью (в зеркале нет fill-заливки). Сканирует ОБА списка
+    /// бакетов зеркала (graph_draws — SG deferred-секции, раньше
+    /// пропускались; forward_graph_draws — непрозрачный forward-путь):
+    /// чисто deferred-граф forward-пайплайнов не имел — в зеркале он тоже
+    /// рисуется своим fs_forward. Внешний гейт — snapshot.planar.enabled:
+    /// выключенный planar не платит ни за что. Попытка — одна за жизнь
+    /// варианта (planar_attempted), как у forward.
+    pub fn ensure_planar_pipes(
+        &mut self,
+        device: &Device,
+        frames: &[&crate::snapshot::SgFrameGraph],
+        fns: &[crate::snapshot::SgFnGraph],
+        custom: &crate::shader_graph::SgCustomParams,
+        enabled: bool,
+    ) {
+        if !enabled {
+            return;
+        }
+        let pending = Self::planar_pending_vis(
+            &self.graph_draws,
+            &self.forward_graph_draws,
+            &self.surface_variants,
+        );
+        if pending.is_empty() {
+            return;
+        }
+        let fn_source = FrameFnSource(fns);
+        // Тот же ключ варианта, что в ensure_forward_pipes.
+        let frame_of: std::collections::HashMap<(u64, u64), &crate::snapshot::SgFrameGraph> =
+            frames
+                .iter()
+                .map(|fg| {
+                    let sk = if fg.code.is_some() {
+                        0
+                    } else {
+                        crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics)
+                    };
+                    ((fg.uid, sk), *fg)
+                })
+                .collect();
+        for vi in pending {
+            let (uid, static_key) = {
+                let v = &self.surface_variants[vi];
+                (v.uid, v.static_key)
+            };
+            let Some(fg) = frame_of.get(&(uid, static_key)).copied() else {
+                continue;
+            };
+            // Raw-вариант (SG16) зеркальной компиляции не имеет — дро в
+            // зеркале падает на дефолтный planar-вариант кадра.
+            if fg.code.is_some() {
+                self.surface_variants[vi].planar_attempted = true;
+                continue;
+            }
+            let label = format!("sg {uid}@{static_key:x} planar");
+            let pipes = if fg.graph.kind == SgKind::Free {
+                self.compile_planar_free_sg(device, &fg.graph, &fn_source, &label)
+            } else {
+                self.compile_planar_sg(
+                    device,
+                    &fg.graph,
+                    &fg.statics,
+                    &fn_source,
+                    custom,
+                    fg.graph.render_state,
+                    &label,
+                )
+            };
+            self.surface_variants[vi].planar = pipes;
+            self.surface_variants[vi].planar_attempted = true;
+        }
+    }
+
+    /// Варианты, ожидающие ленивой сборки planar-пайплайнов: встречаются в
+    /// бакетах зеркала (graph_draws ∪ forward_graph_draws), без ошибки,
+    /// сборка ещё не предпринималась. Покрыт юнит-тестом planar_pending_vis_scan.
+    pub(crate) fn planar_pending_vis(
+        draws_a: &[GraphDraw],
+        draws_b: &[GraphDraw],
+        variants: &[SurfaceVariant],
+    ) -> Vec<usize> {
+        let mut pending: Vec<usize> = Vec::new();
+        for gd in draws_a.iter().chain(draws_b.iter()) {
+            let vi = gd.variant;
+            if vi == DEFAULT_PIPELINE_VARIANT || pending.contains(&vi) {
+                continue;
+            }
+            let Some(v) = variants.get(vi) else {
+                continue;
+            };
+            if v.error.is_none() && !v.planar_attempted {
                 pending.push(vi);
             }
         }
@@ -2126,6 +2261,8 @@ impl FrameResources {
             glass: None,
             forward: None,
             forward_attempted: false,
+            planar: None,
+            planar_attempted: false,
             post: None,
             sky_bake: None,
             compute: None,
@@ -2193,6 +2330,8 @@ impl FrameResources {
                     glass: None,
                     forward: None,
                     forward_attempted: false,
+                    planar: None,
+                    planar_attempted: false,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -2213,6 +2352,8 @@ impl FrameResources {
                     glass: Some(glass),
                     forward: None,
                     forward_attempted: false,
+                    planar: None,
+                    planar_attempted: false,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -2233,6 +2374,8 @@ impl FrameResources {
                     glass: None,
                     forward: None,
                     forward_attempted: false,
+                    planar: None,
+                    planar_attempted: false,
                     post: Some(post),
                     sky_bake: None,
                     compute: None,
@@ -2253,6 +2396,8 @@ impl FrameResources {
                     glass: None,
                     forward: None,
                     forward_attempted: false,
+                    planar: None,
+                    planar_attempted: false,
                     post: None,
                     sky_bake: Some(sky_bake),
                     compute: None,
@@ -2273,6 +2418,8 @@ impl FrameResources {
                     glass: None,
                     forward: None,
                     forward_attempted: false,
+                    planar: None,
+                    planar_attempted: false,
                     post: None,
                     sky_bake: None,
                     compute: Some(compute),
@@ -2527,6 +2674,143 @@ impl FrameResources {
         match captured_validation_error(device, guard) {
             Some(_) => None,
             None => Some(pipes),
+        }
+    }
+
+    /// Зеркальная компиляция surface-варианта (Этап 8 доработки отражений):
+    /// только lit-модуль fs_forward (fill в зеркале не нужен — нет заливки
+    /// gbuffer), пайплайны под таргет зеркала. Любая ошибка — None (дро в
+    /// зеркале падает на дефолтный planar-вариант кадра, паритет фолбэков
+    /// main-путей).
+    fn compile_planar_sg(
+        &self,
+        device: &Device,
+        graph: &crate::shader_graph::ShaderGraph,
+        statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        fns: &dyn crate::shader_graph::SgFnSource,
+        custom: &crate::shader_graph::SgCustomParams,
+        state: crate::shader_graph::SgRenderState,
+        label: &str,
+    ) -> Option<crate::resources::SurfacePlanarPipes> {
+        use crate::shader_graph::{fragment_source_with_group, MESH_FORWARD_WGSL};
+        let lit_src =
+            fragment_source_with_group(MESH_FORWARD_WGSL, graph, statics, fns, custom, 2).ok()?;
+        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
+        let lit_module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&format!("{label} lit")),
+            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipes = self.build_planar_sg_pipes(device, &lit_module, label, state);
+        match captured_validation_error(device, guard) {
+            Some(_) => None,
+            None => Some(pipes),
+        }
+    }
+
+    /// Зеркальная компиляция free-surface варианта (Этап 8): та же инжекция
+    /// free_source_surface, но пайплайны — под таргет зеркала.
+    fn compile_planar_free_sg(
+        &self,
+        device: &Device,
+        graph: &crate::shader_graph::ShaderGraph,
+        fns: &dyn crate::shader_graph::SgFnSource,
+        label: &str,
+    ) -> Option<crate::resources::SurfacePlanarPipes> {
+        use crate::shader_graph::MESH_FORWARD_WGSL;
+        let fn_bodies = crate::shader_graph_universal::used_fn_bodies(graph, fns);
+        let lit_src =
+            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_WGSL, &fn_bodies)
+                .ok()?;
+        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
+        let lit_module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&format!("{label} lit")),
+            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipes = self.build_planar_sg_pipes(device, &lit_module, label, graph.render_state);
+        match captured_validation_error(device, guard) {
+            Some(_) => None,
+            None => Some(pipes),
+        }
+    }
+
+    /// Пайплайны зеркала для surface-варианта: [bgl_frame, bgl_forward_light,
+    /// bgl_geometry_sg], таргет Rgba16Float зеркала 960×540, глубина
+    /// Depth32Float с ЗАПИСЬЮ LessEqual (зеркало рисует все бакеты в один
+    /// проход, окклюзия — собственная). Cull — перевернутый относительно
+    /// main-пайплайнов: зеркальная камера несобственная (det < 0), обмотка
+    /// треугольников flip'нута.
+    pub(crate) fn build_planar_sg_pipes(
+        &self,
+        device: &Device,
+        lit_module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> crate::resources::SurfacePlanarPipes {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(&format!("{label} planar")),
+            bind_group_layouts: &[
+                Some(&self.bgl_frame),
+                Some(&self.bgl_forward_light),
+                Some(&self.bgl_geometry_sg),
+            ],
+            immediate_size: 0,
+        });
+        let targets = [Some(ColorTargetState {
+            format: TextureFormat::Rgba16Float,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let depth = DepthStencilState {
+            format: crate::passes::gbuffer::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let cull = Self::mirror_cull(sg_cull_mode(state.cull));
+        let mk = |entry_vs: &str, skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&format!("{label} planar")),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: lit_module,
+                    entry_point: Some(entry_vs),
+                    buffers: if skinned { &skinned_buffers[..] } else { &static_buffers[..] },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: lit_module,
+                    entry_point: Some("fs_forward"),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: cull,
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth.clone()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        crate::resources::SurfacePlanarPipes {
+            lit: mk("vs_mesh", false),
+            lit_skinned: mk("vs_mesh_skinned", true),
+        }
+    }
+
+    /// Перевернуть cull для зеркального прохода: несобственная зеркальная
+    /// камера flip'ит обмотку треугольников.
+    fn mirror_cull(c: Option<Face>) -> Option<Face> {
+        match c {
+            Some(Face::Front) => Some(Face::Back),
+            Some(Face::Back) => Some(Face::Front),
+            None => None,
         }
     }
 

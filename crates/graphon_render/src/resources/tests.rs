@@ -500,6 +500,8 @@ fn forward_pending_vis_scan() {
             glass: None,
             forward: None,
             forward_attempted: attempted,
+            planar: None,
+            planar_attempted: false,
             post: None,
             sky_bake: None,
             compute: None,
@@ -540,6 +542,66 @@ fn forward_pending_vis_scan() {
     assert!(
         FrameResources::forward_pending_vis(&[], &variants).is_empty(),
         "без forward-бакетов — никого"
+    );
+}
+
+/// Этап 8 (доработка отражений): скан вариантов, ожидающих ленивую сборку
+/// planar-зеркальных пайплайнов. Два списка бакетов (deferred + forward),
+/// дедуп по индексу, пропуск дефолт-PBR сентинела, битых вариантов и тех,
+/// у кого попытка уже была. Паритет поведения forward_pending_vis.
+#[test]
+fn planar_pending_vis_scan() {
+    fn variant(error: bool, attempted: bool) -> SurfaceVariant {
+        SurfaceVariant {
+            uid: 0,
+            static_key: 0,
+            error: error.then(|| "битый".to_string()),
+            gbuffer: None,
+            gbuffer_skinned: None,
+            shadow: None,
+            shadow_skinned: None,
+            shadow_point: None,
+            shadow_point_skinned: None,
+            glass: None,
+            forward: None,
+            forward_attempted: false,
+            planar: None,
+            planar_attempted: attempted,
+            post: None,
+            sky_bake: None,
+            compute: None,
+        }
+    }
+    fn draw(variant: usize) -> GraphDraw {
+        GraphDraw {
+            variant,
+            mesh: 0,
+            byte_offset: 0,
+            params_offset: 0,
+            count: 1,
+            first_index: 0,
+            index_count: 3,
+            lod: 0,
+        }
+    }
+    let variants = [
+        variant(false, false), // 0: ждёт сборки
+        variant(false, true),  // 1: попытка уже была
+        variant(true, false),  // 2: битый вариант — скип
+        variant(false, false), // 3: ждёт сборки
+    ];
+    // Сентинел дефолтного PBR, дубль индекса 0; вариант 3 живёт только во
+    // втором списке (forward), вариант 0 — только в первом (deferred).
+    let draws_a = [draw(DEFAULT_PIPELINE_VARIANT), draw(0), draw(0), draw(1), draw(2)];
+    let draws_b = [draw(DEFAULT_PIPELINE_VARIANT), draw(3)];
+    assert_eq!(
+        FrameResources::planar_pending_vis(&draws_a, &draws_b, &variants),
+        vec![0, 3],
+        "объединение обоих списков бакетов, по одному разу"
+    );
+    assert!(
+        FrameResources::planar_pending_vis(&[], &[], &variants).is_empty(),
+        "без бакетов зеркала — никого"
     );
 }
 

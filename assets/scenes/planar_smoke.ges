@@ -107,3 +107,57 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+- id: 4
+  name: SG kub (planar uzel v emissive)
+  kind: mesh
+  transform:
+    pos:
+    - -0.5
+    - 1.0
+    - -1.5
+    scale:
+    - 2.0
+    - 2.0
+    - 2.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.05
+      - 0.9
+      - 0.1
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 11700889205914912383
+        path: shader_graphs/planar_smoke.gsg
+- id: 5
+  name: Forward-sfera (render_path=Forward)
+  kind: mesh
+  transform:
+    pos:
+    - 2.0
+    - 0.8
+    - -2.5
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.95
+      - 0.55
+      - 0.1
+      roughness: 0.4
+      metalness: 0.0
+      emissive: 3.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      forward: true

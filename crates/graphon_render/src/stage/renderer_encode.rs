@@ -392,6 +392,17 @@ impl Renderer {
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
         );
+        // Planar-зеркальные lit-пайплайны surface-вариантов (доработка
+        // отражений, Этап 8): те же источники, что у forward, скан —
+        // бакеты зеркала (graph_draws ∪ forward_graph_draws). Внешний гейт
+        // enabled: выключенный planar не собирает ни одного пайплайна.
+        self.resources.ensure_planar_pipes(
+            device,
+            &graph_variants,
+            &snapshot.fn_graphs,
+            &snapshot.custom_params.layout,
+            snapshot.planar.enabled,
+        );
         // Теневые SG-бакеты: слоты за граф-регионом (vs_sg_shadow читает их
         // через cull-биндинг), страницы параметров — за compute-стеком.
         // Диапазоны (секция/уровень/тесс) — той же математикой, что у

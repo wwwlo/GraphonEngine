@@ -22,6 +22,7 @@ impl FrameResources {
         // zerkalnogo svetovogo nabora.
         planar_white: &TextureView,
         planar_params: &Buffer,
+        planar_zero_params: &Buffer,
         planar_reflect: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
@@ -168,6 +169,28 @@ impl FrameResources {
             sg_env,
             planar_params,
             planar_reflect,
+            &sg_preset_samplers,
+        );
+        // Зеркально-безопасная копия geometry_sg (доработка отражений,
+        // Этап 8): тот же лейаут, но PlanarParams обнулены (enabled=0), а
+        // текстура зеркала — белая 1×1. Пасс planar reflection биндит её для
+        // SG-draw'ов: нода «Планарное отражение» в шейдере, рисующем В
+        // зеркало, даёт 0 вместо рекурсивного сэмпла таргета пасса (иначе
+        // feedback: attachment и sampled одновременно — ошибка валидации).
+        let planar_geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &bgl_geometry_sg,
+            &instances_buffer,
+            &cull_buffer,
+            &skin_palette_buffer,
+            &graph_params_buffer,
+            &shadow_atlas_view,
+            &linear_sampler,
+            &sg_surface_params_buffer,
+            &sg_material_params_buffer,
+            sg_env,
+            planar_zero_params,
+            planar_white,
             &sg_preset_samplers,
         );
         // Группа 1 теневых SG-пайплайнов: geometry_sg БЕЗ теневого атласа
@@ -388,6 +411,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             geometry_sg_group,
+            planar_geometry_sg_group,
             shadow_sg_geom_group,
             cull_group,
             rt,

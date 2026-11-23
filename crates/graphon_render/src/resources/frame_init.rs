@@ -302,6 +302,13 @@ impl FrameResources {
             planar_white_tex.create_view(&TextureViewDescriptor::default());
 
         let planar_params_buffer = uniform_buffer(device, "planar params", PLANAR_PARAMS_SIZE);
+        // Обнулённые PlanarParams (enabled=0): «зеркально-безопасная»
+        // geometry_sg-группа биндит их в b4 вместо боевых параметров —
+        // SG-объект с нодой PlanarReflection, нарисованный В зеркало, видит
+        // «пасс выключен» и не сэмплит таргет пасса (feedback-ошибка).
+        // Свежий wgpu-буфер нулевой — записи не требуется.
+        let planar_zero_params_buffer =
+            uniform_buffer(device, "planar zero params", PLANAR_PARAMS_SIZE);
 
 
         let groups = Self::build_groups(
@@ -319,6 +326,7 @@ impl FrameResources {
             &sg_env_view,
             &planar_white_view,
             &planar_params_buffer,
+            &planar_zero_params_buffer,
             &planar_reflect_view,
             &fog_noise_view,
             &fog_heightmap_view,
@@ -569,6 +577,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             geometry_sg_group,
+            planar_geometry_sg_group,
             shadow_sg_geom_group,
             cull_group,
             rt,
@@ -848,6 +857,7 @@ impl FrameResources {
             planar_white_view,
             planar_fwd_group,
             planar_params_buffer,
+            planar_zero_params_buffer,
             textures_uploaded: 0,
             texture_gens: Vec::new(),
             material_data_tex,
@@ -859,6 +869,7 @@ impl FrameResources {
             frame_group_compute,
             geometry_group,
             geometry_sg_group,
+            planar_geometry_sg_group,
             glass_sg_group,
             graph_params_buffer,
             cull_group,
