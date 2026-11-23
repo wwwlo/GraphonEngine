@@ -409,6 +409,9 @@ pub struct FrameResources {
     /// Скин-варианты (этап 13c): вторая vertex-запись + палитра joint-матриц.
     pub shadow_skinned_pipeline: RenderPipeline,
     pub gbuffer_skinned_pipeline: RenderPipeline,
+    /// Z-prepass (depth_prepass): depth-only силуэт gbuffer (fs_prepass).
+    pub prepass_pipeline: RenderPipeline,
+    pub prepass_skinned_pipeline: RenderPipeline,
     /// Masked-заливка непрозрачного forward: depth/velocity/mask только.
     pub gbuffer_fill_pipeline: RenderPipeline,
     pub gbuffer_fill_skinned_pipeline: RenderPipeline,
@@ -1026,6 +1029,9 @@ pub(crate) struct FramePipelines {
     pub(crate) shadow_sg_default_point_skinned_pipeline: RenderPipeline,
     pub(crate) gbuffer_pipeline: RenderPipeline,
     pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    /// Z-prepass (depth_prepass): depth-only силуэт gbuffer (fs_prepass).
+    pub(crate) prepass_pipeline: RenderPipeline,
+    pub(crate) prepass_skinned_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
     pub(crate) forward_lit_pipeline: RenderPipeline,

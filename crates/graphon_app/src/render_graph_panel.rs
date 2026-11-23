@@ -980,6 +980,9 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
             ui.add(egui::DragValue::new(&mut world.planar_plane_y).speed(0.1));
         }
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
+        // Z-prepass: depth-only проход перед gbuffer (ранний z-reject
+        // по overdraw gbuffer) — гейт кадра snapshot.z_prepass_enabled.
+        "depth_prepass" => flag(ui, &mut world.z_prepass_enabled, "Z-prepass"),
         // Glass-depth: копия depth → merged + стекло пишет глубину —
         // тоггл на стадии, чекбокс «Стекло» живёт у forward_transparent.
         "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "Стекло в глубине"),
@@ -1455,6 +1458,34 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("Стекло в глубине")),
             "строка glass_depth без чекбокса: {texts:?}"
+        );
+    }
+
+    /// Строка тоггла depth_prepass в панели (egui-layout-guard): чекбокс
+    /// «Z-prepass» обязан быть в кадре — ранний z-reject по overdraw
+    /// gbuffer; гейт кадра — snapshot.z_prepass_enabled.
+    #[test]
+    fn z_prepass_pass_toggles_row_renders() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.z_prepass_enabled = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "depth_prepass");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Z-prepass")),
+            "строка depth_prepass без чекбокса: {texts:?}"
         );
     }
 }

@@ -1663,6 +1663,10 @@ pub struct World {
     /// depth_merged — SSR/GI/GTAO/пирамида/DOF/debug Depth видят стекло
     /// поверхностью; пробы стекла читают чистую глубину (self-hit нет).
     pub glass_depth_enabled: bool,
+    /// Z-prepass (depth_prepass): depth-only проход перед gbuffer по
+    /// Opaque-региону — ранний z-reject по overdraw gbuffer. Default —
+    /// вкл; выключение ≡ прежнее поведение (gbuffer чистит глубину).
+    pub z_prepass_enabled: bool,
     /// Temporal-накопление webray (репроекция истории вместо сброса при
     /// движении камеры), KeyY. Default — вкл (как temporal-фильтры Unigine).
     pub pt_temporal_enabled: bool,

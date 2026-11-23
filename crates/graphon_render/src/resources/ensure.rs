@@ -2486,7 +2486,10 @@ impl FrameResources {
                 depth_stencil: Some(DepthStencilState {
                     format: gbuffer_spec::DEPTH_FORMAT,
                     depth_write_enabled: Some(state.zwrite),
-                    depth_compare: Some(CompareFunction::Less),
+                    // LessEqual — как у дефолтного gbuffer-пайплайна
+                    // (Z-prepass перезаписывает равную глубину той же
+                    // величиной).
+                    depth_compare: Some(CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -2580,7 +2583,8 @@ impl FrameResources {
         let fill_depth = DepthStencilState {
             format: gbuffer_spec::DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(CompareFunction::Less),
+            // LessEqual — как у дефолтного fill-пайплайна gbuffer-пасса.
+            depth_compare: Some(CompareFunction::LessEqual),
             stencil: Default::default(),
             bias: Default::default(),
         };

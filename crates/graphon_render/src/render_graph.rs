@@ -649,6 +649,15 @@ fn build_topology() -> Topology {
     r(&mut topo, "tessellate", "material_data_tex", EdgeKind::SameFrame);
     w(&mut topo, "tessellate", "tess_geometry");
     r(&mut topo, "gbuffer", "tess_geometry", EdgeKind::SameFrame);
+    // Z-prepass: те же входы, что у gbuffer (cull-списки + тесселированная
+    // геометрия), пишет глубину; gbuffer ниже читает её (Load при активном
+    // prepass) и перезаписывает равную величину. Второй `w(gbuffer, depth)`
+    // не добавляем — уже есть выше (двойная запись раздвоила бы сокет
+    // ресурса на панели).
+    r(&mut topo, "depth_prepass", "cull_list", EdgeKind::SameFrame);
+    r(&mut topo, "depth_prepass", "tess_geometry", EdgeKind::SameFrame);
+    w(&mut topo, "depth_prepass", "depth");
+    r(&mut topo, "gbuffer", "depth", EdgeKind::SameFrame);
     // Декали: alpha-blend поверх (Load) + depth-тест.
     for res in [
         "light_buffer",
@@ -1227,16 +1236,11 @@ mod tests {
         assert_eq!(stage_names, topo_names);
     }
 
-    /// У каждого пасса есть хотя бы одно ребро (кроме заглушки
-    /// depth_prepass — она ждёт alpha-test материалов, фаза 2); свопчейн —
-    /// терминальный.
+    /// У каждого пасса есть хотя бы одно ребро; свопчейн — терминальный.
     #[test]
     fn every_pass_is_connected() {
         let topo = topology();
         for (i, pass) in topo.passes.iter().enumerate() {
-            if pass.name == "depth_prepass" {
-                continue;
-            }
             let connected = !topo.writes_of(i).is_empty() || !topo.reads_of(i).is_empty();
             assert!(connected, "пасс {} вне графа", pass.name);
         }

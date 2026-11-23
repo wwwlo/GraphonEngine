@@ -116,11 +116,82 @@ pub fn gbuffer_formats(mode: NormalsMode) -> [TextureFormat; 3] {
     [TextureFormat::Rgba8Unorm, g1, TextureFormat::Rgba8Unorm]
 }
 
-/// Depth-only для alpha-test/сложных материалов (нативная глубина z/w —
-/// точнее для раннего z-reject; Unigine «Native Depth Pre-Pass»).
+/// Z-prepass (depth_prepass) рисуется в этом кадре: настройка вкл, в сцене
+/// есть deferred-opaque (пустой пул — пасс не тратим) и gbuffer не в
+/// режиме material-override (там весь пасс — debug-пайплайн, глубина
+/// чистится как раньше). Единственная точка решения для обоих пассов:
+/// prepass положил глубину ⇔ gbuffer ниже берёт Load вместо Clear.
+fn prepass_active(ctx: &FrameContext) -> bool {
+    ctx.snapshot.z_prepass_enabled
+        && ctx.snapshot.has_opaque
+        && !override_mode(ctx.snapshot.debug_view.mode())
+}
+
+/// Z-prepass: depth-only проход по списку `Opaque` — силуэт gbuffer без
+/// MRT-записей (fs_prepass, общие хелперы альфы — бит-в-бит паритет).
+/// Глубина чистая — Less; gbuffer ниже перезаписывает равную глубину
+/// (LessEqual) той же величиной. Выигрыш — ранний z-reject по overdraw
+/// gbuffer (6 MRT-таргетов). SG-инстансов в Opaque-списках нет (cull.wgsl
+/// исключает кастомные поверхности) — их глубину кладут вариантные дро
+/// gbuffer-пасса.
 pub fn run_depth_prepass(ctx: &mut FrameContext) {
-    // Фаза 2: когда появятся alpha-test материалы.
-    ctx.note_skip("стадия-заглушка (alpha-test — фаза 2)");
+    if !prepass_active(ctx) {
+        ctx.note_skip("выкл тогглом / нет opaque / material-override");
+        return;
+    }
+    ctx.note_pass("depth_prepass");
+    let rt = &ctx.resources.rt;
+    let stamp = ctx.gpu_stamp();
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("depth_prepass"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &rt.depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    // Тот же GPU-driven indirect-дро, что у gbuffer: списки `Opaque`
+    // (gpu_cull), тот же geometry-биндинг с динамическим offset региона
+    // (меш, уровень). Скин-меши — skinned-пайплайном со второй записью.
+    for m in 0..ctx.snapshot.meshes.len() {
+        let mesh_id = crate::mesh::MeshId(m as u32);
+        let gpu = ctx.resources.mesh(mesh_id);
+        let tess = ctx.resources.tess_state(mesh_id);
+        let (geometry, _) = ctx.resources.geometry(m, 0);
+        match &gpu.skin_buffer {
+            Some(_) => pass.set_pipeline(&ctx.resources.prepass_skinned_pipeline),
+            None => pass.set_pipeline(&ctx.resources.prepass_pipeline),
+        }
+        // Слоты (меш, уровень): уровни сверх lod_count пустые — как у gbuffer.
+        let lod_count = ctx
+            .snapshot
+            .meshes
+            .asset(crate::mesh::MeshId(m as u32))
+            .lod_count();
+        for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            if let Some(skin) = &gpu.skin_buffer {
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            } else {
+                set_mesh_buffers(&mut pass, gpu, tess, l);
+            }
+            pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
+            pass.draw_indexed_indirect(
+                ctx.resources.cull_buffer(),
+                ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
+            );
+        }
+    }
 }
 
 /// Material override (этапы 34c/34f): режимы, в которых gbuffer рисуется
@@ -228,7 +299,13 @@ pub fn run(ctx: &mut FrameContext) {
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
             depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
+                // Load: глубину уже положил Z-prepass (равную перезапишем
+                // той же величиной — LessEqual). Clear: prepass не рисовался.
+                load: if prepass_active(ctx) {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(1.0)
+                },
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: None,

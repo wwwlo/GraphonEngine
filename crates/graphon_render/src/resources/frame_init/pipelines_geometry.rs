@@ -6,6 +6,11 @@ use super::*;
 pub(crate) struct GeometryPipelines {
     pub(crate) gbuffer_pipeline: RenderPipeline,
     pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    /// Z-prepass (depth_prepass): depth-only силуэт gbuffer — тот же
+    /// mesh.wgsl с entry fs_prepass (альфа-срез, без MRT-записей).
+    /// Пишут rt.depth перед gbuffer; глубина чистая — Less.
+    pub(crate) prepass_pipeline: RenderPipeline,
+    pub(crate) prepass_skinned_pipeline: RenderPipeline,
     /// Masked-заливка непрозрачного forward (регион Forward): та же
     /// mesh.wgsl, пишутся depth/velocity/mask + gbuffer1 (нормаль листвы
     /// для GTAO/normal-offset марша/TAA, Э2 v2; см.
@@ -84,7 +89,11 @@ impl GeometryPipelines {
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
+                // LessEqual (Z-prepass): фрагменты с глубиной, уже лёгшей в
+                // depth_prepass, проходят и перезаписывают ту же величину —
+                // результат бит-в-бит прежний; без prepass равной глубины
+                // от разных поверхностей вне coplanar-файтинга нет.
+                depth_compare: Some(CompareFunction::LessEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -116,7 +125,8 @@ impl GeometryPipelines {
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
+                // LessEqual — по той же причине, что у нормального gbuffer.
+                depth_compare: Some(CompareFunction::LessEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -125,7 +135,70 @@ impl GeometryPipelines {
             cache: None,
         });
 
-        // Masked-заливка непрозрачного forward (forward_lit-пасс, 2026-11-11):
+        // Z-prepass (depth_prepass): тот же vertex-вход gbuffer + entry
+        // fs_prepass (только альфа-срез, цветовых таргетов нет — глубина
+        // пишется fixed-function). Силуэт бит-в-бит gbuffer (общие хелперы
+        // alpha_lod_floor/alpha_cut). Глубина чистая — Less достаточно.
+        let prepass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("depth prepass"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_prepass"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let prepass_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("depth prepass skinned"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh_skinned"),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_prepass"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         // инстансы render_path=Forward рисуются здесь вторым проходом того же
         // gbuffer-пасса — глубина/velocity/mask обязаны лечь ДО shadow_march/
         // GTAO/TAA. Форматы таргетов те же (подпись пасса), write_mask пустой
@@ -134,7 +207,8 @@ impl GeometryPipelines {
             DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
+                // LessEqual — по той же причине, что у gbuffer выше.
+                depth_compare: Some(CompareFunction::LessEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }
@@ -770,6 +844,8 @@ impl GeometryPipelines {
         Self {
             gbuffer_pipeline,
             gbuffer_skinned_pipeline,
+            prepass_pipeline,
+            prepass_skinned_pipeline,
             gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline,

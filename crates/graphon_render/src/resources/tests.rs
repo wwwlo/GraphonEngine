@@ -248,23 +248,31 @@ fn shadow_alpha_cut_matches_view_hashed() {
 /// Deferred-путь (mesh.wgsl): hashed-режим альфа-среза действует и в GBuffer
 /// (режим материала живёт на обоих рендер-путях — раньше deferred резал
 /// только жёстким порогом, силуэт вида расходился с уже hashed-тенями).
-/// Дисциплина dpdx/TBN: срез сидит ПОСЛЕ %SG_END% (все производные выше).
+/// Дисциплина dpdx/TBN: вызов среза сидит ПОСЛЕ %SG_END% (все производные
+/// выше). Срез живёт в общем хелпере alpha_cut — им зовут fs_gbuffer и
+/// fs_prepass (Z-prepass), силуэты gbuffer и prepass обязаны совпадать
+/// бит-в-бит.
 #[test]
 fn mesh_gbuffer_alpha_cut_is_hashed() {
     let src = crate::shader_graph::MESH_WGSL;
+    let helper = src.find("fn alpha_cut(").expect("хелпер alpha_cut есть");
+    let helper_src = &src[helper..];
+    let helper_end = helper_src.find("\n}\n").expect("тело хелпера есть");
     assert!(
-        src.contains("hashed_alpha_keep("),
-        "mesh.wgsl: deferred-фрагмент обязан резать альфу hashed_alpha_keep (паритет с forward/тенями)"
+        helper_src[..helper_end].contains("hashed_alpha_keep("),
+        "mesh.wgsl: срез альфы обязан резать hashed_alpha_keep (паритет с forward/тенями)"
     );
     assert!(
-        src.contains("params6.y > 0.5"),
+        helper_src[..helper_end].contains("params6.y > 0.5"),
         "mesh.wgsl: гейт hashed-режима среза по params6.y (alpha_mode)"
     );
-    let cut = src.find("hashed_alpha_keep(").expect("срез есть");
+    let call = src
+        .find("alpha_cut(object, sg_alpha, in.world)")
+        .expect("вызов среза в fs_gbuffer");
     let end = src.find("%SG_END%").expect("маркер эпилога есть");
     assert!(
-        cut > end,
-        "mesh.wgsl: срез альфы обязан идти после %SG_END% (dpdx/TBN эпилога — до discard, uniform control flow)"
+        call > end,
+        "mesh.wgsl: вызов среза альфы обязан идти после %SG_END% (dpdx/TBN эпилога — до discard, uniform control flow)"
     );
 }
 

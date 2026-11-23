@@ -157,14 +157,17 @@ pub fn default_stages() -> Vec<Stage> {
             name: "point_shadow",
             run: crate::passes::point_shadow::run,
         },
-        Stage {
-            name: "depth_prepass",
-            run: crate::passes::gbuffer::run_depth_prepass,
-        },
         // Тесселяция (compute): до gbuffer — его слот LOD0 читает результат.
         Stage {
             name: "tessellate",
             run: crate::passes::tessellate::run,
+        },
+        // Z-prepass: после tessellate — силуэт LOD0 обязан совпадать с
+        // gbuffer (иначе prepass дал бы глубину базовых буферов под
+        // тесселированной поверхностью).
+        Stage {
+            name: "depth_prepass",
+            run: crate::passes::gbuffer::run_depth_prepass,
         },
         Stage {
             name: "gbuffer",

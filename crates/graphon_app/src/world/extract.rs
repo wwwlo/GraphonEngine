@@ -723,6 +723,12 @@ impl World {
         }
 
         let has_forward = instance_snaps.iter().any(|i| i.material.forward);
+        // Z-prepass: гейт «в сцене есть deferred-opaque» (пустой пул — пасс
+        // не тратим). Прозрачные с forward=false дают ложный positives —
+        // безвредно: в Opaque-списки они не компактятся (cull.wgsl), пасс
+        // просто отработает по пустым спискам. SG-инстансы из стандартных
+        // списков исключены — гейт по кастомной поверхности не нужен.
+        let has_opaque = instance_snaps.iter().any(|i| !i.material.forward);
         RenderSnapshot {
             time_s: self.time_s,
             reset_history,
@@ -826,6 +832,7 @@ impl World {
                 .collect(),
             debug_view: self.debug_view,
             has_forward,
+            has_opaque,
             forward_mask_debug: self.forward_mask_debug,
             shadow_debug: self.shadow_debug,
             shadow_debug_level: self.shadow_debug_level,
@@ -868,6 +875,7 @@ impl World {
             probe_gi: self.gi_mode == GiMode::ProbeVolume,
             glass_enabled: self.glass_enabled,
             glass_depth_enabled: self.glass_depth_enabled,
+            z_prepass_enabled: self.z_prepass_enabled,
             pt_temporal_enabled: self.pt_temporal_enabled,
             pt_denoise_enabled: self.pt_denoise_enabled,
             pt_accum_enabled: self.pt_accum_enabled,

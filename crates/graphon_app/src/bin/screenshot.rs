@@ -343,6 +343,11 @@ fn main() {
         if std::env::var("GRAPHON_GLASS_DEPTH").as_deref() == Ok("0") {
             world.glass_depth_enabled = false;
         }
+        // GRAPHON_Z_PREPASS=0 — Z-prepass выкл (A/B бит-в-бит финальной
+        // картинки: с prepass рендер обязан совпасть с выключенным).
+        if std::env::var("GRAPHON_Z_PREPASS").as_deref() == Ok("0") {
+            world.z_prepass_enabled = false;
+        }
         // GRAPHON_PT_TEMPORAL=0 — temporal-накопление трассировщика выкл
         // (возврат к сбросу истории при движении камеры) — A/B шума.
         if std::env::var("GRAPHON_PT_TEMPORAL").as_deref() == Ok("0") {

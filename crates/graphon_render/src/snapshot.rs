@@ -807,6 +807,13 @@ pub struct RenderSnapshot {
     /// forward_lit и fill-циклов gbuffer — иначе каждый кадр N×LOD пустых
     /// indirect-дро по пустым спискам региона Forward.
     pub has_forward: bool,
+    /// Сцена содержит не-forward инстансы: гейт стадии depth_prepass —
+    /// без opaque-пула пасс не тратим (gbuffer чистит глубину как раньше).
+    pub has_opaque: bool,
+    /// Z-prepass (depth_prepass): depth-only проход по Opaque-региону
+    /// перед gbuffer (ранний z-reject по overdraw gbuffer). Выключено →
+    /// gbuffer чистит глубину, рендер бит-в-бит прежний.
+    pub z_prepass_enabled: bool,
     /// Подсветка forward-пикселей в композите (чекбокс ленты «Вид», Э3 v2):
     /// маркер — бит 31 mask (MASK_BIT_FORWARD), его ставит masked-заливка
     /// forward-региона.

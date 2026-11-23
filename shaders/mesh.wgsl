@@ -159,6 +159,40 @@ struct GBufferOut {
     @location(5) mask: vec4u,       // Material Mask R32U: биты пост-эффектов
 };
 
+// LOD floor выборки альфы среза (hashed alpha test): при магнификации
+// альфа пересэмплируется с полом LOD — мип 0..1 усреднён, зерно
+// микродетали альфы-маски вблизи гасится. Общий код fs_gbuffer и
+// fs_prepass — силуэты gbuffer и Z-prepass обязаны совпадать бит-в-бит
+// (паритет теней: shadow.wgsl/sg_shadow.wgsl берут ту же alpha_cut_lod).
+fn alpha_lod_floor(object: Object, uv: vec2f, tex_alpha: f32) -> f32 {
+    let layer = i32(object.info.w + 0.5);
+    if (object.params3.w > 0.0 && object.params6.y > 0.5 && layer > 0) {
+        let texel = vec2f(textureDimensions(material_tex, 0));
+        return textureSampleLevel(
+            material_tex, material_sampler, uv, layer, alpha_cut_lod(uv, texel),
+        ).a;
+    }
+    return tex_alpha;
+}
+
+// Срез альфы (листва): фрагмент выбрасывается ДО записи GBuffer/глубины —
+// потребители наследуют контур автоматически. Режимы (params6.y):
+// 0 — жёсткий порог params3.w; 1 — hashed alpha test (Wyman'17 scaled:
+// хэш-порог на мировой сетке, покрытие сохраняется на дистанции; шум
+// добирает TAA). Общий код fs_gbuffer и fs_prepass; вызывать после
+// эпилога: dpdx обязаны быть в uniform control flow (до discard).
+fn alpha_cut(object: Object, sg_alpha: f32, world: vec3f) {
+    if (object.params3.w > 0.0) {
+        if (object.params6.y > 0.5) {
+            if (!hashed_alpha_keep(sg_alpha, world)) {
+                discard;
+            }
+        } else if (sg_alpha < object.params3.w) {
+            discard;
+        }
+    }
+}
+
 @fragment
 fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     let object = instances[in.obj];
@@ -205,17 +239,8 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
         let tex = textureSample(material_tex, material_sampler, in.uv, layer);
         albedo = albedo * tex.rgb;
         alpha = tex.a;
-        // Alpha LOD floor (hashed, хелпер — alpha_hash.wgsl): при
-        // магнификации альфа среза пересэмплируется с полом LOD — мип
-        // 0..1 усреднён, зерно микродетали альфы-маски вблизи гасится
-        // (rgb выше остаётся резким). Паритет теней: shadow.wgsl/
-        // sg_shadow.wgsl берут альфу среза тем же alpha_cut_lod.
-        if (object.params3.w > 0.0 && object.params6.y > 0.5 && layer > 0) {
-            let texel = vec2f(textureDimensions(material_tex, 0));
-            alpha = textureSampleLevel(
-                material_tex, material_sampler, in.uv, layer, alpha_cut_lod(in.uv, texel),
-            ).a;
-        }
+        // Alpha LOD floor (hashed) — общий хелпер alpha_lod_floor.
+        alpha = alpha_lod_floor(object, in.uv, alpha);
     }
     // Vertex paint (П4): цвет вершины мультиплицирует альбедо и альфу
     // (срез листвы красится маской); белый — бит-в-бит прежнее.
@@ -277,23 +302,10 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     let sg_translucency = object.params2.x;
     //%SG_END%
 
-    // Срез альфы (листва): фрагмент выбрасывается ДО записи GBuffer —
-    // глубина/velocity/GTAO наследуют контур автоматически. Режимы
-    // (params6.y): 0 — жёсткий порог params3.w; 1 — hashed alpha test
-    // (Wyman'17 scaled: хэш-порог на мировой сетке, покрытие сохраняется
-    // на дистанции; остаточный шум добирает TAA). Паритет с forward
+    // Срез альфы (листва) — общий хелпер alpha_cut. Паритет с forward
     // (mesh_forward.wgsl) и тенями (shadow.wgsl/sg_shadow.wgsl) — общий
-    // alpha_hash.wgsl. После эпилога: dpdx обязаны быть в uniform control
-    // flow (до discard).
-    if (object.params3.w > 0.0) {
-        if (object.params6.y > 0.5) {
-            if (!hashed_alpha_keep(sg_alpha, in.world)) {
-                discard;
-            }
-        } else if (sg_alpha < object.params3.w) {
-            discard;
-        }
-    }
+    // alpha_hash.wgsl.
+    alpha_cut(object, sg_alpha, in.world);
 
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
     let ndc_now = in.clip_now.xy / in.clip_now.w;
@@ -337,4 +349,25 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     }
     out.mask = vec4u(mask_val);
     return out;
+}
+
+// Depth-prepass (Z-prepass): силуэт gbuffer без записи в MRT — только
+// глубина. Путь альфы бит-в-бит совпадает с fs_gbuffer (общие хелперы
+// alpha_lod_floor/alpha_cut): шахматка и слой 0 — альфа 1 (сэмпл белого
+// слоя не нужен), иначе альфа-канал альбедо-текстуры; vertex paint
+// применяется. Глубина пишется fixed-function — выходы не нужны.
+// Ограничение: SG surface-граф с нестандартной sg_alpha (тело графа)
+// имеет силуэт gbuffer от графа — prepass такой инстанс не рисует
+// (гейт этапа 2, хвост — графовый вариант fs_prepass).
+@fragment
+fn fs_prepass(in: VsOutGBuffer) {
+    let object = instances[in.obj];
+    var alpha = 1.0;
+    let layer = i32(object.info.w + 0.5);
+    if (!(object.params.w > 0.5 && layer == 0)) {
+        let tex = textureSample(material_tex, material_sampler, in.uv, layer);
+        alpha = alpha_lod_floor(object, in.uv, tex.a);
+    }
+    alpha = alpha * in.color.a;
+    alpha_cut(object, alpha, in.world);
 }

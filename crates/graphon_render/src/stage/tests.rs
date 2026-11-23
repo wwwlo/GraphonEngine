@@ -101,6 +101,8 @@ mod pt_scene_tests {
             indirect_enabled: true,
             glass_enabled: true,
             glass_depth_enabled: true,
+            z_prepass_enabled: true,
+            has_opaque: true,
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,
             pt_accum_enabled: true,
