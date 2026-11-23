@@ -58,7 +58,8 @@ pub fn run(ctx: &mut FrameContext) {
                 "particles alpha"
             }),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &rt.gi_applied,
+                // gi_applied с мип-цепочкой — attachment строго single-mip.
+                view: &rt.gi_applied_mips[0],
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,

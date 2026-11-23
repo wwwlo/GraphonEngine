@@ -22,6 +22,9 @@ pub(crate) struct LightPipelines {
     pub(crate) gi_apply_pipeline: RenderPipeline,
     pub(crate) indirect_apply_pipeline: RenderPipeline,
     pub(crate) scene_color_copy_pipeline: RenderPipeline,
+    /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла
+    /// по roughness): fs_blit_linear с вью-источника = один уровень цепочки.
+    pub(crate) mip_blit_pipeline: RenderPipeline,
 }
 
 impl LightPipelines {
@@ -319,6 +322,34 @@ impl LightPipelines {
             cache: None,
         });
 
+        // Даунсэмпл мип-цепочек экранных текстур (scene_color/gi_applied):
+        // тот же HDR-пасsthrough fs_blit_linear, что и у копии сцены, но
+        // вью-источник = предыдущий уровень цепочки (один мип) — билинейный
+        // сэмпл с тексельных центров даёт ровно box 2×2 на уровень.
+        let mip_blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("mip blit"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_blit)],
+            )),
+            vertex: fullscreen_vertex_state(&blit_shader),
+            fragment: Some(FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_blit_linear"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::light_buffer_format(),
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let gi_trace_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gi trace"),
             layout: Some(&pipeline_layout(
@@ -384,6 +415,7 @@ impl LightPipelines {
             gi_apply_pipeline,
             indirect_apply_pipeline,
             scene_color_copy_pipeline,
+            mip_blit_pipeline,
         }
     }
 }

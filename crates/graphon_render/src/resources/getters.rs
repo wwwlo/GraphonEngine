@@ -178,6 +178,15 @@ impl FrameResources {
         &self.groups.scene_color_copy
     }
 
+    /// Группы даунсэмпла мип-цепочек (размытие проб по roughness): [l]
+    /// читает уровень l, пишет уровень l+1. Длина = уровней − 1.
+    pub fn scene_color_mip_groups(&self) -> &[BindGroup] {
+        &self.groups.scene_color_mips
+    }
+    pub fn gi_applied_mip_groups(&self) -> &[BindGroup] {
+        &self.groups.gi_applied_mips
+    }
+
     pub fn shadow_vp(&self, cascade: usize) -> (&BindGroup, &Buffer) {
         (
             &self.shadow_vp_groups[cascade],

@@ -7,14 +7,19 @@ use super::*;
 /// Скелет выражения луча пробы экрана (SG52): dir должен совпадать с
 /// эмиссией кодогена бит-в-бит — `normalize((frame.view * vec4f(
 /// dielectric_refract(unit_rd, N, (1.0 / ior)), 0.0)).xyz)` для преломления
-/// и `…reflect(unit_rd, N)…` для отражения. Возвращает (режим, ссылка
-/// нормали, значение ior-порта). eta — `(1.0 / ior)` (порт на дефолте)
+/// и `…reflect(unit_rd, N)…` для отражения. Возвращает (режим, нормаль,
+/// значение ior-порта). Нормаль — ребро (Ref) или дефолт `geom_n` (Raw;
+/// порт на дефолте). eta — `(1.0 / ior)` (порт на дефолте)
 /// или `(1.0 / <литерал>)` (export-режим инлайнит константную ноду —
 /// восстанавливаем её, значение не теряется). Настройки пробы SG50 не
 /// восстанавливаются.
 fn probe_dir_shape(
     dir: &Rhs,
-) -> Option<(crate::shader_graph::SgProbeMode, (u64, u32), PortVal)> {
+) -> Option<(
+    crate::shader_graph::SgProbeMode,
+    ProbeNormal,
+    PortVal,
+)> {
     let Rhs::Call(name, args) = dir else {
         return None;
     };
@@ -47,39 +52,56 @@ fn probe_dir_shape(
             if a.render() != "unit_rd" {
                 return None;
             }
-            let Rhs::Bin(iop, il, ir) = eta else {
-                return None;
-            };
-            if iop != "/" || il.render() != "1.0" {
-                return None;
-            }
-            let ior = match &**ir {
-                Rhs::Raw(s) if s == "ior" => PortVal::Free,
-                Rhs::Lit(v) => PortVal::ConstScalar(v.parse().ok()?),
-                _ => return None,
-            };
-            let Rhs::Ref(nn, np) = n else {
-                return None;
-            };
-            Some((crate::shader_graph::SgProbeMode::Refract, (*nn, *np), ior))
+            let normal = probe_normal(n)?;
+            let ior = probe_ior(eta)?;
+            Some((crate::shader_graph::SgProbeMode::Refract, normal, ior))
         }
         ("reflect", [a, n]) => {
             if a.render() != "unit_rd" {
                 return None;
             }
-            let Rhs::Ref(nn, np) = n else {
-                return None;
-            };
+            let normal = probe_normal(n)?;
             // ior у Reflect-режима не читается — порт остаётся на дефолте.
-            Some((crate::shader_graph::SgProbeMode::Reflect, (*nn, *np), PortVal::Free))
+            Some((crate::shader_graph::SgProbeMode::Reflect, normal, PortVal::Free))
         }
         _ => None,
     }
 }
 
+/// Нормаль луча пробы: sg-ссылка (подключённый порт) или дефолт `geom_n`.
+enum ProbeNormal {
+    Ref(u64, u32),
+    Default,
+}
+
+fn probe_normal(n: &Rhs) -> Option<ProbeNormal> {
+    match n {
+        Rhs::Ref(nn, np) => Some(ProbeNormal::Ref(*nn, *np)),
+        Rhs::Raw(s) if s == "geom_n" => Some(ProbeNormal::Default),
+        _ => None,
+    }
+}
+
+/// eta преломления: `(1.0 / ior)` (порт на дефолте) или `(1.0 / <литерал>)`.
+fn probe_ior(eta: &Rhs) -> Option<PortVal> {
+    let Rhs::Bin(iop, il, ir) = eta else {
+        return None;
+    };
+    if iop != "/" || il.render() != "1.0" {
+        return None;
+    }
+    match &**ir {
+        Rhs::Raw(s) if s == "ior" => Some(PortVal::Free),
+        Rhs::Lit(v) => Some(PortVal::ConstScalar(v.parse().ok()?)),
+        _ => None,
+    }
+}
+
 /// Плоский мировой луч фолбэка color-строки: `dielectric_refract(unit_rd,
-/// N, (1.0 / ior))` или `reflect(unit_rd, N)` (без view-обёртки).
-fn probe_world_dir_shape(dir: &Rhs) -> Option<(crate::shader_graph::SgProbeMode, (u64, u32))> {
+/// N, (1.0 / ior))` или `reflect(unit_rd, N)` (без view-обёртки). Нормаль
+/// сверяется по форме (Ref или дефолт geom_n), но в граф не идёт — ребро
+/// несёт uv-строка.
+fn probe_world_dir_shape(dir: &Rhs) -> Option<crate::shader_graph::SgProbeMode> {
     let Rhs::Call(name, fa) = dir else {
         return None;
     };
@@ -88,25 +110,16 @@ fn probe_world_dir_shape(dir: &Rhs) -> Option<(crate::shader_graph::SgProbeMode,
             if a.render() != "unit_rd" {
                 return None;
             }
-            let Rhs::Bin(iop, il, ir) = eta else {
-                return None;
-            };
-            if iop != "/" || il.render() != "1.0" {
-                return None;
-            }
-            let Rhs::Ref(nn, np) = n else {
-                return None;
-            };
-            Some((crate::shader_graph::SgProbeMode::Refract, (*nn, *np)))
+            probe_normal(n)?;
+            probe_ior(eta)?;
+            Some(crate::shader_graph::SgProbeMode::Refract)
         }
         ("reflect", [a, n]) => {
             if a.render() != "unit_rd" {
                 return None;
             }
-            let Rhs::Ref(nn, np) = n else {
-                return None;
-            };
-            Some((crate::shader_graph::SgProbeMode::Reflect, (*nn, *np)))
+            probe_normal(n)?;
+            Some(crate::shader_graph::SgProbeMode::Reflect)
         }
         _ => None,
     }
@@ -117,8 +130,12 @@ fn probe_world_dir_shape(dir: &Rhs) -> Option<(crate::shader_graph::SgProbeMode,
 /// отдельные ноды. Две формы:
 ///   uv:    `let sgN_1 = screen_probe(p_view, <dir>);`
 ///   color: `let sgN_0 = select(textureSampleLevel(scene_color,
-///          linear_sampler, sgN_1, 0.0).rgb, miss_radiance(<dir>),
+///          linear_sampler, sgN_1, <lod>).rgb, miss_radiance(<dir>),
 ///          sgN_1.x < 0.0);`
+/// LOD — литерал `0.0` (прежняя форма, дефолтный roughness) либо выражение
+/// `clamp(R, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)` — вход
+/// roughness подключён (размытие проб). R — sg-ссылка или литерал
+/// (bind_slot), roughness-порт (индекс 2) ноды дополняется/патчится.
 pub(crate) fn match_probe_let(
     im: &mut BlockParse,
     r: &Rhs,
@@ -126,16 +143,22 @@ pub(crate) fn match_probe_let(
     // uv-строка: создаёт ноду с ребром нормали.
     if let Rhs::Call(name, args) = r {
         if name == "screen_probe" && args.len() == 2 && args[0].render() == "p_view" {
-            let Some((mode, (nn, np), ior)) = probe_dir_shape(&args[1]) else {
+            let Some((mode, normal, ior)) = probe_dir_shape(&args[1]) else {
                 return im.err(format!(
                     "screen_probe: луч не из эмиссии кодогена: {}",
                     args[1].render()
                 ));
             };
-            let (n, p) = im.resolve(nn, np);
+            let normal = match normal {
+                ProbeNormal::Ref(nn, np) => {
+                    let (n, p) = im.resolve(nn, np);
+                    PortVal::Edge(n, p)
+                }
+                ProbeNormal::Default => PortVal::Free,
+            };
             return Ok(Some(Matched {
                 kind: SgNodeKind::ScreenProbe { mode },
-                in_ports: vec![PortVal::Edge(n, p), ior],
+                in_ports: vec![normal, ior],
                 out_port: 1,
                 out_ty: (false, 2),
             }));
@@ -154,14 +177,18 @@ pub(crate) fn match_probe_let(
     let Rhs::Call(sn, sa) = &**s0 else {
         return Ok(None);
     };
-    if s0c != "rgb" || sn != "textureSampleLevel"
-        || sa.len() != 4
-        || sa[0].render() != "scene_color"
-        || sa[1].render() != "linear_sampler"
-        || sa[3].render() != "0.0"
-    {
+    if s0c != "rgb" || sn != "textureSampleLevel" || sa.len() != 4 {
         return Ok(None);
     }
+    if sa[0].render() != "scene_color" || sa[1].render() != "linear_sampler" {
+        return Ok(None);
+    }
+    // LOD-аргумент: 0.0 — прежняя форма; clamp-выражение — roughness-вход.
+    let rough = match probe_lod_shape(&sa[3]) {
+        ProbeLod::Zero => None,
+        ProbeLod::Rough(term) => Some(term),
+        ProbeLod::NotLod => return Ok(None),
+    };
     let Rhs::Ref(un, up) = &sa[2] else {
         return Ok(None);
     };
@@ -174,7 +201,7 @@ pub(crate) fn match_probe_let(
     if mn != "miss_radiance" || ma.len() != 1 {
         return Ok(None);
     }
-    let Some((mode, _)) = probe_world_dir_shape(&ma[0]) else {
+    let Some(mode) = probe_world_dir_shape(&ma[0]) else {
         return Ok(None);
     };
     let Rhs::Bin(cop, cl, cr) = &args[2] else {
@@ -186,12 +213,75 @@ pub(crate) fn match_probe_let(
     if cop != "<" || cdc != "x" || cd.render() != format!("sg{un}_1") || cr.render() != "0.0" {
         return Ok(None);
     }
+    // Roughness-вход (порт 2) читается из LOD-аргумента: патчим ноду,
+    // созданную uv-строкой (или создаём с дефолтными normal/ior — голая
+    // color-строка рукописного WGSL, как и раньше, принимается).
+    if let Some(term) = rough {
+        let slot = im.bind_slot(&term, "0.0", false)?;
+        if let Some(node) = im.nodes.iter_mut().find(|(nid, _, _)| *nid == *un) {
+            node.2.resize(3, PortVal::Free);
+            node.2[2] = slot;
+        } else {
+            im.nodes.push((
+                *un,
+                SgNodeKind::ScreenProbe { mode },
+                vec![PortVal::Free, PortVal::Free, slot],
+            ));
+        }
+    }
     Ok(Some(Matched {
         kind: SgNodeKind::ScreenProbe { mode },
         in_ports: Vec::new(),
         out_port: 0,
         out_ty: (false, 3),
     }))
+}
+
+enum ProbeLod {
+    /// Литерал `0.0` — прежняя чёткая форма.
+    Zero,
+    /// `clamp(R, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)` —
+    /// терм R верхнеуровневым выражением (bind_slot разбирает ссылку/
+    /// литерал; дефолт совпал бы с Zero-формой и сюда не доходит).
+    Rough(Rhs),
+    /// Не форма пробы — матчер отказывается (диспетчер идёт дальше).
+    NotLod,
+}
+
+fn probe_lod_shape(r: &Rhs) -> ProbeLod {
+    if r.render() == "0.0" {
+        return ProbeLod::Zero;
+    }
+    let Rhs::Bin(op, l, rr) = r else {
+        return ProbeLod::NotLod;
+    };
+    if op != "*" {
+        return ProbeLod::NotLod;
+    }
+    let Rhs::Call(cn, ca) = &**l else {
+        return ProbeLod::NotLod;
+    };
+    if cn != "clamp" || ca.len() != 3 || ca[1].render() != "0.0" || ca[2].render() != "1.0" {
+        return ProbeLod::NotLod;
+    }
+    // Правая половина: `f32(textureNumLevels(scene_color) - 1u)` — строго
+    // структурно (render() добавил бы свои скобки биномам).
+    let Rhs::Call(fn2, fa2) = &**rr else {
+        return ProbeLod::NotLod;
+    };
+    if fn2 != "f32" || fa2.len() != 1 {
+        return ProbeLod::NotLod;
+    }
+    let Rhs::Bin(mop, ml, mr) = &fa2[0] else {
+        return ProbeLod::NotLod;
+    };
+    if mop != "-"
+        || ml.render() != "textureNumLevels(scene_color)"
+        || mr.render() != "1u"
+    {
+        return ProbeLod::NotLod;
+    }
+    ProbeLod::Rough(ca[0].clone())
 }
 
 /// Лhs промежуточной строки планар-эмиссии (Этап 5): `sg{id}_{p|uv|ok}`.

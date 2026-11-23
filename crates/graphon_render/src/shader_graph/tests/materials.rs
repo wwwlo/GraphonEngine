@@ -220,6 +220,60 @@ fn screen_probe_node_emits_and_gated() {
     ));
 }
 
+/// Хвост «размытие проб по roughness»: подключённый roughness-вход (порт 2)
+/// меняет LOD сэмпла на clamp(rough,0,1)·(mips−1) — scene_color/gi_applied
+/// несут мип-цепочку (пасс mip_blit перед стеклом), textureNumLevels вместо
+/// константы (уровней log2 от разрешения, меняется на ресайзе). Неподключённый
+/// вход — прежняя строка бит-в-бит (матчер/голдены не ломаем).
+#[test]
+fn screen_probe_roughness_emits_mip_lod() {
+    let g = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectRoughness),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::ScreenProbe {
+                    mode: crate::shader_graph::SgProbeMode::Refract,
+                },
+            ),
+            n(3, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        // normal/ior на дефолтах, roughness ← «Шероховатость материала».
+        vec![e(2, 0, 3, 0), e(1, 0, 2, 2)],
+        None,
+    );
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains(
+        "let sg2_0 = select(textureSampleLevel(scene_color, linear_sampler, sg2_1, clamp(sg1_0, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)).rgb, miss_radiance(dielectric_refract(unit_rd, geom_n, 1.0 / ior)), sg2_1.x < 0.0);"
+    ));
+    // Обратный импортёр возвращает ребро roughness на порт 2 и регенерация
+    // сходится множеством строк (LOD-форма круглым путём не теряется).
+    let export_src = fragment_source_export(GLASS_WGSL, &g, &super::super::NoFnSource).unwrap();
+    let back = crate::shader_graph_import::wgsl_to_graph(&export_src).unwrap();
+    assert!(back
+        .edges
+        .iter()
+        .any(|x| x.to_node == 2 && x.to_port == 2));
+    let regenerated = fragment_source_export(GLASS_WGSL, &back, &super::super::NoFnSource).unwrap();
+    let mut a: Vec<String> = fragment_source_export(GLASS_WGSL, &g, &super::super::NoFnSource)
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut b: Vec<String> = regenerated
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b, "регенерация импортированного разошлась");
+}
+
 /// SG52: водный пример assets/shader_graphs/water.gsg — читается, кодоген
 /// на glass-шаблоне валиден naga; пробы преломления/отражения со волновой
 /// нормалью, one-tap экранное смещение (Godot screen-space refraction),
@@ -245,6 +299,16 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("dielectric_refract(unit_rd, sg60_0, 1.0 / sg_params.data[46].x)"));
     assert!(src.contains("reflect(unit_rd, sg60_0)"));
     assert!(src.contains("miss_radiance(dielectric_refract"));
+    // Хвост «размытие проб по roughness»: «Шероховатость материала»
+    // (нода 85, roughness 0.5 из water.gmat) проведена в обе пробы —
+    // сэмпл с LOD по мип-цепочке scene_color (пасс mip_blit).
+    assert!(src.contains("let sg85_0 = object.params.x;"));
+    assert!(src.contains(
+        "textureSampleLevel(scene_color, linear_sampler, sg66_1, clamp(sg85_0, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u))"
+    ));
+    assert!(src.contains(
+        "textureSampleLevel(scene_color, linear_sampler, sg67_1, clamp(sg85_0, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u))"
+    ));
     // Отражение — микс planar-ноды с SSR-пробой по её весу (Этап 9):
     // planar включён — цвет зеркала, выключен/uv вне кадра — проба.
     assert!(src.contains("let sg70_0 = mix(sg82_0, sg84_0, sg64_0);"));

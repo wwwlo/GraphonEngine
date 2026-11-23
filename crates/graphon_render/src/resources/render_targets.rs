@@ -1,6 +1,52 @@
 //! RenderTargets: цветные/depth-таргеты кадра и их пересоздание при ресайзе (этап R2: механический вынос из resources.rs без изменения логики).
 use super::*;
 
+/// Таргет с мип-цепочкой: базовое вью на ВСЮ цепочку (сэмплинг с LOD —
+/// textureNumLevels должен видеть все уровни) + отдельные вью на каждый
+/// уровень (индекс = уровень; рендер-блиты даунсэмпла пишут в них).
+/// Уровней floor(log2(min(w,h)))+1, минимум 1. Usage — как у rt_texture
+/// (RENDER_ATTACHMENT | TEXTURE_BINDING) + extra: мипы пишутся рендер-блитом
+/// из предыдущего уровня (пасс mip_blit), storage не нужен — любой формат
+/// LightBuffer (включая 10-битный) остаётся доступен.
+fn rt_texture_mips(
+    device: &Device,
+    label: &str,
+    format: TextureFormat,
+    size: (u32, u32),
+    extra_usage: TextureUsages,
+) -> (Texture, TextureView, Vec<TextureView>) {
+    let levels = (u32::BITS - (size.0.min(size.1).max(1) - 1).leading_zeros()).max(1);
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | extra_usage,
+        view_formats: &[],
+    });
+    let base = texture.create_view(&TextureViewDescriptor::default());
+    let views = (0..levels)
+        .map(|l| {
+            texture.create_view(&TextureViewDescriptor {
+                label: Some(label),
+                format: Some(format),
+                dimension: Some(TextureViewDimension::D2),
+                usage: None,
+                base_mip_level: l,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    (texture, base, views)
+}
+
 /// Цветные/depth таргеты кадра (пересоздаются при ресайзе).
 pub struct RenderTargets {
     pub size: (u32, u32),
@@ -48,7 +94,13 @@ pub struct RenderTargets {
     pub reflect: TextureView,
     /// Копия LightBuffer до стекла (сэмпл forward-пасса прозрачных —
     /// сам attachment сэмплить нельзя; обновляется блитом перед forward).
+    /// Несёт мип-цепочку (пасс mip_downsample перед стеклом) — источник
+    /// LOD-размытия графовых проб по roughness.
     pub scene_color: TextureView,
+    /// Мип-вью scene_color, индекс = уровень (0 = база, совпадает с
+    /// scene_color). Даунсэмпл-фильтр — билинейный блит с тексельных
+    /// центров (ровно box 2×2 на уровень).
+    pub scene_color_mips: Vec<TextureView>,
     /// Косинус-иррадианс SSRTGI (¼ полного размера свопчейна — развязано
     /// от internal/SSAA-масштаба).
     pub gi: TextureView,
@@ -59,8 +111,11 @@ pub struct RenderTargets {
     pub gi_hist: TextureView,
     /// Текстура накопителя (приёмник копии).
     pub gi_hist_tex: Texture,
-    /// Сцена с SSR + GI (вход тумана).
+    /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
+    /// отражённой графовой пробы по roughness (см. scene_color_mips).
     pub gi_applied: TextureView,
+    /// Мип-вью gi_applied, индекс = уровень (0 = база).
+    pub gi_applied_mips: Vec<TextureView>,
     /// Результат композита после CAS/RCAS (вход FSR EASU при апскейле).
     pub sharpened: TextureView,
     /// Апскейл полного размера (фаза 5: выход FSR EASU, вход RCAS).
@@ -499,13 +554,15 @@ impl RenderTargets {
             internal,
         ));
         keep_alive.push(reflect_tex);
-        // Копия сцены для сэмплирования forward-пассом стекла.
-        let (scene_color_tex, scene_color) = rt_texture(
+        // Копия сцены для сэмплирования forward-пассом стекла. Мип-цепочка —
+        // источник LOD-размытия проб по roughness (даунсэмпл mip_blit перед
+        // стеклом после блита копии).
+        let (scene_color_tex, scene_color, scene_color_mips) = rt_texture_mips(
             device,
             "scene color",
             gbuffer_spec::light_buffer_format(),
             internal,
-            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            TextureUsages::COPY_SRC,
         );
         readback_cell.borrow_mut().push((
             "scene color".into(),
@@ -519,7 +576,7 @@ impl RenderTargets {
         // низкочастотный иррадианс (gi_trace 6.7 из 21 мс GPU), качество
         // ¼-рез + temporal-накопление + TAA этого не требует; развязано
         // от render scale.
-        let (gi, gi_tex, gi_hist, gi_hist_tex, gi_applied) = {
+        let (gi, gi_tex, gi_hist, gi_hist_tex, gi_applied, gi_applied_mips) = {
             let gi_size = (full.0.max(4) / 4, full.1.max(4) / 4);
             let (gi_tex, gi_view) = rt_texture(
                 device,
@@ -536,7 +593,8 @@ impl RenderTargets {
                 gi_size,
                 TextureUsages::COPY_DST,
             );
-            let (ap_tex, ap_view) = rt_texture(
+            // Мип-цепочка — LOD-размытие отражённой пробы по roughness.
+            let (ap_tex, ap_view, ap_mips) = rt_texture_mips(
                 device,
                 "gi applied",
                 gbuffer_spec::light_buffer_format(),
@@ -558,7 +616,7 @@ impl RenderTargets {
             keep_alive.push(gi_tex.clone());
             keep_alive.push(hist_tex.clone());
             keep_alive.push(ap_tex);
-            (gi_view, gi_tex, hist_view, hist_tex, ap_view)
+            (gi_view, gi_tex, hist_view, hist_tex, ap_view, ap_mips)
         };
         // Пирамида глубины (этап 34b): уровней floor(log2(min)) + 1, но не
         // меньше 4 — композит читает мип 3 без проверки размера окна.
@@ -629,11 +687,13 @@ impl RenderTargets {
             mask_tex,
             reflect,
             scene_color,
+            scene_color_mips,
             gi,
             gi_tex,
             gi_hist,
             gi_hist_tex,
             gi_applied,
+            gi_applied_mips,
             fogged,
             selection_mask,
             taa_a,

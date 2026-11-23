@@ -61,7 +61,9 @@ pub fn run_apply(ctx: &mut FrameContext) {
         "gi apply",
         &ctx.resources.gi_apply_pipeline,
         ctx.resources.gi_apply_group(),
-        &rt.gi_applied,
+        // gi_applied несёт мип-цепочку (размытие проб стекла) — attachment
+        // обязан быть single-mip: пишем вью уровня 0.
+        &rt.gi_applied_mips[0],
         CLEAR_BLACK,
         stamp,
     );

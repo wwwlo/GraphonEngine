@@ -414,6 +414,11 @@ nodes:
   - 900.0
   - 2320.0
   kind: lerp
+- id: 85
+  pos:
+  - 700.0
+  - 1000.0
+  kind: object-roughness
 edges:
 - from_node: 2
   from_port: 0
@@ -695,10 +700,18 @@ edges:
   from_port: 0
   to_node: 66
   to_port: 1
+- from_node: 85
+  from_port: 0
+  to_node: 66
+  to_port: 2
 - from_node: 60
   from_port: 0
   to_node: 67
   to_port: 0
+- from_node: 85
+  from_port: 0
+  to_node: 67
+  to_port: 2
 - from_node: 66
   from_port: 0
   to_node: 69

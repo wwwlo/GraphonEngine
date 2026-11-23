@@ -1704,6 +1704,39 @@ impl FrameResources {
                 },
             ],
         });
+        // Мип-цепочки экранных текстур (размытие проб по roughness): [l] —
+        // блит уровня l → l+1; оверлеи формальные, как у копии сцены.
+        let mip_groups = |views: &[TextureView]| {
+            views
+                .windows(2)
+                .map(|w| {
+                    device.create_bind_group(&BindGroupDescriptor {
+                        label: Some("mip blit group"),
+                        layout: blit_layout,
+                        entries: &[
+                            BindGroupEntry {
+                                binding: 0,
+                                resource: tex(&w[0]),
+                            },
+                            BindGroupEntry {
+                                binding: 1,
+                                resource: BindingResource::Sampler(linear),
+                            },
+                            BindGroupEntry {
+                                binding: 2,
+                                resource: tex(&rt.overlay),
+                            },
+                            BindGroupEntry {
+                                binding: 3,
+                                resource: tex(&rt.ui_overlay),
+                            },
+                        ],
+                    })
+                })
+                .collect()
+        };
+        let scene_color_mips = mip_groups(&rt.scene_color_mips);
+        let gi_applied_mips = mip_groups(&rt.gi_applied_mips);
         let particles = Self::build_particles_group(
             device,
             particles_bgl,
@@ -1751,6 +1784,8 @@ impl FrameResources {
             indirect_apply,
             glass,
             scene_color_copy,
+            scene_color_mips,
+            gi_applied_mips,
             particles,
             bloom_down: bloom_down_groups,
             bloom_up: bloom_up_groups,

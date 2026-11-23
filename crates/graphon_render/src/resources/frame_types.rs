@@ -72,6 +72,10 @@ pub(crate) struct RtGroups {
     pub(crate) glass: BindGroup,
     /// Копия fogged → scene_color (исходник сэмплирования стекла, bgl_blit).
     pub(crate) scene_color_copy: BindGroup,
+    /// Мип-цепочки для mip_blit (размытие проб стекла по roughness): [l]
+    /// читает уровень l, пишет уровень l+1 (bgl_blit: src + linear).
+    pub(crate) scene_color_mips: Vec<BindGroup>,
+    pub(crate) gi_applied_mips: Vec<BindGroup>,
     /// Частицы (этап 17): буфер записей + uniform системы + глубина.
     pub(crate) particles: BindGroup,
     /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы
@@ -530,6 +534,8 @@ pub struct FrameResources {
     pub indirect_apply_pipeline: RenderPipeline,
     pub glass_pipeline: RenderPipeline,
     pub scene_color_copy_pipeline: RenderPipeline,
+    /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла).
+    pub mip_blit_pipeline: RenderPipeline,
     /// Частицы (этап 17): два режима блендинга — additive (искры/огонь)
     /// и alpha (дым; записи сортируются на CPU).
     pub particle_pipeline_additive: RenderPipeline,
@@ -1068,6 +1074,7 @@ pub(crate) struct FramePipelines {
     pub(crate) shadow_taa_pipeline: RenderPipeline,
     pub(crate) indirect_apply_pipeline: RenderPipeline,
     pub(crate) scene_color_copy_pipeline: RenderPipeline,
+    pub(crate) mip_blit_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
     pub(crate) particle_pipeline_additive: RenderPipeline,
     pub(crate) particle_pipeline_alpha: RenderPipeline,

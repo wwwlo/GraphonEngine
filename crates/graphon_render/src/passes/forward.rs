@@ -23,6 +23,8 @@ pub fn run(ctx: &mut FrameContext) {
     }
     // 1) Копия сцены (fogged уже готов) — вход сэмплирования стекла.
     ctx.note_pass("scene color copy");
+    ctx.note_pass("scene color mips");
+    ctx.note_pass("gi applied mips");
     ctx.note_pass("glass forward");
     let rt = &ctx.resources.rt;
     {
@@ -30,7 +32,9 @@ pub fn run(ctx: &mut FrameContext) {
         let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene color copy"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &rt.scene_color,
+                // attachment — строго single-mip вью: базовое rt.scene_color
+                // несёт всю цепочку (сэмплинг с LOD пробами стекла).
+                view: &rt.scene_color_mips[0],
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -47,6 +51,38 @@ pub fn run(ctx: &mut FrameContext) {
         copy.set_bind_group(0, ctx.resources.frame_group(), &[]);
         copy.set_bind_group(1, ctx.resources.scene_color_copy_group(), &[]);
         copy.draw(0..3, 0..1);
+    }
+
+    // 1b) Мип-цепочки scene_color/gi_applied — LOD-размытие графовых проб
+    // по roughness (нода ScreenProbe): блит уровня l → l+1, билиней с
+    // тексельных центров = box 2×2. gi_applied к этому моменту дописан
+    // (gi_apply + частицы — обе стадии до стекла).
+    for (views, groups) in [
+        (&rt.scene_color_mips, ctx.resources.scene_color_mip_groups()),
+        (&rt.gi_applied_mips, ctx.resources.gi_applied_mip_groups()),
+    ] {
+        for (l, group) in groups.iter().enumerate() {
+            let mut down = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mip downsample"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &views[l + 1],
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            down.set_pipeline(&ctx.resources.mip_blit_pipeline);
+            down.set_bind_group(0, ctx.resources.frame_group(), &[]);
+            down.set_bind_group(1, group, &[]);
+            down.draw(0..3, 0..1);
+        }
     }
 
     // 2) Стекло по trans-спискам куллинга (indirect на меш).

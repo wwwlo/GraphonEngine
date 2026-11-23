@@ -3903,6 +3903,12 @@ impl<'g> Codegen<'g> {
     /// color (сэмпл кадра по uv, промах — miss_radiance). Луч строится из
     /// поданной нормали (волны) поверх скоупа fs_glass: unit_rd/p_view —
     /// прелюда шаблона, scene_color/linear_sampler — биндинги b2/b4.
+    /// Roughness-вход не подключён — LOD буквально 0.0 (строка бит-в-бит
+    /// прежней эмиссии: матчер calls.rs и голдены завязаны); подключён —
+    /// LOD = clamp(rough,0,1)·(mips−1): scene_color/gi_applied несут
+    /// мип-цепочку (пасс mip_downsample перед стеклом), размытие проб по
+    /// roughness. textureNumLevels вместо константы — уровней log2 от
+    /// разрешения, оно на ресайзе меняется.
     fn screen_probe_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
         let SgNodeKind::ScreenProbe { mode } = &self.node(id).kind else {
             unreachable!("screen_probe_lines: узел не ScreenProbe")
@@ -3910,6 +3916,12 @@ impl<'g> Codegen<'g> {
         let ports = self.node(id).kind.inputs();
         let n = self.input_expr(id, &ports[0])?;
         let ior = self.input_expr(id, &ports[1])?;
+        let lod = if self.incoming.contains_key(&(id, 2)) {
+            let rough = self.input_expr(id, &ports[2])?;
+            format!("clamp({rough}, 0.0, 1.0) * f32(textureNumLevels(scene_color) - 1u)")
+        } else {
+            "0.0".to_string()
+        };
         // Направление луча (мир): Снелл на входе (η = 1/ior) или зеркало.
         let dir = match mode {
             SgProbeMode::Refract => format!("dielectric_refract(unit_rd, {n}, 1.0 / {ior})"),
@@ -3920,7 +3932,7 @@ impl<'g> Codegen<'g> {
                 "{indent}let sg{id}_1 = screen_probe(p_view, normalize((frame.view * vec4f({dir}, 0.0)).xyz));"
             ),
             format!(
-                "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, 0.0).rgb, miss_radiance({dir}), sg{id}_1.x < 0.0);"
+                "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, miss_radiance({dir}), sg{id}_1.x < 0.0);"
             ),
         ])
     }
