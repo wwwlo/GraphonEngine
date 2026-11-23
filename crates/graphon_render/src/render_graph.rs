@@ -181,6 +181,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "tessellate" => ("Тесселяция", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
         "decals" => ("Декали", PassCategory::Geometry),
+        "glass_depth" => ("Стекло в глубине", PassCategory::Occlusion),
         "depth_pyramid" => ("Пирамида глубины", PassCategory::Debug),
         "debug_wireframe" => ("Wireframe", PassCategory::Debug),
         "debug_overdraw" => ("Overdraw", PassCategory::Debug),
@@ -314,6 +315,13 @@ fn build_topology() -> Topology {
             format: "D32F",
             size_hint: "внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "depth_merged",
+            title: "Глубина (со стеклом)",
+            format: "D32F",
+            size_hint: "внутр",
+            internal: true,
         },
         ResourceNode {
             id: "velocity",
@@ -672,19 +680,25 @@ fn build_topology() -> Topology {
         "cull_list",
         EdgeKind::SameFrame,
     );
-    r(&mut topo, "depth_pyramid", "depth", EdgeKind::SameFrame);
+    // Glass-depth (хвост «стекло в depth»): копия depth → depth_merged,
+    // прозрачные дорисовывают глубину (LessEqual). Пробы стекла читают
+    // чистую depth — self-hit исключён архитектурно.
+    r(&mut topo, "glass_depth", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "glass_depth", "cull_list", EdgeKind::SameFrame);
+    w(&mut topo, "glass_depth", "depth_merged");
+    r(&mut topo, "depth_pyramid", "depth_merged", EdgeKind::SameFrame);
     w(&mut topo, "depth_pyramid", "depth_pyramid");
 
     // --- Экранное затенение ----------------------------------------------
     r(&mut topo, "ssao", "gbuffer1", EdgeKind::SameFrame);
-    r(&mut topo, "ssao", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "ssao", "depth_merged", EdgeKind::SameFrame);
     r(&mut topo, "ssao", "depth_pyramid", EdgeKind::SameFrame);
     w(&mut topo, "ssao", "ao_chain");
     w(&mut topo, "ssao", "ssao");
     w(&mut topo, "ssao", "sg_chain");
     // SAO (второй AO, порт GShade AO_SAO): расчёт по глубине; свет-пасс
     // биндит rt.sao всегда (гейт — frame.sao.x в light.wgsl).
-    r(&mut topo, "sao", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "sao", "depth_merged", EdgeKind::SameFrame);
     w(&mut topo, "sao", "sao");
 
     // --- Тени --------------------------------------------------------------
@@ -759,7 +773,7 @@ fn build_topology() -> Topology {
         "gbuffer0",
         "gbuffer1",
         "gbuffer2",
-        "depth",
+        "depth_merged",
         "light_buffer",
         "blue_noise",
         "env_spec",
@@ -770,11 +784,11 @@ fn build_topology() -> Topology {
     w(&mut topo, "ssr", "ssr_miss");
 
     // --- GI -------------------------------------------------------------------
-    for res in ["gbuffer0", "gbuffer1", "depth", "reflect", "light_buffer"] {
+    for res in ["gbuffer0", "gbuffer1", "depth_merged", "reflect", "light_buffer"] {
         r(&mut topo, "gi_trace", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "gi_trace", "gi");
-    for res in ["gi", "gbuffer0", "depth", "ssao"] {
+    for res in ["gi", "gbuffer0", "depth_merged", "ssao"] {
         r(&mut topo, "gi_apply", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "gi_apply", "gi_applied");
@@ -886,7 +900,7 @@ fn build_topology() -> Topology {
     w(&mut topo, "taa", "taa_out");
 
     // --- Path tracer --------------------------------------------------------------
-    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "light_buffer"] {
+    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth_merged", "light_buffer"] {
         r(&mut topo, "path_trace", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "path_trace", "pt_display");
@@ -905,7 +919,7 @@ fn build_topology() -> Topology {
     r(&mut topo, "shader_post", "post_ping", EdgeKind::SameFrame);
     w(&mut topo, "shader_post", "taa_out");
     r(&mut topo, "dof", "taa_out", EdgeKind::SameFrame);
-    r(&mut topo, "dof", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "dof", "depth_merged", EdgeKind::SameFrame);
     w(&mut topo, "dof", "post_ping");
     w(&mut topo, "dof", "taa_out");
     r(&mut topo, "bloom_down", "taa_out", EdgeKind::SameFrame);
@@ -914,7 +928,7 @@ fn build_topology() -> Topology {
     w(&mut topo, "bloom_up", "bloom_u");
     r(&mut topo, "exposure", "taa_out", EdgeKind::SameFrame);
     r(&mut topo, "lens_flares", "taa_out", EdgeKind::SameFrame);
-    r(&mut topo, "lens_flares", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "lens_flares", "depth_merged", EdgeKind::SameFrame);
     w(&mut topo, "lens_flares", "flares");
     r(&mut topo, "post_composite", "taa_out", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "bloom_u", EdgeKind::SameFrame);

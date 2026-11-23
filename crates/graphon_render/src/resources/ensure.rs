@@ -2264,6 +2264,7 @@ impl FrameResources {
             shadow_point: None,
             shadow_point_skinned: None,
             glass: None,
+            glass_depth: None,
             forward: None,
             forward_attempted: false,
             planar: None,
@@ -2333,6 +2334,7 @@ impl FrameResources {
                     shadow_point: shadow_quad.2,
                     shadow_point_skinned: shadow_quad.3,
                     glass: None,
+                    glass_depth: None,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -2344,6 +2346,9 @@ impl FrameResources {
             }
             SgKind::Glass => {
                 let glass = self.build_glass_pipeline(device, module, label, state);
+                // Glass-depth: depth-only копия (vs_glass без фрагмента) —
+                // та же вершинная стадия (волны графа!), пишет rt.depth_merged.
+                let glass_depth = self.build_glass_depth_pipeline(device, module, label, state);
                 SurfaceVariant {
                     uid,
                     static_key,
@@ -2355,6 +2360,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: Some(glass),
+                    glass_depth: Some(glass_depth),
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -2377,6 +2383,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: None,
+                    glass_depth: None,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -2399,6 +2406,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: None,
+                    glass_depth: None,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -2421,6 +2429,7 @@ impl FrameResources {
                     shadow_point: None,
                     shadow_point_skinned: None,
                     glass: None,
+                    glass_depth: None,
                     forward: None,
                     forward_attempted: false,
                     planar: None,
@@ -2939,6 +2948,50 @@ impl FrameResources {
                 // (SG27f: state.zwrite применяется только gbuffer-пасу).
                 depth_write_enabled: Some(false),
                 depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Glass-depth (хвост «стекло в depth»): тот же модуль и vs_glass, но
+    /// без фрагмента — только запись глубины в rt.depth_merged. Лейаут —
+    /// полный glass_sg: вершина читает instances/cull (группа 1).
+    pub(crate) fn build_glass_depth_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> RenderPipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass_sg)],
+            immediate_size: 0,
+        });
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} glass depth")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_glass"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: PrimitiveState {
+                cull_mode: sg_cull_mode(state.cull),
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                // LessEqual: совпадающая глубина слоёв одной панели не
+                // моргает; ближнее стекло перекрывает дальнее.
+                depth_compare: Some(CompareFunction::LessEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),

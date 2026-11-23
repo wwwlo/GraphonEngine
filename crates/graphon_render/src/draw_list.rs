@@ -26,6 +26,13 @@ pub fn sort_transparent(calls: &mut [DrawCall]) {
     calls.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(b.mesh.cmp(&a.mesh)));
 }
 
+/// Прозрачные стекольные бакеты шейдер-графов (glass-depth): back-to-front
+/// по ключу GraphDraw::depth (дистанция² до камеры первого инстанса чанка).
+/// Tie-break по mesh — детерминированный порядок при равной дистанции.
+pub(crate) fn sort_transparent_glass(calls: &mut [crate::resources::GraphDraw]) {
+    calls.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(b.mesh.cmp(&a.mesh)));
+}
+
 /// Forward-геометрия (волосы, стекло без GBuffer): по материалу, затем ближе.
 pub fn sort_forward(calls: &mut [DrawCall]) {
     calls.sort_by(|a, b| {

@@ -36,6 +36,7 @@ pub mod passes {
     pub mod forward_lit;
     pub mod gbuffer;
     pub mod gi;
+    pub mod glass_depth;
     pub mod grid;
     pub mod gtao;
     pub mod indirect;
@@ -126,6 +127,7 @@ mod tests {
                 "tessellate",
                 "gbuffer",
                 "decals",
+                "glass_depth",
                 "depth_pyramid",
                 "debug_wireframe",
                 "debug_overdraw",

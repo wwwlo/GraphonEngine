@@ -980,6 +980,9 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
             ui.add(egui::DragValue::new(&mut world.planar_plane_y).speed(0.1));
         }
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
+        // Glass-depth: копия depth → merged + стекло пишет глубину —
+        // тоггл на стадии, чекбокс «Стекло» живёт у forward_transparent.
+        "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "Стекло в глубине"),
         "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
         "taa" => flag(ui, &mut world.taa_enabled, "TAA"),
         "cas_sharpen" => flag(ui, &mut world.cas_enabled, "CAS"),
@@ -1424,6 +1427,34 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains('Y')),
             "строка planar_reflection без драга высоты (Y): {texts:?}"
+        );
+    }
+
+    /// Строка тоггла glass_depth в панели (egui-layout-guard): чекбокс
+    /// «Стекло в глубине» обязан быть в кадре — merged-глубина для
+    /// SSR/GTAO/DOF/outline; гейт кадра — snapshot.glass_depth_enabled.
+    #[test]
+    fn glass_depth_pass_toggles_row_renders() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.glass_depth_enabled = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "glass_depth");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Стекло в глубине")),
+            "строка glass_depth без чекбокса: {texts:?}"
         );
     }
 }

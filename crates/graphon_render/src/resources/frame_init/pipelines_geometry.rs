@@ -27,6 +27,9 @@ pub(crate) struct GeometryPipelines {
     pub(crate) debug_overdraw_skinned_pipeline: RenderPipeline,
     pub(crate) decal_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
+    /// Depth-only стекла (glass-depth): vs_glass без фрагмента, пишет
+    /// rt.depth_merged (стекло в depth для SSR/GTAO/DOF/outline).
+    pub(crate) glass_depth_pipeline: RenderPipeline,
     pub(crate) particle_pipeline_additive: RenderPipeline,
     pub(crate) particle_pipeline_alpha: RenderPipeline,
 }
@@ -655,6 +658,33 @@ impl GeometryPipelines {
             cache: None,
         });
 
+        // Glass-depth (хвост «стекло в depth»): тот же vs_glass без фрагмента,
+        // пишет глубину в rt.depth_merged (копия opaque + LessEqual — стекло
+        // ближе перекрывает, дальше отсекается). Сортировка дро — back-to-front
+        // по дистанции (пробы стекла читают чистую rt.depth, self-hit нет).
+        let glass_depth_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("glass depth"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_glass)])),
+            vertex: VertexState {
+                module: &glass_shader,
+                entry_point: Some("vs_glass"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Частицы (этап 17): квад из статичного вершинного буфера, инстансы
         // — записи storage-буфера. Depth read-only (тест по готовой глубине,
         // запись не нужна — прозрачные). Два режима блендинга: additive
@@ -754,6 +784,7 @@ impl GeometryPipelines {
             debug_overdraw_skinned_pipeline,
             decal_pipeline,
             glass_pipeline,
+            glass_depth_pipeline,
             particle_pipeline_additive,
             particle_pipeline_alpha,
         }

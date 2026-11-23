@@ -498,6 +498,7 @@ fn forward_pending_vis_scan() {
             shadow_point: None,
             shadow_point_skinned: None,
             glass: None,
+            glass_depth: None,
             forward: None,
             forward_attempted: attempted,
             planar: None,
@@ -517,6 +518,7 @@ fn forward_pending_vis_scan() {
             first_index: 0,
             index_count: 3,
             lod: 0,
+            depth: 0.0,
         }
     }
     let variants = [
@@ -563,6 +565,7 @@ fn planar_pending_vis_scan() {
             shadow_point: None,
             shadow_point_skinned: None,
             glass: None,
+            glass_depth: None,
             forward: None,
             forward_attempted: false,
             planar: None,
@@ -582,6 +585,7 @@ fn planar_pending_vis_scan() {
             first_index: 0,
             index_count: 3,
             lod: 0,
+            depth: 0.0,
         }
     }
     let variants = [

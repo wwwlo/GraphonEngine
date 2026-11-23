@@ -1659,6 +1659,10 @@ pub struct World {
     pub gi_accum_enabled: bool,
     /// Реалтайм-стекло (forward-пасс прозрачных).
     pub glass_enabled: bool,
+    /// «Стекло в глубине» (glass-depth): прозрачные пишут глубину в
+    /// depth_merged — SSR/GI/GTAO/пирамида/DOF/debug Depth видят стекло
+    /// поверхностью; пробы стекла читают чистую глубину (self-hit нет).
+    pub glass_depth_enabled: bool,
     /// Temporal-накопление webray (репроекция истории вместо сброса при
     /// движении камеры), KeyY. Default — вкл (как temporal-фильтры Unigine).
     pub pt_temporal_enabled: bool,

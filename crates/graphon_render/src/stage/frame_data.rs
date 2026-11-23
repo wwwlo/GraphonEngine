@@ -174,6 +174,16 @@ pub fn default_stages() -> Vec<Stage> {
             name: "decals",
             run: crate::passes::decals::run,
         },
+        // Glass-depth (хвост «стекло в depth»): копия rt.depth →
+        // rt.depth_merged + прозрачные пишут глубину (LessEqual). До
+        // пирамиды — она сидится из merged (стекло окклюдирует hi-z
+        // кулл/GTAO-дальние-сэмплы); до SSR/GI — марч по merged видит
+        // стекло поверхностью. Пробы стекла читают чистую rt.depth
+        // (self-hit исключён архитектурно).
+        Stage {
+            name: "glass_depth",
+            run: crate::passes::glass_depth::run,
+        },
         // Пирамида глубины (этап 34b, debug DepthPyramid): сид + max-даунсемпл.
         Stage {
             name: "depth_pyramid",

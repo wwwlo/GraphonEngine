@@ -178,6 +178,10 @@ pub(crate) struct SurfaceVariant {
     pub shadow_point_skinned: Option<RenderPipeline>,
     /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
+    /// Depth-only пайплайн стекла (glass-depth, хвост «стекло в depth»):
+    /// vs_glass варианта без фрагмента — пишет rt.depth_merged в prepass.
+    /// None — класс без стекольной стадии (собирается только у Glass).
+    pub glass_depth: Option<RenderPipeline>,
     /// Forward-путь непрозрачного материала (render_path=Forward): собран
     /// из MESH_FORWARD_WGSL с блоком графа (графовые ресурсы — группа 2).
     /// Сборка ЛЕНИВАЯ (Э5 v2): не здесь, а в encode по списку forward-
@@ -228,6 +232,10 @@ pub(crate) struct GraphDraw {
     pub index_count: u32,
     /// Уровень дро (49e): 0 — тесселированный слот (тесс-меши) / LOD0.
     pub lod: u8,
+    /// Квадрат дистанции до камеры первого инстанса чанка (glass-depth):
+    /// back-to-front сортировка стекольных бакетов — корректный бленд
+    /// наложенных слоёв и победитель LessEqual на merged-глубине.
+    pub depth: f32,
 }
 
 /// Секционный дро с дефолтным PBR-пайплайном (41c): не индекс
@@ -533,6 +541,7 @@ pub struct FrameResources {
     /// Непрямое освещение (фаза 5e): аддитивное применение к LightBuffer.
     pub indirect_apply_pipeline: RenderPipeline,
     pub glass_pipeline: RenderPipeline,
+    pub glass_depth_pipeline: RenderPipeline,
     pub scene_color_copy_pipeline: RenderPipeline,
     /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла).
     pub mip_blit_pipeline: RenderPipeline,
@@ -1076,6 +1085,7 @@ pub(crate) struct FramePipelines {
     pub(crate) scene_color_copy_pipeline: RenderPipeline,
     pub(crate) mip_blit_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
+    pub(crate) glass_depth_pipeline: RenderPipeline,
     pub(crate) particle_pipeline_additive: RenderPipeline,
     pub(crate) particle_pipeline_alpha: RenderPipeline,
     pub(crate) tessellate_pipeline: ComputePipeline,

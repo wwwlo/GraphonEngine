@@ -69,6 +69,13 @@ pub struct RenderTargets {
     pub depth: TextureView,
     /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
     pub depth_tex: Texture,
+    /// Глубина «со стеклом» (glass-depth): копия rt.depth, в которую
+    /// glass_depth-пасс пишет глубину прозрачных (LessEqual). Читают
+    /// SSR/GI/GTAO/SAO/DOF/outline/пирамида/debug Depth — стекло видно
+    /// поверхностью; пробы стекла читают чистую rt.depth (self-hit нет).
+    pub depth_merged: TextureView,
+    /// Текстура merged-глубины (приёмник копии rt.depth → rt.depth_merged).
+    pub depth_merged_tex: Texture,
     /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
     /// gtao (storage), читается deferred_light/композитом/gi_apply.
     pub ssao: TextureView,
@@ -369,6 +376,21 @@ impl RenderTargets {
         readback_cell.borrow_mut().push((
             "depth".into(),
             depth_tex.clone(),
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+        ));
+        // Глубина со стеклом (glass-depth): копия opaque-глубины (приёмник
+        // COPY_DST) — glass_depth-пасс дорисовывает стекло LessEqual.
+        let (depth_merged_tex, depth_merged) = rt_texture(
+            device,
+            "depth merged",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "depth merged".into(),
+            depth_merged_tex.clone(),
             gbuffer_spec::DEPTH_FORMAT,
             internal,
         ));
@@ -675,6 +697,8 @@ impl RenderTargets {
             decal_copies,
             depth,
             depth_tex,
+            depth_merged,
+            depth_merged_tex,
             ssao,
             sao_a,
             sao_b,

@@ -148,7 +148,7 @@ impl Renderer {
                 self.resources.planar_reflect_tex.clone(),
             ),
         ];
-        for label in ["light buffer", "velocity", "ssao", "shadow vis", "taa a", "taa b", "gbuffer2", "depth"] {
+        for label in ["light buffer", "velocity", "ssao", "shadow vis", "taa a", "taa b", "gbuffer2", "depth", "depth merged"] {
             if let Some((tex, _, _)) = self.readback_source(label) {
                 targets.push((label.replace(' ', "_"), tex));
             }
@@ -677,6 +677,7 @@ impl Renderer {
             probe_gi: false,
             indirect_enabled: false,
             glass_enabled: false,
+            glass_depth_enabled: false,
             pt_temporal_enabled: false,
             pt_denoise_enabled: false,
             pt_accum_enabled: false,

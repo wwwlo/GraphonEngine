@@ -100,6 +100,7 @@ mod pt_scene_tests {
             probe_gi: false,
             indirect_enabled: true,
             glass_enabled: true,
+            glass_depth_enabled: true,
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,
             pt_accum_enabled: true,

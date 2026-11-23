@@ -362,6 +362,16 @@ impl Renderer {
                     region[slot * resources::GRAPH_SLOT_ENTRIES as usize
                         ..slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
                         .copy_from_slice(chunk);
+                    // Ключ сортировки: дистанция² первого инстанса чанка
+                    // (для glass-бакетов — back-to-front, см. sort ниже).
+                    let depth = indices
+                        .first()
+                        .and_then(|&i| snapshot.instances.get(i as usize))
+                        .map(|inst| {
+                            (inst.model.w_axis.truncate() - snapshot.camera.position)
+                                .length_squared()
+                        })
+                        .unwrap_or(0.0);
                     draws.push(resources::GraphDraw {
                         variant: *vi,
                         mesh: *mesh,
@@ -371,6 +381,7 @@ impl Renderer {
                         first_index,
                         index_count,
                         lod: *lod,
+                        depth,
                     });
                     if let Some(src) = page_src {
                         pages[slot * page_floats..slot * page_floats + page_floats]
@@ -380,6 +391,11 @@ impl Renderer {
                 }
             }
         }
+        // Glass-depth: стекольные бакеты рисуются back-to-front (корректный
+        // бленд наложенных слоёв и LessEqual-победитель на merged-глубине).
+        // Непрозрачные/forward списки не сортируем здесь — порядок у них
+        // свой (gbuffer opaque front-to-back кулисой, см. draw_list.rs).
+        crate::draw_list::sort_transparent_glass(&mut self.resources.glass_graph_draws);
         // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
         // вариантов с forward-бакетами этого кадра (compile_surface_variant
         // их не собирает). Строго после построения списков: forward_graph_
@@ -466,6 +482,7 @@ impl Renderer {
                     first_index,
                     index_count,
                     lod: *lod,
+                    depth: 0.0,
                 });
                 if let Some(src) = page_src {
                     pages[page * page_floats..page * page_floats + page_floats]
