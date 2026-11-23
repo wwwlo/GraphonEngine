@@ -1,0 +1,9 @@
+version: 1
+name: Planar smoke (пол)
+shader:
+  path: shader_graphs/planar_smoke.gsg
+albedo:
+- 0.7
+- 0.7
+- 0.7
+roughness: 0.1

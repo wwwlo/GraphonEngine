@@ -1,0 +1,11 @@
+version: 1
+name: Demo параметры (pulse 3)
+shader:
+  path: shader_graphs/demo_param.gsg
+albedo:
+- 0.9
+- 0.9
+- 0.9
+roughness: 0.6
+params:
+  pulse: 3.0

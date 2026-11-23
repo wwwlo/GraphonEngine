@@ -54,9 +54,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 11700889205914912383
-        path: shader_graphs/planar_smoke.gsg
+      material:
+        uid: 6112319113969761546
+        path: materials/planar_smoke.gmat
 - id: 2
   name: Metallicheskaya sfera
   kind: mesh
@@ -134,9 +134,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 11700889205914912383
-        path: shader_graphs/planar_smoke.gsg
+      material:
+        uid: 7479565834138035289
+        path: materials/planar_smoke_green.gmat
 - id: 5
   name: Forward-sfera (render_path=Forward)
   kind: mesh

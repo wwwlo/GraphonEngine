@@ -58,9 +58,9 @@ nodes:
       - 0.62
       - 0.28
       roughness: 0.9
-      shader:
-        uid: 14927781146224501907
-        path: shader_graphs/grass_wind.gsg
+      material:
+        uid: 7811722268892165325
+        path: materials/grass_wind.gmat
     grass:
       points:
       - pos: [-1.6, 0.0, -1.2]

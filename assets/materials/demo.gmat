@@ -1,0 +1,9 @@
+version: 1
+name: Demo граф
+shader:
+  path: shader_graphs/demo.gsg
+albedo:
+- 0.9
+- 0.9
+- 0.9
+roughness: 0.6

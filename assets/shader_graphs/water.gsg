@@ -794,3 +794,7 @@ edges:
   to_port: 2
 render_state:
   blend: alpha
+probe:
+  steps: 16
+  step0: 0.12
+  max_t: 30.72

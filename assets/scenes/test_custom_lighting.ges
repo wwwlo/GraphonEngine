@@ -139,15 +139,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 1751000000000000019
-        path: shader_graphs/custom_lambert.gsg
-      params:
-        Tint:
-        - 0.1
-        - 1.0
-        - 0.15
-        - 1.0
+      material:
+        uid: 5388181167477359498
+        path: materials/custom_lambert_green.gmat
 - id: 5
   name: Custom Lambert магентная (огонь)
   kind: mesh
@@ -171,15 +165,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 1751000000000000019
-        path: shader_graphs/custom_lambert.gsg
-      params:
-        Tint:
-        - 1.0
-        - 0.2
-        - 0.95
-        - 1.0
+      material:
+        uid: 4071496941520481609
+        path: materials/custom_lambert_magenta.gmat
 - id: 6
   name: Огонь (точечный)
   kind: light

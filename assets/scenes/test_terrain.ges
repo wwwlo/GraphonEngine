@@ -180,13 +180,6 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-        params:
-          param1:
-          - 0.64447975
-          - 0.09758736
-          - 0.09758736
-          - 1.0
-          roughness: 0.5
     scatter:
       types:
       - variants:
@@ -104897,8 +104890,6 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-        params:
-          roughness: 0.7
 - id: 2675740596468733049
   name: _Terrain.010
   kind: mesh
@@ -105639,13 +105630,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.1076989
-    rot_y: 0.011538331
+    rot_x: 0.10769891
+    rot_y: 0.011538333
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.9999974
+    - 0.9999973
   mesh:
     source:
       path: procedural:cube

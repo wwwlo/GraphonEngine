@@ -62,10 +62,7 @@ nodes:
     mesh:
       source: { path: "procedural:sphere" }
       material:
-        albedo: [0.9, 0.9, 0.9]
-        roughness: 0.6
-        shader: { uid: 1751000000000000011, path: "shader_graphs/unlit_solid.gsg" }
-        params: { Tint: [0.05, 0.85, 1.0, 1.0] }
+        material: { uid: 8928687854012536073, path: materials/unlit_cyan.gmat }
   - id: 7
     name: "Куб unlit-текстуры"
     kind: mesh

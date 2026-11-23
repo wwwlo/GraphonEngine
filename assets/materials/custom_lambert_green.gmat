@@ -1,0 +1,15 @@
+version: 1
+name: Custom Lambert зелёный
+shader:
+  path: shader_graphs/custom_lambert.gsg
+albedo:
+- 0.9
+- 0.9
+- 0.9
+roughness: 0.6
+params:
+  Tint:
+  - 0.1
+  - 1.0
+  - 0.15
+  - 1.0

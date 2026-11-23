@@ -1,0 +1,9 @@
+version: 1
+name: Planar smoke (зелёный куб)
+shader:
+  path: shader_graphs/planar_smoke.gsg
+albedo:
+- 0.05
+- 0.9
+- 0.1
+roughness: 0.6

@@ -1,0 +1,10 @@
+version: 1
+name: Стекло (demo граф)
+shader:
+  path: shader_graphs/demo_glass.gsg
+albedo:
+- 0.9
+- 0.9
+- 0.9
+roughness: 0.4
+transparent: true

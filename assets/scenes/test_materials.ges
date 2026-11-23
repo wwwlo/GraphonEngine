@@ -376,26 +376,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 2769832717085160500
-        path: shader_graphs/demo.gsg
-    surfaces:
-    - index: 0
-      name: surface_0
       material:
-        albedo:
-        - 0.9
-        - 0.9
-        - 0.9
-        roughness: 0.6
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
-        shader:
-          uid: 2769832717085160500
-          path: shader_graphs/demo.gsg
+        uid: 8435294629611901593
+        path: materials/demo.gmat
 - id: 10
   name: Сфера toon
   kind: mesh
@@ -413,32 +396,10 @@ nodes:
       - 0.9
       - 0.9
       - 0.9
-      roughness: 0.6
-      metalness: 0.0
-      emissive: 0.0
-      checker: false
-      transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 17240292426938787720
-        path: shader_graphs/demo_toon.gsg
-    surfaces:
-    - index: 0
-      name: surface_0
       material:
-        albedo:
-        - 0.9
-        - 0.9
-        - 0.9
-        roughness: 0.6
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
-        shader:
-          uid: 17240292426938787720
-          path: shader_graphs/demo_toon.gsg
+        uid: 681796410439043916
+        path: materials/demo_toon.gmat
 - id: 11
   name: Куб стеклянного графа
   kind: mesh
@@ -466,26 +427,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 10755420390299900079
-        path: shader_graphs/demo_glass.gsg
-    surfaces:
-    - index: 0
-      name: surface_0
       material:
-        albedo:
-        - 0.9
-        - 0.9
-        - 0.9
-        roughness: 0.4
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
-        shader:
-          uid: 10755420390299900079
-          path: shader_graphs/demo_glass.gsg
+        uid: 3043219277397962104
+        path: materials/demo_glass.gmat
 - id: 12
   name: Кристалл toon
   kind: mesh
@@ -514,26 +458,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 17240292426938787720
-        path: shader_graphs/demo_toon.gsg
-    surfaces:
-    - index: 0
-      name: surface_0
       material:
-        albedo:
-        - 0.65
-        - 0.85
-        - 1.0
-        roughness: 0.35
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
-        shader:
-          uid: 17240292426938787720
-          path: shader_graphs/demo_toon.gsg
+        uid: 939241913014796019
+        path: materials/demo_toon_blue.gmat
 - id: 13
   name: Металлический кристалл
   kind: mesh
@@ -603,27 +530,6 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
-      shader:
-        uid: 5734526214100047505
-        path: shader_graphs/demo_param.gsg
-      params:
-        pulse: 3.0
-    surfaces:
-    - index: 0
-      name: surface_0
       material:
-        albedo:
-        - 0.9
-        - 0.9
-        - 0.9
-        roughness: 0.6
-        metalness: 0.0
-        emissive: 0.0
-        checker: false
-        transmission: 0.0
-        ior: 1.5
-        shader:
-          uid: 5734526214100047505
-          path: shader_graphs/demo_param.gsg
-        params:
-          pulse: 3.0
+        uid: 4958621500109444451
+        path: materials/demo_param.gmat
