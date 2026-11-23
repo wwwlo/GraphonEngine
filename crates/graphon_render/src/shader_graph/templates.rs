@@ -115,9 +115,8 @@ pub const SG_ENV_DECLS: &str = concat!(
 /// PlanarParams (g1b4) пишет prepare зеркальным VP + плоскостью;
 /// planar_reflect_tex (g1b5) — таргет зеркального кадра (960×540 RGBA16F).
 /// Биндит geometry-sg группа (bgl_geometry_sg); дефолтный gbuffer-пайплайн
-/// (bgl_geometry) их не содержит — нода surface_only. Сэмплер —
-/// общий material_sampler (g0b4). Вставляется ПОСЛЕ последнего `#import`
-/// (как SG_ENV_DECLS).
+/// (bgl_geometry) их не содержит. Сэмплер — общий material_sampler (g0b4).
+/// Вставляется ПОСЛЕ последнего `#import` (как SG_ENV_DECLS).
 pub const SG_PLANAR_DECLS: &str = concat!(
     "\n// Planar-отражение (план отражений, Этап 5): только для графов с нодой.\n",
     "struct PlanarParams {\n",
@@ -129,6 +128,24 @@ pub const SG_PLANAR_DECLS: &str = concat!(
     "}\n\n",
     "@group(1) @binding(4) var<uniform> planar_params: PlanarParams;\n",
     "@group(1) @binding(5) var planar_reflect_tex: texture_2d<f32>;\n\n",
+);
+
+/// Декларации planar-отражения для glass-шаблонов (Этап 9 доработки
+/// отражений): те же PlanarParams/зеркальная текстура, но glass-группы
+/// держат их на b7/b8 — b4 занят сэмплером, b5 у SG-варианта — страница
+/// параметров, b6 — gi_applied (Этап 4). Биндят build_glass_group/
+/// build_glass_sg_group.
+pub const SG_PLANAR_DECLS_GLASS: &str = concat!(
+    "\n// Planar-отражение (Этап 9 доработки отражений): glass-слоты b7/b8.\n",
+    "struct PlanarParams {\n",
+    "    view_proj: mat4x4f,\n",
+    "    plane_y: f32,\n",
+    "    enabled: f32,\n",
+    "    inv_res_x: f32,\n",
+    "    inv_res_y: f32,\n",
+    "}\n\n",
+    "@group(1) @binding(7) var<uniform> planar_params: PlanarParams;\n",
+    "@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;\n\n",
 );
 
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов

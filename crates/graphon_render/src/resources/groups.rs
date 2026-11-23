@@ -257,6 +257,7 @@ impl FrameResources {
             fog_noise,
             fog_heightmap,
             planar_reflect,
+            planar_params,
             RtLayouts {
                 light: &bgl_light,
                 fwd_light: &bgl_forward_light,
@@ -382,6 +383,8 @@ impl FrameResources {
             &rt,
             &linear_sampler,
             &graph_params_buffer,
+            planar_params,
+            planar_reflect,
         );
         // Planar reflections (Этап 5): световой набор зеркала — см.
         // build_planar_fwd_group. Живёт в FrameGroups (не RtGroups):
@@ -505,8 +508,10 @@ impl FrameResources {
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
         // Зеркальный кадр воды: debug-режим «Планарное зеркало» (composite
-        // биндит его в binding 23) читает тот же вью.
+        // биндит его в binding 23) читает тот же вью; glass-группы (Этап 9
+        // доработки) биндят его в b8, PlanarParams — в b7.
         planar_reflect: &TextureView,
+        planar_params: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler, &Sampler),
     ) -> RtGroups {
@@ -1665,8 +1670,16 @@ impl FrameResources {
             ],
         });
         // Стекло: список прозрачных — транзитный динамический оффсет (base).
-        let glass =
-            Self::build_glass_group(device, glass, instances_buffer, cull_buffer, &rt, linear);
+        let glass = Self::build_glass_group(
+            device,
+            glass,
+            instances_buffer,
+            cull_buffer,
+            &rt,
+            linear,
+            planar_params,
+            planar_reflect,
+        );
         let scene_color_copy = device.create_bind_group(&BindGroupDescriptor {
             label: Some("scene color copy group"),
             layout: blit_layout,
@@ -2138,6 +2151,11 @@ impl FrameResources {
         rt: &RenderTargets,
         linear: &Sampler,
         params: &Buffer,
+        // Planar-отражение (Этап 9 доработки): b7/b8 — нода разрешена в
+        // glass-графах (вода): PlanarParams пишет prepare, текстура — кадр
+        // зеркала (рисуется до forward_transparent, лаг 1 кадр).
+        planar_params: &Buffer,
+        planar_reflect: &TextureView,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("glass sg group"),
@@ -2180,6 +2198,15 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 6,
                     resource: BindingResource::TextureView(&rt.gi_applied),
+                },
+                // Planar-отражение (Этап 9 доработки): общие слоты b7/b8.
+                BindGroupEntry {
+                    binding: 7,
+                    resource: planar_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(planar_reflect),
                 },
             ],
         })
@@ -2382,6 +2409,8 @@ impl FrameResources {
         cull: &Buffer,
         rt: &RenderTargets,
         linear: &Sampler,
+        planar_params: &Buffer,
+        planar_reflect: &TextureView,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("glass group"),
@@ -2419,6 +2448,17 @@ impl FrameResources {
                     // у SG-лейаута там страница параметров).
                     binding: 6,
                     resource: BindingResource::TextureView(&rt.gi_applied),
+                },
+                // Planar-отражение (Этап 9 доработки): общие слоты b7/b8 —
+                // декларации инжектит кодоген только для графов с нодой,
+                // дефолтный glass-пайплайн их не читает.
+                BindGroupEntry {
+                    binding: 7,
+                    resource: planar_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(planar_reflect),
                 },
             ],
         })

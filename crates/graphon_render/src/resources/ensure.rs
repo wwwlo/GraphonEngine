@@ -532,6 +532,8 @@ impl FrameResources {
             &self.cull_buffer,
             &self.rt,
             &self.linear_sampler,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
         );
         self.glass_sg_group = Self::build_glass_sg_group(
             device,
@@ -541,6 +543,8 @@ impl FrameResources {
             &self.rt,
             &self.linear_sampler,
             &self.graph_params_buffer,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
         );
         self.shadow_mesh_ids = uniform_buffer(device, "shadow mesh ids", capacity * UNIFORM_SLOT_BYTES);
         self.shadow_vp_groups = self
@@ -802,6 +806,7 @@ impl FrameResources {
             &self.fog_noise_view,
             &self.fog_heightmap_view,
             &self.planar_reflect_view,
+            &self.planar_params_buffer,
             RtLayouts {
                 light: &self.bgl_light,
                 fwd_light: &self.bgl_forward_light,

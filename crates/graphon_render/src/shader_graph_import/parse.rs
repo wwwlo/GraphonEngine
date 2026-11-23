@@ -78,6 +78,10 @@ pub(crate) struct BlockParse {
     /// Планарное отражение (Этап 5): id ноды → число принятых строк
     /// прелюдии (p → 1, uv → 2, ok → 3); нода встаёт на строке sgN_0.
     pub(crate) pending_planar: BTreeMap<u64, u8>,
+    /// Этап 9 доработки отражений: значение входа «Смещение» ноды
+    /// «Планарное отражение», прочитанное из uv-строки (ребро/константа/
+    /// дефолт) — встаёт в рёбра на финальной стадии эмиссии.
+    pub(crate) pending_planar_offset: BTreeMap<u64, PortVal>,
     pub(crate) next_local: u64,
     pub(crate) line: usize,
 }
@@ -103,6 +107,7 @@ impl BlockParse {
             locals: BTreeMap::new(),
             pending_probes: BTreeMap::new(),
             pending_planar: BTreeMap::new(),
+            pending_planar_offset: BTreeMap::new(),
             next_local: 1,
             line: 0,
         }

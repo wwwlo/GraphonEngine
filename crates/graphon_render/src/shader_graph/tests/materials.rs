@@ -223,6 +223,7 @@ fn screen_probe_node_emits_and_gated() {
 /// SG52: водный пример assets/shader_graphs/water.gsg — читается, кодоген
 /// на glass-шаблоне валиден naga; пробы преломления/отражения со волновой
 /// нормалью, one-tap экранное смещение (Godot screen-space refraction),
+/// planar-отражение с волновым искажением (Этап 9 доработки отражений),
 /// Френель-смешение и волнистая вершина дошли до кода.
 #[test]
 fn water_gsg_asset_codegen_validates() {
@@ -244,7 +245,9 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("dielectric_refract(unit_rd, sg60_0, 1.0 / sg_params.data[46].x)"));
     assert!(src.contains("reflect(unit_rd, sg60_0)"));
     assert!(src.contains("miss_radiance(dielectric_refract"));
-    assert!(src.contains("let sg70_0 = mix(sg82_0, sg67_0, sg64_0);"));
+    // Отражение — микс planar-ноды с SSR-пробой по её весу (Этап 9):
+    // planar включён — цвет зеркала, выключен/uv вне кадра — проба.
+    assert!(src.contains("let sg70_0 = mix(sg82_0, sg84_0, sg64_0);"));
     assert!(src.contains("let sg_glass_color = sg70_0;"));
     assert!(src.contains("let sg74_0 = sg_params.data[1].x;"));
     assert!(src.contains("let sg_glass_alpha = sg74_0;"));
@@ -259,6 +262,18 @@ fn water_gsg_asset_codegen_validates() {
         src.contains("let sg79_0 = textureSampleLevel(scene_color, linear_sampler, sg78_0, 0.0).rgb;")
     );
     assert!(src.contains("let sg82_0 = mix(sg69_0, sg79_0, vec3f(sg81_0));"));
+    // Planar-отражение (нода 83) в glass-скоупе: декларации на b7/b8
+    // (b4 — сэмплер, b5 — страница параметров, b6 — gi_applied), смещение
+    // uv — тем же сигналом волн, что one-tap рефракция (sg77_0); вес
+    // валидности (0/1) миксует зеркало с SSR-фолбэком (нода 84).
+    assert!(src.contains("@group(1) @binding(7) var<uniform> planar_params: PlanarParams;"));
+    assert!(src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;"));
+    assert!(src.contains("let sg83_p = planar_params.view_proj * vec4f(in.world, 1.0);"));
+    assert!(src.contains(
+        "let sg83_uv = sg83_p.xy / sg83_p.w * vec2f(0.5) + vec2f(0.5) + sg77_0;"
+    ));
+    assert!(src.contains("let sg83_1 = select(0.0, 1.0, sg83_ok);"));
+    assert!(src.contains("let sg84_0 = mix(sg67_0, sg83_0, vec3f(sg83_1));"));
     // Проба не настроена — дефолтные константы шаблона.
     assert!(src.contains("const SG_PROBE_STEPS: u32 = 16u;"));
     // Граф со своими пробами не читает прелюдию (refr/refl/Шлик) — спан

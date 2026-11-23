@@ -207,20 +207,24 @@ pub(crate) fn planar_prelude_lhs(lhs: &str) -> bool {
     matches!(id_s, Some(d) if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Матчер ноды «Планарное отражение» (Этап 5 плана отражений) —
-/// вызывается из parse_let ДО parse_sg_ref: промежуточные let'ы эмиссии
-/// (`sgN_p`, `sgN_uv`, `sgN_ok`) не являются sg-ссылками, а финальная
-/// `sgN_0 = select(...)` распалась бы на бином/сэмпл/вызовы. Форма строк
-/// фиксирована кодогеном (codegen::planar_lines):
+/// Матчер ноды «Планарное отражение» (Этап 5 плана отражений; Этап 9
+/// доработки — вход «Смещение» искажает uv, выход «Вес» для микса с
+/// фолбэком) — вызывается из parse_let ДО parse_sg_ref: промежуточные let'ы
+/// эмиссии (`sgN_p`, `sgN_uv`, `sgN_ok`, `sgN_1`) не являются sg-ссылками,
+/// а финальная `sgN_0 = select(...)` распалась бы на бином/сэмпл/вызовы.
+/// Форма строк фиксирована кодогеном (codegen::planar_lines):
 ///   p:   `let sgN_p = planar_params.view_proj * vec4f(in.world, 1.0);`
-///   uv:  `let sgN_uv = sgN_p.xy / sgN_p.w * vec2f(0.5) + vec2f(0.5);`
+///   uv:  `let sgN_uv = sgN_p.xy / sgN_p.w * vec2f(0.5) + vec2f(0.5) + {offset};`
 ///   ok:  `let sgN_ok = planar_params.enabled > 0.5 && sgN_p.w > 0.0 &&
 ///         all(sgN_uv >= vec2f(0.0)) && all(sgN_uv <= vec2f(1.0));`
+///   w:   `let sgN_1 = select(0.0, 1.0, sgN_ok);`
 ///   out: `let sgN_0 = select(vec3f(0.0),
 ///         textureSampleLevel(planar_reflect_tex, material_sampler,
 ///         sgN_uv, 0.0).rgb, sgN_ok);`
-/// Строки идут подряд; на out-строке нода встаёт в граф. Возвращает
-/// Ok(false), если lhs не из эмиссии (диспетчер идёт дальше).
+/// Строки идут подряд (p → uv → ok → w → out); на out-строке нода встаёт
+/// в граф. Старая форма без `+ {offset}` и без строки w принимается
+/// (обратная совместимость графов Этапа 5). Возвращает Ok(false), если lhs
+/// не из эмиссии (диспетчер идёт дальше).
 pub(crate) fn match_planar_let(
     im: &mut BlockParse,
     lhs: &str,
@@ -229,13 +233,23 @@ pub(crate) fn match_planar_let(
     let Some(rest) = lhs.strip_prefix("sg") else {
         return Ok(false);
     };
-    // Суффикс = стадия прелюдии; «_0» — финальная строка (нода).
+    // Суффикс = стадия прелюдии; «_0» — финальная строка (нода), «_1» —
+    // вес (Этап 9). Порядок важен: «_ok» раньше «_1»/«_0» не конфликтует
+    // (суффиксы разные), но «_p» проверяем до «_0»/«_1» — идентификаторы
+    // цифровые.
     let (id_s, stage) = if let Some(d) = rest.strip_suffix("_p") {
         (d, 0u8)
     } else if let Some(d) = rest.strip_suffix("_uv") {
         (d, 1u8)
     } else if let Some(d) = rest.strip_suffix("_ok") {
         (d, 2u8)
+    } else if let Some(d) = rest.strip_suffix("_1") {
+        // Вес — только в контексте начатой планар-эмиссии (иначе sgN_1 —
+        // чужой выход ноды, дальше по диспетчеру).
+        match im.pending_planar.get(&d.parse().unwrap_or(u64::MAX)) {
+            Some(4) => (d, 4u8),
+            _ => return Ok(false),
+        }
     } else if let Some(d) = rest.strip_suffix("_0") {
         (d, 3u8)
     } else {
@@ -252,7 +266,7 @@ pub(crate) fn match_planar_let(
             _ => return Ok(false),
         }
     } else {
-        // Прелюдия идёт подряд (p → uv → ok); повтор той же стадии —
+        // Прелюдия идёт подряд (p → uv → ok → w); повтор той же стадии —
         // битая эмиссия, сверка формы ниже даст ошибку с текстом.
         stage
     };
@@ -262,6 +276,9 @@ pub(crate) fn match_planar_let(
             .then_some(())
             .ok_or_else(|| "форма uv".to_string()),
         2 => planar_shape_ok(id, r),
+        4 => planar_shape_weight(id, r)
+            .then_some(())
+            .ok_or_else(|| "форма веса".to_string()),
         _ => planar_shape_final(id, r)
             .then_some(())
             .ok_or_else(|| "форма select".to_string()),
@@ -271,10 +288,28 @@ pub(crate) fn match_planar_let(
             r.render()
         ));
     }
+    // Этап 9: вход «Смещение» читается из uv-строки — sg-ссылка даёт ребро,
+    // vec2f-литерал — ConstVec2, дефолт/старое выражение — Free.
+    if expected == 1 {
+        let slot = match planar_offset_term(id, r) {
+            Some(term) => im.bind_slot(term, "vec2f(0.0)", false)?,
+            None => crate::shader_graph_import::PortVal::Free,
+        };
+        im.pending_planar_offset.insert(id, slot);
+    }
     if expected == 3 {
         im.pending_planar.remove(&id);
+        let ports = im
+            .pending_planar_offset
+            .remove(&id)
+            .map(|p| vec![p])
+            .unwrap_or_default();
         im.outs.insert((id, 0), (false, 3));
-        im.nodes.push((id, SgNodeKind::PlanarReflection, Vec::new()));
+        // Этап 9: выход «Вес» (индекс 1) эмитится перед финалом.
+        im.outs.insert((id, 1), (false, 3));
+        im.nodes.push((id, SgNodeKind::PlanarReflection, ports));
+    } else if expected == 4 {
+        im.pending_planar.insert(id, 3);
     } else {
         im.pending_planar.insert(id, expected + 1);
     }
@@ -298,8 +333,38 @@ fn planar_shape_p(r: &Rhs) -> bool {
             && args[1].render() == "1.0")
 }
 
-/// uv: `sgN_p.xy / sgN_p.w * vec2f(0.5) + vec2f(0.5)`.
+/// uv (Этап 5): `sgN_p.xy / sgN_p.w * vec2f(0.5) + vec2f(0.5)`.
+/// uv (Этап 9 доработки): то же плюс `+ {offset}` — смещение волн;
+/// слагаемое произвольной формы (выход подключённого узла графа).
 fn planar_shape_uv(id: u64, r: &Rhs) -> bool {
+    let Rhs::Bin(op, l, _rr) = r else {
+        return false;
+    };
+    if op != "+" {
+        return false;
+    }
+    // Этап 9: базовая форма в левой части, справа — offset.
+    if planar_shape_uv_base(id, l) {
+        return true;
+    }
+    // Этап 5: старая форма без смещения (обратная совместимость).
+    planar_shape_uv_base(id, r)
+}
+
+/// Третье слагаемое uv (Этап 9): `base + {offset}` — смещение волн.
+/// None — старая форма без смещения (обратная совместимость).
+fn planar_offset_term<'a>(id: u64, r: &'a Rhs) -> Option<&'a Rhs> {
+    let Rhs::Bin(op, l, rr) = r else {
+        return None;
+    };
+    if op != "+" {
+        return None;
+    }
+    planar_shape_uv_base(id, l).then_some(&**rr)
+}
+
+/// Базовая форма uv: `sgN_p.xy / sgN_p.w * vec2f(0.5) + vec2f(0.5)`.
+fn planar_shape_uv_base(id: u64, r: &Rhs) -> bool {
     let half = |r: &Rhs| {
         matches!(r, Rhs::Ctor(name, args) if name == "vec2f"
             && args.len() == 1 && args[0].render() == "0.5")
@@ -315,6 +380,18 @@ fn planar_shape_uv(id: u64, r: &Rhs) -> bool {
     matches!(&**l, Rhs::Bin(op2, l2, r2) if op2 == "*" && half(r2)
         && matches!(&**l2, Rhs::Bin(op3, l3, r3) if op3 == "/"
             && raw_is(l3, &div) && raw_is(r3, &div_w)))
+}
+
+/// w (Этап 9 доработки — выход «Вес»): `select(0.0, 1.0, sgN_ok)`.
+fn planar_shape_weight(id: u64, r: &Rhs) -> bool {
+    let Rhs::Call(name, args) = r else {
+        return false;
+    };
+    name == "select"
+        && args.len() == 3
+        && args[0].render() == "0.0"
+        && args[1].render() == "1.0"
+        && raw_is(&args[2], &format!("sg{id}_ok"))
 }
 
 /// ok: `planar_params.enabled > 0.5 && sgN_p.w > 0.0 &&

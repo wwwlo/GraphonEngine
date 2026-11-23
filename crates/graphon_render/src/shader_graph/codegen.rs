@@ -799,7 +799,16 @@ fn generate_fragment(
             insert.push_str(&rebind(SG_ENV_DECLS));
         }
         if has_planar {
-            insert.push_str(&rebind(SG_PLANAR_DECLS));
+            // Этап 9 доработки отражений: биндинги зависят от шаблона —
+            // geometry-sg группа surface-пайплайнов держит PlanarParams/
+            // зеркало на b4/b5, glass-группы (bgl_glass/bgl_glass_sg) — на
+            // b7/b8 (b5 у SG-варианта занята страницей параметров).
+            let decls = if base == crate::shader_graph::GLASS_WGSL {
+                SG_PLANAR_DECLS_GLASS
+            } else {
+                SG_PLANAR_DECLS
+            };
+            insert.push_str(&rebind(decls));
         }
         insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);
@@ -2512,6 +2521,13 @@ impl<'g> Codegen<'g> {
                 // (screen_probe/scene_color/прелюда) — прочим шаблонам
                 // нечего ей дать.
                 Some("проба экрана доступна только glass-графам".to_string())
+            } else if matches!(kind, SgNodeKind::PlanarReflection)
+                && !matches!(graph.kind, SgKind::Surface | SgKind::Glass)
+            {
+                // Этап 9 доработки отражений: PlanarParams/зеркальную текстуру
+                // биндят geometry-sg группа (b4/b5) и glass-группы (b7/b8);
+                // post/compute/sky/free слотов не имеют.
+                Some("планарное отражение доступно surface- и glass-графам".to_string())
             } else if kind.sky_only() && graph.kind != SgKind::Sky {
                 Some("направление неба доступно только sky-графам".to_string())
             } else if matches!(kind, SgNodeKind::CustomExpr { .. }) && graph.kind != SgKind::Function
@@ -3849,24 +3865,33 @@ impl<'g> Codegen<'g> {
         }
         Ok(s.lines().map(|l| format!("{indent}{l}")).collect())
     }
-    /// Эмиссия ноды «Планарное отражение» (Этап 5 плана отражений): цвет
-    /// зеркального кадра воды в точке поверхности. Проекция in.world
-    /// зеркальным VP из PlanarParams; guard объединяет выключенный пасс,
-    /// точку позади зеркала (w ≤ 0) и uv вне [0,1]. Сэмплер — общий
-    /// material_sampler; select вместо ветвления (dpdx-контракт скоупа).
+    /// Эмиссия ноды «Планарное отражение» (Этап 5 плана отражений; доработка
+    /// Этап 9 — вход «Смещение» для искажения волнами и выход «Вес» для
+    /// микса с фолбэком в графе): цвет зеркального кадра воды в точке
+    /// поверхности. Проекция in.world зеркальным VP из PlanarParams; guard
+    /// объединяет выключенный пасс, точку позади зеркала (w ≤ 0) и uv вне
+    /// [0,1]; смещение применяется ДО guard (увод uv за кромку = фолбэк,
+    /// а не сэмпл соседнего края). Сэмплер — общий material_sampler; select
+    /// вместо ветвления (dpdx-контракт скоупа). Строки фиксированы — обратный
+    /// импортёр (matchers/calls.rs::match_planar_let) сверяет форму по стадиям.
     fn planar_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
         if !matches!(self.node(id).kind, SgNodeKind::PlanarReflection) {
             unreachable!("planar_lines: узел не PlanarReflection");
         }
+        let ports = self.node(id).kind.inputs();
+        let offset = self.input_expr(id, &ports[0])?;
         Ok(vec![
             format!(
                 "{indent}let sg{id}_p = planar_params.view_proj * vec4f(in.world, 1.0);"
             ),
             format!(
-                "{indent}let sg{id}_uv = sg{id}_p.xy / sg{id}_p.w * vec2f(0.5) + vec2f(0.5);"
+                "{indent}let sg{id}_uv = sg{id}_p.xy / sg{id}_p.w * vec2f(0.5) + vec2f(0.5) + {offset};"
             ),
             format!(
                 "{indent}let sg{id}_ok = planar_params.enabled > 0.5 && sg{id}_p.w > 0.0 && all(sg{id}_uv >= vec2f(0.0)) && all(sg{id}_uv <= vec2f(1.0));"
+            ),
+            format!(
+                "{indent}let sg{id}_1 = select(0.0, 1.0, sg{id}_ok);"
             ),
             format!(
                 "{indent}let sg{id}_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg{id}_uv, 0.0).rgb, sg{id}_ok);"

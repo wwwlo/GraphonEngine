@@ -510,13 +510,16 @@ impl SgNodeKind {
             SgNodeKind::ObjectEmissive => "Свечение материала объекта.",
             SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
             SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
-            // Планарное отражение (Этап 5): проекция мировой позиции пикселя
+            // Планарное отражение (Этап 5; доработка Этап 9 — вход «Смещение»
+            // для искажения волнами): проекция мировой позиции пикселя
             // зеркальным VP (плоскость y = planar_plane_y узла «Мир») и
-            // выборка зеркального кадра. Пасс planar_reflection выключен или
-            // uv за пределами [0,1] — чёрный. Только surface-графы.
+            // выборка зеркального кадра. Пасс planar_reflection выключен
+            // или uv за пределами [0,1] — чёрный, вес 0. Surface и glass.
             SgNodeKind::PlanarReflection => {
                 "Планарное отражение воды: выборка зеркального кадра в точке \
-                 поверхности. Требует включённого пасса planar (флаг «Мир»)."
+                 поверхности; вход «Смещение» искажает uv (подай wave-normal.xy \
+                 × силу). Вес 1 — отражение валидно, 0 — фолбэк (пасс выкл или \
+                 uv вне кадра). Требует включённого пасса planar (флаг «Мир»)."
             }
             SgNodeKind::ScreenProbe { .. } => {
                 "Проба экрана со своей нормалью (волны): марш по глубине до попадания; \
@@ -1170,6 +1173,14 @@ impl SgNodeKind {
                     default: "ior",
                 },
             ],
+            // Планарное отражение (Этап 9 доработки): смещение uv —
+            // искажение волнами (по образцу one-tap SceneColor: wave-normal.xy
+            // × сила). Неподключён — нет искажения (старые графы валидны).
+            SgNodeKind::PlanarReflection => &[SgPort {
+                name: "offset",
+                ty: SgType::Vec2,
+                default: "vec2f(0.0)",
+            }],
             // TextureDimensions — без входов (размер scene_color).
             // Compute (SG15b): пиксельные входы — f32-vec2, конверсия vec2i
             // внутри ноды; дефолт — пиксель вызова (валиден в cs_main).
@@ -2348,9 +2359,10 @@ impl SgNodeKind {
             SgNodeKind::ViewDirection | SgNodeKind::BitangentWorld => &[SgType::Vec3],
             // Проба экрана (SG52): цвет попадания + UV точки.
             SgNodeKind::ScreenProbe { .. } => &[SgType::Vec3, SgType::Vec2],
-            // Планарное отражение (Этап 5): один выход — цвет зеркального
-            // кадра в точке поверхности.
-            SgNodeKind::PlanarReflection => &[SgType::Vec3],
+            // Планарное отражение (Этап 5; Этап 9): цвет зеркального кадра
+            // (0) + вес валидности (1): 1 — сэмпл взят, 0 — пасс выключен
+            // или uv вне [0,1] (граф миксует фолбэк, напр. SSR-пробу).
+            SgNodeKind::PlanarReflection => &[SgType::Vec3, SgType::Scalar],
             SgNodeKind::Gradient { .. } => &[SgType::Vec4],
             // Нормали (SG43): тангенс-нормаль.
             SgNodeKind::NormalStrength
@@ -2459,10 +2471,9 @@ impl SgNodeKind {
                 // Проба экрана (SG52): скоуп fs_glass (screen_probe,
                 // scene_color) — только фрагмент.
                 | SgNodeKind::ScreenProbe { .. }
-                // Планарное отражение (Этап 5): читает in.world и сэмплит
-                // текстуру — только фрагмент, и только surface (скоуп
-                // mesh.wgsl; glass/post/compute шаблоны PlanarParams не
-                // биндят — surface_only ниже).
+                // Планарное отражение (Этап 5; Этап 9 — ещё и glass): читает
+                // in.world и сэмплит текстуру — только фрагмент; классовый
+                // гейт — в кодогене (PlanarParams биндят группы surface/glass).
                 | SgNodeKind::PlanarReflection
                 | SgNodeKind::ObjectAlbedo
                 | SgNodeKind::ObjectRoughness
@@ -2569,7 +2580,7 @@ impl SgNodeKind {
         matches!(
             self,
             SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }
-        ) || matches!(self, SgNodeKind::PlanarReflection)
+        )
     }
 
     pub fn free_only(&self) -> bool {

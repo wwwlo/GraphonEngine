@@ -2074,3 +2074,158 @@ fn sg45_shape_family_codegen_validates() {
     ), "{src}");
 }
 
+
+/// Этап 9 доработки отражений: нода «Планарное отражение» в glass-графе —
+/// декларации на b7/b8 (b4 — сэмплер, b5 — страница параметров, b6 —
+/// gi_applied), вход «Смещение» искажает uv, выход «Вес» (0/1) для микса
+/// с фолбэком в графе.
+#[test]
+fn sg9x_planar_reflection_glass_scope_codegen() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Glass,
+        name: "sg9x_glass_planar".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantVec2 { value: [0.1, 0.2] }),
+            n(2, 0.0, 0.0, SgNodeKind::PlanarReflection),
+            n(3, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0), e(2, 0, 3, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        probe: None,
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Glass-слоты b7/b8 (не b4/b5 surface-группы).
+    assert!(src.contains("@group(1) @binding(7) var<uniform> planar_params: PlanarParams;"), "{src}");
+    assert!(src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;"), "{src}");
+    // Смещение волн применяется до guard; константа glass-графа читается
+    // из страницы параметров (vec2-выражение в позиции смещения).
+    let uv_line = src
+        .lines()
+        .find(|l| l.contains("let sg2_uv ="))
+        .expect("строка sg2_uv");
+    assert!(
+        uv_line.contains("sg2_p.xy / sg2_p.w * vec2f(0.5) + vec2f(0.5) + "),
+        "{uv_line}"
+    );
+    assert!(uv_line.contains("sg_params.data["), "{uv_line}");
+    // Вес валидности и цвет — оба выхода.
+    assert!(src.contains("let sg2_1 = select(0.0, 1.0, sg2_ok);"), "{src}");
+    assert!(
+        src.contains(
+            "let sg2_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg2_uv, 0.0).rgb, sg2_ok);"
+        ),
+        "{src}"
+    );
+}
+
+/// Этап 9: surface-скоуп ноды — декларации на b4/b5 (geometry-sg группа),
+/// неподключённое смещение даёт дефолт `vec2f(0.0)` (старые графы валидны).
+#[test]
+fn sg9x_planar_reflection_surface_scope_codegen() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg9x_surface_planar".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::PlanarReflection),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        probe: None,
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("@group(1) @binding(4) var<uniform> planar_params: PlanarParams;"), "{src}");
+    assert!(src.contains("@group(1) @binding(5) var planar_reflect_tex: texture_2d<f32>;"), "{src}");
+    assert!(
+        src.contains(
+            "let sg1_uv = sg1_p.xy / sg1_p.w * vec2f(0.5) + vec2f(0.5) + vec2f(0.0);"
+        ),
+        "{src}"
+    );
+    assert!(src.contains("let sg1_1 = select(0.0, 1.0, sg1_ok);"), "{src}");
+}
+
+/// Этап 9: roundtrip ноды «Планарное отражение» через обратный импортёр —
+/// рукописный surface-шейдер по контракту SG16 (образец —
+/// example_triplanar_surface: канонический хвост импортёра) с эмиссией
+/// ноды (вход «Смещение» от живой ноды Multiply, строка веса sgN_1)
+/// восстанавливается в граф: нода на месте, ребро offset восстановлено.
+#[test]
+fn sg9x_planar_reflection_import_roundtrip() {
+    let base = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/shader_graphs/examples/example_triplanar_surface.wgsl"
+    ))
+    .expect("пример рядом с ассетами");
+    let example = r#"    // Слой 0 («текстуры нет») — сетка показывает оси трипланара;
+    // назначенный слой — честный трипланар по текстуре материала.
+    var albedo = object.albedo.rgb * triplanar(in.world, n, layer);
+
+    // Шероховатость — по доминирующей оси: грани «более плоские» глаже.
+    let flatness = pow(max(abs(n.y), max(abs(n.x), abs(n.z))), 2.0);
+    let roughness = mix(0.65, 0.35, flatness);"#;
+    assert!(base.contains(example), "образец примера на месте");
+    // Эмиссия ноды (фиксированная кодогеном) + источник смещения-ребра.
+    let block = r#"    let sg91_0 = (vec2f(1.0, 0.0) * vec2f(0.3, 0.4));
+    let sg92_p = planar_params.view_proj * vec4f(in.world, 1.0);
+    let sg92_uv = sg92_p.xy / sg92_p.w * vec2f(0.5) + vec2f(0.5) + sg91_0;
+    let sg92_ok = planar_params.enabled > 0.5 && sg92_p.w > 0.0 && all(sg92_uv >= vec2f(0.0)) && all(sg92_uv <= vec2f(1.0));
+    let sg92_1 = select(0.0, 1.0, sg92_ok);
+    let sg92_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg92_uv, 0.0).rgb, sg92_ok);
+    let albedo = sg92_0;
+    let roughness = sg92_1;"#;
+    let src = base.replace(example, block);
+    let (back, _fns) =
+        crate::shader_graph_import::handwritten_to_graph(&src, "sg9x_roundtrip").unwrap();
+    assert_eq!(back.kind, SgKind::Surface);
+    let planar = back
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::PlanarReflection))
+        .expect("нода «Планарное отражение» восстановлена");
+    // Ребро offset восстановлено: от ноды умножения к offset-порту 0.
+    let offset_edge = back
+        .edges
+        .iter()
+        .find(|ed| ed.to_node == planar.id && ed.to_port == 0)
+        .expect("ребро «Смещение» восстановлено");
+    let mult = back
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::Multiply))
+        .expect("нода-источник смещения (Multiply) восстановлена");
+    assert_eq!(offset_edge.from_node, mult.id);
+    // Цвет ноды заведён в альбедо поверхности (финал gbuffer0).
+    assert!(
+        back.edges
+            .iter()
+            .any(|ed| ed.from_node == planar.id && ed.from_port == 0),
+        "выход 0 (цвет) кем-то потреблён"
+    );
+}

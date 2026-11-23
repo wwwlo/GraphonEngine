@@ -2117,6 +2117,21 @@ pub(super) fn bgl_glass_entries() -> Vec<BindGroupLayoutEntry> {
         // в зеркале стекла видны SSR-отражения и GI мира. Слот b6: b5 у
         // SG-варианта (bgl_glass_sg) — страница параметров.
         color_tex_entry(6, true),
+        // Planar-отражение (Этап 9 доработки): нода «Планарное отражение»
+        // разрешена в glass-графах (вода) — PlanarParams + зеркальный кадр.
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(
+                    crate::resources::PLANAR_PARAMS_SIZE as u64,
+                ),
+            },
+            count: None,
+        },
+        color_tex_entry(8, true),
     ]
 }
 /// `bgl glass sg` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2167,6 +2182,21 @@ pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
         // gi_applied — общий с bgl_glass слот отражённой пробы (Этап 4):
         // шаблон glass.wgsl один на оба лейаута, декларация g1b6 всегда есть.
         color_tex_entry(6, true),
+        // Planar-отражение (Этап 9 доработки): общий с bgl_glass — слоты
+        // b7/b8, нода «Планарное отражение» разрешена в glass-графах (вода).
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(
+                    crate::resources::PLANAR_PARAMS_SIZE as u64,
+                ),
+            },
+            count: None,
+        },
+        color_tex_entry(8, true),
     ]
 }
 /// `bgl particles` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2316,8 +2346,8 @@ mod tests {
         ("bgl_pt_filter", 9),
         ("bgl_pt_post", 6),
         ("bgl_indirect_apply", 5),
-        ("bgl_glass", 6),
-        ("bgl_glass_sg", 7),
+        ("bgl_glass", 8),
+        ("bgl_glass_sg", 9),
         ("bgl_particles", 3),
     ];
 

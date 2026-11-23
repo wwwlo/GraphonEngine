@@ -337,7 +337,17 @@ pub(crate) fn extract_vertex_block(src: &str, tpl: &str) -> Option<String> {
     if bi >= ei {
         return None;
     }
-    let pre = &tpl[..bi];
+    // Якорь — КОРОТКИЙ хвост перед маркером (последние две строки пролога
+    // vs-функции), а не вся голова шаблона: между импортами и vs голова
+    // генерата получает инжекты кодогена (PLANAR/ENV-декларации, sg_params —
+    // см. generate_fragment), длинный pre их не переживает, и блок не
+    // вырезается (Этап 9 доработки отражений: planar-декларации сломали
+    // round-trip water.gsg именно так). Две строки пролога уникальны
+    // в пределах шаблона; повторы у surface (vs_mesh/vs_mesh_skinned)
+    // идентичны — первое вхождение даёт тот же блок.
+    let pre_full = &tpl[..bi];
+    let pre_tail: Vec<&str> = pre_full.lines().rev().take(2).collect();
+    let pre: String = pre_tail.into_iter().rev().collect::<Vec<_>>().join("\n");
     let after = &tpl[ei + shader_graph::SG_VS_END.len()..];
     let post = match after.find('\n') {
         Some(k) => {
@@ -347,7 +357,7 @@ pub(crate) fn extract_vertex_block(src: &str, tpl: &str) -> Option<String> {
         }
         None => after,
     };
-    let i = src.find(pre)? + pre.len();
+    let i = src.find(&pre)? + pre.len();
     let j = src[i..].find(post)? + i;
     Some(src[i..j].to_string())
 }
@@ -519,19 +529,26 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         let suffix = &tpl[e + SG_END.len()..];
         // Инжекты кодогена (порядок как в generate_fragment: SHADOW, ENV,
         // PLANAR, fn; fn-вставки матчер префикса не покрывает — тот же
-        // предел, что и у функций с тенями). Комбинации подмножеств ×
+        // предел, что и у функций с тенями). Planar-декларации зависят от
+        // класса: glass-группы держат слоты на b7/b8 (Этап 9 доработки
+        // отражений), surface — на b4/b5. Комбинации подмножеств ×
         // необязательная sg_params-шапка.
+        let planar_decls = if kind == SgKind::Glass {
+            shader_graph::SG_PLANAR_DECLS_GLASS
+        } else {
+            shader_graph::SG_PLANAR_DECLS
+        };
         let shadowed = insert_after_imports(prefix, SG_SHADOW_DECLS);
         let envd = insert_after_imports(prefix, SG_ENV_DECLS);
-        let planard = insert_after_imports(prefix, SG_PLANAR_DECLS);
+        let planard = insert_after_imports(prefix, planar_decls);
         let both = insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}"));
         let env_planar =
-            insert_after_imports(prefix, &format!("{SG_ENV_DECLS}{SG_PLANAR_DECLS}"));
+            insert_after_imports(prefix, &format!("{SG_ENV_DECLS}{planar_decls}"));
         let shadow_planar =
-            insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{SG_PLANAR_DECLS}"));
+            insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{planar_decls}"));
         let all3 = insert_after_imports(
             prefix,
-            &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}{SG_PLANAR_DECLS}"),
+            &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}{planar_decls}"),
         );
         let decls = sg_params_decls(kind, 1);
         for pre in [
