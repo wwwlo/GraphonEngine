@@ -1,0 +1,351 @@
+//! Headless-смоук темпоральной стабильности SSR: глянцевый пол (roughness
+//! 0.7) отражает яркий куб, камера стоит. Направление отражённого луча
+//! джиттерится blue-noise внутри GGX-лобы (ssr.wgsl), усредняет TAA. Баг:
+//! целочисленный сдвиг noise-тайла на (13,7) текселей за кадр двигал
+//! весь шумовой паттерн когерентно в верхний левый угол — на статике
+//! заметен «дождь» из несконвергированного TAA остатка. Фикс: золотая
+//! фаза по кадрам (идиома shadow.wgsl) — паттерн эволюционирует на месте.
+//!
+//! Метрика: E1 — средняя |разница| люмы соседних кадров в пробе пола;
+//! E64 — то же между кадрами, разнесёнными на 64 кадра. У старого
+//! целочисленного скролла тайла на (13,7) текселей за кадр паттерн имел
+//! точный период 64 кадра (64·(13,7) ≡ 0 mod 64): кадры f и f+64 — один и
+//! тот же шум, E64 ≈ 0. Золотая фаза (фикс) периода не имеет — E64 ≈ E1.
+//! Пасс: E64/E1 > 0.5 при живом отражении (проба ярче без SSR) и
+//! измеримом шуме (E1 > 0.05).
+//!
+//! Прогон: `cargo run --bin ssr_temporal_smoke` из корня репо.
+//! Код возврата 0 — SSR-шум не дрейфует, 1 — дрейф/нет отражения/нет шума.
+
+use std::sync::mpsc;
+
+use glam::Vec3;
+use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
+use graphon_app::scene::SceneData;
+use graphon_app::world::{GiMode, World};
+use graphon_render::Renderer;
+
+const WIDTH: u32 = 1280; // bytes_per_row = 5120, кратно 256 (требование COPY)
+const HEIGHT: u32 = 720;
+const FOV_DEG: f32 = 50.0;
+const NEAR: f32 = 0.1;
+const FAR: f32 = 80.0;
+/// Камера низко над полом — дно кадра смотрит на пол под скользящим
+/// углом: fresnel ≈ 1, отражение яркое (при крутом взгляде было бы ~5%).
+const EYE: [f32; 3] = [-4.5, 0.9, 4.2];
+const LOOK: [f32; 3] = [0.0, 0.6, -0.5];
+/// Проба (доля кадра): средняя полоса пола — по карте |on−off| там
+/// отражательная дельта ~9–17 люм (нижняя полоса слабее, ~1–3).
+const PROBE: (f32, f32, f32, f32) = (0.06, 0.52, 0.88, 0.22);
+/// Период старого скролла тайла: 64·(13,7) ≡ 0 (mod 64) — кадры f и f+64
+/// у багованной последовательности совпадают целиком.
+const PERIOD: usize = 64;
+/// Кадры прогрева TAA (история 0.9ⁿ: 80 кадров ≈ 2e-4 остатка).
+const WARMUP: usize = 80;
+
+const SCENE_YAML: &str = r#"
+scene:
+  version: 1
+  name: 'Смоук: темпоральный SSR'
+settings:
+  camera:
+    orbit_radius: 8.0
+    height: 3.0
+    target: [0.0, 0.6, 0.0]
+  sun:
+    dir: [0.5, 0.9, 0.2]
+    color: [1.0, 1.0, 1.0]
+    intensity: 0.0
+  ambient:
+    sky: [0.01, 0.012, 0.02]
+    sky_gain: 1.0
+    ground: [0.006, 0.004, 0.003]
+    ground_gain: 1.0
+nodes:
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale: [24.0, 1.0, 24.0]
+  mesh:
+    source:
+      path: procedural:plane
+    material:
+      albedo: [0.35, 0.35, 0.35]
+      roughness: 0.85
+      metalness: 0.0
+- id: 2
+  name: Куб
+  kind: mesh
+  transform:
+    pos: [0.0, 0.8, 0.0]
+    scale: [1.6, 1.6, 1.6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.95, 0.95]
+      roughness: 0.4
+      metalness: 0.0
+      checker: true
+- id: 3
+  name: Свет со стороны камеры
+  kind: light
+  transform:
+    pos: [-2.0, 3.5, 2.5]
+  light:
+    color: [1.0, 0.95, 0.85]
+    intensity: 30.0
+    radius: 12.0
+"#;
+
+fn luma(bgra: &[u8], i: usize) -> f64 {
+    0.2126 * bgra[i + 2] as f64 + 0.7152 * bgra[i + 1] as f64 + 0.0722 * bgra[i] as f64
+}
+
+fn probe_bounds() -> (usize, usize, usize, usize) {
+    let (bx, by, w, h) = PROBE;
+    let x0 = (bx * WIDTH as f32) as usize;
+    let y0 = (by * HEIGHT as f32) as usize;
+    let x1 = (x0 + (w * WIDTH as f32) as usize).min(WIDTH as usize);
+    let y1 = (y0 + (h * HEIGHT as f32) as usize).min(HEIGHT as usize);
+    (x0, y0, x1, y1)
+}
+
+/// Средняя люма пробы.
+fn mean_luma(bgra: &[u8]) -> f64 {
+    let (x0, y0, x1, y1) = probe_bounds();
+    let mut sum = 0.0;
+    let mut n = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            sum += luma(bgra, (y * WIDTH as usize + x) * 4);
+            n += 1;
+        }
+    }
+    sum / n.max(1) as f64
+}
+
+/// Средняя |разница| люмы кадров a/b в пробе (пиксель в пиксель).
+fn mean_luma_diff(a: &[u8], b: &[u8]) -> f64 {
+    let (x0, y0, x1, y1) = probe_bounds();
+    let mut sum = 0.0;
+    let mut n = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let la = luma(a, (y * WIDTH as usize + x) * 4);
+            let lb = luma(b, (y * WIDTH as usize + x) * 4);
+            sum += (la - lb).abs();
+            n += 1;
+        }
+    }
+    sum / n.max(1) as f64
+}
+
+/// Рендер `frames` кадров с readback трёх из них: `capture_at` — их индексы
+/// (0-based, по возрастанию). Возврат — захваченные кадры в том же порядке.
+fn render_captures(
+    world: &mut World,
+    frames: usize,
+    capture_at: [usize; 3],
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target: &wgpu::Texture,
+    target_view: &wgpu::TextureView,
+    bufs: &[wgpu::Buffer; 3],
+) -> [Vec<u8>; 3] {
+    let mut captured = [Vec::new(), Vec::new(), Vec::new()];
+    for i in 0..frames {
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let slot = capture_at.iter().position(|&c| c == i);
+        if slot.is_none() {
+            queue.submit([commands]);
+            continue;
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &bufs[slot.unwrap()],
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(WIDTH * 4),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([commands, encoder.finish()]);
+    }
+    for (slot, out) in captured.iter_mut().enumerate() {
+        let (tx, rx) = mpsc::channel();
+        bufs[slot]
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        rx.recv().expect("map callback").expect("map failed");
+        *out = bufs[slot]
+            .slice(..)
+            .get_mapped_range()
+            .expect("map failed")
+            .to_vec();
+        bufs[slot].unmap();
+    }
+    captured
+}
+
+fn write_png(path: &std::path::Path, bgra: &[u8]) {
+    let mut flat = Vec::with_capacity(bgra.len() / 4 * 3);
+    for px in bgra.chunks_exact(4) {
+        flat.extend_from_slice(&[px[2], px[1], px[0]]);
+    }
+    let file = std::fs::File::create(path).expect("png file");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), WIDTH, HEIGHT);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    writer.write_image_data(&flat).expect("png data");
+}
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("нет GPU-адаптера");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("ssr temporal smoke"),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .expect("нет устройства");
+
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("smoke target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let readback = |label: &'static str| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (WIDTH * HEIGHT * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    };
+    let bufs = [
+        readback("smoke readback 0"),
+        readback("smoke readback 1"),
+        readback("smoke readback 2"),
+    ];
+
+    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let scene = SceneData::from_ges_str(SCENE_YAML, &reg).expect("встроенная сцена");
+    let mut world = World::from_scene_in(&scene, &reg);
+    // Только SSR: весь прочий шум/накопления выключены, дифfs — чисто
+    // отражательные. TAA обязан остаться вкл — он усредняет джиттер.
+    world.sun.intensity = 0.0;
+    world.shadows_enabled = false;
+    world.gi_mode = GiMode::Off;
+    world.gi_accum_enabled = false;
+    world.fog_enabled = false;
+    world.env_spec_enabled = false;
+    world.glass_enabled = false;
+    world.bloom_enabled = false;
+    world.dof_enabled = false;
+    world.dlaa_enabled = false;
+    world.flares_enabled = false;
+    world.auto_exposure_enabled = false;
+    world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+
+    // Фаза 1: SSR вкл — прогрев истории TAA, захват кадров f, f+1, f+64
+    // (период старого скролла тайла: у бага кадры ровно через 64 совпадают).
+    let base = WARMUP;
+    let [f0, f1, f64] = render_captures(
+        &mut world,
+        base + PERIOD + 1,
+        [base - 1, base, base - 1 + PERIOD],
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &bufs,
+    );
+
+    // Фаза 2: SSR выкл — контроль «отражение живо»: проба темнеет без
+    // отражения куба. Свой прогрев — история TAA иначе взвешена по фазе 1.
+    world.ssr_enabled = false;
+    let [_, last_off, _] = render_captures(
+        &mut world,
+        WARMUP + 2,
+        [WARMUP, WARMUP + 1, WARMUP + 1],
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &bufs,
+    );
+
+    let out = std::path::Path::new("artifacts");
+    std::fs::create_dir_all(out).expect("artifacts/");
+    write_png(&out.join("ssr_temporal_on_f0.png"), &f0);
+    write_png(&out.join("ssr_temporal_on_f1.png"), &f1);
+    write_png(&out.join("ssr_temporal_off.png"), &last_off);
+
+    let e1 = mean_luma_diff(&f0, &f1);
+    let e64 = mean_luma_diff(&f0, &f64);
+    let luma_on = mean_luma(&f1);
+    let luma_off = mean_luma(&last_off);
+    let ratio = e64 / e1.max(1e-6);
+    println!(
+        "E1 {e1:.3}, E64 {e64:.3}, E64/E1 {ratio:.2} \
+         (люма пробы: ssr {luma_on:.1} / без ssr {luma_off:.1})"
+    );
+
+    // SSR жив (отражение меняет пробу заметно в любую сторону), шум 1-spp
+    // есть (иначе нечем мерить), периода 64 нет: золотая фаза паттерн не
+    // повторяет. Сломанная последовательность давала E64 ≈ 0 — отношение
+    // уходит к нулю.
+    let ok = (luma_on - luma_off).abs() > 5.0 && luma_on > 5.0 && e1 > 0.05 && ratio > 0.5;
+    println!(
+        "{}",
+        if ok {
+            "СМОК OK: SSR-шум темпорально стабилен (без дрейфа)"
+        } else {
+            "СМОК ПРОВАЛЕН: дрейф SSR-шума, нет отражения или нет шума"
+        }
+    );
+    std::process::exit(if ok { 0 } else { 1 });
+}
