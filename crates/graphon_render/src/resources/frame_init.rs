@@ -1943,9 +1943,11 @@ impl FrameResources {
             mapped_at_creation: false,
         });
         // Список SSR-промахов: слово 0 — счётчик, дальше упакованные пиксели.
+        // Вместимость = пиксели внутреннего кадра (см. ssr_miss_list_size) —
+        // размер следует за окном, пересоздание в ensure_size.
         let ssr_miss_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("ssr miss list"),
-            size: (1 + SSR_MISS_CAP) * 4,
+            size: ssr_miss_list_size(size),
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });

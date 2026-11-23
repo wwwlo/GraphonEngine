@@ -743,6 +743,16 @@ impl FrameResources {
             self.fog_volume_b = vb;
             self.fog_volume_view_b = view_b;
             self.fog_grid = grid;
+            // Список SSR-промахов: вместимость = пиксели внутреннего кадра
+            // (компакция — ≤ 1 записи на пиксель; кап под окно, иначе хвост
+            // промахов переполнял список и оставался без BVH-фолбэка).
+            // Перед rebuild_rt_groups: группа биндит буфер целиком.
+            self.ssr_miss_buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("ssr miss list"),
+                size: ssr_miss_list_size(internal),
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
             // Накопители PT следуют размеру внутреннего кадра (сброс при
             // ресайзе допустим: счётчики обнулятся вместе с буферами).
             for (label, slot) in [

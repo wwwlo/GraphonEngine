@@ -279,8 +279,16 @@ pub fn shadow_cull_buffer_size(mesh_count: u64) -> u64 {
         + MAX_SHADOW_VOLUMES * MAX_SHADOW_SLOTS * SHADOW_LIST_CAP)
         * 4
 }
-/// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
-pub const SSR_MISS_CAP: u64 = 2_073_600;
+/// Размер буфера списка SSR-промахов (фаза 5c): слово 0 — счётчик, далее
+/// пиксель на слово. Вместимость — ровно пикселей внутреннего кадра:
+/// компакция даёт ≤ 1 записи на пиксель, переполнение исключено. Старый
+/// фиксированный кап 1920×1080 переполнялся на окнах крупнее (и при render
+/// scale > 1): хвост промахов улетал за буфер — OOB-записи и отсутствие
+/// BVH-фолбэка у этих пикселей (чёрная полоса внизу кадра). Буфер
+/// пересоздаётся в ensure_size вместе с таргетами.
+pub fn ssr_miss_list_size(internal: (u32, u32)) -> u64 {
+    (1 + internal.0.max(1) as u64 * internal.1.max(1) as u64) * 4
+}
 /// Workgroup path tracer'а (зеркалит shaders/pathtrace.wgsl).
 pub const PT_WORKGROUP: u32 = 8;
 /// Размер накопителя path tracer'а: пиксель = vec4f (rgb-сумма, счётчик).
