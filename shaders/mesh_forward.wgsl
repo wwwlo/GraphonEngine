@@ -232,14 +232,9 @@ fn fs_forward(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0)
     // Шейдинг — shading.wgsl (паритет с deferred_light): солнце по
     // накопленному shadow_vis, точечные по кластерам с тенями атласа,
     // ambient APV/hemi, просвет backlight'ом.
-    // Planar reflections (Этап 5): зеркальный кадр (frame.output.w) отсекает
-    // фрагменты на плоскости воды и ниже (frame.output.z) — дешёвый клип без
-    // oblique near-plane. Саму поверхность воды тоже режем (<=): иначе её
-    // низ перекрывает в зеркале всё отражение (камера смотрит снизу).
-    // Main-кадр держит w=0 — ветка мёртвая, цена ноль.
-    if (frame.output.w > 0.5 && in.world.y <= frame.output.z) {
-        discard;
-    }
+    // Геометрия под водой в зеркальном кадре отсекается oblique
+    // near-plane (stage/frame_data.rs::oblique_near_plane) — спец-код
+    // здесь не нужен.
     let screen_uv = in.pos.xy * frame.viewport.zw;
     let n = sg_n;
     let v = normalize(frame.camera_pos.xyz - in.world);

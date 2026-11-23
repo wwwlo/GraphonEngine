@@ -10,9 +10,9 @@
 //!   shadow_vis главной камеры зеркалу недоступен);
 //! - AO зеркала — белая 1×1 (planar_fwd_group);
 //! - Без SSR/GI внутри отражения (флаги зеркального uniform гасятся);
-//! - Клип на плоскости и ниже — фрагментный discard в mesh_forward
-//!   (frame.output.zw; <= плоскости — иначе низ воды перекрывает зеркало),
-//!   без oblique near-plane (артефакты у кромки приняты в v1);
+//! - Клип ниже плоскости — oblique near-plane зеркальной проекции
+//!   (stage/frame_data.rs::oblique_near_plane; Этап 7: вместо фрагментного
+//!   discard в mesh_forward, который Этап 5 ставил как дешёвый заменитель);
 //! - SG/forward_path-материалы в отражении не рисуются (v1).
 
 use crate::stage::FrameContext;
