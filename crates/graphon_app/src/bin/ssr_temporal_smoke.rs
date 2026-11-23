@@ -14,8 +14,22 @@
 //! Пасс: E64/E1 > 0.5 при живом отражении (проба ярче без SSR) и
 //! измеримом шуме (E1 > 0.05).
 //!
+//! Фаза 3 (хвост «динамика Э2», 2026-11-23): шлейф отражения на грубом
+//! полу при движении камеры. Валидация TAA (глубина/нормаль/id) описывает
+//! ПОВЕРХНОСТЬ (пол) — отражённый контент (куб) в истории не отслеживается:
+//! вернувшись на стартовую позу после орбиты, принятая история содержит
+//! устаревшее отражение, гасится только цветовым клампом 3×3 (∝ 10 кадров
+//! при alpha 0.1). Орбита: 28 кадров × 1.5° вокруг цели LOOK, затем возврат
+//! и измерение RMSE(блок 8×8, маска = проба) против P_ref на 1/4/16/64-м
+//! кадре после остановки. Шумовой пол — RMSE двух сходящихся статических
+//! кадров (P_ref vs P_settled). Критерий: trail_16 > noise*3 + 0.5 —
+//! видимая структура-шлейф через 16 кадров после остановки. A/B:
+//! SSR_TRAIL_ALPHA (0.3: шлейф ∝ 1/alpha ⇒ живёт в истории TAA, не в SSR —
+//! накопителя у SSR нет), SSR_TRAIL_TAA_OFF=1 (контроль: шлейф невозможен).
+//!
 //! Прогон: `cargo run --bin ssr_temporal_smoke` из корня репо.
-//! Код возврата 0 — SSR-шум не дрейфует, 1 — дрейф/нет отражения/нет шума.
+//! Код возврата 0 — SSR-шум не дрейфует и шлейф сходится, 1 — дрейф/нет
+//! отражения/нет шума/стойкий шлейф.
 
 use std::sync::mpsc;
 
@@ -222,6 +236,120 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
+/// Один кадр с readback (паттерн pt_trail_smoke::render_one).
+fn render_one(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+    target: &wgpu::Texture,
+    readback: &wgpu::Buffer,
+) -> Vec<u8> {
+    let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+    let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: target,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(WIDTH * 4),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([commands, encoder.finish()]);
+    let (tx, rx) = mpsc::channel();
+    readback.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+        tx.send(result).expect("приёмник жив");
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    rx.recv().expect("map callback").expect("map failed");
+    let data = readback
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
+    readback.unmap();
+    data
+}
+
+/// N кадров без чтения (прогрев/пропуск).
+fn skip_frames(
+    world: &mut World,
+    frames: usize,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+) {
+    for _ in 0..frames {
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        queue.submit([commands]);
+    }
+}
+
+/// Маска-прямоугольник пробы (вся проба — там живёт отражение).
+fn probe_mask() -> Vec<bool> {
+    let (x0, y0, x1, y1) = probe_bounds();
+    let mut m = vec![false; (WIDTH * HEIGHT) as usize];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            m[y * WIDTH as usize + x] = true;
+        }
+    }
+    m
+}
+
+/// Структурный RMSE по блокам 8×8 внутри маски (паттерн pt_trail_smoke):
+/// усреднение блоком вычитает 1-spp шум — остаётся структура (шлейф).
+fn rmse_block8(mask: &[bool], a: &[u8], b: &[u8]) -> f64 {
+    let w = WIDTH as usize;
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for by in 0..(HEIGHT as usize / 8) {
+        for bx in 0..w / 8 {
+            if !mask[(by * 8) * w + bx * 8] {
+                continue;
+            }
+            let (mut ma, mut mb) = ([0.0f64; 3], [0.0f64; 3]);
+            for dy in 0..8 {
+                for dx in 0..8 {
+                    let p = ((by * 8 + dy) * w + bx * 8 + dx) * 4;
+                    for c in 0..3 {
+                        ma[c] += a[p + c] as f64;
+                        mb[c] += b[p + c] as f64;
+                    }
+                }
+            }
+            for c in 0..3 {
+                let d = (ma[c] - mb[c]) / 64.0;
+                sum += d * d;
+            }
+            n += 1;
+        }
+    }
+    if n == 0 {
+        0.0
+    } else {
+        (sum / (n as f64 * 3.0)).sqrt()
+    }
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -338,13 +466,149 @@ fn main() {
     // есть (иначе нечем мерить), периода 64 нет: золотая фаза паттерн не
     // повторяет. Сломанная последовательность давала E64 ≈ 0 — отношение
     // уходит к нулю.
-    let ok = (luma_on - luma_off).abs() > 5.0 && luma_on > 5.0 && e1 > 0.05 && ratio > 0.5;
+    let drift_ok = (luma_on - luma_off).abs() > 5.0 && luma_on > 5.0 && e1 > 0.05 && ratio > 0.5;
+    println!(
+        "{}",
+        if drift_ok {
+            "дрейфа нет: SSR-шум темпорально стабилен"
+        } else {
+            "СМОК ПРОВАЛЕН (фаза 1): дрейф SSR-шума, нет отражения или нет шума"
+        }
+    );
+
+    // ── Фаза 3: шлейф отражения на грубом полу при движении камеры ──────
+    // A/B-хуки: SSR_TRAIL_ALPHA — вес истории TAA (шлейф ∝ 1/alpha
+    // подтверждает, что след живёт в TAA, не в SSR), SSR_TRAIL_TAA_OFF=1 —
+    // контроль (без истории шлейф невозможен, остаётся 1-spp шум).
+    if let Ok(v) = std::env::var("SSR_TRAIL_ALPHA") {
+        if let Ok(alpha) = v.parse::<f32>() {
+            world.taa_history_alpha = alpha;
+        }
+    }
+    if std::env::var("SSR_TRAIL_TAA_OFF").as_deref() == Ok("1") {
+        world.taa_enabled = false;
+    }
+    world.ssr_enabled = true;
+    // Прогрев после фазы 2 (история TAA взвешена иначе) и позиционирование.
+    world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    skip_frames(&mut world, WARMUP, &device, &queue, &mut renderer, &target_view);
+    let one = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("trail readback"),
+        size: (WIDTH * HEIGHT * 4) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let p_ref = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+    // Орбита: 28 кадров × 1.5° вокруг цели LOOK (радиус = |EYE−LOOK|,
+    // высота сохранена) — отражение куба сметается по пробе пола.
+    let look_at = Vec3::from(LOOK);
+    let radius = (Vec3::from(EYE) - look_at).length();
+    let height = EYE[1];
+    let start = std::env::var("SSR_TRAIL_ORBIT_DEG")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(1.5);
+    for i in 0..28 {
+        let a = (i as f32 + 1.0) * start.to_radians();
+        let eye = look_at + Vec3::new(radius * a.sin(), height - look_at.y, radius * a.cos());
+        world.set_free_camera(eye, look_at);
+        skip_frames(&mut world, 1, &device, &queue, &mut renderer, &target_view);
+    }
+    // Возврат на стартовую позу: валидация TAA по поверхности поля проходит,
+    // история принимается — устаревшее отражение = шлейф, гаснет клампом.
+    world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    skip_frames(&mut world, 1, &device, &queue, &mut renderer, &target_view);
+    let p1 = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+    skip_frames(&mut world, 3, &device, &queue, &mut renderer, &target_view);
+    let p4 = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+    skip_frames(&mut world, 12, &device, &queue, &mut renderer, &target_view);
+    let p16 = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+    skip_frames(&mut world, 48, &device, &queue, &mut renderer, &target_view);
+    let p64 = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+    // Шумовой пол: два сходящихся статических кадра одной позы.
+    skip_frames(&mut world, 100, &device, &queue, &mut renderer, &target_view);
+    let p_settled = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &one,
+    );
+
+    let mask = probe_mask();
+    let noise = rmse_block8(&mask, &p_ref, &p_settled);
+    let t1 = rmse_block8(&mask, &p_ref, &p1);
+    let t4 = rmse_block8(&mask, &p_ref, &p4);
+    let t16 = rmse_block8(&mask, &p_ref, &p16);
+    let t64 = rmse_block8(&mask, &p_ref, &p64);
+    println!(
+        "шлейф: noise {noise:.2} | trail@1 {t1:.2} | @4 {t4:.2} | @16 {t16:.2} | @64 {t64:.2}"
+    );
+    write_png(&out.join("ssr_trail_ref.png"), &p_ref);
+    write_png(&out.join("ssr_trail_p1.png"), &p1);
+    write_png(&out.join("ssr_trail_p16.png"), &p16);
+    // Стойкий шлейф: структурный остаток заметно выше шумового пола
+    // спустя 16 кадров после остановки (кламп 3×3 при alpha 0.1 должен
+    // резать его за ~10 кадров).
+    let trail_bad = t16 > noise * 3.0 + 0.5;
+    println!(
+        "{}",
+        if trail_bad {
+            "СМОК ПРОВАЛЕН (фаза 3): стойкий шлейф отражения на грубом полу"
+        } else {
+            "шлейф сходится: отражение на грубом полу после движения камеры стабильно"
+        }
+    );
+
+    let ok = drift_ok && !trail_bad;
     println!(
         "{}",
         if ok {
-            "СМОК OK: SSR-шум темпорально стабилен (без дрейфа)"
+            "СМОК OK"
         } else {
-            "СМОК ПРОВАЛЕН: дрейф SSR-шума, нет отражения или нет шума"
+            "СМОК ПРОВАЛЕН"
         }
     );
     std::process::exit(if ok { 0 } else { 1 });
