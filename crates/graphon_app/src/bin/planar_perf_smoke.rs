@@ -51,7 +51,25 @@ fn mean_pass_gpu_ms(reports: &[FrameReport]) -> Option<f32> {
             }
         }
     }
-    (n > 0).then(|| sum / n as f32)
+    (n > 0).then_some(sum / n as f32)
+}
+
+/// Суммарная цена подпассов по префиксу метки (Э4: «planar shadow cascade»
+/// × каскады) — замер теней зеркала при GRAPHON_PLANAR_SHADOWS=1.
+fn sum_pass_gpu_ms(reports: &[FrameReport], prefix: &str) -> Option<f32> {
+    let mut sum = 0.0;
+    let mut n = 0usize;
+    for r in reports {
+        for s in &r.stages {
+            for (label, ms) in s.sub_passes.iter().zip(s.pass_gpu_ms.iter()) {
+                if label.starts_with(prefix) {
+                    sum += ms;
+                    n += 1;
+                }
+            }
+        }
+    }
+    (n > 0).then_some(sum / n as f32)
 }
 
 /// Среднее суммарное GPU-мс кадра по отчётам.
@@ -124,6 +142,18 @@ fn main() {
     let mut world = World::from_scene_in(&scene, &reg);
     world.set_free_camera(glam::Vec3::from(EYE), glam::Vec3::from(LOOK));
     world.planar_plane_y = PLANE_Y;
+    // Доля кадра под таргет зеркала (Э2 плана снятия ограничений): замер
+    // цены при разном разрешении — GRAPHON_PLANAR_SCALE=0.25…1.0.
+    if let Ok(v) = std::env::var("GRAPHON_PLANAR_SCALE") {
+        if let Ok(scale) = v.parse::<f32>() {
+            world.planar_reflection_scale = scale;
+        }
+    }
+    // Тени солнца в зеркале (Э4): GRAPHON_PLANAR_SHADOWS=1 — замер цены
+    // мини-CSM (пасс «planar shadow cascade N» в отчёте).
+    if std::env::var("GRAPHON_PLANAR_SHADOWS").as_deref() == Ok("1") {
+        world.planar_shadows_enabled = true;
+    }
 
     // Фаза on: прогрев + выборка отчётов (GPU-данные кадра N приходят в
     // отчёт кадра N+1 — усредняем по последним SAMPLES отчётов).
@@ -184,6 +214,9 @@ fn main() {
     };
     println!("planar_perf_smoke ({}x{}, {} кадров усреднения):", WIDTH, HEIGHT, SAMPLES);
     println!("  planar reflection GPU: {planar_gpu:.3} мс");
+    if let Some(shadow_ms) = sum_pass_gpu_ms(tail_on, "planar shadow cascade") {
+        println!("  planar shadow GPU (мини-CSM, Э4): {shadow_ms:.3} мс");
+    }
     println!("  кадр GPU целиком:      on {total_on:.2} мс / off {total_off:.2} мс");
     if total_on > 0.0 && total_off > 0.0 {
         println!("  доля пасса в кадре:    {:.1}%", 100.0 * planar_gpu / total_on);

@@ -1,22 +1,28 @@
-//! `planar_reflection` — planar reflections для воды (план отражений,
-//! Этап 5): зеркальный рендер сцены о горизонтальную плоскость y=plane_h
-//! в фиксированный half-QHD таргет (960×540, RGBA16F).
+//! `planar_reflection` — planar reflections (план отражений,
+//! Этап 5; Э3 плана снятия ограничений — произвольная ориентация): зеркальный
+//! рендер сцены о плоскость normal·p = offset (дефолт normal=(0,1,0) —
+//! горизонтальная вода) в долевой таргет (Э2: см. layout::planar_target_size).
 //!
 //! Спайк-решения (зафиксированы в плане этапа):
 //! - Камера: W' = R·W (несобственная) — пайплайны с перевёрнутым cull;
 //! - Кулл: CPU-бакеты graph_draws (как gbuffer); indirect-регион Opaque
 //!   в сценах с deferred-бакетами пуст — взятие его даёт пустое зеркало;
-//! - Солнце без теней (frame.shadows.x=0 зеркального uniform — накопленный
-//!   shadow_vis главной камеры зеркалу недоступен);
+//! - Солнце без теней при выключенных planar_shadows (frame.shadows.x=0 —
+//!   накопленный shadow_vis главной камеры зеркалу недоступен; свои тени
+//!   — стадия planar_shadow, Э4);
 //! - AO зеркала — белая 1×1 (planar_fwd_group);
 //! - Без SSR/GI внутри отражения (флаги зеркального uniform гасятся);
 //! - Клип ниже плоскости — oblique near-plane зеркальной проекции
 //!   (stage/frame_data.rs::oblique_near_plane; Этап 7: вместо фрагментного
 //!   discard в mesh_forward, который Этап 5 ставил как дешёвый заменитель);
 //! - Содержимое зеркала (Этап 8): deferred+SG бакеты graph_draws и
-//!   непрозрачный forward-путь forward_graph_draws; стекло/транспаренты
-//!   (forward_transparent) не рисуются — им нужен scene_color кадра и
-//!   запрещена рекурсия отражения.
+//!   непрозрачный forward-путь forward_graph_draws;
+//! - Стекло в зеркале (Э6): после opaque — копия таргета (planar_scene,
+//!   аналог scene_color) и glass-дро стекольных бакетов, пересортированных
+//!   под зеркальную камеру, «зеркально-безопасной» группой (depth зеркала,
+//!   feedback-защита Planar-ноды). SG-стекло v1 рисуется дефолтным
+//!   glass-пайплайном (паритет фолбэка битого варианта) — граф-специфика
+//!   стекла в отражении отдельным этапом, если понадобится.
 
 use crate::stage::FrameContext;
 
@@ -34,82 +40,190 @@ pub fn run(ctx: &mut FrameContext) {
     }
     ctx.note_pass("planar reflection");
     let stamp = ctx.gpu_stamp();
+    {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("planar reflection"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                // Attachment — строго single-mip вью [0]: базовое вью несёт
+                // всю мип-цепочку (сэмплинг с LOD по шероховатости, Э5).
+                view: &ctx.resources.planar_reflect_mips[0],
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &ctx.resources.planar_reflect_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: stamp,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &ctx.resources.planar_frame_group, &[]);
+        pass.set_bind_group(1, &ctx.resources.planar_fwd_group, &[]);
+        // Содержимое зеркала (доработка отражений, Этап 8) — объединение того,
+        // что main-кадр рисует в gbuffer и forward_lit:
+        //   graph_draws() — дефолтные deferred-бакеты (mesh_forward) + SG
+        //     surface-варианты (их gbuffer-пайплайны пишут MRT — в зеркале
+        //     рисуем вариантными fs_forward-пайплайнами planar, ленивая сборка
+        //     ensure_planar_pipes);
+        //   forward_graph_draws() — непрозрачный forward-путь (render_path=
+        //     Forward) дефолтными и SG-вариантными пайплайнами.
+        // SG-дро биндит planar_geometry_sg_group: тот же лейаут, но нулевые
+        // PlanarParams и белая 1×1 — нода «Планарное отражение» в шейдере,
+        // рисующем В зеркало, даёт 0 (физически: нет рекурсии), а не сэмпл
+        // таргета пасса (иначе валидация wgpu: attachment + sampled разом).
+        let (geometry, _) = ctx.resources.geometry(0, 0);
+        let draws_a = ctx.resources.graph_draws();
+        let draws_b = ctx.resources.forward_graph_draws();
+        for gd in draws_a.iter().chain(draws_b.iter()) {
+            let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
+            let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
+            let sg_ok = variant
+                .map(|v| v.error.is_none() && v.planar.is_some())
+                .unwrap_or(false);
+            let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
+                match variant.and_then(|v| v.planar.as_ref()).filter(|_| sg_ok) {
+                    Some(p) => (&p.lit, &p.lit_skinned),
+                    // Дефолтный секционный бакет и фолбэк битого/raw-варианта:
+                    // дефолтный материал зеркала (паритет main-путей).
+                    None => (
+                        &ctx.resources.planar_lit_pipeline,
+                        &ctx.resources.planar_lit_skinned_pipeline,
+                    ),
+                };
+            let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+            let tess = (gd.lod == 0)
+                .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+                .flatten();
+            match (&gpu.skin_buffer, tess) {
+                (Some(skin), _) => {
+                    pass.set_pipeline(pipeline_skinned);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                (None, Some(st)) => {
+                    pass.set_pipeline(pipeline);
+                    let (vb, ib) = if st.stage2_active {
+                        (
+                            st.vertex_buffer2
+                                .as_ref()
+                                .expect("stage2_active — буферы есть"),
+                            st.index_buffer2
+                                .as_ref()
+                                .expect("stage2_active — буферы есть"),
+                        )
+                    } else {
+                        (&st.vertex_buffer, &st.index_buffer)
+                    };
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                (None, None) => {
+                    pass.set_pipeline(pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                }
+            }
+            if sg_ok {
+                pass.set_bind_group(
+                    2,
+                    &ctx.resources.planar_geometry_sg_group,
+                    &[gd.byte_offset, gd.params_offset],
+                );
+            } else {
+                pass.set_bind_group(2, geometry, &[gd.byte_offset]);
+            }
+            pass.draw_indexed(
+                gd.first_index..gd.first_index + gd.index_count,
+                0,
+                0..gd.count,
+            );
+        }
+    }
+
+    // Э6: стекло в зеркале. Копия таргета — scene_color/gi_applied зеркала
+    // (стекло преломляет/отражает уже нарисованную отражённую сцену);
+    // общий mip_blit — та же линейная выборка, размеры равны.
+    if ctx.resources.planar_glass_draws().is_empty() {
+        return;
+    }
+    ctx.note_pass("planar glass");
+    {
+        let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("planar scene copy"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &ctx.resources.planar_scene_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        copy.set_pipeline(&ctx.resources.mip_blit_pipeline);
+        copy.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        copy.set_bind_group(1, &ctx.resources.planar_copy_group, &[]);
+        copy.draw(0..3, 0..1);
+    }
+    // Glass-дро в таргет зеркала (Load — поверх opaque). «Зеркально-
+    // безопасная» группа: scene_color/gi_applied = копия зеркала, depth =
+    // глубина зеркала (пробы маршат по ней), PlanarParams нулевые (нода
+    // в шейдере, рисующем В зеркало, даёт 0). SG-стекло v1 — дефолтным
+    // glass-пайплайном (паритет фолбэка битого варианта).
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("planar reflection"),
+        label: Some("planar glass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &ctx.resources.planar_reflect_view,
+            view: &ctx.resources.planar_reflect_mips[0],
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                load: wgpu::LoadOp::Load,
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
         })],
+        // Глубина зеркала read-only: пайплайн стекла пишет её выключенным
+        // depth_write, пробам — VIEW-usage (паритет основного пасса).
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &ctx.resources.planar_reflect_depth,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Store,
-            }),
+            depth_ops: None,
             stencil_ops: None,
         }),
-        timestamp_writes: stamp,
+        timestamp_writes: None,
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_bind_group(0, &ctx.resources.planar_frame_group, &[]);
-    pass.set_bind_group(1, &ctx.resources.planar_fwd_group, &[]);
-    // Содержимое зеркала (доработка отражений, Этап 8) — объединение того,
-    // что main-кадр рисует в gbuffer и forward_lit:
-    //   graph_draws() — дефолтные deferred-бакеты (mesh_forward) + SG
-    //     surface-варианты (их gbuffer-пайплайны пишут MRT — в зеркале
-    //     рисуем вариантными fs_forward-пайплайнами planar, ленивая сборка
-    //     ensure_planar_pipes);
-    //   forward_graph_draws() — непрозрачный forward-путь (render_path=
-    //     Forward) дефолтными и SG-вариантными пайплайнами.
-    // Стекло/транспаренты (пасс forward_transparent) намеренно не рисуются:
-    // стеклянные шейдеры сэмплят scene_color и воду — в зеркале нет ни
-    // копии кадра, ни рекурсии отражения (плюс feedback planar_reflect_tex).
-    // SG-дро биндит planar_geometry_sg_group: тот же лейаут, но нулевые
-    // PlanarParams и белая 1×1 — нода «Планарное отражение» в шейдере,
-    // рисующем В зеркало, даёт 0 (физически: нет рекурсии), а не сэмпл
-    // таргета пасса (иначе валидация wgpu: attachment + sampled разом).
-    let (geometry, _) = ctx.resources.geometry(0, 0);
-    let draws_a = ctx.resources.graph_draws();
-    let draws_b = ctx.resources.forward_graph_draws();
-    for gd in draws_a.iter().chain(draws_b.iter()) {
-        let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
-        let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
-        let sg_ok = variant
-            .map(|v| v.error.is_none() && v.planar.is_some())
-            .unwrap_or(false);
-        let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
-            match variant.and_then(|v| v.planar.as_ref()).filter(|_| sg_ok) {
-                Some(p) => (&p.lit, &p.lit_skinned),
-                // Дефолтный секционный бакет и фолбэк битого/raw-варианта:
-                // дефолтный материал зеркала (паритет main-путей).
-                None => (
-                    &ctx.resources.planar_lit_pipeline,
-                    &ctx.resources.planar_lit_skinned_pipeline,
-                ),
-            };
+    pass.set_pipeline(&ctx.resources.glass_pipeline);
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    for i in 0..ctx.resources.planar_glass_draws().len() {
+        let gd = ctx.resources.planar_glass_draws()[i];
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let tess = (gd.lod == 0)
             .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
             .flatten();
-        match (&gpu.skin_buffer, tess) {
-            (Some(skin), _) => {
-                pass.set_pipeline(pipeline_skinned);
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, skin.slice(..));
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            }
-            (None, Some(st)) => {
-                pass.set_pipeline(pipeline);
+        match tess {
+            Some(st) => {
                 let (vb, ib) = if st.stage2_active {
                     (
-                        st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                        st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                        st.vertex_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                        st.index_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
                     )
                 } else {
                     (&st.vertex_buffer, &st.index_buffer)
@@ -117,21 +231,16 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             }
-            (None, None) => {
-                pass.set_pipeline(pipeline);
+            None => {
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                 pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             }
         }
-        if sg_ok {
-            pass.set_bind_group(
-                2,
-                &ctx.resources.planar_geometry_sg_group,
-                &[gd.byte_offset, gd.params_offset],
-            );
-        } else {
-            pass.set_bind_group(2, geometry, &[gd.byte_offset]);
-        }
-        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+        pass.set_bind_group(1, &ctx.resources.planar_glass_group, &[gd.byte_offset]);
+        pass.draw_indexed(
+            gd.first_index..gd.first_index + gd.index_count,
+            0,
+            0..gd.count,
+        );
     }
 }

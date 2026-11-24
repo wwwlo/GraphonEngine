@@ -332,11 +332,11 @@ fn visit_graph(
             let snap_args: Vec<&str> = args.iter().map(|p| p.name.as_str()).collect();
             let snap_rets: Vec<&str> = rets.iter().map(|p| p.name.as_str()).collect();
             // Имена выходов значимы только при мульти-выходе (доступ к
-            let rets_ok =
-                body_rets.len() == snap_rets.len() && (body_rets.len() <= 1 || body_rets == snap_rets);
+            let rets_ok = body_rets.len() == snap_rets.len()
+                && (body_rets.len() <= 1 || body_rets == snap_rets);
             // граф), сверяем только арность.
-            let rets_ok =
-                body_rets.len() == snap_rets.len() && (body_rets.len() <= 1 || body_rets == snap_rets);
+            let rets_ok = body_rets.len() == snap_rets.len()
+                && (body_rets.len() <= 1 || body_rets == snap_rets);
             if snap_args != body_args || !rets_ok {
                 return Err(SgError::BadFunction {
                     node: n.id,
@@ -653,7 +653,14 @@ fn generate_fragment(
         }
         let fields: String = varyings
             .iter()
-            .map(|v| format!("    @location({}) sg_v_{}: {},\n", v.loc, v.name, v.ty.wgsl_name()))
+            .map(|v| {
+                format!(
+                    "    @location({}) sg_v_{}: {},\n",
+                    v.loc,
+                    v.name,
+                    v.ty.wgsl_name()
+                )
+            })
             .collect();
         // Строка маркера уходит целиком: пустой набор — бит-в-бит прежний
         // шаблон (золотые сравнения), иначе поля/записи вместо строки.
@@ -735,6 +742,20 @@ fn generate_fragment(
                         .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
                 })
             }));
+    // Тени точечных (38d): тот же пер-графовый инжект, что у солнечного
+    // атласа; в теневой вариант не идёт (таргет пасса — свой depth).
+    let has_point_shadow = !shadow
+        && (graph
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::PointShadowAtten))
+            || plan.order.iter().any(|(_, uid, path)| {
+                fns.resolve_fn(*uid, path).is_some_and(|fg| {
+                    fg.nodes
+                        .iter()
+                        .any(|n| matches!(n.kind, SgNodeKind::PointShadowAtten))
+                })
+            }));
     let has_env = graph.nodes.iter().any(|n| {
         matches!(
             n.kind,
@@ -752,15 +773,17 @@ fn generate_fragment(
     });
     // Planar reflections (Этап 5): нода «Планарное отражение» — в графе или
     // в .gsf-функциях графа.
-    let has_planar = graph.nodes.iter().any(|n| {
-        matches!(n.kind, SgNodeKind::PlanarReflection)
-    }) || plan.order.iter().any(|(_, uid, path)| {
-        fns.resolve_fn(*uid, path).is_some_and(|fg| {
-            fg.nodes
-                .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::PlanarReflection))
-        })
-    });
+    let has_planar = graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::PlanarReflection))
+        || plan.order.iter().any(|(_, uid, path)| {
+            fns.resolve_fn(*uid, path).is_some_and(|fg| {
+                fg.nodes
+                    .iter()
+                    .any(|n| matches!(n.kind, SgNodeKind::PlanarReflection))
+            })
+        });
     // Пресеты сэмплеров (g1b11..): декларации только задействованных —
     // поиск имени в итоговом WGSL (блок + тела функций). Неиспользуемые
     // биндинги layout'а декларировать не требуется (wgpu сверяет только
@@ -777,7 +800,13 @@ fn generate_fragment(
             )
         })
         .collect();
-    if has_shadow || has_env || has_planar || !fn_defs.is_empty() || !preset_decls.is_empty() {
+    if has_shadow
+        || has_point_shadow
+        || has_env
+        || has_planar
+        || !fn_defs.is_empty()
+        || !preset_decls.is_empty()
+    {
         let at = out
             .rfind("\n#import")
             .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
@@ -794,6 +823,9 @@ fn generate_fragment(
         };
         if has_shadow {
             insert.push_str(&rebind(SG_SHADOW_DECLS));
+        }
+        if has_point_shadow {
+            insert.push_str(&rebind(SG_POINT_SHADOW_DECLS));
         }
         if has_env {
             insert.push_str(&rebind(SG_ENV_DECLS));
@@ -910,9 +942,9 @@ pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
         SgKind::Surface => 3,
         SgKind::Glass => 5,
         SgKind::Post | SgKind::Sky => 4,
-            SgKind::Surface => 3,
-            SgKind::Glass => 5,
-            SgKind::Post | SgKind::Sky => 4,
+        SgKind::Surface => 3,
+        SgKind::Glass => 5,
+        SgKind::Post | SgKind::Sky => 4,
         SgKind::Compute => 5,
         // Функция своей страницы не имеет (параметры запрещены, SG19).
         SgKind::Function => 3,
@@ -1044,7 +1076,11 @@ fn surface_block_mode(
             graph.name,
             ctx.reachable.len(),
             graph.edges.len(),
-            if shadow { " Теневая редукция: поддерево «Альфа»." } else { "" },
+            if shadow {
+                " Теневая редукция: поддерево «Альфа»."
+            } else {
+                ""
+            },
         ),
     )?;
     // Финальные переменные (под маркерами их читает выход шаблона).
@@ -1243,10 +1279,7 @@ fn emit_body<'g>(
                 // Хэндл-тип (текстура-объект, волна «Texture2D-пины»): let
                 // хэндла в WGSL невалиден — значение инлайнится в
                 // потребителей через src_expr (механика SamplerState).
-                if matches!(
-                    ctx.out_type(id, out_port as u32),
-                    SgType::Texture2DArray
-                ) {
+                if matches!(ctx.out_type(id, out_port as u32), SgType::Texture2DArray) {
                     continue;
                 }
                 let expr = ctx.out_expr(id, out_port)?;
@@ -1414,7 +1447,10 @@ fn collect_varyings(graph: &ShaderGraph) -> Result<Vec<SgVarying>, SgError> {
         match &n.kind {
             SgNodeKind::VaryingOut { name, ty } => {
                 validate_wgsl_ident(n.id, name)?;
-                if !matches!(ty, SgType::Scalar | SgType::Vec2 | SgType::Vec3 | SgType::Vec4) {
+                if !matches!(
+                    ty,
+                    SgType::Scalar | SgType::Vec2 | SgType::Vec3 | SgType::Vec4
+                ) {
                     return Err(SgError::VaryingBudget {
                         node: n.id,
                         reason: format!(
@@ -1632,7 +1668,14 @@ impl<'g> Codegen<'g> {
             )?);
         }
         let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
-        Self::check_reachable(graph, &nodes, &reachable, &params, SgStage::Vertex, graph.kind)?;
+        Self::check_reachable(
+            graph,
+            &nodes,
+            &reachable,
+            &params,
+            SgStage::Vertex,
+            graph.kind,
+        )?;
         let output_id = *roots.first().expect("new_vertex_multi: корни есть");
         Self::assemble(
             graph,
@@ -1761,7 +1804,9 @@ impl<'g> Codegen<'g> {
         let total_rows: u32 = params.iter().map(|(_, _, r)| r).sum();
         if total_rows > MAX_SG_PARAMS as u32 {
             return Err(SgError::BadParams {
-                reason: format!("строк страницы {total_rows}, лимит {MAX_SG_PARAMS} (массивы 42f едут строками)"),
+                reason: format!(
+                    "строк страницы {total_rows}, лимит {MAX_SG_PARAMS} (массивы 42f едут строками)"
+                ),
             });
         }
         for (i, &(name, _, _)) in params.iter().enumerate() {
@@ -2069,11 +2114,7 @@ impl<'g> Codegen<'g> {
             let mut hoist: BTreeSet<u64> = BTreeSet::new();
             let mut hoist_stack: Vec<u64> = std::iter::once(0u32)
                 .chain((0..n).map(|k| 1 + 2 * k))
-                .chain(if breakable {
-                    vec![1 + 2 * n]
-                } else {
-                    vec![]
-                })
+                .chain(if breakable { vec![1 + 2 * n] } else { vec![] })
                 .filter_map(|p| incoming.get(&(loop_id, p)).map(|e| e.from_node))
                 .filter(|&id| id != loop_id)
                 .collect();
@@ -2191,7 +2232,9 @@ impl<'g> Codegen<'g> {
                 if !seen.insert(t) {
                     break;
                 }
-                let invalid = forbidden.iter().any(|&f| f == t || sg_in_scope(&loops, f, t));
+                let invalid = forbidden
+                    .iter()
+                    .any(|&f| f == t || sg_in_scope(&loops, f, t));
                 if !invalid {
                     loops.get_mut(&t).unwrap().region.insert(h);
                     break;
@@ -2231,7 +2274,8 @@ impl<'g> Codegen<'g> {
                 // скоупа, а глубина размещения определяется чтением их
                 // выходов, а не местом подачи на входы.
                 let keep_outer = matches!(nodes[&id].kind, SgNodeKind::Loop { .. });
-                loops.get_mut(&if keep_outer { m } else { l })
+                loops
+                    .get_mut(&if keep_outer { m } else { l })
                     .unwrap()
                     .region
                     .remove(&id);
@@ -2248,7 +2292,10 @@ impl<'g> Codegen<'g> {
         for (&lid, info) in &loops {
             let mut ext: BTreeSet<u64> = hoisted_by.get(&lid).cloned().unwrap_or_default();
             for &x in &info.region {
-                if let SgNodeKind::Loop { accs, breakable, .. } = &nodes[&x].kind {
+                if let SgNodeKind::Loop {
+                    accs, breakable, ..
+                } = &nodes[&x].kind
+                {
                     let m_accs = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
                     for port in std::iter::once(0u32).chain((0..m_accs).map(|k| 1 + 2 * k)) {
                         if let Some(e) = incoming.get(&(x, port)) {
@@ -2417,9 +2464,8 @@ impl<'g> Codegen<'g> {
                 if matches!(nodes[&e.to_node].kind, SgNodeKind::Reroute) {
                     continue;
                 }
-                let resource = |t: SgType| {
-                    matches!(t, SgType::SamplerState | SgType::Texture2DArray)
-                };
+                let resource =
+                    |t: SgType| matches!(t, SgType::SamplerState | SgType::Texture2DArray);
                 if resource(o) != resource(decl.ty) || (resource(o) && o != decl.ty) {
                     return Err(SgError::TypeMismatch {
                         node: e.to_node,
@@ -2456,13 +2502,14 @@ impl<'g> Codegen<'g> {
                 } else {
                     Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
                 }
-            } else if class != SgKind::Surface
-                && matches!(kind, SgNodeKind::SamplerState { .. })
-            {
+            } else if class != SgKind::Surface && matches!(kind, SgNodeKind::SamplerState { .. }) {
                 // Пресеты сэмплеров биндит только geometry-группа surface-
                 // пайплайнов (g1b11..); у post/compute/sky свои линейные
                 // сэмплеры — SamplerState там нечему соответствовать.
-                Some("состояние сэмплера — только surface-графы (пресеты биндит geometry-группа)".to_string())
+                Some(
+                    "состояние сэмплера — только surface-графы (пресеты биндит geometry-группа)"
+                        .to_string(),
+                )
             } else if class != SgKind::Surface
                 && matches!(
                     kind,
@@ -2472,7 +2519,10 @@ impl<'g> Codegen<'g> {
                 // Текстура-объект и её сэмпл (волна «Texture2D-пины»):
                 // material_tex/material_data_tex биндит та же geometry-
                 // группа surface-пайплайнов.
-                Some("текстура-объект — только surface-графы (material_* биндит geometry-группа)".to_string())
+                Some(
+                    "текстура-объект — только surface-графы (material_* биндит geometry-группа)"
+                        .to_string(),
+                )
             } else if class == SgKind::Compute && kind.fragment_only() {
                 Some("нода недоступна в compute-графе".to_string())
             } else if class != SgKind::Compute && kind.compute_only() {
@@ -2530,7 +2580,8 @@ impl<'g> Codegen<'g> {
                 Some("планарное отражение доступно surface- и glass-графам".to_string())
             } else if kind.sky_only() && graph.kind != SgKind::Sky {
                 Some("направление неба доступно только sky-графам".to_string())
-            } else if matches!(kind, SgNodeKind::CustomExpr { .. }) && graph.kind != SgKind::Function
+            } else if matches!(kind, SgNodeKind::CustomExpr { .. })
+                && graph.kind != SgKind::Function
             {
                 // Волна 5.2: Custom WGSL — нода тела функции (UE Custom),
                 // в шаблонных классах ей не место — как FunctionInput/Output.
@@ -2545,7 +2596,13 @@ impl<'g> Codegen<'g> {
             // плейсхолдеры `{x}` — только объявленные пины, скобки парные,
             // каждый выход присвоен (`let {имя}` в коде) и не handle-тип.
             // Иначе подстановка молча промахнётся и WGSL будет битым.
-            if let SgNodeKind::CustomExpr { code, inputs, outputs, .. } = kind {
+            if let SgNodeKind::CustomExpr {
+                code,
+                inputs,
+                outputs,
+                ..
+            } = kind
+            {
                 let ident_ok = |s: &str| {
                     s.chars()
                         .next()
@@ -2583,10 +2640,7 @@ impl<'g> Codegen<'g> {
                     // в WGSL невалиден, инлайн-механика SamplerState на
                     // стейтменты не обобщается (как запрет handle-возвратов
                     // fn_def).
-                    if matches!(
-                        p.sg_type(),
-                        SgType::SamplerState | SgType::Texture2DArray
-                    ) {
+                    if matches!(p.sg_type(), SgType::SamplerState | SgType::Texture2DArray) {
                         return Err(SgError::NodeKindForbidden {
                             node: id,
                             reason: format!(
@@ -2617,10 +2671,7 @@ impl<'g> Codegen<'g> {
                     if outputs[pi + 1..].iter().any(|q| q.name == p.name) {
                         return Err(SgError::NodeKindForbidden {
                             node: id,
-                            reason: format!(
-                                "Custom WGSL: имя выхода «{}» дублируется",
-                                p.name
-                            ),
+                            reason: format!("Custom WGSL: имя выхода «{}» дублируется", p.name),
                         });
                     }
                 }
@@ -3249,9 +3300,8 @@ impl<'g> Codegen<'g> {
                 // строгое равенство типов: сплат/коэрсия к хэндлу
                 // бессмысленны, попытка — честная ошибка, а не мусорный
                 // WGSL на ровном месте.
-                let resource = |t: SgType| {
-                    matches!(t, SgType::SamplerState | SgType::Texture2DArray)
-                };
+                let resource =
+                    |t: SgType| matches!(t, SgType::SamplerState | SgType::Texture2DArray);
                 if resource(port.ty) || resource(got) {
                     return if got == port.ty {
                         Ok(src)
@@ -3347,7 +3397,7 @@ impl<'g> Codegen<'g> {
                 | SgNodeKind::Length
                 | SgNodeKind::Step
                 | SgNodeKind::Dot
-                    | SgNodeKind::Reflect
+                | SgNodeKind::Reflect
                 | SgNodeKind::Fresnel
                 | SgNodeKind::IsNaN
                 | SgNodeKind::IsInfinite
@@ -3413,15 +3463,16 @@ impl<'g> Codegen<'g> {
     /// битами f32 и конвертируются биткастом — система типов графа
     /// float-only.
     fn global_param_expr(&self, id: u64, name: &str) -> Result<String, SgError> {
-        let (word, kind) =
-            self.custom
-                .global_word_of(name)
-                .ok_or_else(|| SgError::BadParam {
-                    node: id,
-                    name: name.to_string(),
-                    reason: "нет в глобальном наборе кастомных параметров проекта («Мир») — пересоздай ноду"
+        let (word, kind) = self
+            .custom
+            .global_word_of(name)
+            .ok_or_else(|| SgError::BadParam {
+                node: id,
+                name: name.to_string(),
+                reason:
+                    "нет в глобальном наборе кастомных параметров проекта («Мир») — пересоздай ноду"
                         .into(),
-                })?;
+            })?;
         let comp = ["x", "y", "z", "w"][(word % 4) as usize];
         let raw = format!("frame.globals[{}].{comp}", word / 4);
         Ok(match kind {
@@ -3815,16 +3866,19 @@ impl<'g> Codegen<'g> {
     /// эмитится внутрь for-блока (его let живёт там, снаружи — LoopBodyLeak).
     fn fn_call_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
         let node = self.node(id);
-        let SgNodeKind::FunctionCall { uid, path, rets, .. } = &node.kind else {
+        let SgNodeKind::FunctionCall {
+            uid, path, rets, ..
+        } = &node.kind
+        else {
             unreachable!("fn_call_lines: узел не вызов функции")
         };
-        let fname =
-            self.fn_names
-                .get(&(*uid, path.clone()))
-                .ok_or_else(|| SgError::FnMissing {
-                    node: id,
-                    path: path.clone(),
-                })?;
+        let fname = self
+            .fn_names
+            .get(&(*uid, path.clone()))
+            .ok_or_else(|| SgError::FnMissing {
+                node: id,
+                path: path.clone(),
+            })?;
         let mut argv = Vec::with_capacity(node.kind.inputs().len());
         for p in node.kind.inputs().iter() {
             argv.push(self.input_expr(id, p)?);
@@ -3849,7 +3903,13 @@ impl<'g> Codegen<'g> {
     /// Общий для emit_body и тела Loop (как fn_call_lines).
     fn custom_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
         let node = self.node(id);
-        let SgNodeKind::CustomExpr { code, inputs, outputs, .. } = &node.kind else {
+        let SgNodeKind::CustomExpr {
+            code,
+            inputs,
+            outputs,
+            ..
+        } = &node.kind
+        else {
             unreachable!("custom_lines: узел не Custom WGSL")
         };
         let mut s = code.clone();
@@ -3874,27 +3934,37 @@ impl<'g> Codegen<'g> {
     /// а не сэмпл соседнего края). Сэмплер — общий material_sampler; select
     /// вместо ветвления (dpdx-контракт скоупа). Строки фиксированы — обратный
     /// импортёр (matchers/calls.rs::match_planar_let) сверяет форму по стадиям.
+    /// Эмиссия ноды «Планарное отражение» (Этап 5; Этап 9 — вход «Смещение»
+    /// искажает uv, выход «Вес» для микса с фолбэком; Э5 плана снятия
+    /// ограничений — вход «Шероховатость»: LOD-выборка мип-цепочки зеркала,
+    /// размытие по гладкости). Неподключённая шероховатость — LOD буквально
+    /// 0.0 (строка бит-в-бит прежней эмиссии: матчер calls.rs и голдены
+    /// завязаны); подключён — LOD = clamp(rough,0,1)·(mips−1): таргет зеркала
+    /// несёт мип-цепочку (пасс planar_mips после отражения), уровней log2 от
+    /// разрешения — textureNumLevels вместо константы (ресайзобезопасно).
     fn planar_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
         if !matches!(self.node(id).kind, SgNodeKind::PlanarReflection) {
             unreachable!("planar_lines: узел не PlanarReflection");
         }
         let ports = self.node(id).kind.inputs();
         let offset = self.input_expr(id, &ports[0])?;
+        let lod = if self.incoming.contains_key(&(id, 1)) {
+            let rough = self.input_expr(id, &ports[1])?;
+            format!("clamp({rough}, 0.0, 1.0) * f32(textureNumLevels(planar_reflect_tex) - 1u)")
+        } else {
+            "0.0".to_string()
+        };
         Ok(vec![
-            format!(
-                "{indent}let sg{id}_p = planar_params.view_proj * vec4f(in.world, 1.0);"
-            ),
+            format!("{indent}let sg{id}_p = planar_params.view_proj * vec4f(in.world, 1.0);"),
             format!(
                 "{indent}let sg{id}_uv = sg{id}_p.xy / sg{id}_p.w * vec2f(0.5) + vec2f(0.5) + {offset};"
             ),
             format!(
                 "{indent}let sg{id}_ok = planar_params.enabled > 0.5 && sg{id}_p.w > 0.0 && all(sg{id}_uv >= vec2f(0.0)) && all(sg{id}_uv <= vec2f(1.0));"
             ),
+            format!("{indent}let sg{id}_1 = select(0.0, 1.0, sg{id}_ok);"),
             format!(
-                "{indent}let sg{id}_1 = select(0.0, 1.0, sg{id}_ok);"
-            ),
-            format!(
-                "{indent}let sg{id}_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg{id}_uv, 0.0).rgb, sg{id}_ok);"
+                "{indent}let sg{id}_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg{id}_uv, {lod}).rgb, sg{id}_ok);"
             ),
         ])
     }
@@ -4125,7 +4195,10 @@ impl<'g> Codegen<'g> {
     fn region_node_ready(&self, nid: u64, owner: u64, done: &BTreeSet<u64>) -> bool {
         let kind = &self.nodes[&nid].kind;
         let owner_region = &self.loops[&owner].region;
-        if let SgNodeKind::Loop { accs, breakable, .. } = kind {
+        if let SgNodeKind::Loop {
+            accs, breakable, ..
+        } = kind
+        {
             let info = &self.loops[&nid];
             let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
             // count (0) + init-каналы (1+2k).
@@ -4163,14 +4236,15 @@ impl<'g> Codegen<'g> {
                 .iter()
                 .all(|d| *d == owner || !owner_region.contains(d) || done.contains(d));
         }
-        kind.inputs().iter().enumerate().all(|(p, _)| {
-            match self.incoming.get(&(nid, p as u32)) {
+        kind.inputs()
+            .iter()
+            .enumerate()
+            .all(|(p, _)| match self.incoming.get(&(nid, p as u32)) {
                 Some(e) if e.from_node != owner && owner_region.contains(&e.from_node) => {
                     done.contains(&e.from_node)
                 }
                 _ => true,
-            }
-        })
+            })
     }
 }
 
@@ -4188,9 +4262,7 @@ fn sg_in_scope(loops: &BTreeMap<u64, LoopInfo>, owner: u64, nested: u64) -> bool
         }
         loops[&owner].region.contains(&nested)
             || loops.iter().any(|(&m, _)| {
-                m != owner
-                    && loops[&owner].region.contains(&m)
-                    && rec(loops, m, nested, depth + 1)
+                m != owner && loops[&owner].region.contains(&m) && rec(loops, m, nested, depth + 1)
             })
     }
     rec(loops, owner, nested, 0)
@@ -4208,9 +4280,7 @@ fn sg_strict_inside(loops: &BTreeMap<u64, LoopInfo>, lid: u64, nid: u64) -> bool
         }
         loops[&lid].region.contains(&nid)
             || loops.iter().any(|(&m, _)| {
-                m != lid
-                    && loops[&lid].region.contains(&m)
-                    && rec(loops, m, nid, depth + 1)
+                m != lid && loops[&lid].region.contains(&m) && rec(loops, m, nid, depth + 1)
             })
     }
     rec(loops, lid, nid, 0)

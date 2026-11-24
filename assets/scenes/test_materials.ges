@@ -367,10 +367,10 @@ nodes:
     transparent: false
     material:
       albedo:
-      - 0.9
-      - 0.9
-      - 0.9
-      roughness: 0.6
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
       metalness: 0.0
       emissive: 0.0
       checker: false
@@ -379,6 +379,23 @@ nodes:
       material:
         uid: 8435294629611901593
         path: materials/demo.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 8435294629611901593
+          path: materials/demo.gmat
 - id: 10
   name: Сфера toon
   kind: mesh
@@ -393,13 +410,35 @@ nodes:
     transparent: false
     material:
       albedo:
-      - 0.9
-      - 0.9
-      - 0.9
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
       ior: 1.5
       material:
         uid: 681796410439043916
         path: materials/demo_toon.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 681796410439043916
+          path: materials/demo_toon.gmat
 - id: 11
   name: Куб стеклянного графа
   kind: mesh
@@ -418,10 +457,10 @@ nodes:
     transparent: true
     material:
       albedo:
-      - 0.9
-      - 0.9
-      - 0.9
-      roughness: 0.4
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
       metalness: 0.0
       emissive: 0.0
       checker: false
@@ -430,6 +469,23 @@ nodes:
       material:
         uid: 3043219277397962104
         path: materials/demo_glass.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 3043219277397962104
+          path: materials/demo_glass.gmat
 - id: 12
   name: Кристалл toon
   kind: mesh
@@ -449,10 +505,10 @@ nodes:
     transparent: false
     material:
       albedo:
-      - 0.65
-      - 0.85
       - 1.0
-      roughness: 0.35
+      - 1.0
+      - 1.0
+      roughness: 1.0
       metalness: 0.0
       emissive: 0.0
       checker: false
@@ -461,6 +517,23 @@ nodes:
       material:
         uid: 939241913014796019
         path: materials/demo_toon_blue.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 939241913014796019
+          path: materials/demo_toon_blue.gmat
 - id: 13
   name: Металлический кристалл
   kind: mesh
@@ -521,10 +594,10 @@ nodes:
     transparent: false
     material:
       albedo:
-      - 0.9
-      - 0.9
-      - 0.9
-      roughness: 0.6
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
       metalness: 0.0
       emissive: 0.0
       checker: false
@@ -533,3 +606,20 @@ nodes:
       material:
         uid: 4958621500109444451
         path: materials/demo_param.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 4958621500109444451
+          path: materials/demo_param.gmat

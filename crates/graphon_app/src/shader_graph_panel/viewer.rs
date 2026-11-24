@@ -269,6 +269,8 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::NumPointLights
         | SgNodeKind::PointLightByIndex
         | SgNodeKind::ShadowAtten
+        | SgNodeKind::SpotAtten
+        | SgNodeKind::PointShadowAtten
         | SgNodeKind::WorldFromDepth
         | SgNodeKind::ViewFromDepth
         | SgNodeKind::ProjectToUv
@@ -662,7 +664,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             | SgNodeKind::ParamTexture { name, .. } => return format!("№ {name}"),
             SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
             SgNodeKind::EnumSwitch { name, cases } => {
-                return format!("≡ {name} ({} вариантов)", cases.len())
+                return format!("≡ {name} ({} вариантов)", cases.len());
             }
             _ => {}
         }
@@ -955,10 +957,13 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         }
                     }
                     SgNodeKind::PointLightByIndex => {
-                        ["pos", "radius", "color"][pin.id.output as usize % 3]
+                        ["pos", "radius", "color", "dir", "spot", "cone"]
+                            [pin.id.output as usize % 6]
                     }
                     // Custom WGSL (волна 5.2): имена выходных пинов.
-                    SgNodeKind::CustomExpr { outputs, out_ty, .. } => {
+                    SgNodeKind::CustomExpr {
+                        outputs, out_ty, ..
+                    } => {
                         let fallback = if out_ty.is_empty() { "out" } else { "?" };
                         outputs
                             .get(pin.id.output as usize)
@@ -1241,7 +1246,11 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 }
             }
             SgNodeKind::ConstantTexture {
-                path, mip, ty, space, ..
+                path,
+                mip,
+                ty,
+                space,
+                ..
             } => {
                 // Ключ библиотеки («assets/textures/x.png»); запекается в
                 // слой при сборке кадра (SG7a; Normal — в DATA-библиотеку).
@@ -1257,8 +1266,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                             egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
                         );
                         let key = path.trim();
-                        let found =
-                            key.is_empty() || self.textures.iter().any(|n| n == key);
+                        let found = key.is_empty() || self.textures.iter().any(|n| n == key);
                         if !found {
                             ui.colored_label(
                                 crate::sg_blackboard::WARN_AMBER,
@@ -1313,8 +1321,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 // телом. Контролы — столбиком: тело ноды в snarl —
                 // left_to_right, без вертикального блока строка раздувает
                 // ноду (паттерн SamplerState).
-                let any_controls = node.kind.mip_mode_mut().is_some()
-                    || node.kind.tex_type_mut().is_some();
+                let any_controls =
+                    node.kind.mip_mode_mut().is_some() || node.kind.tex_type_mut().is_some();
                 if any_controls {
                     ui.allocate_ui_with_layout(
                         egui::vec2(150.0, 0.0),

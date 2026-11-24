@@ -316,24 +316,93 @@ pub struct SgPreset {
 /// предлагало недостижимые состояния (см. [`SgSmpAniso::allowed`]).
 /// Добавление пресета сверх — нельзя без изъятия (вышли бы за 16).
 pub const SG_PRESETS: &[SgPreset] = &[
-    SgPreset { name: "sg_smp_point_repeat", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_point_clamp", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_point_mirror", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_linear_repeat", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_linear_clamp", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_linear_mirror", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_trilinear_mirror", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_trilinear_repeat", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_trilinear_repeat_a4", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::A4 },
-    SgPreset { name: "sg_smp_trilinear_repeat_a16", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::A16 },
-    SgPreset { name: "sg_smp_trilinear_clamp", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
-    SgPreset { name: "sg_smp_trilinear_clamp_a4", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::A4 },
-    SgPreset { name: "sg_smp_trilinear_clamp_a16", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::A16 },
+    SgPreset {
+        name: "sg_smp_point_repeat",
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Repeat,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_point_clamp",
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_point_mirror",
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Mirror,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_linear_repeat",
+        filter: SgSmpFilter::Linear,
+        wrap: SgSmpWrap::Repeat,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_linear_clamp",
+        filter: SgSmpFilter::Linear,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_linear_mirror",
+        filter: SgSmpFilter::Linear,
+        wrap: SgSmpWrap::Mirror,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_trilinear_mirror",
+        filter: SgSmpFilter::Trilinear,
+        wrap: SgSmpWrap::Mirror,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_trilinear_repeat",
+        filter: SgSmpFilter::Trilinear,
+        wrap: SgSmpWrap::Repeat,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_trilinear_repeat_a4",
+        filter: SgSmpFilter::Trilinear,
+        wrap: SgSmpWrap::Repeat,
+        aniso: SgSmpAniso::A4,
+    },
+    SgPreset {
+        name: "sg_smp_trilinear_repeat_a16",
+        filter: SgSmpFilter::Trilinear,
+        wrap: SgSmpWrap::Repeat,
+        aniso: SgSmpAniso::A16,
+    },
+    SgPreset {
+        name: "sg_smp_trilinear_clamp",
+        filter: SgSmpFilter::Trilinear,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::None,
+    },
+    SgPreset {
+        name: "sg_smp_trilinear_clamp_a4",
+        filter: SgSmpFilter::Trilinear,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::A4,
+    },
+    SgPreset {
+        name: "sg_smp_trilinear_clamp_a16",
+        filter: SgSmpFilter::Trilinear,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::A16,
+    },
 ];
 
 /// Имя пресета по состоянию; нет в таблице — None (кодоген отвергнет
 /// запрос со списком валидных, как «not all modes on all platforms» у Unity).
-pub fn sg_preset_name(filter: SgSmpFilter, wrap: SgSmpWrap, aniso: SgSmpAniso) -> Option<&'static str> {
+pub fn sg_preset_name(
+    filter: SgSmpFilter,
+    wrap: SgSmpWrap,
+    aniso: SgSmpAniso,
+) -> Option<&'static str> {
     SG_PRESETS
         .iter()
         .find(|p| p.filter == filter && p.wrap == wrap && p.aniso == aniso)
@@ -1967,12 +2036,23 @@ pub enum SgNodeKind {
     /// Число точечных огней кадра (frame.params.w) — счётчик для узла Loop.
     NumPointLights,
     /// Точечный огонь по индексу (тело Loop): выходы pos (vec3), radius,
-    /// color (vec3). Динамическая индексация uniform-массива — как в
-    /// light.wgsl; биндинг уже в bgl_frame (b1), в glass/post не объявлен.
+    /// color (vec3), dir (vec3, ось конуса), spot (0 точечный / 1 прожектор),
+    /// cone (vec2: cos внешнего, cos внутреннего). Динамическая индексация
+    /// uniform-массива — как в light.wgsl; биндинг уже в bgl_frame (b1),
+    /// в glass/post не объявлен.
     PointLightByIndex,
     /// Теневая аттенюация по теневому атласу (SG12c): один тап, жёсткая
     /// тень (сглаженное shadow_vis в gbuffer-фазе ещё не существует).
     ShadowAtten,
+    /// Угловое затухание прожектора по индексу огня — spot_factor()
+    /// (smoothstep по cos конусов; у точечного огня = 1). Входы: index,
+    /// l (направление на огонь). Только surface-фрагмент (SG12).
+    SpotAtten,
+    /// Теневая аттенюация точечного огня по индексу — sg_point_shadow()
+    /// (атлас граней 38d, ручное сравнение глубины: бюджет сэмплеров
+    /// фрагментной стадии 16/16, comparison-сэмплер не влезает). Входы:
+    /// index, world, n. Атлас — bgl_geometry_sg b24 (SG_POINT_SHADOW_DECLS).
+    PointShadowAtten,
 
     // ── Хелперы движка (SG13e): вызовы готовых функций common.wgsl ──
     /// Мировая позиция пикселя по экранному uv и глубине — world_pos()
@@ -2821,7 +2901,15 @@ impl ShaderGraph {
         let mut g = Self::new_surface(name);
         g.nodes = vec![
             SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput),
-            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
+            SgNode::new(
+                2,
+                [20.0, 40.0],
+                SgNodeKind::SampleTexture {
+                    mip: Default::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             SgNode::new(3, [190.0, 100.0], SgNodeKind::Multiply),
             SgNode::new(
                 4,
@@ -2865,21 +2953,22 @@ impl ShaderGraph {
             default: SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            }];
+        }];
         g
     }
 
     /// Пресет «Custom Lighting» (аналог Unity Shader Graph Custom Lighting,
     /// Cyanilux Simple Lambert): освещение считается прямо в графе из нод
     /// кадра — ламберт от солнца × тень атласа + ambient + цикл точечных
-    /// огней (затухание по dist²/r²), итог × albedo идёт в emissive. Режим 2
+    /// огней (затухание по dist²/r² × спот-конус × тень точечного из атласа
+    /// граней 38d), итог × albedo идёт в emissive. Режим 2
     /// гасит движковый свет, чтобы не суммировался с кастомным. Калибровка
     /// ×0.35 — та же, что у demo_toon (SG12): радианс без /π при ярком
     /// ambient уезжает в белый.
@@ -2887,7 +2976,15 @@ impl ShaderGraph {
         let mut g = Self::new_surface(name);
         g.nodes = vec![
             SgNode::new(1, [2260.0, 160.0], SgNodeKind::SurfaceOutput),
-            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
+            SgNode::new(
+                2,
+                [20.0, 40.0],
+                SgNodeKind::SampleTexture {
+                    mip: Default::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             SgNode::new(
                 3,
                 [20.0, 160.0],
@@ -2951,6 +3048,20 @@ impl ShaderGraph {
             // Дубль Normal для тела цикла: ноды тела не делятся с внешним
             // графом (LoopBodyLeak, SG12) — как в demo_toon.
             SgNode::new(37, [1430.0, 840.0], SgNodeKind::Normal),
+            // Спот-конус и тень точечного в теле цикла (паритет с deferred:
+            // spot_factor + атлас граней 38d).
+            SgNode::new(38, [1740.0, 1360.0], SgNodeKind::SpotAtten),
+            SgNode::new(39, [1740.0, 1500.0], SgNodeKind::PointShadowAtten),
+            SgNode::new(40, [2080.0, 1240.0], SgNodeKind::Multiply),
+            SgNode::new(41, [2220.0, 1100.0], SgNodeKind::Multiply),
+            // Шероховатость — параметром наружу (оверрайдится в .gmat/.gsm).
+            SgNode::new(
+                42,
+                [1997.8025, 103.234116],
+                SgNodeKind::ParamScalar {
+                    name: "roughness".into(),
+                },
+            ),
         ];
         g.edges = vec![
             // Albedo: текстура × Tint (vec3) — и в GBuffer, и в кастомный свет.
@@ -3161,8 +3272,64 @@ impl ShaderGraph {
                 to_node: 31,
                 to_port: 1,
             },
+            // Спот-конус и тень точечного: index от цикла, L от Normalize,
+            // world/n — дубли тела (LoopBodyLeak).
+            SgEdge {
+                from_node: 18,
+                from_port: 1,
+                to_node: 38,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 23,
+                from_port: 0,
+                to_node: 38,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 18,
+                from_port: 1,
+                to_node: 39,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 21,
+                from_port: 0,
+                to_node: 39,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 37,
+                from_port: 0,
+                to_node: 39,
+                to_port: 2,
+            },
             SgEdge {
                 from_node: 31,
+                from_port: 0,
+                to_node: 40,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 38,
+                from_port: 0,
+                to_node: 40,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 40,
+                from_port: 0,
+                to_node: 41,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 39,
+                from_port: 0,
+                to_node: 41,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 41,
                 from_port: 0,
                 to_node: 32,
                 to_port: 0,
@@ -3216,23 +3383,45 @@ impl ShaderGraph {
                 to_node: 1,
                 to_port: 3,
             },
+            // Шероховатость параметром → выход roughness.
+            SgEdge {
+                from_node: 42,
+                from_port: 0,
+                to_node: 1,
+                to_port: 1,
+            },
         ];
         g.nodes[0]
             .defaults
             .insert("custom_lighting".into(), "2.0".into());
-        g.params = vec![SgParam {
-            name: "Tint".into(),
-            default: SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
-            is_static: false,
-            range: None,
-        exposed: true,
-            options: None,
-            desc: None,
-            sampler: None,
-            
-            count: None,
-            array_defaults: Vec::new(),
-            }];
+        g.params = vec![
+            SgParam {
+                name: "Tint".into(),
+                default: SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
+                is_static: false,
+                range: None,
+                exposed: true,
+                options: None,
+                desc: None,
+                sampler: None,
+
+                count: None,
+                array_defaults: Vec::new(),
+            },
+            SgParam {
+                name: "roughness".into(),
+                default: SgParamValue::Scalar(0.9),
+                is_static: false,
+                range: Some([0.0, 1.0]),
+                exposed: true,
+                options: None,
+                desc: None,
+                sampler: None,
+
+                count: None,
+                array_defaults: Vec::new(),
+            },
+        ];
         g
     }
 
@@ -3282,7 +3471,13 @@ impl ShaderGraph {
     /// Идемпотентно: после миграции `out_ty` вычищен и не пишется.
     fn migrate_custom_expr(&mut self) {
         for n in &mut self.nodes {
-            if let SgNodeKind::CustomExpr { code, inputs: _, outputs, out_ty } = &mut n.kind {
+            if let SgNodeKind::CustomExpr {
+                code,
+                inputs: _,
+                outputs,
+                out_ty,
+            } = &mut n.kind
+            {
                 if outputs.is_empty() && !out_ty.is_empty() {
                     *code = format!("let {{out}} = ({code});");
                     outputs.push(SgFnPin {

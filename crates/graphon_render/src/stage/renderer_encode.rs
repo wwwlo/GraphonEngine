@@ -300,8 +300,22 @@ impl Renderer {
         ];
         self.resources.graph_draws.clear();
         self.resources.glass_graph_draws.clear();
+        self.resources.planar_glass_draws.clear();
         self.resources.forward_graph_draws.clear();
         self.resources.shadow_graph_draws.clear();
+        // Э6 (стекло в зеркале): бакеты пересортированы под зеркальную
+        // камеру — тот же список glass-бакетов, ключ — дистанция² первого
+        // инстанса чанка от позиции зеркальной камеры (blend в отражении).
+        let planar_cam = snapshot.planar.enabled.then(|| {
+            let size = self.resources.planar_size;
+            super::frame_data::mirror_camera(
+                &snapshot.camera,
+                snapshot.planar.normal,
+                snapshot.planar.offset,
+                size.0 as f32 / size.1 as f32,
+                true,
+            )
+        });
         let mut slot = 0usize;
         // Бакет эмитится ЧАНКАМИ по GRAPH_SLOT_ENTRIES инстансов: слот региона
         // вмещает 256 записей, и прежний .min(256) молча отрезал хвост бакета
@@ -309,11 +323,15 @@ impl Renderer {
         // только первые 256 — трава «то появлялась то пропадала» при облёте,
         // когда раскладка по уровнях менялась). Чанки того бакета шарят
         // вариант/диапазоны/страницу параметров.
-        for (opaque_list, (draws, list)) in [true, false, false].into_iter().zip([
-            (&mut self.resources.graph_draws, &buckets),
-            (&mut self.resources.glass_graph_draws, &glass_buckets),
-            (&mut self.resources.forward_graph_draws, &fwd_buckets),
-        ]) {
+        for (li, (_opaque_flag, (draws, list))) in [true, false, false]
+            .into_iter()
+            .zip([
+                (&mut self.resources.graph_draws, &buckets),
+                (&mut self.resources.glass_graph_draws, &glass_buckets),
+                (&mut self.resources.forward_graph_draws, &fwd_buckets),
+            ])
+            .enumerate()
+        {
             for (vi, mesh, section, key, lod, indices) in list.iter() {
                 let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
                 let base_range = |level: usize| {
@@ -326,7 +344,6 @@ impl Renderer {
                 };
                 // Прозрачные (forward) v2 рисуют тесселированные буферы —
                 // диапазоны тессельные у обоих списков (glass биндит их сам).
-                let _ = opaque_list;
                 let (first_index, index_count) = match (tess_n2.get(mesh).copied(), *lod) {
                     (Some(n2), 0) => {
                         let (f, c) = if *section == resources::WHOLE_MESH_SECTION {
@@ -372,7 +389,7 @@ impl Renderer {
                                 .length_squared()
                         })
                         .unwrap_or(0.0);
-                    draws.push(resources::GraphDraw {
+                    let gd = resources::GraphDraw {
                         variant: *vi,
                         mesh: *mesh,
                         byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
@@ -382,7 +399,27 @@ impl Renderer {
                         index_count,
                         lod: *lod,
                         depth,
-                    });
+                    };
+                    draws.push(gd);
+                    // Э6: glass-бакеты (li == 1) дублируются в зеркальный
+                    // список с ключом от зеркальной камеры.
+                    if li == 1 {
+                        if let Some(cam) = &planar_cam {
+                            let mirror_depth = indices
+                                .first()
+                                .and_then(|&i| snapshot.instances.get(i as usize))
+                                .map(|inst| {
+                                    (inst.model.w_axis.truncate() - cam.position).length_squared()
+                                })
+                                .unwrap_or(0.0);
+                            self.resources
+                                .planar_glass_draws
+                                .push(resources::GraphDraw {
+                                    depth: mirror_depth,
+                                    ..gd
+                                });
+                        }
+                    }
                     if let Some(src) = page_src {
                         pages[slot * page_floats..slot * page_floats + page_floats]
                             .copy_from_slice(src);
@@ -396,6 +433,7 @@ impl Renderer {
         // Непрозрачные/forward списки не сортируем здесь — порядок у них
         // свой (gbuffer opaque front-to-back кулисой, см. draw_list.rs).
         crate::draw_list::sort_transparent_glass(&mut self.resources.glass_graph_draws);
+        crate::draw_list::sort_transparent_glass(&mut self.resources.planar_glass_draws);
         // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
         // вариантов с forward-бакетами этого кадра (compile_surface_variant
         // их не собирает). Строго после построения списков: forward_graph_

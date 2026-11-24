@@ -964,6 +964,38 @@ roundtrip `sg12_v2_nested_loop_roundtrip`. Новая валидация loop-ou
 (`out` предка во вложенном теле). Тесты: `nested_loop_*` (кодоген,
 утечки, гист, post/compute), .gsf-паттерн не запрещён.
 
+## Этап SG12-v3 — споты и тени точечных в кастомном освещении — готов
+
+Паритет Custom Lighting с deferred-путём (2026-11-24): раньше цикл по
+огням в графе считал прожекторы безконусными точечными, а тени точечных
+были недоступны (только солнечный атлас).
+
+- `point-light-by-index` +3 выхода: `dir` (ось конуса dir_kind.xyz),
+  `spot` (0/1), `cone` (vec2 косинусов) — полный проброс dir_kind/cone;
+- нода `spot-atten` (index, l) — обёртка `spot_factor` (биндингов не
+  нужно: `point_lights` уже в bgl_frame b1);
+- нода `point-shadow-atten` (index, world, n) — хелпер `sg_point_shadow`
+  (зеркало `point_shadow_factor`): атлас граней 38d на **b24
+  bgl_geometry_sg** (инжект `SG_POINT_SHADOW_DECLS` по образцу
+  SG_SHADOW_DECLS, rebind на группу 2 для forward); сравнение глубины
+  РУЧНОЕ через material_sampler — бюджет сэмплеров фрагментной стадии
+  16/16 не пускает comparison-сэмплер; теневой лейаут
+  (bgl_shadow_sg_geom) b24 фильтрует (feedback);
+- импортёр: lex — `point_lights[idx]` без поля → `pl_ref(E)`, поля
+  `dir_kind`/`cone` → pl_dir/pl_kind/pl_cone; матчеры `spot_factor`/
+  `sg_point_shadow`; strip_template — все 16 подмножеств инжектов
+  (SHADOW × POINT_SHADOW × ENV × PLANAR) циклом вместо перечисления;
+- пресет `new_custom_lighting`: в теле цикла × spot-atten ×
+  point-shadow-atten; голден surface_custom_lighting переблесшён;
+  демо-ассет custom_lambert.gsg регенерирован (uid сохранён, чужой
+  roughness-параметр смержен);
+- смок custom_lighting_smoke: сцена + спот (циан, конус вниз) + синий
+  спот (конус вверх в никуда) + теневой жёлтый с окклюдером; проверки
+  кадра B — конус светит мишень (циан), конус гейтит (синий ≈ 0), тень
+  точечного гасит мишень за окклюдером (красный < 300 px). Конвенция
+  оси спота — to-light (как sun_dir): pitch +90 светит вниз.
+
+
 ## Этап 27 — сохранение настроек редактора — готов
 
 Реализовано (2026-09-30, uncommitted). `editor_settings.rs` (15e: избранное

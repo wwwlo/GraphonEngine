@@ -58,8 +58,14 @@ pub(crate) fn tex_sample(
 ) -> String {
     match mip {
         SgMipMode::Standard => format!("textureSample({tex}, {smp}, {uv}, {layer})"),
-        SgMipMode::Lod => format!("textureSampleLevel({tex}, {smp}, {uv}, {layer}, {})", extra[0]),
-        SgMipMode::Bias => format!("textureSampleBias({tex}, {smp}, {uv}, {layer}, {})", extra[0]),
+        SgMipMode::Lod => format!(
+            "textureSampleLevel({tex}, {smp}, {uv}, {layer}, {})",
+            extra[0]
+        ),
+        SgMipMode::Bias => format!(
+            "textureSampleBias({tex}, {smp}, {uv}, {layer}, {})",
+            extra[0]
+        ),
         SgMipMode::Gradient => format!(
             "textureSampleGrad({tex}, {smp}, {uv}, {layer}, {}, {})",
             extra[0], extra[1]
@@ -260,7 +266,8 @@ impl SgNodeKind {
             SgNodeKind::ConstantTexture { .. } => "Текстура (путь)",
             SgNodeKind::BakedTexture { .. } => "Текстура (слой)",
             SgNodeKind::SampleCubemap { .. } => "Окружение (equirect)",
-            SgNodeKind::BakedCubemap { .. } => "Окружение (слой)",            SgNodeKind::SampleNormal { .. } => "Нормал-карта",
+            SgNodeKind::BakedCubemap { .. } => "Окружение (слой)",
+            SgNodeKind::SampleNormal { .. } => "Нормал-карта",
             SgNodeKind::TriplanarTexture { .. } => "Трипланар",
             SgNodeKind::TriplanarBaked { .. } => "Трипланар (слой)",
             SgNodeKind::SamplerState { .. } => "Сэмплер (состояние)",
@@ -389,7 +396,10 @@ impl SgNodeKind {
             SgNodeKind::Checkerboard => "Шахматка",
             SgNodeKind::StaticSwitch { .. } => "Статический переключатель",
             SgNodeKind::EnumSwitch { name, cases } => {
-                return Cow::Owned(format!("Переключатель «{name}» ({} вариантов)", cases.len()));
+                return Cow::Owned(format!(
+                    "Переключатель «{name}» ({} вариантов)",
+                    cases.len()
+                ));
             }
             SgNodeKind::SunDirection => "Направление солнца",
             SgNodeKind::SunColor => "Цвет солнца",
@@ -399,6 +409,8 @@ impl SgNodeKind {
             SgNodeKind::NumPointLights => "Число точечных огней",
             SgNodeKind::PointLightByIndex => "Точечный огонь",
             SgNodeKind::ShadowAtten => "Тень (атлас)",
+            SgNodeKind::SpotAtten => "Спот-затухание",
+            SgNodeKind::PointShadowAtten => "Тень точечного (атлас)",
             SgNodeKind::WorldFromDepth => "Мир из глубины",
             SgNodeKind::ViewFromDepth => "View из глубины",
             SgNodeKind::ProjectToUv => "Точка → UV",
@@ -512,14 +524,17 @@ impl SgNodeKind {
             SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
             // Планарное отражение (Этап 5; доработка Этап 9 — вход «Смещение»
             // для искажения волнами): проекция мировой позиции пикселя
-            // зеркальным VP (плоскость y = planar_plane_y узла «Мир») и
+            // зеркальным VP (плоскость normal·p = offset узла «Мир»,
+            // дефолт — горизонтальная вода) и
             // выборка зеркального кадра. Пасс planar_reflection выключен
             // или uv за пределами [0,1] — чёрный, вес 0. Surface и glass.
             SgNodeKind::PlanarReflection => {
                 "Планарное отражение воды: выборка зеркального кадра в точке \
                  поверхности; вход «Смещение» искажает uv (подай wave-normal.xy \
-                 × силу). Вес 1 — отражение валидно, 0 — фолбэк (пасс выкл или \
-                 uv вне кадра). Требует включённого пасса planar (флаг «Мир»)."
+                 × силу), вход «Шероховатость» размывает отражение по мип-цепочке \
+                 зеркала (0 — чёткое). Вес 1 — отражение валидно, 0 — фолбэк \
+                 (пасс выкл или uv вне кадра). Требует включённого пасса planar \
+                 (флаг «Мир»)."
             }
             SgNodeKind::ScreenProbe { .. } => {
                 "Проба экрана со своей нормалью (волны): марш по глубине до попадания; \
@@ -587,7 +602,9 @@ impl SgNodeKind {
                 "Усиливает или ослабляет нормал-карту (с renormalize)."
             }
             SgNodeKind::NormalFromHeight { .. } => "Нормаль из карты высот по соседним сэмплам.",
-            SgNodeKind::NormalBlend => "Смешивает две нормали: base — нижний слой, detail — верхний.",
+            SgNodeKind::NormalBlend => {
+                "Смешивает две нормали: base — нижний слой, detail — верхний."
+            }
             // ── Цвет ──
             SgNodeKind::BlendColor { .. } => {
                 "Смешивает два цвета по режиму (обычный, умножение, экран…); альфа — от base."
@@ -602,7 +619,9 @@ impl SgNodeKind {
             // ── Процедуры ──
             SgNodeKind::Ellipse => "Маска эллипса по UV с антиалиасингом fwidth.",
             SgNodeKind::RoundedRect => "Маска прямоугольника со скруглёнными углами (SDF).",
-            SgNodeKind::Polygon { .. } => "Маска правильного N-угольника (SDF); roundness скругляет углы.",
+            SgNodeKind::Polygon { .. } => {
+                "Маска правильного N-угольника (SDF); roundness скругляет углы."
+            }
             SgNodeKind::Checkerboard { .. } => "Шахматка по UV: период по частоте, цвета A/B.",
             // ── Математика ──
             SgNodeKind::Add => "Складывает входы по компонентам.",
@@ -667,7 +686,9 @@ impl SgNodeKind {
             SgNodeKind::Grade => "Грейд-коррекция цвета: яркость/контраст/насыщенность (пост).",
             SgNodeKind::Vignette => "Виньетка: затемнение краёв кадра (пост).",
             // ── Логика ──
-            SgNodeKind::Compare { .. } => "Сравнение двух значений по выбранному режиму (>, <, =…).",
+            SgNodeKind::Compare { .. } => {
+                "Сравнение двух значений по выбранному режиму (>, <, =…)."
+            }
             SgNodeKind::Select => "Выбирает A или B по булеву условию.",
             SgNodeKind::And => "Логическое И: true, только если оба true.",
             SgNodeKind::Or => "Логическое ИЛИ: true, если хотя бы один true.",
@@ -687,7 +708,9 @@ impl SgNodeKind {
             SgNodeKind::Dpdy => "Производная значения по y экрана.",
             SgNodeKind::Fwidth => "Скорость изменения значения на экране: |dpdx| + |dpdy|.",
             SgNodeKind::Luminance => "Яркость цвета (BT.709-luma).",
-            SgNodeKind::TangentNormalToWorld => "Переводит нормаль из тангентного пространства в мировое.",
+            SgNodeKind::TangentNormalToWorld => {
+                "Переводит нормаль из тангентного пространства в мировое."
+            }
             // ── Константы ──
             SgNodeKind::ConstantScalar { .. } => "Числовая константа графа.",
             SgNodeKind::ConstantColor { .. } => "Цветовая константа графа.",
@@ -705,6 +728,12 @@ impl SgNodeKind {
                 "Параметры точечного огня по индексу — для циклов по огням."
             }
             SgNodeKind::ShadowAtten => "Затенение из атласа теней: 0 — в тени, 1 — на свету.",
+            SgNodeKind::SpotAtten => {
+                "Угловое затухание прожектора по индексу огня: 1 внутри конуса, 0 снаружи; у точечного огня всегда 1."
+            }
+            SgNodeKind::PointShadowAtten => {
+                "Затенение точечного огня из атласа граней (38d): 0 — в тени, 1 — на свету; у огня без тени всегда 1."
+            }
             // ── Циклы ──
             SgNodeKind::Loop { .. } => {
                 "Цикл со свёрткой: N итераций, каналы-аккумуляторы, break по cont."
@@ -725,7 +754,9 @@ impl SgNodeKind {
             SgNodeKind::TextureLevels => "Число уровней пирамиды глубин.",
             SgNodeKind::ChainLoad => "Вход цепочки стека compute-графов (textureLoad chain_in).",
             // ── Выходы и служебные спавнимые ──
-            SgNodeKind::SurfaceOutput => "Мастер-стек поверхностного шейдера: итоговые свойства поверхности.",
+            SgNodeKind::SurfaceOutput => {
+                "Мастер-стек поверхностного шейдера: итоговые свойства поверхности."
+            }
             SgNodeKind::GlassOutput => "Мастер-стек графа стекла.",
             SgNodeKind::PostOutput => "Мастер-стек пост-графа.",
             SgNodeKind::SkyOutput => "Мастер-стек графа неба.",
@@ -734,12 +765,18 @@ impl SgNodeKind {
             SgNodeKind::FreeOutput { .. } => "Выход свободного графа (импорт .wgsl).",
             SgNodeKind::FreeVertexOutput => "Выход вершинной стадии свободного графа.",
             SgNodeKind::Discard => "Отбрасывает пиксель (alpha-клип по условию).",
-            SgNodeKind::FunctionInput { .. } => "Вход функции .gsf: пин вызова со значением по умолчанию.",
+            SgNodeKind::FunctionInput { .. } => {
+                "Вход функции .gsf: пин вызова со значением по умолчанию."
+            }
             SgNodeKind::FunctionOutput { .. } => {
                 "Выход функции .gsf: значение, которое вернёт «Вызов функции»."
             }
-            SgNodeKind::CustomExpr { .. } => "Кастомный WGSL-фрагмент: let-присваивания становятся выходами.",
-            SgNodeKind::StickyNote { .. } => "Заметка-стикер: текстовое поле для аннотирования графа.",
+            SgNodeKind::CustomExpr { .. } => {
+                "Кастомный WGSL-фрагмент: let-присваивания становятся выходами."
+            }
+            SgNodeKind::StickyNote { .. } => {
+                "Заметка-стикер: текстовое поле для аннотирования графа."
+            }
             // Динамические (имя в title) и неспавнимые из палитры — без описания.
             _ => return None,
         })
@@ -1062,7 +1099,8 @@ impl SgNodeKind {
                     // Уходит в textureSample дословно (i32-выражение, SG19).
                     SgPortVal {
                         name: "layer".into(),
-                        ty: SgType::Scalar,                        default: "i32(object.info.w + 0.5)".into(),
+                        ty: SgType::Scalar,
+                        default: "i32(object.info.w + 0.5)".into(),
                     },
                     sampler_port_val(),
                 ];
@@ -1184,11 +1222,21 @@ impl SgNodeKind {
             // Планарное отражение (Этап 9 доработки): смещение uv —
             // искажение волнами (по образцу one-tap SceneColor: wave-normal.xy
             // × сила). Неподключён — нет искажения (старые графы валидны).
-            SgNodeKind::PlanarReflection => &[SgPort {
-                name: "offset",
-                ty: SgType::Vec2,
-                default: "vec2f(0.0)",
-            }],
+            // Э5: шероховатость — LOD-выборка мип-цепочки зеркала
+            // (размытие волн по гладкости); неподключён — LOD 0, строка
+            // бит-в-бит прежней эмиссии.
+            SgNodeKind::PlanarReflection => &[
+                SgPort {
+                    name: "offset",
+                    ty: SgType::Vec2,
+                    default: "vec2f(0.0)",
+                },
+                SgPort {
+                    name: "roughness",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+            ],
             // TextureDimensions — без входов (размер scene_color).
             // Compute (SG15b): пиксельные входы — f32-vec2, конверсия vec2i
             // внутри ноды; дефолт — пиксель вызова (валиден в cs_main).
@@ -1666,9 +1714,9 @@ impl SgNodeKind {
                     default: "1.0",
                 },
             ],
-            SgNodeKind::SawtoothWave
-            | SgNodeKind::SquareWave
-            | SgNodeKind::TriangleWave => SCALAR_IN,
+            SgNodeKind::SawtoothWave | SgNodeKind::SquareWave | SgNodeKind::TriangleWave => {
+                SCALAR_IN
+            }
             SgNodeKind::ParallaxOffset => &[
                 SgPort {
                     name: "uv",
@@ -1924,6 +1972,35 @@ impl SgNodeKind {
                 ty: SgType::Vec3,
                 default: "in.world",
             }],
+            SgNodeKind::SpotAtten => &[
+                SgPort {
+                    name: "index",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "l",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0)",
+                },
+            ],
+            SgNodeKind::PointShadowAtten => &[
+                SgPort {
+                    name: "index",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "world",
+                    ty: SgType::Vec3,
+                    default: "in.world",
+                },
+                SgPort {
+                    name: "n",
+                    ty: SgType::Vec3,
+                    default: "in.normal",
+                },
+            ],
             SgNodeKind::WorldFromDepth | SgNodeKind::ViewFromDepth => &[
                 SgPort {
                     name: "uv",
@@ -2232,7 +2309,9 @@ impl SgNodeKind {
             // неизвестный строкой тип даёт скаляр-порт — комбо редактора
             // знает набор. Фолбэк на legacy out_ty — для ненормализованных
             // данных (нормальная загрузка мигрирует в outputs).
-            SgNodeKind::CustomExpr { outputs, out_ty, .. } => {
+            SgNodeKind::CustomExpr {
+                outputs, out_ty, ..
+            } => {
                 if outputs.is_empty() && !out_ty.is_empty() {
                     vec![sg_type_of_wgsl(out_ty)]
                 } else {
@@ -2393,7 +2472,10 @@ impl SgNodeKind {
             | SgNodeKind::AmbientGround
             | SgNodeKind::CameraPos
             | SgNodeKind::SkyDir => &[SgType::Vec3],
-            SgNodeKind::NumPointLights | SgNodeKind::ShadowAtten => &[SgType::Scalar],
+            SgNodeKind::NumPointLights
+            | SgNodeKind::ShadowAtten
+            | SgNodeKind::SpotAtten
+            | SgNodeKind::PointShadowAtten => &[SgType::Scalar],
             // Хелперы движка (SG13e): типы зафиксированы сигнатурами
             // функций common.wgsl.
             SgNodeKind::WorldFromDepth
@@ -2419,7 +2501,14 @@ impl SgNodeKind {
             | SgNodeKind::All => &[SgType::Bool],
             // (out — полиморфный, реальный тип в Codegen::out_type; SG25:
             // порты цикла — динамические, в outputs() выше).
-            SgNodeKind::PointLightByIndex => &[SgType::Vec3, SgType::Scalar, SgType::Vec3],
+            SgNodeKind::PointLightByIndex => &[
+                SgType::Vec3,
+                SgType::Scalar,
+                SgType::Vec3,
+                SgType::Vec3,
+                SgType::Scalar,
+                SgType::Vec2,
+            ],
             SgNodeKind::ParamScalar { .. } => &[SgType::Scalar],
             // Глобальный параметр (42e): скаляр из Frame uniform.
             SgNodeKind::ParamGlobal { .. } => &[SgType::Scalar],
@@ -2510,6 +2599,8 @@ impl SgNodeKind {
                 | SgNodeKind::NumPointLights
                 | SgNodeKind::PointLightByIndex
                 | SgNodeKind::ShadowAtten
+                | SgNodeKind::SpotAtten
+                | SgNodeKind::PointShadowAtten
                 | SgNodeKind::TangentNormalToWorld
                 | SgNodeKind::Dpdx
                 | SgNodeKind::Dpdy
@@ -2694,7 +2785,7 @@ impl SgNodeKind {
                 | SgNodeKind::ScreenPosition
                 | SgNodeKind::ViewDirection
                 | SgNodeKind::BitangentWorld
-        )
+            )
     }
 
     /// Текстура-объект и её сэмпл (волна «Texture2D-пины»): значение
@@ -2873,9 +2964,9 @@ impl SgNodeKind {
                     // Object: объектная нормал-карта → мировая через normal_mat
                     // инстанса (objects.wgsl; object во фрагменте есть у всех
                     // surface-шаблонов).
-                    SgNormalSpace::Object => format!(
-                        "normalize((object.normal_mat * vec4f({unpacked}, 0.0)).xyz)"
-                    ),
+                    SgNormalSpace::Object => {
+                        format!("normalize((object.normal_mat * vec4f({unpacked}, 0.0)).xyz)")
+                    }
                 };
                 match out {
                     0 => normal,
@@ -2896,7 +2987,14 @@ impl SgNodeKind {
                 } else {
                     ins[2].clone()
                 };
-                let sample = tex_sample("material_tex", &smp, &ins[0], &ins[1], self.mip_mode(), &ins[3..]);
+                let sample = tex_sample(
+                    "material_tex",
+                    &smp,
+                    &ins[0],
+                    &ins[1],
+                    self.mip_mode(),
+                    &ins[3..],
+                );
                 tex_out(&sample, out)
             }
             SgNodeKind::MaterialLayer => "i32(object.info.w + 0.5)".to_string(),
@@ -3005,9 +3103,7 @@ impl SgNodeKind {
                 let hr = tap("1.0", "0.0");
                 let hd = tap("0.0", "-1.0");
                 let hu = tap("0.0", "1.0");
-                format!(
-                    "normalize(vec3f((({hl}) - ({hr})) * {k}, (({hd}) - ({hu})) * {k}, 1.0))"
-                )
+                format!("normalize(vec3f((({hl}) - ({hr})) * {k}, (({hd}) - ({hu})) * {k}, 1.0))")
             }
             SgNodeKind::SceneColor => format!(
                 "textureSampleLevel(scene_color, linear_sampler, {}, 0.0).rgb",
@@ -3143,7 +3239,18 @@ impl SgNodeKind {
             // ушёл бы в минус на кадрах ≥ tiles.x); invert — ряды сверху.
             SgNodeKind::Flipbook => format!(
                 "(({} + vec2f({} - {}.x * floor({} / {}.x), select(floor({} / {}.x), {}.y - 1.0 - floor({} / {}.x), {}))) / {})",
-                ins[0], ins[2], ins[1], ins[2], ins[1], ins[2], ins[1], ins[1], ins[2], ins[1], ins[3], ins[1]
+                ins[0],
+                ins[2],
+                ins[1],
+                ins[2],
+                ins[1],
+                ins[2],
+                ins[1],
+                ins[1],
+                ins[2],
+                ins[1],
+                ins[3],
+                ins[1]
             ),
             // Прочие (SG26c). IsInfinite: x·0 ≠ 0 ловит и NaN — поэтому
             // дополнительно x = x; ноль сплатится до доминанты (сравнения
@@ -3166,7 +3273,11 @@ impl SgNodeKind {
             ),
             SgNodeKind::SawtoothWave => format!("fract({})", ins[0]),
             SgNodeKind::SquareWave => {
-                format!("step(fract({}), {})", ins[0], splat("0.5", SgType::Scalar, dom))
+                format!(
+                    "step(fract({}), {})",
+                    ins[0],
+                    splat("0.5", SgType::Scalar, dom)
+                )
             }
             SgNodeKind::TriangleWave => format!("abs(2.0 * fract({}) - 1.0)", ins[0]),
             SgNodeKind::ParallaxOffset => {
@@ -3229,10 +3340,9 @@ impl SgNodeKind {
                 "mix(vec3f(dot({}, vec3f(0.2126, 0.7152, 0.0722))), {}, {})",
                 ins[0], ins[0], ins[1]
             ),
-            SgNodeKind::InvertColors => format!(
-                "mix({}, (vec4f(1.0) - {}), {})",
-                ins[0], ins[0], ins[1]
-            ),
+            SgNodeKind::InvertColors => {
+                format!("mix({}, (vec4f(1.0) - {}), {})", ins[0], ins[0], ins[1])
+            }
             // Маска цвета: расстояние Чебышёва по каналам; smoothstep с
             // edge0 < edge1 (WGSL не определяет обратный порядок), край —
             // fuzziness с клампом снизу.
@@ -3274,9 +3384,8 @@ impl SgNodeKind {
                     ins[3], ins[1], ins[2]
                 );
                 let q = format!("(abs({p}) - (vec2f({}, {}) * 0.5 - {r}))", ins[1], ins[2]);
-                let d = format!(
-                    "(length(max({q}, vec2f(0.0))) + min(max({q}.x, {q}.y), 0.0) - {r})"
-                );
+                let d =
+                    format!("(length(max({q}, vec2f(0.0))) + min(max({q}.x, {q}.y), 0.0) - {r})");
                 let aa = format!("max(fwidth({d}), 1e-5)");
                 format!("(1.0 - smoothstep(-{aa}, {aa}, {d}))")
             }
@@ -3426,12 +3535,26 @@ impl SgNodeKind {
             SgNodeKind::CameraAspect => "frame.misc.z".into(),
             SgNodeKind::NumPointLights => "frame.params.w".into(),
             SgNodeKind::ShadowAtten => format!("sg_custom_shadow({})", ins[0]),
+            SgNodeKind::SpotAtten => {
+                let idx = format!("u32(max({}, 0.0))", ins[0]);
+                format!("spot_factor(point_lights[{idx}], {})", ins[1])
+            }
+            SgNodeKind::PointShadowAtten => {
+                let idx = format!("u32(max({}, 0.0))", ins[0]);
+                format!(
+                    "sg_point_shadow({}, {}, point_lights[{idx}], material_sampler)",
+                    ins[1], ins[2]
+                )
+            }
             SgNodeKind::PointLightByIndex => {
                 let idx = format!("u32(max({}, 0.0))", ins[0]);
                 match out {
                     0 => format!("point_lights[{idx}].pos_radius.xyz"),
                     1 => format!("point_lights[{idx}].pos_radius.w"),
-                    _ => format!("point_lights[{idx}].color.rgb"),
+                    2 => format!("point_lights[{idx}].color.rgb"),
+                    3 => format!("point_lights[{idx}].dir_kind.xyz"),
+                    4 => format!("point_lights[{idx}].dir_kind.w"),
+                    _ => format!("point_lights[{idx}].cone.xy"),
                 }
             }
             _ => return None,
@@ -3479,10 +3602,7 @@ pub type NodeMaker = fn() -> SgNodeKind;
 pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
     // Компоновка: точка перенаправления (Reroute в Blender) — разводит
     // провода, кодогену почти прозрачна (один let pass-through).
-    (
-        "Компоновка",
-        &[|| SgNodeKind::Reroute],
-    ),
+    ("Компоновка", &[|| SgNodeKind::Reroute]),
     (
         "Входы",
         &[
@@ -3497,9 +3617,13 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ObjectMetalness,
             || SgNodeKind::ObjectEmissive,
             // Глобальный параметр (42e): слово Frame uniform, все классы.
-            || SgNodeKind::ParamGlobal { name: String::new() },
+            || SgNodeKind::ParamGlobal {
+                name: String::new(),
+            },
             // Элемент массива (42f): имя выбирается в «Детали».
-            || SgNodeKind::ParamArray { name: String::new() },
+            || SgNodeKind::ParamArray {
+                name: String::new(),
+            },
             // Vertex-стадия (SG18b): входы vs-функции, только surface
             // (фильтр в pick).
             || SgNodeKind::VertexPosition,
@@ -3534,10 +3658,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             },
             // Градиент (SG26d): функция от t — рядом с Time/Uv.
             || SgNodeKind::Gradient {
-                keys: vec![
-                    [0.0, 0.0, 0.0, 1.0, 0.0],
-                    [1.0, 1.0, 1.0, 1.0, 1.0],
-                ],
+                keys: vec![[0.0, 0.0, 0.0, 1.0, 0.0], [1.0, 1.0, 1.0, 1.0, 1.0]],
             },
         ],
     ),
@@ -3789,6 +3910,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::NumPointLights,
             || SgNodeKind::PointLightByIndex,
             || SgNodeKind::ShadowAtten,
+            || SgNodeKind::SpotAtten,
+            || SgNodeKind::PointShadowAtten,
         ],
     ),
     // Свёртка по умолчанию — сумма (типовой цикл по огням).

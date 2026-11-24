@@ -92,6 +92,10 @@ nodes:
   - 340.0
   kind: multiply
 edges:
+- from_node: 13
+  from_port: 0
+  to_node: 1
+  to_port: 3
 - from_node: 3
   from_port: 0
   to_node: 5
@@ -104,14 +108,6 @@ edges:
   from_port: 0
   to_node: 6
   to_port: 0
-- from_node: 6
-  from_port: 0
-  to_node: 14
-  to_port: 0
-- from_node: 15
-  from_port: 0
-  to_node: 14
-  to_port: 1
 - from_node: 14
   from_port: 0
   to_node: 8
@@ -127,14 +123,6 @@ edges:
 - from_node: 10
   from_port: 0
   to_node: 11
-  to_port: 1
-- from_node: 8
-  from_port: 0
-  to_node: 17
-  to_port: 0
-- from_node: 16
-  from_port: 0
-  to_node: 17
   to_port: 1
 - from_node: 17
   from_port: 0
@@ -152,7 +140,19 @@ edges:
   from_port: 0
   to_node: 13
   to_port: 1
-- from_node: 13
+- from_node: 6
   from_port: 0
-  to_node: 1
-  to_port: 3
+  to_node: 14
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 14
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 17
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 17
+  to_port: 1

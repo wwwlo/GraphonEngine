@@ -79,8 +79,12 @@ fn custom_lighting_preset_roundtrip_gsg() {
     let s = g.to_gsg_string().unwrap();
     let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
     assert_eq!(g2.to_gsg_string().unwrap(), s);
-    assert_eq!(g2.params.len(), 1);
+    // Параметры: Tint и шероховатость наружу (оверрайдится в .gmat/.gsm).
+    assert_eq!(g2.params.len(), 2);
     assert_eq!(g2.params[0].name, "Tint");
+    assert_eq!(g2.params[1].name, "roughness");
+    assert_eq!(g2.params[1].default, SgParamValue::Scalar(0.9));
+    assert_eq!(g2.params[1].range, Some([0.0, 1.0]));
     assert_eq!(
         g2.nodes[0]
             .defaults

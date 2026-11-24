@@ -90,6 +90,77 @@ pub const SG_SHADOW_DECLS: &str = concat!(
     "}\n\n",
 );
 
+/// Декларации теней точечных огней (38d в SG): инжектятся в surface-вариант
+/// ТОЛЬКО когда граф использует ноду [`SgNodeKind::PointShadowAtten`].
+/// Атлас граней — bgl_geometry_sg b24 (только у SG-вариантов; лимит
+/// сэмпл-текстур считается по лейауту — см. NB в bgl_frame). Сэмплер НЕ
+/// объявляется: бюджет сэмплеров фрагментной стадии 16/16 (2 legacy +
+/// sg_shadow_sampler + 13 пресетов), comparison-сэмплер не влезает —
+/// сравнение глубины ручное (как sg_custom_shadow), сэмплер приходит
+/// параметром (material_sampler g0b4 — объявлен во всех mesh-шаблонах;
+/// инжект после последнего `#import` попадает ДО его декларации, поэтому
+/// параметр, а не глобал). Логика — зеркало point_shadow_factor
+/// (common.wgsl): normal-offset, выбор грани, кламп тапов в свой тайл,
+/// bias 0.004; 4 тапа крестом через textureSampleLevel + select.
+pub const SG_POINT_SHADOW_DECLS: &str = concat!(
+    "\n// Атлас теней точечных (38d): только для графов с point-shadow-atten.\n",
+    "@group(1) @binding(24) var sg_point_atlas: texture_depth_2d;\n\n",
+    "fn sg_point_shadow(world: vec3f, n: vec3f, pl: PointLight, smp: sampler) -> f32 {\n",
+    "    let tile1 = pl.cone.z;\n",
+    "    if (tile1 < 0.5 || frame.shadows.x < 0.5) {\n",
+    "        return 1.0;\n",
+    "    }\n",
+    "    let base = u32(tile1) - 1u;\n",
+    "    let to_light = pl.pos_radius.xyz;\n",
+    "    let texel_world = pl.pos_radius.w / 512.0;\n",
+    "    let p = world + n * texel_world * 1.5;\n",
+    "    let dp = p - to_light;\n",
+    "    let dist_p = length(dp);\n",
+    "    let dir_p = dp / max(dist_p, 1e-4);\n",
+    "    let a = abs(dir_p);\n",
+    "    var face = 0u;\n",
+    "    if (a.x >= a.y && a.x >= a.z) {\n",
+    "        face = select(1u, 0u, dir_p.x > 0.0);\n",
+    "    } else if (a.y >= a.z) {\n",
+    "        face = select(3u, 2u, dir_p.y > 0.0);\n",
+    "    } else {\n",
+    "        face = select(5u, 4u, dir_p.z > 0.0);\n",
+    "    }\n",
+    "    var s = vec3f(0.0, 0.0, 1.0);\n",
+    "    var u = vec3f(0.0, 1.0, 0.0);\n",
+    "    var fwd = vec3f(1.0, 0.0, 0.0);\n",
+    "    if (face == 1u) {\n",
+    "        s = vec3f(0.0, 0.0, -1.0); fwd = vec3f(-1.0, 0.0, 0.0);\n",
+    "    } else if (face == 2u) {\n",
+    "        s = vec3f(1.0, 0.0, 0.0); u = vec3f(0.0, 0.0, 1.0); fwd = vec3f(0.0, 1.0, 0.0);\n",
+    "    } else if (face == 3u) {\n",
+    "        s = vec3f(-1.0, 0.0, 0.0); u = vec3f(0.0, 0.0, 1.0); fwd = vec3f(0.0, -1.0, 0.0);\n",
+    "    } else if (face == 4u) {\n",
+    "        s = vec3f(-1.0, 0.0, 0.0); fwd = vec3f(0.0, 0.0, 1.0);\n",
+    "    } else if (face == 5u) {\n",
+    "        s = vec3f(1.0, 0.0, 0.0); fwd = vec3f(0.0, 0.0, -1.0);\n",
+    "    }\n",
+    "    let df = max(dot(dir_p, fwd), 1e-4);\n",
+    "    let ndc = vec2f(dot(dir_p, s), dot(dir_p, u)) / df;\n",
+    "    let local = vec2f(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);\n",
+    "    let tile = base + face;\n",
+    "    let origin = vec2f(f32(tile % POINT_ATLAS_TILES), f32(tile / POINT_ATLAS_TILES));\n",
+    "    let atlas_uv = (origin + local) * POINT_ATLAS_STEP;\n",
+    "    let z_ref = dist_p / pl.pos_radius.w - 0.004;\n",
+    "    let t = POINT_ATLAS_STEP / 512.0;\n",
+    "    let uv_origin = vec2f(f32(tile % POINT_ATLAS_TILES), f32(tile / POINT_ATLAS_TILES))\n",
+    "        * POINT_ATLAS_STEP;\n",
+    "    let uv_lo = uv_origin + vec2f(0.5) * t;\n",
+    "    let uv_hi = uv_origin + POINT_ATLAS_STEP - vec2f(0.5) * t;\n",
+    "    var sum = 0.0;\n",
+    "    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(-0.75, 0.0) * t, uv_lo, uv_hi), 0) >= z_ref);\n",
+    "    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(0.75, 0.0) * t, uv_lo, uv_hi), 0) >= z_ref);\n",
+    "    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(0.0, -0.75) * t, uv_lo, uv_hi), 0) >= z_ref);\n",
+    "    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(0.0, 0.75) * t, uv_lo, uv_hi), 0) >= z_ref);\n",
+    "    return clamp(sum * 0.25, 0.0, 1.0);\n",
+    "}\n\n",
+);
+
 /// Декларации equirect-окружения (SG26f): инжектятся в surface-вариант,
 /// когда граф (или .gsf-функция графа) использует ноды SampleCubemap /
 /// BakedCubemap. Массив sg_env_tex биндит geometry-sg группу (g1b8); сэмплер

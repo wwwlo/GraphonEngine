@@ -147,6 +147,11 @@ impl Renderer {
                 "planar_reflect".into(),
                 self.resources.planar_reflect_tex.clone(),
             ),
+            // Тени солнца в зеркале (Э4): мини-атлас — диагностика марша.
+            (
+                "planar_shadow_atlas".into(),
+                self.resources.planar_shadow_atlas.clone(),
+            ),
         ];
         for label in ["light buffer", "velocity", "ssao", "shadow vis", "taa a", "taa b", "gbuffer2", "depth", "depth merged"] {
             if let Some((tex, _, _)) = self.readback_source(label) {
@@ -814,6 +819,14 @@ impl Renderer {
         // и группы; история теневого TAA гасится ключом ниже.
         self.resources
             .ensure_shadow_atlas(device, snapshot.shadows.validated().atlas_size());
+        // Таргет planar-зеркала — доля внутреннего кадра (снапшот «Мира»;
+        // Э2 плана снятия ограничений). Смена доли/ресайз пересоздают
+        // таргет и группы с его вью (ensure_planar_size). Гисторий у
+        // зеркала нет (prev_vp=vp) — пересоздание ничего не гасит.
+        self.resources.ensure_planar_size(
+            device,
+            crate::resources::planar_target_size(internal_size, snapshot.planar.scale),
+        );
         // Режим кодирования нормалей GBuffer1 (настройка редактора; в игре
         // константа): смена пересоздаёт gbuffer1 и gbuffer-семейство
         // пайплайнов, гасит SG-кеши. История TAA/PT валидна — цветовые цепи

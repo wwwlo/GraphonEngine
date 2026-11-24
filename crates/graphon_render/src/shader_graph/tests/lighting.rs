@@ -126,6 +126,61 @@ fn shadow_atten_node_validates() {
     assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
 
+/// Спот-затухание: SpotAtten зовёт spot_factor с индексом огня и L;
+/// выходы dir/spot/cone у PointLightByIndex читают dir_kind/cone.
+#[test]
+fn spot_atten_and_point_light_extra_outputs() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "спот".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::PointLightByIndex),
+            n(2, 0.0, 0.0, SgNodeKind::SpotAtten),
+            n(3, 0.0, 0.0, SgNodeKind::Multiply),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(6, 0.0, 0.0, SgNodeKind::CombineVec3),
+            n(7, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(8, 0.0, 0.0, SgNodeKind::SplitVec3),
+        ],
+        edges: vec![
+            e(5, 0, 1, 0), // index = 1
+            e(1, 0, 2, 1), // l = pos огня (демо-проводка)
+            e(5, 0, 2, 0), // index
+            e(2, 0, 3, 0),
+            e(1, 2, 3, 1), // × color
+            e(3, 0, 4, 3), // emissive
+            e(1, 3, 8, 0), // dir → split3
+            e(8, 0, 6, 0), // dir.x → combine.x
+            e(1, 4, 6, 1), // spot → combine.y
+            e(1, 5, 7, 0), // cone → split2
+            e(7, 0, 6, 2), // cone.x → combine.z
+            e(6, 0, 4, 0), // base_color
+            e(5, 0, 4, 5), // custom_lighting = 1
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("spot_factor(point_lights[u32(max(sg_params.data[32].x, 0.0))]"));
+    assert!(src.contains(".dir_kind.xyz"));
+    assert!(src.contains(".dir_kind.w"));
+    assert!(src.contains(".cone.xy"));
+}
+
 /// Э4 (v2 forward_lit): кодоген surface-графа на forward-шаблонах валиден
 /// (naga) при группе 2 — световой набор shading.wgsl занимает группу 1,
 /// графовые ресурсы (instances/страница параметров) живут на 2. Ловит
@@ -245,6 +300,110 @@ fn forward_shadow_atten_group2_validates() {
     validate_wgsl(&fill).unwrap();
 }
 
+/// Тень точечного (38d): PointShadowAtten зовёт sg_point_shadow с индексом
+/// огня; атлас инжектится на b24 (без нового сэмплера — сравнение ручное
+/// через material_sampler); полный модуль валиден.
+#[test]
+fn point_shadow_atten_node_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "тень-точечного".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::PointShadowAtten),
+            n(2, 0.0, 0.0, SgNodeKind::PointLightByIndex),
+            n(3, 0.0, 0.0, SgNodeKind::Multiply),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+        ],
+        edges: vec![
+            e(5, 0, 1, 0), // index
+            e(5, 0, 2, 0), // index
+            e(1, 0, 3, 0),
+            e(2, 2, 3, 1), // × color
+            e(3, 0, 4, 3), // emissive
+            e(5, 0, 4, 5), // custom_lighting = 1
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("@group(1) @binding(24) var sg_point_atlas: texture_depth_2d"));
+    assert!(src.contains(
+        "sg_point_shadow(in.world, in.normal, point_lights[u32(max(sg_params.data[32].x, 0.0))], material_sampler)"
+    ));
+    // Без ноды — ни атласа, ни хелпера (пер-графовый инжект).
+    let empty = fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();
+    assert!(!empty.contains("sg_point_atlas"));
+    assert!(!empty.contains("sg_point_shadow"));
+}
+
+/// Тень точечного на forward-шаблонах: декларации перебиндиваются на
+/// группу 2 (как солнечный атлас).
+#[test]
+fn forward_point_shadow_group2_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "fwd-тень-точечного".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::PointShadowAtten),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+        ],
+        edges: vec![e(1, 0, 2, 3), e(3, 0, 2, 5)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+        probe: None,
+    };
+    let lit = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&lit).unwrap();
+    assert!(
+        lit.contains("@group(2) @binding(24) var sg_point_atlas: texture_depth_2d"),
+        "атлас точечных теней обязан инжектиться на группу 2"
+    );
+    let fill = fragment_source_with_group(
+        MESH_FORWARD_FILL_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&fill).unwrap();
+}
+
 /// Per-графный срез альфы в тенях: shadow_fragment_source редуцирует блок
 /// обратным DFS до порта «Альфа» — эмиссионная ветка не эмитится, TBN-
 /// эпилог поверхности и инжект теневого атласа отсутствуют, флаг
@@ -291,12 +450,18 @@ fn sg_shadow_alpha_pruning_codegen() {
     )
     .unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg_alpha = sg3_0;"), "альфа из uv.x:\n{src}");
+    assert!(
+        src.contains("let sg_alpha = sg3_0;"),
+        "альфа из uv.x:\n{src}"
+    );
     assert!(
         src.contains("let sg_alpha_from_graph = true;"),
         "флаг графовой альфы:\n{src}"
     );
-    assert!(!src.contains("sg4_0"), "Time-ветка (emissive) не эмитится:\n{src}");
+    assert!(
+        !src.contains("sg4_0"),
+        "Time-ветка (emissive) не эмитится:\n{src}"
+    );
     assert!(!src.contains("sg1_0"), "альбедо-ветка не эмитится:\n{src}");
     assert!(
         !src.contains("let n_view = (frame.view * vec4f(sg_n"),
@@ -309,9 +474,19 @@ fn sg_shadow_alpha_pruning_codegen() {
     // Маркерные строки заменены полностью (в обеих VS — тоже). Литералы
     // без // префикса не проверяем: заголовочный комментарий шаблона их
     // упоминает.
-    for m in ["//%SG_BEGIN%", "//%SG_END%", "//%SG_VS_BEGIN%", "//%SG_VS_END%", "//%SG_VSOUT_EXTRA%", "//%SG_VSOUT_INIT%"] {
-        assert!(!src.contains(m), "маркер {m} не заменён:
-{src}");
+    for m in [
+        "//%SG_BEGIN%",
+        "//%SG_END%",
+        "//%SG_VS_BEGIN%",
+        "//%SG_VS_END%",
+        "//%SG_VSOUT_EXTRA%",
+        "//%SG_VSOUT_INIT%",
+    ] {
+        assert!(
+            !src.contains(m),
+            "маркер {m} не заменён:
+{src}"
+        );
     }
 }
 
@@ -339,4 +514,3 @@ fn sg_shadow_default_body_valid() {
     // Чистый шаблон — общий фолбэк вариантов без теневого модуля.
     validate_wgsl(SG_SHADOW_WGSL).unwrap();
 }
-

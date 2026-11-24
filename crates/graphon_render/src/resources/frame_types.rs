@@ -762,13 +762,60 @@ pub struct FrameResources {
     /// Хэш параметров неба последнего бейка (0 — не запечено). Смена —
     /// перебейк в пассе env_spec.
     pub(crate) env_spec_hash: u64,
-    /// Planar reflections (Этап 5): зеркальный кадр. Таргет ФИКСИРОВАННОГО
-    /// размера (PLANAR_REFLECTION_*, не от кадра) — постоянная цена и нет
-    /// пересборок при ресайзе. Цвет RGBA16F + собственная глубина
+    /// Planar reflections (Этап 5): зеркальный кадр. Размер таргета —
+    /// доля внутреннего кадра (planar_target_size, Э2 плана снятия
+    /// ограничений; смена доли/ресайз пересоздают таргет и группы в
+    /// ensure_planar_size). Цвет RGBA16F + собственная глубина
     /// (зеркальная, не главная).
     pub(crate) planar_reflect_tex: Texture,
+    /// Базовое вью на ВСЮ мип-цепочку зеркала (сэмплинг с LOD — нода
+    /// «Планарное отражение» берёт уровень по шероховатости, Э5 плана
+    /// снятия ограничений; textureNumLevels должен видеть все уровни).
     pub(crate) planar_reflect_view: TextureView,
+    /// Вью на каждый уровень цепочки ([0] — single-mip: attachment пасса
+    /// planar_reflection; [l+1] — цель рендер-блита даунсэмпла planar_mips).
+    pub(crate) planar_reflect_mips: Vec<TextureView>,
+    /// Группы даунсэмпла цепочки ([l] блитит l → l+1; лейаут bgl_blit,
+    /// пайплайн mip_blit — общие с экранными цепочками).
+    pub(crate) planar_reflect_mip_groups: Vec<BindGroup>,
+    /// Копия зеркального кадра (Э6): scene_color/gi_applied зеркала —
+    /// стекло в отражении преломляет/отражает уже нарисованную сцену.
+    /// Пишется рендер-блитом planar[0] → planar_scene в начале glass-части
+    /// пасса planar_reflection; пересоздаётся с таргетом.
+    pub(crate) planar_scene_tex: Texture,
+    pub(crate) planar_scene_view: TextureView,
+    /// Группа копии (bgl_blit: src = planar[0], общий mip_blit-пайплайн).
+    pub(crate) planar_copy_group: BindGroup,
+    /// «Зеркально-безопасная» glass-группа (Э6): тот же bgl_glass, но
+    /// scene_color/gi_applied = копия зеркала, depth = глубина зеркала,
+    /// PlanarParams нулевые (нода в шейдере В зеркало даёт 0 — feedback-
+    /// защита), planar_reflect_tex = белая 1×1. Шейдер стекла не меняется.
+    pub(crate) planar_glass_group: BindGroup,
+    /// Стекольные бакеты кадра, пересортированные под зеркальную камеру
+    /// (back-to-front для бленда в отражении; encode, ключ — дистанция²
+    /// первого инстанса чанка от позиции зеркальной камеры).
+    pub(crate) planar_glass_draws: Vec<GraphDraw>,
     pub(crate) planar_reflect_depth: TextureView,
+    /// Актуальный размер таргета зеркала (читает prepare: aspect зеркальной
+    /// камеры, inv_res в PlanarParams).
+    pub(crate) planar_size: (u32, u32),
+    /// Тени солнца в зеркале (Э4 плана снятия ограничений): собственный
+    /// depth-атлас (2 каскада по 1024² в верхнем ряду 2×2-сетки — общая
+    /// каскадная конвенция марша). Свои списки инстансов (CPU, prepare) —
+    /// без cs_shadow_cull: `planar_shadow_list` (индексы инстансов на меш,
+    /// шаг PLANAR_SHADOW_LIST_STRIDE), `planar_shadow_sel` (окно меша:
+    /// sel[0].x = id меша — фильтр vs_shadow), `planar_shadow_args`
+    /// (DrawIndexedIndirect на меш). vp-группы — по шаблону теневых
+    /// (bgl_shadow_vp) над `planar_shadow_vp_buffer` (2 слота каскадов).
+    pub(crate) planar_shadow_atlas: Texture,
+    pub(crate) planar_shadow_atlas_view: TextureView,
+    pub(crate) planar_shadow_vp_buffer: Buffer,
+    pub(crate) planar_shadow_vp_groups: [BindGroup; PLANAR_SHADOW_CASCADES],
+    pub(crate) planar_shadow_sel: Buffer,
+    pub(crate) planar_shadow_list: Buffer,
+    pub(crate) planar_shadow_args: Buffer,
+    /// Ёмкость sel/list/args под меши (пересоздание в ensure_cull_capacity).
+    pub(crate) planar_shadow_mesh_capacity: u64,
     /// Второй Frame-uniform зеркальной камеры (тот же bgl_frame) и его
     /// группа. Содержимое пишется prepare'ем при включённой плоскости.
     pub(crate) planar_frame_buffer: Buffer,

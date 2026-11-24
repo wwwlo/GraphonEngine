@@ -46,6 +46,8 @@ pub mod passes {
     pub mod particles;
     pub mod pathtrace;
     pub mod planar;
+    pub mod planar_mips;
+    pub mod planar_shadow;
     pub mod point_shadow;
     pub mod post;
     pub mod sao;
@@ -124,6 +126,9 @@ mod tests {
                 "shadow_csm",
                 "point_shadow",
                 "tessellate",
+                "planar_shadow",
+                "planar_reflection",
+                "planar_mips",
                 "depth_prepass",
                 "gbuffer",
                 "decals",
@@ -135,7 +140,6 @@ mod tests {
                 "sao",
                 "shadow_taa",
                 "env_spec",
-                "planar_reflection",
                 "deferred_light",
                 "indirect_apply",
                 "sky_bake",

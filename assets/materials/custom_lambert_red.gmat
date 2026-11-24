@@ -1,0 +1,15 @@
+version: 1
+name: Custom Lambert красный
+shader:
+  path: shader_graphs/custom_lambert.gsg
+albedo:
+- 0.9
+- 0.9
+- 0.9
+roughness: 0.6
+params:
+  Tint:
+  - 1.0
+  - 0.15
+  - 0.12
+  - 1.0

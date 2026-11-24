@@ -244,10 +244,16 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 1, Slot::StorageRead),
             (1, 2, Slot::StorageRead),
             (1, 3, params),
-            (1, 4, Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE))),
+            (
+                1,
+                4,
+                Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE)),
+            ),
             (1, 5, Slot::Tex2d),
             (1, 6, Slot::TexDepth),
             (1, 7, Slot::Sampler),
+            // Атлас теней точечных (38d) — нода point-shadow-atten.
+            (1, 24, Slot::TexDepth),
         ],
         // bgl_glass_sg (gi_applied на b6 общий с bgl_glass — Этап 4
         // плана отражений: отражённая проба шаблона читает его всегда;
@@ -261,7 +267,11 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 4, Slot::Sampler),
             (1, 5, params),
             (1, 6, Slot::Tex2d),
-            (1, 7, Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE))),
+            (
+                1,
+                7,
+                Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE)),
+            ),
             (1, 8, Slot::Tex2d),
         ],
         // bgl_sg_post (sky-бейк делит лейаут с пост-графами)

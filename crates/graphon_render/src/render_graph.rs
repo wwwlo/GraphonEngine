@@ -176,6 +176,8 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "gpu_cull" => ("Куллинг (GPU)", PassCategory::Geometry),
         "shadow_cull" => ("Куллинг кастеров теней", PassCategory::Shadows),
         "shadow_csm" => ("Тени CSM", PassCategory::Shadows),
+        "planar_shadow" => ("Тени в зеркале (мини-CSM)", PassCategory::Shadows),
+        "planar_mips" => ("Мипы зеркала (даунсэмпл)", PassCategory::Reflection),
         "point_shadow" => ("Тени точечных (атлас)", PassCategory::Shadows),
         "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
         "tessellate" => ("Тесселяция", PassCategory::Geometry),
@@ -272,6 +274,13 @@ fn build_topology() -> Topology {
             title: "Planar-отражение (зеркальный кадр)",
             format: "RGBA16F",
             size_hint: "960×540",
+            internal: true,
+        },
+        ResourceNode {
+            id: "planar_shadow_atlas",
+            title: "Тени зеркала (мини-CSM)",
+            format: "Depth32F",
+            size_hint: "2048² (2×1024²)",
             internal: true,
         },
         ResourceNode {
@@ -649,6 +658,31 @@ fn build_topology() -> Topology {
     r(&mut topo, "tessellate", "material_data_tex", EdgeKind::SameFrame);
     w(&mut topo, "tessellate", "tess_geometry");
     r(&mut topo, "gbuffer", "tess_geometry", EdgeKind::SameFrame);
+    // Planar reflections (Этап 5): зеркальный рендер до gbuffer — вода
+    // (opaque surface-граф) сэмплит таргет фрагментом gbuffer-пасса
+    // (позже — отражение прошлого кадра). Списки куллинга главной камеры
+    // (приближение v1 — см. passes/planar.rs), тесселированная геометрия.
+    // gbuffer ниже читает таргет нодой «Планарное отражение».
+    r(&mut topo, "planar_reflection", "cull_list", EdgeKind::SameFrame);
+    r(&mut topo, "planar_reflection", "tess_geometry", EdgeKind::SameFrame);
+    w(&mut topo, "planar_reflection", "planar_reflect");
+    r(&mut topo, "gbuffer", "planar_reflect", EdgeKind::SameFrame);
+    // Тени солнца в зеркале (Э4): мини-CSM зеркальной камеры. Списки
+    // инстансов — свои CPU (prepare, write_buffer), буферы куллера не
+    // читает — входная зависимость только общая геометрия кадра; пишет
+    // собственный атлас, который шейдинг зеркала маршит в planar_reflection
+    // (флаг debug_extra.z зеркального uniform'а).
+    w(&mut topo, "planar_shadow", "planar_shadow_atlas");
+    r(
+        &mut topo,
+        "planar_reflection",
+        "planar_shadow_atlas",
+        EdgeKind::SameFrame,
+    );
+    // Мип-цепочка зеркала (Э5): даунсэмпл уровней 1.. (уровень 0 пишет
+    // planar_reflection) — до gbuffer, где вода сэмплит таргет с LOD по
+    // шероховатости. Чтение прежнего уровня — тот же ресурс planar_reflect.
+    w(&mut topo, "planar_mips", "planar_reflect");
     // Z-prepass: те же входы, что у gbuffer (cull-списки + тесселированная
     // геометрия), пишет глубину; gbuffer ниже читает её (Load при активном
     // prepass) и перезаписывает равную величину. Второй `w(gbuffer, depth)`
@@ -731,11 +765,6 @@ fn build_topology() -> Topology {
         "env_spec",
         EdgeKind::SameFrame,
     );
-    // Planar reflections (Этап 5): зеркальный рендер. Списки куллинга
-    // главной камеры (приближение v1 — см. passes/planar.rs), таргет —
-    // собственный, шейдинг воды читает его же (deferred_light).
-    r(&mut topo, "planar_reflection", "cull_list", EdgeKind::SameFrame);
-    w(&mut topo, "planar_reflection", "planar_reflect");
     // deferred_light: Load аддитивного света поверх emissive — и запись, и чтение.
     w(&mut topo, "deferred_light", "light_buffer");
     r(

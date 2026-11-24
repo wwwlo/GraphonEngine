@@ -8,6 +8,11 @@ params:
   - 1.0
   - 1.0
   - 1.0
+- name: roughness
+  default: 0.9
+  range:
+  - 0.0
+  - 1.0
 nodes:
 - id: 1
   pos:
@@ -204,11 +209,41 @@ nodes:
   - 1430.0
   - 840.0
   kind: normal
+- id: 38
+  pos:
+  - 1740.0
+  - 1360.0
+  kind: spot-atten
+- id: 39
+  pos:
+  - 1740.0
+  - 1500.0
+  kind: point-shadow-atten
+- id: 40
+  pos:
+  - 2080.0
+  - 1240.0
+  kind: multiply
+- id: 41
+  pos:
+  - 2220.0
+  - 1100.0
+  kind: multiply
+- id: 42
+  pos:
+  - 1997.8025
+  - 103.234116
+  kind: param-scalar
+  name: roughness
 edges:
 - from_node: 4
   from_port: 0
   to_node: 1
   to_port: 0
+- from_node: 42
+  from_port: 0
+  to_node: 1
+  to_port: 1
 - from_node: 36
   from_port: 0
   to_node: 1
@@ -345,7 +380,7 @@ edges:
   from_port: 0
   to_node: 31
   to_port: 1
-- from_node: 31
+- from_node: 41
   from_port: 0
   to_node: 32
   to_port: 0
@@ -376,4 +411,40 @@ edges:
 - from_node: 35
   from_port: 0
   to_node: 36
+  to_port: 1
+- from_node: 18
+  from_port: 1
+  to_node: 38
+  to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 38
+  to_port: 1
+- from_node: 18
+  from_port: 1
+  to_node: 39
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 39
+  to_port: 1
+- from_node: 37
+  from_port: 0
+  to_node: 39
+  to_port: 2
+- from_node: 31
+  from_port: 0
+  to_node: 40
+  to_port: 0
+- from_node: 38
+  from_port: 0
+  to_node: 40
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 41
+  to_port: 0
+- from_node: 39
+  from_port: 0
+  to_node: 41
   to_port: 1

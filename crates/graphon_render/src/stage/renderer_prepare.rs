@@ -426,30 +426,70 @@ impl Renderer {
             0,
             frame_uniform_as_bytes(&frame_uniform),
         );
-        // Planar reflections (Этап 5): зеркальный кадр для воды. Те же
-        // солнце/огни/ambient (мир общий), камера отражена о плоскость;
-        // build_frame_uniform с mirror-параметром гасит post/тени/GI/AO
-        // и кладёт плоскость/флаг в output.zw. Таргет фиксированного
-        // размера — aspect его, viewport его.
+        // Planar reflections (Этап 5): зеркальный кадр для воды/зеркал. Те же
+        // солнце/огни/ambient (мир общий), камера отражена о плоскость
+        // normal·p = offset (Э3: произвольная ориентация); build_frame_uniform
+        // с mirror-параметром гасит post/GI/AO (один отскок); тени — со
+        // своего мини-CSM при planar.shadows (Э4, см. ниже). Размер
+        // таргета — актуальный из ресурсов (доля внутреннего кадра, Э2):
+        // aspect его, viewport его, inv_res в PlanarParams его.
         if snapshot.planar.enabled
             && matches!(
                 snapshot.debug_view,
                 crate::debug_view::DebugView::Final | crate::debug_view::DebugView::PlanarReflection
             )
         {
+            let size = self.resources.planar_size;
+            // Рендер таргета — oblique near-plane (клип за плоскостью).
             let mcam = super::frame_data::mirror_camera(
                 &snapshot.camera,
-                snapshot.planar.plane_y,
-                crate::resources::PLANAR_REFLECTION_WIDTH as f32
-                    / crate::resources::PLANAR_REFLECTION_HEIGHT as f32,
+                snapshot.planar.normal,
+                snapshot.planar.offset,
+                size.0 as f32 / size.1 as f32,
+                true,
             );
-            let size = (
-                crate::resources::PLANAR_REFLECTION_WIDTH,
-                crate::resources::PLANAR_REFLECTION_HEIGHT,
+            // Мини-CSM зеркала (Э4) — ЧИСТАЯ проекция (без oblique):
+            // каскадные боксы строятся по обратной матрице фрустума,
+            // у oblique она взрывает углы (w ≈ 0 у ndc z ∈ {0, 1}).
+            let mcam_csm = super::frame_data::mirror_camera(
+                &snapshot.camera,
+                snapshot.planar.normal,
+                snapshot.planar.offset,
+                size.0 as f32 / size.1 as f32,
+                false,
             );
+            // Тени солнца в зеркале (Э4): мини-CSM зеркальной камеры —
+            // те же ручные сплиты/настройки, но фрустум зеркала и тайл
+            // своего атласа (1024², PLANAR_SHADOW_CASCADES каскадов).
+            // Гейт общий со стадией planar_shadow — менять синхронно.
+            let mirror_sun = snapshot
+                .sun
+                .filter(|s| s.intensity > 0.0)
+                .map(|s| s.dir_to_light);
+            let mirror_csm_store;
+            let mirror_csm: &[crate::csm::Cascade] = if snapshot.planar.shadows
+                && mirror_sun.is_some()
+            {
+                let sh = snapshot.shadows.validated();
+                let far_shadow = mcam.far.min(sh.max_distance.max(mcam.near + 1.0));
+                let splits = sh.split_distances_for(far_shadow);
+                let take = splits.len().min(crate::resources::PLANAR_SHADOW_CASCADES);
+                mirror_csm_store = crate::csm::fit_cascades(
+                    mcam_csm.inv_view_proj,
+                    mirror_sun.unwrap(),
+                    mcam_csm.near,
+                    mcam_csm.far,
+                    &splits[..take],
+                    sh.near_pad,
+                    crate::resources::PLANAR_SHADOW_TILE,
+                );
+                &mirror_csm_store
+            } else {
+                &[]
+            };
             let mirror_uniform = super::frame_data::build_frame_uniform(
                 snapshot,
-                &csm,
+                mirror_csm,
                 num_lights,
                 size.0 as f32 / size.1 as f32,
                 &mcam.view_proj,
@@ -468,7 +508,7 @@ impl Renderer {
                 false,
                 false,
                 false,
-                Some((&mcam, snapshot.planar.plane_y)),
+                Some(&mcam),
             );
             queue.write_buffer(
                 &self.resources.planar_frame_buffer,
@@ -476,14 +516,73 @@ impl Renderer {
                 frame_uniform_as_bytes(&mirror_uniform),
             );
             // PlanarParams: зеркальный VP (нода воды проецирует им) +
-            // плоскость/флаг/обратный размер. 16 + 4 f32.
+            // offset плоскости вдоль её нормали/флаг/обратный размер.
+            // 16 + 4 f32; нормаль в шейдер не нужна (проекция VP всё
+            // решает) — свободные слоты 20..24.
             let mut params = [0.0f32; 24];
             params[..16].copy_from_slice(&mcam.view_proj.to_cols_array());
-            params[16] = snapshot.planar.plane_y;
+            params[16] = snapshot.planar.offset;
             params[17] = 1.0;
             params[18] = 1.0 / size.0 as f32;
             params[19] = 1.0 / size.1 as f32;
             queue.write_buffer(&self.resources.planar_params_buffer, 0, frame_uniform_as_bytes(&params));
+            // Мини-CSM зеркала: vp каскадов + CPU-списки инстансов (все
+            // кастеры меша, кап SHADOW_LIST_CAP — как у cs_shadow_cull;
+            // свой буфер, куллер зеркальный объём не обрабатывает).
+            if !mirror_csm.is_empty() {
+                for (i, c) in mirror_csm.iter().enumerate() {
+                    queue.write_buffer(
+                        &self.resources.planar_shadow_vp_buffer,
+                        i as u64 * crate::resources::UNIFORM_SLOT_BYTES,
+                        frame_uniform_as_bytes(&c.view_proj.to_cols_array()),
+                    );
+                }
+                let cap = self.resources.planar_shadow_mesh_capacity as usize;
+                let slot = crate::resources::UNIFORM_SLOT_BYTES as usize;
+                let stride = crate::resources::PLANAR_SHADOW_LIST_STRIDE as usize;
+                let mut sel = vec![0u8; cap * slot];
+                let mut lists = vec![0u8; cap * stride];
+                let mut args = vec![0u8; cap * 32];
+                for (i, inst) in snapshot.instances.iter().enumerate() {
+                    if !inst.cast_shadows {
+                        continue;
+                    }
+                    let m = inst.mesh.0 as usize;
+                    if m >= cap {
+                        continue;
+                    }
+                    // sel-окно меша: sel[0].x = id меша (фильтр vs_shadow).
+                    sel[m * slot..m * slot + 4].copy_from_slice(&(m as u32).to_le_bytes());
+                    // Список инстансов + счётчик в args[1].
+                    let aoff = m * 32;
+                    let count = u32::from_le_bytes(args[aoff + 4..aoff + 8].try_into().unwrap());
+                    if (count as u64) < crate::resources::SHADOW_LIST_CAP {
+                        let loff = m * stride + count as usize * 4;
+                        lists[loff..loff + 4].copy_from_slice(&(i as u32).to_le_bytes());
+                        args[aoff + 4..aoff + 8].copy_from_slice(&(count + 1).to_le_bytes());
+                    }
+                }
+                // args[0] = indexCount меша (полный индексный буфер) —
+                // только меши с кастерами: GPU-буферы ленивы (ensure_meshes
+                // по плану кадра), меши вне плана без буферов.
+                for inst in snapshot.instances.iter().filter(|i| i.cast_shadows) {
+                    let m = inst.mesh.0 as u64;
+                    if m >= self.resources.planar_shadow_mesh_capacity {
+                        continue;
+                    }
+                    // Меш вне плана кадра — без GPU-буферов: дро не будет
+                    // (пасс идёт по тем же инстансам и тоже пропустит).
+                    let Some(gpu) = self.resources.mesh_opt(crate::mesh::MeshId(m as u32)) else {
+                        continue;
+                    };
+                    let index_count = (gpu.index_buffer.size() / 4) as u32;
+                    args[m as usize * 32..m as usize * 32 + 4]
+                        .copy_from_slice(&index_count.to_le_bytes());
+                }
+                queue.write_buffer(&self.resources.planar_shadow_sel, 0, &sel);
+                queue.write_buffer(&self.resources.planar_shadow_list, 0, &lists);
+                queue.write_buffer(&self.resources.planar_shadow_args, 0, &args);
+            }
         } else {
             // ВЫключенный пасс — нода обязана давать чёрный: без записи
             // буфер держит протухший enabled=1 (последний включённый

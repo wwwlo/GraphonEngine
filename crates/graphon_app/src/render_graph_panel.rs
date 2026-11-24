@@ -976,8 +976,34 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "env_spec" => flag(ui, &mut world.env_spec_enabled, "IBL неба"),
         "planar_reflection" => {
             flag(ui, &mut world.planar_reflections_enabled, "Planar");
-            ui.label("Y:");
+            // Э4 плана снятия ограничений: тени солнца внутри отражения —
+            // свой мини-CSM зеркальной камеры (второй теневой проход,
+            // default off; гейт кадра — snapshot.planar.shadows).
+            flag(ui, &mut world.planar_shadows_enabled, "Тени");
+            // Э3 плана снятия ограничений: плоскость normal·p = отступ.
+            // При нормали вверх отступ — прежняя высота Y. Норма не
+            // обязана быть 1 — кадр нормирует её сам (frame_data::
+            // mirror_camera, фолбэк к (0,1,0)); поля нормали по одному
+            // драгу (DragValue короткие — в ряду терпят, ловушка 13).
+            ui.label("Отступ:");
             ui.add(egui::DragValue::new(&mut world.planar_plane_y).speed(0.1));
+            ui.label("Нормаль:");
+            for c in [
+                &mut world.planar_plane_normal.x,
+                &mut world.planar_plane_normal.y,
+                &mut world.planar_plane_normal.z,
+            ] {
+                ui.add(egui::DragValue::new(c).speed(0.05).range(-1.0..=1.0));
+            }
+            // Э2 плана снятия ограничений: доля внутреннего кадра под
+            // таргет зеркала (кламп 0.25–1.0 дублируется на потреблении —
+            // renderer_service).
+            ui.label("Доля:");
+            ui.add(
+                egui::DragValue::new(&mut world.planar_reflection_scale)
+                    .speed(0.05)
+                    .range(0.25..=1.0),
+            );
         }
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
         // Z-prepass: depth-only проход перед gbuffer (ранний z-reject
@@ -1402,35 +1428,54 @@ mod tests {
     }
 
     /// Строка тоггла planar_reflection в панели (egui-layout-guard):
-    /// чекбокс «Planar» и драг высоты плоскости обязаны быть в кадре
-    /// (гейт кадра — snapshot.planar, таргет зеркала — пасс planar_reflection).
+    /// чекбокс «Planar», драги отступа и нормали плоскости (Э3 плана
+    /// снятия ограничений) и драг доли кадра под таргет (Э2) обязаны быть
+    /// в кадре — и в доке, и в плавающем окне (первый прогон окна —
+    /// sizing-пасс, проверяем второй; гейт кадра — snapshot.planar).
     #[test]
     fn planar_pass_toggles_row_renders() {
         let ctx = egui::Context::default();
         let mut world = crate::world::World::new();
         world.planar_reflections_enabled = false;
+        let texts_of = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+            shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let assert_row = |texts: &[String], where_at: &str| {
+            for needle in ["Planar", "Тени", "Отступ", "Нормаль", "Доля"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "строка planar_reflection ({where_at}) без «{needle}»: {texts:?}"
+                );
+            }
+        };
+        // Док-вариант: CentralPanel рисует с первого прогона.
         let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 pass_toggles(ui, &mut world, "planar_reflection");
             });
         });
         full.textures_delta.clear();
-        let texts: Vec<String> = full
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("Planar")),
-            "строка planar_reflection без чекбокса: {texts:?}"
-        );
-        assert!(
-            texts.iter().any(|t| t.contains('Y')),
-            "строка planar_reflection без драга высоты (Y): {texts:?}"
-        );
+        assert_row(&texts_of(&full.shapes), "док");
+        // Плавающее окно: первый прогон — sizing-пасс (шейпов нет).
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::Window::new("Конвейер").show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "planar_reflection");
+            });
+        });
+        full.textures_delta.clear();
+        full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::Window::new("Конвейер").show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "planar_reflection");
+            });
+        });
+        full.textures_delta.clear();
+        assert_row(&texts_of(&full.shapes), "плавающее окно");
     }
 
     /// Строка тоггла glass_depth в панели (egui-layout-guard): чекбокс

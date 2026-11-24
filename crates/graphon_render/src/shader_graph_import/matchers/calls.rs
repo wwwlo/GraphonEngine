@@ -13,13 +13,7 @@ use super::*;
 /// или `(1.0 / <литерал>)` (export-режим инлайнит константную ноду —
 /// восстанавливаем её, значение не теряется). Настройки пробы SG50 не
 /// восстанавливаются.
-fn probe_dir_shape(
-    dir: &Rhs,
-) -> Option<(
-    crate::shader_graph::SgProbeMode,
-    ProbeNormal,
-    PortVal,
-)> {
+fn probe_dir_shape(dir: &Rhs) -> Option<(crate::shader_graph::SgProbeMode, ProbeNormal, PortVal)> {
     let Rhs::Call(name, args) = dir else {
         return None;
     };
@@ -62,7 +56,11 @@ fn probe_dir_shape(
             }
             let normal = probe_normal(n)?;
             // ior у Reflect-режима не читается — порт остаётся на дефолте.
-            Some((crate::shader_graph::SgProbeMode::Reflect, normal, PortVal::Free))
+            Some((
+                crate::shader_graph::SgProbeMode::Reflect,
+                normal,
+                PortVal::Free,
+            ))
         }
         _ => None,
     }
@@ -249,6 +247,13 @@ enum ProbeLod {
 }
 
 fn probe_lod_shape(r: &Rhs) -> ProbeLod {
+    probe_lod_shape_tex(r, "scene_color")
+}
+
+/// LOD-форма для заданной текстуры: `clamp(R, 0.0, 1.0) *
+/// f32(textureNumLevels({tex}) - 1u)` — общий вид ScreenProbe (scene_color)
+/// и «Планарного отражения» (planar_reflect_tex, Э5).
+fn probe_lod_shape_tex(r: &Rhs, tex: &str) -> ProbeLod {
     if r.render() == "0.0" {
         return ProbeLod::Zero;
     }
@@ -264,7 +269,7 @@ fn probe_lod_shape(r: &Rhs) -> ProbeLod {
     if cn != "clamp" || ca.len() != 3 || ca[1].render() != "0.0" || ca[2].render() != "1.0" {
         return ProbeLod::NotLod;
     }
-    // Правая половина: `f32(textureNumLevels(scene_color) - 1u)` — строго
+    // Правая половина: `f32(textureNumLevels({tex}) - 1u)` — строго
     // структурно (render() добавил бы свои скобки биномам).
     let Rhs::Call(fn2, fa2) = &**rr else {
         return ProbeLod::NotLod;
@@ -275,10 +280,7 @@ fn probe_lod_shape(r: &Rhs) -> ProbeLod {
     let Rhs::Bin(mop, ml, mr) = &fa2[0] else {
         return ProbeLod::NotLod;
     };
-    if mop != "-"
-        || ml.render() != "textureNumLevels(scene_color)"
-        || mr.render() != "1u"
-    {
+    if mop != "-" || ml.render() != format!("textureNumLevels({tex})") || mr.render() != "1u" {
         return ProbeLod::NotLod;
     }
     ProbeLod::Rough(ca[0].clone())
@@ -361,7 +363,9 @@ pub(crate) fn match_planar_let(
         stage
     };
     if let Err(why) = match expected {
-        0 => planar_shape_p(r).then_some(()).ok_or_else(|| "форма p".to_string()),
+        0 => planar_shape_p(r)
+            .then_some(())
+            .ok_or_else(|| "форма p".to_string()),
         1 => planar_shape_uv(id, r)
             .then_some(())
             .ok_or_else(|| "форма uv".to_string()),
@@ -389,11 +393,20 @@ pub(crate) fn match_planar_let(
     }
     if expected == 3 {
         im.pending_planar.remove(&id);
-        let ports = im
+        let mut ports = im
             .pending_planar_offset
             .remove(&id)
             .map(|p| vec![p])
             .unwrap_or_default();
+        // Э5: roughness-вход (порт 1) читается из LOD-аргумента финальной
+        // строки. Порты вектором по индексу: rough без offset требует
+        // Free-заглушку на месте offset (иначе ребро встанет не в тот порт).
+        if let Some(term) = planar_rough_term(id, r) {
+            if ports.is_empty() {
+                ports.push(crate::shader_graph_import::PortVal::Free);
+            }
+            ports.push(im.bind_slot(&term, "0.0", false)?);
+        }
         im.outs.insert((id, 0), (false, 3));
         // Этап 9: выход «Вес» (индекс 1) эмитится перед финалом.
         im.outs.insert((id, 1), (false, 3));
@@ -505,9 +518,7 @@ fn planar_shape_ok(id: u64, r: &Rhs) -> Result<(), String> {
     }
     let uv = format!("sg{id}_uv");
     let p_w = format!("sg{id}_p.w");
-    let cmp_lit = |r: &Rhs, path: &str, op: &str, lit: &str| {
-        matches!(r, Rhs::Bin(o, l, rr) if o == op && raw_is(l, path) && rr.render() == lit)
-    };
+    let cmp_lit = |r: &Rhs, path: &str, op: &str, lit: &str| matches!(r, Rhs::Bin(o, l, rr) if o == op && raw_is(l, path) && rr.render() == lit);
     let all_cmp = |r: &Rhs, path: &str, op: &str, lit: &str| {
         matches!(r, Rhs::Call(name, args) if name == "all" && args.len() == 1
             && matches!(&args[0], Rhs::Bin(o, l, rr) if o == op
@@ -516,7 +527,10 @@ fn planar_shape_ok(id: u64, r: &Rhs) -> Result<(), String> {
                     && ca.len() == 1 && ca[0].render() == lit)))
     };
     let checks: [(bool, &str); 4] = [
-        (cmp_lit(conds[0], "planar_params.enabled", ">", "0.5"), "enabled > 0.5"),
+        (
+            cmp_lit(conds[0], "planar_params.enabled", ">", "0.5"),
+            "enabled > 0.5",
+        ),
         (cmp_lit(conds[1], &p_w, ">", "0.0"), "p.w > 0.0"),
         (all_cmp(conds[2], &uv, ">=", "0.0"), "uv >= 0"),
         (all_cmp(conds[3], &uv, "<=", "1.0"), "uv <= 1"),
@@ -561,11 +575,45 @@ fn planar_shape_final(id: u64, r: &Rhs) -> bool {
         || !raw_is(&sa[0], "planar_reflect_tex")
         || !raw_is(&sa[1], "material_sampler")
         || !raw_is(&sa[2], &uv)
-        || sa[3].render() != "0.0"
     {
         return false;
     }
-    raw_is(&args[2], &format!("sg{id}_ok"))
+    // LOD (Э5): 0.0 — прежняя чёткая форма; clamp-выражение —
+    // roughness-вход (мип-цепочка зеркала).
+    !matches!(planar_lod_shape(&sa[3]), ProbeLod::NotLod)
+}
+
+/// LOD-аргумент финальной строки планар-эмиссии (Э5) — общая форма пробы
+/// с текстурой planar_reflect_tex.
+fn planar_lod_shape(r: &Rhs) -> ProbeLod {
+    probe_lod_shape_tex(r, "planar_reflect_tex")
+}
+
+/// Roughness-терм из финальной строки (None — прежняя форма LOD 0.0).
+fn planar_rough_term(id: u64, r: &Rhs) -> Option<Rhs> {
+    let Rhs::Call(name, args) = r else {
+        return None;
+    };
+    if name != "select" || args.len() != 3 {
+        return None;
+    }
+    let Rhs::Comp(sample, comp) = &args[1] else {
+        return None;
+    };
+    if comp != "rgb" {
+        return None;
+    }
+    let Rhs::Call(sn, sa) = &**sample else {
+        return None;
+    };
+    let uv = format!("sg{id}_uv");
+    if sn != "textureSampleLevel" || sa.len() != 4 || !raw_is(&sa[2], &uv) {
+        return None;
+    }
+    match planar_lod_shape(&sa[3]) {
+        ProbeLod::Rough(term) => Some(term),
+        _ => None,
+    }
 }
 
 pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
@@ -810,13 +858,16 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
             }));
         }
     }
-    // Точечный огонь — плоское имя из special-case парсера; три строки
+    // Точечный огонь — плоское имя из special-case парсера; строки
     // с одним id мержатся в parse_let.
     if args.len() == 1 {
         if let Some((port, out_ty)) = match name.as_str() {
             "pl_pos" => Some((0u32, (false, 3u8))),
             "pl_radius" => Some((1, (false, 1))),
             "pl_color" => Some((2, (false, 3))),
+            "pl_dir" => Some((3, (false, 3))),
+            "pl_kind" => Some((4, (false, 1))),
+            "pl_cone" => Some((5, (false, 2))),
             _ => None,
         } {
             let idx = im.bind_slot(&args[0], "0.0", false)?;
@@ -828,12 +879,46 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
             }));
         }
     }
+    // Спот-затухание: spot_factor(point_lights[idx], L) — struct-аргумент
+    // приходит синтетическим pl_ref из lex.
+    if name == "spot_factor" && args.len() == 2 {
+        if let Rhs::Call(r, inner) = &args[0] {
+            if r == "pl_ref" && inner.len() == 1 {
+                let idx = im.bind_slot(&inner[0], "0.0", false)?;
+                let l = im.bind_slot(&args[1], "vec3f(0.0)", false)?;
+                return Ok(Some(Matched {
+                    kind: SgNodeKind::SpotAtten,
+                    in_ports: vec![idx, l],
+                    out_port: 0,
+                    out_ty: (false, 1),
+                }));
+            }
+        }
+    }
+    // Тень точечного: sg_point_shadow(W, N, point_lights[idx], material_sampler).
+    if name == "sg_point_shadow" && args.len() == 4 {
+        if let Rhs::Call(r, inner) = &args[2] {
+            if r == "pl_ref" && inner.len() == 1 && args[3].render() == "material_sampler" {
+                let idx = im.bind_slot(&inner[0], "0.0", false)?;
+                let w = im.bind_slot(&args[0], "in.world", false)?;
+                let n = im.bind_slot(&args[1], "in.normal", false)?;
+                return Ok(Some(Matched {
+                    kind: SgNodeKind::PointShadowAtten,
+                    in_ports: vec![idx, w, n],
+                    out_port: 0,
+                    out_ty: (false, 1),
+                }));
+            }
+        }
+    }
     // Вызов функции (SG19): единственный выход — сразу let sg{id}_0.
     if let Some(base) = name.strip_prefix("sg_fn_") {
         return Ok(Some(im.fn_call_matched(base, args, 0, None)?));
     }
     // Слой материала (SG19c): let X = i32(object.info.w + 0.5);
-    if name == "i32" && args.len() == 1 && args[0].render().replace(' ', "") == "(object.info.w+0.5)"
+    if name == "i32"
+        && args.len() == 1
+        && args[0].render().replace(' ', "") == "(object.info.w+0.5)"
     {
         return Ok(Some(Matched {
             kind: SgNodeKind::MaterialLayer,

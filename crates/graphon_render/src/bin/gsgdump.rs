@@ -459,6 +459,17 @@ fn main() {
         println!("{src}");
         return;
     }
+    // GRAPHON_SG_CANON=путь.gsg — перезаписать файл каноничной
+    // сериализацией (починка «не каноничен» repo-теста без ручной правки
+    // порядка рёбер/полей) и выйти.
+    if let Ok(rel) = std::env::var("GRAPHON_SG_CANON") {
+        let text = std::fs::read_to_string(&rel).expect("чтение .gsg");
+        let g = ShaderGraph::from_gsg_str(&text).expect("разбор .gsg");
+        let out = g.to_gsg_string().expect("сериализация .gsg");
+        std::fs::write(&rel, &out).expect("запись .gsg");
+        println!("{rel}: {} байт", out.len());
+        return;
+    }
     let default_dir = std::path::Path::new("assets/shader_graphs");
     std::fs::create_dir_all(default_dir).expect("создание каталога ассетов");
     let demos = [

@@ -243,46 +243,61 @@ impl FrameResources {
         let shaders = Self::create_shaders(device);
         let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
         let buffers = Self::create_buffers(device, &layouts, size, &blue_noise_view);
-        // Planar reflections (Этап 5): зеркальный кадр фиксированного
-        // размера (цена не зависит от render scale), второй Frame-uniform
+        // Planar reflections (Этап 5): зеркальный кадр. Размер — доля
+        // внутреннего кадра (Э2 плана снятия ограничений; смена доли/ресайз
+        // — пересоздание в ensure_planar_size). Второй Frame-uniform
         // зеркальной камеры, белая 1×1 для ssao/sao/shadow_vis зеркала
         // (экранные буферы главной камеры ему не принадлежат) и буфер
         // PlanarParams (зеркальный VP + плоскость — читает нода воды).
-        let planar_reflect_tex = device.create_texture(&TextureDescriptor {
-            label: Some("planar reflection"),
+        let planar_size = crate::resources::planar_target_size(
+            size,
+            crate::resources::PLANAR_REFLECTION_DEFAULT_SCALE,
+        );
+        // Мип-цепочка (Э5 плана снятия ограничений): базовое вью — вся
+        // цепочка (сэмплинг с LOD по шероховатости), [0] — single-mip
+        // attachment пасса. Формат — как у экранных цепочек: даунсэмпл
+        // идёт общим mip_blit (дефолт Rgba16Float, паритет Э1–Э4).
+        let (planar_reflect_tex, planar_reflect_view, planar_reflect_mips) =
+            super::render_targets::rt_texture_mips(
+                device,
+                "planar reflection",
+                crate::passes::gbuffer::light_buffer_format(),
+                planar_size,
+                TextureUsages::COPY_SRC,
+            );
+        // Копия зеркального кадра для стекла в отражении (Э6): стекло
+        // преломляет/отражает уже нарисованную зеркальную сцену.
+        let planar_scene_tex = device.create_texture(&TextureDescriptor {
+            label: Some("planar scene copy"),
             size: Extent3d {
-                width: PLANAR_REFLECTION_WIDTH,
-                height: PLANAR_REFLECTION_HEIGHT,
+                width: planar_size.0.max(1),
+                height: planar_size.1.max(1),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba16Float,
-            // COPY_SRC — debug-дампы зеркала (debug_dump_targets).
-            usage: TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC,
+            format: crate::passes::gbuffer::light_buffer_format(),
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let planar_reflect_view =
-            planar_reflect_tex.create_view(&TextureViewDescriptor::default());
+        let planar_scene_view = planar_scene_tex.create_view(&TextureViewDescriptor::default());
         let planar_depth_tex = device.create_texture(&TextureDescriptor {
             label: Some("planar reflection depth"),
             size: Extent3d {
-                width: PLANAR_REFLECTION_WIDTH,
-                height: PLANAR_REFLECTION_HEIGHT,
+                width: planar_size.0,
+                height: planar_size.1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: gbuffer_spec::DEPTH_FORMAT,
-            usage: TextureUsages::RENDER_ATTACHMENT,
+            // TEXTURE_BINDING — пробы стекла в зеркале (Э6).
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let planar_reflect_depth =
-            planar_depth_tex.create_view(&TextureViewDescriptor::default());
+        let planar_reflect_depth = planar_depth_tex.create_view(&TextureViewDescriptor::default());
         // Белый 1×1 (mapped_at_creation — у new нет queue).
         let planar_white_tex = device.create_texture(&TextureDescriptor {
             label: Some("planar white"),
@@ -309,8 +324,53 @@ impl FrameResources {
         // Свежий wgpu-буфер нулевой — записи не требуется.
         let planar_zero_params_buffer =
             uniform_buffer(device, "planar zero params", PLANAR_PARAMS_SIZE);
-
-
+        // Тени солнца в зеркале (Э4 плана снятия ограничений): свой
+        // depth-атлас (2 каскада по 1024² — верхний ряд общей 2×2-сетки
+        // марша) + vp-буфер каскадов + свои sel/list/args под CPU-списки
+        // инстансов (без cs_shadow_cull; рост — ensure_cull_capacity).
+        let planar_shadow_atlas = device.create_texture(&TextureDescriptor {
+            label: Some("planar shadow atlas"),
+            size: Extent3d {
+                width: PLANAR_SHADOW_ATLAS_SIZE,
+                height: PLANAR_SHADOW_ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: gbuffer_spec::DEPTH_FORMAT,
+            // TEXTURE_BINDING — атлас-марш зеркала в световом наборе (Э4);
+            // COPY_SRC — debug-дампы (debug_dump_targets).
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let planar_shadow_atlas_view =
+            planar_shadow_atlas.create_view(&TextureViewDescriptor::default());
+        let planar_shadow_vp_buffer = uniform_buffer(
+            device,
+            "planar shadow vp",
+            PLANAR_SHADOW_CASCADES as u64 * UNIFORM_SLOT_BYTES,
+        );
+        let planar_shadow_sel = device.create_buffer(&BufferDescriptor {
+            label: Some("planar shadow sel"),
+            size: INITIAL_MESH_CAPACITY * UNIFORM_SLOT_BYTES,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let planar_shadow_list = device.create_buffer(&BufferDescriptor {
+            label: Some("planar shadow list"),
+            size: INITIAL_MESH_CAPACITY * PLANAR_SHADOW_LIST_STRIDE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let planar_shadow_args = device.create_buffer(&BufferDescriptor {
+            label: Some("planar shadow args"),
+            size: INITIAL_MESH_CAPACITY * 32,
+            usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let groups = Self::build_groups(
             device,
             &layouts,
@@ -328,6 +388,7 @@ impl FrameResources {
             &planar_params_buffer,
             &planar_zero_params_buffer,
             &planar_reflect_view,
+            &planar_shadow_atlas_view,
             &fog_noise_view,
             &fog_heightmap_view,
         );
@@ -597,6 +658,60 @@ impl FrameResources {
             planar_fwd_group,
         } = groups;
 
+        // Тени зеркала (Э4): vp-группы каскадов — по шаблону теневых
+        // (bgl_shadow_vp) над собственными sel/list (CPU-заполнение,
+        // prepare) + общие материальный массив/время/blue-noise. Рост
+        // буферов — ensure_planar_shadow_capacity (пересобирает и группы).
+        let planar_shadow_vp_groups: [BindGroup; PLANAR_SHADOW_CASCADES] =
+            std::array::from_fn(|cascade| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &bgl_shadow_vp,
+                    &planar_shadow_vp_buffer,
+                    cascade as u64 * UNIFORM_SLOT_BYTES,
+                    &planar_shadow_sel,
+                    &planar_shadow_list,
+                    &material_tex_view,
+                    &material_sampler,
+                    &shadow_time_buffer,
+                    &blue_noise_view,
+                    cascade,
+                )
+            });
+        // Мип-цепочка зеркала (Э5): группы даунсэмпла (l → l+1), лейаут
+        // bgl_blit общий с экранными цепочками; пересборка в
+        // ensure_planar_size вместе с таргетом.
+        let planar_reflect_mip_groups = Self::build_planar_mip_groups(
+            device,
+            &bgl_blit,
+            &linear_sampler,
+            &rt.overlay,
+            &rt.ui_overlay,
+            &planar_reflect_mips,
+        );
+        // Э6 (стекло в зеркале): копия planar[0] → planar_scene и
+        // «зеркально-безопасная» glass-группа (scene_color/gi_applied =
+        // копия зеркала, depth = глубина зеркала, feedback-защита b7/b8).
+        let planar_copy_group = Self::build_planar_copy_group(
+            device,
+            &bgl_blit,
+            &planar_reflect_mips[0],
+            &linear_sampler,
+            &rt.overlay,
+            &rt.ui_overlay,
+        );
+        let planar_glass_group = Self::build_planar_glass_group(
+            device,
+            &bgl_glass,
+            &instances_buffer,
+            &cull_buffer,
+            &planar_scene_view,
+            &planar_reflect_depth,
+            &linear_sampler,
+            &planar_zero_params_buffer,
+            &planar_white_view,
+        );
+
         // Группа бейка спекулярного IBL: источник — 1×1 плейсхолдер неба;
         // первый prepare пересоберёт её через ensure_sky_env (тот же вью,
         // что у sky-группы, — инвариант sky_env_binding).
@@ -858,7 +973,23 @@ impl FrameResources {
             env_spec_hash: 0,
             planar_reflect_tex,
             planar_reflect_view,
+            planar_reflect_mips,
+            planar_reflect_mip_groups,
+            planar_scene_tex,
+            planar_scene_view,
+            planar_copy_group,
+            planar_glass_group,
+            planar_glass_draws: Vec::new(),
             planar_reflect_depth,
+            planar_size,
+            planar_shadow_atlas,
+            planar_shadow_atlas_view,
+            planar_shadow_vp_buffer,
+            planar_shadow_vp_groups,
+            planar_shadow_sel,
+            planar_shadow_list,
+            planar_shadow_args,
+            planar_shadow_mesh_capacity: INITIAL_MESH_CAPACITY,
             planar_frame_buffer,
             planar_frame_group,
             planar_white_tex,

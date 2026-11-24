@@ -1597,7 +1597,23 @@ pub struct World {
     /// (tsena - pochti polovina forward-rendera na kad).
     pub planar_reflections_enabled: bool,
     /// Vysota ploskosti planar-otrazheniya (mirovoy Y) - uroven vody.
+    /// При произвольной нормали — отступ плоскости вдоль неё
+    /// (normal·p = planar_plane_y), см. planar_plane_normal.
     pub planar_plane_y: f32,
+    /// Нормаль плоскости planar-отражения (Э3 плана снятия ограничений).
+    /// Не обязана быть единичной/валидной — нормируется на потреблении
+    /// (frame_data::mirror_camera, фолбэк к (0,1,0)). Дефолт (0,1,0) —
+    /// горизонтальная вода; старые .yaml без поля читаются как вода.
+    pub planar_plane_normal: glam::Vec3,
+    /// Доля внутреннего размера кадра для таргета зеркала (Э2 плана снятия
+    /// ограничений; кламп 0.25–1.0 на потреблении — renderer_service).
+    /// Цена прохода ∝ разрешению таргета.
+    pub planar_reflection_scale: f32,
+    /// Тени солнца внутри planar-отражения (Э4 плана снятия ограничений):
+    /// собственный мини-CSM зеркальной камеры в атласе 2048² (2 каскада
+    /// по 1024²) + атлас-марш в шейдинге зеркала. Дефолт ВЫКЛ — цена
+    /// второй теневой проход на кадр.
+    pub planar_shadows_enabled: bool,
     /// CAS-шарпенинг (фаза 3).
     pub cas_enabled: bool,
     /// Теневой TAA: накопление истории мягких теней. Выключение = вес

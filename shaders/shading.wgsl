@@ -39,6 +39,11 @@ const SSS_GAIN: f32 = 6.0;
 // в оба световых набора (bgl_light/bgl_forward_light); номера общие.
 @group(1) @binding(13) var env_spec: texture_cube<f32>;
 @group(1) @binding(14) var brdf_lut: texture_2d<f32>;
+// Тени солнца в ЗЕРКАЛЬНОМ кадре (Э4 плана снятия ограничений): мини-атлас
+// planar_shadow (2 каскада зеркальной камеры). Основной кадр экранный
+// shadow_vis не маршит — биндится основной атлас, ветка не бежит
+// (флаг frame.debug_extra.z = 0).
+@group(1) @binding(15) var sun_shadow_atlas: texture_depth_2d;
 
 // Тени — Tiny Glade (фаза 5b): марч и накопление живут в стадии shadow_taa
 // (экранное разрешение); здесь одна билинейная выборка накопленного поля.
@@ -46,6 +51,34 @@ const SSS_GAIN: f32 = 6.0;
 // в сигнатурах ломают универсальный импортёр свободных графов (SG20a).
 fn shadow_vis_factor(screen_uv: vec2f) -> f32 {
     return textureSampleLevel(shadow_vis, linear_sampler, screen_uv, 0.0).r;
+}
+
+// Атлас-марш теней солнца для зеркального кадра (Э4): экранный shadow_vis
+// принадлежит главной камере, зеркалу чужой — честный марш по выделенному
+// атласу зеркальной камеры. Каскад — общий cascade_index по view-дистанции
+// (сплиты зеркального uniform'а), матрицы — frame.csm зеркала, тайлинг —
+// общая конвенция cascade_tile + сторона тайла shadow_extra.w (зеркальный
+// uniform пишет сторону МИНИ-атласа). Один point-тап с normal-offset'ом:
+// полутень и PCF зеркалу не нужны (отражение долевое, искажённое волнами).
+fn mirror_sun_shadow(n: vec3f, world: vec3f, view_dist: f32) -> f32 {
+    let k = cascade_index(view_dist);
+    let vp = frame.csm[k];
+    let tile = frame.shadow_extra.w;
+    let radius = frame.csm_radii[k];
+    let texel_world = 2.0 * radius / tile;
+    let sun_l = normalize(frame.sun_dir.xyz);
+    // Normal-offset против acne (та же идея, что в shadow_march).
+    let offset_n = select(sun_l, n, dot(n, sun_l) > 0.0);
+    let shifted = world + offset_n * texel_world * frame.shadow_extra.x;
+    let c = vp * vec4f(shifted, 1.0);
+    let depth_rec = c.z / c.w;
+    let uv_full = vec2f(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * 0.5 + cascade_tile(k);
+    let dims = vec2i(vec2f(tile * 2.0));
+    let px = clamp(vec2i(uv_full * vec2f(tile * 2.0)), vec2i(0), dims - vec2i(1));
+    let d = textureLoad(sun_shadow_atlas, px, 0);
+    // Биас: slope-порог shadow_extra.y в теневых текселях + полтексела.
+    let bias = texel_world * (frame.shadow_extra.y + 0.5);
+    return select(0.0, 1.0, depth_rec - bias <= d);
 }
 
 // xy = uv внутри каскада (v = 0.5 − 0.5·ndc.y — конвенция атласа),
@@ -112,7 +145,17 @@ fn sun_lighting(
     f0: vec3f, rough: f32, albedo: vec3f, metal: f32, trans: f32,
     world: vec3f, view_dist: f32, screen_uv: vec2f,
 ) -> vec3f {
-    let shadow = shadow_vis_factor(screen_uv);
+    // Теневой фактор: основной кадр — экранный shadow_vis (накопитель
+    // shadow_taa); зеркальный кадр с planar.shadows (Э4) — атлас-марш
+    // своего мини-CSM (debug_extra.z, prepare зеркального uniform'а).
+    // Ветка uniform по кадру — тяжёлый марш не гоняется на основном
+    // кадре (select вычислил бы оба пути).
+    var shadow: f32;
+    if (frame.debug_extra.z > 0.5) {
+        shadow = mirror_sun_shadow(n, world, view_dist);
+    } else {
+        shadow = shadow_vis_factor(screen_uv);
+    }
     let radiance = frame.sun_color.rgb * frame.sun_dir.w;
     let sun_shadow = mix(1.0, shadow, frame.shadows.x);
     var result = shade(n, l, v, f0, rough, albedo, metal) * radiance * sun_shadow;

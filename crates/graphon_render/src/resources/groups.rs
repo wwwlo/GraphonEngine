@@ -24,6 +24,9 @@ impl FrameResources {
         planar_params: &Buffer,
         planar_zero_params: &Buffer,
         planar_reflect: &TextureView,
+        // Тени солнца в зеркале (Э4): мини-атлас planar_shadow — биндится
+        // в световой набор зеркала (b15).
+        planar_shadow_atlas: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
     ) -> FrameGroups {
@@ -170,6 +173,7 @@ impl FrameResources {
             planar_params,
             planar_reflect,
             &sg_preset_samplers,
+            &point_shadow_atlas_view,
         );
         // Зеркально-безопасная копия geometry_sg (доработка отражений,
         // Этап 8): тот же лейаут, но PlanarParams обнулены (enabled=0), а
@@ -192,6 +196,7 @@ impl FrameResources {
             planar_zero_params,
             planar_white,
             &sg_preset_samplers,
+            &point_shadow_atlas_view,
         );
         // Группа 1 теневых SG-пайплайнов: geometry_sg БЕЗ теневого атласа
         // (таргет пасса — биндинг дал бы feedback-ошибку валидации).
@@ -296,7 +301,11 @@ impl FrameResources {
                 depth_pyramid_down: &bgl_depth_pyramid_down,
                 decal: &bgl_decal,
             },
-            (&linear_sampler, &comparison_sampler, &material_sampler_clamp),
+            (
+                &linear_sampler,
+                &comparison_sampler,
+                &material_sampler_clamp,
+            ),
         );
         let post_groups = Self::build_post_groups(
             device,
@@ -397,6 +406,7 @@ impl FrameResources {
             &comparison_sampler,
             planar_white,
             &point_shadow_atlas_view,
+            planar_shadow_atlas,
             &probe_meta_buffer,
             &probe_sh_buffer,
             env_spec,
@@ -632,7 +642,9 @@ impl FrameResources {
             env_spec,
             brdf_lut,
         );
-        // Forward-пасс: тот же световой набор без gbuffer/атласа CSM.
+        // Forward-пасс: тот же световой набор без gbuffer/атласа CSM
+        // (b15 — атлас солнца для декларации shading.wgsl, атлас-марш
+        // зеркала; основной кадр его не маршит — биндится основной атлас).
         let (fwd_light_a, fwd_light_b) = Self::build_forward_light_pair(
             device,
             fwd_light,
@@ -640,6 +652,7 @@ impl FrameResources {
             linear,
             comparison,
             point_atlas,
+            atlas,
             probe_meta,
             probe_sh,
             env_spec,
@@ -1021,13 +1034,7 @@ impl FrameResources {
             ],
         });
         let gi_trace = Self::build_gi_trace_group(
-            device,
-            gi_trace,
-            rt,
-            gi_proxy,
-            linear,
-            probe_meta,
-            probe_sh,
+            device, gi_trace, rt, gi_proxy, linear, probe_meta, probe_sh,
         );
         let gi_apply = device.create_bind_group(&BindGroupDescriptor {
             label: Some("gi apply group"),
@@ -1894,6 +1901,13 @@ impl FrameResources {
                     binding: 14,
                     resource: BindingResource::TextureView(brdf_lut),
                 },
+                // Атлас теней солнца: слот декларации shading.wgsl b15
+                // (атлас-марш зеркала, Э4 — у основного кадра марч идёт
+                // через shadow_vis, биндится основной атлас).
+                BindGroupEntry {
+                    binding: 15,
+                    resource: BindingResource::TextureView(atlas),
+                },
             ]
         }
         let make = |hist: &TextureView, label: &str| {
@@ -1901,8 +1915,16 @@ impl FrameResources {
                 label: Some(label),
                 layout,
                 entries: &entries(
-                    rt, atlas, linear, comparison, point_atlas, probe_meta, probe_sh, hist,
-                    env_spec, brdf_lut,
+                    rt,
+                    atlas,
+                    linear,
+                    comparison,
+                    point_atlas,
+                    probe_meta,
+                    probe_sh,
+                    hist,
+                    env_spec,
+                    brdf_lut,
                 ),
             })
         };
@@ -1923,6 +1945,7 @@ impl FrameResources {
         linear: &Sampler,
         comparison: &Sampler,
         point_atlas: &TextureView,
+        sun_shadow_atlas: &TextureView,
         probe_meta: &Buffer,
         probe_sh: &Buffer,
         env_spec: &TextureView,
@@ -1933,6 +1956,7 @@ impl FrameResources {
             linear: &'a Sampler,
             comparison: &'a Sampler,
             point_atlas: &'a TextureView,
+            sun_shadow_atlas: &'a TextureView,
             probe_meta: &'a Buffer,
             probe_sh: &'a Buffer,
             hist: &'a TextureView,
@@ -1981,13 +2005,31 @@ impl FrameResources {
                     binding: 14,
                     resource: BindingResource::TextureView(brdf_lut),
                 },
+                // Атлас теней солнца: слот декларации shading.wgsl b15
+                // (атлас-марш зеркала, Э4) — основной кадр маршит не здесь,
+                // биндится основной атлас.
+                BindGroupEntry {
+                    binding: 15,
+                    resource: BindingResource::TextureView(sun_shadow_atlas),
+                },
             ]
         }
         let make = |hist: &TextureView, label: &str| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some(label),
                 layout,
-                entries: &entries(rt, linear, comparison, point_atlas, probe_meta, probe_sh, hist, env_spec, brdf_lut),
+                entries: &entries(
+                    rt,
+                    linear,
+                    comparison,
+                    point_atlas,
+                    sun_shadow_atlas,
+                    probe_meta,
+                    probe_sh,
+                    hist,
+                    env_spec,
+                    brdf_lut,
+                ),
             })
         };
         (
@@ -2100,6 +2142,8 @@ impl FrameResources {
         planar_params: &Buffer,
         planar_reflect: &TextureView,
         preset_samplers: &[Sampler],
+        // Атлас теней точечных (38d): нода point-shadow-atten (b24).
+        point_shadow_atlas_view: &TextureView,
     ) -> BindGroup {
         // Пресеты сэмплеров (SamplerState): 1:1 к shader_graph::SG_PRESETS,
         // биндинги g1b(SG_PRESET_BINDING_BASE + i) — как в bgl_specs.
@@ -2162,6 +2206,11 @@ impl FrameResources {
             BindGroupEntry {
                 binding: 5,
                 resource: BindingResource::TextureView(planar_reflect),
+            },
+            // Атлас теней точечных (38d): нода point-shadow-atten.
+            BindGroupEntry {
+                binding: 24,
+                resource: BindingResource::TextureView(point_shadow_atlas_view),
             },
         ];
         for (i, s) in preset_samplers.iter().enumerate() {
@@ -2259,6 +2308,7 @@ impl FrameResources {
         comparison: &Sampler,
         planar_white: &TextureView,
         point_atlas: &TextureView,
+        sun_shadow_atlas: &TextureView,
         probe_meta: &Buffer,
         probe_sh: &Buffer,
         env_spec: &TextureView,
@@ -2268,16 +2318,193 @@ impl FrameResources {
             label: Some("planar fwd light group"),
             layout,
             entries: &[
-                BindGroupEntry { binding: 5, resource: BindingResource::Sampler(linear) },
-                BindGroupEntry { binding: 6, resource: BindingResource::TextureView(planar_white) },
-                BindGroupEntry { binding: 7, resource: BindingResource::TextureView(planar_white) },
-                BindGroupEntry { binding: 8, resource: BindingResource::TextureView(point_atlas) },
-                BindGroupEntry { binding: 9, resource: BindingResource::Sampler(comparison) },
-                BindGroupEntry { binding: 10, resource: probe_meta.as_entire_binding() },
-                BindGroupEntry { binding: 11, resource: probe_sh.as_entire_binding() },
-                BindGroupEntry { binding: 12, resource: BindingResource::TextureView(planar_white) },
-                BindGroupEntry { binding: 13, resource: BindingResource::TextureView(env_spec) },
-                BindGroupEntry { binding: 14, resource: BindingResource::TextureView(brdf_lut) },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(planar_white),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(planar_white),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(point_atlas),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(comparison),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: probe_meta.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: probe_sh.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 12,
+                    resource: BindingResource::TextureView(planar_white),
+                },
+                BindGroupEntry {
+                    binding: 13,
+                    resource: BindingResource::TextureView(env_spec),
+                },
+                BindGroupEntry {
+                    binding: 14,
+                    resource: BindingResource::TextureView(brdf_lut),
+                },
+                // Атлас теней солнца: МИНИ-АТЛАС зеркала (Э4) — шейдинг
+                // зеркала маршит его при planar.shadows (флаг debug_extra.z).
+                BindGroupEntry {
+                    binding: 15,
+                    resource: BindingResource::TextureView(sun_shadow_atlas),
+                },
+            ],
+        })
+    }
+
+    /// Группы даунсэмпла мип-цепочки зеркала planar (Э5 плана снятия
+    /// ограничений): [l] блитит уровень l → l+1 общим mip_blit (билиней
+    /// с тексельных центров = box 2×2). Оверлеи — формальные, как у
+    /// экранных цепочек. Пересборка — в ensure_planar_size (таргет).
+    pub(crate) fn build_planar_mip_groups(
+        device: &Device,
+        blit_layout: &BindGroupLayout,
+        linear: &Sampler,
+        overlay: &TextureView,
+        ui_overlay: &TextureView,
+        views: &[TextureView],
+    ) -> Vec<BindGroup> {
+        views
+            .windows(2)
+            .map(|w| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("planar mip blit group"),
+                    layout: blit_layout,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(&w[0]),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Sampler(linear),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: BindingResource::TextureView(overlay),
+                        },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::TextureView(ui_overlay),
+                        },
+                    ],
+                })
+            })
+            .collect()
+    }
+
+    /// «Зеркально-безопасная» glass-группа (Э6 плана снятия ограничений):
+    /// тот же bgl_glass, что и основной стекольный набор, но экранные
+    /// текстуры подменены зеркальными — scene_color (b2) и gi_applied (b6)
+    /// = копия зеркального кадра (стекло преломляет/отражает отражённую
+    /// сцену), depth (b3) = глубина зеркала (пробы стекла маршат по ней),
+    /// PlanarParams (b7) нулевые + planar_reflect_tex (b8) белая 1×1 —
+    /// нода «Планарное отражение» в шейдере, рисующем В зеркало, даёт 0
+    /// (feedback-защита). Шейдер стекла не меняется — только биндинги.
+    pub(crate) fn build_planar_glass_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        scene: &TextureView,
+        depth: &TextureView,
+        linear: &Sampler,
+        zero_params: &Buffer,
+        white: &TextureView,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("planar glass group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    // Регион списка одного меша; смещение задаёт
+                    // set_bind_group (динамический offset) — как в основной
+                    // glass-группе.
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        size: BufferSize::new(crate::resources::MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(scene),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(scene),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: zero_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(white),
+                },
+            ],
+        })
+    }
+
+    /// Группа копии зеркального кадра (Э6): блит planar[0] → planar_scene
+    /// общим mip_blit (та же линейная выборка, размеры равны).
+    pub(crate) fn build_planar_copy_group(
+        device: &Device,
+        blit_layout: &BindGroupLayout,
+        src: &TextureView,
+        linear: &Sampler,
+        overlay: &TextureView,
+        ui_overlay: &TextureView,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("planar scene copy group"),
+            layout: blit_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(src),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(overlay),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(ui_overlay),
+                },
             ],
         })
     }
@@ -2770,7 +2997,8 @@ impl FrameResources {
     }
 
     /// Группа compute-куллера кастеров (38c).
-    pub(crate) fn build_shadow_cull_group(        device: &Device,
+    pub(crate) fn build_shadow_cull_group(
+        device: &Device,
         layout: &BindGroupLayout,
         instances: &Buffer,
         shadow_cull: &Buffer,
@@ -3182,5 +3410,4 @@ impl FrameResources {
             ));
         }
     }
-
 }

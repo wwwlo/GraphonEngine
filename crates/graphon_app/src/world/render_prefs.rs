@@ -20,6 +20,13 @@ impl World {
             env_spec_enabled: self.env_spec_enabled,
             planar_reflections_enabled: self.planar_reflections_enabled,
             planar_plane_y: self.planar_plane_y,
+            planar_plane_normal: [
+                self.planar_plane_normal.x,
+                self.planar_plane_normal.y,
+                self.planar_plane_normal.z,
+            ],
+            planar_reflection_scale: self.planar_reflection_scale,
+            planar_shadows_enabled: self.planar_shadows_enabled,
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,
             bloom_enabled: self.bloom_enabled,
@@ -61,6 +68,14 @@ impl World {
         self.env_spec_enabled = prefs.env_spec_enabled;
         self.planar_reflections_enabled = prefs.planar_reflections_enabled;
         self.planar_plane_y = prefs.planar_plane_y;
+        // Нормаль: мусор/нуль — норма не важна, рендер нормирует сам.
+        self.planar_plane_normal = glam::vec3(
+            prefs.planar_plane_normal[0],
+            prefs.planar_plane_normal[1],
+            prefs.planar_plane_normal[2],
+        );
+        self.planar_reflection_scale = prefs.planar_reflection_scale;
+        self.planar_shadows_enabled = prefs.planar_shadows_enabled;
         self.cas_enabled = prefs.cas_enabled;
         self.shadow_taa_enabled = prefs.shadow_taa_enabled;
         self.bloom_enabled = prefs.bloom_enabled;

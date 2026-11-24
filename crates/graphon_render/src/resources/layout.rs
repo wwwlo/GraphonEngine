@@ -174,11 +174,42 @@ pub const ENV_SPEC_SIZE: u32 = 128;
 pub const ENV_SPEC_MIPS: u32 = 8;
 /// Сторона split-sum BRDF LUT (x = n·v, y = rough).
 pub const BRDF_LUT_SIZE: u32 = 64;
-/// Planar reflections (Этап 5): фиксированный размер таргета отражения
-/// (960×540). НЕ от внутреннего размера кадра — постоянная цена прохода
-/// при любом render scale; при росте требований сделать настраиваемым.
-pub const PLANAR_REFLECTION_WIDTH: u32 = 960;
-pub const PLANAR_REFLECTION_HEIGHT: u32 = 540;
+/// Planar reflections (Этап 5): размер таргета отражения — доля
+/// внутреннего размера кадра (Э2 плана снятия ограничений; раньше была
+/// фиксированная 960×540 — цена прохода не следовала за render scale).
+/// Снапшот кладёт долю в `PlanarSnapshot::scale`; диапазон клампится.
+pub const PLANAR_REFLECTION_MIN_SCALE: f32 = 0.25;
+pub const PLANAR_REFLECTION_MAX_SCALE: f32 = 1.0;
+/// Дефолт доли (узел «Мир»/панель): половина линейного разрешения кадра.
+pub const PLANAR_REFLECTION_DEFAULT_SCALE: f32 = 0.5;
+/// Тени солнца в зеркале (Э4 плана снятия ограничений): собственный атлас
+/// 2048² с тайлами 2×2 — используется ВЕРХНИЙ РЯД (2 каскада по 1024²;
+/// каскадный выбор и тайлинг — общие с главным CSM, shadow_march-конвенция
+/// cascade_tile(k)). Сторона тайла зеркала — planar теней, НЕ из настроек
+/// атласа узла «Мир»: shadow_extra.w зеркального uniform пишется отсюда.
+pub const PLANAR_SHADOW_ATLAS_SIZE: u32 = 2048;
+pub const PLANAR_SHADOW_TILE: u32 = 1024;
+pub const PLANAR_SHADOW_CASCADES: usize = 2;
+/// Шаг списка инстансов зеркального теневого объёма на меш: кап
+/// SHADOW_LIST_CAP индексов × 4 Б = 512 Б (выравнивание динамического
+/// offset'а 256 Б соблюдено). Свой буфер — без участия cs_shadow_cull:
+/// списки зеркала пишет prepare на CPU (все кастеры меша, v1).
+pub const PLANAR_SHADOW_LIST_STRIDE: u64 = SHADOW_LIST_CAP * 4;
+/// Размер таргета зеркала из внутреннего размера кадра и доли. Доля
+/// клампится к диапазону (0/NaN — дефолт: `PlanarSnapshot::default()`
+/// даёт 0.0, в проде extract всегда шлёт валидную); результат — не меньше
+/// 8×8, округление к ближайшему целому.
+pub fn planar_target_size(internal: (u32, u32), scale: f32) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(PLANAR_REFLECTION_MIN_SCALE, PLANAR_REFLECTION_MAX_SCALE)
+    } else {
+        PLANAR_REFLECTION_DEFAULT_SCALE
+    };
+    (
+        (((internal.0 as f32) * scale).round() as u32).max(8),
+        (((internal.1 as f32) * scale).round() as u32).max(8),
+    )
+}
 /// PlanarParams: 16×f32 зеркальный view_proj + plane_y/enabled/inv_res —
 /// 80 Б, слот 96. Пишется prepare'ем каждый кадр при включённой плоскости.
 pub const PLANAR_PARAMS_SIZE: u64 = 96;
@@ -304,3 +335,28 @@ pub const FOG_SLICES: u32 = 64;
 /// Экранных пикселей на фроксель по XY.
 pub const FOG_TILE: u32 = 16;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planar_target_size_scales_and_clamps() {
+        // Дефолт: половина кадра.
+        assert_eq!(
+            planar_target_size((1280, 720), PLANAR_REFLECTION_DEFAULT_SCALE),
+            (640, 360)
+        );
+        // Достижимость прежнего фиксированного размера (паритет Э1: тот же
+        // 960×540 при 0.75 от 1280×720).
+        assert_eq!(planar_target_size((1280, 720), 0.75), (960, 540));
+        // Кламп диапазона.
+        assert_eq!(planar_target_size((1280, 720), 0.1), (320, 180));
+        assert_eq!(planar_target_size((1280, 720), 2.0), (1280, 720));
+        // Мусорная доля — дефолт (PlanarSnapshot::default() даёт 0.0).
+        assert_eq!(planar_target_size((1000, 500), 0.0), (500, 250));
+        assert_eq!(planar_target_size((1000, 500), f32::NAN), (500, 250));
+        // Минимальный размер и округление (half away from zero).
+        assert_eq!(planar_target_size((10, 10), 0.25), (8, 8));
+        assert_eq!(planar_target_size((999, 501), 0.5), (500, 251));
+    }
+}

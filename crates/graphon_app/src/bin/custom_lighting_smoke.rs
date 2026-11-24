@@ -5,7 +5,11 @@
 //! C: совсем без света. Кастом-освещённые объекты обязаны ЗАВИСЕТЬ от
 //! света (противоположность unlit): зелёная сфера (термин солнца) гаснет
 //! в B, магентная (термин точечного огня — цикл в графе) держится в B и
-//! гаснет в C. PNG всех кадров — в artifacts/ (прогон глазами).
+//! гаснет в C. Дополнительно в B: циановая мишень освещена спот-конусом
+//! (spot_factor в графе), жёлтый контроль освещён теневым точечным,
+//! красная мишень за окклюдером темна (тень точечного из атласа граней
+//! в графе), синий спот с конусом вверх никого не красит (конус гейтит).
+//! PNG всех кадров — в artifacts/ (прогон глазами).
 //!
 //! Прогон: `cargo run --bin custom_lighting_smoke` из корня репо
 //! (GRAPHON_SCENE/GRAPHON_EYE/GRAPHON_LOOK переопределяют сцену и камеру).
@@ -13,7 +17,7 @@
 
 use std::sync::mpsc;
 
-use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
+use graphon_app::asset_ids::{ASSETS_ROOT, AssetRegistry};
 use graphon_app::scene::SceneData;
 use graphon_app::world::{GiMode, World};
 use graphon_render::Renderer;
@@ -44,7 +48,14 @@ fn render_frames(
 ) {
     for i in 0..9 {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         if i + 1 < 9 {
             queue.submit([commands]);
             continue;
@@ -118,7 +129,7 @@ fn luminance(r: i32, g: i32, b: i32) -> f64 {
 /// Маски по ДОМИНАНТЕ оттенка, не по абсолютной яркости: погасшие кадры
 /// темные, насыщенный цвет держится и там. Небо/пол/белые объекты мимо.
 type MaskFn = fn(i32, i32, i32) -> bool;
-const MASKS: [(&str, MaskFn); 2] = [
+const MASKS: [(&str, MaskFn); 6] = [
     // Зелёная сфера — термин солнца: g над r и b.
     ("зелёный", |r, g, b| {
         g > 40 && g - r > 25 && g - b > 25
@@ -127,6 +138,23 @@ const MASKS: [(&str, MaskFn); 2] = [
     ("магента", |r, g, b| {
         r > 60 && b > 60 && r - g > 40 && b - g > 40
     }),
+    // Спот-мишень — циановый конус: g и b над r.
+    ("циан", |r, g, b| {
+        g > 60 && b > 60 && g - r > 30 && b - r > 30
+    }),
+    // Тень-контроль — жёлтый огонь: r и g над b.
+    ("жёлтый", |r, g, b| {
+        r > 60 && g > 60 && r - b > 30 && g - b > 30
+    }),
+    // Тень-мишень (красный тинт) — загорается, только если тень точечного
+    // в графе НЕ работает: r над g и b; b < 60 отсекает оранжевый пол,
+    // b < g — обод магентной сферы (у красного тинта b ≪ g, у магенты b > g).
+    ("красный", |r, g, b| {
+        r > 60 && r - g > 40 && r - b > 40 && b < 60 && b < g
+    }),
+    // Синий спот с конусом вверх — загорается, только если конус в графе
+    // НЕ гейтит: b над r и g.
+    ("синий", |r, g, b| b > 60 && b - r > 40 && b - g > 40),
 ];
 
 /// (пикселей маски, средняя яркость) по кадру.
@@ -274,6 +302,19 @@ fn main() {
         &readback,
     );
     let only_point = read_pixels(&device, &readback);
+    // Диагностика конвенции спотов: ось dir (to-light по sun_dir_from_angles).
+    for (i, l) in world.lights.iter().enumerate() {
+        if let Some(s) = l.spot {
+            log::info!(
+                "custom_lighting_smoke: light{i} pos={:?} spot yaw={:.0} pitch={:.0} dir={:?} angle={:.0}",
+                l.position(),
+                s.yaw,
+                s.pitch,
+                s.dir(),
+                s.angle_deg
+            );
+        }
+    }
 
     // Кадр C: совсем без света — кастомное освещение гаснет целиком.
     world.lights.clear();
@@ -295,22 +336,32 @@ fn main() {
     write_png(&out_dir.join("custom_lighting_c_off.png"), &no_light);
 
     let (green, magenta) = (MASKS[0].1, MASKS[1].1);
+    let (cyan, yellow, red, blue) = (MASKS[2].1, MASKS[3].1, MASKS[4].1, MASKS[5].1);
     let (cnt_all_g, lum_all_g) = mask_stats(&all, green);
     let (cnt_pt_g, lum_pt_g) = mask_stats(&only_point, green);
     let (cnt_all_m, lum_all_m) = mask_stats(&all, magenta);
     let (cnt_pt_m, lum_pt_m) = mask_stats(&only_point, magenta);
     let (cnt_off_m, lum_off_m) = mask_stats(&no_light, magenta);
+    let (cnt_pt_c, lum_pt_c) = mask_stats(&only_point, cyan);
+    let (cnt_pt_y, lum_pt_y) = mask_stats(&only_point, yellow);
+    let (cnt_pt_r, _) = mask_stats(&only_point, red);
+    let (cnt_pt_b, _) = mask_stats(&only_point, blue);
     log::info!(
         "custom_lighting_smoke: зелёный (солнце): {cnt_all_g} px {lum_all_g:.1} → без солнца {cnt_pt_g} px {lum_pt_g:.1}"
     );
     log::info!(
         "custom_lighting_smoke: магента (огонь): {cnt_all_m} px {lum_all_m:.1} → только огонь {cnt_pt_m} px {lum_pt_m:.1} → без света {cnt_off_m} px {lum_off_m:.1}"
     );
+    log::info!(
+        "custom_lighting_smoke: циан (спот): {cnt_pt_c} px {lum_pt_c:.1}; жёлтый (теневой): {cnt_pt_y} px {lum_pt_y:.1}; красный (просвет тени): {cnt_pt_r} px; синий (просвет конуса): {cnt_pt_b} px"
+    );
 
     let mut failed = false;
     // Зелёная освещена солнцем в кадре A и гаснет без него.
     if cnt_all_g < MIN_MASK_PIXELS || lum_all_g < 40.0 {
-        log::error!("custom_lighting_smoke: зелёная не освещена солнцем ({cnt_all_g} px, {lum_all_g:.1}) — термин солнца не считается");
+        log::error!(
+            "custom_lighting_smoke: зелёная не освещена солнцем ({cnt_all_g} px, {lum_all_g:.1}) — термин солнца не считается"
+        );
         failed = true;
     }
     if lum_pt_g > 0.5 * lum_all_g {
@@ -335,6 +386,34 @@ fn main() {
     if lum_off_m > 0.5 * lum_pt_m {
         log::error!(
             "custom_lighting_smoke: магентная не гаснет без огня ({lum_pt_m:.1} → {lum_off_m:.1}) — свет не из графа"
+        );
+        failed = true;
+    }
+    // Спот-конус в графе: циановая мишень внутри конуса освещена (кадр B).
+    if cnt_pt_c < MIN_MASK_PIXELS || lum_pt_c < 40.0 {
+        log::error!(
+            "custom_lighting_smoke: циановая мишень не освещена спотом ({cnt_pt_c} px, {lum_pt_c:.1}) — spot_factor в графе не светит в конусе"
+        );
+        failed = true;
+    }
+    // Теневой точечный работает: жёлтый контроль освещён (кадр B).
+    if cnt_pt_y < MIN_MASK_PIXELS || lum_pt_y < 40.0 {
+        log::error!(
+            "custom_lighting_smoke: жёлтый контроль не освещён ({cnt_pt_y} px, {lum_pt_y:.1}) — теневой точечный в графе не светит"
+        );
+        failed = true;
+    }
+    // Тень точечного в графе: красная мишень за окклюдером темная (кадр B).
+    if cnt_pt_r >= MIN_MASK_PIXELS {
+        log::error!(
+            "custom_lighting_smoke: красная мишень за окклюдером светится ({cnt_pt_r} px) — тень точечного в графе не работает"
+        );
+        failed = true;
+    }
+    // Спот-конус гейтит: синий спот с конусом вверх никого не красит (кадр B).
+    if cnt_pt_b >= MIN_MASK_PIXELS {
+        log::error!(
+            "custom_lighting_smoke: синий спот с конусом вверх кого-то красит ({cnt_pt_b} px) — spot_factor в графе не гейтит конус"
         );
         failed = true;
     }

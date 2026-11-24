@@ -540,7 +540,7 @@ impl DebugView {
             DebugView::PathTrace => "path tracer (эталон)",
             DebugView::Ssr => "SSR — изолированный вклад (как UE Reflections)",
             DebugView::SsrMiss => "SSR промахи: красный = фолбэк/небо",
-            DebugView::PlanarReflection => "планарное зеркало воды (960×540)",
+            DebugView::PlanarReflection => "планарное зеркало воды (доля кадра)",
             DebugView::GlassProbe => "GI вклад — проба стекла (gi_applied − reflect)",
             DebugView::Bloom => "bloom-пирамида (up0)",
             DebugView::PosCameraWorld => "позиция (Camera World, fract)",

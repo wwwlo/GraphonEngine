@@ -755,13 +755,35 @@ fn default_shadow_near_pad() -> f32 {
     DEFAULT_SHADOW_NEAR_PAD
 }
 
-/// Planar reflections (план отражений Этап 5): горизонтальная зеркальная
-/// плоскость (вода), одна на кадр. enabled — флаг узла «Мир»; plane_y —
-/// высота плоскости (мировой Y).
-#[derive(Clone, Copy, Debug, Default)]
+/// Planar reflections (план отражений Этап 5; произвольная ориентация —
+/// Э3 плана снятия ограничений): одна зеркальная плоскость на кадр,
+/// заданная уравнением normal·p = offset. enabled — флаг узла «Мир»;
+/// offset — расстояние вдоль normal от начала координат (при
+/// normal = (0,1,0) — прежняя высота plane_y); normal нормируется на
+/// потреблении (frame_data::mirror_camera). scale — доля внутреннего
+/// размера кадра для таргета зеркала (0.0 у Default — потребитель
+/// клампит к PLANAR_REFLECTION_DEFAULT_SCALE). shadows — тени солнца
+/// внутри отражения (Э4): собственный мини-CSM зеркальной камеры +
+/// атлас-марш в fs_forward зеркала; default off (второй теневой проход).
+#[derive(Clone, Copy, Debug)]
 pub struct PlanarSnapshot {
     pub enabled: bool,
-    pub plane_y: f32,
+    pub offset: f32,
+    pub normal: glam::Vec3,
+    pub scale: f32,
+    pub shadows: bool,
+}
+
+impl Default for PlanarSnapshot {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            offset: 0.0,
+            normal: glam::Vec3::Y,
+            scale: 0.0,
+            shadows: false,
+        }
+    }
 }
 
 /// Immutable-вход рендера на кадр.

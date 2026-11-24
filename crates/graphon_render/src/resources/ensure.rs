@@ -44,6 +44,7 @@ impl FrameResources {
             &self.planar_params_buffer,
             &self.planar_reflect_view,
             &self.sg_preset_samplers,
+            &self.point_shadow_atlas_view,
         );
         // Зеркально-безопасная копия — см. rebuild_geometry_sg_group.
         self.planar_geometry_sg_group = Self::build_geometry_sg_group(
@@ -61,6 +62,7 @@ impl FrameResources {
             &self.planar_zero_params_buffer,
             &self.planar_white_view,
             &self.sg_preset_samplers,
+            &self.point_shadow_atlas_view,
         );
     }
 
@@ -160,6 +162,7 @@ impl FrameResources {
             &self.planar_params_buffer,
             &self.planar_reflect_view,
             &self.sg_preset_samplers,
+            &self.point_shadow_atlas_view,
         );
         // Зеркально-безопасная копия — в боке с боевой (тот же набор
         // буферов, отличие только в b4/b5: нули + белая 1×1).
@@ -178,6 +181,7 @@ impl FrameResources {
             &self.planar_zero_params_buffer,
             &self.planar_white_view,
             &self.sg_preset_samplers,
+            &self.point_shadow_atlas_view,
         );
         self.shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
             device,
@@ -283,7 +287,8 @@ impl FrameResources {
         self.groups.light_a = light_a;
         self.groups.light_b = light_b;
         // Planar reflections (Этап 5): зеркальный свет-набор биндит
-        // point_atlas (b8) — пересборка вместе со свет-парами.
+        // point_atlas (b8) и мини-атлас теней зеркала (b15, Э4) —
+        // пересборка вместе со свет-парами.
         self.planar_fwd_group = Self::build_planar_fwd_group(
             device,
             &self.bgl_forward_light,
@@ -291,6 +296,7 @@ impl FrameResources {
             &self.comparison_sampler,
             &self.planar_white_view,
             &self.point_shadow_atlas_view,
+            &self.planar_shadow_atlas_view,
             &self.probe_meta_buffer,
             &self.probe_sh_buffer,
             &self.env_spec_view,
@@ -479,6 +485,55 @@ impl FrameResources {
         st.group_data_tex_version = data_tex_version;
     }
 
+    /// Тени зеркала (Э4 плана снятия ограничений): sel/list/args под меши
+    /// растут с библиотекой — пересоздание буферов и пересборка vp-групп
+    /// (биндят sel/list). Зовётся из ensure_cull_capacity той же ёмкостью.
+    fn ensure_planar_shadow_capacity(&mut self, device: &Device, capacity: u64) {
+        if capacity <= self.planar_shadow_mesh_capacity {
+            return;
+        }
+        log::info!(
+            "planar shadow: {} → {} слотов мешей (рост библиотеки)",
+            self.planar_shadow_mesh_capacity,
+            capacity
+        );
+        self.planar_shadow_mesh_capacity = capacity;
+        self.planar_shadow_sel = device.create_buffer(&BufferDescriptor {
+            label: Some("planar shadow sel"),
+            size: capacity * UNIFORM_SLOT_BYTES,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.planar_shadow_list = device.create_buffer(&BufferDescriptor {
+            label: Some("planar shadow list"),
+            size: capacity * PLANAR_SHADOW_LIST_STRIDE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.planar_shadow_args = device.create_buffer(&BufferDescriptor {
+            label: Some("planar shadow args"),
+            size: capacity * 32,
+            usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let groups: [BindGroup; PLANAR_SHADOW_CASCADES] = std::array::from_fn(|cascade| {
+            Self::build_shadow_vp_group(
+                device,
+                &self.bgl_shadow_vp,
+                &self.planar_shadow_vp_buffer,
+                cascade as u64 * UNIFORM_SLOT_BYTES,
+                &self.planar_shadow_sel,
+                &self.planar_shadow_list,
+                &self.material_tex_view,
+                &self.material_sampler,
+                &self.shadow_time_buffer,
+                &self.blue_noise_view,
+                cascade,
+            )
+        });
+        self.planar_shadow_vp_groups = groups;
+    }
+
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
         self.ensure_shadow_cull_capacity(device, mesh_count);
         self.ensure_tess_capacity(device, mesh_count);
@@ -512,6 +567,8 @@ impl FrameResources {
         // Обе SG-геометрические группы (gbuffer + теневой вариант без
         // атласа) биндят cull-буфер — пересборка вместе с ростом.
         self.rebuild_geometry_sg_group(device);
+        // Тени зеркала (Э4): sel/list/args под меши — та же ёмкость.
+        self.ensure_planar_shadow_capacity(device, capacity);
         self.cull_group = Self::build_cull_group(
             device,
             &self.bgl_cull_compute,
@@ -776,6 +833,124 @@ impl FrameResources {
         } else {
             false
         }
+    }
+
+    /// Planar reflections (Э2 плана снятия ограничений): смена размера
+    /// таргета зеркала (доля кадра / ресайз) пересоздаёт цвет и глубину
+    /// и пересобирает ВСЕ группы, биндящие его вью: обе geometry_sg
+    /// (боевую и «зеркально-безопасную»), стекольные пары, rt-группы
+    /// (композит, debug-вью 50). Пайплайны не трогаем — размер в них не
+    /// зашит. Вызывается из render() рядом с ensure_size.
+    pub fn ensure_planar_size(&mut self, device: &Device, size: (u32, u32)) -> bool {
+        if self.planar_size == size {
+            return false;
+        }
+        log::info!(
+            "planar reflection: {:?} → {:?} (доля кадра/ресайз)",
+            self.planar_size,
+            size
+        );
+        // Таргет — мип-цепочка (Э5): базовое вью вся цепочка (сэмплинг с
+        // LOD по шероховатости), [0] — single-mip attachment пасса. Формат
+        // как у экранных цепочек (общий mip_blit; дефолт Rgba16Float).
+        let (planar_reflect_tex, planar_reflect_view, planar_reflect_mips) =
+            super::render_targets::rt_texture_mips(
+                device,
+                "planar reflection",
+                gbuffer_spec::light_buffer_format(),
+                size,
+                TextureUsages::COPY_SRC,
+            );
+        self.planar_reflect_view = planar_reflect_view;
+        self.planar_reflect_tex = planar_reflect_tex;
+        self.planar_reflect_mips = planar_reflect_mips;
+        // Группы даунсэмпла цепочки — с ней же.
+        self.planar_reflect_mip_groups = Self::build_planar_mip_groups(
+            device,
+            &self.bgl_blit,
+            &self.linear_sampler,
+            &self.rt.overlay,
+            &self.rt.ui_overlay,
+            &self.planar_reflect_mips,
+        );
+        let planar_depth_tex = device.create_texture(&TextureDescriptor {
+            label: Some("planar reflection depth"),
+            size: Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: gbuffer_spec::DEPTH_FORMAT,
+            // TEXTURE_BINDING — пробы стекла в зеркале (Э6).
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        self.planar_reflect_depth = planar_depth_tex.create_view(&TextureViewDescriptor::default());
+        // Копия зеркального кадра и стекольные группы (Э6) — с таргетом.
+        let planar_scene_tex = device.create_texture(&TextureDescriptor {
+            label: Some("planar scene copy"),
+            size: Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: gbuffer_spec::light_buffer_format(),
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        self.planar_scene_view = planar_scene_tex.create_view(&TextureViewDescriptor::default());
+        self.planar_scene_tex = planar_scene_tex;
+        self.planar_copy_group = Self::build_planar_copy_group(
+            device,
+            &self.bgl_blit,
+            &self.planar_reflect_mips[0],
+            &self.linear_sampler,
+            &self.rt.overlay,
+            &self.rt.ui_overlay,
+        );
+        self.planar_glass_group = Self::build_planar_glass_group(
+            device,
+            &self.bgl_glass,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.planar_scene_view,
+            &self.planar_reflect_depth,
+            &self.linear_sampler,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
+        );
+        self.planar_size = size;
+        // Группы с биндингом вью таргета (аргументы — как в ensure_cull_capacity).
+        self.rebuild_geometry_sg_group(device);
+        self.groups.glass = Self::build_glass_group(
+            device,
+            &self.bgl_glass,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
+        );
+        self.glass_sg_group = Self::build_glass_sg_group(
+            device,
+            &self.bgl_glass_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+            &self.graph_params_buffer,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
+        );
+        self.rebuild_rt_groups(device);
+        true
     }
 
     /// Пересборка всех rt-групп (вынесено из ensure_size): та же операция
@@ -2032,6 +2207,10 @@ impl FrameResources {
             S::RtView(RtView::SsaoTex) => BindingResource::TextureView(&rt.ssao),
             S::EnvSpecCube => BindingResource::TextureView(env_spec),
             S::EnvSpecBrdfLut => BindingResource::TextureView(brdf_lut),
+            // Атлас-марш зеркала (Э4) свободным графам недоступен —
+            // биндится основной атлас (сам марш зеркала идёт штатными
+            // пайплайнами, не свободными графами).
+            S::SunShadowAtlas => BindingResource::TextureView(atlas),
             S::LinearSampler => BindingResource::Sampler(linear),
             S::ProbeTable => probe_meta.as_entire_binding(),
             S::ProbeSh => probe_sh.as_entire_binding(),
@@ -3160,6 +3339,13 @@ impl FrameResources {
     /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
     pub fn mesh(&self, id: MeshId) -> &GpuMesh {
         &self.meshes[&id]
+    }
+
+    /// Вариант без паники: меши заливаются лениво по плану кадра —
+    /// инстанс с cast_shadows может ссылаться на меш вне плана (тени
+    /// зеркала, Э4, идут по инстансам, а не по draw-листам).
+    pub fn mesh_opt(&self, id: MeshId) -> Option<&GpuMesh> {
+        self.meshes.get(&id)
     }
 
     /// Состояние тесселяции меша; None — меш не теселируется в этом кадре.

@@ -183,3 +183,163 @@ nodes:
     - 0.45
     intensity: 10.0
     radius: 4.5
+- id: 7
+  name: Спот-мишень (циан)
+  kind: mesh
+  transform:
+    pos:
+    - 3.5
+    - 1.0
+    - 1.5
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 7093476681123036323
+        path: materials/custom_lambert.gmat
+- id: 8
+  name: Спот (циан, конус вниз)
+  kind: light
+  transform:
+    pos:
+    - 3.5
+    - 5.0
+    - 1.5
+  light:
+    color:
+    - 0.2
+    - 0.9
+    - 1.0
+    intensity: 10.0
+    radius: 8.0
+    spot:
+      yaw: 0.0
+      pitch: 90.0
+      angle: 25.0
+      soft: 0.3
+- id: 9
+  name: Спот (синий, конус вверх в никуда)
+  kind: light
+  transform:
+    pos:
+    - -3.0
+    - 5.0
+    - 2.0
+  light:
+    color:
+    - 0.2
+    - 0.4
+    - 1.0
+    intensity: 10.0
+    radius: 8.0
+    spot:
+      yaw: 0.0
+      pitch: -90.0
+      angle: 30.0
+      soft: 0.3
+- id: 10
+  name: Тень-контроль (жёлтый свет)
+  kind: mesh
+  transform:
+    pos:
+    - 5.0
+    - 1.0
+    - 7.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 7093476681123036323
+        path: materials/custom_lambert.gmat
+- id: 11
+  name: Тень-окклюдер
+  kind: mesh
+  transform:
+    pos:
+    - 7.8
+    - 1.6
+    - 7.0
+    scale:
+    - 2.0
+    - 2.0
+    - 2.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.8
+      - 0.8
+      - 0.8
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 12
+  name: Тень-мишень (за окклюдером, красная)
+  kind: mesh
+  transform:
+    pos:
+    - 8.0
+    - 1.0
+    - 5.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 1751000000000000021
+        path: materials/custom_lambert_red.gmat
+- id: 13
+  name: Теневой огонь (жёлтый)
+  kind: light
+  transform:
+    pos:
+    - 7.0
+    - 2.5
+    - 9.0
+  light:
+    color:
+    - 1.0
+    - 0.9
+    - 0.2
+    intensity: 10.0
+    radius: 7.0

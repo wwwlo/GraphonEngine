@@ -162,6 +162,39 @@ pub fn default_stages() -> Vec<Stage> {
             name: "tessellate",
             run: crate::passes::tessellate::run,
         },
+        // Тени солнца в зеркале (Э4 плана снятия ограничений): мини-CSM
+        // зеркальной камеры (2 каскада по 1024², верхний ряд своего атласа)
+        // ПЕРЕД planar_reflection — шейдинг зеркала маршит его же кадр.
+        // Гейт кадра — snapshot.planar.shadows (+ enabled + солнце); vp/
+        // списки пишет prepare (тот же гейт — менять синхронно). Стадия
+        // после gpu_cull: списки инстансов — свои CPU (prepare), буферы
+        // куллера не читает; общий geometry-набор берёт instances-buffer.
+        Stage {
+            name: "planar_shadow",
+            run: crate::passes::planar_shadow::run,
+        },
+        // Planar reflections (Этап 5): зеркальный рендер для воды. Стадия
+        // ДО gbuffer: вода — opaque surface-граф и сэмплит таргет зеркала
+        // фрагментом gbuffer-пасса (позже — отражение прошлого кадра).
+        // К этому моменту готово: cull-списки (gpu_cull), тесселяция
+        // (stage2-буферы дро), frame-группа зеркала (prepare, CPU),
+        // мини-атлас теней зеркала (planar_shadow, Э4).
+        // Тени/AO зеркалу не нужны — атлас солнца зависимостью не является;
+        // IBL зеркала (env-куб/LUT в planar_fwd_group) читает контент
+        // прошлого кадра (env_spec ниже) — тот же лаг, что у неба env_spec
+        // в sky-граф режиме.
+        Stage {
+            name: "planar_reflection",
+            run: crate::passes::planar::run,
+        },
+        // Даунсэмпл мип-цепочки зеркала (Э5): сразу после planar_reflection
+        // (уровень 0 готов) и до gbuffer — вода сэмплит таргет с LOD по
+        // шероховатости ноды «Планарное отражение». Гейт общий с пассом
+        // отражения; одноуровневая цепочка — skip.
+        Stage {
+            name: "planar_mips",
+            run: crate::passes::planar_mips::run,
+        },
         // Z-prepass: после tessellate — силуэт LOD0 обязан совпадать с
         // gbuffer (иначе prepass дал бы глубину базовых буферов под
         // тесселированной поверхностью).
@@ -224,15 +257,6 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "env_spec",
             run: crate::passes::env_spec::run,
-        },
-        // Planar reflections (Этап 5): зеркальный рендер для воды.
-        // До deferred_light — surface-графы воды шейдятся в свет-пассе
-        // и читают готовый таргет нодой «Планарное отражение». К этому
-        // моменту готовы: cull-списки, атлас солнца (shadow_csm раньше),
-        // frame-группа зеркала (prepare).
-        Stage {
-            name: "planar_reflection",
-            run: crate::passes::planar::run,
         },
         Stage {
             name: "deferred_light",
@@ -454,11 +478,11 @@ pub(crate) fn build_frame_uniform(
     forward_mask_debug: bool,
     manual_srgb: bool,
     photo: bool,
-    // Planar reflections (Этап 5; Этап 7): Some((зеркальная камера, plane_y))
-    // — сборка uniform для зеркального рендера: флаги post/теней/GI/AO
-    // гасятся (один отскок, без накоплений). Клип ниже плоскости — oblique
-    // near-plane зеркальной проекции, output.zw не используются.
-    mirror: Option<(&crate::snapshot::CameraSnapshot, f32)>,
+    // Planar reflections (Этап 5; Этап 7): Some(зеркальная камера) — сборка
+    // uniform для зеркального рендера: флаги post/теней/GI/AO гасятся
+    // (один отскок, без накоплений). Клип за плоскостью — oblique
+    // near-plane зеркальной проекции, плоскость здесь не нужна.
+    mirror: Option<&crate::snapshot::CameraSnapshot>,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize);
     pub(crate) fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -468,7 +492,7 @@ pub(crate) fn build_frame_uniform(
         u.extend_from_slice(&[x, y, z, w]);
     }
 
-    let cam = mirror.map(|(c, _)| c).unwrap_or(&snapshot.camera);
+    let cam = mirror.unwrap_or(&snapshot.camera);
     mat(&mut u, view_proj);
     mat(&mut u, inv_view_proj);
     mat(&mut u, &cam.view);
@@ -592,8 +616,15 @@ pub(crate) fn build_frame_uniform(
     // w = флаг пространственного денойза (читают cs_filter — identity при 0 —
     // и ветки композита/indirect_apply в этапе B).
     // Зеркалу накопленная видимость теней главной камеры недоступна —
-    // солнце в отражении без теней (полный свет).
-    let shadow_strength = if snapshot.shadows_enabled && !planar { 1.0 } else { 0.0 };
+    // солнце в отражении без теней (полный свет); с planar.shadows (Э4)
+    // зеркальный кадр маршит СВОЙ мини-атлас (каскады/тайл — зеркальные,
+    // см. shadow_params/shadow_extra выше; подготовка — planar_shadow).
+    let mirror_shadows = planar && snapshot.planar.shadows;
+    let shadow_strength = if snapshot.shadows_enabled && (!planar || mirror_shadows) {
+        1.0
+    } else {
+        0.0
+    };
     // Выключенное накопление кадров (pt_accum_enabled) форсит reset каждый
     // кадр: обе ветки resolve (pathtrace.wgsl 645/795) дают sum = cur, count
     // = 1 — pt_display всегда свежий 1-spp.
@@ -669,10 +700,16 @@ pub(crate) fn build_frame_uniform(
     // арифметика не вырождается, марч всё равно не бежит), y = дальность
     // теней (фейд марча; 0 = без ограничения), z = размер источника PCSS
     // (tan углового радиуса), w = радиус blur поля видимости (px).
+    // Зеркальный кадр: число каскадов — своё (мини-CSM плана снятия
+    // ограничений Э4), не настройка главного атласа.
     let shadows = snapshot.shadows.validated();
     v4(
         &mut u,
-        shadows.cascades as f32,
+        if planar {
+            crate::resources::PLANAR_SHADOW_CASCADES as f32
+        } else {
+            shadows.cascades as f32
+        },
         shadows.max_distance,
         sun.sun_size,
         if shadows.blur_enabled {
@@ -729,16 +766,25 @@ pub(crate) fn build_frame_uniform(
     // в теневых текселях, y = slope-порог марша в текселях, z = мягкие тени
     // (1/0 — выкл даёт один центральный тап), w = сторона тайла-каскада, px
     // (тексель каскада = 2·radius/w; заменяет бывшую константу TILE).
+    // Зеркальный кадр: сторона тайла — своего атласа зеркала (Э4), а не
+    // настройки главного атласа: марч зеркала считает тексели по ней.
     v4(
         &mut u,
         shadows.normal_bias,
         shadows.depth_bias,
         if shadows.soft_shadows { 1.0 } else { 0.0 },
-        shadows.tile_size() as f32,
+        if planar {
+            crate::resources::PLANAR_SHADOW_TILE as f32
+        } else {
+            shadows.tile_size() as f32
+        },
     );
     // debug_extra: x/y = диапазон глубины для вида атласа теней
     // (mode 47, Shadow Range Min/Max Unity). Растягивает контраст глубины
-    // в интересующем диапазоне. zw — 0 (резерв).
+    // в интересующем диапазоне. z = флаг атлас-марша теней зеркала
+    // (Э4: 1.0 — зеркальный кадр с planar.shadows читает выделенный атлас
+    // мини-CSM вместо экранного shadow_vis главной камеры; shading.wgsl).
+    // w — 0 (резерв).
     let mut range_min = snapshot.debug_shadow_range[0];
     let mut range_max = snapshot.debug_shadow_range[1];
     if !range_min.is_finite() {
@@ -747,7 +793,13 @@ pub(crate) fn build_frame_uniform(
     if !range_max.is_finite() || range_max <= range_min {
         range_max = range_min + 1.0;
     }
-    v4(&mut u, range_min.clamp(0.0, 1.0), range_max.clamp(0.0, 1.0), 0.0, 0.0);
+    v4(
+        &mut u,
+        range_min.clamp(0.0, 1.0),
+        range_max.clamp(0.0, 1.0),
+        if planar && snapshot.planar.shadows { 1.0 } else { 0.0 },
+        0.0,
+    );
     // normals: x = режим кодирования нормалей GBuffer1 (0/1/2, см.
     // NormalsMode::frame_value) — WGSL хелперы common.wgsl ветвятся по нему.
     // yzw — резерв.
@@ -1605,51 +1657,71 @@ pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_h
 }
 
 
-/// Planar reflections (Этап 5; доработка Этап 7 — oblique near-plane):
-/// зеркальная камера о горизонтальную плоскость y = plane_h. Мировая матрица
-/// камеры отражается слева: W' = R·W (R = отражение о плоскости) — позиция
-/// (x, 2h−y, z), базис зеркален. W' несобственный (det < 0) — обмотка
-/// треугольников переворачивается, поэтому проход отражения рисует
-/// пайплайнами с перевёрнутым cull (два варианта пайплайна forward — дёшево).
-/// view' = W'⁻¹ = view·R даёт точную проективную тождественность:
-/// mirror_vp·(R·p) == main_vp·p — нода воды проецирует мировую точку
-/// зеркальным VP без ручных флипов uv (oblique ниже трогает только строку
-/// clip-z: x/y/w у зеркала и главной камеры совпадают).
+/// Planar reflections (Этап 5; доработка Этап 7 — oblique near-plane;
+/// Э3 плана снятия ограничений — произвольная ориентация): зеркальная
+/// камера о плоскость normal·p = offset. Отражение R(p) = (I − 2nnᵀ)p +
+/// 2·offset·n (n — нормаль, нормируется здесь; неединичная/нулевая —
+/// фолбэк к (0,1,0)). Мировая матрица камеры отражается слева: W' = R·W —
+/// W' несобственный (det < 0), обмотка треугольников переворачивается,
+/// поэтому проход отражения рисует пайплайнами с перевёрнутым cull (два
+/// варианта пайплайна forward — дёшево). view' = W'⁻¹ = view·R даёт точную
+/// проективную тождественность: mirror_vp·(R·p) == main_vp·p — нода
+/// «Планарное отражение» проецирует мировую точку зеркальным VP без
+/// ручных флипов uv (oblique ниже трогает только строку clip-z: x/y/w у
+/// зеркала и главной камеры совпадают). При normal = (0,1,0) матрица
+/// совпадает с прежним T(h)·S·T(−h) бит-в-бит (проверено A/B md5 кадра).
 /// Проекция — ТА ЖЕ directx::perspective, что у главной камеры (forward-z
-/// [0,1], конечный far): зеркальный depth-пайплайн LessEqual+clear(1.0)
-/// конвенции reverse-z не соответствует (на Этапе 5 окклюзия в зеркале
-/// фактически работала «живописцем» — смоук-сцена её не проверяла). far
-/// главной достаточно: отражение — изометрия, дальность видимого из
-/// зеркала совпадает с главной.
-/// Oblique near-plane (Этап 7): вместо фрагментного discard в mesh_forward
-/// плоскость воды становится near-плоскостью — строка clip-z := k·C, C —
-/// плоскость в зеркальном view-спейсе. Точки на плоскости дают ndc z = 0
-/// (near, forward-z), между камерой и плоскостью — < 0 (растеризатор
-/// отсекает геометрию под водой целиком), над плоскостью — в [0, 1].
-/// k — «kiss» по дальней кромке фрустума: луч с максимальным подъёмом к
-/// плоскости отображается ровно в far (ndc z → 1), глубина видимой
-/// геометрии монотонна вдоль луча (D = D₀ + t·n·u ⇒ z/w = k·D/t).
-/// Зеркалу не нужны TAA-истории: prev_view_proj = view_proj.
+/// [0,1], конечный far): far главной достаточно — отражение изометрия,
+/// дальность видимого из зеркала совпадает с главной.
+/// Oblique near-plane (Этап 7): вместо фрагментного discard плоскость
+/// становится near-плоскостью — строка clip-z := k·C, C — плоскость в
+/// зеркальном view-спейсе (inverse-transpose от мировой; нормаль
+/// отнормирована, чтобы C·p был расстоянием со знаком). Точки на плоскости
+/// дают ndc z = 0 (near, forward-z), между камерой и плоскостью — < 0
+/// (растеризатор отсекает геометрию за плоскостью целиком), по kept side —
+/// в [0, 1]. k — «kiss» по дальней кромке фрустума: луч с максимальным
+/// подъёмом к плоскости отображается ровно в far. Зеркалу не нужны
+/// TAA-истории: prev_view_proj = view_proj.
+/// oblique: применять oblique near-plane (рендер таргета отражения) или
+/// оставить чистую directx::perspective (Э4: мини-CSM зеркала — построение
+/// каскадных боксов по обратной матрице oblique-проекции взрывает их:
+/// ndc z ∈ {0, 1} дают w ≈ 0, см. csm.rs::ndc_corners).
 pub(crate) fn mirror_camera(
     cam: &crate::snapshot::CameraSnapshot,
-    plane_h: f32,
+    normal: glam::Vec3,
+    offset: f32,
     aspect: f32,
+    oblique: bool,
 ) -> crate::snapshot::CameraSnapshot {
-    let r = Mat4::from_translation(glam::vec3(0.0, plane_h, 0.0))
-        * Mat4::from_scale(glam::vec3(1.0, -1.0, 1.0))
-        * Mat4::from_translation(glam::vec3(0.0, -plane_h, 0.0));
+    // Фолбэк к воде по умолчанию: нулевая/не-конечная нормаль (UI-поле)
+    // иначе дала бы NaN во все матрицы.
+    let n = if normal.is_finite() && normal.length_squared() > 1e-6 {
+        normal.normalize()
+    } else {
+        glam::Vec3::Y
+    };
+    // R = I − 2nnᵀ (линейная часть) + 2·offset·n (перенос), всё в col-major
+    // колонках: колонки outer-продуктов n·nᵢ.
+    let outer = glam::Mat3::from_cols(n * n.x, n * n.y, n * n.z);
+    let lin = glam::Mat3::IDENTITY - 2.0 * outer;
+    let r = Mat4::from_cols(
+        lin.x_axis.extend(0.0),
+        lin.y_axis.extend(0.0),
+        lin.z_axis.extend(0.0),
+        (n * (2.0 * offset)).extend(1.0),
+    );
     let view = cam.view * r;
     let inv_view = r * cam.inv_view;
     // fov по Y из главной проекции: m[1][1] = 1/tan(fov/2) — форма общая.
     let fov_y = 2.0 * (1.0 / cam.proj.to_cols_array()[5]).atan();
     let near = cam.near.max(0.01);
-    let proj = glam::camera::rh::proj::directx::perspective(
-        fov_y,
-        aspect,
-        near,
-        cam.far.max(near + 1.0),
-    );
-    let proj = oblique_near_plane(proj, &view, cam.position, plane_h);
+    let proj =
+        glam::camera::rh::proj::directx::perspective(fov_y, aspect, near, cam.far.max(near + 1.0));
+    let proj = if oblique {
+        oblique_near_plane(proj, &view, cam.position, n, offset)
+    } else {
+        proj
+    };
     let view_proj = proj * view;
     crate::snapshot::CameraSnapshot {
         position: r.transform_point3(cam.position),
@@ -1664,25 +1736,31 @@ pub(crate) fn mirror_camera(
 }
 
 /// Oblique near-plane для зеркальной камеры (доработка отражений, Этап 7):
-/// замена строки clip-z проекции на k·C, где C — плоскость воды в
-/// зеркальном view-спейсе (inverse-transpose от мировой; нормаль
+/// замена строки clip-z проекции на k·C, где C — плоскость (normal·p =
+/// offset) в зеркальном view-спейсе (inverse-transpose от мировой; нормаль
 /// отнормирована, чтобы C·p был расстоянием со знаком). Forward-z: точки
-/// плоскости → ndc z = 0 (near), камера→плоскость → < 0 (клип), над
-/// плоскостью → [0, 1]. k = 1/max(n·u) по четырём угловым лучам фрустума
-/// — «kiss» (n·u линеен по направлению, максимум на выпуклой оболочке
-/// лучей — в вершине): дальняя кромка отражения отображается ровно в far.
-/// Строки x/y/w не тронуты — uv-тождественность mirror_vp·(R·p) ==
+/// плоскости → ndc z = 0 (near), камера→плоскость → < 0 (клип), kept side
+/// → [0, 1]. Нормаль обращается к главной камере (kept side отражения):
+/// C·p > 0 там, откуда плоскость видна. k = 1/max(n·u) по четырём угловым
+/// лучам фрустума — «kiss» (n·u линеен по направлению, максимум на выпуклой
+/// оболочке лучей — в вершине): дальняя кромка отражения отображается ровно
+/// в far. Строки x/y/w не тронуты — uv-тождественность mirror_vp·(R·p) ==
 /// main_vp·p цела (тест planar_tests::mirror_camera_planar_identity).
 fn oblique_near_plane(
     proj: Mat4,
     view: &Mat4,
     cam_pos: glam::Vec3,
-    plane_h: f32,
+    normal: glam::Vec3,
+    offset: f32,
 ) -> Mat4 {
-    // Нормаль к стороне главной камеры (kept side отражения): C·p > 0 там,
-    // откуда вода (и зеркало) видны.
-    let side = if cam_pos.y >= plane_h { 1.0 } else { -1.0 };
-    let c_world = glam::vec4(0.0, side, 0.0, -side * plane_h);
+    // Сторона главной камеры: C·p > 0 на kept side (там, откуда плоскость
+    // и её отражение видны).
+    let side = if normal.dot(cam_pos) >= offset {
+        1.0
+    } else {
+        -1.0
+    };
+    let c_world = (normal * side).extend(-side * offset);
     let c = view.inverse().transpose() * c_world;
     let c = c / c.truncate().length();
     let n = c.truncate();
@@ -1704,8 +1782,9 @@ fn oblique_near_plane(
             }
         }
     }
-    // Лучи к kept side отсутствуют (зеркало смотрит мимо воды) — ограничения
-    // на k нет, берём 1: клип на плоскости работает при любом k > 0.
+    // Лучи к kept side отсутствуют (зеркало смотрит мимо плоскости) —
+    // ограничения на k нет, берём 1: клип на плоскости работает при любом
+    // k > 0.
     let k = if max_ratio > 1e-6 {
         1.0 / max_ratio
     } else {
@@ -1771,7 +1850,7 @@ mod planar_tests {
 
     #[test]
     fn mirror_camera_reflects_position_about_plane() {
-        let m = mirror_camera(&test_cam(), 1.0, 16.0 / 9.0);
+        let m = mirror_camera(&test_cam(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
         assert!((m.position.y - (2.0 * 1.0 - 5.0)).abs() < 1e-5);
         assert!((m.position.x - 2.0).abs() < 1e-5);
         assert!((m.position.z - 3.0).abs() < 1e-5);
@@ -1784,7 +1863,7 @@ mod planar_tests {
         // воды получает цвет поверхностной точки из зеркального кадра.
         let cam = test_cam();
         let h = 1.0;
-        let m = mirror_camera(&cam, h, 16.0 / 9.0);
+        let m = mirror_camera(&cam, glam::Vec3::Y, h, 16.0 / 9.0, true);
         let p = glam::vec4(4.0, 2.7, -2.0, 1.0);
         let p_reflected = glam::vec4(p.x, 2.0 * h - p.y, p.z, 1.0);
         let uv = |vp: &Mat4, q: glam::Vec4| {
@@ -1810,7 +1889,7 @@ mod planar_tests {
         // переворачивается, проход отражения рисует пайплайнами с
         // перевёрнутым cull_mode (зафиксировано в passes/planar.rs).
         let cam = test_cam();
-        let m = mirror_camera(&cam, 0.0, 16.0 / 9.0);
+        let m = mirror_camera(&cam, glam::Vec3::Y, 0.0, 16.0 / 9.0, true);
         let d0 = cam.view.determinant().signum();
         let d1 = m.view.determinant().signum();
         assert_ne!(d0, d1);
@@ -1820,7 +1899,7 @@ mod planar_tests {
     fn mirror_camera_symmetric_distance() {
         // Позиция симметрична о плоскость: y' = 2h − y.
         let cam = test_cam();
-        let m = mirror_camera(&cam, 2.0, 16.0 / 9.0);
+        let m = mirror_camera(&cam, glam::Vec3::Y, 2.0, 16.0 / 9.0, true);
         assert!((m.position.y + cam.position.y - 4.0).abs() < 1e-5);
     }
 
@@ -1830,7 +1909,7 @@ mod planar_tests {
     fn mirror_camera_oblique_plane_is_near() {
         // Точка на плоскости → ndc z = 0 (near, forward-z): край воды виден
         // зеркалу без разрыва. w > 0 — точка перед зеркальной камерой.
-        let m = mirror_camera(&test_cam(), 1.0, 16.0 / 9.0);
+        let m = mirror_camera(&test_cam(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
         let (z, w) = mirror_ndc_z(&m, glam::vec3(4.0, 1.0, -2.0));
         assert!(w > 0.0, "точка на плоскости позади зеркала");
         assert!(z.abs() < 1e-4, "ndc z точки на плоскости: {z}");
@@ -1841,7 +1920,7 @@ mod planar_tests {
         // Геометрия под водой (между зеркальной камерой и плоскостью) даёт
         // ndc z < 0 — растеризатор отсекает её целиком, фрагментный discard
         // mesh_forward больше не нужен.
-        let m = mirror_camera(&test_cam(), 1.0, 16.0 / 9.0);
+        let m = mirror_camera(&test_cam(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
         let (z, w) = mirror_ndc_z(&m, glam::vec3(1.0, 0.5, 1.0));
         assert!(w > 0.0, "точка ниже плоскости позади зеркала");
         assert!(z < -1e-4, "ndc z точки ниже плоскости: {z}");
@@ -1853,7 +1932,7 @@ mod planar_tests {
         // с ростом высоты/дальности растёт к far, но не перескакивает его.
         // Точки строим вдоль оси взгляда самого зеркала (до и после пересечения
         // плоскости) и с латеральным смещением.
-        let m = mirror_camera(&test_cam(), 1.0, 16.0 / 9.0);
+        let m = mirror_camera(&test_cam(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
         let fwd = (m.inv_view * glam::vec3(0.0, 0.0, -1.0).extend(0.0))
             .truncate()
             .normalize();
@@ -1886,7 +1965,7 @@ mod planar_tests {
         // отображается за far (ndc z ≤ 1), а лучи, вышедшие над плоскостью,
         // не проваливаются под 0. max(n·u) на выпуклой оболочке лучей —
         // в углу, поэтому перебор углов исчерпывающий.
-        let m = mirror_camera(&test_cam(), 1.0, 16.0 / 9.0);
+        let m = mirror_camera(&test_cam(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
         let fx = m.proj.x_axis.x;
         let fy = m.proj.y_axis.y;
         for sx in [-1.0f32, 1.0] {
@@ -1912,12 +1991,132 @@ mod planar_tests {
     fn mirror_camera_oblique_camera_below_plane_flips_kept_side() {
         // Главная камера под водой: нормаль oblique обращена к ней, клип
         // работает зеркально — над плоскостью отсекается, под ней видно.
-        let m = mirror_camera(&test_cam_below(), 1.0, 16.0 / 9.0);
+        let m = mirror_camera(&test_cam_below(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
         let (z_above, w_above) = mirror_ndc_z(&m, glam::vec3(1.0, 3.0, 1.0));
         assert!(w_above > 0.0);
         assert!(z_above < -1e-4, "над плоскостью должно клипаться: {z_above}");
         let (z_below, w_below) = mirror_ndc_z(&m, glam::vec3(1.0, 0.5, 1.0));
         assert!(w_below > 0.0);
         assert!((0.0..=1.0).contains(&z_below), "под плоскостью: ndc z {z_below}");
+    }
+
+    // ── Произвольная ориентация плоскости (Э3 плана снятия ограничений) ──
+
+    /// Камера на стороне −z (за «стеной» z = 2): kept side обращён в +z.
+    fn test_cam_behind_wall() -> crate::snapshot::CameraSnapshot {
+        let pos = glam::vec3(2.0, 5.0, 1.0);
+        let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 4.0), glam::Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(1.1, 16.0 / 9.0, 0.1, 500.0);
+        let view_proj = proj * view;
+        crate::snapshot::CameraSnapshot {
+            position: pos,
+            inv_view: view.inverse(),
+            view,
+            proj,
+            view_proj,
+            inv_view_proj: view_proj.inverse(),
+            near: 0.1,
+            far: 500.0,
+        }
+    }
+
+    #[test]
+    fn mirror_camera_reflects_position_arbitrary_plane() {
+        // «Стена» z = 2 (normal +z): отражение позиции (2,5,3) → (2,5,1).
+        let m = mirror_camera(
+            &test_cam(),
+            glam::vec3(0.0, 0.0, 1.0),
+            2.0,
+            16.0 / 9.0,
+            true,
+        );
+        assert!((m.position - glam::vec3(2.0, 5.0, 1.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn mirror_camera_planar_identity_tilted_plane() {
+        // Тождественность uv держится для наклонной плоскости: точка и её
+        // отражение проецируются в одну uv главной и зеркальной камер.
+        let cam = test_cam();
+        let n = glam::vec3(0.0, 1.0, 1.0).normalize();
+        let d = 1.0;
+        let m = mirror_camera(&cam, n, d, 16.0 / 9.0, true);
+        let p = glam::vec3(4.0, 2.7, -2.0);
+        // R(p) = p − 2(n·p − d)n.
+        let p_reflected = p - n * (2.0 * (n.dot(p) - d));
+        let uv = |vp: &Mat4, q: glam::Vec3| {
+            let c = *vp * q.extend(1.0);
+            glam::vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5)
+        };
+        let a = uv(&cam.view_proj, p);
+        let b = uv(&m.view_proj, p_reflected);
+        assert!((a - b).length() < 1e-3, "uv {a:?} vs {b:?}");
+        // Точка на наклонной плоскости у зеркала видна без разрыва.
+        let on_plane = cam.position - n * (n.dot(cam.position) - d);
+        let c = m.view_proj * on_plane.extend(1.0);
+        assert!(c.w > 0.0, "точка на плоскости позади зеркала");
+        assert!((c.z / c.w).abs() < 1e-3, "ndc z точки на плоскости");
+    }
+
+    #[test]
+    fn mirror_camera_oblique_vertical_plane() {
+        // Стена z = 2, главная камера с стороны z > 2: геометрия за стеной
+        // клипается, геометрия по сторону камеры видна — перенос oblique
+        // клипа с горизонтали на произвольную плоскость.
+        let m = mirror_camera(
+            &test_cam(),
+            glam::vec3(0.0, 0.0, 1.0),
+            2.0,
+            16.0 / 9.0,
+            true,
+        );
+        let (z_on, w_on) = mirror_ndc_z(&m, glam::vec3(1.0, 3.0, 2.0));
+        assert!(w_on > 0.0, "точка на стене позади зеркала");
+        assert!(z_on.abs() < 1e-4, "ndc z точки на стене: {z_on}");
+        let (z_behind, w_behind) = mirror_ndc_z(&m, glam::vec3(1.0, 3.0, 1.0));
+        assert!(w_behind > 0.0, "точка за стеной позади зеркала");
+        assert!(z_behind < -1e-4, "ndc z точки за стеной: {z_behind}");
+        let (z_front, w_front) = mirror_ndc_z(&m, glam::vec3(1.0, 3.0, 4.0));
+        assert!(w_front > 0.0, "точка по сторону камеры позади зеркала");
+        assert!(
+            (0.0..=1.0).contains(&z_front),
+            "ndc z точки по сторону камеры: {z_front}"
+        );
+        // Камера за стеной: kept side переворачивается (как «под водой»).
+        let mb = mirror_camera(
+            &test_cam_behind_wall(),
+            glam::vec3(0.0, 0.0, 1.0),
+            2.0,
+            16.0 / 9.0,
+            true,
+        );
+        let (z_front2, w_front2) = mirror_ndc_z(&mb, glam::vec3(1.0, 3.0, 4.0));
+        assert!(w_front2 > 0.0);
+        assert!(
+            z_front2 < -1e-4,
+            "за стеной kept side должен клипаться: {z_front2}"
+        );
+        let (z_behind2, w_behind2) = mirror_ndc_z(&mb, glam::vec3(1.0, 3.0, 1.0));
+        assert!(w_behind2 > 0.0);
+        assert!(
+            (0.0..=1.0).contains(&z_behind2),
+            "по сторону камеры за стеной: ndc z {z_behind2}"
+        );
+    }
+
+    #[test]
+    fn mirror_camera_non_unit_normal_matches_unit() {
+        // Неединичная нормаль (поле UI) нормируется: матрицы совпадают с
+        // единичной нормалью той же плоскости бит-в-бит.
+        let cam = test_cam();
+        let a = mirror_camera(&cam, glam::vec3(0.0, 3.0, 0.0), 1.0, 16.0 / 9.0, true);
+        let b = mirror_camera(&cam, glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
+        for i in 0..16 {
+            assert_eq!(
+                a.view_proj.to_cols_array()[i],
+                b.view_proj.to_cols_array()[i],
+                "view_proj[{i}]"
+            );
+        }
     }
 }

@@ -847,7 +847,12 @@ impl World {
             env_spec_enabled: self.env_spec_enabled,
             planar: graphon_render::snapshot::PlanarSnapshot {
                 enabled: self.planar_reflections_enabled,
-                plane_y: self.planar_plane_y,
+                // Плоскость normal·p = offset: при нормали вверх offset —
+                // прежняя высота plane_y (поле мира сохранено, YAML тоже).
+                offset: self.planar_plane_y,
+                normal: self.planar_plane_normal,
+                scale: self.planar_reflection_scale,
+                shadows: self.planar_shadows_enabled,
             },
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,

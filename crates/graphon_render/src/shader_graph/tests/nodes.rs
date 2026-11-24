@@ -2229,3 +2229,100 @@ fn sg9x_planar_reflection_import_roundtrip() {
         "выход 0 (цвет) кем-то потреблён"
     );
 }
+
+/// Э5 плана снятия ограничений: вход «Шероховатость» ноды «Планарное
+/// отражение» — LOD-выборка мип-цепочки зеркала (размытие по гладкости).
+/// Подключён — LOD = clamp(rough,0,1)·(textureNumLevels−1); неподключён —
+/// строка бит-в-бит прежняя (паритет Э9, см. тест выше).
+#[test]
+fn sg9x_planar_reflection_roughness_codegen() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg9x_surface_planar_rough".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.7 }),
+            n(2, 0.0, 0.0, SgNodeKind::PlanarReflection),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 1), e(2, 0, 3, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        probe: None,
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    let final_line = src
+        .lines()
+        .find(|l| l.contains("let sg2_0 ="))
+        .expect("финальная строка ноды");
+    // Константа графа читается из страницы параметров в позиции roughness.
+    assert!(
+        final_line
+            .contains("textureSampleLevel(planar_reflect_tex, material_sampler, sg2_uv, clamp("),
+        "{final_line}"
+    );
+    assert!(
+        final_line.contains("textureNumLevels(planar_reflect_tex) - 1u"),
+        "{final_line}"
+    );
+}
+
+/// Э5: roundtrip roughness-формы через обратный импортёр — ребро
+/// «Шероховатость» (порт 1) восстанавливается из LOD-аргумента финальной
+/// строки; прежняя форма (LOD 0.0) — без ребра (совместимость, тест выше).
+#[test]
+fn sg9x_planar_reflection_roughness_roundtrip() {
+    let base = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/shader_graphs/examples/example_triplanar_surface.wgsl"
+    ))
+    .expect("пример рядом с ассетами");
+    let example = r#"    // Слой 0 («текстуры нет») — сетка показывает оси трипланара;
+    // назначенный слой — честный трипланар по текстуре материала.
+    var albedo = object.albedo.rgb * triplanar(in.world, n, layer);
+
+    // Шероховатость — по доминирующей оси: грани «более плоские» глаже.
+    let flatness = pow(max(abs(n.y), max(abs(n.x), abs(n.z))), 2.0);
+    let roughness = mix(0.65, 0.35, flatness);"#;
+    assert!(base.contains(example), "образец примера на месте");
+    // Эмиссия с roughness-входом: LOD-аргумент = clamp-форма от sg91.
+    let block = r#"    let sg91 = 0.7;
+    let sg92_p = planar_params.view_proj * vec4f(in.world, 1.0);
+    let sg92_uv = sg92_p.xy / sg92_p.w * vec2f(0.5) + vec2f(0.5) + vec2f(0.0);
+    let sg92_ok = planar_params.enabled > 0.5 && sg92_p.w > 0.0 && all(sg92_uv >= vec2f(0.0)) && all(sg92_uv <= vec2f(1.0));
+    let sg92_1 = select(0.0, 1.0, sg92_ok);
+    let sg92_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg92_uv, clamp(sg91, 0.0, 1.0) * f32(textureNumLevels(planar_reflect_tex) - 1u)).rgb, sg92_ok);
+    let albedo = sg92_0;
+    let roughness = sg92_1;"#;
+    let src = base.replace(example, block);
+    let (back, _fns) =
+        crate::shader_graph_import::handwritten_to_graph(&src, "sg9x_roundtrip_rough").unwrap();
+    let planar = back
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::PlanarReflection))
+        .expect("нода «Планарное отражение» восстановлена");
+    // Ребро roughness восстановлено: от скалярной константы к порту 1.
+    let rough_edge = back
+        .edges
+        .iter()
+        .find(|ed| ed.to_node == planar.id && ed.to_port == 1)
+        .expect("ребро «Шероховатость» восстановлено");
+    let constant = back
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::ConstantScalar { value: 0.7 }))
+        .expect("нода-источник шероховатости восстановлена");
+    assert_eq!(rough_edge.from_node, constant.id);
+}

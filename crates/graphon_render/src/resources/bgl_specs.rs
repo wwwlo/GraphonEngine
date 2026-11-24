@@ -421,6 +421,21 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Атлас теней точечных (38d): декларируют только SG-варианты с
+        // нодой point-shadow-atten (инжект SG_POINT_SHADOW_DECLS). Сэмплер
+        // НЕ добавляем — бюджет сэмплеров фрагментной стадии 16/16
+        // (2 legacy + sg_shadow_sampler + 13 пресетов); сравнение глубины
+        // ручное через material_sampler (g0b4). Бюджет текстур: 5 → 6 ≤ 16.
+        BindGroupLayoutEntry {
+            binding: 24,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
     .into_iter()
     // Пресеты сэмплеров (SamplerState, по образцу Unity): раскладка
@@ -436,14 +451,15 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
 
 /// Записи пресетов сэмплеров для bgl_geometry_sg — по таблице shader_graph.
 fn sg_preset_entries() -> impl Iterator<Item = BindGroupLayoutEntry> {
-    crate::shader_graph::SG_PRESETS.iter().enumerate().map(|(i, _)| {
-        BindGroupLayoutEntry {
+    crate::shader_graph::SG_PRESETS
+        .iter()
+        .enumerate()
+        .map(|(i, _)| BindGroupLayoutEntry {
             binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
-        }
-    })
+        })
 }
 /// `bgl cull compute` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_cull_compute_entries() -> Vec<BindGroupLayoutEntry> {
@@ -806,8 +822,9 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
 }
 
 /// `bgl shadow sg geom` — группа 1 теневого SG-пайплайна: geometry_sg БЕЗ
-/// теневого атласа (b6/b7 свободны — атлас есть depth-таргет этого пасса,
-/// биндинг в группе дал бы feedback-ошибку валидации). Нумерация остальных
+/// теневых атласов (b6/b7 солнца и b24 точечных свободны — атласы есть
+/// depth-таргеты своих пассов, биндинг в группе дал бы feedback-ошибку
+/// валидации). Нумерация остальных
 /// биндингов совпадает с bgl_geometry_sg — кодогенные шапки (sg_params g1b3,
 /// кастомные параметры g1b9/b10, env g1b8, пресеты g1b11+) общие с
 /// surface-вариантом. Пресеты — VERTEX_FRAGMENT (LOD-выборка в vs, как у
@@ -815,7 +832,9 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
 pub(super) fn bgl_shadow_sg_geom_entries() -> Vec<BindGroupLayoutEntry> {
     bgl_geometry_sg_entries()
         .into_iter()
-        .filter(|e| e.binding != 6 && e.binding != 7 && e.binding != 4 && e.binding != 5)
+        .filter(|e| {
+            e.binding != 6 && e.binding != 7 && e.binding != 4 && e.binding != 5 && e.binding != 24
+        })
         .collect()
 }
 /// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
@@ -899,13 +918,19 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
         // env_specular; декларации там же, биндинги общие с forward).
         float_tex_entry(13, TextureViewDimension::Cube),
         float_tex_entry(14, TextureViewDimension::D2),
+        // Атлас теней солнца для атлас-марша ЗЕРКАЛЬНОГО кадра (Э4 плана
+        // снятия ограничений, shading.wgsl, флаг debug_extra.z): основной
+        // кадр ходит через экранный shadow_vis — биндится основной атлас.
+        depth_tex_entry(15),
     ]
 }
 
 /// `bgl forward light` — световой набор forward-пасса (владелец:
 /// FrameResources::create_layouts). Те же binding-номера, что у bgl_light
 /// (b5..b12), но без gbuffer-текстур и атласа CSM: shading.wgsl объявляет
-/// их одинаково, forward-пасс биндит slim-набор в группе 1.
+/// их одинаково, forward-пасс биндит slim-набор в группе 1. b15 — атлас
+/// теней солнца для атлас-марша зеркального кадра (Э4; у зеркала биндится
+/// свой мини-атлас, у основного кадра — основной).
 pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
         BindGroupLayoutEntry {
@@ -934,12 +959,16 @@ pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Comparison),
             count: None,
         },
-        uniform_ro_entry(10),  // probe_table (probes.wgsl)
-        storage_ro_entry(11),  // probe_sh
+        uniform_ro_entry(10),      // probe_table (probes.wgsl)
+        storage_ro_entry(11),      // probe_sh
         color_tex_entry(12, true), // sao
         // Спекулярный IBL — общие номера с bgl_light (shading.wgsl).
         float_tex_entry(13, TextureViewDimension::Cube),
         float_tex_entry(14, TextureViewDimension::D2),
+        // Атлас теней солнца для атлас-марша зеркального кадра (Э4):
+        // зеркало биндит свой мини-атлас planar_shadow, основной кадр —
+        // основной атлас (марш не бежит, слот для декларации shading).
+        depth_tex_entry(15),
     ]
 }
 
@@ -2125,9 +2154,7 @@ pub(super) fn bgl_glass_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(
-                    crate::resources::PLANAR_PARAMS_SIZE as u64,
-                ),
+                min_binding_size: BufferSize::new(crate::resources::PLANAR_PARAMS_SIZE as u64),
             },
             count: None,
         },
@@ -2190,9 +2217,7 @@ pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(
-                    crate::resources::PLANAR_PARAMS_SIZE as u64,
-                ),
+                min_binding_size: BufferSize::new(crate::resources::PLANAR_PARAMS_SIZE as u64),
             },
             count: None,
         },
@@ -2297,7 +2322,10 @@ mod tests {
         ("bgl_frame", 8),
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
-        ("bgl_geometry_sg", 11 + crate::shader_graph::SG_PRESETS.len()),
+        (
+            "bgl_geometry_sg",
+            12 + crate::shader_graph::SG_PRESETS.len(),
+        ),
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 7),
         ("bgl_shadow_sg_vp", 12),
@@ -2306,8 +2334,8 @@ mod tests {
             7 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 15),
-        ("bgl_forward_light", 10),
+        ("bgl_light", 16),
+        ("bgl_forward_light", 11),
         ("bgl_env_spec", 11),
         ("bgl_sky", 3),
         ("bgl_composite", 24),
@@ -2405,7 +2433,8 @@ mod tests {
     /// фиксированы (материальный массив + data-массив карт 44b; атлас
     /// живёт в bgl_geometry_sg).
     #[test]
-    fn frame_fragment_textures_pinned() {        let entries = bgl_frame_entries();
+    fn frame_fragment_textures_pinned() {
+        let entries = bgl_frame_entries();
         let textures: Vec<_> = entries
             .iter()
             .filter(|e| {
@@ -2601,7 +2630,12 @@ mod tests {
                 .iter()
                 .find(|f| f.binding == e.binding)
                 .unwrap_or_else(|| panic!("bgl_light@{}: биндинг отсутствует", e.binding));
-            assert_eq!(family(&e.ty), family(&engine.ty), "группа 1 light.wgsl@{} ≠ bgl_light", e.binding);
+            assert_eq!(
+                family(&e.ty),
+                family(&engine.ty),
+                "группа 1 light.wgsl@{} ≠ bgl_light",
+                e.binding
+            );
         }
 
         // Группа 0: frame/post (common.wgsl) + point_lights/light_clusters.
@@ -2618,7 +2652,12 @@ mod tests {
                 .iter()
                 .find(|f| f.binding == e.binding)
                 .unwrap_or_else(|| panic!("bgl_frame@{}: биндинг отсутствует", e.binding));
-            assert_eq!(family(&e.ty), family(&engine.ty), "группа 0 light.wgsl@{} ≠ bgl_frame", e.binding);
+            assert_eq!(
+                family(&e.ty),
+                family(&engine.ty),
+                "группа 0 light.wgsl@{} ≠ bgl_frame",
+                e.binding
+            );
         }
     }
 }

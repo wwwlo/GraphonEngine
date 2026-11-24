@@ -150,11 +150,25 @@ albedo → 0.
 **Ноды освещения** (категория «Освещение», surface-шаблон; в glass/post
 дают ошибку naga — биндингов там нет): `sun-direction`, `sun-color`
 (радианс × интенсивность), `ambient-sky`, `ambient-ground`, `camera-pos`,
-`num-point-lights`, `point-light-by-index` (pos/radius/color —
-динамическая индексация uniform `point_lights`, b1 bgl_frame),
+`num-point-lights`, `point-light-by-index` (pos/radius/color/dir/spot/cone —
+динамическая индексация uniform `point_lights`, b1 bgl_frame; dir — ось
+конуса dir_kind.xyz, spot — 0 точечный / 1 прожектор, cone — vec2 косинусов
+внешнего/внутреннего конуса),
 `shadow-atten` — один тап теневого атласа по каскаду (б6/b7 bgl_frame,
 хелпер `sg_custom_shadow` в mesh.wgsl; жёсткая тень — сглаженное поле
-`shadow_vis` в gbuffer-фазе ещё не существует; вне диапазона каскадов — 1).
+`shadow_vis` в gbuffer-фазе ещё не существует; вне диапазона каскадов — 1),
+`spot-atten` — угловое затухание прожектора по индексу огня (входы index,
+l; обёртка `spot_factor` — smoothstep по косинусам конусов; у точечного
+огня всегда 1),
+`point-shadow-atten` — тень точечного огня по индексу (входы index, world,
+n; хелпер `sg_point_shadow` — атлас граней 38d на b24 bgl_geometry_sg,
+инжект `SG_POINT_SHADOW_DECLS`; сравнение глубины ручное через
+material_sampler — бюджет сэмплеров фрагментной стадии 16/16 не пускает
+comparison-сэмплер; логика зеркалит `point_shadow_factor`: normal-offset,
+выбор грани, кламп 4 тапов в свой тайл, bias 0.004; у огня без тени
+(cone.z = 0) всегда 1). Ось конуса в данных кадра — направление НА огонь
+(to-light, как sun_dir): конус открывается против оси, pitch +90 светит
+вниз.
 
 **Узел `loop`** (категория «Циклы», тело ноды — fold: сумма/мин/макс/замена,
 SG25 — каналы и предикат): `count` итераций (скаляр), аккумуляторы

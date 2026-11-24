@@ -210,6 +210,28 @@ fn main() {
         if std::env::var("GRAPHON_PLANAR").as_deref() == Ok("1") {
             world.planar_reflections_enabled = true;
         }
+        // Тени солнца внутри отражения (Э4): A/B — GRAPHON_PLANAR_SHADOWS=1.
+        if std::env::var("GRAPHON_PLANAR_SHADOWS").as_deref() == Ok("1") {
+            world.planar_shadows_enabled = true;
+        }
+        // Доля кадра под таргет зеркала (Э2 плана снятия ограничений):
+        // A/B качества planar — GRAPHON_PLANAR_SCALE=0.25…1.0.
+        if let Ok(v) = std::env::var("GRAPHON_PLANAR_SCALE") {
+            if let Ok(scale) = v.parse::<f32>() {
+                world.planar_reflection_scale = scale;
+            }
+        }
+        // Нормаль плоскости зеркала (Э3): «x,y,z» — A/B произвольной
+        // ориентации (стена/наклон). Мусор — игнор (дефолт вверх).
+        if let Ok(v) = std::env::var("GRAPHON_PLANAR_NORMAL") {
+            let parts: Vec<f32> = v
+                .split(',')
+                .filter_map(|s| s.trim().parse::<f32>().ok())
+                .collect();
+            if parts.len() == 3 && parts.iter().all(|f| f.is_finite()) {
+                world.planar_plane_normal = glam::vec3(parts[0], parts[1], parts[2]);
+            }
+        }
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }

@@ -82,6 +82,12 @@ impl FrameResources {
         &self.glass_graph_draws
     }
 
+    /// Стекольные бакеты кадра, пересортированные под зеркальную камеру
+    /// (Э6 — стекло в отражении; encode, см. sort_transparent_glass).
+    pub(crate) fn planar_glass_draws(&self) -> &[GraphDraw] {
+        &self.planar_glass_draws
+    }
+
     /// Теневые дро-бакеты SG-инстансов (per-графный срез альфы): теневой
     /// пасс рисует их после indirect-цикла теневыми SG-пайплайнами.
     pub(crate) fn shadow_graph_draws(&self) -> &[GraphDraw] {

@@ -238,7 +238,8 @@ pub(crate) fn extract_fn_defs(src: &str) -> (String, Vec<FnDef>) {
                     break;
                 }
                 if opens == 0 && closes == 0 {
-                    if let Some(expr) = lt.strip_prefix("return ").and_then(|e| e.strip_suffix(';')) {
+                    if let Some(expr) = lt.strip_prefix("return ").and_then(|e| e.strip_suffix(';'))
+                    {
                         rets_expr.push(expr.trim().to_string());
                     } else if lt.starts_with("// graphon-default:") {
                         sidecar.push(l.to_string());
@@ -527,58 +528,42 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         };
         let prefix = &tpl[..b];
         let suffix = &tpl[e + SG_END.len()..];
-        // Инжекты кодогена (порядок как в generate_fragment: SHADOW, ENV,
-        // PLANAR, fn; fn-вставки матчер префикса не покрывает — тот же
-        // предел, что и у функций с тенями). Planar-декларации зависят от
-        // класса: glass-группы держат слоты на b7/b8 (Этап 9 доработки
-        // отражений), surface — на b4/b5. Комбинации подмножеств ×
-        // необязательная sg_params-шапка.
+        // Инжекты кодогена (порядок как в generate_fragment: SHADOW,
+        // POINT_SHADOW, ENV, PLANAR, fn; fn-вставки матчер префикса не
+        // покрывает — тот же предел, что и у функций с тенями).
+        // Planar-декларации зависят от класса: glass-группы держат слоты на
+        // b7/b8 (Этап 9 доработки отражений), surface — на b4/b5. Все
+        // подмножества в каноничном порядке × необязательная sg_params-шапка.
         let planar_decls = if kind == SgKind::Glass {
             shader_graph::SG_PLANAR_DECLS_GLASS
         } else {
             shader_graph::SG_PLANAR_DECLS
         };
-        let shadowed = insert_after_imports(prefix, SG_SHADOW_DECLS);
-        let envd = insert_after_imports(prefix, SG_ENV_DECLS);
-        let planard = insert_after_imports(prefix, planar_decls);
-        let both = insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}"));
-        let env_planar =
-            insert_after_imports(prefix, &format!("{SG_ENV_DECLS}{planar_decls}"));
-        let shadow_planar =
-            insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{planar_decls}"));
-        let all3 = insert_after_imports(
-            prefix,
-            &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}{planar_decls}"),
-        );
+        let blocks = [
+            SG_SHADOW_DECLS,
+            shader_graph::SG_POINT_SHADOW_DECLS,
+            SG_ENV_DECLS,
+            planar_decls,
+        ];
         let decls = sg_params_decls(kind, 1);
-        for pre in [
-            prefix.to_string(),
-            shadowed.clone(),
-            envd.clone(),
-            planard.clone(),
-            both.clone(),
-            env_planar.clone(),
-            shadow_planar.clone(),
-            all3.clone(),
-            format!("{decls}{prefix}"),
-            format!("{decls}{shadowed}"),
-            format!("{decls}{envd}"),
-            format!("{decls}{planard}"),
-            format!("{decls}{both}"),
-            format!("{decls}{env_planar}"),
-            format!("{decls}{shadow_planar}"),
-            format!("{decls}{all3}"),
-        ]
-        .into_iter()
-        {
+        let mut pres: Vec<String> = Vec::with_capacity(32);
+        for mask in 0u8..16 {
+            let mut combo = String::new();
+            for (i, b) in blocks.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    combo.push_str(b);
+                }
+            }
+            let pre = insert_after_imports(prefix, &combo);
+            pres.push(pre.clone());
+            pres.push(format!("{decls}{pre}"));
+        }
+        for pre in pres {
             if let Some(rest) = src.strip_prefix(pre.as_str()) {
                 if rest.ends_with(suffix) {
                     // Блок — середина ОТФИЛЬТРОВАННОГО текста (в сгенерированном
                     // коде маркеров %SG_*% нет — кодоген их заменил блоком).
-                    return Ok((
-                        kind,
-                        src[pre.len()..src.len() - suffix.len()].to_string(),
-                    ));
+                    return Ok((kind, src[pre.len()..src.len() - suffix.len()].to_string()));
                 }
                 eprintln!(
                     "strip: prefix OK, суффикс не сошёл; хвост src: {:?}",
@@ -589,4 +574,3 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
     }
     Err(SgImportError::NotTemplate)
 }
-

@@ -26,6 +26,65 @@ fn sg_custom_shadow(world: vec3f) -> f32 {
     return select(0.0, 1.0, textureSampleLevel(sg_shadow_atlas, sg_shadow_sampler, tuv, 0) >= ndc.z - 0.002);
 }
 
+
+// Атлас теней точечных (38d): только для графов с point-shadow-atten.
+@group(1) @binding(24) var sg_point_atlas: texture_depth_2d;
+
+fn sg_point_shadow(world: vec3f, n: vec3f, pl: PointLight, smp: sampler) -> f32 {
+    let tile1 = pl.cone.z;
+    if (tile1 < 0.5 || frame.shadows.x < 0.5) {
+        return 1.0;
+    }
+    let base = u32(tile1) - 1u;
+    let to_light = pl.pos_radius.xyz;
+    let texel_world = pl.pos_radius.w / 512.0;
+    let p = world + n * texel_world * 1.5;
+    let dp = p - to_light;
+    let dist_p = length(dp);
+    let dir_p = dp / max(dist_p, 1e-4);
+    let a = abs(dir_p);
+    var face = 0u;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(1u, 0u, dir_p.x > 0.0);
+    } else if (a.y >= a.z) {
+        face = select(3u, 2u, dir_p.y > 0.0);
+    } else {
+        face = select(5u, 4u, dir_p.z > 0.0);
+    }
+    var s = vec3f(0.0, 0.0, 1.0);
+    var u = vec3f(0.0, 1.0, 0.0);
+    var fwd = vec3f(1.0, 0.0, 0.0);
+    if (face == 1u) {
+        s = vec3f(0.0, 0.0, -1.0); fwd = vec3f(-1.0, 0.0, 0.0);
+    } else if (face == 2u) {
+        s = vec3f(1.0, 0.0, 0.0); u = vec3f(0.0, 0.0, 1.0); fwd = vec3f(0.0, 1.0, 0.0);
+    } else if (face == 3u) {
+        s = vec3f(-1.0, 0.0, 0.0); u = vec3f(0.0, 0.0, 1.0); fwd = vec3f(0.0, -1.0, 0.0);
+    } else if (face == 4u) {
+        s = vec3f(-1.0, 0.0, 0.0); fwd = vec3f(0.0, 0.0, 1.0);
+    } else if (face == 5u) {
+        s = vec3f(1.0, 0.0, 0.0); fwd = vec3f(0.0, 0.0, -1.0);
+    }
+    let df = max(dot(dir_p, fwd), 1e-4);
+    let ndc = vec2f(dot(dir_p, s), dot(dir_p, u)) / df;
+    let local = vec2f(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
+    let tile = base + face;
+    let origin = vec2f(f32(tile % POINT_ATLAS_TILES), f32(tile / POINT_ATLAS_TILES));
+    let atlas_uv = (origin + local) * POINT_ATLAS_STEP;
+    let z_ref = dist_p / pl.pos_radius.w - 0.004;
+    let t = POINT_ATLAS_STEP / 512.0;
+    let uv_origin = vec2f(f32(tile % POINT_ATLAS_TILES), f32(tile / POINT_ATLAS_TILES))
+        * POINT_ATLAS_STEP;
+    let uv_lo = uv_origin + vec2f(0.5) * t;
+    let uv_hi = uv_origin + POINT_ATLAS_STEP - vec2f(0.5) * t;
+    var sum = 0.0;
+    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(-0.75, 0.0) * t, uv_lo, uv_hi), 0) >= z_ref);
+    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(0.75, 0.0) * t, uv_lo, uv_hi), 0) >= z_ref);
+    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(0.0, -0.75) * t, uv_lo, uv_hi), 0) >= z_ref);
+    sum += select(0.0, 1.0, textureSampleLevel(sg_point_atlas, smp, clamp(atlas_uv + vec2f(0.0, 0.75) * t, uv_lo, uv_hi), 0) >= z_ref);
+    return clamp(sum * 0.25, 0.0, 1.0);
+}
+
 #import "objects.wgsl"
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
@@ -227,7 +286,7 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     // ещё sg_shading_model (0/1/2 — канал кастомного освещения gbuffer2.b),
     // с SG-T1/T2 — sg_alpha (срез по params3.w) и sg_translucency
     // (gbuffer2.a). Дефолтное тело ниже определяет всё то же самое.
-        // Шейдер-граф «custom lighting»: 37 нод, 43 связей (сгенерировано, не правится руками).
+        // Шейдер-граф «custom lighting»: 42 нод, 53 связей (сгенерировано, не правится руками).
     // graphon-default: 1 custom_lighting = 2.0
     let sg2_0 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).rgb;
     let sg2_1 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).a;
@@ -254,6 +313,9 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
         let sg20_0 = point_lights[u32(max(f32(sg18_i), 0.0))].pos_radius.xyz;
         let sg20_1 = point_lights[u32(max(f32(sg18_i), 0.0))].pos_radius.w;
         let sg20_2 = point_lights[u32(max(f32(sg18_i), 0.0))].color.rgb;
+        let sg20_3 = point_lights[u32(max(f32(sg18_i), 0.0))].dir_kind.xyz;
+        let sg20_4 = point_lights[u32(max(f32(sg18_i), 0.0))].dir_kind.w;
+        let sg20_5 = point_lights[u32(max(f32(sg18_i), 0.0))].cone.xy;
         let sg21_0 = in.world;
         let sg22_0 = (sg20_0 - sg21_0);
         let sg23_0 = normalize(sg22_0);
@@ -266,15 +328,20 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
         let sg24_0 = dot(sg37_0, sg23_0);
         let sg25_0 = saturate(sg24_0);
         let sg31_0 = (sg25_0 * sg30_0);
-        let sg32_0 = (vec3f(sg31_0) * sg20_2);
+        let sg38_0 = spot_factor(point_lights[u32(max(f32(sg18_i), 0.0))], sg23_0);
+        let sg39_0 = sg_point_shadow(sg21_0, sg37_0, point_lights[u32(max(f32(sg18_i), 0.0))], material_sampler);
+        let sg40_0 = (sg31_0 * sg38_0);
+        let sg41_0 = (sg40_0 * sg39_0);
+        let sg32_0 = (vec3f(sg41_0) * sg20_2);
         sg18_acc = (sg18_acc + sg32_0);
     }
     let sg18_0 = sg18_acc;
     let sg33_0 = (sg16_0 + sg18_0);
     let sg34_0 = (sg4_0 * sg33_0);
     let sg36_0 = (sg34_0 * vec3f(sg_params.data[34].x));
+    let sg42_0 = sg_params.data[1].x;
     let sg_albedo = sg4_0;
-    let sg_rough = object.params.x;
+    let sg_rough = sg42_0;
     let sg_metal = object.params.y;
     let sg_emissive = sg36_0;
     let sg_normal = vec3f(0.0, 0.0, 1.0);

@@ -8,7 +8,7 @@ use super::*;
 /// (RENDER_ATTACHMENT | TEXTURE_BINDING) + extra: мипы пишутся рендер-блитом
 /// из предыдущего уровня (пасс mip_blit), storage не нужен — любой формат
 /// LightBuffer (включая 10-битный) остаётся доступен.
-fn rt_texture_mips(
+pub(crate) fn rt_texture_mips(
     device: &Device,
     label: &str,
     format: TextureFormat,

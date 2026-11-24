@@ -331,6 +331,11 @@ impl<'t> P<'t> {
                     self.expect(")")?;
                     self.expect(")")?;
                     self.expect("]")?;
+                    // Без поля — ссылка на struct целиком (аргумент
+                    // spot_factor/sg_point_shadow): pl_ref(E).
+                    if !matches!(self.peek(), Some(Tok::P(x)) if x == ".") {
+                        return Ok(Rhs::Call("pl_ref".into(), vec![idx]));
+                    }
                     self.expect(".")?;
                     let Some(Tok::Id(field)) = self.peek().cloned() else {
                         return Err("ожидалось поле point_lights".into());
@@ -353,6 +358,23 @@ impl<'t> P<'t> {
                             self.expect(".")?;
                             self.expect_id("rgb")?;
                             "pl_color"
+                        }
+                        "dir_kind" => {
+                            self.expect(".")?;
+                            let Some(Tok::Id(c)) = self.peek().cloned() else {
+                                return Err("ожидалась компонента".into());
+                            };
+                            self.pos += 1;
+                            match c.as_str() {
+                                "xyz" => "pl_dir",
+                                "w" => "pl_kind",
+                                _ => return Err(format!("поле point_lights «{c}»")),
+                            }
+                        }
+                        "cone" => {
+                            self.expect(".")?;
+                            self.expect_id("xy")?;
+                            "pl_cone"
                         }
                         _ => return Err(format!("поле point_lights «{field}»")),
                     };

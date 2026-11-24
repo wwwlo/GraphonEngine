@@ -237,6 +237,17 @@ fn default_true() -> bool {
     true
 }
 
+/// Дефолт доли кадра под таргет planar-зеркала (экспорт из рендера —
+/// один источник константы).
+fn default_planar_reflection_scale() -> f32 {
+    graphon_render::resources::PLANAR_REFLECTION_DEFAULT_SCALE
+}
+
+/// Дефолт нормали planar-плоскости: вверх (горизонтальная вода).
+fn default_planar_plane_normal() -> [f32; 3] {
+    [0.0, 1.0, 0.0]
+}
+
 impl Default for UiPrefs {
     /// Дефолты совпадают с первым запуском редактора: все окна и доки
     /// открыты, кроме браузера/частиц/графов (те закрыты).
@@ -379,6 +390,17 @@ pub struct RenderPrefs {
     pub planar_reflections_enabled: bool,
     #[serde(default)]
     pub planar_plane_y: f32,
+    /// Нормаль плоскости зеркала (Э3 плана снятия ограничений); дефолт
+    /// вверх — старые yaml без поля = горизонтальная вода на высоте
+    /// planar_plane_y. Не обязана быть единичной — нормируется в рендере.
+    #[serde(default = "default_planar_plane_normal")]
+    pub planar_plane_normal: [f32; 3],
+    /// Доля кадра под таргет зеркала (дефолт 0.5; кламп 0.25–1.0).
+    #[serde(default = "default_planar_reflection_scale")]
+    pub planar_reflection_scale: f32,
+    /// Тени солнца внутри отражения (Э4; дефолт выкл — второй теневой проход).
+    #[serde(default)]
+    pub planar_shadows_enabled: bool,
     #[serde(default = "default_true")]
     pub cas_enabled: bool,
     #[serde(default = "default_true")]
@@ -517,6 +539,9 @@ impl Default for RenderPrefs {
             env_spec_enabled: true,
             planar_reflections_enabled: false,
             planar_plane_y: 0.0,
+            planar_plane_normal: default_planar_plane_normal(),
+            planar_reflection_scale: default_planar_reflection_scale(),
+            planar_shadows_enabled: false,
             cas_enabled: true,
             shadow_taa_enabled: true,
             bloom_enabled: true,

@@ -137,6 +137,11 @@ pub enum SgResourceSource {
     LinearSampler,
     /// Comparison-сэмплер точечных теней.
     PointComparisonSampler,
+    /// Атлас теней солнца для атлас-марша зеркального кадра (shading.wgsl
+    /// @group(1)@binding(15), Э4 плана снятия ограничений). Свободным
+    /// свет-графам (основной кадр) биндится ОСНОВНОЙ атлас — зеркальный
+    /// мини-атлас графам недоступен (зеркало свободными графами не шейдит).
+    SunShadowAtlas,
     /// Буфер самой цели Storage/StorageRW цепочки SG15 (read-write view
     /// текущего шага; последний шаг пишет rt.ssao).
     SgChainOut,
@@ -207,6 +212,7 @@ impl SgResourceSource {
             SgResourceSource::RtView(v) => v.class(),
             SgResourceSource::LinearSampler => SgResourceClass::Sampler,
             SgResourceSource::PointComparisonSampler => SgResourceClass::ComparisonSampler,
+            SgResourceSource::SunShadowAtlas => SgResourceClass::DepthTexture,
             SgResourceSource::SgChainOut => SgResourceClass::StorageTexture,
             SgResourceSource::GraphOwned => SgResourceClass::Uniform,
         }
@@ -225,6 +231,7 @@ impl SgResourceSource {
             SgResourceSource::ProbeSh => "array<f32>",
             SgResourceSource::LinearSampler => "sampler",
             SgResourceSource::PointComparisonSampler => "sampler_comparison",
+            SgResourceSource::SunShadowAtlas => "texture_depth_2d",
             SgResourceSource::SgChainOut => "texture_storage_2d<rgba8unorm, write>",
             SgResourceSource::EnvSpecCube => "texture_cube<f32>",
             SgResourceSource::EnvSpecBrdfLut => "texture_2d<f32>",
@@ -303,6 +310,7 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
         "brdf_lut" => SgResourceSource::EnvSpecBrdfLut,
         "linear_sampler" => SgResourceSource::LinearSampler,
         "point_cmp" => SgResourceSource::PointComparisonSampler,
+        "sun_shadow_atlas" => SgResourceSource::SunShadowAtlas,
         // Цель записи свободного compute-графа в стеке SG15 (SG21d).
         "chain_out" => SgResourceSource::SgChainOut,
         _ => return None,
