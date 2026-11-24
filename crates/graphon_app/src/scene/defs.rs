@@ -119,6 +119,9 @@ pub struct SceneData {
     /// своя сетка, параметры бейка и запечённый .gepv. Пусто — запечённого
     /// GI нет.
     pub probe_volumes: Vec<SceneProbeVolumeEntry>,
+    /// Reflection-пробы отражений (план «аналог HDRP», Этап 4): список
+    /// в settings (не ноды иерархии). Пусто — проб нет.
+    pub reflection_probes: Vec<SceneReflectionProbe>,
     /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
     pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
@@ -766,7 +769,10 @@ pub struct GesSettings {
     pub ui_doc: Option<String>,
     /// Локализация UI (Этап 4.8): код языка — словарь `assets/ui/loc/<lang>.yaml`
     /// резолвит `@key` в Text/Button. Дефолт "ru" — в .ges не пишется.
-    #[serde(default = "default_ui_lang", skip_serializing_if = "is_default_ui_lang")]
+    #[serde(
+        default = "default_ui_lang",
+        skip_serializing_if = "is_default_ui_lang"
+    )]
     pub ui_lang: String,
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub sky_intensity: f32,
@@ -790,6 +796,10 @@ pub struct GesSettings {
     /// своя сетка, бейк и .gepv. Пустой список не пишется.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probe_volumes: Vec<SceneProbeVolumeEntry>,
+    /// Reflection-пробы (план «аналог HDRP», Этап 4): список в settings.
+    /// Пустой не пишется — старые .ges читаются без проб.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reflection_probes: Vec<SceneReflectionProbe>,
     /// Кастомные параметры (42a): layout на проект — шейдеры читают по
     /// Surface ID/Material ID. Пусто — секция не пишется.
     #[serde(default, skip_serializing_if = "is_default_custom_params")]
@@ -1057,6 +1067,67 @@ pub struct GesFogVolumeLegacy {
     pub radius: f32,
     pub tint: [f32; 3],
     pub density: f32,
+}
+
+/// Reflection-проба (план «аналог HDRP», Этап 4): точка захвата кубмапы
+/// + сфера влияния. Список живёт в settings (как APV probe_volumes) —
+/// не нода иерархии: позиция правится секцией «Пробы отражений» узла
+/// «Мир». Аддитивное расширение формата: старые .ges читаются с пустым
+/// списком.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneReflectionProbe {
+    pub pos: [f32; 3],
+    /// Радиус сферы влияния, м. Не пишется дефолт 10.
+    #[serde(
+        default = "default_reflection_probe_radius",
+        skip_serializing_if = "is_default_reflection_probe_radius"
+    )]
+    pub radius: f32,
+    /// Ширина кромки бленда у границы сферы, м (0 — жёсткая граница).
+    /// Не пишется дефолт 1.
+    #[serde(
+        default = "default_reflection_probe_blend",
+        skip_serializing_if = "is_default_reflection_probe_blend"
+    )]
+    pub blend_distance: f32,
+    /// Множитель радианса проб (0 — проба выключена). 1.0 не пишется.
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub intensity: f32,
+}
+
+pub(crate) fn default_reflection_probe_radius() -> f32 {
+    10.0
+}
+pub(crate) fn is_default_reflection_probe_radius(v: &f32) -> bool {
+    *v == 10.0
+}
+pub(crate) fn default_reflection_probe_blend() -> f32 {
+    1.0
+}
+pub(crate) fn is_default_reflection_probe_blend(v: &f32) -> bool {
+    *v == 1.0
+}
+
+impl SceneReflectionProbe {
+    /// Маппинг в снапшот рендера.
+    pub fn to_snapshot(&self) -> graphon_render::snapshot::ReflectionProbeSnapshot {
+        graphon_render::snapshot::ReflectionProbeSnapshot {
+            position: glam::Vec3::from_array(self.pos),
+            radius: self.radius,
+            blend_distance: self.blend_distance,
+            intensity: self.intensity,
+        }
+    }
+
+    /// Обратно, из мира.
+    pub fn from_snapshot(s: &graphon_render::snapshot::ReflectionProbeSnapshot) -> Self {
+        Self {
+            pos: s.position.to_array(),
+            radius: s.radius,
+            blend_distance: s.blend_distance,
+            intensity: s.intensity,
+        }
+    }
 }
 
 /// Объём световых проб (запечённый GI): мировой бокс + разрешение

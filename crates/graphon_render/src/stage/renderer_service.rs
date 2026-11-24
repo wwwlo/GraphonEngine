@@ -56,6 +56,11 @@ pub struct Renderer {
     /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
     /// накопление статичное, см. gi_scene_key).
     pub(crate) gi_prev_key: Option<u64>,
+    /// Ключ кадра для reset темпорального накопителя SSR (Этап 3 плана
+    /// «аналог HDRP»): камера в ключ НЕ входит — история репроецируется
+    /// по velocity/prev_view_proj (как у TAA/тумана), ресет по сцене/
+    /// режиму/размеру (см. ssr_acc_scene_key).
+    pub(crate) ssr_acc_prev_key: Option<u64>,
     /// Ключ настроек тумана прошлого кадра (fog_scene_key): смена плотности/
     /// лент/объёмов/солнца/near/far/проекции/размера таргета ставит вес
     /// нового кадра 1.0 — EMA-история froxel-тома сбрасывается на кадр.
@@ -83,12 +88,14 @@ pub struct Renderer {
     pub(crate) last_instance_ids: Vec<u64>,
     /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
     /// (колбэк map_async), ждущий подбора в service_occlusion_flags.
-    pub(crate) occl_flags_inflight: Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    pub(crate) occl_flags_inflight:
+        Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     /// Readback статистики окклюзии (слово [0] occl_stats, лог раз в секунду):
     /// staging в полёте + флаг готовности. Тот же неблокирующий паттерн,
     /// что у флагов, — блокирующий poll(wait_indefinitely) жрал до пары
     /// GPU-кадров хвоста кадра (рывок темпа раз в секунду).
-    pub(crate) occl_stats_inflight: Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    pub(crate) occl_stats_inflight:
+        Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     /// Последние готовые флаги окклюзии (для extract/отчёта).
     pub(crate) occl_flags_ready: Option<std::sync::Arc<crate::render_graph::OcclusionFlags>>,
     /// Число инстансов, выкинутых из CPU-бакетов флагами окклюзии в последнем
@@ -100,7 +107,8 @@ pub struct Renderer {
     /// План тесселяции кадра: меш → настройки (из материалов инстансов).
     /// Один расчёт в prepare до LOD/записей — границы инстансов раздуты,
     /// аргументы cull-слотов и бинд-группы учитывают тесселированный LOD0.
-    pub(crate) tess_plan: std::collections::HashMap<crate::mesh::MeshId, super::frame_data::TessPlanEntry>,
+    pub(crate) tess_plan:
+        std::collections::HashMap<crate::mesh::MeshId, super::frame_data::TessPlanEntry>,
     /// Оффскрин-превью мешей для Content Browser (этап 9c), лениво.
     pub(crate) preview: Option<crate::preview::Preview>,
     /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
@@ -153,7 +161,17 @@ impl Renderer {
                 self.resources.planar_shadow_atlas.clone(),
             ),
         ];
-        for label in ["light buffer", "velocity", "ssao", "shadow vis", "taa a", "taa b", "gbuffer2", "depth", "depth merged"] {
+        for label in [
+            "light buffer",
+            "velocity",
+            "ssao",
+            "shadow vis",
+            "taa a",
+            "taa b",
+            "gbuffer2",
+            "depth",
+            "depth merged",
+        ] {
             if let Some((tex, _, _)) = self.readback_source(label) {
                 targets.push((label.replace(' ', "_"), tex));
             }
@@ -203,8 +221,13 @@ impl Renderer {
                 let _ = std::fs::write(dir.join(format!("raw_{}.bin", name)), &out);
                 let _ = std::fs::write(
                     dir.join(format!("raw_{}.meta", name)),
-                    format!("{}x{} {:?}
-", size.width, size.height, tex.format()),
+                    format!(
+                        "{}x{} {:?}
+",
+                        size.width,
+                        size.height,
+                        tex.format()
+                    ),
                 );
             }
             buf.unmap();
@@ -260,6 +283,7 @@ impl Renderer {
             pyramid_valid: false,
             prev_csm: None,
             pt_prev_key: None,
+            ssr_acc_prev_key: None,
             gi_prev_key: None,
             fog_prev_key: None,
             prev_scene_serial: 0,
@@ -294,16 +318,18 @@ impl Renderer {
     /// на кадр при ресайзе/смене render scale (scissor egui шире таргета —
     /// паника валидации). Возвращает клон вью — текстура может быть
     /// пересоздана прямо в этом вызове.
-    pub fn overlay_view(&mut self, device: &wgpu::Device, target_size: (u32, u32)) -> wgpu::TextureView {        let scale = self.last_scale.clamp(0.25, 2.0);
+    pub fn overlay_view(
+        &mut self,
+        device: &wgpu::Device,
+        target_size: (u32, u32),
+    ) -> wgpu::TextureView {
+        let scale = self.last_scale.clamp(0.25, 2.0);
         let internal = (
             ((target_size.0 as f32) * scale) as u32,
             ((target_size.1 as f32) * scale) as u32,
         );
-        self.resources.ensure_size(
-            device,
-            (internal.0.max(1), internal.1.max(1)),
-            target_size,
-        );
+        self.resources
+            .ensure_size(device, (internal.0.max(1), internal.1.max(1)), target_size);
         self.resources.rt.overlay.clone()
     }
 
@@ -368,11 +394,13 @@ impl Renderer {
             queue.submit([encoder.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let done_cb = std::sync::Arc::clone(&done);
-            staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-                if result.is_ok() {
-                    done_cb.store(true, std::sync::atomic::Ordering::Release);
-                }
-            });
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    if result.is_ok() {
+                        done_cb.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                });
             self.occl_stats_inflight = Some((staging, done));
         }
         None
@@ -386,22 +414,17 @@ impl Renderer {
         if let Some((_, done)) = &self.occl_flags_inflight {
             if done.load(std::sync::atomic::Ordering::Acquire) {
                 let (staging, _) = self.occl_flags_inflight.take().expect("inflight");
-                let flags = staging
-                    .slice(..)
-                    .get_mapped_range()
-                    .ok()
-                    .map(|data| {
-                        data.chunks_exact(4)
-                            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                            .collect::<Vec<u32>>()
-                    });
+                let flags = staging.slice(..).get_mapped_range().ok().map(|data| {
+                    data.chunks_exact(4)
+                        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect::<Vec<u32>>()
+                });
                 if let Some(flags) = flags {
-                    self.occl_flags_ready = Some(std::sync::Arc::new(
-                        crate::render_graph::OcclusionFlags {
+                    self.occl_flags_ready =
+                        Some(std::sync::Arc::new(crate::render_graph::OcclusionFlags {
                             ids: self.last_instance_ids.clone(),
                             flags,
-                        },
-                    ));
+                        }));
                 }
             }
         }
@@ -420,15 +443,23 @@ impl Renderer {
                 mapped_at_creation: false,
             });
             let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(self.resources.occl_flags(), 0, &staging, 0, MAX_INSTANCES as u64 * 4);
+            encoder.copy_buffer_to_buffer(
+                self.resources.occl_flags(),
+                0,
+                &staging,
+                0,
+                MAX_INSTANCES as u64 * 4,
+            );
             queue.submit([encoder.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let done_cb = std::sync::Arc::clone(&done);
-            staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-                if result.is_ok() {
-                    done_cb.store(true, std::sync::atomic::Ordering::Release);
-                }
-            });
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    if result.is_ok() {
+                        done_cb.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                });
             self.occl_flags_inflight = Some((staging, done));
         }
     }
@@ -610,6 +641,8 @@ impl Renderer {
             free_light: None,
             free_compute: Vec::new(),
             custom_params: Default::default(),
+            reflection_probes: Vec::new(),
+            reflection_probes_enabled: false,
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
             textures: textures.clone(),
@@ -668,6 +701,7 @@ impl Renderer {
             taa_enabled: false,
             fog_enabled: false,
             ssr_enabled: false,
+            ssr_temporal_enabled: false,
             env_spec_enabled: false,
             planar: Default::default(),
             cas_enabled: false,
@@ -887,16 +921,15 @@ impl Renderer {
             self.prev_csm = None;
         }
         self.prev_shadow_key = shadow_key;
-        let view_proj =
-            self.prepare_frame_uniforms(
-                device,
-                queue,
-                snapshot,
-                internal_size,
-                target_size,
-                &csm,
-                photo,
-            );
+        let view_proj = self.prepare_frame_uniforms(
+            device,
+            queue,
+            snapshot,
+            internal_size,
+            target_size,
+            &csm,
+            photo,
+        );
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
         self.last_prep_ms = prep_ms;
 
@@ -910,7 +943,15 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("graphon frame"),
         });
-        self.encode_stages(snapshot, target, internal_size, scale, &mut encoder, queue, scene_changed);
+        self.encode_stages(
+            snapshot,
+            target,
+            internal_size,
+            scale,
+            &mut encoder,
+            queue,
+            scene_changed,
+        );
         // Периодический расклад кадра: CPU-подготовка (там write_buffer,
         // который может блокироваться на занятой очереди) против стадий.
         if self.frame_index % 120 == 0 {
@@ -927,8 +968,7 @@ impl Renderer {
         self.prev_cam_near = Some(snapshot.camera.near);
         self.prev_cam_far = Some(snapshot.camera.far);
         // z-столбец view-матрицы — назад камеры в мировых осях.
-        self.prev_camera_fwd =
-            Some((-snapshot.camera.view.z_axis.truncate()).normalize());
+        self.prev_camera_fwd = Some((-snapshot.camera.view.z_axis.truncate()).normalize());
         // Стадия depth_pyramid в этом командном буфере обновит пирамиду —
         // со следующего кадра окклюзионный тест cs_cull ей может пользоваться.
         self.pyramid_valid = true;

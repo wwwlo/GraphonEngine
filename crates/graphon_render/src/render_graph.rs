@@ -191,12 +191,15 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "sao" => ("SAO (второй AO)", PassCategory::Occlusion),
         "shadow_taa" => ("Мягкие тени + TAA", PassCategory::Shadows),
         "env_spec" => ("IBL: бейк отражений неба", PassCategory::Lighting),
+        "probe_capture" => ("Пробы: захват граней", PassCategory::Reflection),
+        "probe_prefilter" => ("Пробы: GGX-конволюция", PassCategory::Reflection),
         "planar_reflection" => ("Planar: зеркало воды", PassCategory::Reflection),
         "deferred_light" => ("Освещение", PassCategory::Lighting),
         "indirect_apply" => ("Непрямое (webray)", PassCategory::Indirect),
         "sky_bake" => ("Небо: бейк графа", PassCategory::Lighting),
         "sky" => ("Небо", PassCategory::Lighting),
         "ssr" => ("SSR", PassCategory::Reflection),
+        "ssr_accumulate" => ("Накопление SSR", PassCategory::Reflection),
         "gi_trace" => ("GI: трассировка ¼", PassCategory::Indirect),
         "gi_apply" => ("GI: применение", PassCategory::Indirect),
         "particles" => ("Частицы", PassCategory::Transparent),
@@ -288,6 +291,13 @@ fn build_topology() -> Topology {
             title: "IBL: префильтр кубмапы + BRDF LUT",
             format: "RGBA16F",
             size_hint: "128⁶×8 мип + 64²",
+            internal: true,
+        },
+        ResourceNode {
+            id: "probe_cubes",
+            title: "Reflection-пробы (куб-кэш 16 слоёв)",
+            format: "RGBA16F",
+            size_hint: "128⁶×16×8 мип",
             internal: true,
         },
         ResourceNode {
@@ -422,6 +432,20 @@ fn build_topology() -> Topology {
             format: "RGBA16F",
             size_hint: "внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "ssr_acc",
+            title: "Накопленный SSR",
+            format: "light",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "ssr_delta",
+            title: "История дельты SSR",
+            format: "light",
+            size_hint: "внутр",
+            internal: true,
         },
         ResourceNode {
             id: "ssr_miss",
@@ -654,8 +678,18 @@ fn build_topology() -> Topology {
     r(&mut topo, "gbuffer", "cull_list", EdgeKind::SameFrame);
     // Тесселяция: читает геометрию мешей и data-массив карт, пишет
     // тесселированные буферы (слот LOD0 читает gbuffer этого же кадра).
-    r(&mut topo, "tessellate", "mesh_geometry", EdgeKind::SameFrame);
-    r(&mut topo, "tessellate", "material_data_tex", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "tessellate",
+        "mesh_geometry",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "tessellate",
+        "material_data_tex",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "tessellate", "tess_geometry");
     r(&mut topo, "gbuffer", "tess_geometry", EdgeKind::SameFrame);
     // Planar reflections (Этап 5): зеркальный рендер до gbuffer — вода
@@ -663,8 +697,18 @@ fn build_topology() -> Topology {
     // (позже — отражение прошлого кадра). Списки куллинга главной камеры
     // (приближение v1 — см. passes/planar.rs), тесселированная геометрия.
     // gbuffer ниже читает таргет нодой «Планарное отражение».
-    r(&mut topo, "planar_reflection", "cull_list", EdgeKind::SameFrame);
-    r(&mut topo, "planar_reflection", "tess_geometry", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "planar_reflection",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "planar_reflection",
+        "tess_geometry",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "planar_reflection", "planar_reflect");
     r(&mut topo, "gbuffer", "planar_reflect", EdgeKind::SameFrame);
     // Тени солнца в зеркале (Э4): мини-CSM зеркальной камеры. Списки
@@ -689,7 +733,12 @@ fn build_topology() -> Topology {
     // не добавляем — уже есть выше (двойная запись раздвоила бы сокет
     // ресурса на панели).
     r(&mut topo, "depth_prepass", "cull_list", EdgeKind::SameFrame);
-    r(&mut topo, "depth_prepass", "tess_geometry", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "depth_prepass",
+        "tess_geometry",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "depth_prepass", "depth");
     r(&mut topo, "gbuffer", "depth", EdgeKind::SameFrame);
     // Декали: alpha-blend поверх (Load) + depth-тест.
@@ -729,7 +778,12 @@ fn build_topology() -> Topology {
     r(&mut topo, "glass_depth", "depth", EdgeKind::SameFrame);
     r(&mut topo, "glass_depth", "cull_list", EdgeKind::SameFrame);
     w(&mut topo, "glass_depth", "depth_merged");
-    r(&mut topo, "depth_pyramid", "depth_merged", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "depth_pyramid",
+        "depth_merged",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "depth_pyramid", "depth_pyramid");
 
     // --- Экранное затенение ----------------------------------------------
@@ -759,12 +813,30 @@ fn build_topology() -> Topology {
     // forward_lit их читают.
     r(&mut topo, "env_spec", "sky_bake", EdgeKind::PrevFrame);
     w(&mut topo, "env_spec", "env_spec");
+    // Reflection-пробы (Этап 4 плана «аналог HDRP»): захват граней рисует
+    // те же CPU-бакеты, что gbuffer/forward_lit (косвенное чтение
+    // cull_list/tess_geometry — как у planar_reflection), шейдинг грани
+    // сэмплит env-куб/LUT этого же кадра. Запись в куб-кэш — сам факт
+    // наличия пасса (rolling-слот), чтение — gi_apply и ssr_fallback;
+    // конволюция читает mip0 и пишет мипы 1.. того же ресурса
+    // (непересекающиеся подресурсы).
+    r(&mut topo, "probe_capture", "cull_list", EdgeKind::SameFrame);
     r(
         &mut topo,
-        "deferred_light",
-        "env_spec",
+        "probe_capture",
+        "tess_geometry",
         EdgeKind::SameFrame,
     );
+    r(&mut topo, "probe_capture", "env_spec", EdgeKind::SameFrame);
+    w(&mut topo, "probe_capture", "probe_cubes");
+    r(
+        &mut topo,
+        "probe_prefilter",
+        "probe_cubes",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "probe_prefilter", "probe_cubes");
+    r(&mut topo, "deferred_light", "env_spec", EdgeKind::SameFrame);
     // deferred_light: Load аддитивного света поверх emissive — и запись, и чтение.
     w(&mut topo, "deferred_light", "light_buffer");
     r(
@@ -818,17 +890,61 @@ fn build_topology() -> Topology {
     ] {
         r(&mut topo, "ssr", res, EdgeKind::SameFrame);
     }
+    // BVH-фолбэк (сабпасс стадии ssr) читает параметры проб (гейт небо-
+    // фолбэка в объёме пробы — куб-кэш его касается косвенно).
+    r(&mut topo, "ssr", "probe_cubes", EdgeKind::SameFrame);
+    // Hi-Z мapч (Этап 1 плана «аналог HDRP»): читает max-пирамиду глубины
+    // (сид — depth_merged, тот же ресурс, что читает компакция фолбэка).
+    r(&mut topo, "ssr", "depth_pyramid", EdgeKind::SameFrame);
     w(&mut topo, "ssr", "reflect");
     w(&mut topo, "ssr", "ssr_miss");
 
+    // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»): читает
+    // reflect (SSR + BVH-фолбэк выше), light_buffer (сцена до SSR — база
+    // дельты), глубину и velocity (репроекция, идиома fs_taa); накапливает
+    // только ДЕЛЬТУ отражения (ping-pong ssr_delta, PrevFrame-петля) и
+    // пишет композит scene + дельта в ssr_acc — потребители ниже читают
+    // ssr_acc всегда. Копия-режим (сброс/выкл) даёт бит-паритет голого
+    // reflect.
+    r(&mut topo, "ssr_accumulate", "reflect", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "ssr_accumulate",
+        "light_buffer",
+        EdgeKind::SameFrame,
+    );
+    r(&mut topo, "ssr_accumulate", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "ssr_accumulate", "velocity", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "ssr_accumulate",
+        "ssr_delta",
+        EdgeKind::PrevFrame,
+    );
+    w(&mut topo, "ssr_accumulate", "ssr_delta");
+    w(&mut topo, "ssr_accumulate", "ssr_acc");
+
     // --- GI -------------------------------------------------------------------
-    for res in ["gbuffer0", "gbuffer1", "depth_merged", "reflect", "light_buffer"] {
+    // gi_trace читает НАКОПЛЕННЫЙ SSR (ssr_acc) — экранные попадания
+    // трассировки берут радианс без стохастического шума.
+    for res in [
+        "gbuffer0",
+        "gbuffer1",
+        "depth_merged",
+        "ssr_acc",
+        "light_buffer",
+    ] {
         r(&mut topo, "gi_trace", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "gi_trace", "gi");
     for res in ["gi", "gbuffer0", "depth_merged", "ssao"] {
         r(&mut topo, "gi_apply", res, EdgeKind::SameFrame);
     }
+    // gi_apply: база (b0) — накопленный SSR вместо голого reflect;
+    // reflection-пробы (Этап 4 плана «аналог HDRP») — остаток веса после
+    // SSR (маска промахов × сфера влияния) добавляется к выходу.
+    r(&mut topo, "gi_apply", "ssr_acc", EdgeKind::SameFrame);
+    r(&mut topo, "gi_apply", "probe_cubes", EdgeKind::SameFrame);
     w(&mut topo, "gi_apply", "gi_applied");
 
     // --- Прозрачное и атмосфера ------------------------------------------------
@@ -863,18 +979,8 @@ fn build_topology() -> Topology {
     // Читает gi_apply (gi_applied), пишет туда же (replace поверх deferred);
     // depth read-only; световой набор — shadow_vis/ssao/sao/point_atlas/probes
     // по паритету; списки — третий регион кулл-буфера.
-    r(
-        &mut topo,
-        "forward_lit",
-        "gi_applied",
-        EdgeKind::SameFrame,
-    );
-    r(
-        &mut topo,
-        "forward_lit",
-        "cull_list",
-        EdgeKind::SameFrame,
-    );
+    r(&mut topo, "forward_lit", "gi_applied", EdgeKind::SameFrame);
+    r(&mut topo, "forward_lit", "cull_list", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "depth", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "shadow_vis", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
@@ -926,7 +1032,12 @@ fn build_topology() -> Topology {
     // Контур выделения (Unity-стиль): маска по глубине → край в fogged.
     r(&mut topo, "editor_outline", "depth", EdgeKind::SameFrame);
     w(&mut topo, "editor_outline", "selection_mask");
-    r(&mut topo, "editor_outline", "selection_mask", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "editor_outline",
+        "selection_mask",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "editor_outline", "fogged", EdgeKind::SameFrame);
     w(&mut topo, "editor_outline", "fogged");
 
@@ -938,7 +1049,13 @@ fn build_topology() -> Topology {
     w(&mut topo, "taa", "taa_out");
 
     // --- Path tracer --------------------------------------------------------------
-    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth_merged", "light_buffer"] {
+    for res in [
+        "gbuffer0",
+        "gbuffer1",
+        "gbuffer2",
+        "depth_merged",
+        "light_buffer",
+    ] {
         r(&mut topo, "path_trace", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "path_trace", "pt_display");
@@ -966,9 +1083,16 @@ fn build_topology() -> Topology {
     w(&mut topo, "bloom_up", "bloom_u");
     r(&mut topo, "exposure", "taa_out", EdgeKind::SameFrame);
     r(&mut topo, "lens_flares", "taa_out", EdgeKind::SameFrame);
-    r(&mut topo, "lens_flares", "depth_merged", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "lens_flares",
+        "depth_merged",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "lens_flares", "flares");
     r(&mut topo, "post_composite", "taa_out", EdgeKind::SameFrame);
+    // Дебаг-вью 48 (Ssr) вычитает light_raw из НАКОПЛЕННОГО SSR (b13).
+    r(&mut topo, "post_composite", "ssr_acc", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "bloom_u", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "flares", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "mask", EdgeKind::SameFrame);
@@ -1000,41 +1124,16 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "post_composite", "intermediate");
-    r(
-        &mut topo,
-        "dlaa_edge",
-        "intermediate",
-        EdgeKind::SameFrame,
-    );
+    r(&mut topo, "dlaa_edge", "intermediate", EdgeKind::SameFrame);
     w(&mut topo, "dlaa_edge", "dlaa");
     r(&mut topo, "dlaa_fuse", "dlaa", EdgeKind::SameFrame);
     w(&mut topo, "dlaa_fuse", "intermediate");
-    r(
-        &mut topo,
-        "smaa_edge",
-        "intermediate",
-        EdgeKind::SameFrame,
-    );
+    r(&mut topo, "smaa_edge", "intermediate", EdgeKind::SameFrame);
     w(&mut topo, "smaa_edge", "smaa_edges");
-    r(
-        &mut topo,
-        "smaa_weights",
-        "smaa_edges",
-        EdgeKind::SameFrame,
-    );
+    r(&mut topo, "smaa_weights", "smaa_edges", EdgeKind::SameFrame);
     w(&mut topo, "smaa_weights", "smaa_weights");
-    r(
-        &mut topo,
-        "smaa_blend",
-        "intermediate",
-        EdgeKind::SameFrame,
-    );
-    r(
-        &mut topo,
-        "smaa_blend",
-        "smaa_weights",
-        EdgeKind::SameFrame,
-    );
+    r(&mut topo, "smaa_blend", "intermediate", EdgeKind::SameFrame);
+    r(&mut topo, "smaa_blend", "smaa_weights", EdgeKind::SameFrame);
     w(&mut topo, "smaa_blend", "smaa_output");
     r(
         &mut topo,
@@ -1042,12 +1141,7 @@ fn build_topology() -> Topology {
         "intermediate",
         EdgeKind::SameFrame,
     );
-    r(
-        &mut topo,
-        "cas_sharpen",
-        "smaa_output",
-        EdgeKind::SameFrame,
-    );
+    r(&mut topo, "cas_sharpen", "smaa_output", EdgeKind::SameFrame);
     w(&mut topo, "cas_sharpen", "sharpened");
     w(&mut topo, "ui_overlay", "ui overlay");
     r(
@@ -1367,10 +1461,7 @@ mod tests {
         assert_eq!(report.stage(2).unwrap().gpu_ms, 0.0);
         assert!(report.stage(2).unwrap().pass_gpu_ms.is_empty());
         assert!((report.stage(3).unwrap().gpu_ms - 56.0).abs() < 1e-6);
-        assert_eq!(
-            report.stage(3).unwrap().pass_gpu_ms,
-            vec![8.0, 16.0, 32.0]
-        );
+        assert_eq!(report.stage(3).unwrap().pass_gpu_ms, vec![8.0, 16.0, 32.0]);
         // Обрезанный readback (3 слота на 6 пассов): хвост нулевой, паники нет.
         let mut cut = FrameReport::new(2, 1.0, 1);
         cut.begin_stage(0);

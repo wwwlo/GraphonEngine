@@ -972,8 +972,22 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
     };
     match name {
         "shadow_csm" | "shadow_taa" => flag(ui, &mut world.shadows_enabled, "Тени"),
-        "ssr" => flag(ui, &mut world.ssr_enabled, "SSR"),
+        "ssr" => {
+            flag(ui, &mut world.ssr_enabled, "SSR");
+            // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
+            // отдельная история от TAA (копия-режим при выключении —
+            // бит-паритет голого reflect).
+            flag(ui, &mut world.ssr_temporal_enabled, "Накопление");
+        }
+        "ssr_accumulate" => {
+            flag(ui, &mut world.ssr_temporal_enabled, "Накопление");
+        }
         "env_spec" => flag(ui, &mut world.env_spec_enabled, "IBL неба"),
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): захват граней
+        // (rolling, одна проба за кадр) + GGX-конволюция; общий флаг.
+        "probe_capture" | "probe_prefilter" => {
+            flag(ui, &mut world.reflection_probes_enabled, "Пробы")
+        }
         "planar_reflection" => {
             flag(ui, &mut world.planar_reflections_enabled, "Planar");
             // Э4 плана снятия ограничений: тени солнца внутри отражения —
@@ -1020,10 +1034,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
                 flag(ui, &mut world.dlaa_enabled, "DLAA");
                 ui.label("Сила:");
                 if ui
-                    .add(egui::Slider::new(
-                        &mut world.post.dlaa_strength,
-                        0.0..=1.0,
-                    ))
+                    .add(egui::Slider::new(&mut world.post.dlaa_strength, 0.0..=1.0))
                     .changed()
                 {
                     world.touch();
@@ -1045,10 +1056,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
                 }
                 ui.label("Сила:");
                 if ui
-                    .add(egui::Slider::new(
-                        &mut world.post.smaa_strength,
-                        0.0..=2.0,
-                    ))
+                    .add(egui::Slider::new(&mut world.post.smaa_strength, 0.0..=2.0))
                     .changed()
                 {
                     world.touch();
@@ -1424,6 +1432,98 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("IBL неба")),
             "строка env_spec без чекбокса: {texts:?}"
+        );
+    }
+
+    /// Строка тоггла ssr в панели (egui-layout-guard): чекбокс «SSR» и
+    /// чекбокс «Накопление» темпорального накопителя (Этап 3 плана
+    /// «аналог HDRP») обязаны быть в кадре и писать ровно в
+    /// world.ssr_enabled / world.ssr_temporal_enabled (CentralPanel-вариант
+    /// по прецеденту env_spec: строка простая, без драгов).
+    #[test]
+    fn ssr_pass_toggles_row_renders() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.ssr_enabled = false;
+        world.ssr_temporal_enabled = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "ssr");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("SSR")),
+            "строка ssr без чекбокса SSR: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Накопление")),
+            "строка ssr без чекбокса накопителя: {texts:?}"
+        );
+    }
+
+    /// Строка тоггла probe_capture/probe_prefilter в панели (egui-layout-
+    /// guard): оба узла несут чекбокс «Пробы» общего флага (CentralPanel-
+    /// вариант по прецеденту ssr — строка простая).
+    #[test]
+    fn probe_pass_toggles_row_renders() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.reflection_probes_enabled = false;
+        for node in ["probe_capture", "probe_prefilter"] {
+            let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    pass_toggles(ui, &mut world, node);
+                });
+            });
+            full.textures_delta.clear();
+            let texts: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t.contains("Пробы")),
+                "строка {node} без чекбокса проб: {texts:?}"
+            );
+        }
+    }
+
+    /// Строка тоггла ssr_accumulate в панели (egui-layout-guard): узел
+    /// накопителя несёт чекбокс «Накопление» (письмо в тот же флаг).
+    #[test]
+    fn ssr_accumulate_pass_toggles_row_renders() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.ssr_temporal_enabled = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "ssr_accumulate");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Накопление")),
+            "строка ssr_accumulate без чекбокса: {texts:?}"
         );
     }
 

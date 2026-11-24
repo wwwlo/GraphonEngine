@@ -172,6 +172,16 @@ pub const SKY_BAKE_HEIGHT: u32 = 1024;
 /// (storage-текстура биндит один уровень, поэтому биндинг на мип).
 pub const ENV_SPEC_SIZE: u32 = 128;
 pub const ENV_SPEC_MIPS: u32 = 8;
+/// Reflection-пробы (Этап 4 плана «аналог HDRP»): сторона грани кэша
+/// проб и число мипов (128..1 — паритет env_spec: тот же estimator
+/// конволюции). Куб-array держит слои равного размера, поэтому разрешение
+/// — единая константа (настройка «на пробу» невозможна без раздельных
+/// текстур; отступление от плана, зафиксированное в RENDER_PIPELINE.md).
+/// Зеркалят PROBE_CUBE_* в shaders/probe_prefilter.wgsl.
+pub const PROBE_CUBE_SIZE: u32 = 128;
+pub const PROBE_CUBE_MIPS: u32 = 8;
+/// Ближняя плоскость куб-камер граней захвата проб.
+pub const PROBE_CAPTURE_NEAR: f32 = 0.1;
 /// Сторона split-sum BRDF LUT (x = n·v, y = rough).
 pub const BRDF_LUT_SIZE: u32 = 64;
 /// Planar reflections (Этап 5): размер таргета отражения — доля

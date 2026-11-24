@@ -1,6 +1,6 @@
 //! Рантайм-фаза ensure_*: ёмкости, варианты поверхностей, аплоады текстур/мешей (этап R2: механический вынос из resources.rs без изменения логики).
-use super::*;
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout, upload_fog_tex};
+use super::*;
 
 impl FrameResources {
     /// geometry group — при росте пересоздаётся только она.
@@ -216,9 +216,21 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.groups.gi_trace = Self::build_gi_trace_group(
+        // GI trace читает накопленный SSR — обе паритетные группы.
+        self.groups.gi_trace_a = Self::build_gi_trace_group(
             device,
             &self.bgl_gi_trace,
+            &self.rt.ssr_hist_b,
+            &self.rt,
+            &self.gi_proxy_buffer,
+            &self.linear_sampler,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+        );
+        self.groups.gi_trace_b = Self::build_gi_trace_group(
+            device,
+            &self.bgl_gi_trace,
+            &self.rt.ssr_hist_a,
             &self.rt,
             &self.gi_proxy_buffer,
             &self.linear_sampler,
@@ -262,9 +274,20 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.groups.gi_trace = Self::build_gi_trace_group(
+        self.groups.gi_trace_a = Self::build_gi_trace_group(
             device,
             &self.bgl_gi_trace,
+            &self.rt.ssr_hist_b,
+            &self.rt,
+            &self.gi_proxy_buffer,
+            &self.linear_sampler,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+        );
+        self.groups.gi_trace_b = Self::build_gi_trace_group(
+            device,
+            &self.bgl_gi_trace,
+            &self.rt.ssr_hist_a,
             &self.rt,
             &self.gi_proxy_buffer,
             &self.linear_sampler,
@@ -301,6 +324,22 @@ impl FrameResources {
             &self.probe_sh_buffer,
             &self.env_spec_view,
             &self.brdf_lut_view,
+            "planar fwd light group",
+        );
+        // Световой набор захвата проб — тот же набор с МАИН-атласом солнца.
+        self.probe_fwd_group = Self::build_planar_fwd_group(
+            device,
+            &self.bgl_forward_light,
+            &self.linear_sampler,
+            &self.comparison_sampler,
+            &self.planar_white_view,
+            &self.point_shadow_atlas_view,
+            &self.shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.env_spec_view,
+            &self.brdf_lut_view,
+            "probe fwd light group",
         );
     }
 
@@ -479,7 +518,10 @@ impl FrameResources {
                 None
             }
         };
-        let st = self.tess_states.get_mut(&id).expect("needs — состояние есть");
+        let st = self
+            .tess_states
+            .get_mut(&id)
+            .expect("needs — состояние есть");
         st.group = Some(group);
         st.group2 = group2;
         st.group_data_tex_version = data_tex_version;
@@ -603,7 +645,8 @@ impl FrameResources {
             &self.planar_params_buffer,
             &self.planar_reflect_view,
         );
-        self.shadow_mesh_ids = uniform_buffer(device, "shadow mesh ids", capacity * UNIFORM_SLOT_BYTES);
+        self.shadow_mesh_ids =
+            uniform_buffer(device, "shadow mesh ids", capacity * UNIFORM_SLOT_BYTES);
         self.shadow_vp_groups = self
             .shadow_vp_buffers
             .iter()
@@ -759,7 +802,6 @@ impl FrameResources {
     pub fn set_frame_mesh_count(&mut self, mesh_count: usize) {
         self.frame_mesh_count = mesh_count as u64;
     }
-
 
     pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) -> bool {
         if self.rt.size != internal || self.rt.full_size != full {
@@ -992,6 +1034,9 @@ impl FrameResources {
             &self.fog_heightmap_view,
             &self.planar_reflect_view,
             &self.planar_params_buffer,
+            &self.ssr_acc_params,
+            &self.probe_cube_view,
+            &self.probe_params_buffer,
             RtLayouts {
                 light: &self.bgl_light,
                 fwd_light: &self.bgl_forward_light,
@@ -1007,6 +1052,7 @@ impl FrameResources {
                 fog_scatter: &self.bgl_fog_scatter,
                 fog_apply: &self.bgl_fog_apply,
                 ssr: &self.bgl_ssr,
+                ssr_acc: &self.bgl_ssr_acc,
                 gi_trace: &self.bgl_gi_trace,
                 gi_apply: &self.bgl_gi_apply,
                 cas: &self.bgl_cas,
@@ -1030,7 +1076,11 @@ impl FrameResources {
                 depth_pyramid_down: &self.bgl_depth_pyramid_down,
                 decal: &self.bgl_decal,
             },
-            (&self.linear_sampler, &self.comparison_sampler, &self.material_sampler_clamp),
+            (
+                &self.linear_sampler,
+                &self.comparison_sampler,
+                &self.material_sampler_clamp,
+            ),
         );
     }
 
@@ -1079,7 +1129,11 @@ impl FrameResources {
         if self.normals_mode == mode {
             return false;
         }
-        log::info!("режим нормалей gbuffer: {:?} → {:?} (настройка редактора)", self.normals_mode, mode);
+        log::info!(
+            "режим нормалей gbuffer: {:?} → {:?} (настройка редактора)",
+            self.normals_mode,
+            mode
+        );
         self.normals_mode = mode;
         let formats = gbuffer_spec::gbuffer_formats(mode);
         let internal = self.rt.size;
@@ -1136,7 +1190,6 @@ impl FrameResources {
         self.rebuild_geometry_sg_group(device);
         true
     }
-
 
     /// `custom` (42a): layout кастомных параметров — смещения ноды
     /// «Параметры поверхности».
@@ -1261,7 +1314,10 @@ impl FrameResources {
     /// в forward-бакетах кадра, без ошибки варианта, сборка ещё не
     /// предпринималась. Чистый скан — покрыт юнит-тестом
     /// (`forward_pending_vis_scan` в tests.rs).
-    pub(crate) fn forward_pending_vis(draws: &[GraphDraw], variants: &[SurfaceVariant]) -> Vec<usize> {
+    pub(crate) fn forward_pending_vis(
+        draws: &[GraphDraw],
+        variants: &[SurfaceVariant],
+    ) -> Vec<usize> {
         let mut pending: Vec<usize> = Vec::new();
         for gd in draws {
             let vi = gd.variant;
@@ -1840,10 +1896,10 @@ impl FrameResources {
                                 &self.point_shadow_atlas_view,
                                 &self.linear_sampler,
                                 &self.comparison_sampler,
-                            &self.probe_meta_buffer,
-                            &self.probe_sh_buffer,
-                            &self.env_spec_view,
-                            &self.brdf_lut_view,
+                                &self.probe_meta_buffer,
+                                &self.probe_sh_buffer,
+                                &self.env_spec_view,
+                                &self.brdf_lut_view,
                                 &user_views,
                                 &r.resource.name,
                             ),
@@ -1948,7 +2004,9 @@ impl FrameResources {
 
     /// Usage собственного буфера по классу (SG21d); COPY_DST — под upload
     /// значений из инспектора.
-    pub(crate) fn owned_buffer_usage(class: crate::shader_graph::SgResourceClass) -> wgpu::BufferUsages {
+    pub(crate) fn owned_buffer_usage(
+        class: crate::shader_graph::SgResourceClass,
+    ) -> wgpu::BufferUsages {
         use crate::shader_graph::SgResourceClass as C;
         let base = wgpu::BufferUsages::COPY_DST;
         match class {
@@ -2267,11 +2325,13 @@ impl FrameResources {
                     "свободный граф не поверхностный контракт — пассы света/compute материалами не назначаются".into(),
                 );
             }
-                let (template, _) = template_for(SgKind::Surface).expect("surface — шаблонный класс");
+            let (template, _) = template_for(SgKind::Surface).expect("surface — шаблонный класс");
             // Тела вызовов — из источника мира (автозагрузка волны 4 уже
             // положила их в реестр), вложенные цепочки — замыканием.
             let fn_bodies = crate::shader_graph_universal::used_fn_bodies(graph, fns);
-            let src = match crate::shader_graph_universal::free_source_surface(graph, template, &fn_bodies) {
+            let src = match crate::shader_graph_universal::free_source_surface(
+                graph, template, &fn_bodies,
+            ) {
                 Ok(s) => s,
                 Err(e) => return Self::error_variant(uid, static_key, e),
             };
@@ -2359,12 +2419,16 @@ impl FrameResources {
         // повторяет семантику fs_shadow, тень не пропадает. Только
         // surface-класс; остальные живут общим default-пайплайном.
         let shadow_module = if graph.kind == SgKind::Surface {
-            let shadow_src =
-                match shader_graph::shadow_fragment_source(SHADOW_TEMPLATE, graph, statics, fns, custom)
-                {
-                    Ok(s) => s,
-                    Err(_) => SHADOW_TEMPLATE.to_string(),
-                };
+            let shadow_src = match shader_graph::shadow_fragment_source(
+                SHADOW_TEMPLATE,
+                graph,
+                statics,
+                fns,
+                custom,
+            ) {
+                Ok(s) => s,
+                Err(_) => SHADOW_TEMPLATE.to_string(),
+            };
             let shadow_src = match shader_graph::validate_wgsl(&shadow_src) {
                 Ok(()) => shadow_src,
                 Err(_) => SHADOW_TEMPLATE.to_string(),
@@ -2750,7 +2814,11 @@ impl FrameResources {
                 vertex: VertexState {
                     module,
                     entry_point: Some(entry_vs),
-                    buffers: if skinned { &skinned_buffers[..] } else { &static_buffers[..] },
+                    buffers: if skinned {
+                        &skinned_buffers[..]
+                    } else {
+                        &static_buffers[..]
+                    },
                     compilation_options: Default::default(),
                 },
                 fragment: Some(FragmentState {
@@ -2785,10 +2853,42 @@ impl FrameResources {
             bias: Default::default(),
         };
         crate::resources::SurfaceForwardPipes {
-            fill: mk(fill_module, &fill_layout, "vs_mesh", "fs_forward_fill", &fill_targets, fill_depth.clone(), false),
-            fill_skinned: mk(fill_module, &fill_layout, "vs_mesh_skinned", "fs_forward_fill", &fill_targets, fill_depth, true),
-            lit: mk(lit_module, &lit_layout, "vs_mesh", "fs_forward", &lit_targets, lit_depth.clone(), false),
-            lit_skinned: mk(lit_module, &lit_layout, "vs_mesh_skinned", "fs_forward", &lit_targets, lit_depth, true),
+            fill: mk(
+                fill_module,
+                &fill_layout,
+                "vs_mesh",
+                "fs_forward_fill",
+                &fill_targets,
+                fill_depth.clone(),
+                false,
+            ),
+            fill_skinned: mk(
+                fill_module,
+                &fill_layout,
+                "vs_mesh_skinned",
+                "fs_forward_fill",
+                &fill_targets,
+                fill_depth,
+                true,
+            ),
+            lit: mk(
+                lit_module,
+                &lit_layout,
+                "vs_mesh",
+                "fs_forward",
+                &lit_targets,
+                lit_depth.clone(),
+                false,
+            ),
+            lit_skinned: mk(
+                lit_module,
+                &lit_layout,
+                "vs_mesh_skinned",
+                "fs_forward",
+                &lit_targets,
+                lit_depth,
+                true,
+            ),
         }
     }
 
@@ -2806,20 +2906,15 @@ impl FrameResources {
         state: crate::shader_graph::SgRenderState,
         label: &str,
     ) -> Option<crate::resources::SurfaceForwardPipes> {
-        use crate::shader_graph::{fragment_source_with_group, MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL};
+        use crate::shader_graph::{
+            fragment_source_with_group, MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL,
+        };
         let lit_src =
-            fragment_source_with_group(MESH_FORWARD_WGSL, graph, statics, fns, custom, 2)
-                .ok()?;
+            fragment_source_with_group(MESH_FORWARD_WGSL, graph, statics, fns, custom, 2).ok()?;
         crate::shader_graph::validate_wgsl(&lit_src).ok()?;
-        let fill_src = fragment_source_with_group(
-            MESH_FORWARD_FILL_WGSL,
-            graph,
-            statics,
-            fns,
-            custom,
-            2,
-        )
-        .ok()?;
+        let fill_src =
+            fragment_source_with_group(MESH_FORWARD_FILL_WGSL, graph, statics, fns, custom, 2)
+                .ok()?;
         crate::shader_graph::validate_wgsl(&fill_src).ok()?;
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd lit")),
@@ -2851,9 +2946,12 @@ impl FrameResources {
     ) -> Option<crate::resources::SurfaceForwardPipes> {
         use crate::shader_graph::{MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL};
         let fn_bodies = crate::shader_graph_universal::used_fn_bodies(graph, fns);
-        let lit_src =
-            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_WGSL, &fn_bodies)
-                .ok()?;
+        let lit_src = crate::shader_graph_universal::free_source_surface(
+            graph,
+            MESH_FORWARD_WGSL,
+            &fn_bodies,
+        )
+        .ok()?;
         crate::shader_graph::validate_wgsl(&lit_src).ok()?;
         let fill_src = crate::shader_graph_universal::free_source_surface(
             graph,
@@ -2926,9 +3024,12 @@ impl FrameResources {
     ) -> Option<crate::resources::SurfacePlanarPipes> {
         use crate::shader_graph::MESH_FORWARD_WGSL;
         let fn_bodies = crate::shader_graph_universal::used_fn_bodies(graph, fns);
-        let lit_src =
-            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_WGSL, &fn_bodies)
-                .ok()?;
+        let lit_src = crate::shader_graph_universal::free_source_surface(
+            graph,
+            MESH_FORWARD_WGSL,
+            &fn_bodies,
+        )
+        .ok()?;
         crate::shader_graph::validate_wgsl(&lit_src).ok()?;
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} lit")),
@@ -2986,7 +3087,11 @@ impl FrameResources {
                 vertex: VertexState {
                     module: lit_module,
                     entry_point: Some(entry_vs),
-                    buffers: if skinned { &skinned_buffers[..] } else { &static_buffers[..] },
+                    buffers: if skinned {
+                        &skinned_buffers[..]
+                    } else {
+                        &static_buffers[..]
+                    },
                     compilation_options: Default::default(),
                 },
                 fragment: Some(FragmentState {
@@ -3301,7 +3406,6 @@ impl FrameResources {
         })
     }
 
-
     /// (файловые) меши заливаются при первом появлении, дальше — кэш по id.
     /// Реимпорт (этап 15c): выросло поколение меша — буферы пересоздаются.
     pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
@@ -3389,7 +3493,11 @@ impl FrameResources {
     /// Заливает слои equirect-окружений (SG26f) по сменившимся ключам.
     /// Массив фиксированный — write_texture по слою, пересборка групп не
     /// нужна. Слои сверх ёмкости игнорируются (приложение предупреждает).
-    pub fn ensure_sg_envs(&mut self, queue: &Queue, layers: &[crate::snapshot::SgEnvLayerSnapshot]) {
+    pub fn ensure_sg_envs(
+        &mut self,
+        queue: &Queue,
+        layers: &[crate::snapshot::SgEnvLayerSnapshot],
+    ) {
         // Первый звонок: занулить весь массив (new() без queue — здесь он
         // есть), иначе незапечённые слои читают неинициализированную память.
         if !self.sg_env_zeroed {
@@ -3421,11 +3529,16 @@ impl FrameResources {
             );
             self.sg_env_zeroed = true;
         }
-        for (i, env) in layers.iter().enumerate().take(crate::textures::SG_ENV_LAYERS) {
+        for (i, env) in layers
+            .iter()
+            .enumerate()
+            .take(crate::textures::SG_ENV_LAYERS)
+        {
             if env.key == 0 || env.key == self.sg_env_keys[i] {
                 continue;
             }
-            if env.width != crate::textures::SG_ENV_WIDTH || env.height != crate::textures::SG_ENV_HEIGHT
+            if env.width != crate::textures::SG_ENV_WIDTH
+                || env.height != crate::textures::SG_ENV_HEIGHT
             {
                 log::warn!(
                     "sg env слой {i}: {}×{}, ожидалось {}×{} — пропуск",
@@ -3858,6 +3971,26 @@ impl FrameResources {
                 &data_view,
                 &self.material_sampler_clamp,
             );
+            // Группы граней захвата проб биндят те же массивы — пересборка
+            // здесь же (рост библиотеки текстур).
+            self.probe_frame_groups = self
+                .probe_frame_buffers
+                .iter()
+                .map(|buf| {
+                    Self::build_frame_group(
+                        device,
+                        &self.bgl_frame,
+                        buf,
+                        &self.lights_buffer,
+                        &self.cluster_buffer,
+                        &color_view,
+                        &self.material_sampler,
+                        &self.post_params_buffer,
+                        &data_view,
+                        &self.material_sampler_clamp,
+                    )
+                })
+                .collect();
             // Пост-графы биндят цветной массив (SG4) — группы пересобираются.
             self.rebuild_post_groups(device);
             // Теневые vp-группы несут view того же массива (срез альфы,
@@ -3972,7 +4105,11 @@ impl FrameResources {
         let destination = wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: level,
-            origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
             aspect: wgpu::TextureAspect::All,
         };
         let extent = Extent3d {
@@ -4010,7 +4147,6 @@ impl FrameResources {
             );
         }
     }
-
 
     /// Сетка редактора (этап 24a): рост вершинного буфера под кадр.
     /// Прирост округляется до 64 Ki f32 — пересоздание не каждый кадр.
@@ -4062,7 +4198,6 @@ impl FrameResources {
     /// энкодера виден только после сабмита — буферы обязаны быть личными);
     /// группы квадов — за всеми текстурами бейка.
 
-
     pub fn ensure_particle_capacity(&mut self, device: &Device, records: u64) {
         if records <= self.particle_capacity {
             return;
@@ -4089,5 +4224,4 @@ impl FrameResources {
             &self.rt,
         );
     }
-
 }

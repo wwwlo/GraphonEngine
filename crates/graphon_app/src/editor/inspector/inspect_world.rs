@@ -297,7 +297,10 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
     section_ui(ui, "world_occlusion", "Окклюзия", |ui| {
         let before = world.occlusion;
         let mut dirty = false;
-        if ui.checkbox(&mut world.occlusion.enabled, "Включено").changed() {
+        if ui
+            .checkbox(&mut world.occlusion.enabled, "Включено")
+            .changed()
+        {
             dirty = true;
         }
         ui.horizontal(|ui| {
@@ -335,6 +338,95 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_occlusion(before, world.occlusion);
         }
     });
+    // Reflection-пробы отражений (Этап 4 плана «аналог HDRP»): список
+    // сфер влияния; захват кубмапы — realtime (rolling, одна проба за
+    // кадр), вклад — остаток веса после SSR. Кнопка добавляет пробу в
+    // позиции камеры орбиты. Правки списка — undo одной командой
+    // (снимки целиком, как APV-вольюмы).
+    section_ui(
+        ui,
+        "world_reflection_probes",
+        "Пробы отражений",
+        |ui| {
+            let before = world.reflection_probes.clone();
+            let mut dirty = false;
+            ui.checkbox(&mut world.reflection_probes_enabled, "Включено");
+            let (_orbit_radius, _height, target) = world.orbit_camera();
+            if ui
+                .button("＋ Добавить пробу")
+                .on_hover_text("Проба в позиции камеры орбиты (дефолт: радиус 10 м)")
+                .clicked()
+            {
+                world
+                    .reflection_probes
+                    .push(graphon_render::snapshot::ReflectionProbeSnapshot {
+                        position: target,
+                        radius: 10.0,
+                        blend_distance: 1.0,
+                        intensity: 1.0,
+                    });
+                dirty = true;
+            }
+            let mut remove = None;
+            for (i, probe) in world.reflection_probes.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Проба {}", i + 1));
+                    if ui.button("✕").on_hover_text("Удалить пробу").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Позиция");
+                    for c in [
+                        &mut probe.position.x,
+                        &mut probe.position.y,
+                        &mut probe.position.z,
+                    ] {
+                        if ui.add(egui::DragValue::new(c).speed(0.1)).changed() {
+                            dirty = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Радиус, м");
+                    if ui
+                        .add(egui::Slider::new(&mut probe.radius, 0.5..=200.0).logarithmic(true))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Кромка, м");
+                    if ui
+                        .add(egui::Slider::new(&mut probe.blend_distance, 0.0..=20.0))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Интенсивность");
+                    if ui
+                        .add(egui::Slider::new(&mut probe.intensity, 0.0..=4.0))
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                if i < world.reflection_probes.len() {
+                    world.reflection_probes.remove(i);
+                    dirty = true;
+                }
+            }
+            if dirty {
+                world.touch();
+                session.push_reflection_probes(before, world.reflection_probes.clone());
+            }
+        },
+    );
     // Тени солнца (аналог секции Shadows Unity / Shadow Quality Survarium):
     // дальность/каскады/сплиты/разрешение атласа/bias/мягкость/blur.
     // Каждый слайдер на своей строке — в узком доке хвост ряда срезается
@@ -390,7 +482,11 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
         for i in 0..n_splits {
             ui.horizontal(|ui| {
                 ui.label(format!("Split {}", i + 1));
-                let mut lo = if i == 0 { 1.0 } else { world.shadows.splits[i - 1] + 1.0 };
+                let mut lo = if i == 0 {
+                    1.0
+                } else {
+                    world.shadows.splits[i - 1] + 1.0
+                };
                 let mut hi = if i + 1 < n_splits {
                     world.shadows.splits[i + 1] - 1.0
                 } else {
@@ -448,7 +544,10 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 dirty = true;
             }
         });
-        if ui.checkbox(&mut world.shadows.soft_shadows, "Мягкие тени").changed() {
+        if ui
+            .checkbox(&mut world.shadows.soft_shadows, "Мягкие тени")
+            .changed()
+        {
             dirty = true;
         }
         if ui
@@ -605,7 +704,6 @@ pub(crate) fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     /// Секция «Интерфейс» (Этап 4.8, язык локализации UI): развёрнута по
@@ -661,12 +759,10 @@ mod tests {
         // Плавающее окно: sizing-пасс + высокий persist-rect (ловушка №7).
         session.details.open = true;
         session.details.docked = false;
-        session
-            .float_rects
-            .insert(
-                crate::editor::WIN_DETAILS.to_string(),
-                [8.0, 8.0, 700.0, 4000.0],
-            );
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
         let ctx = egui::Context::default();
         let run = |world: &mut crate::world::World,
                    session: &mut crate::editor::EditorSession|
@@ -686,6 +782,85 @@ mod tests {
         let _warmup = run(&mut world, &mut session);
         let texts = run(&mut world, &mut session);
         for needle in ["Интерфейс", "Язык UI", "Полномочия"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропала: {texts:?}"
+            );
+        }
+    }
+
+    /// Секция «Пробы отражений» (Этап 4 плана «аналог HDRP»): заголовок
+    /// обязан быть в кадре под скроллом в обоих вариантах окна
+    /// (egui-layout-guard; содержимое — по развёртке, заголовок —
+    /// стабильная опора). Опоры снизу сгиба: «Пробы отражений» (сама
+    /// секция — хвост списка) + «Полномочия» (самый низ панели).
+    #[test]
+    fn reflection_probes_section_visible_headless_both_variants() {
+        fn probe(full: &mut egui::FullOutput) -> Vec<String> {
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        let mut session = crate::editor::test_session();
+        session.main_open = true;
+        session.selected_world = true;
+        let mut world = crate::world::World::new();
+
+        session.main_docked = true;
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 4000.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::details::docked_ui(ui, world, session);
+                });
+            });
+            probe(&mut full)
+        };
+        let texts = run(&mut world, &mut session);
+        for needle in ["Пробы отражений", "Полномочия"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропала: {texts:?}"
+            );
+        }
+
+        session.details.open = true;
+        session.details.docked = false;
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 5000.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::details::float_ui(ui, world, session);
+                });
+            });
+            probe(&mut full)
+        };
+        let _warmup = run(&mut world, &mut session);
+        let texts = run(&mut world, &mut session);
+        for needle in ["Пробы отражений", "Полномочия"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"

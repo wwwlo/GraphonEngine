@@ -204,6 +204,34 @@ fn main() {
         if std::env::var("GRAPHON_SSR").as_deref() == Ok("0") {
             world.ssr_enabled = false;
         }
+        // A/B темпорального накопителя SSR (Этап 3 плана «аналог HDRP»).
+        if std::env::var("GRAPHON_SSR_TEMPORAL").as_deref() == Ok("0") {
+            world.ssr_temporal_enabled = false;
+        }
+        // A/B reflection-проб (Этап 4 плана «аналог HDRP»): дефолт ВЫКЛ —
+        // включение через =1; позиция/радиус сцены проб задаются
+        // GRAPHON_PROBE=x,y,z,radius (несколько — через точку с запятой).
+        if std::env::var("GRAPHON_REFLECTION_PROBES").as_deref() == Ok("1") {
+            world.reflection_probes_enabled = true;
+        }
+        if let Ok(v) = std::env::var("GRAPHON_PROBE") {
+            for spec in v.split(';') {
+                let nums: Vec<f32> = spec
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<f32>().ok())
+                    .collect();
+                if nums.len() >= 3 {
+                    world.reflection_probes.push(
+                        graphon_render::snapshot::ReflectionProbeSnapshot {
+                            position: glam::vec3(nums[0], nums[1], nums[2]),
+                            radius: nums.get(3).copied().unwrap_or(10.0),
+                            blend_distance: nums.get(4).copied().unwrap_or(1.0),
+                            intensity: nums.get(5).copied().unwrap_or(1.0),
+                        },
+                    );
+                }
+            }
+        }
         if std::env::var("GRAPHON_ENV_SPEC").as_deref() == Ok("0") {
             world.env_spec_enabled = false;
         }
@@ -304,7 +332,9 @@ fn main() {
             world.post.auto_exposure = v.parse::<f32>().unwrap_or(0.0);
         }
         if let Ok(v) = std::env::var("GRAPHON_EXPOSURE_KEY") {
-            world.post.exposure_key = v.parse::<f32>().unwrap_or(graphon_render::snapshot::DEFAULT_EXPOSURE_KEY);
+            world.post.exposure_key = v
+                .parse::<f32>()
+                .unwrap_or(graphon_render::snapshot::DEFAULT_EXPOSURE_KEY);
         }
         // GRAPHON_BLOOM=0 — выключить; =N — интенсивность (A/B пост-стека).
         if let Ok(v) = std::env::var("GRAPHON_BLOOM") {
@@ -390,7 +420,10 @@ fn main() {
         // GRAPHON_SHADOW_MAXDIST — дальность, SPLITS="a,b,c" — сплиты,
         // PAD — запас к солнцу, SIZE — разрешение карты на каскад,
         // BLUR=0 — выкл blur, BLUR_R — радиус blur.
-        if let Some(d) = std::env::var("GRAPHON_SHADOW_MAXDIST").ok().and_then(|v| v.parse::<f32>().ok()) {
+        if let Some(d) = std::env::var("GRAPHON_SHADOW_MAXDIST")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
             world.shadows.max_distance = d;
         }
         if let Some(s) = std::env::var("GRAPHON_SHADOW_SPLITS").ok() {
@@ -404,16 +437,25 @@ fn main() {
                 log::warn!("GRAPHON_SHADOW_SPLITS: ожидалось a,b,c");
             }
         }
-        if let Some(p) = std::env::var("GRAPHON_SHADOW_PAD").ok().and_then(|v| v.parse::<f32>().ok()) {
+        if let Some(p) = std::env::var("GRAPHON_SHADOW_PAD")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
             world.shadows.near_pad = p;
         }
-        if let Some(sz) = std::env::var("GRAPHON_SHADOW_SIZE").ok().and_then(|v| v.parse::<u32>().ok()) {
+        if let Some(sz) = std::env::var("GRAPHON_SHADOW_SIZE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
             world.shadows.cascade_size = sz.clamp(128, 4096);
         }
         if std::env::var("GRAPHON_SHADOW_BLUR").as_deref() == Ok("0") {
             world.shadows.blur_enabled = false;
         }
-        if let Some(r) = std::env::var("GRAPHON_SHADOW_BLUR_R").ok().and_then(|v| v.parse::<f32>().ok()) {
+        if let Some(r) = std::env::var("GRAPHON_SHADOW_BLUR_R")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
             world.shadows.blur_radius = r;
         }
         // Диагностический режим: GRAPHON_SHADOW_DEBUG=1|2|3|4 — теневая диагностика.
@@ -485,7 +527,14 @@ fn main() {
         world.update(1.0 / 60.0);
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         apply_grid(&mut snapshot, grid_spacing);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
@@ -498,9 +547,8 @@ fn main() {
     // GRAPHON_VIEWS="0,9,10,47" — подмножество debug-вью по номерам режимов
     // (пусто/нет — все, как раньше): точечный теневой вердикт без прогона
     // всех ~50 видов (каждый вид = повторная загрузка сцены).
-    let view_filter: Option<std::collections::HashSet<u32>> = std::env::var("GRAPHON_VIEWS")
-        .ok()
-        .map(|s| {
+    let view_filter: Option<std::collections::HashSet<u32>> =
+        std::env::var("GRAPHON_VIEWS").ok().map(|s| {
             s.split(',')
                 .filter_map(|t| t.trim().parse::<u32>().ok())
                 .collect()
@@ -551,7 +599,10 @@ fn main() {
     }
 
     for view in DebugView::ALL {
-        if view_filter.as_ref().is_some_and(|f| !f.contains(&view.mode())) {
+        if view_filter
+            .as_ref()
+            .is_some_and(|f| !f.contains(&view.mode()))
+        {
             continue;
         }
         let mut world = make_world(view);
@@ -586,8 +637,14 @@ fn main() {
                     snapshot.selected = vec![selected_idx as u32];
                 }
             }
-            let commands =
-                renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+            let commands = renderer.render(
+                &device,
+                &queue,
+                &snapshot,
+                &target_view,
+                (WIDTH, HEIGHT),
+                false,
+            );
             if i + 1 < frames {
                 queue.submit([commands]);
                 continue;
@@ -621,29 +678,29 @@ fn main() {
                 );
                 queue.submit([post.finish()]);
             } else {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &target,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(WIDTH * 4),
-                        rows_per_image: None,
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &target,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
                     },
-                },
-                wgpu::Extent3d {
-                    width: WIDTH,
-                    height: HEIGHT,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([commands, encoder.finish()]);
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(WIDTH * 4),
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: WIDTH,
+                        height: HEIGHT,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                queue.submit([commands, encoder.finish()]);
             }
         }
 

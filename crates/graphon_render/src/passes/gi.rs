@@ -19,6 +19,7 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run_trace(ctx: &mut FrameContext) {
     ctx.note_pass("gi trace");
+    let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
     let stamp = ctx.gpu_stamp();
     fullscreen_draw(
@@ -26,7 +27,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
         &ctx.resources,
         "gi trace",
         &ctx.resources.gi_trace_pipeline,
-        ctx.resources.gi_trace_group(),
+        ctx.resources.gi_trace_group(parity),
         &rt.gi,
         CLEAR_BLACK,
         stamp,
@@ -53,6 +54,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
 
 pub fn run_apply(ctx: &mut FrameContext) {
     ctx.note_pass("gi apply");
+    let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
     let stamp = ctx.gpu_stamp();
     fullscreen_draw(
@@ -60,7 +62,7 @@ pub fn run_apply(ctx: &mut FrameContext) {
         &ctx.resources,
         "gi apply",
         &ctx.resources.gi_apply_pipeline,
-        ctx.resources.gi_apply_group(),
+        ctx.resources.gi_apply_group(parity),
         // gi_applied несёт мип-цепочку (размытие проб стекла) — attachment
         // обязан быть single-mip: пишем вью уровня 0.
         &rt.gi_applied_mips[0],

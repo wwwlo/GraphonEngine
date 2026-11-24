@@ -589,6 +589,7 @@ impl SceneData {
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             probe_volumes: Vec::new(),
+            reflection_probes: Vec::new(),
             sky_env_rel: None,
             navmesh_rel: None,
             sky_graph_rel: None,

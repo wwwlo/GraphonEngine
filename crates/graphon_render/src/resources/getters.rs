@@ -363,12 +363,51 @@ impl FrameResources {
         &self.groups.ssr
     }
 
-    pub fn gi_trace_group(&self) -> &BindGroup {
-        &self.groups.gi_trace
+    /// Накопитель SSR по паритету кадра: 0 — история A (выход B),
+    /// 1 — наоборот (как taa_group).
+    pub fn ssr_acc_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.ssr_acc_a
+        } else {
+            &self.groups.ssr_acc_b
+        }
     }
 
-    pub fn gi_apply_group(&self) -> &BindGroup {
-        &self.groups.gi_apply
+    /// Выход накопителя по паритету (его же читают gi/композит).
+    pub fn ssr_acc_out_view(&self, parity: u32) -> &TextureView {
+        if parity.is_multiple_of(2) {
+            &self.rt.ssr_hist_b
+        } else {
+            &self.rt.ssr_hist_a
+        }
+    }
+
+    /// Выход ДЕЛЬТЫ накопителя по паритету (история следующего кадра;
+    /// тот же паритет, что у ssr_acc_out_view).
+    pub fn ssr_acc_delta_out_view(&self, parity: u32) -> &TextureView {
+        if parity.is_multiple_of(2) {
+            &self.rt.ssr_delta_b
+        } else {
+            &self.rt.ssr_delta_a
+        }
+    }
+
+    /// GI trace читает выход накопителя этого кадра (паритет кадра).
+    pub fn gi_trace_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.gi_trace_a
+        } else {
+            &self.groups.gi_trace_b
+        }
+    }
+
+    /// GI apply — аналогично gi_trace_group.
+    pub fn gi_apply_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.gi_apply_a
+        } else {
+            &self.groups.gi_apply_b
+        }
     }
 
     pub fn cas_group(&self) -> &BindGroup {

@@ -31,6 +31,30 @@
 // proxies (storage, read) объявлен в proxies.wgsl на group(1) binding(9).
 // Префильтр окружения env_spec (пасс env_spec) — небо-фолбэк, Этап 3.
 @group(1) @binding(10) var env_spec: texture_cube<f32>;
+// Параметры reflection-проб (Этап 4 плана «аналог HDRP»): полный промах
+// в объёме пробы покрывает gi_apply — небо-фолбэк там гасим. Декларация
+// и вес — здесь (номера биндингов свои у gi_apply/ssr_fallback).
+@group(1) @binding(11) var<uniform> probe_params_fb: array<ProbeParamsFb, 16>;
+
+struct ProbeParamsFb {
+    pos_radius: vec4f, // xyz = позиция, w = радиус сферы влияния (0 — пуст)
+    blend_int: vec4f,  // x = ширина кромки бленда
+}
+
+// Вес влияния проб в точке (0..1, максимум по сферам).
+fn probe_influence_fb(world: vec3f) -> f32 {
+    var w = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        let p = probe_params_fb[i];
+        if (p.pos_radius.w <= 0.0) {
+            continue;
+        }
+        let d = distance(world, p.pos_radius.xyz);
+        let wi = 1.0 - smoothstep(p.pos_radius.w - p.blend_int.x, p.pos_radius.w, d);
+        w = max(w, wi);
+    }
+    return clamp(w, 0.0, 1.0);
+}
 
 // Зеркало ENV_SPEC_MIPS в env_spec_bake.wgsl/shading.wgsl.
 const ENV_SPEC_MIPS: f32 = 8.0;
@@ -99,7 +123,11 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
         env_spec, linear_sampler, r, rough * (ENV_SPEC_MIPS - 1.0),
     ).rgb;
     let sky_procedural = sky_radiance(r, frame.sun_dir.w * 0.2) * 0.6;
-    let sky_refl = select(sky_procedural, sky_prefilter, frame.sky.w > 0.5);
+    // В объёме reflection-проб небо-фолбэк не пишем — пиксель покроет
+    // gi_apply пробой (иначе двойной радианс: небо + проба).
+    let probe_w = probe_influence_fb(world);
+    let sky_refl = select(sky_procedural, sky_prefilter, frame.sky.w > 0.5)
+        * (1.0 - probe_w);
 
     // Трасса по прокси-сцене (BVH + земля); попадание шейдится по месту
     // попадания (Этап 3): on-screen — LightBuffer, оффскрин — NEE.

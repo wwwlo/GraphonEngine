@@ -844,6 +844,13 @@ impl World {
             taa_enabled: self.taa_enabled,
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,
+            ssr_temporal_enabled: self.ssr_temporal_enabled,
+            reflection_probes: if self.reflection_probes_enabled {
+                self.reflection_probes.clone()
+            } else {
+                Vec::new()
+            },
+            reflection_probes_enabled: self.reflection_probes_enabled,
             env_spec_enabled: self.env_spec_enabled,
             planar: graphon_render::snapshot::PlanarSnapshot {
                 enabled: self.planar_reflections_enabled,

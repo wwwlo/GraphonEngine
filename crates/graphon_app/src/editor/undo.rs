@@ -1,4 +1,4 @@
-//! Undo/redo: enum Command (27 вариантов), apply_command по семействам и
+//! Undo/redo: enum Command (28 вариантов), apply_command по семействам и
 //! семейство push_* со слиянием цепочек ползунков.
 
 use super::brush::StrokeVertex;
@@ -216,6 +216,13 @@ pub(crate) enum Command {
     ProbeVolume {
         before: Vec<crate::scene::SceneProbeVolumeEntry>,
         after: Vec<crate::scene::SceneProbeVolumeEntry>,
+    },
+    /// Правка списка reflection-проб узла «Мир» (Этап 4 плана «аналог
+    /// HDRP»): снимки всего списка до/после (как ProbeVolume — add/delete
+    /// не ломают индексацию).
+    ReflectionProbes {
+        before: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
+        after: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
     },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
@@ -915,6 +922,13 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         } => {
             let entries = if undo { before } else { after };
             world.apply_probe_volume_entries(entries.clone());
+        }
+        Command::ReflectionProbes {
+            ref before,
+            ref after,
+        } => {
+            world.reflection_probes = if undo { before.clone() } else { after.clone() };
+            world.touch();
         }
         Command::CustomParams {
             ref before,
@@ -2258,6 +2272,25 @@ impl EditorSession {
         );
     }
 
+    /// Правка списка reflection-проб узла «Мир» (Этап 4 плана «аналог
+    /// HDRP»): как push_probe_volume — снимки списка целиком.
+    pub(crate) fn push_reflection_probes(
+        &mut self,
+        before: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
+        after: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
+    ) {
+        let after_merge = after.clone();
+        self.merge_push(
+            |c| matches!(c, Command::ReflectionProbes { .. }),
+            |c| {
+                if let Command::ReflectionProbes { after: last, .. } = c {
+                    *last = after_merge.clone();
+                }
+            },
+            || Command::ReflectionProbes { before, after },
+        );
+    }
+
     /// Оверрайды параметров пост-графа (SG9): непрерывные правки
     /// схлопываются в один шаг.
     pub fn push_post_params(
@@ -2693,6 +2726,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         Shadows { .. } => "Правка теней".into(),
         Sao { .. } => "Правка SAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
+        ReflectionProbes { .. } => "Правка reflection-проб".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         PostStack { .. } => "Пост-цепочка".into(),

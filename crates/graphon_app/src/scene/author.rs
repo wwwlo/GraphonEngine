@@ -799,6 +799,7 @@ impl SceneData {
         self.ui_doc = src.ui_doc.clone();
         self.ui_lang = src.ui_lang.clone();
         self.probe_volumes = src.probe_volumes.clone();
+        self.reflection_probes = src.reflection_probes.clone();
         self.fog_volumes = src.fog_volumes.clone();
         self.exposure = src.exposure;
         self.audio_settings = src.audio_settings.clone();
@@ -987,6 +988,11 @@ impl SceneData {
                     density_boxes: v.density_boxes.clone(),
                 })
                 .collect(),
+            reflection_probes: world
+                .reflection_probes
+                .iter()
+                .map(crate::scene::SceneReflectionProbe::from_snapshot)
+                .collect(),
             fog_volumes: world
                 .fog_volume_nodes
                 .iter()
@@ -1140,6 +1146,7 @@ pub(crate) fn content_scene(
         navmesh_rel: None,
         ui_doc: None,
         probe_volumes: Vec::new(),
+        reflection_probes: Vec::new(),
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),

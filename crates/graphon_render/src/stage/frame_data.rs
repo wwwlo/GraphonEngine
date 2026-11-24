@@ -258,6 +258,19 @@ pub fn default_stages() -> Vec<Stage> {
             name: "env_spec",
             run: crate::passes::env_spec::run,
         },
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): захват шести
+        // граней rolling-слота в слот cube-array (бюджет — одна проба за
+        // кадр; слот ставит prepare) и сразу GGX-конволюция мипов 1.. —
+        // потребители (gi_apply/ssr_fallback) идут позже в кадре. После
+        // env_spec: шейдинг захвата сэмплит env-куб/LUT этого же кадра.
+        Stage {
+            name: "probe_capture",
+            run: crate::passes::probe_capture::run,
+        },
+        Stage {
+            name: "probe_prefilter",
+            run: crate::passes::probe_prefilter::run,
+        },
         Stage {
             name: "deferred_light",
             run: crate::passes::light::run,
@@ -277,6 +290,18 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "ssr",
             run: crate::passes::ssr::run,
+        },
+        // Темпоральный накопитель SSR (план «аналог HDRP», Этап 3): между
+        // ssr (включая BVH-фолбэк — он дописывает reflect) и gi_trace:
+        // GI-экранные попадания и дебаг-вью 48 читают НАКОПЛЕННЫЙ вклад.
+        // Накапливается только ДЕЛЬТА отражения (reflect − light_buffer,
+        // история ssr_delta) — полный кадр накапливать нельзя: слабый
+        // фильтр без валидации давал шлейфы сцены (баг 2026-11-24);
+        // потребителям пишется композит scene + дельта (ssr_hist).
+        // Копия-режим при сбросе/выключении — бит-паритет голого reflect.
+        Stage {
+            name: "ssr_accumulate",
+            run: crate::passes::ssr_accumulate::run,
         },
         Stage {
             name: "gi_trace",
@@ -441,6 +466,12 @@ pub(crate) const FOG_FAST_HI: f32 = 1.5;
 pub(crate) const FOG_STATIC_EPS: f32 = 0.001;
 /// Число фаз Гальтона джиттера TAA (Гальтон 2/3, 8 фаз).
 pub(crate) const TAA_JITTER_PHASES: u64 = 8;
+/// Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»): базовый вес
+/// текущего кадра (паритет веса истории TAA при α 0.1).
+pub(crate) const SSR_ACC_ALPHA: f32 = 0.1;
+/// Speed rejection накопителя SSR: α += vel_px·k (px/кадр, кламп 32 —
+/// паритет капа fs_taa). Быстрый пиксель быстрее забывает историю.
+pub(crate) const SSR_ACC_VEL_K: f32 = 0.15;
 /// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
 pub(crate) const SHADOW_DEBUG_CASCADE_RADIUS: f32 = 20.0;
 /// Раскладка lights-uniform (этап 36): 16 f32 на огонь — vec4(position,
@@ -603,8 +634,16 @@ pub(crate) fn build_frame_uniform(
     let native = internal_size.0 >= output_size.0;
     let cas_strength = if cas_enabled && native { 0.6 } else { 0.0 };
     // Зеркалу SSR/GI не нужны (один отскок, свой буфер без цепочки).
-    let ssr_on = if snapshot.ssr_enabled && !planar { 1.0 } else { 0.0 };
-    let gi_on = if snapshot.gi_enabled && !planar { 1.0 } else { 0.0 };
+    let ssr_on = if snapshot.ssr_enabled && !planar {
+        1.0
+    } else {
+        0.0
+    };
+    let gi_on = if snapshot.gi_enabled && !planar {
+        1.0
+    } else {
+        0.0
+    };
     let rcas = if cas_enabled && !native {
         RCAS_SHARPNESS
     } else {
@@ -660,22 +699,22 @@ pub(crate) fn build_frame_uniform(
         (0.0, 0.0, 0.0, 0.0)
     };
     v4(&mut u, pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k);
-        // sky: x = env-небо (1 = equirect HDRI или бейк sky-графа,
-        // 0 = процедурный градиент), y = множитель яркости,
-        // z = подсветка forward-пикселей в композите (Э3 v2: чекбокс ленты
-        // «Вид»; маркер — бит 31 mask), w = спекулярный IBL окружения
-        // (1/0 — гейт env_specular в shading.wgsl).
-        v4(
-            &mut u,
-            if snapshot.sky_env.is_some() || snapshot.sky_graph.is_some() {
-                1.0
-            } else {
-                0.0
-            },
-            snapshot.sky_env_intensity,
-            if forward_mask_debug { 1.0 } else { 0.0 },
-            if snapshot.env_spec_enabled { 1.0 } else { 0.0 },
-        );
+    // sky: x = env-небо (1 = equirect HDRI или бейк sky-графа,
+    // 0 = процедурный градиент), y = множитель яркости,
+    // z = подсветка forward-пикселей в композите (Э3 v2: чекбокс ленты
+    // «Вид»; маркер — бит 31 mask), w = спекулярный IBL окружения
+    // (1/0 — гейт env_specular в shading.wgsl).
+    v4(
+        &mut u,
+        if snapshot.sky_env.is_some() || snapshot.sky_graph.is_some() {
+            1.0
+        } else {
+            0.0
+        },
+        snapshot.sky_env_intensity,
+        if forward_mask_debug { 1.0 } else { 0.0 },
+        if snapshot.env_spec_enabled { 1.0 } else { 0.0 },
+    );
     // gi_accum: временнóе накопление SSRTGI. x — вкл (при активном GI:
     // SSRTGI или объём проб), y — полный сброс (смена камеры/сцены/режима/
     // дебаг-вью — ключ gi_scene_key), z — режим ProbeVolume (gi_trace
@@ -723,7 +762,11 @@ pub(crate) fn build_frame_uniform(
     // радиус/степень зажимаются снизу: нулевые дают NaN в falloff/pow.
     v4(
         &mut u,
-        if snapshot.ssao.enabled && !planar { 1.0 } else { 0.0 },
+        if snapshot.ssao.enabled && !planar {
+            1.0
+        } else {
+            0.0
+        },
         snapshot.ssao.radius.max(0.01),
         snapshot.ssao.intensity.max(0.0),
         snapshot.ssao.power.max(0.1),
@@ -732,7 +775,11 @@ pub(crate) fn build_frame_uniform(
     // выход fs_main (rt.sao = 1); радиус зажат снизу: ноль даёт NaN в rsqrt.
     v4(
         &mut u,
-        if snapshot.sao.enabled && !planar { 1.0 } else { 0.0 },
+        if snapshot.sao.enabled && !planar {
+            1.0
+        } else {
+            0.0
+        },
         snapshot.sao.radius.max(0.01),
         snapshot.sao.bias.max(0.0),
         snapshot.sao.intensity.max(0.0),
@@ -797,19 +844,17 @@ pub(crate) fn build_frame_uniform(
         &mut u,
         range_min.clamp(0.0, 1.0),
         range_max.clamp(0.0, 1.0),
-        if planar && snapshot.planar.shadows { 1.0 } else { 0.0 },
+        if planar && snapshot.planar.shadows {
+            1.0
+        } else {
+            0.0
+        },
         0.0,
     );
     // normals: x = режим кодирования нормалей GBuffer1 (0/1/2, см.
     // NormalsMode::frame_value) — WGSL хелперы common.wgsl ветвятся по нему.
     // yzw — резерв.
-    v4(
-        &mut u,
-        snapshot.normals_mode.frame_value(),
-        0.0,
-        0.0,
-        0.0,
-    );
+    v4(&mut u, snapshot.normals_mode.frame_value(), 0.0, 0.0, 0.0);
     // output: x = ручной sRGB-энкод финального блита — 1, когда свопчейн
     // не-sRGB (10-битный Rgb10a2Unorm; encode в fs_blit/fs_rcas), 0 у sRGB8
     // (аппаратный sRGB-view кодирует при записи). y = кадр фототеста:
@@ -1031,7 +1076,9 @@ pub(crate) struct TessPlanEntry {
 /// Один меш — один вариант: смешанное использование (тесс+обычный материал
 /// на одном меше) теселирует меш целиком — пер-материальные варианты (записи
 /// библиотеки) за пределами v1.
-pub(crate) fn build_tess_plan(snapshot: &RenderSnapshot) -> std::collections::HashMap<MeshId, TessPlanEntry> {
+pub(crate) fn build_tess_plan(
+    snapshot: &RenderSnapshot,
+) -> std::collections::HashMap<MeshId, TessPlanEntry> {
     let mut plan = std::collections::HashMap::new();
     for instance in &snapshot.instances {
         let Some(tess) = instance.material.tess else {
@@ -1242,7 +1289,11 @@ pub(crate) fn build_instance_record(
         if moved { 1.0 } else { 0.0 },
         tess_flag,
         if tess_stage2 { 1.0 } else { 0.0 },
-        if instance.material.shader != 0 { 1.0 } else { 0.0 },
+        if instance.material.shader != 0 {
+            1.0
+        } else {
+            0.0
+        },
     ]);
     // params6: x — render_path материала (0 = deferred/gbuffer, 1 = forward —
     // инстанс компактится cs_cull в третий регион списков; gbuffer рисует
@@ -1252,7 +1303,11 @@ pub(crate) fn build_instance_record(
     // (дефолт 0/0 = прежнее поведение).
     u.extend_from_slice(&[
         if instance.material.forward { 1.0 } else { 0.0 },
-        if instance.material.alpha_hashed { 1.0 } else { 0.0 },
+        if instance.material.alpha_hashed {
+            1.0
+        } else {
+            0.0
+        },
         0.0,
         0.0,
     ]);
@@ -1433,8 +1488,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         if inst.material.forward {
             let asset = snapshot.meshes.asset(inst.mesh);
             let c_local = (Vec3::from(asset.aabb_min) + Vec3::from(asset.aabb_max)) * 0.5;
-            let r_local =
-                (Vec3::from(asset.aabb_max) - Vec3::from(asset.aabb_min)).length() * 0.5;
+            let r_local = (Vec3::from(asset.aabb_max) - Vec3::from(asset.aabb_min)).length() * 0.5;
             let center = inst.model.transform_point3(c_local);
             let scale_max = inst
                 .model
@@ -1459,16 +1513,14 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         // (процедурные меши без BVH) — тот же объём, что и раньше.
         let single;
         let boxes_src: &[[f32; 6]] = if asset.obb_k.is_empty() {
-            single = [
-                [
-                    asset.aabb_min[0],
-                    asset.aabb_min[1],
-                    asset.aabb_min[2],
-                    asset.aabb_max[0],
-                    asset.aabb_max[1],
-                    asset.aabb_max[2],
-                ],
-            ];
+            single = [[
+                asset.aabb_min[0],
+                asset.aabb_min[1],
+                asset.aabb_min[2],
+                asset.aabb_max[0],
+                asset.aabb_max[1],
+                asset.aabb_max[2],
+            ]];
             &single
         } else {
             &asset.obb_k
@@ -1494,7 +1546,11 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
             let local = Mat4::from_scale_rotation_translation(
                 size,
                 glam::Quat::IDENTITY,
-                Vec3::new((b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5),
+                Vec3::new(
+                    (b[0] + b[3]) * 0.5,
+                    (b[1] + b[4]) * 0.5,
+                    (b[2] + b[5]) * 0.5,
+                ),
             );
             let proxy_model = inst.model * local;
             // Мировой AABB прокси: углы единичного меша через proxy_model.
@@ -1579,7 +1635,11 @@ pub(crate) fn point_shadow_selection(snapshot: &RenderSnapshot) -> Vec<usize> {
 /// индексированные списки вместо битовых масок: шейдер перебирает только
 /// свои огни). Консервативно: AABB проекции светящейся сферы × слайсы по
 /// дистанции. Переполнение капится ёмкостью списка.
-pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_half_fov: f32) -> Vec<u32> {
+pub(crate) fn build_light_clusters(
+    snapshot: &RenderSnapshot,
+    aspect: f32,
+    tan_half_fov: f32,
+) -> Vec<u32> {
     let mut clusters =
         vec![0u32; (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE) as usize];
     let cam = &snapshot.camera;
@@ -1656,7 +1716,6 @@ pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_h
     clusters
 }
 
-
 /// Planar reflections (Этап 5; доработка Этап 7 — oblique near-plane;
 /// Э3 плана снятия ограничений — произвольная ориентация): зеркальная
 /// камера о плоскость normal·p = offset. Отражение R(p) = (I − 2nnᵀ)p +
@@ -1686,6 +1745,49 @@ pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_h
 /// оставить чистую directx::perspective (Э4: мини-CSM зеркала — построение
 /// каскадных боксов по обратной матрице oblique-проекции взрывает их:
 /// ndc z ∈ {0, 1} дают w ≈ 0, см. csm.rs::ndc_corners).
+/// Камера одной грани куб-захвата reflection-пробы (Этап 4 плана «аналог
+/// HDRP»): позиция пробы, fov 90°, aspect 1. Ориентация — таблица
+/// WebGPU-кубмап (та же, что cube_dir в probe_prefilter.wgsl): направление
+/// и up подобраны так, чтобы точка `probe_pos + cube_dir(face, uv)`
+/// проецировалась гранью ровно в uv (тест probe_face_camera_matches_cube_dir
+/// ниже — паритет с hardware-сэмплингом cube-array).
+pub(crate) fn probe_face_camera(
+    position: glam::Vec3,
+    face: usize,
+    far: f32,
+) -> crate::snapshot::CameraSnapshot {
+    // Up = направление «вверх текстуры» (−∂f/∂v таблицы cube_dir): v у
+    // WebGPU-текстур растёт ВНИЗ, поэтому отличается от классической
+    // GL-таблицы (0,±1,0) — тест ниже ловит рассинхрон.
+    let (dir, up) = match face {
+        0 => (glam::Vec3::X, glam::Vec3::Y),
+        1 => (-glam::Vec3::X, glam::Vec3::Y),
+        2 => (glam::Vec3::Y, -glam::Vec3::Z),
+        3 => (-glam::Vec3::Y, glam::Vec3::Z),
+        4 => (glam::Vec3::Z, glam::Vec3::Y),
+        _ => (-glam::Vec3::Z, glam::Vec3::Y),
+    };
+    let view = Mat4::look_at_rh(position, position + dir, up);
+    let inv_view = view.inverse();
+    let proj = glam::camera::rh::proj::directx::perspective(
+        90f32.to_radians(),
+        1.0,
+        crate::resources::PROBE_CAPTURE_NEAR,
+        far.max(crate::resources::PROBE_CAPTURE_NEAR + 1.0),
+    );
+    let view_proj = proj * view;
+    crate::snapshot::CameraSnapshot {
+        position,
+        view,
+        inv_view,
+        proj,
+        view_proj,
+        inv_view_proj: view_proj.inverse(),
+        near: crate::resources::PROBE_CAPTURE_NEAR,
+        far: far.max(crate::resources::PROBE_CAPTURE_NEAR + 1.0),
+    }
+}
+
 pub(crate) fn mirror_camera(
     cam: &crate::snapshot::CameraSnapshot,
     normal: glam::Vec3,
@@ -1848,6 +1950,42 @@ mod planar_tests {
         (c.z / c.w, c.w)
     }
 
+    /// Камера грани пробы согласована с таблицей cube_dir probe_prefilter
+    /// ЧЕРЕЗ flip-x блита грани (probe_face_blit.wgsl): рамка грани WebGPU
+    /// левосторонняя относительно жёсткой правой камеры, поэтому тест
+    /// сравнивает flip∘proj с cube_dir(face, uv).
+    #[test]
+    fn probe_face_camera_matches_cube_dir() {
+        // Та же таблица, что в probe_prefilter.wgsl.
+        let cube_dir = |face: u32, f: glam::Vec2| -> glam::Vec3 {
+            match face {
+                0 => glam::vec3(1.0, -f.y, -f.x),
+                1 => glam::vec3(-1.0, -f.y, f.x),
+                2 => glam::vec3(f.x, 1.0, f.y),
+                3 => glam::vec3(f.x, -1.0, -f.y),
+                4 => glam::vec3(f.x, -f.y, 1.0),
+                _ => glam::vec3(-f.x, -f.y, -1.0),
+            }
+        };
+        let pos = glam::vec3(3.0, 1.5, -2.0);
+        for face in 0..6usize {
+            let cam = probe_face_camera(pos, face, 100.0);
+            for (u, v) in [(-0.6f32, -0.4f32), (0.0, 0.0), (0.5, 0.7), (0.9, -0.9)] {
+                let f = glam::vec2(u, v);
+                let world = pos + cube_dir(face as u32, f).normalize();
+                let c = cam.view_proj * world.extend(1.0);
+                assert!(c.w > 0.0, "face {face}: точка за камерой");
+                // flip-x блита: u = 0.5 − 0.5·ndc.x.
+                let got = glam::vec2(0.5 - c.x / c.w * 0.5, 0.5 - c.y / c.w * 0.5) * 2.0
+                    - glam::Vec2::ONE;
+                assert!(
+                    (got - f).length() < 2e-3,
+                    "face {face} uv {f:?}: проекция {got:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn mirror_camera_reflects_position_about_plane() {
         let m = mirror_camera(&test_cam(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
@@ -1939,10 +2077,7 @@ mod planar_tests {
         let right = (m.inv_view * glam::vec3(1.0, 0.0, 0.0).extend(0.0))
             .truncate()
             .normalize();
-        let mut kept = vec![
-            glam::vec3(1.0, 3.0, 1.0),
-            glam::vec3(1.0, 30.0, 1.0),
-        ];
+        let mut kept = vec![glam::vec3(1.0, 3.0, 1.0), glam::vec3(1.0, 30.0, 1.0)];
         for t in [6.0f32, 10.0, 50.0] {
             kept.push(m.position + fwd * t);
             kept.push(m.position + fwd * t + right * 3.0);
@@ -1980,7 +2115,10 @@ mod planar_tests {
                     }
                     assert!(z <= 1.0 + 1e-4, "угол ({sx},{sy}) t={t}: ndc z {z} за far");
                     if p.y > 1.0 {
-                        assert!(z >= -1e-4, "угол ({sx},{sy}) t={t}: ndc z {z} < 0 над плоскостью");
+                        assert!(
+                            z >= -1e-4,
+                            "угол ({sx},{sy}) t={t}: ndc z {z} < 0 над плоскостью"
+                        );
                     }
                 }
             }
@@ -1994,10 +2132,16 @@ mod planar_tests {
         let m = mirror_camera(&test_cam_below(), glam::Vec3::Y, 1.0, 16.0 / 9.0, true);
         let (z_above, w_above) = mirror_ndc_z(&m, glam::vec3(1.0, 3.0, 1.0));
         assert!(w_above > 0.0);
-        assert!(z_above < -1e-4, "над плоскостью должно клипаться: {z_above}");
+        assert!(
+            z_above < -1e-4,
+            "над плоскостью должно клипаться: {z_above}"
+        );
         let (z_below, w_below) = mirror_ndc_z(&m, glam::vec3(1.0, 0.5, 1.0));
         assert!(w_below > 0.0);
-        assert!((0.0..=1.0).contains(&z_below), "под плоскостью: ndc z {z_below}");
+        assert!(
+            (0.0..=1.0).contains(&z_below),
+            "под плоскостью: ndc z {z_below}"
+        );
     }
 
     // ── Произвольная ориентация плоскости (Э3 плана снятия ограничений) ──

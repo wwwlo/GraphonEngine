@@ -22,6 +22,21 @@
 @group(1) @binding(5) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(6) var ssao_tex: texture_2d<f32>;
 @group(1) @binding(7) var g_metal: texture_2d<f32>; // gbuffer2: shading model (SG12)
+// Reflection-пробы (Этап 4 плана «аналог HDRP»): куб-кэш (сэмпл R с LOD
+// по roughness), параметры активных проб (позиция+радиус, кромка+интенсив),
+// BRDF LUT (split-sum масштаб Френеля — паритет env_specular) и маска
+// промахов SSR (вес «SSR не покрыл пиксель»). Декларации тут, а не в
+// общем файле — номера биндингов свои у gi_apply и ssr_fallback
+// (прецедент дублирования g1_smith в env_spec_bake).
+@group(1) @binding(8) var probe_cubes: texture_cube_array<f32>;
+@group(1) @binding(9) var<uniform> probe_params: array<ProbeParams, 16>;
+@group(1) @binding(10) var brdf_lut: texture_2d<f32>;
+@group(1) @binding(11) var ssr_miss_tex: texture_2d<f32>; // R8: 1 = промах
+
+struct ProbeParams {
+    pos_radius: vec4f, // xyz = позиция, w = радиус сферы влияния (0 — слот пуст)
+    blend_int: vec4f,  // x = ширина кромки бленда, y = интенсивность
+}
 
 // Интенсивность одного косинус-луча — физическая единица: оценка
 // albedo × ⟨радианс попадания⟩ с косинус-сэмплингом несмещённа
@@ -36,6 +51,67 @@ const AO_GUIDE = 0.4;
 // в окклюдированных складках темнее.
 fn gi_bossing(irradiance: vec3f, albedo: vec3f, ao: f32) -> vec3f {
     return irradiance * albedo * GI_INTENSITY * frame.post.z * mix(1.0, ao, AO_GUIDE);
+}
+
+// Вклад reflection-проб (Этап 4 плана «аналог HDRP») — остаток веса
+// после SSR: где луч SSR попал в экран (miss=0), проба молчит; где
+// промахнулся (miss=1), в объёме пробы она замещает небо-фолбэк
+// (ssr_fallback гасит его по тому же весу). С SSR выключенным
+// (frame.post.y < 0.5) небо-IBL влажет кадр целиком (бинарный мост
+// shading.wgsl) — проб не добавляем. Накопление веса — HDRP-style:
+// проба добирает 1 − w_acc, перебор по возрастанию слота.
+const PROBE_MIPS: f32 = 8.0; // зеркало PROBE_CUBE_MIPS на Rust
+
+fn probe_reflection(
+    uv: vec2f, world: vec3f, n: vec3f, v: vec3f,
+    rough: f32, f0: vec3f, ao: f32,
+) -> vec3f {
+    if (frame.post.y < 0.5) {
+        return vec3f(0.0);
+    }
+    let miss = textureSampleLevel(ssr_miss_tex, linear_sampler, uv, 0.0).r;
+    if (miss < 0.01) {
+        return vec3f(0.0);
+    }
+    let r = reflect(-v, n);
+    let lod = rough * (PROBE_MIPS - 1.0);
+    var acc = vec3f(0.0);
+    var w_acc = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        let p = probe_params[i];
+        if (p.pos_radius.w <= 0.0 || w_acc >= 1.0) {
+            continue;
+        }
+        let d = distance(world, p.pos_radius.xyz);
+        // Кромка: 1 внутри (radius − blend), 0 снаружи radius.
+        let w = 1.0 - smoothstep(
+            p.pos_radius.w - p.blend_int.x,
+            p.pos_radius.w,
+            d,
+        );
+        if (w <= 0.0) {
+            continue;
+        }
+        let remaining = 1.0 - w_acc;
+        let take = min(w, remaining);
+        let radiance = textureSampleLevel(
+            probe_cubes, linear_sampler, r, i32(i), lod,
+        ).rgb;
+        acc += radiance * (take * p.blend_int.y * miss);
+        w_acc += take;
+    }
+    if (w_acc <= 0.0) {
+        return vec3f(0.0);
+    }
+    // Split-sum: скалярная часть Френеля из LUT (паритет env_specular).
+    let n_dot_v = clamp(dot(n, v), 0.0, 1.0);
+    let dims = textureDimensions(brdf_lut);
+    let brdf = textureLoad(
+        brdf_lut,
+        vec2i(vec2f(n_dot_v, rough) * vec2f(dims - vec2u(1u)) + vec2f(0.5)),
+        0,
+    ).rg;
+    return acc * (f0 * brdf.x + brdf.y) * ao;
 }
 
 // Фильтр апсемпла ¼-буфера (фаза 5c): ядро 3×3 в ¼-текселях, радиус
@@ -114,5 +190,12 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     if (mode == 15) {
         return vec4f(indirect * 2.0, 1.0); // изолированный вклад GI
     }
-    return vec4f(color + indirect, 1.0);
+    // Reflection-пробы: остаток веса после SSR (только промахи, только
+    // в объёме проб). Металл красит F0 альбедо — паритет shading/ssr.
+    let g2 = textureSampleLevel(g_metal, linear_sampler, in.uv, 0);
+    let f0 = mix(vec3f(0.04), albedo, g2.r);
+    let world = world_pos(in.uv, depth);
+    let view_dir = normalize(frame.camera_pos.xyz - world);
+    let probe = probe_reflection(in.uv, world, n_c, view_dir, rough, f0, ao);
+    return vec4f(color + indirect + probe, 1.0);
 }

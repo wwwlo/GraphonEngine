@@ -12,7 +12,9 @@
 //! точный период 64 кадра (64·(13,7) ≡ 0 mod 64): кадры f и f+64 — один и
 //! тот же шум, E64 ≈ 0. Золотая фаза (фикс) периода не имеет — E64 ≈ E1.
 //! Пасс: E64/E1 > 0.5 при живом отражении (проба ярче без SSR) и
-//! измеримом шуме (E1 > 0.05).
+//! измеримом шуме (E1 > 1e-4; с темпоральным накопителем SSR Этапа 3
+//! плана «аналог HDRP» E1 стягивается к ~0.01 — маленький E1 это цель
+//! накопителя, а не провал смока).
 //!
 //! Фаза 3 (хвост «динамика Э2», 2026-11-23): шлейф отражения на грубом
 //! полу при движении камеры. Валидация TAA (глубина/нормаль/id) описывает
@@ -27,13 +29,20 @@
 //! SSR_TRAIL_ALPHA (0.3: шлейф ∝ 1/alpha ⇒ живёт в истории TAA, не в SSR —
 //! накопителя у SSR нет), SSR_TRAIL_TAA_OFF=1 (контроль: шлейф невозможен).
 //!
+//! Фаза 4 (регрессия 2026-11-24): панорама камеры на месте — белый куб
+//! и кромка горизонта сметаются по небу. Баг: накопитель смешивал ВЕСЬ
+//! кадр (reflect = scene + отражение) без дисокклюзионной валидации —
+//! шлейф на небе (там velocity = 0, speed rejection молчит). Фикс:
+//! накапливается только дельта отражения (на небе ≡ 0). A/B одного пана
+//! с накопителем вкл/выкл: небо обязано совпасть (max-блок 8×8 < 2).
+//!
 //! Прогон: `cargo run --bin ssr_temporal_smoke` из корня репо.
-//! Код возврата 0 — SSR-шум не дрейфует и шлейф сходится, 1 — дрейф/нет
-//! отражения/нет шума/стойкий шлейф.
+//! Код возврата 0 — SSR-шум не дрейфует, шлейф сходится и небо чистое,
+//! 1 — дрейф/нет отражения/нет шума/стойкий шлейф/шлейф на небе.
 
 use std::sync::mpsc;
 
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
 use graphon_app::world::{GiMode, World};
@@ -172,7 +181,14 @@ fn render_captures(
     let mut captured = [Vec::new(), Vec::new(), Vec::new()];
     for i in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         let slot = capture_at.iter().position(|&c| c == i);
         if slot.is_none() {
             queue.submit([commands]);
@@ -247,7 +263,14 @@ fn render_one(
     readback: &wgpu::Buffer,
 ) -> Vec<u8> {
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -272,9 +295,11 @@ fn render_one(
     );
     queue.submit([commands, encoder.finish()]);
     let (tx, rx) = mpsc::channel();
-    readback.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-        tx.send(result).expect("приёмник жив");
-    });
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            tx.send(result).expect("приёмник жив");
+        });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
@@ -299,7 +324,14 @@ fn skip_frames(
 ) {
     for _ in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
     }
 }
@@ -414,6 +446,12 @@ fn main() {
     world.dlaa_enabled = false;
     world.flares_enabled = false;
     world.auto_exposure_enabled = false;
+    // A/B темпорального накопителя SSR (Этап 3 плана «аналог HDRP»):
+    // 0 — копия-режим ssr_accumulate (бит-паритет голого reflect Этапа 2).
+    // До фазы 1: дрейф-метрики E1/E64 должны видеть выбранный режим.
+    if std::env::var("GRAPHON_SSR_TEMPORAL").as_deref() == Ok("0") {
+        world.ssr_temporal_enabled = false;
+    }
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
 
     // Фаза 1: SSR вкл — прогрев истории TAA, захват кадров f, f+1, f+64
@@ -465,8 +503,11 @@ fn main() {
     // SSR жив (отражение меняет пробу заметно в любую сторону), шум 1-spp
     // есть (иначе нечем мерить), периода 64 нет: золотая фаза паттерн не
     // повторяет. Сломанная последовательность давала E64 ≈ 0 — отношение
-    // уходит к нулю.
-    let drift_ok = (luma_on - luma_off).abs() > 5.0 && luma_on > 5.0 && e1 > 0.05 && ratio > 0.5;
+    // уходит к нулю. Порог шума — 1e-4 (не 0.05): темпоральный накопитель
+    // SSR (план «аналог HDRP», Этап 3) СТЯГИВАЕТ E1 к ~0.01 — маленький
+    // E1 здесь цель, а не провал; вырожденный «шум ровно 0» (сломанный
+    // джиттер) ловит живость отражения плюс нижний порог.
+    let drift_ok = (luma_on - luma_off).abs() > 5.0 && luma_on > 5.0 && e1 > 1e-4 && ratio > 0.5;
     println!(
         "{}",
         if drift_ok {
@@ -491,7 +532,14 @@ fn main() {
     world.ssr_enabled = true;
     // Прогрев после фазы 2 (история TAA взвешена иначе) и позиционирование.
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
-    skip_frames(&mut world, WARMUP, &device, &queue, &mut renderer, &target_view);
+    skip_frames(
+        &mut world,
+        WARMUP,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+    );
     let one = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("trail readback"),
         size: (WIDTH * HEIGHT * 4) as u64,
@@ -566,7 +614,14 @@ fn main() {
         &one,
     );
     // Шумовой пол: два сходящихся статических кадра одной позы.
-    skip_frames(&mut world, 100, &device, &queue, &mut renderer, &target_view);
+    skip_frames(
+        &mut world,
+        100,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+    );
     let p_settled = render_one(
         &mut world,
         &device,
@@ -602,7 +657,100 @@ fn main() {
         }
     );
 
-    let ok = drift_ok && !trail_bad;
+    // ── Фаза 4: панорама камеры — небо без шлейфа накопителя ─────────
+    // Регрессия 2026-11-24: накопитель смешивал ВЕСЬ кадр (reflect =
+    // scene + отражение) без дисокклюзионной валидации — при панораме
+    // белый куб и тёмная кромка горизонта оставляли шлейф на небе
+    // (на небе velocity = 0 → speed rejection молчит, α = 0.1 держит
+    // историю ~10 кадров). Фикс: накапливается только дельта отражения
+    // (на небе ≡ 0). A/B: один и тот же пан с накопителем вкл/выкл —
+    // небо обязано совпасть (расхождение = шлейф накопителя в небе).
+    let sky_mask = || {
+        let (x0, x1) = (
+            (0.02 * WIDTH as f32) as usize,
+            (0.98 * WIDTH as f32) as usize,
+        );
+        let (y0, y1) = (0usize, (0.45 * HEIGHT as f32) as usize);
+        let mut m = vec![false; (WIDTH * HEIGHT) as usize];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                m[y * WIDTH as usize + x] = true;
+            }
+        }
+        m
+    };
+    // Максимум по блокам 8×8: шлейф локален, средний rmse его размывает.
+    let max_block_diff = |mask: &[bool], a: &[u8], b: &[u8]| {
+        let w = WIDTH as usize;
+        let mut worst = 0.0f64;
+        for by in 0..(HEIGHT as usize / 8) {
+            for bx in 0..w / 8 {
+                if !mask[(by * 8) * w + bx * 8] {
+                    continue;
+                }
+                let (mut sum, mut n) = (0.0f64, 0usize);
+                for dy in 0..8 {
+                    for dx in 0..8 {
+                        let p = ((by * 8 + dy) * w + bx * 8 + dx) * 4;
+                        sum += (luma(a, p) - luma(b, p)).abs();
+                        n += 1;
+                    }
+                }
+                worst = worst.max(sum / n as f64);
+            }
+        }
+        worst
+    };
+    // Медленная панорама на месте (позиция неподвижна, взгляд крутится
+    // вокруг Y): куб и горизонт сметаются по небу, capture на середине.
+    let mut pan_run = |world: &mut World, temporal: bool, capture_step: usize| -> Vec<u8> {
+        world.ssr_temporal_enabled = temporal;
+        world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+        // Прогрев + сброс истории накопителя по смене тогла (copy-режим).
+        skip_frames(world, 30, &device, &queue, &mut renderer, &target_view);
+        let eye_v = Vec3::from(EYE);
+        let base_dir = (Vec3::from(LOOK) - eye_v).normalize();
+        let mut cap = Vec::new();
+        for i in 0..36 {
+            let a = (i + 1) as f32 * 1.0f32.to_radians();
+            let dir = Mat3::from_rotation_y(a) * base_dir;
+            world.set_free_camera(eye_v, eye_v + dir * 10.0);
+            if i + 1 == capture_step {
+                cap = render_one(
+                    world,
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    &target_view,
+                    &target,
+                    &one,
+                );
+            } else {
+                skip_frames(world, 1, &device, &queue, &mut renderer, &target_view);
+            }
+        }
+        cap
+    };
+    let pan_on = pan_run(&mut world, true, 18);
+    let pan_off = pan_run(&mut world, false, 18);
+    write_png(&out.join("ssr_sky_pan_on.png"), &pan_on);
+    write_png(&out.join("ssr_sky_pan_off.png"), &pan_off);
+    let sky_diff = max_block_diff(&sky_mask(), &pan_on, &pan_off);
+    println!("панорама: небо on/off max-блок {sky_diff:.2}");
+    // Небо обязано совпасть: накопитель на небе пишет текущий кадр
+    // (дельта ≡ 0), расхождение — только фаза джиттера TAA (< 1).
+    // Шлейф (баг) — десятки люм в блоках по следу куба/горизонта.
+    let sky_bad = sky_diff > 2.0;
+    println!(
+        "{}",
+        if sky_bad {
+            "СМОК ПРОВАЛЕН (фаза 4): шлейф накопителя SSR на небе при панораме"
+        } else {
+            "панорама: небо чистое — накопитель не тащит сцену"
+        }
+    );
+
+    let ok = drift_ok && !trail_bad && !sky_bad;
     println!(
         "{}",
         if ok {

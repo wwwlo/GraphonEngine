@@ -1671,6 +1671,30 @@ pub(super) fn bgl_ssr_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(5, true),
         // Blue-noise тайл джиттера луча (Этап 2 плана отражений).
         color_tex_entry(6, true),
+        // Max-пирамида глубины (Hi-Z мapч, Этап 1 плана «аналог HDRP»):
+        // textureLoad по мипам — фильтрация не нужна.
+        color_tex_entry(7, false),
+    ]
+}
+/// `bgl_ssr_acc` — темпоральный накопитель SSR (Этап 3 плана «аналог
+/// HDRP»): текущий reflect + история ДЕЛЬТЫ отражения (ping-pong
+/// ssr_delta) + velocity (репроекция, идиома fs_taa) + малый
+/// uniform-параметров (copy-режим, α, speed rejection) + light_buffer
+/// (сцена до SSR — база дельты и композита).
+pub(super) fn bgl_ssr_acc_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // current (reflect = scene + отражение)
+        color_tex_entry(1, true), // history дельты (ping-pong ssr_delta)
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        depth_tex_entry(3),
+        color_tex_entry(4, true), // velocity (формат gbuffer_spec::VELOCITY_FORMAT)
+        uniform_ro_entry(5),
+        color_tex_entry(6, true), // scene_pre (light_buffer)
     ]
 }
 /// `bgl cas` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1870,7 +1894,24 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): параметры активных
+        // проб (позиция/радиус/кромка/интенсивность) — ветка полного промаха
+        // гасит небо-фолбэк в объёме проб (проба покроет пиксель в gi_apply).
+        uniform_ro_compute_entry(11),
     ]
+}
+/// Uniform-буфер на compute-стадии (параметры reflection-проб и др.).
+fn uniform_ro_compute_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
 }
 /// `bgl gi apply` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_gi_apply_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1888,7 +1929,53 @@ pub(super) fn bgl_gi_apply_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(5, true), // нормали+roughness (BRDF-lobe радиус)
         color_tex_entry(6, true), // SSAO (гид денойзера)
         color_tex_entry(7, true), // gbuffer2 (shading model, SG12)
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): куб-array кэша
+        // проб (сэмпл R с LOD по roughness), параметры проб и BRDF LUT
+        // (split-sum масштаб Френеля — паритет env_specular). Вклад —
+        // остаток веса после SSR: маска промахов читается композитом
+        // (b13 там); здесь ssr_miss для веса «SSR промахнулся».
+        float_tex_entry(8, TextureViewDimension::CubeArray),
+        uniform_ro_entry(9), // reflection probe params (16 × 2 vec4)
+        float_tex_entry(10, TextureViewDimension::D2), // brdf lut
+        color_tex_entry(11, true), // ssr_miss (R8Unorm — filterable float)
     ]
+}
+/// `bgl probe prefilter` — входы лейаута конволюции проб (владелец:
+/// FrameResources::create_layouts). Источник — sampled-вью mip0 слоя
+/// (disjoint с storage-мипами назначения — чтение и запись одной
+/// текстуры без overlap разрешены на уровне подресурсов).
+pub(super) fn bgl_probe_prefilter_entries() -> Vec<BindGroupLayoutEntry> {
+    let mut v = vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ];
+    for mip in 1..crate::resources::PROBE_CUBE_MIPS {
+        v.push(BindGroupLayoutEntry {
+            binding: 1 + mip,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: TextureFormat::Rgba16Float,
+                view_dimension: TextureViewDimension::D2Array,
+            },
+            count: None,
+        });
+    }
+    v
 }
 /// `bgl pathtrace` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_pt_entries() -> Vec<BindGroupLayoutEntry> {
@@ -2293,6 +2380,7 @@ mod tests {
             "bgl_fog_scatter" => bgl_fog_scatter_entries(),
             "bgl_fog_apply" => bgl_fog_apply_entries(),
             "bgl_ssr" => bgl_ssr_entries(),
+            "bgl_ssr_acc" => bgl_ssr_acc_entries(),
             "bgl_cas" => bgl_cas_entries(),
             "bgl_dlaa" => bgl_dlaa_entries(),
             "bgl_smaa_weights" => bgl_smaa_weights_entries(),
@@ -2305,6 +2393,7 @@ mod tests {
             "bgl_gi_trace" => bgl_gi_trace_entries(),
             "bgl_ssr_fallback" => bgl_ssr_fallback_entries(),
             "bgl_gi_apply" => bgl_gi_apply_entries(),
+            "bgl_probe_prefilter" => bgl_probe_prefilter_entries(),
             "bgl_pt" => bgl_pt_entries(),
             "bgl_pt_filter" => bgl_pt_filter_entries(),
             "bgl_pt_post" => bgl_pt_post_entries(),
@@ -2357,7 +2446,8 @@ mod tests {
         ("bgl_decal", 4),
         ("bgl_fog_scatter", 12),
         ("bgl_fog_apply", 5),
-        ("bgl_ssr", 7),
+        ("bgl_ssr", 8),
+        ("bgl_ssr_acc", 7),
         ("bgl_cas", 2),
         ("bgl_dlaa", 2),
         ("bgl_smaa_weights", 5),
@@ -2368,8 +2458,12 @@ mod tests {
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
         ("bgl_gi_trace", 8),
-        ("bgl_ssr_fallback", 11),
-        ("bgl_gi_apply", 8),
+        ("bgl_ssr_fallback", 12),
+        ("bgl_gi_apply", 12),
+        (
+            "bgl_probe_prefilter",
+            2 + (crate::resources::PROBE_CUBE_MIPS - 1) as usize,
+        ),
         ("bgl_pt", 15),
         ("bgl_pt_filter", 9),
         ("bgl_pt_post", 6),

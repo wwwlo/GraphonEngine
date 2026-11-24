@@ -26,6 +26,31 @@ pub(crate) fn f32_bytes(data: &[f32]) -> &[u8] {
 /// считает по ним proxy_direct_light, анимация огней сжирает накопление
 /// (1 кадр истории) вместо шлейфа чужого радианса. Анимация объектов в
 /// ключ не входит — как у path tracer'а.
+/// Ключ ПОЛНОГО сброса темпорального накопителя SSR (план «аналог HDRP»,
+/// Этап 3). Накопление с репроекцией (velocity/prev_view_proj — как TAA):
+/// камера в ключ НЕ входит, движение репроецируется, speed rejection
+/// поднимает вес свежего кадра. Ресет по: сцене, дебаг-вью (контент
+/// reflect меняется), тоглам SSR/накопителя и размеру внутреннего кадра
+/// (ресайз пересоздаёт ssr_hist — первая запись иначе смешала бы нули).
+pub(crate) fn ssr_acc_scene_key(
+    snapshot: &RenderSnapshot,
+    temporal: bool,
+    internal_size: (u32, u32),
+) -> u64 {
+    let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
+    pub(crate) fn mix(h: &mut u64, v: u64) {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    mix(&mut h, snapshot.debug_view.mode() as u64);
+    mix(&mut h, snapshot.scene_version);
+    mix(&mut h, snapshot.ssr_enabled as u64);
+    mix(&mut h, temporal as u64);
+    mix(&mut h, internal_size.0 as u64);
+    mix(&mut h, internal_size.1 as u64);
+    h
+}
+
 pub(crate) fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     pub(crate) fn mix(h: &mut u64, v: u64) {
@@ -229,4 +254,3 @@ pub(crate) fn pt_scene_key(snapshot: &RenderSnapshot, temporal: bool) -> u64 {
     }
     h
 }
-

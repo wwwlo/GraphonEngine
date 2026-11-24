@@ -958,6 +958,7 @@ impl SceneData {
                 probe_volume_rel: None,
                 probe_bake: Default::default(),
                 probe_volumes: self.probe_volumes.clone(),
+                reflection_probes: self.reflection_probes.clone(),
                 exposure: self.exposure,
                 post_graphs: self
                     .post_graphs
@@ -1071,6 +1072,7 @@ impl SceneData {
                 }
                 volumes
             },
+            reflection_probes: doc.settings.reflection_probes.clone(),
             // Легаси-формат (до переезда в ноды kind: fog_volume): каждая
             // запись settings.fog_volumes становится корневой нодой.
             fog_volumes: doc
@@ -2518,6 +2520,7 @@ impl SceneData {
             ui_doc: None,
             ui_lang: crate::scene::default_ui_lang(),
             probe_volumes: Vec::new(),
+            reflection_probes: Vec::new(),
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),

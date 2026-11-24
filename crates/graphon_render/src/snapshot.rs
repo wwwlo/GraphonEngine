@@ -434,7 +434,9 @@ impl ShadowSettings {
             s.max_distance = DEFAULT_SHADOW_MAX_DISTANCE;
         }
         s.max_distance = s.max_distance.min(5000.0);
-        s.cascades = s.cascades.clamp(1, crate::draw_list::SHADOW_CASCADES as u32);
+        s.cascades = s
+            .cascades
+            .clamp(1, crate::draw_list::SHADOW_CASCADES as u32);
         for (i, v) in s.splits.iter_mut().enumerate() {
             if !v.is_finite() {
                 *v = DEFAULT_SHADOW_SPLITS[i];
@@ -786,6 +788,29 @@ impl Default for PlanarSnapshot {
     }
 }
 
+/// Максимум активных reflection-проб за кадр (план «аналог HDRP»,
+/// Этап 4; паритет бюджетов HDRP maxActiveEnvReflectionProbe): слои
+/// cube-array кэша проб и записи uniform-параметров кадра.
+pub const MAX_REFLECTION_PROBES: usize = 16;
+
+/// Кубмапная reflection-проба (план «аналог HDRP», Этап 4): захват
+/// окружения в слот cube-array из позиции пробы + GGX-префильтр
+/// (стадии probe_capture/probe_prefilter); вклад в спекуляр — остаток
+/// веса после SSR (gi_apply), сфера влияния с кромкой blend_distance.
+/// v1 — только realtime-захват: режим custom (своя кубмапа) и
+/// parallax-proxy (бокс-объём) — следующие этапы.
+#[derive(Clone, Copy, Debug)]
+pub struct ReflectionProbeSnapshot {
+    /// Мировая позиция захвата (центр сферы влияния).
+    pub position: Vec3,
+    /// Радиус сферы влияния, м.
+    pub radius: f32,
+    /// Ширина кромки бленда у границы сферы, м (0 — жёсткая граница).
+    pub blend_distance: f32,
+    /// Множитель радианса проб (яркость отражения; 1.0 — нейтраль).
+    pub intensity: f32,
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -865,6 +890,18 @@ pub struct RenderSnapshot {
     pub fog_enabled: bool,
     /// SSR включён (фаза 3).
     pub ssr_enabled: bool,
+    /// Темпоральный накопитель SSR (план «аналог HDRP», Этап 3): своя
+    /// история от TAA (ssr_accumulate), копия-режим при выключении —
+    /// бит-паритет голого reflect.
+    pub ssr_temporal_enabled: bool,
+    /// Reflection-пробы кадра (план «аналог HDRP», Этап 4): список
+    /// активных проб (рендер режет сверхку до MAX_REFLECTION_PROBES,
+    /// слот cube-array = индекс). Вклад — остаток веса после SSR в
+    /// gi_apply; захват — rolling, одна проба за кадр.
+    pub reflection_probes: Vec<ReflectionProbeSnapshot>,
+    /// Reflection-пробы включены (панель «Конвейер»; дефолт ВЫКЛ —
+    /// сцены без проб и без флага выглядят бит-в-бит прежними).
+    pub reflection_probes_enabled: bool,
     /// Спекулярный IBL окружения (план отражений, Этап 1): бейк
     /// префильтрованной кубмапы + BRDF LUT (пасс env_spec), вклад в
     /// ambient — shading.wgsl env_specular. Гейт в кадре — frame.sky.w.

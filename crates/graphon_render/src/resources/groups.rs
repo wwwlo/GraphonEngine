@@ -24,11 +24,18 @@ impl FrameResources {
         planar_params: &Buffer,
         planar_zero_params: &Buffer,
         planar_reflect: &TextureView,
+        // Параметры темпорального накопителя SSR (Этап 3 плана «аналог
+        // HDRP») — copy-режим/α/speed rejection, пишется prepare'ем.
+        ssr_acc_params: &Buffer,
         // Тени солнца в зеркале (Э4): мини-атлас planar_shadow — биндится
         // в световой набор зеркала (b15).
         planar_shadow_atlas: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): куб-кэш и
+        // параметры проб для gi_apply/ssr_fallback-групп.
+        probe_cubes: &TextureView,
+        probe_params: &Buffer,
     ) -> FrameGroups {
         let FrameLayouts {
             bgl_geometry_sg,
@@ -53,6 +60,7 @@ impl FrameResources {
             bgl_fog_scatter,
             bgl_fog_apply,
             bgl_ssr,
+            bgl_ssr_acc,
             bgl_cas,
             bgl_dlaa,
             bgl_smaa_weights: _,
@@ -263,6 +271,9 @@ impl FrameResources {
             fog_heightmap,
             planar_reflect,
             planar_params,
+            ssr_acc_params,
+            probe_cubes,
+            probe_params,
             RtLayouts {
                 light: &bgl_light,
                 fwd_light: &bgl_forward_light,
@@ -278,6 +289,7 @@ impl FrameResources {
                 fog_scatter: &bgl_fog_scatter,
                 fog_apply: &bgl_fog_apply,
                 ssr: &bgl_ssr,
+                ssr_acc: &bgl_ssr_acc,
                 gi_trace: &bgl_gi_trace,
                 gi_apply: &bgl_gi_apply,
                 cas: &bgl_cas,
@@ -411,6 +423,7 @@ impl FrameResources {
             &probe_sh_buffer,
             env_spec,
             brdf_lut,
+            "planar fwd light group",
         );
         FrameGroups {
             shadow_atlas,
@@ -522,6 +535,15 @@ impl FrameResources {
         // доработки) биндят его в b8, PlanarParams — в b7.
         planar_reflect: &TextureView,
         planar_params: &Buffer,
+        // Параметры темпорального накопителя SSR (Этап 3 плана «аналог
+        // HDRP») — copy-режим/α/speed rejection, пишется prepare'ем.
+        ssr_acc_params: &Buffer,
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): куб-кэш (gi_apply
+        // сэмплит R) и параметры активных проб (gi_apply весит/сэмплит,
+        // ssr_fallback гейтит небо-фолбэк). Оба фиксированы — буфер
+        // перезаписывается prepare'ем по месту.
+        probe_cubes: &TextureView,
+        probe_params: &Buffer,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler, &Sampler),
     ) -> RtGroups {
@@ -540,6 +562,7 @@ impl FrameResources {
             fog_scatter,
             fog_apply,
             ssr,
+            ssr_acc,
             gi_trace,
             gi_apply,
             cas: cas_layout,
@@ -1031,18 +1054,125 @@ impl FrameResources {
                     binding: 6,
                     resource: tex(blue_noise),
                 },
+                // Hi-Z мapч (Этап 1 плана «аналог HDRP»): max-пирамида
+                // глубины, базовое вью несёт всю мип-цепочку.
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.depth_pyramid),
+                },
             ],
         });
-        let gi_trace = Self::build_gi_trace_group(
-            device, gi_trace, rt, gi_proxy, linear, probe_meta, probe_sh,
-        );
-        let gi_apply = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("gi apply group"),
-            layout: gi_apply,
+        // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
+        // паритет с taa_a/b — группа a читает историю дельты A (пишет в B),
+        // группа b — наоборот. b0 — текущий reflect, b1 — история ДЕЛЬТЫ
+        // (ssr_delta; накапливается только вклад SSR, не весь кадр —
+        // иначе слабый фильтр без валидации даёт шлейфы сцены, баг
+        // 2026-11-24), b3 — чистая глубина (паритет velocity, идиома
+        // репроекции fs_taa), b6 — light_buffer (сцена до SSR — база
+        // дельты и композита).
+        let ssr_acc_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ssr accumulate group a→b"),
+            layout: ssr_acc,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
                     resource: tex(&rt.reflect),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.ssr_delta_a),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.velocity),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: ssr_acc_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.light_buffer),
+                },
+            ],
+        });
+        let ssr_acc_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ssr accumulate group b→a"),
+            layout: ssr_acc,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.reflect),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.ssr_delta_b),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.velocity),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: ssr_acc_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.light_buffer),
+                },
+            ],
+        });
+        // GI читает НАКОПЛЕННЫЙ SSR (выход накопителя этого кадра): паритет
+        // 0 — выход B, паритет 1 — выход A (паритет накопителя совпадает с
+        // паритетом кадра TAA/композита).
+        let gi_trace_a = Self::build_gi_trace_group(
+            device,
+            gi_trace,
+            &rt.ssr_hist_b,
+            rt,
+            gi_proxy,
+            linear,
+            probe_meta,
+            probe_sh,
+        );
+        let gi_trace_b = Self::build_gi_trace_group(
+            device,
+            gi_trace,
+            &rt.ssr_hist_a,
+            rt,
+            gi_proxy,
+            linear,
+            probe_meta,
+            probe_sh,
+        );
+        fn gi_apply_entries<'a>(
+            radiance: &'a TextureView,
+            rt: &'a RenderTargets,
+            linear: &'a Sampler,
+            probe_cubes: &'a TextureView,
+            probe_params: &'a Buffer,
+            brdf_lut: &'a TextureView,
+        ) -> [BindGroupEntry<'a>; 12] {
+            [
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(radiance),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -1072,7 +1202,48 @@ impl FrameResources {
                     binding: 7,
                     resource: tex(&rt.gbuffer2),
                 },
-            ],
+                // Reflection-пробы (Этап 4 плана «аналог HDRP»).
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(probe_cubes),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: probe_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: tex(brdf_lut),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: tex(&rt.ssr_miss),
+                },
+            ]
+        }
+        let gi_apply_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gi apply group (ssr acc b)"),
+            layout: gi_apply,
+            entries: &gi_apply_entries(
+                &rt.ssr_hist_b,
+                rt,
+                linear,
+                probe_cubes,
+                probe_params,
+                brdf_lut,
+            ),
+        });
+        let gi_apply_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gi apply group (ssr acc a)"),
+            layout: gi_apply,
+            entries: &gi_apply_entries(
+                &rt.ssr_hist_a,
+                rt,
+                linear,
+                probe_cubes,
+                probe_params,
+                brdf_lut,
+            ),
         });
         let cas = device.create_bind_group(&BindGroupDescriptor {
             label: Some("cas group"),
@@ -1209,8 +1380,8 @@ impl FrameResources {
             depth_pyramid: &'a TextureView,
             light_raw: &'a TextureView,
             shadow_atlas: &'a TextureView,
-            // Отражения (debug modes 48–50): rt.reflect, rt.ssr_miss,
-            // зеркальный кадр воды.
+            // Отражения (debug modes 48–50): НАКОПЛЕННЫЙ SSR (выход
+            // ssr_accumulate), rt.ssr_miss, зеркальный кадр воды.
             reflect: &'a TextureView,
             ssr_miss: &'a TextureView,
             planar_reflect: &'a TextureView,
@@ -1341,7 +1512,7 @@ impl FrameResources {
                 &rt.depth_pyramid,
                 &rt.light_buffer,
                 atlas,
-                &rt.reflect,
+                &rt.ssr_hist_b,
                 &rt.ssr_miss,
                 planar_reflect,
                 linear,
@@ -1371,7 +1542,7 @@ impl FrameResources {
                 &rt.depth_pyramid,
                 &rt.light_buffer,
                 atlas,
-                &rt.reflect,
+                &rt.ssr_hist_a,
                 &rt.ssr_miss,
                 planar_reflect,
                 linear,
@@ -1610,6 +1781,13 @@ impl FrameResources {
                     binding: 10,
                     resource: tex(env_spec),
                 },
+                // Reflection-пробы (Этап 4 плана «аналог HDRP»): полный
+                // промах в объёме пробы покроет gi_apply — небо-фолбэк
+                // там гасим (радианс одного источника на пиксель).
+                BindGroupEntry {
+                    binding: 11,
+                    resource: probe_params.as_entire_binding(),
+                },
             ],
         });
         // Паритет 0: читаем A, пишем B; паритет 1: читаем B, пишем A.
@@ -1765,8 +1943,12 @@ impl FrameResources {
             sao_blur_h,
             sg_compute,
             ssr,
-            gi_trace,
-            gi_apply,
+            ssr_acc_a,
+            ssr_acc_b,
+            gi_trace_a,
+            gi_trace_b,
+            gi_apply_a,
+            gi_apply_b,
             cas,
             cas_smaa,
             fog_scatter,
@@ -2038,9 +2220,12 @@ impl FrameResources {
         )
     }
 
+    /// b0 — радианс экранных попаданий: НАКОПЛЕННЫЙ SSR (выход
+    /// ssr_accumulate этого кадра; передаётся паритетный вью).
     pub(crate) fn build_gi_trace_group(
         device: &Device,
         layout: &BindGroupLayout,
+        radiance: &TextureView,
         rt: &RenderTargets,
         gi_proxy: &Buffer,
         linear: &Sampler,
@@ -2053,7 +2238,7 @@ impl FrameResources {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::TextureView(&rt.reflect),
+                    resource: BindingResource::TextureView(radiance),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -2313,9 +2498,10 @@ impl FrameResources {
         probe_sh: &Buffer,
         env_spec: &TextureView,
         brdf_lut: &TextureView,
+        label: &str,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
-            label: Some("planar fwd light group"),
+            label: Some(label),
             layout,
             entries: &[
                 BindGroupEntry {
@@ -2365,6 +2551,39 @@ impl FrameResources {
                     resource: BindingResource::TextureView(sun_shadow_atlas),
                 },
             ],
+        })
+    }
+
+    /// Группа конволюции reflection-пробы (Этап 4 плана «аналог HDRP»):
+    /// sampled-вью mip0 слоя + storage-вью мипов 1.. назначения (индекс
+    /// dst = mip − 1). Биндинги фиксированы — собирается один раз.
+    pub(crate) fn build_probe_prefilter_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        src: &TextureView,
+        linear: &Sampler,
+        dst: &[TextureView],
+    ) -> BindGroup {
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(src),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(linear),
+            },
+        ];
+        for (i, view) in dst.iter().enumerate() {
+            entries.push(BindGroupEntry {
+                binding: 2 + i as u32,
+                resource: BindingResource::TextureView(view),
+            });
+        }
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("probe prefilter group"),
+            layout,
+            entries: &entries,
         })
     }
 

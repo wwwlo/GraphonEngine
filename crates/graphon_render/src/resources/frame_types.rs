@@ -21,8 +21,17 @@ pub(crate) struct RtGroups {
     /// с записью в ssao (последний граф стека).
     pub(crate) sg_compute: [BindGroup; 4],
     pub(crate) ssr: BindGroup,
-    pub(crate) gi_trace: BindGroup,
-    pub(crate) gi_apply: BindGroup,
+    /// Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»): история
+    /// в A (выход в B) / история в B (выход в A) — паритет кадра, как taa.
+    pub(crate) ssr_acc_a: BindGroup,
+    pub(crate) ssr_acc_b: BindGroup,
+    /// GI trace читает НАКОПЛЕННЫЙ SSR (выход накопителя этого кадра):
+    /// [паритет 0 (читает B), паритет 1 (читает A)].
+    pub(crate) gi_trace_a: BindGroup,
+    pub(crate) gi_trace_b: BindGroup,
+    /// GI apply — аналогично gi_trace_a/b.
+    pub(crate) gi_apply_a: BindGroup,
+    pub(crate) gi_apply_b: BindGroup,
     pub(crate) cas: BindGroup,
     /// CAS поверх выхода SMAA (читает rt.smaa_output вместо intermediate) —
     /// второй вариант группы; пасс выбирает по snapshot (SMAA вкл/выкл).
@@ -112,6 +121,7 @@ pub(crate) struct RtLayouts<'a> {
     pub(crate) fog_scatter: &'a BindGroupLayout,
     pub(crate) fog_apply: &'a BindGroupLayout,
     pub(crate) ssr: &'a BindGroupLayout,
+    pub(crate) ssr_acc: &'a BindGroupLayout,
     pub(crate) gi_trace: &'a BindGroupLayout,
     pub(crate) gi_apply: &'a BindGroupLayout,
     pub(crate) cas: &'a BindGroupLayout,
@@ -243,7 +253,6 @@ pub(crate) struct GraphDraw {
 pub(crate) const DEFAULT_PIPELINE_VARIANT: usize = usize::MAX;
 /// Весь индексный буфер меша — обычный SG-бакет без секций.
 pub(crate) const WHOLE_MESH_SECTION: u32 = u32::MAX;
-
 
 /// Рантайм свободного light-графа (SG21c): пайплайн + бинд-группы 1 по
 /// паритету (shadow_vis читает историю shadow TAA своего паритета).
@@ -379,6 +388,7 @@ pub struct FrameResources {
     pub(crate) bgl_fog_scatter: BindGroupLayout,
     pub(crate) bgl_fog_apply: BindGroupLayout,
     pub(crate) bgl_ssr: BindGroupLayout,
+    pub(crate) bgl_ssr_acc: BindGroupLayout,
     pub(crate) bgl_gi_trace: BindGroupLayout,
     pub(crate) bgl_gi_apply: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
@@ -515,6 +525,7 @@ pub struct FrameResources {
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
     pub ssr_pipeline: RenderPipeline,
+    pub ssr_acc_pipeline: RenderPipeline,
     pub gi_trace_pipeline: RenderPipeline,
     pub gi_apply_pipeline: RenderPipeline,
     pub cas_pipeline: RenderPipeline,
@@ -820,6 +831,10 @@ pub struct FrameResources {
     /// группа. Содержимое пишется prepare'ем при включённой плоскости.
     pub(crate) planar_frame_buffer: Buffer,
     pub(crate) planar_frame_group: BindGroup,
+    /// Параметры темпорального накопителя SSR (Этап 3 плана «аналог
+    /// HDRP»): copy-режим (сброс/выкл), базовый α, speed rejection.
+    /// Пишется prepare'ем каждый кадр.
+    pub(crate) ssr_acc_params: Buffer,
     /// Световой набор зеркала: ssao/sao/shadow_vis — белая 1×1 заглушка
     /// (экранные буферы главной камеры зеркалу не принадлежат), солнце
     /// без теней (frame.shadows.x=0 в зеркальном uniform). Пересобирается
@@ -835,6 +850,55 @@ pub struct FrameResources {
     /// а не сам таргет пасса (иначе feedback: текстура одновременно
     /// attachment и sampled — ошибка валидации wgpu).
     pub(crate) planar_zero_params_buffer: Buffer,
+    /// ─── Reflection-пробы (Этап 4 плана «аналог HDRP») ───
+    /// Кэш кубмап проб: cube-array PROBE_CUBE_SIZE²×6×MAX_REFLECTION_PROBES
+    /// слоёв, полная мип-цепочка (0 — сырой захват граней стадией
+    /// probe_capture, 1.. — GGX-конволюция probe_prefilter по образу
+    /// env_spec). Слой i = проба i снапшота (рендер режет сверхку).
+    pub(crate) probe_cube_tex: Texture,
+    /// Вся цепочка целиком, dimension CubeArray — сэмплинг из gi_apply.
+    pub(crate) probe_cube_view: TextureView,
+    /// Общая глубина захвата (128²): грани рисуются по очереди, каждая
+    /// со своим clear — одного depth-таргета достаточно.
+    pub(crate) probe_depth: TextureView,
+    /// Временный таргет захвата грани: жёсткая правая куб-камера пишет
+    /// сюда, flip-x блит (probe_blit) переносит во временный — рамка
+    /// грани WebGPU левосторонняя (см. probe_face_blit.wgsl).
+    pub(crate) probe_tmp_tex: Texture,
+    pub(crate) probe_tmp_view: TextureView,
+    pub(crate) probe_blit_pipeline: RenderPipeline,
+    pub(crate) probe_blit_group: BindGroup,
+    /// Вью на грань (слот × 6 + грань), single-mip — attachment пасса
+    /// захвата. Индекс = slice * 6 + face.
+    pub(crate) probe_face_views: Vec<TextureView>,
+    /// Sampled-вью mip0 слоя (dimension Cube, 6 граней слоя) — источник
+    /// конволюции (disjoint с storage-мипами назначения).
+    pub(crate) probe_prefilter_src: Vec<TextureView>,
+    /// Storage-вью уровня mip (1..PROBE_CUBE_MIPS) слоя — назначение
+    /// конволюции. Индекс = slice * (PROBE_CUBE_MIPS - 1) + (mip - 1).
+    pub(crate) probe_prefilter_dst: Vec<TextureView>,
+    /// Группы конволюции по слотам (bgl_probe_prefilter; биндинги
+    /// собраны при инициализации — вью фиксированы).
+    pub(crate) probe_prefilter_groups: Vec<BindGroup>,
+    pub(crate) probe_prefilter_pipeline: ComputePipeline,
+    /// Параметры активных проб (16 × 2 vec4: pos+radius, blend+intensity) —
+    /// читают gi_apply (вес/сэмпл) и ssr_fallback (гейт небо-фолбэка).
+    /// Пишется prepare'ем каждый кадр; пустые слоты — radius 0.
+    pub(crate) probe_params_buffer: Buffer,
+    /// Шесть кадровых uniform'ов граней захвата (та же сборка, что у
+    /// зеркала: mirror=Some гасит SSR/GI/туман/тени/AO). Буферы фиксированы,
+    /// содержимое пишет prepare для пробы rolling-слота кадра; группы
+    /// (bgl_frame + общие буферы/массивы) пересобираются вместе с
+    /// frame_group (рост библиотеки текстур).
+    pub(crate) probe_frame_buffers: Vec<Buffer>,
+    pub(crate) probe_frame_groups: Vec<BindGroup>,
+    /// Световой набор захвата: как у зеркала (белая 1×1 вместо экранных
+    /// ssao/sao/shadow_vis), но МАИН-атлас солнца (своего мини-CSM у проб
+    /// нет — солнце в пробе без теней, флаг зеркального uniform).
+    pub(crate) probe_fwd_group: BindGroup,
+    /// Слот rolling-захвата этого кадра (frame_index % числа проб; -1 —
+    /// захвата нет). Пишет prepare, читает probe_capture/probe_prefilter.
+    pub(crate) probe_capture_slot: i32,
     /// View массива для групп, которые frame_group не разделяет (SG4: пост).
     pub(crate) material_tex_view: TextureView,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
@@ -989,6 +1053,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_fog_scatter: BindGroupLayout,
     pub(crate) bgl_fog_apply: BindGroupLayout,
     pub(crate) bgl_ssr: BindGroupLayout,
+    pub(crate) bgl_ssr_acc: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
     pub(crate) bgl_dlaa: BindGroupLayout,
     pub(crate) bgl_smaa_weights: BindGroupLayout,
@@ -1011,6 +1076,9 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_surface_flash: BindGroupLayout,
     pub(crate) bgl_outline_edge: BindGroupLayout,
     pub(crate) bgl_tessellate: BindGroupLayout,
+    /// Конволюция reflection-проб (Этап 4 плана «аналог HDRP»):
+    /// sampled mip0 слоя + storage мипы 1.. назначения.
+    pub(crate) bgl_probe_prefilter: BindGroupLayout,
 }
 
 /// Модули шейдеров кадра (см. `FrameResources::create_shaders`).
@@ -1056,6 +1124,11 @@ pub(crate) struct FrameShaders {
     pub(crate) sao_shader: wgpu::ShaderModule,
     pub(crate) ssr_fallback_shader: wgpu::ShaderModule,
     pub(crate) ssr_shader: wgpu::ShaderModule,
+    pub(crate) ssr_acc_shader: wgpu::ShaderModule,
+    /// Конволюция reflection-проб (Этап 4 плана «аналог HDRP»).
+    pub(crate) probe_prefilter_shader: wgpu::ShaderModule,
+    /// Flip-блит грани пробы из временного таргета в cube-array.
+    pub(crate) probe_face_blit_shader: wgpu::ShaderModule,
     pub(crate) taa_shader: wgpu::ShaderModule,
     pub(crate) surface_flash_shader: wgpu::ShaderModule,
     pub(crate) tessellate_shader: wgpu::ShaderModule,
@@ -1129,6 +1202,7 @@ pub(crate) struct FramePipelines {
     pub(crate) decal_pipeline: RenderPipeline,
     pub(crate) fog_apply_pipeline: RenderPipeline,
     pub(crate) ssr_pipeline: RenderPipeline,
+    pub(crate) ssr_acc_pipeline: RenderPipeline,
     pub(crate) cas_pipeline: RenderPipeline,
     pub(crate) shadow_blur_pipeline_h: RenderPipeline,
     pub(crate) shadow_blur_pipeline_v: RenderPipeline,
@@ -1301,4 +1375,3 @@ pub(crate) struct FrameGroups {
     /// light-пары (смена атласа теней бьёт в point_atlas b8).
     pub(crate) planar_fwd_group: BindGroup,
 }
-

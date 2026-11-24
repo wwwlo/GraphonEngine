@@ -517,6 +517,13 @@ impl World {
             max_fps: 0.0,
             fog_enabled: true,
             ssr_enabled: true,
+            ssr_temporal_enabled: true,
+            reflection_probes: scene
+                .reflection_probes
+                .iter()
+                .map(crate::scene::SceneReflectionProbe::to_snapshot)
+                .collect(),
+            reflection_probes_enabled: false,
             env_spec_enabled: true,
             planar_reflections_enabled: false,
             planar_plane_y: 0.0,

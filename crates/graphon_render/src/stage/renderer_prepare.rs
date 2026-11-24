@@ -170,7 +170,8 @@ impl Renderer {
         // считают тесселированные буферы. Бинд-группы — после ensure_meshes
         // (GPU-буферы источника), см. ниже.
         self.tess_plan = super::frame_data::build_tess_plan(snapshot);
-        self.resources.ensure_tess_capacity(device, snapshot.meshes.len() as u64);
+        self.resources
+            .ensure_tess_capacity(device, snapshot.meshes.len() as u64);
         self.resources
             .prune_tess_states(&self.tess_plan.keys().copied().collect());
         {
@@ -195,8 +196,7 @@ impl Renderer {
                     .max(m.y_axis.length())
                     .max(m.z_axis.length());
                 let radius = (asset.bounds_radius + entry.inflate) * scale * 1.05;
-                let center =
-                    (*m * Vec3::from(asset.bounds_center).extend(1.0)).truncate();
+                let center = (*m * Vec3::from(asset.bounds_center).extend(1.0)).truncate();
                 let dist = (center - snapshot.camera.position).length();
                 let r = radius / (dist * tan_half_fov + 1e-6);
                 r_screen_max
@@ -207,13 +207,17 @@ impl Renderer {
             // Два слота на меш по UNIFORM_SLOT_BYTES (256 Б = 64 f32):
             // стадия 1 на base = id·2·64, стадия 2 — base+64. TessParams
             // занимает первые 48 байт слота (зеркалит TessParams в шейдере).
-            let mut params =
-                vec![0f32; (self.resources.tess_params_capacity * 2 * 64) as usize];
+            let mut params = vec![0f32; (self.resources.tess_params_capacity * 2 * 64) as usize];
             for (id, entry) in &self.tess_plan {
                 let asset = snapshot.meshes.asset(*id);
                 let tris = (asset.index_count() / 3) as u64;
-                self.resources
-                    .ensure_tess_state(device, *id, tris, asset.generation, entry.settings);
+                self.resources.ensure_tess_state(
+                    device,
+                    *id,
+                    tris,
+                    asset.generation,
+                    entry.settings,
+                );
                 // Проксимити-решение и effective-масштаб (читают пассы/encode).
                 {
                     let threshold = entry
@@ -262,11 +266,7 @@ impl Renderer {
                     params[s2slot + 9] = st.index_count as f32;
                 }
             }
-            queue.write_buffer(
-                &self.resources.tess_params_buffer,
-                0,
-                f32_bytes(&params),
-            );
+            queue.write_buffer(&self.resources.tess_params_buffer, 0, f32_bytes(&params));
         }
         self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
         self.upload_scene_assets(device, queue, snapshot, aspect);
@@ -369,6 +369,29 @@ impl Renderer {
         let gi_reset = self.gi_prev_key != Some(gi_key);
         self.gi_prev_key = Some(gi_key);
 
+        // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
+        // камера в ключ НЕ входит — история репроецируется по velocity/
+        // prev_view_proj (как у TAA/тумана); ресет по сцене/режиму/размеру.
+        let ssr_acc_key = ssr_acc_scene_key(snapshot, snapshot.ssr_temporal_enabled, internal_size);
+        let ssr_acc_reset = self.ssr_acc_prev_key != Some(ssr_acc_key);
+        self.ssr_acc_prev_key = Some(ssr_acc_key);
+        // Параметры накопителя пишем каждый кадр: copy-режим при сбросе
+        // истории/выключенном накопителе/выключенном SSR (бит-паритет
+        // голого reflect — A/B GRAPHON_SSR_TEMPORAL=0), иначе бленд по α
+        // с speed rejection (коэффициенты — константы кадра, см. frame_data).
+        let acc_params = [
+            (ssr_acc_reset || !snapshot.ssr_temporal_enabled || !snapshot.ssr_enabled) as u32
+                as f32,
+            SSR_ACC_ALPHA,
+            SSR_ACC_VEL_K,
+            0.0,
+        ];
+        queue.write_buffer(
+            &self.resources.ssr_acc_params,
+            0,
+            frame_uniform_as_bytes(&acc_params),
+        );
+
         // Froxel-туман: EMA-история с репроекцией (fog_scatter.wgsl) —
         // камера в ключ НЕ входит (вращение/перемещение репроецируется
         // по prev_view_proj, дискретизацию добирает субвоксельный джиттер).
@@ -436,7 +459,8 @@ impl Renderer {
         if snapshot.planar.enabled
             && matches!(
                 snapshot.debug_view,
-                crate::debug_view::DebugView::Final | crate::debug_view::DebugView::PlanarReflection
+                crate::debug_view::DebugView::Final
+                    | crate::debug_view::DebugView::PlanarReflection
             )
         {
             let size = self.resources.planar_size;
@@ -467,26 +491,25 @@ impl Renderer {
                 .filter(|s| s.intensity > 0.0)
                 .map(|s| s.dir_to_light);
             let mirror_csm_store;
-            let mirror_csm: &[crate::csm::Cascade] = if snapshot.planar.shadows
-                && mirror_sun.is_some()
-            {
-                let sh = snapshot.shadows.validated();
-                let far_shadow = mcam.far.min(sh.max_distance.max(mcam.near + 1.0));
-                let splits = sh.split_distances_for(far_shadow);
-                let take = splits.len().min(crate::resources::PLANAR_SHADOW_CASCADES);
-                mirror_csm_store = crate::csm::fit_cascades(
-                    mcam_csm.inv_view_proj,
-                    mirror_sun.unwrap(),
-                    mcam_csm.near,
-                    mcam_csm.far,
-                    &splits[..take],
-                    sh.near_pad,
-                    crate::resources::PLANAR_SHADOW_TILE,
-                );
-                &mirror_csm_store
-            } else {
-                &[]
-            };
+            let mirror_csm: &[crate::csm::Cascade] =
+                if snapshot.planar.shadows && mirror_sun.is_some() {
+                    let sh = snapshot.shadows.validated();
+                    let far_shadow = mcam.far.min(sh.max_distance.max(mcam.near + 1.0));
+                    let splits = sh.split_distances_for(far_shadow);
+                    let take = splits.len().min(crate::resources::PLANAR_SHADOW_CASCADES);
+                    mirror_csm_store = crate::csm::fit_cascades(
+                        mcam_csm.inv_view_proj,
+                        mirror_sun.unwrap(),
+                        mcam_csm.near,
+                        mcam_csm.far,
+                        &splits[..take],
+                        sh.near_pad,
+                        crate::resources::PLANAR_SHADOW_TILE,
+                    );
+                    &mirror_csm_store
+                } else {
+                    &[]
+                };
             let mirror_uniform = super::frame_data::build_frame_uniform(
                 snapshot,
                 mirror_csm,
@@ -525,7 +548,11 @@ impl Renderer {
             params[17] = 1.0;
             params[18] = 1.0 / size.0 as f32;
             params[19] = 1.0 / size.1 as f32;
-            queue.write_buffer(&self.resources.planar_params_buffer, 0, frame_uniform_as_bytes(&params));
+            queue.write_buffer(
+                &self.resources.planar_params_buffer,
+                0,
+                frame_uniform_as_bytes(&params),
+            );
             // Мини-CSM зеркала: vp каскадов + CPU-списки инстансов (все
             // кастеры меша, кап SHADOW_LIST_CAP — как у cs_shadow_cull;
             // свой буфер, куллер зеркальный объём не обрабатывает).
@@ -593,6 +620,84 @@ impl Renderer {
                 frame_uniform_as_bytes(&[0.0f32; 24]),
             );
         }
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): rolling-слот
+        // кадра (бюджет — одна проба за кадр) и шесть uniform'ов граней
+        // (та же сборка, что у зеркала: mirror=Some гасит SSR/GI/туман/
+        // тени/AO — куб пробы pre-fog, солнце без теней). Параметры проб
+        // пишутся всегда (пустые слоты radius 0) — gi_apply/ssr_fallback
+        // читают буфер каждый кадр.
+        {
+            let probes = &snapshot.reflection_probes;
+            let active = snapshot.reflection_probes_enabled
+                && !probes.is_empty()
+                && snapshot.debug_view == crate::debug_view::DebugView::Final;
+            if active {
+                let n = probes.len().min(crate::snapshot::MAX_REFLECTION_PROBES);
+                let slot = (self.frame_index % n as u64) as usize;
+                self.resources.probe_capture_slot = slot as i32;
+                let probe = probes[slot];
+                let far = snapshot.camera.far.max(10.0);
+                for face in 0..6 {
+                    let cam = super::frame_data::probe_face_camera(probe.position, face, far);
+                    let u = super::frame_data::build_frame_uniform(
+                        snapshot,
+                        &[],
+                        num_lights,
+                        1.0,
+                        &cam.view_proj,
+                        &cam.inv_view_proj,
+                        &cam.view_proj,
+                        1.0,
+                        (
+                            crate::resources::PROBE_CUBE_SIZE,
+                            crate::resources::PROBE_CUBE_SIZE,
+                        ),
+                        (
+                            crate::resources::PROBE_CUBE_SIZE,
+                            crate::resources::PROBE_CUBE_SIZE,
+                        ),
+                        false,
+                        false,
+                        0,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        Some(&cam),
+                    );
+                    queue.write_buffer(
+                        &self.resources.probe_frame_buffers[face],
+                        0,
+                        frame_uniform_as_bytes(&u),
+                    );
+                }
+            } else {
+                self.resources.probe_capture_slot = -1;
+            }
+            let mut params = [0.0f32; crate::snapshot::MAX_REFLECTION_PROBES * 8];
+            if snapshot.reflection_probes_enabled {
+                for (i, p) in probes
+                    .iter()
+                    .take(crate::snapshot::MAX_REFLECTION_PROBES)
+                    .enumerate()
+                {
+                    params[i * 8] = p.position.x;
+                    params[i * 8 + 1] = p.position.y;
+                    params[i * 8 + 2] = p.position.z;
+                    params[i * 8 + 3] = p.radius.max(0.0);
+                    params[i * 8 + 4] = p.blend_distance.max(0.0);
+                    params[i * 8 + 5] = p.intensity;
+                }
+            }
+            queue.write_buffer(
+                &self.resources.probe_params_buffer,
+                0,
+                frame_uniform_as_bytes(&params),
+            );
+        }
         // Blue-noise тайл дизера теней (Э2): создался в new без заливки
         // (там нет queue) — первый prepare генерирует и заливает.
         if !self.resources.blue_noise_uploaded {
@@ -620,12 +725,7 @@ impl Renderer {
         queue.write_buffer(
             &self.resources.shadow_time_buffer,
             0,
-            frame_uniform_as_bytes(&[
-                snapshot.time_s,
-                (self.frame_index % 1024) as f32,
-                0.0,
-                0.0,
-            ]),
+            frame_uniform_as_bytes(&[snapshot.time_s, (self.frame_index % 1024) as f32, 0.0, 0.0]),
         );
 
         let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * LIGHT_UNIFORM_STRIDE_F32];
@@ -752,9 +852,7 @@ impl Renderer {
         // сброшенном ключе). Хорда вместо acos: монотонна, без тригонометрии.
         let cam_fwd = (-snapshot.camera.view.z_axis.truncate()).normalize();
         let cam_speed = match (self.prev_camera_pos, self.prev_camera_fwd) {
-            (Some(p), Some(f)) => {
-                (snapshot.camera.position - p).length() + (cam_fwd - f).length()
-            }
+            (Some(p), Some(f)) => (snapshot.camera.position - p).length() + (cam_fwd - f).length(),
             _ => 0.0,
         };
         // Дальность тома: froxel-сетка по Z — [near, fog_volume_far]
@@ -784,7 +882,11 @@ impl Renderer {
         fog_params[12..16].copy_from_slice(&[
             1.0 / hm_size[0],
             1.0 / hm_size[1],
-            if snapshot.fog_heightmap.is_some() { 1.0 } else { 0.0 },
+            if snapshot.fog_heightmap.is_some() {
+                1.0
+            } else {
+                0.0
+            },
             self.prev_cam_far.unwrap_or(snapshot.camera.far),
         ]);
         for (i, b) in snapshot.fog.bands.iter().take(band_count).enumerate() {
@@ -907,8 +1009,11 @@ impl Renderer {
                 }
                 queue.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&atlas));
             }
-            let mut meta =
-                vec![0.0f32; 4 + crate::probe::MAX_PROBE_TABLE_ENTRIES * crate::probe::PROBE_META_FLOATS];
+            let mut meta = vec![
+                0.0f32;
+                4 + crate::probe::MAX_PROBE_TABLE_ENTRIES
+                    * crate::probe::PROBE_META_FLOATS
+            ];
             meta[0] = probe_list.len() as f32;
             let mut sh_offset = 0usize;
             for (i, d) in probe_list.iter().enumerate() {
@@ -962,7 +1067,10 @@ impl Renderer {
                 lod,
                 forced,
                 occl_moved[i],
-                self.tess_plan.get(&instance.mesh).map(|e| e.inflate).unwrap_or(0.0),
+                self.tess_plan
+                    .get(&instance.mesh)
+                    .map(|e| e.inflate)
+                    .unwrap_or(0.0),
                 self.resources
                     .tess_state(instance.mesh)
                     .map(|st| st.stage2_active)

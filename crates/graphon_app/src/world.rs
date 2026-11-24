@@ -1589,6 +1589,14 @@ pub struct World {
     pub fog_enabled: bool,
     /// SSR (фаза 3).
     pub ssr_enabled: bool,
+    /// Темпоральный накопитель SSR (план «аналог HDRP», Этап 3).
+    pub ssr_temporal_enabled: bool,
+    /// Reflection-пробы (план «аналог HDRP», Этап 4): список в настройках
+    /// сцены (секция «Пробы отражений» узла «Мир»), realtime-захват
+    /// (rolling, одна проба за кадр) в слоты cube-array кэша.
+    pub reflection_probes: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
+    /// Reflection-пробы включены (тоггл панели «Конвейер»; дефолт ВЫКЛ).
+    pub reflection_probes_enabled: bool,
     /// Спекулярный IBL окружения (план отражений, Этап 1): префильтр
     /// кубмапы неба + BRDF LUT, бейк по хэшу параметров неба.
     pub env_spec_enabled: bool,
@@ -1750,10 +1758,7 @@ pub struct World {
     /// (сущность, переменная) → значение. Повторная запись того же значения
     /// пропускается — иначе каждый кадр зря инвалидировала бы раскладку.
     /// Чистится в rebuild_ui (стоп Play/правки дизайнера = свежая синхронизация).
-    pub ui_binding_cache: std::collections::HashMap<
-        (u64, String),
-        crate::behavior_graph::BgValue,
-    >,
+    pub ui_binding_cache: std::collections::HashMap<(u64, String), crate::behavior_graph::BgValue>,
     /// Маршрутизация ввода: Game — UI не получает; Ui — попадания
     /// поглощаются; GameAndUi — оба (Этап 1: поле ручное, сериализация
     /// и per-canvas режимы — с компонентом Canvas, Этап 3).

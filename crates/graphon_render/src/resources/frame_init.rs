@@ -1,23 +1,26 @@
 //! Конструирование FrameResources: new + create_layouts/shaders/pipelines/buffers (этап R2: механический вынос из resources.rs без изменения логики).
 use super::*;
-mod pipelines_shadow;
-mod pipelines_geometry;
 mod pipelines_editor;
+mod pipelines_geometry;
 mod pipelines_light;
 mod pipelines_post;
+mod pipelines_shadow;
 mod pipelines_trace;
 use pipelines_shadow::ShadowPipelines;
 // pub(crate): пересоздание gbuffer-семейства при смене режима нормалей
 // (ensure_gbuffer_normals_mode в ensure.rs).
-pub(crate) use pipelines_geometry::GeometryPipelines;
+use crate::shader_graph::{SgSmpFilter, SgSmpWrap, SG_PRESETS};
 use pipelines_editor::EditorPipelines;
+pub(crate) use pipelines_geometry::GeometryPipelines;
 use pipelines_light::LightPipelines;
 use pipelines_post::PostPipelines;
 use pipelines_trace::TracePipelines;
-use crate::shader_graph::{SG_PRESETS, SgSmpFilter, SgSmpWrap};
 
 /// Общий pipeline-лейаут всех пайплайнов кадра (без immediate-блока).
-pub(crate) fn pipeline_layout(device: &Device, layouts: &[Option<&BindGroupLayout>]) -> wgpu::PipelineLayout {
+pub(crate) fn pipeline_layout(
+    device: &Device,
+    layouts: &[Option<&BindGroupLayout>],
+) -> wgpu::PipelineLayout {
     device.create_pipeline_layout(&PipelineLayoutDescriptor {
         label: Some("pipeline layout"),
         bind_group_layouts: layouts,
@@ -210,8 +213,8 @@ impl FrameResources {
             dimension: Some(TextureViewDimension::Cube),
             ..Default::default()
         });
-        let env_spec_mip_views: [TextureView; ENV_SPEC_MIPS as usize] = std::array::from_fn(
-            |mip| {
+        let env_spec_mip_views: [TextureView; ENV_SPEC_MIPS as usize] =
+            std::array::from_fn(|mip| {
                 env_spec_tex.create_view(&TextureViewDescriptor {
                     label: Some("env spec mip"),
                     dimension: Some(TextureViewDimension::D2Array),
@@ -221,8 +224,7 @@ impl FrameResources {
                     array_layer_count: Some(6),
                     ..Default::default()
                 })
-            },
-        );
+            });
         let brdf_lut_tex = device.create_texture(&TextureDescriptor {
             label: Some("env spec brdf lut"),
             size: Extent3d {
@@ -241,7 +243,8 @@ impl FrameResources {
         });
         let brdf_lut_view = brdf_lut_tex.create_view(&TextureViewDescriptor::default());
         let shaders = Self::create_shaders(device);
-        let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
+        let pipelines =
+            Self::create_pipelines(device, &layouts, &shaders, target_format, normals_mode);
         let buffers = Self::create_buffers(device, &layouts, size, &blue_noise_view);
         // Planar reflections (Этап 5): зеркальный кадр. Размер — доля
         // внутреннего кадра (Э2 плана снятия ограничений; смена доли/ресайз
@@ -313,10 +316,13 @@ impl FrameResources {
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let planar_white_view =
-            planar_white_tex.create_view(&TextureViewDescriptor::default());
+        let planar_white_view = planar_white_tex.create_view(&TextureViewDescriptor::default());
 
         let planar_params_buffer = uniform_buffer(device, "planar params", PLANAR_PARAMS_SIZE);
+        // Параметры темпорального накопителя SSR (Этап 3 плана «аналог
+        // HDRP»): copy-режим (сброс/выкл), базовый α, speed rejection.
+        // Пишется prepare'ем каждый кадр (как planar params).
+        let ssr_acc_params = uniform_buffer(device, "ssr accumulate params", 16);
         // Обнулённые PlanarParams (enabled=0): «зеркально-безопасная»
         // geometry_sg-группа биндит их в b4 вместо боевых параметров —
         // SG-объект с нодой PlanarReflection, нарисованный В зеркало, видит
@@ -324,6 +330,168 @@ impl FrameResources {
         // Свежий wgpu-буфер нулевой — записи не требуется.
         let planar_zero_params_buffer =
             uniform_buffer(device, "planar zero params", PLANAR_PARAMS_SIZE);
+        // ─── Reflection-пробы (Этап 4 плана «аналог HDRP») ───
+        // Кэш кубмап: фиксированный размер (PROBE_CUBE_SIZE, мипы
+        // PROBE_CUBE_MIPS — паритет env_spec), слои под
+        // MAX_REFLECTION_PROBES проб. mip0 грани пишется пассом захвата
+        // (RENDER_ATTACHMENT), мипы 1.. — конволюцией (STORAGE_BINDING),
+        // целиком массив сэмплит gi_apply (TEXTURE_BINDING).
+        let probe_cube_tex = device.create_texture(&TextureDescriptor {
+            label: Some("probe cube array"),
+            size: Extent3d {
+                width: PROBE_CUBE_SIZE,
+                height: PROBE_CUBE_SIZE,
+                depth_or_array_layers: 6 * crate::snapshot::MAX_REFLECTION_PROBES as u32,
+            },
+            mip_level_count: PROBE_CUBE_MIPS,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::STORAGE_BINDING
+                | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let probe_cube_view = probe_cube_tex.create_view(&TextureViewDescriptor {
+            label: Some("probe cube array view"),
+            dimension: Some(TextureViewDimension::CubeArray),
+            ..Default::default()
+        });
+        // Общая глубина захвата: грани рисуются по очереди (свой clear на
+        // грань) — одного depth-таргета достаточно.
+        let probe_depth_tex = device.create_texture(&TextureDescriptor {
+            label: Some("probe depth"),
+            size: Extent3d {
+                width: PROBE_CUBE_SIZE,
+                height: PROBE_CUBE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: gbuffer_spec::DEPTH_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let probe_depth = probe_depth_tex.create_view(&TextureViewDescriptor::default());
+        // Временный таргет грани: жёсткая правая куб-камера пишет сюда,
+        // flip-x блит переносит в грань cube-array (рамка грани WebGPU
+        // левосторонняя — см. probe_face_blit.wgsl).
+        let probe_tmp_tex = device.create_texture(&TextureDescriptor {
+            label: Some("probe capture tmp"),
+            size: Extent3d {
+                width: PROBE_CUBE_SIZE,
+                height: PROBE_CUBE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let probe_tmp_view = probe_tmp_tex.create_view(&TextureViewDescriptor::default());
+        // Вью грани (attachment захвата): слот × 6 + грань, single-mip.
+        let mut probe_face_views: Vec<TextureView> =
+            Vec::with_capacity(crate::snapshot::MAX_REFLECTION_PROBES * 6);
+        for slot in 0..crate::snapshot::MAX_REFLECTION_PROBES {
+            for face in 0..6u32 {
+                probe_face_views.push(probe_cube_tex.create_view(&TextureViewDescriptor {
+                    label: Some("probe face"),
+                    dimension: Some(TextureViewDimension::D2),
+                    base_mip_level: 0,
+                    mip_level_count: Some(1),
+                    base_array_layer: (slot as u32) * 6 + face,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                }));
+            }
+        }
+        // Sampled-источник конволюции: mip0 слоя (disjoint с storage-мипами
+        // назначения — чтение и запись одной текстуры без overlap
+        // подресурсов валидатором разрешены).
+        let mut probe_prefilter_src: Vec<TextureView> =
+            Vec::with_capacity(crate::snapshot::MAX_REFLECTION_PROBES);
+        for slot in 0..crate::snapshot::MAX_REFLECTION_PROBES {
+            probe_prefilter_src.push(probe_cube_tex.create_view(&TextureViewDescriptor {
+                label: Some("probe prefilter src"),
+                dimension: Some(TextureViewDimension::Cube),
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: (slot as u32) * 6,
+                array_layer_count: Some(6),
+                ..Default::default()
+            }));
+        }
+        // Storage-назначения: мипы 1..PROBE_CUBE_MIPS слоя.
+        let mut probe_prefilter_dst: Vec<TextureView> = Vec::with_capacity(
+            crate::snapshot::MAX_REFLECTION_PROBES * (PROBE_CUBE_MIPS as usize - 1),
+        );
+        for slot in 0..crate::snapshot::MAX_REFLECTION_PROBES {
+            for mip in 1..PROBE_CUBE_MIPS {
+                probe_prefilter_dst.push(probe_cube_tex.create_view(&TextureViewDescriptor {
+                    label: Some("probe prefilter dst"),
+                    dimension: Some(TextureViewDimension::D2Array),
+                    base_mip_level: mip,
+                    mip_level_count: Some(1),
+                    base_array_layer: (slot as u32) * 6,
+                    array_layer_count: Some(6),
+                    ..Default::default()
+                }));
+            }
+        }
+        let probe_capture_slot = -1i32;
+        // Параметры активных проб (16 × 2 vec4: pos+radius, blend+intensity)
+        // — читают gi_apply (вес/сэмпл) и ssr_fallback (гейт фолбэка);
+        // пишет prepare каждый кадр, пустые слоты — radius 0. Создаётся
+        // вместе с текстурами: gi_apply-группы (сборка ниже) биндят буфер.
+        let probe_params_buffer = uniform_buffer(
+            device,
+            "probe params",
+            crate::snapshot::MAX_REFLECTION_PROBES as u64 * 32,
+        );
+        // Пайплайн конволюции; группы собираются ниже (нужен linear_sampler
+        // из FrameGroups — раньше в зоне видимости его нет).
+        let probe_prefilter_pipeline_layout =
+            pipeline_layout(device, &[Some(&layouts.bgl_probe_prefilter)]);
+        let probe_prefilter_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("probe prefilter"),
+            layout: Some(&probe_prefilter_pipeline_layout),
+            module: &shaders.probe_prefilter_shader,
+            entry_point: Some("cs_probe_prefilter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        // Flip-блит грани: [frame, blit] — как у planar-копии, шейдер свой
+        // (зеркало по x). Формат выхода RGBA16F (грань cube-array).
+        let probe_blit_pipeline_layout =
+            pipeline_layout(device, &[Some(&layouts.bgl_frame), Some(&layouts.bgl_blit)]);
+        let probe_blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("probe face blit"),
+            layout: Some(&probe_blit_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shaders.probe_face_blit_shader,
+                entry_point: Some("vs_fullscreen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shaders.probe_face_blit_shader,
+                entry_point: Some("fs_probe_face_blit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         // Тени солнца в зеркале (Э4 плана снятия ограничений): свой
         // depth-атлас (2 каскада по 1024² — верхний ряд общей 2×2-сетки
         // марша) + vp-буфер каскадов + свои sel/list/args под CPU-списки
@@ -388,9 +556,12 @@ impl FrameResources {
             &planar_params_buffer,
             &planar_zero_params_buffer,
             &planar_reflect_view,
+            &ssr_acc_params,
             &planar_shadow_atlas_view,
             &fog_noise_view,
             &fog_heightmap_view,
+            &probe_cube_view,
+            &probe_params_buffer,
         );
 
         // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
@@ -436,6 +607,7 @@ impl FrameResources {
             bgl_fog_scatter,
             bgl_fog_apply,
             bgl_ssr,
+            bgl_ssr_acc,
             bgl_cas,
             bgl_dlaa,
             bgl_smaa_weights,
@@ -448,6 +620,7 @@ impl FrameResources {
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
+            bgl_probe_prefilter,
             bgl_pt,
             bgl_pt_filter,
             bgl_pt_post,
@@ -516,6 +689,7 @@ impl FrameResources {
             decal_pipeline,
             fog_apply_pipeline,
             ssr_pipeline,
+            ssr_acc_pipeline,
             cas_pipeline,
             shadow_blur_pipeline_h,
             shadow_blur_pipeline_v,
@@ -618,10 +792,33 @@ impl FrameResources {
             probe_sh_buffer,
             tess_params_buffer,
         } = buffers;
+        // Reflection-пробы (Этап 4 плана «аналог HDRP»): шесть кадровых
+        // uniform'ов граней захвата и их группы (тот же набор, что у
+        // frame_group, с буфером грани в b0; пересборка при росте
+        // библиотеки текстур — рядом с frame_group в ensure_textures).
+        let probe_frame_buffers: Vec<Buffer> = (0..6)
+            .map(|_| uniform_buffer(device, "probe frame uniform", FRAME_UNIFORM_SIZE))
+            .collect();
+        let probe_frame_groups: Vec<BindGroup> = probe_frame_buffers
+            .iter()
+            .map(|buf| {
+                Self::build_frame_group(
+                    device,
+                    &bgl_frame,
+                    buf,
+                    &lights_buffer,
+                    &cluster_buffer,
+                    &material_tex_view,
+                    &material_sampler,
+                    &post_params_buffer,
+                    &material_data_tex_view,
+                    &material_sampler_clamp,
+                )
+            })
+            .collect();
         // Вспышка поверхности: uniform (модель+цвет) с постоянной группой;
         // вершины льются в surface_flash_vertex_buffer из render().
-        let surface_flash_uniform_buffer =
-            uniform_buffer(device, "surface flash uniform", 80);
+        let surface_flash_uniform_buffer = uniform_buffer(device, "surface flash uniform", 80);
         let surface_flash_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("surface flash"),
             layout: &bgl_surface_flash,
@@ -700,6 +897,17 @@ impl FrameResources {
             &rt.overlay,
             &rt.ui_overlay,
         );
+        // Группа flip-блита грани проб: тот же bgl_blit (b0/b1 — свой
+        // временный таргет и сэмплер; оверлеи биндятся формально, как у
+        // planar-копии), таргет блита меняется per face — вью вне группы.
+        let probe_blit_group = Self::build_planar_copy_group(
+            device,
+            &bgl_blit,
+            &probe_tmp_view,
+            &linear_sampler,
+            &rt.overlay,
+            &rt.ui_overlay,
+        );
         let planar_glass_group = Self::build_planar_glass_group(
             device,
             &bgl_glass,
@@ -711,6 +919,37 @@ impl FrameResources {
             &planar_zero_params_buffer,
             &planar_white_view,
         );
+        // Световой набор захвата проб: как зеркальный (белая 1×1 вместо
+        // экранных буферов), но с МАИН-атласом солнца (своего мини-CSM у
+        // проб нет — солнце в пробе без теней, гейт зеркального uniform);
+        // пересборка рядом с planar_fwd_group (смена атласа теней).
+        let probe_fwd_group = Self::build_planar_fwd_group(
+            device,
+            &bgl_forward_light,
+            &linear_sampler,
+            &comparison_sampler,
+            &planar_white_view,
+            &point_shadow_atlas_view,
+            &shadow_atlas_view,
+            &probe_meta_buffer,
+            &probe_sh_buffer,
+            &env_spec_view,
+            &brdf_lut_view,
+            "probe fwd light group",
+        );
+        // Группы конволюции по слотам (вью фиксированы — собираются разом).
+        let probe_prefilter_groups: Vec<BindGroup> = (0..crate::snapshot::MAX_REFLECTION_PROBES)
+            .map(|slot| {
+                let base = slot * (PROBE_CUBE_MIPS as usize - 1);
+                Self::build_probe_prefilter_group(
+                    device,
+                    &bgl_probe_prefilter,
+                    &probe_prefilter_src[slot],
+                    &linear_sampler,
+                    &probe_prefilter_dst[base..base + (PROBE_CUBE_MIPS as usize - 1)],
+                )
+            })
+            .collect();
 
         // Группа бейка спекулярного IBL: источник — 1×1 плейсхолдер неба;
         // первый prepare пересоберёт её через ensure_sky_env (тот же вью,
@@ -765,6 +1004,7 @@ impl FrameResources {
             bgl_fog_scatter,
             bgl_fog_apply,
             bgl_ssr,
+            bgl_ssr_acc,
             bgl_gi_trace,
             bgl_gi_apply,
             bgl_cas,
@@ -853,6 +1093,7 @@ impl FrameResources {
             fog_scatter_pipeline,
             fog_apply_pipeline,
             ssr_pipeline,
+            ssr_acc_pipeline,
             gi_trace_pipeline,
             gi_apply_pipeline,
             cas_pipeline,
@@ -997,6 +1238,24 @@ impl FrameResources {
             planar_fwd_group,
             planar_params_buffer,
             planar_zero_params_buffer,
+            ssr_acc_params,
+            probe_cube_tex,
+            probe_cube_view,
+            probe_depth,
+            probe_tmp_tex,
+            probe_tmp_view,
+            probe_blit_pipeline,
+            probe_blit_group,
+            probe_face_views,
+            probe_prefilter_src,
+            probe_prefilter_dst,
+            probe_prefilter_groups,
+            probe_prefilter_pipeline,
+            probe_params_buffer,
+            probe_frame_buffers,
+            probe_frame_groups,
+            probe_fwd_group,
+            probe_capture_slot,
             textures_uploaded: 0,
             texture_gens: Vec::new(),
             material_data_tex,
@@ -1268,6 +1527,17 @@ impl FrameResources {
             entries: &bgl_ssr_entries(),
         });
 
+        let bgl_ssr_acc = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl ssr accumulate"),
+            entries: &bgl_ssr_acc_entries(),
+        });
+
+        // Конволюция reflection-проб (Этап 4 плана «аналог HDRP»).
+        let bgl_probe_prefilter = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl probe prefilter"),
+            entries: &bgl_probe_prefilter_entries(),
+        });
+
         let bgl_cas = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl cas"),
             entries: &bgl_cas_entries(),
@@ -1448,6 +1718,7 @@ impl FrameResources {
             bgl_fog_scatter,
             bgl_fog_apply,
             bgl_ssr,
+            bgl_ssr_acc,
             bgl_cas,
             bgl_dlaa,
             bgl_smaa_weights,
@@ -1460,6 +1731,7 @@ impl FrameResources {
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
+            bgl_probe_prefilter,
             bgl_pt,
             bgl_pt_filter,
             bgl_pt_post,
@@ -1551,10 +1823,37 @@ impl FrameResources {
             "fog_apply.wgsl",
             include_str!("../../../../shaders/fog_apply.wgsl"),
         );
-        let ssr_shader = shader(
+        // A/B-флаги плана «аналог HDRP» (Этап 1 — Hi-Z, Этап 2 — VNDF):
+        // подмена констант шейдера на уровне пайплайна. Значение по
+        // умолчанию — новый путь; =0 — прежняя форма (паритет картинки).
+        let mut ssr_src = include_str!("../../../../shaders/ssr.wgsl").to_string();
+        if std::env::var("GRAPHON_SSR_HIZ").as_deref() == Ok("0") {
+            ssr_src = ssr_src.replace(
+                "const SSR_HIZ: bool = true;",
+                "const SSR_HIZ: bool = false;",
+            );
+        }
+        if std::env::var("GRAPHON_SSR_VNDF").as_deref() == Ok("0") {
+            ssr_src = ssr_src.replace(
+                "const SSR_VNDF: bool = true;",
+                "const SSR_VNDF: bool = false;",
+            );
+        }
+        let ssr_shader = shader(device, "ssr.wgsl", &ssr_src);
+        let ssr_acc_shader = shader(
             device,
-            "ssr.wgsl",
-            include_str!("../../../../shaders/ssr.wgsl"),
+            "ssr_accumulate.wgsl",
+            include_str!("../../../../shaders/ssr_accumulate.wgsl"),
+        );
+        let probe_prefilter_shader = shader(
+            device,
+            "probe_prefilter.wgsl",
+            include_str!("../../../../shaders/probe_prefilter.wgsl"),
+        );
+        let probe_face_blit_shader = shader(
+            device,
+            "probe_face_blit.wgsl",
+            include_str!("../../../../shaders/probe_face_blit.wgsl"),
         );
         let cas_shader = shader(
             device,
@@ -1716,6 +2015,9 @@ impl FrameResources {
             sao_shader,
             ssr_fallback_shader,
             ssr_shader,
+            ssr_acc_shader,
+            probe_prefilter_shader,
+            probe_face_blit_shader,
             taa_shader,
             surface_flash_shader,
             tessellate_shader,
@@ -1724,7 +2026,7 @@ impl FrameResources {
 
     /// Пайплайны кадра: связывают лейауты с шейдерами; форматы таргетов —
     /// из gbuffer_spec/RenderTargets, расхождение ловит валидатор wgpu.
-        /// Пайплайны кадра: связывают лейауты с шейдерами; форматы таргетов —
+    /// Пайплайны кадра: связывают лейауты с шейдерами; форматы таргетов —
     /// из gbuffer_spec/RenderTargets, расхождение ловит валидатор wgpu.
     /// Создание сгруппировано по доменам в [`pipelines_*`] (этап R12);
     /// здесь — только сборка [`FramePipelines`].
@@ -1826,7 +2128,8 @@ impl FrameResources {
             shadow_sg_default_pipeline: shadow.shadow_sg_default_pipeline,
             shadow_sg_default_skinned_pipeline: shadow.shadow_sg_default_skinned_pipeline,
             shadow_sg_default_point_pipeline: shadow.shadow_sg_default_point_pipeline,
-            shadow_sg_default_point_skinned_pipeline: shadow.shadow_sg_default_point_skinned_pipeline,
+            shadow_sg_default_point_skinned_pipeline: shadow
+                .shadow_sg_default_point_skinned_pipeline,
             gbuffer_pipeline: geometry.gbuffer_pipeline,
             gbuffer_skinned_pipeline: geometry.gbuffer_skinned_pipeline,
             prepass_pipeline: geometry.prepass_pipeline,
@@ -1873,6 +2176,7 @@ impl FrameResources {
             decal_pipeline: geometry.decal_pipeline,
             fog_apply_pipeline: light.fog_apply_pipeline,
             ssr_pipeline: trace.ssr_pipeline,
+            ssr_acc_pipeline: trace.ssr_acc_pipeline,
             cas_pipeline: post.cas_pipeline,
             shadow_blur_pipeline_h: shadow.shadow_blur_pipeline_h,
             shadow_blur_pipeline_v: shadow.shadow_blur_pipeline_v,
@@ -2235,8 +2539,7 @@ impl FrameResources {
                 .expect("params map");
             for (slot, step) in steps.iter().enumerate() {
                 let off = slot * UNIFORM_SLOT_BYTES as usize;
-                p.slice(off..off + 4)
-                    .copy_from_slice(&step.to_ne_bytes());
+                p.slice(off..off + 4).copy_from_slice(&step.to_ne_bytes());
             }
         }
         pt_filter_params.unmap();
@@ -2656,5 +2959,4 @@ impl FrameResources {
             decal_storage,
         }
     }
-
 }

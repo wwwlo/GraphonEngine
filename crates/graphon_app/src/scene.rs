@@ -101,6 +101,7 @@ impl SceneData {
             navmesh_rel: None,
             ui_doc: None,
             probe_volumes: Vec::new(),
+            reflection_probes: Vec::new(),
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),
@@ -162,6 +163,59 @@ pub(crate) mod tests {
         );
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.custom_params.surface.is_empty());
+    }
+
+    /// Reflection-пробы (Этап 4 плана «аналог HDRP»): список пишется в
+    /// settings, round-trip бит-в-бит; дефолтные поля (radius/blend/
+    /// intensity) ключей не создают; пустой список не пишется — старые
+    /// .ges без секции грузятся без проб.
+    #[test]
+    fn reflection_probes_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        scene.reflection_probes = vec![
+            crate::scene::SceneReflectionProbe {
+                pos: [1.0, 2.0, 3.0],
+                radius: 25.0,
+                blend_distance: 4.0,
+                intensity: 1.5,
+            },
+            // Полностью дефолтная кроме позиции — компактная запись.
+            crate::scene::SceneReflectionProbe {
+                pos: [-2.0, 1.0, 0.0],
+                ..crate::scene::SceneReflectionProbe {
+                    pos: [0.0; 3],
+                    radius: crate::scene::default_reflection_probe_radius(),
+                    blend_distance: crate::scene::default_reflection_probe_blend(),
+                    intensity: 1.0,
+                }
+            },
+        ];
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(
+            text.contains("reflection_probes:"),
+            "секция записана: {text}"
+        );
+        assert!(text.contains("radius: 25"), "не-дефолт записан: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.reflection_probes, scene.reflection_probes, "бит-в-бит");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+
+        // Пустой список — секции нет; старый файл читается пустым.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(
+            !plain.contains("reflection_probes:"),
+            "пустой список не пишется"
+        );
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.reflection_probes.is_empty());
+        // Явная пустая секция из будущей версии — тоже пусто.
+        let legacy = plain.replace("settings:", "settings:\n  reflection_probes: []");
+        let legacy_back = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
+        assert!(legacy_back.reflection_probes.is_empty());
     }
 
     /// Аудио-микшер: шина эмиттера пишется в .GES полем `bus`, round-trip
@@ -3806,8 +3860,7 @@ mod ui_doc_tests {
             "биндинги вернулись из .ges"
         );
         assert_eq!(
-            back.objects[0].canvas.as_ref().unwrap().bindings[0]
-                .var,
+            back.objects[0].canvas.as_ref().unwrap().bindings[0].var,
             "hp"
         );
         let group = back.groups.iter().find(|g| g.id == 991).expect("пустышка");
@@ -3836,16 +3889,13 @@ mod ui_doc_tests {
     }
 
     /// world + не-дефолтный размер round-trip'ятся, старый файл без полей
-/// settings.ui_lang (Этап 4.8): дефолт "ru" не пишется, не-дефолт
+    /// settings.ui_lang (Этап 4.8): дефолт "ru" не пишется, не-дефолт
     /// round-trip'ится; чтение старого .ges без поля даёт "ru".
     #[test]
     fn ui_lang_round_trip() {
         let mut scene = tests::scene_with_camera();
         assert!(
-            !scene
-                .to_ges_string(None)
-                .unwrap()
-                .contains("ui_lang:"),
+            !scene.to_ges_string(None).unwrap().contains("ui_lang:"),
             "дефолт ru не пишется"
         );
         scene.ui_lang = "en".to_string();
@@ -3858,8 +3908,10 @@ mod ui_doc_tests {
             .lines()
             .filter(|l| !l.trim_start().starts_with("ui_lang:"))
             .collect::<Vec<_>>()
-            .join("
-");
+            .join(
+                "
+",
+            );
         let old = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
         assert_eq!(old.ui_lang, "ru");
     }

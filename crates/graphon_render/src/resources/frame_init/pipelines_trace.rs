@@ -7,6 +7,7 @@ pub(crate) struct TracePipelines {
     pub(crate) depth_pyramid_seed_pipeline: ComputePipeline,
     pub(crate) depth_pyramid_down_pipeline: ComputePipeline,
     pub(crate) ssr_pipeline: RenderPipeline,
+    pub(crate) ssr_acc_pipeline: RenderPipeline,
     pub(crate) ssr_compact_pipeline: ComputePipeline,
     pub(crate) ssr_zero_pipeline: ComputePipeline,
     pub(crate) ssr_fallback_pipeline: ComputePipeline,
@@ -28,6 +29,7 @@ impl TracePipelines {
             bgl_depth_pyramid_seed,
             bgl_depth_pyramid_down,
             bgl_ssr,
+            bgl_ssr_acc,
             bgl_ssr_fallback,
             bgl_pt,
             bgl_pt_filter,
@@ -40,6 +42,7 @@ impl TracePipelines {
             pt_shader,
             ssr_fallback_shader,
             ssr_shader,
+            ssr_acc_shader,
             ..
         } = shaders.clone();
 
@@ -95,6 +98,41 @@ impl TracePipelines {
                         format: TextureFormat::R8Unorm,
                         blend: None,
                         write_mask: ColorWrites::RED,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
+        // reflect + light_buffer + история дельты → два таргета формата
+        // цепочки света: location 0 — дельта (история ssr_delta),
+        // location 1 — композит scene + дельта (ssr_hist, потребители).
+        let ssr_acc_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("ssr accumulate"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_ssr_acc)],
+            )),
+            vertex: fullscreen_vertex_state(&ssr_acc_shader),
+            fragment: Some(FragmentState {
+                module: &ssr_acc_shader,
+                entry_point: Some("fs_ssr_accumulate"),
+                targets: &[
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::light_buffer_format(),
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::light_buffer_format(),
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
                     }),
                 ],
                 compilation_options: Default::default(),
@@ -231,6 +269,7 @@ impl TracePipelines {
             depth_pyramid_seed_pipeline,
             depth_pyramid_down_pipeline,
             ssr_pipeline,
+            ssr_acc_pipeline,
             ssr_compact_pipeline,
             ssr_zero_pipeline,
             ssr_fallback_pipeline,

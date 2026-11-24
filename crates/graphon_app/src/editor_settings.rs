@@ -305,8 +305,8 @@ impl Default for UiPrefs {
     }
 }
 
-    /// Вьюпорт (этап 27): сетка (шаг = он же шаг Ctrl-привязки), значки
-    /// сущностей, фрустумы камер и оси гизмо (Local/World).
+/// Вьюпорт (этап 27): сетка (шаг = он же шаг Ctrl-привязки), значки
+/// сущностей, фрустумы камер и оси гизмо (Local/World).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ViewportPrefs {
     #[serde(default = "default_true")]
@@ -384,6 +384,12 @@ pub struct RenderPrefs {
     pub glass_enabled: bool,
     #[serde(default = "default_true")]
     pub ssr_enabled: bool,
+    #[serde(default = "default_true")]
+    pub ssr_temporal_enabled: bool,
+    /// Reflection-пробы (Этап 4 плана «аналог HDRP»; дефолт ВЫКЛ —
+    /// сцены без проб бит-в-бит прежние).
+    #[serde(default)]
+    pub reflection_probes_enabled: bool,
     #[serde(default = "default_true")]
     pub env_spec_enabled: bool,
     #[serde(default)]
@@ -536,6 +542,8 @@ impl Default for RenderPrefs {
             shadows_enabled: true,
             glass_enabled: true,
             ssr_enabled: true,
+            ssr_temporal_enabled: true,
+            reflection_probes_enabled: false,
             env_spec_enabled: true,
             planar_reflections_enabled: false,
             planar_plane_y: 0.0,
@@ -775,7 +783,10 @@ impl EditorSettings {
 
     /// Переключить ноду в избранных палитры шейдер-графа. true — теперь в
     /// избранном.
-    pub fn toggle_node_favorite(&mut self, kind: &graphon_render::shader_graph::SgNodeKind) -> bool {
+    pub fn toggle_node_favorite(
+        &mut self,
+        kind: &graphon_render::shader_graph::SgNodeKind,
+    ) -> bool {
         match self.favorite_nodes.iter().position(|k| k == kind) {
             Some(i) => {
                 self.favorite_nodes.remove(i);
@@ -921,9 +932,8 @@ mod tests {
         // Default::default — то же самое (load() падает на него при битом файле).
         assert_eq!(EditorSettings::default().editor_cam, s.editor_cam);
 
-        let s: EditorSettings =
-            serde_yaml_ng::from_str("{ editor_cam: { speed: 12.0 } }")
-                .expect("частичная секция камеры");
+        let s: EditorSettings = serde_yaml_ng::from_str("{ editor_cam: { speed: 12.0 } }")
+            .expect("частичная секция камеры");
         assert_eq!(s.editor_cam.speed, 12.0);
         assert_eq!(
             s.editor_cam.mouse_sens, DEFAULT_EDITOR_MOUSE_SENS,
@@ -936,10 +946,9 @@ mod tests {
         assert_eq!(back.editor_cam, s.editor_cam, "round-trip");
 
         // Клип-плоскости из файла — round-trip держит их бит-в-бит.
-        let s: EditorSettings = serde_yaml_ng::from_str(
-            "{ editor_cam: { near: 0.5, far: 1200.0 } }",
-        )
-        .expect("клип-плоскости камеры");
+        let s: EditorSettings =
+            serde_yaml_ng::from_str("{ editor_cam: { near: 0.5, far: 1200.0 } }")
+                .expect("клип-плоскости камеры");
         assert_eq!((s.editor_cam.near, s.editor_cam.far), (0.5, 1200.0));
         let text = serde_yaml_ng::to_string(&s).unwrap();
         let back: EditorSettings = serde_yaml_ng::from_str(&text).unwrap();
@@ -982,7 +991,10 @@ mod tests {
             "режим нормалей GBuffer1 — дефолт RG16 float oct (переключён 11-18)"
         );
         assert!(prefs.dlaa_enabled, "DLAA — нога связки по умолчанию вкл");
-        assert!(!prefs.smaa_enabled, "SMAA — отдельный морфологический AA, по умолчанию выкл");
+        assert!(
+            !prefs.smaa_enabled,
+            "SMAA — отдельный морфологический AA, по умолчанию выкл"
+        );
         assert!(prefs.taa_enabled, "TAA — нога связки по умолчанию вкл");
         // Default::default — то же самое (load() падает на него при битом файле).
         assert_eq!(RenderPrefs::default(), prefs);
@@ -1192,10 +1204,7 @@ mod tests {
                 && !loaded.ui.behavior_editor_docked,
             "плавающие окна по умолчанию не прикреплены"
         );
-        assert!(
-            !loaded.ui.console_open,
-            "консоль закрыта по умолчанию"
-        );
+        assert!(!loaded.ui.console_open, "консоль закрыта по умолчанию");
         assert!(loaded.viewport.show_grid);
         assert!(
             loaded.viewport.show_camera_frustums,
@@ -1268,8 +1277,14 @@ mod tests {
         use graphon_render::shader_graph::SgNodeKind;
         let mut s = EditorSettings::default();
         assert!(!s.is_node_favorite(&SgNodeKind::Multiply));
-        assert!(s.toggle_node_favorite(&SgNodeKind::Multiply), "первый toggle — в избранном");
-        assert!(!s.toggle_node_favorite(&SgNodeKind::Multiply), "второй — сняли");
+        assert!(
+            s.toggle_node_favorite(&SgNodeKind::Multiply),
+            "первый toggle — в избранном"
+        );
+        assert!(
+            !s.toggle_node_favorite(&SgNodeKind::Multiply),
+            "второй — сняли"
+        );
         assert!(s.favorite_nodes.is_empty());
 
         s.toggle_node_favorite(&SgNodeKind::Multiply);

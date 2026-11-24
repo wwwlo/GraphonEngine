@@ -38,6 +38,8 @@ mod pt_scene_tests {
             free_light: None,
             free_compute: Vec::new(),
             custom_params: Default::default(),
+            reflection_probes: Vec::new(),
+            reflection_probes_enabled: false,
             meshes,
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             textures_data: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
@@ -86,6 +88,7 @@ mod pt_scene_tests {
             taa_enabled: true,
             fog_enabled: false,
             ssr_enabled: true,
+            ssr_temporal_enabled: true,
             env_spec_enabled: true,
             planar: Default::default(),
             cas_enabled: true,
@@ -518,7 +521,10 @@ mod pt_scene_tests {
         // Тот же снапшот — тот же ключ (иначе накопление не сходилось бы).
         let j = snap_with_cube(Mat4::IDENTITY);
         let k = snap_with_cube(Mat4::IDENTITY);
-        assert_eq!(super::super::gi_scene_key(&j), super::super::gi_scene_key(&k));
+        assert_eq!(
+            super::super::gi_scene_key(&j),
+            super::super::gi_scene_key(&k)
+        );
     }
 
     /// Кластеры света (38b): индексированные списки — счётчик + индексы
@@ -550,7 +556,8 @@ mod pt_scene_tests {
             light(Vec3::new(0.0, 0.0, -10.5), 1.0),
             light(Vec3::new(0.0, 0.0, -200.0), 1.0),
         ];
-        let clusters = super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let clusters =
+            super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
         let cell = |clusters: &[u32], s: u32, x: u32, y: u32| -> (u32, Vec<u32>) {
             let base = ((s * 16 + y) * 16 + x) as usize * CLUSTER_STRIDE as usize;
             let count = clusters[base];
@@ -584,16 +591,21 @@ mod pt_scene_tests {
             light(Vec3::new(0.0, 0.0, 5.0), 6.0),
             light(Vec3::new(0.0, 0.0, 5.0), 2.0),
         ];
-        let clusters = super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let clusters =
+            super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
         let (count, list) = cell(&clusters, 0, 8, 8);
         assert_eq!(count, 1, "огонь за спиной досвечивает в кадр: {list:?}");
-        assert_eq!(list[0], 0, "остался только дальнобойный (индекс 0): {list:?}");
+        assert_eq!(
+            list[0], 0,
+            "остался только дальнобойный (индекс 0): {list:?}"
+        );
         // Переполнение: 17 огней в одной точке — счётчик капится 16,
         // раскладка не ломается (все записи в границах stride).
         snap.lights = (0..17)
             .map(|i| light(Vec3::new(0.0, 0.0, -10.0 - i as f32 * 0.001), 0.1))
             .collect();
-        let clusters = super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let clusters =
+            super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
         let (count, list) = cell(&clusters, 1, 8, 8);
         assert_eq!(
             count, CLUSTER_LIST_CAP,
@@ -774,7 +786,10 @@ mod pt_scene_tests {
         // Смещение gtao: gi_accum (204) + shadow_params (208) → 212.
         let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4;
         let on = uniform_of(&mut snap);
-        assert_eq!((on[idx], on[idx + 1], on[idx + 2], on[idx + 3]), (1.0, 0.5, 4.0, 2.2));
+        assert_eq!(
+            (on[idx], on[idx + 1], on[idx + 2], on[idx + 3]),
+            (1.0, 0.5, 4.0, 2.2)
+        );
         snap.ssao = crate::snapshot::SsaoSettings {
             enabled: false,
             radius: 1.5,
@@ -907,12 +922,20 @@ mod pt_scene_tests {
         assert_eq!(scene[1], 1.0, "nb = 1 бокс (плоскость — в прокси)");
         // Бокс: 4 vec4 инверсии proxy_model (f32 4..20) — всё конечно.
         for (k, v) in scene[4..20].iter().enumerate() {
-            assert!(v.is_finite(), "инверсия proxy_model: inf/NaN в f32[{}]", k + 4);
+            assert!(
+                v.is_finite(),
+                "инверсия proxy_model: inf/NaN в f32[{}]",
+                k + 4
+            );
         }
         // Раскладка: заголовок 1 + бокс 4 + лист 4 = mat_base 9; + 12 f32 мат.
         let mat_base = scene[3] as usize;
         assert_eq!(mat_base, 9, "база материалов в vec4-слотах");
-        assert_eq!(scene.len(), mat_base * 4 + 12, "3 мат. vec4 = 12 f32 в хвосте");
+        assert_eq!(
+            scene.len(),
+            mat_base * 4 + 12,
+            "3 мат. vec4 = 12 f32 в хвосте"
+        );
         // Лист-корень за боксом: слэб ±0.5 мм вокруг y = −1, x/z ∈ [−10, 10].
         let s0 = (1 + 4) * 4;
         let s1 = (1 + 4 + 1) * 4;
@@ -935,7 +958,16 @@ mod pt_scene_tests {
         let bvh = crate::tri_bvh::TriBvh::build(&cpu);
         let mut lib = crate::mesh::MeshLibrary::procedural();
         let id = lib.push("kobb".into(), cpu.clone());
-        lib.replace_full(id, cpu, None, None, Some(bvh), Vec::new(), Vec::new(), Vec::new());
+        lib.replace_full(
+            id,
+            cpu,
+            None,
+            None,
+            Some(bvh),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
         assert_eq!(
             lib.asset(id).obb_k.len(),
             3,
@@ -959,14 +991,20 @@ mod pt_scene_tests {
             let bvh = crate::tri_bvh::TriBvh::build(&cpu);
             let mut lib = crate::mesh::MeshLibrary::procedural();
             let id = lib.push("kobb".into(), cpu.clone());
-            lib.replace_full(id, cpu, None, None, Some(bvh), Vec::new(), Vec::new(), Vec::new());
+            lib.replace_full(
+                id,
+                cpu,
+                None,
+                None,
+                Some(bvh),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
             (lib, id)
         };
-        let scene2 = super::super::build_gi_scene(&snap_with(
-            std::sync::Arc::new(lib2.0),
-            lib2.1,
-            model,
-        ));
+        let scene2 =
+            super::super::build_gi_scene(&snap_with(std::sync::Arc::new(lib2.0), lib2.1, model));
         assert_eq!(scene, scene2, "детерминизм прокси-сцены");
     }
 
@@ -1143,8 +1181,9 @@ mod tests_41c {
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
         let read_params5_w = |r: &[f32]| r[48 + 4 * 7 + 3]; // … + params2/bounds/info/3..5 → w
-        let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0, false);
+        let build = |i: crate::snapshot::InstanceSnapshot| {
+            build_instance_record(&i, &library, 0, false, false, 0.0, false)
+        };
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
@@ -1179,8 +1218,9 @@ mod tests_41c {
             morph_weights: Vec::new(),
         };
         let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
-        let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0, false);
+        let build = |i: crate::snapshot::InstanceSnapshot| {
+            build_instance_record(&i, &library, 0, false, false, 0.0, false)
+        };
         // Дефолт силы 1.0 — маска равна «Пропусканию» (прежний вид).
         assert_eq!(read_params2_x(&build(inst(0.4, 1.0))), 0.4);
         assert_eq!(read_params2_x(&build(inst(0.4, 0.5))), 0.2);
@@ -1228,11 +1268,14 @@ mod tests_41c {
     /// в обоих состояниях (шейдер читает их безусловно).
     #[test]
     fn post_params_dlaa_strength_gate_and_constants() {
-        use crate::snapshot::{
-            DEFAULT_DLAA_EPSILON, DEFAULT_DLAA_LAMBDA, DEFAULT_DLAA_THRESHOLD,
-        };
+        use crate::snapshot::{DEFAULT_DLAA_EPSILON, DEFAULT_DLAA_LAMBDA, DEFAULT_DLAA_THRESHOLD};
         let words = |u: &[f32]| [u[56], u[57], u[58], u[59]];
-        let expected = [0.0, DEFAULT_DLAA_LAMBDA, DEFAULT_DLAA_EPSILON, DEFAULT_DLAA_THRESHOLD];
+        let expected = [
+            0.0,
+            DEFAULT_DLAA_LAMBDA,
+            DEFAULT_DLAA_EPSILON,
+            DEFAULT_DLAA_THRESHOLD,
+        ];
         assert_eq!(
             crate::snapshot::PostSettingsSnapshot::default().dlaa_strength,
             1.0,
@@ -1250,7 +1293,11 @@ mod tests_41c {
         assert_eq!(words(&on), expected_on, "вкл: сила 1, константы те же");
         post.dlaa_strength = 0.3;
         let partial = super::super::build_post_params(&post, 0.016, 0);
-        assert_eq!(words(&partial)[0], 0.3, "слайдер едет в uniform без клиппинга");
+        assert_eq!(
+            words(&partial)[0],
+            0.3,
+            "слайдер едет в uniform без клиппинга"
+        );
     }
 
     /// SMAA в PostParams (порт SMAA.h v2.8): слова 60–63 — порог (гейтится
@@ -1279,7 +1326,12 @@ mod tests_41c {
         let off = super::super::build_post_params(&post, 0.016, 0);
         assert_eq!(
             words(&off),
-            [0.0, DEFAULT_SMAA_CORNER_ROUNDING, DEFAULT_SMAA_STRENGTH, 0.0],
+            [
+                0.0,
+                DEFAULT_SMAA_CORNER_ROUNDING,
+                DEFAULT_SMAA_STRENGTH,
+                0.0
+            ],
             "выкл: порог 0, corner rounding и сила на месте"
         );
         post.smaa_threshold = -DEFAULT_SMAA_THRESHOLD; // debug (smaa_debug)

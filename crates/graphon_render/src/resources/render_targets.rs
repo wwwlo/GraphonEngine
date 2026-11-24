@@ -182,6 +182,19 @@ pub struct RenderTargets {
     /// TAA ping-pong (RGBA16F ×2).
     pub taa_a: TextureView,
     pub taa_b: TextureView,
+    /// Темпоральный накопитель SSR (план «аналог HDRP», Этап 3):
+    /// ping-pong по паритету кадра (паритет с taa_a/b), формат —
+    /// light_buffer_format. Читают gi_trace/gi_apply и дебаг-вью 48
+    /// (композит b13); пишет стадия ssr_accumulate.
+    /// Содержит КОМПОЗИТ scene + накопленная дельта отражения.
+    pub ssr_hist_a: TextureView,
+    pub ssr_hist_b: TextureView,
+    /// История ДЕЛЬТЫ отражения (reflect − light_buffer) накопителя SSR:
+    /// накапливается только вклад SSR, сцена фильтруется финальным TAA —
+    /// иначе слабый фильтр без валидации давал шлейфы всего кадра
+    /// (баг 2026-11-24). Тот же паритет и формат, что у ssr_hist.
+    pub ssr_delta_a: TextureView,
+    pub ssr_delta_b: TextureView,
     /// Промежуточный таргет композита: sRGB-энкод вручную (fs_composite),
     /// хранит гамма-значения в не-sRGB формате (ldr_format_of) — читает
     /// blit-стадия (с ручным srgb_decode в шейдере).
@@ -459,6 +472,10 @@ impl RenderTargets {
         let selection_mask = make("selection mask", TextureFormat::R8Unorm);
         let taa_a = make("taa a", gbuffer_spec::light_buffer_format());
         let taa_b = make("taa b", gbuffer_spec::light_buffer_format());
+        let ssr_hist_a = make("ssr accumulation a", gbuffer_spec::light_buffer_format());
+        let ssr_hist_b = make("ssr accumulation b", gbuffer_spec::light_buffer_format());
+        let ssr_delta_a = make("ssr delta a", gbuffer_spec::light_buffer_format());
+        let ssr_delta_b = make("ssr delta b", gbuffer_spec::light_buffer_format());
         let intermediate = make("intermediate", ldr);
         let post_a = make("post graph a", gbuffer_spec::light_buffer_format());
         let post_b = make("post graph b", gbuffer_spec::light_buffer_format());
@@ -722,6 +739,10 @@ impl RenderTargets {
             selection_mask,
             taa_a,
             taa_b,
+            ssr_hist_a,
+            ssr_hist_b,
+            ssr_delta_a,
+            ssr_delta_b,
             intermediate,
             post_a,
             post_b,
@@ -762,4 +783,3 @@ impl RenderTargets {
         this
     }
 }
-
