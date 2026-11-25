@@ -32,6 +32,17 @@ pub struct UiDesignerBakeRequest {
     pub respond: std::sync::mpsc::Sender<(egui::TextureId, [u32; 2])>,
 }
 
+/// Запрос бейка reflection-пробы (этап В плана «отражения объектами
+/// сцены»): ближайший кадр захватит слот `slot` куб-кэша (форс вместо
+/// rolling), после submit пиксели слоя (6 граней × 8 мипов RGBA16F,
+/// layout тела .gecube) уйдут в `respond`. Не более одного на кадр;
+/// при слиянии очереди живой запрос не затирается пустым (как ui_designer).
+pub struct ProbeBakeRequest {
+    /// Слот куб-кэша = индекс пробы в снапшоте кадра (reflection_probes).
+    pub slot: usize,
+    pub respond: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+}
+
 /// Задание рендер-потоку.
 pub enum Job {
     /// Кадр: owned-снапшот (extract уже сделан на главном потоке); `photo` —
@@ -48,6 +59,8 @@ pub enum Job {
         sg_previews: Vec<SgPreviewRequest>,
         sg_compute_previews: Vec<SgComputePreviewRequest>,
         ui_designer: Option<UiDesignerBakeRequest>,
+        /// Бейк reflection-пробы (редкий, как photo).
+        probe_bake: Option<ProbeBakeRequest>,
     },
     /// Окно изменило размер.
     Resize(u32, u32),
@@ -150,6 +163,7 @@ enum Pending<S> {
         sg_previews: Vec<SgPreviewRequest>,
         sg_compute_previews: Vec<SgComputePreviewRequest>,
         ui_designer: Option<UiDesignerBakeRequest>,
+        probe_bake: Option<ProbeBakeRequest>,
     },
     Exit,
 }
@@ -175,6 +189,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             sg_previews,
             sg_compute_previews,
             ui_designer,
+            probe_bake,
         } => Pending::Frame {
             snapshot,
             photo,
@@ -183,6 +198,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             sg_previews,
             sg_compute_previews,
             ui_designer,
+            probe_bake,
         },
     }
 }
@@ -196,6 +212,7 @@ struct FrameJob<S> {
     sg_previews: Vec<SgPreviewRequest>,
     sg_compute_previews: Vec<SgComputePreviewRequest>,
     ui_designer: Option<UiDesignerBakeRequest>,
+    probe_bake: Option<ProbeBakeRequest>,
 }
 
 /// Итог слияния очереди за одно пробуждение рендер-потока.
@@ -240,6 +257,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                 sg_previews,
                 sg_compute_previews,
                 ui_designer,
+                probe_bake,
             } => {
                 batch.frame = Some(match batch.frame.take() {
                     None => FrameJob {
@@ -250,6 +268,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                         sg_previews,
                         sg_compute_previews,
                         ui_designer,
+                        probe_bake,
                     },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
@@ -258,6 +277,10 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                         // (панель не просила) не затирает живой.
                         if ui_designer.is_some() {
                             prev.ui_designer = ui_designer;
+                        }
+                        // Бейк пробы — та же дисциплина (редкий запрос).
+                        if probe_bake.is_some() {
+                            prev.probe_bake = probe_bake;
                         }
                         for req in previews {
                             if !prev.previews.contains(&req) {
@@ -760,7 +783,13 @@ fn run(
             sg_previews: sg_requests,
             sg_compute_previews: sg_compute_requests,
             ui_designer: ui_designer_request,
+            probe_bake,
         } = frame_job;
+        // Бейк reflection-пробы (этап В): форс-слот до кодирования кадра
+        // (prepare подхватит), ответ — после submit (service_probe_bake).
+        if let Some(req) = probe_bake {
+            renderer.request_probe_bake(req.slot, req.respond);
+        }
         // Бейк канваса дизайнера ДО кодирования кадра: его submission
         // уходит раньше overlay-пасса egui, который эту текстуру сэмплит.
         if let Some(req) = ui_designer_request {
@@ -839,6 +868,10 @@ fn run(
         let mut pending_report = renderer.take_frame_report();
         let t_submit = Instant::now();
         gfx.queue.submit(Some(commands));
+        // Бейк reflection-пробы: слой куба захвачен и префильтрован этим
+        // кадром — readback и ответ заказчику (редкий синхронный, как
+        // capture_png).
+        renderer.service_probe_bake(&gfx.device, &gfx.queue);
         // GPU-таймер: resolve кадра в очереди — стартуем маппинг staging
         // и поднимаем готовые тайминги прошлого кадра (этап 3).
         renderer.service_gpu_timer(&gfx.device);
@@ -1320,6 +1353,7 @@ mod tests {
             sg_previews: Vec::new(),
             sg_compute_previews: Vec::new(),
             ui_designer: None,
+            probe_bake: None,
         }
     }
 

@@ -915,6 +915,50 @@ pub fn probe_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
             )
         };
         let pos = v.transform.w_axis.truncate();
+        if v.shape == graphon_render::snapshot::ProbeShape::Box {
+            // Бокс влияния: 12 рёбер каркаса (центр = pos + поворот·offset).
+            let (_s, rot, _p) = v.transform.to_scale_rotation_translation();
+            let center = pos + rot * v.box_offset;
+            let he = v.box_half_extents;
+            let mut corner = |sx: f32, sy: f32, sz: f32| {
+                crate::editor::to_screen(
+                    vp,
+                    w,
+                    h,
+                    center + rot * glam::vec3(sx * he.x, sy * he.y, sz * he.z),
+                )
+            };
+            let mut c = [[None; 2]; 4];
+            let mut ok = true;
+            for (i, (sy, sz)) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .enumerate()
+            {
+                for (j, sx) in [-1.0f32, 1.0].iter().enumerate() {
+                    match corner(*sx, *sy, *sz) {
+                        Some(p) => c[i][j] = Some(p),
+                        None => ok = false,
+                    }
+                }
+            }
+            if ok {
+                // Рёбра: грани x=-1 / x=+1 (по кольцу y/z) + 4 продольных.
+                let stroke = Stroke::new(stroke_w, ring_c);
+                for j in 0..2 {
+                    for i in 0..4 {
+                        let a = c[i][j].expect("ок");
+                        let b = c[(i + 1) % 4][j].expect("ок");
+                        painter.line_segment([px_to_pt(a, ppp), px_to_pt(b, ppp)], stroke);
+                    }
+                }
+                for i in 0..4 {
+                    let a = c[i][0].expect("ок");
+                    let b = c[i][1].expect("ок");
+                    painter.line_segment([px_to_pt(a, ppp), px_to_pt(b, ppp)], stroke);
+                }
+            }
+            continue;
+        }
         // Два кольца радиуса в горизонтали и вертикали — объём читается
         // (как два кольца точечного света).
         for (u, axis_v) in [

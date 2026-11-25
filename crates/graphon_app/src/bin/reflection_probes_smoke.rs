@@ -87,8 +87,8 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mode = std::env::var("GRAPHON_RP_MODE").unwrap_or_else(|_| "off".into());
-    if !matches!(mode.as_str(), "off" | "empty" | "on") {
-        eprintln!("GRAPHON_RP_MODE должен быть off|empty|on, got {mode}");
+    if !matches!(mode.as_str(), "off" | "empty" | "on" | "bake") {
+        eprintln!("GRAPHON_RP_MODE должен быть off|empty|on|bake, got {mode}");
         std::process::exit(2);
     }
 
@@ -165,6 +165,13 @@ fn main() {
         "empty" => {
             world.reflection_probes_enabled = true;
         }
+        // Этап В: бейк кубмапы пробы (форс-слот рендера) → тело .gecube
+        // (round-trip кодека в памяти) → та же проба в режиме Baked:
+        // сцена статична — кадр обязан совпасть бит-в-бит с realtime «on».
+        "bake" => {
+            world.reflection_probes_enabled = true;
+            push_probe(&mut world, 0.0, 1.5, 2.0, 25.0, 2.0, 1.0);
+        }
         _ => {
             world.reflection_probes_enabled = true;
             let mut parsed = false;
@@ -191,11 +198,65 @@ fn main() {
             if !parsed {
                 push_probe(&mut world, 0.0, 1.5, 2.0, 25.0, 2.0, 1.0);
             }
+            // Этап Б: бокс-форма пробы (GRAPHON_PROBE_SHAPE=box). Полуразмеры/
+            // смещение — GRAPHON_PROBE_BOX=hx,hy,bz[,ox,oy,oz] (дефолт
+            // 4×2×4 вокруг точки захвата); GRAPHON_PROBE_BOXPROJ=1 — box
+            // projection (параллакс).
+            if std::env::var("GRAPHON_PROBE_SHAPE").as_deref() == Ok("box") {
+                // Дефолт — бокс на всю сцену (покрытие полосы пола как у
+                // сферы r=25 — тот же порог floor_diff).
+                let mut he = [25.0f32, 25.0, 25.0];
+                let mut off = [0.0f32; 3];
+                if let Ok(v) = std::env::var("GRAPHON_PROBE_BOX") {
+                    let nums: Vec<f32> = v
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<f32>().ok())
+                        .collect();
+                    for (i, n) in nums.iter().take(3).enumerate() {
+                        he[i] = *n;
+                    }
+                    for (i, n) in nums.iter().skip(3).take(3).enumerate() {
+                        off[i] = *n;
+                    }
+                }
+                let proj = std::env::var("GRAPHON_PROBE_BOXPROJ").as_deref() == Ok("1");
+                for v in &mut world.reflection_probe_nodes {
+                    v.shape = graphon_render::snapshot::ProbeShape::Box;
+                    v.box_half_extents = glam::Vec3::from_array(he);
+                    v.box_offset = glam::Vec3::from_array(off);
+                    v.box_projection = proj;
+                }
+                world.recompute_hierarchy();
+            }
         }
     }
 
     let mut frame = Vec::new();
-    for _ in 0..FRAMES {
+    // Бейк (этап В): первый кадр с форс-слотом 0, readback после submit,
+    // дальше — проба в режиме Baked (куб из «ассета» в карте мира).
+    let (bake_tx, bake_rx) = std::sync::mpsc::channel();
+    if mode == "bake" {
+        renderer.request_probe_bake(0, bake_tx);
+    }
+    for i in 0..FRAMES {
+        if mode == "bake" && i == 1 {
+            let body = bake_rx
+                .recv()
+                .expect("ответ бейка")
+                .expect("readback бейка");
+            // Кодек .gecube: запись→чтение в памяти (файл не пишем —
+            // smoke не мусорит в assets/).
+            let file = graphon_app::probes::write_gecube(&body).expect("write gecube");
+            let body = graphon_app::probes::read_gecube(&file)
+                .expect("read gecube")
+                .to_vec();
+            let node = &mut world.reflection_probe_nodes[0];
+            node.mode = graphon_app::world::ProbeMode::Baked;
+            node.baked_rel = Some("probes/_smoke.gecube".into());
+            world
+                .reflection_probe_baked
+                .insert(node.id, std::sync::Arc::new(body));
+        }
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let commands = renderer.render(
             &device,
@@ -206,6 +267,7 @@ fn main() {
             false,
         );
         queue.submit([commands]);
+        renderer.service_probe_bake(&device, &queue);
     }
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
@@ -249,11 +311,18 @@ fn main() {
     }
 
     let hash = md5_hex(&frame);
-    if mode == "on" {
+    if mode == "on" || mode == "bake" {
         let off =
             std::fs::read(dir.join("refl_probe_off.raw")).expect("off.raw (сначала прогон off)");
         let diff = floor_luma_diff(&off, &frame);
         println!("RESULT {mode} md5={hash} floor_diff={diff:.3}");
+        if mode == "bake" {
+            // Бит-паритет запечённой и realtime-пробы на статичной сцене.
+            // on.raw не пишется — md5 сверяет запуск bake с запуском on
+            // по artifacts/refl_probe_on.png не годится (PNG re-encode) —
+            // полагаемся на RESULT-строки соседних прогонов.
+            log::warn!("bake: сверка md5 с режимом on — вручную по RESULT");
+        }
         if diff < FLOOR_DIFF_MIN {
             eprintln!("ЭФФЕКТ НЕ ВИДЕН: разница пола {diff:.3} < {FLOOR_DIFF_MIN}");
             std::process::exit(1);

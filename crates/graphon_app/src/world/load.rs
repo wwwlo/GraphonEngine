@@ -393,6 +393,7 @@ impl World {
             // легаси-список settings.reflection_probes мигрирован в ноды
             // конвертером сцены). Кап MAX_REFLECTION_PROBES — в extract.
             reflection_probe_nodes,
+            reflection_probe_baked: std::collections::HashMap::new(),
             play_physics: None,
             ragdolls: Default::default(),
             ragdoll_poses: Default::default(),
@@ -676,6 +677,19 @@ impl World {
                 if let Err(e) = world.load_probe_volume(index, rel) {
                     log::warn!("объём проб «{rel}»: {e}");
                 }
+            }
+        }
+        // Запечённые кубмапы reflection-проб (.gecube, этап В): ноды
+        // режима Baked/Custom с baked_rel — чтение тела в карту мира.
+        let baked_ids: Vec<u64> = world
+            .reflection_probe_nodes
+            .iter()
+            .filter(|v| v.mode != crate::world::ProbeMode::Realtime && v.baked_rel.is_some())
+            .map(|v| v.id)
+            .collect();
+        for id in baked_ids {
+            if let Err(e) = world.load_reflection_probe_baked(id) {
+                log::warn!("проба отражений: {e}");
             }
         }
         // Шейдеры материалов из .ges (SG5; 41b — и у поверхностей): в файле

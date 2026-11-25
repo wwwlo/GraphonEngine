@@ -842,11 +842,25 @@ impl World {
                 // Ноды иерархии: позиция — мировой трансформ (после
                 // recompute_hierarchy), скрытые глазом аутлайнера
                 // пробы в кадр не идут (как туманные объёмы).
-                self.reflection_probe_nodes
+                // Сортировка по важности (Unity Importance, стабильная —
+                // равные держат порядок сцены): при переполнении бюджета
+                // MAX_REFLECTION_PROBES рендер режет хвост (менее важные).
+                let mut probes: Vec<_> = self
+                    .reflection_probe_nodes
                     .iter()
                     .filter(|v| self.visible_in_editor(v.id))
-                    .map(ReflectionProbeNode::snapshot)
-                    .collect()
+                    .map(|v| {
+                        let mut snap = v.snapshot();
+                        // Этап В: baked/custom — слой из ассета, realtime —
+                        // rolling-захват (prepare делит rolling-множество).
+                        if v.mode != ProbeMode::Realtime {
+                            snap.baked = self.reflection_probe_baked.get(&v.id).cloned();
+                        }
+                        snap
+                    })
+                    .collect();
+                probes.sort_by_key(|p| std::cmp::Reverse(p.importance));
+                probes
             } else {
                 Vec::new()
             },

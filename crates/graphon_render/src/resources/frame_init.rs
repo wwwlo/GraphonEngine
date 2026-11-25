@@ -335,7 +335,10 @@ impl FrameResources {
         // PROBE_CUBE_MIPS — паритет env_spec), слои под
         // MAX_REFLECTION_PROBES проб. mip0 грани пишется пассом захвата
         // (RENDER_ATTACHMENT), мипы 1.. — конволюцией (STORAGE_BINDING),
-        // целиком массив сэмплит gi_apply (TEXTURE_BINDING).
+        // целиком массив сэмплит gi_apply (TEXTURE_BINDING). COPY_SRC —
+        // бейк запечённой пробы (этап В: readback слоя после
+        // capture+prefilter), COPY_DST — заливка запечённых слоёв
+        // (write_texture из ассета .gecube); больше никому не нужны.
         let probe_cube_tex = device.create_texture(&TextureDescriptor {
             label: Some("probe cube array"),
             size: Extent3d {
@@ -349,7 +352,9 @@ impl FrameResources {
             format: TextureFormat::Rgba16Float,
             usage: TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::STORAGE_BINDING
-                | TextureUsages::TEXTURE_BINDING,
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC
+                | TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let probe_cube_view = probe_cube_tex.create_view(&TextureViewDescriptor {
@@ -442,14 +447,16 @@ impl FrameResources {
             }
         }
         let probe_capture_slot = -1i32;
-        // Параметры активных проб (16 × 2 vec4: pos+radius, blend+intensity)
-        // — читают gi_apply (вес/сэмпл) и ssr_fallback (гейт фолбэка);
-        // пишет prepare каждый кадр, пустые слоты — radius 0. Создаётся
-        // вместе с текстурами: gi_apply-группы (сборка ниже) биндят буфер.
+        // Параметры активных проб (16 × 7 vec4: pos+radius, blend+intensity+
+        // форма+projection, центр бокса, полуразмеры, 3 строки обратного
+        // поворота) — читают gi_apply (вес/сэмпл) и ssr_fallback (гейт
+        // фолбэка); пишет prepare каждый кадр, пустые слоты — radius 0.
+        // Создаётся вместе с текстурами: gi_apply-группы (сборка ниже)
+        // биндят буфер.
         let probe_params_buffer = uniform_buffer(
             device,
             "probe params",
-            crate::snapshot::MAX_REFLECTION_PROBES as u64 * 32,
+            crate::snapshot::MAX_REFLECTION_PROBES as u64 * 112,
         );
         // Пайплайн конволюции; группы собираются ниже (нужен linear_sampler
         // из FrameGroups — раньше в зоне видимости его нет).

@@ -692,6 +692,29 @@ pub(crate) fn inspect_fog_volume(
     session.push_entity_edit(world, slot, before_v, EntityValue::FogVolume(after));
 }
 
+/// Запись тела .gecube в assets/probes/<сцена>__<проба>.gecube
+/// (перезапись при повторе) + .meta/uid (как write_probe_asset у APV).
+fn write_reflection_probe_asset(
+    world: &World,
+    probe_name: &str,
+    body: &[u8],
+) -> Result<String, String> {
+    use crate::asset_ids::{ensure_uid, MetaKind};
+    let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
+    let dir = root.join("probes");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("probes/: {e}"))?;
+    let rel = format!(
+        "probes/{}__{}.gecube",
+        crate::probe_panel::sanitize_stem(&world.scene_name),
+        crate::probe_panel::sanitize_stem(probe_name),
+    );
+    let file = crate::probes::write_gecube(body).map_err(|e| format!("{rel}: {e}"))?;
+    std::fs::write(root.join(&rel), file).map_err(|e| format!("{rel}: {e}"))?;
+    ensure_uid(root.join(&rel).as_path(), MetaKind::ReflectionProbeCubemap)
+        .ok_or_else(|| format!("{rel}: не удалось записать .meta"))?;
+    Ok(rel)
+}
+
 /// Инспектор reflection-пробы (сфера-лист, Unity Reflection Probe): имя,
 /// трансформ (центр = позиция ноды), сфера влияния (радиус/кромка бленда/
 /// интенсивность), теги. Запись — через общий push_entity_edit (как
@@ -702,6 +725,63 @@ pub(crate) fn inspect_reflection_probe(
     vi: usize,
     session: &mut EditorSession,
 ) {
+    let Some(node_id) = world.reflection_probe_nodes.get(vi).map(|v| v.id) else {
+        return;
+    };
+    // Ответ бейка кубмапы (этап В): тело .gecube из рендер-потока →
+    // файл assets/probes/<сцена>__<проба>.gecube + привязка к ноде
+    // (undoable, как прочие поля) + догрузка пикселей в мир.
+    if let Some(bake) = &session.probe_cube_bake {
+        if bake.node == node_id {
+            if let Ok(result) = bake.rx.try_recv() {
+                session.probe_cube_bake = None;
+                let vname = world
+                    .reflection_probe_nodes
+                    .get(vi)
+                    .map(|v| v.name.clone())
+                    .unwrap_or_default();
+                match result {
+                    Ok(body) => match write_reflection_probe_asset(world, &vname, &body) {
+                        Ok(rel) => {
+                            let before_v = world.get_entity(EntitySlot::ReflectionProbe(vi));
+                            let Some(v) = world.reflection_probe_nodes.get(vi).cloned() else {
+                                return;
+                            };
+                            let mut after = v.clone();
+                            after.mode = crate::world::ProbeMode::Baked;
+                            after.baked_rel = Some(rel.clone());
+                            if let Some(before_v) = before_v {
+                                world.set_entity(
+                                    EntitySlot::ReflectionProbe(vi),
+                                    EntityValue::ReflectionProbe(after.clone()),
+                                );
+                                world.touch();
+                                session.push_entity_edit(
+                                    world,
+                                    EntitySlot::ReflectionProbe(vi),
+                                    before_v,
+                                    EntityValue::ReflectionProbe(after),
+                                );
+                            }
+                            let _ = world.load_reflection_probe_baked(node_id);
+                            session.add_toast(
+                                crate::toast::Kind::Success,
+                                format!("Проба запечена: {rel}"),
+                            );
+                        }
+                        Err(e) => {
+                            session
+                                .add_toast(crate::toast::Kind::Error, format!("Бейк пробы: {e}"));
+                        }
+                    },
+                    Err(e) => {
+                        session.add_toast(crate::toast::Kind::Error, format!("Бейк пробы: {e}"));
+                    }
+                }
+                return;
+            }
+        }
+    }
     let Some(v) = world.reflection_probe_nodes.get(vi) else {
         return;
     };
@@ -712,6 +792,13 @@ pub(crate) fn inspect_reflection_probe(
     let mut radius = before.radius;
     let mut blend = before.blend_distance;
     let mut intensity = before.intensity;
+    let mut shape = before.shape;
+    let mut box_ext = before.box_half_extents;
+    let mut box_off = before.box_offset;
+    let mut box_proj = before.box_projection;
+    let mut importance = before.importance;
+    let mut mode = before.mode;
+    let mut baked_rel = before.baked_rel.clone();
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
@@ -761,31 +848,162 @@ pub(crate) fn inspect_reflection_probe(
         }
     }
 
-    section_ui(ui, "reflprobe_sphere", "Сфера влияния", |ui| {
-        dirty_probe |= ui
-            .add(
-                egui::DragValue::new(&mut radius)
-                    .speed(0.05)
-                    .range(0.1..=200.0)
-                    .prefix("Радиус, м "),
+    let is_box = shape == graphon_render::snapshot::ProbeShape::Box;
+    section_ui(
+        ui,
+        "reflprobe_shape",
+        if is_box {
+            "Бокс влияния"
+        } else {
+            "Сфера влияния"
+        },
+        |ui| {
+            // Форма объёма (Unity Reflection Probe — бокс).
+            let mut shape_idx = if is_box { 1usize } else { 0usize };
+            if egui::ComboBox::from_id_salt("reflprobe_shape_combo")
+                .selected_text(["Сфера", "Бокс"][shape_idx])
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut shape_idx, 0, "Сфера").changed()
+                        | ui.selectable_value(&mut shape_idx, 1, "Бокс").changed()
+                })
+                .inner
+                .unwrap_or(false)
+            {
+                shape = if shape_idx == 1 {
+                    graphon_render::snapshot::ProbeShape::Box
+                } else {
+                    graphon_render::snapshot::ProbeShape::Sphere
+                };
+                dirty_probe = true;
+            }
+            if is_box {
+                dirty_probe |=
+                    drag_vec3_reset(ui, "Полуразмеры, м", &mut box_ext, 0.05, Vec3::splat(2.0));
+                dirty_probe |=
+                    drag_vec3_reset(ui, "Смещение центра, м", &mut box_off, 0.05, Vec3::ZERO);
+                dirty_probe |= ui
+                    .checkbox(&mut box_proj, "Box projection (параллакс)")
+                    .on_hover_text("Направление сэмпла корректируется пересечением луча с боксом")
+                    .changed();
+            } else {
+                dirty_probe |= ui
+                    .add(
+                        egui::DragValue::new(&mut radius)
+                            .speed(0.05)
+                            .range(0.1..=200.0)
+                            .prefix("Радиус, м "),
+                    )
+                    .changed();
+            }
+            dirty_probe |= ui
+                .add(
+                    egui::DragValue::new(&mut blend)
+                        .speed(0.02)
+                        .range(0.0..=20.0)
+                        .prefix("Кромка бленда, м "),
+                )
+                .changed();
+            dirty_probe |= ui
+                .add(
+                    egui::DragValue::new(&mut intensity)
+                        .speed(0.01)
+                        .range(0.0..=4.0)
+                        .prefix("Интенсивность "),
+                )
+                .changed();
+            dirty_probe |= ui
+                .add(
+                    egui::DragValue::new(&mut importance)
+                        .speed(0.1)
+                        .prefix("Важность "),
+                )
+                .on_hover_text("При переполнении бюджета кадра (16) выживают более важные")
+                .changed();
+        },
+    );
+
+    // Режим захвата (этап В; как Type у Unity Reflection Probe):
+    // realtime — rolling; baked — кубмапа из .gecube (кнопка «Запечь»);
+    // custom — назначенный вручную .gecube.
+    section_ui(ui, "reflprobe_mode", "Захват", |ui| {
+        let mut mode_idx = match mode {
+            crate::world::ProbeMode::Realtime => 0usize,
+            crate::world::ProbeMode::Baked => 1,
+            crate::world::ProbeMode::Custom => 2,
+        };
+        if egui::ComboBox::from_id_salt("reflprobe_mode_combo")
+            .selected_text(
+                [
+                    "Каждый кадр (realtime)",
+                    "Запечённая (baked)",
+                    "Своя кубмапа (custom)",
+                ][mode_idx],
             )
-            .changed();
-        dirty_probe |= ui
-            .add(
-                egui::DragValue::new(&mut blend)
-                    .speed(0.02)
-                    .range(0.0..=20.0)
-                    .prefix("Кромка бленда, м "),
-            )
-            .changed();
-        dirty_probe |= ui
-            .add(
-                egui::DragValue::new(&mut intensity)
-                    .speed(0.01)
-                    .range(0.0..=4.0)
-                    .prefix("Интенсивность "),
-            )
-            .changed();
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut mode_idx, 0, "Каждый кадр (realtime)")
+                    .changed()
+                    | ui.selectable_value(&mut mode_idx, 1, "Запечённая (baked)")
+                        .changed()
+                    | ui.selectable_value(&mut mode_idx, 2, "Своя кубмапа (custom)")
+                        .changed()
+            })
+            .inner
+            .unwrap_or(false)
+        {
+            mode = match mode_idx {
+                1 => crate::world::ProbeMode::Baked,
+                2 => crate::world::ProbeMode::Custom,
+                _ => crate::world::ProbeMode::Realtime,
+            };
+            dirty_probe = true;
+        }
+        match mode {
+            crate::world::ProbeMode::Realtime => {}
+            crate::world::ProbeMode::Baked => {
+                let rel = baked_rel
+                    .clone()
+                    .unwrap_or_else(|| "— не запечена —".into());
+                ui.label(egui::RichText::new(rel).weak());
+                if session.probe_cube_bake.is_some() {
+                    ui.label("Запекание…");
+                } else if ui
+                    .button("Запечь в ассет")
+                    .on_hover_text(
+                        "Захват кубмапы текущей сцены из точки пробы → assets/probes/*.gecube",
+                    )
+                    .clicked()
+                {
+                    if let Some(slot) = world.active_reflection_probe_slot(before.id) {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        session.probe_cube_bake = Some(crate::editor::session::ProbeCubeBake {
+                            node: before.id,
+                            slot,
+                            tx: Some(tx),
+                            rx,
+                        });
+                    } else {
+                        session.add_toast(
+                            crate::toast::Kind::Error,
+                            "Бейк пробы: нода не в активном списке кадра",
+                        );
+                    }
+                }
+            }
+            crate::world::ProbeMode::Custom => {
+                let mut edit = baked_rel.clone().unwrap_or_default();
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut edit)
+                            .hint_text("probes/….gecube")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    baked_rel = (!edit.trim().is_empty()).then(|| edit.trim().to_string());
+                    dirty_probe = true;
+                }
+            }
+        }
     });
 
     let mut tags = before.tags.clone();
@@ -814,7 +1032,17 @@ pub(crate) fn inspect_reflection_probe(
         after.radius = radius;
         after.blend_distance = blend;
         after.intensity = intensity;
+        after.shape = shape;
+        after.box_half_extents = box_ext;
+        after.box_offset = box_off;
+        after.box_projection = box_proj;
+        after.importance = importance;
+        after.mode = mode;
+        after.baked_rel = baked_rel.clone();
     }
+    let reload_baked = dirty_probe
+        && (mode, &baked_rel) != (before.mode, &before.baked_rel)
+        && mode != crate::world::ProbeMode::Realtime;
     let slot = EntitySlot::ReflectionProbe(vi);
     let Some(before_v) = world.get_entity(slot) else {
         return;
@@ -825,4 +1053,9 @@ pub(crate) fn inspect_reflection_probe(
     world.set_entity(slot, EntityValue::ReflectionProbe(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::ReflectionProbe(after));
+    // Свежий custom-путь: догрузить пиксели (baked привязывается из
+    // ответа бейка выше) — после записи ноды, загрузчик читает новый rel.
+    if reload_baked {
+        let _ = world.load_reflection_probe_baked(node_id);
+    }
 }

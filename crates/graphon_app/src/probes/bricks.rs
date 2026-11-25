@@ -77,9 +77,7 @@ pub fn plan_bricks(
         mark_aabb(min, max, 1, &mut count);
     }
     apply_density(&mut count, cells, origin, spacing, density, boxes);
-    let dense = |threshold: u32| -> Vec<bool> {
-        count.iter().map(|&c| c >= threshold).collect()
-    };
+    let dense = |threshold: u32| -> Vec<bool> { count.iter().map(|&c| c >= threshold).collect() };
     // /2-вставки по плотным ячейкам, /4 — по очень плотным внутри них.
     let mut insets_l1 = merge_boxes(&dense(DENSE_CELL_TRIS), cells);
     let mut insets_l2 = merge_boxes(&dense(VERY_DENSE_CELL_TRIS), cells);
@@ -119,7 +117,8 @@ fn apply_density(
         for y in 0..cells[1] {
             for x in 0..cells[0] {
                 let mut mul = density.max(0.0);
-                let c = base + step * glam::Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                let c =
+                    base + step * glam::Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
                 let mut best_vol = f32::INFINITY;
                 for b in boxes {
                     let mn = glam::Vec3::from_array(b.min);
@@ -162,7 +161,11 @@ fn world_to_cell(p: glam::Vec3, origin: [f32; 3], spacing: [f32; 3]) -> [usize; 
         .max(glam::Vec3::ZERO)
         .to_array();
     let max_cell = |axis: usize| -> usize {
-        let s = if spacing[axis] > 1e-6 { spacing[axis] } else { 1.0 };
+        let s = if spacing[axis] > 1e-6 {
+            spacing[axis]
+        } else {
+            1.0
+        };
         (g[axis] / s) as usize
     };
     // Кламп делает вызывающий код: он знает dims ячеек снаружи. Здесь —
@@ -374,11 +377,14 @@ mod tests {
         for z in 0..10 {
             for x in 0..10 {
                 // Каждая вторая ячейка (spacing 2 м): центры через 4 м.
-                tris.extend(cluster([
-                    -20.0 + 2.0 + x as f32 * 4.0,
-                    1.0,
-                    -20.0 + 2.0 + z as f32 * 4.0,
-                ], DENSE_CELL_TRIS as usize));
+                tris.extend(cluster(
+                    [
+                        -20.0 + 2.0 + x as f32 * 4.0,
+                        1.0,
+                        -20.0 + 2.0 + z as f32 * 4.0,
+                    ],
+                    DENSE_CELL_TRIS as usize,
+                ));
             }
         }
         let plan = plan_bricks(&tris, &wide, true, 1.0, &[]);
@@ -398,8 +404,7 @@ mod tests {
         let inset = plan[1];
         let base = plan[0];
         for axis in 0..3 {
-            let last = inset.origin[axis]
-                + inset.spacing[axis] * (inset.dims[axis] as f32 - 1.0);
+            let last = inset.origin[axis] + inset.spacing[axis] * (inset.dims[axis] as f32 - 1.0);
             let lo = (inset.origin[axis] - base.origin[axis]) / base.spacing[axis];
             let hi = (last - base.origin[axis]) / base.spacing[axis];
             assert!(hi > lo, "ось {axis}: вставка имеет протяжённость");

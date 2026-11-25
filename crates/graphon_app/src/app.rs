@@ -1163,6 +1163,27 @@ impl App {
                 .editor
                 .as_mut()
                 .and_then(|e| e.session.ui_panel.take_designer_request());
+            // Бейк reflection-пробы (этап В): не более одного запроса
+            // (инспектор держит один pending). Кадр с заказом обязан
+            // захватывать пробы даже при выключенном тогле «Конвейера» —
+            // форс enabled только на этот снапшот (мир не трогаем).
+            let probe_bake_request = self
+                .editor
+                .as_mut()
+                .and_then(|e| e.session.probe_cube_bake.as_mut())
+                .and_then(|b| b.tx.take())
+                .map(|tx| crate::render_thread::ProbeBakeRequest {
+                    slot: self
+                        .editor
+                        .as_ref()
+                        .and_then(|e| e.session.probe_cube_bake.as_ref())
+                        .map(|b| b.slot)
+                        .unwrap_or(0),
+                    respond: tx,
+                });
+            if probe_bake_request.is_some() {
+                snapshot.reflection_probes_enabled = true;
+            }
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
                 photo,
@@ -1171,6 +1192,7 @@ impl App {
                 sg_previews: sg_preview_requests,
                 sg_compute_previews: sg_compute_requests,
                 ui_designer: ui_designer_request,
+                probe_bake: probe_bake_request,
             });
         } else if let Some(mut ui) = ui {
             // Рендера нет (закрытие окна): кадр умрёт здесь — гасим дельты,

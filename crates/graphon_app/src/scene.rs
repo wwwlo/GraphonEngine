@@ -185,6 +185,35 @@ pub(crate) mod tests {
                 radius: 25.0,
                 blend_distance: 4.0,
                 intensity: 1.5,
+                shape: "sphere".into(),
+                box_half_extents: crate::scene::default_probe_box_extents(),
+                box_offset: [0.0; 3],
+                box_projection: false,
+                importance: 0,
+                mode: "realtime".into(),
+                baked_rel: None,
+            },
+            // Бокс с не-дефолтными полями (этап Б): shape/projection/
+            // importance/extents/offset пишутся.
+            crate::scene::SceneReflectionProbeNode {
+                id: 912,
+                name: "Проба-бокс".into(),
+                tags: Vec::new(),
+                parent: None,
+                pos: [0.0, 1.0, 0.0],
+                rot_x: 0.0,
+                rot_y: 0.5,
+                rot_z: 0.0,
+                radius: crate::scene::default_reflection_probe_radius(),
+                blend_distance: 2.0,
+                intensity: 1.0,
+                shape: "box".into(),
+                box_half_extents: [4.0, 1.5, 3.0],
+                box_offset: [0.0, 0.5, 0.0],
+                box_projection: true,
+                importance: 3,
+                mode: "realtime".into(),
+                baked_rel: None,
             },
             // Полностью дефолтная кроме позиции — компактная запись.
             crate::scene::SceneReflectionProbeNode {
@@ -199,6 +228,13 @@ pub(crate) mod tests {
                 radius: crate::scene::default_reflection_probe_radius(),
                 blend_distance: crate::scene::default_reflection_probe_blend(),
                 intensity: 1.0,
+                shape: "sphere".into(),
+                box_half_extents: crate::scene::default_probe_box_extents(),
+                box_offset: [0.0; 3],
+                box_projection: false,
+                importance: 0,
+                mode: "realtime".into(),
+                baked_rel: None,
             },
         ];
         let text = scene.to_ges_string(None).unwrap();
@@ -207,6 +243,9 @@ pub(crate) mod tests {
             "нода записана: {text}"
         );
         assert!(text.contains("radius: 25"), "не-дефолт записан: {text}");
+        assert!(text.contains("shape: box"), "форма записана: {text}");
+        assert!(text.contains("box_projection: true"), "{text}");
+        assert!(text.contains("importance: 3"), "{text}");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.reflection_probes, scene.reflection_probes, "бит-в-бит");
         assert_eq!(

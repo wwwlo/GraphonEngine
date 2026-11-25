@@ -49,8 +49,9 @@ pub struct ProbeBakeJob {
     pub rays_per_probe: u32,
     pub bounce: bool,
     pub progress: BakeProgress,
-    pub result:
-        std::sync::Arc<std::sync::Mutex<Option<Result<(Vec<ProbeVolumeData>, ProbeBakeStats), String>>>>,
+    pub result: std::sync::Arc<
+        std::sync::Mutex<Option<Result<(Vec<ProbeVolumeData>, ProbeBakeStats), String>>>,
+    >,
 }
 
 /// Минимальная дистанция пробы до геометрии (м): ближе — сдвиг/невалидность.
@@ -165,7 +166,8 @@ pub fn bake(
         ));
     }
     if let Some(p) = &progress {
-        p.total.store(plan.len(), std::sync::atomic::Ordering::SeqCst);
+        p.total
+            .store(plan.len(), std::sync::atomic::Ordering::SeqCst);
         p.done.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -185,7 +187,8 @@ pub fn bake(
         }
     }
     for i in 0..tris.len() as u32 {
-        cpu.indices.extend_from_slice(&[i * 3, i * 3 + 1, i * 3 + 2]);
+        cpu.indices
+            .extend_from_slice(&[i * 3, i * 3 + 1, i * 3 + 2]);
     }
     let bvh = TriBvh::build(&cpu);
 
@@ -194,7 +197,11 @@ pub fn bake(
     for n in &bvh.nodes {
         node_f32.extend_from_slice(&[n.min[0], n.min[1], n.min[2], 0.0]);
         node_f32.extend_from_slice(&[n.max[0], n.max[1], n.max[2], 0.0]);
-        let axis = if n.axis == NODE_AXIS_LEAF { 255.0 } else { n.axis as f32 };
+        let axis = if n.axis == NODE_AXIS_LEAF {
+            255.0
+        } else {
+            n.axis as f32
+        };
         node_f32.extend_from_slice(&[n.a as f32, n.b as f32, 0.0, axis]);
     }
     let mut tri_f32 = Vec::with_capacity(tris.len() * 20);
@@ -224,7 +231,11 @@ pub fn bake(
         })
     };
     let lights_buf = buf("probe bake lights", &light_f32, wgpu::BufferUsages::STORAGE);
-    let nodes_buf = buf("probe bake bvh nodes", &node_f32, wgpu::BufferUsages::STORAGE);
+    let nodes_buf = buf(
+        "probe bake bvh nodes",
+        &node_f32,
+        wgpu::BufferUsages::STORAGE,
+    );
     let tris_buf = buf("probe bake bvh tris", &tri_f32, wgpu::BufferUsages::STORAGE);
     queue.write_buffer(&lights_buf, 0, &f32_bytes(&light_f32));
     queue.write_buffer(&nodes_buf, 0, &f32_bytes(&node_f32));
@@ -346,11 +357,9 @@ pub fn bake(
         queue.submit([encoder.finish()]);
 
         let (tx, rx) = std::sync::mpsc::channel();
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| format!("бейк проб: poll: {e}"))?;
@@ -369,10 +378,7 @@ pub fn bake(
         // Прогресс (этап 4): кирпич готов целиком (GPU + readback) — тикаем
         // счётчик и пишем в консоль, чтобы минутный бейк не выглядел висюком.
         if let Some(p) = &progress {
-            let done = p
-                .done
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                + 1;
+            let done = p.done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             log::info!("бейк проб: кирпич {done}/{}", plan.len());
         } else {
             log::info!("бейк проб: кирпич {}/{}", bi + 1, plan.len());
@@ -461,9 +467,7 @@ fn validate_and_relocate(
         let mut best: Option<(f32, Vec3, Vec3)> = None;
         for dir in DIRS {
             if let Some(hit) = bvh.raycast(cpu, p, dir) {
-                if hit.t < PROBE_MIN_DIST
-                    && best.is_none_or(|(t, _, _)| hit.t < t)
-                {
+                if hit.t < PROBE_MIN_DIST && best.is_none_or(|(t, _, _)| hit.t < t) {
                     let tri = hit.tri as usize * 3;
                     let a = cpu.vertices[cpu.indices[tri] as usize];
                     let b = cpu.vertices[cpu.indices[tri + 1] as usize];
@@ -483,11 +487,10 @@ fn validate_and_relocate(
     };
 
     let is_free = |p: Vec3| -> bool {
-        DIRS.iter()
-            .all(|&d| match bvh.raycast(cpu, p, d) {
-                Some(hit) => hit.t >= PROBE_MIN_DIST * 0.5,
-                None => true,
-            })
+        DIRS.iter().all(|&d| match bvh.raycast(cpu, p, d) {
+            Some(hit) => hit.t >= PROBE_MIN_DIST * 0.5,
+            None => true,
+        })
     };
 
     for z in 0..dims[2] {
@@ -595,12 +598,14 @@ pub fn bake_device() -> Result<(&'static wgpu::Device, &'static wgpu::Queue), St
     static DEVICE: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
     DEVICE
         .get_or_init(|| {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            }))
-            .map_err(|e| format!("бейк проб: нет GPU-адаптера: {e}"))?;
+            let instance =
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                }))
+                .map_err(|e| format!("бейк проб: нет GPU-адаптера: {e}"))?;
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("probe bake device"),
                 required_features: wgpu::Features::empty(),
@@ -698,7 +703,7 @@ mod tests {
 
     #[test]
     fn sh_cosine_field_matches_analytic() {
-        // Поле cos(n·d)⁺ относительно оси z: иррадианс при n=z — π/4·... 
+        // Поле cos(n·d)⁺ относительно оси z: иррадианс при n=z — π/4·...
         // Аналитика: E(z) = ∫ cos² dΩ по полусфере = 2π/3.
         let mut sh = [0.0f32; 27];
         project(&mut sh, 8192, |d| d.z.max(0.0));
@@ -735,4 +740,3 @@ mod tests {
         assert_eq!(data.sh[3 * floats], 1.0);
     }
 }
-

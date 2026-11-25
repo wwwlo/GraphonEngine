@@ -141,12 +141,7 @@ impl ProbeVolumeAsset {
                     return Err("v1 без полей сетки (битый файл?)".to_string());
                 };
                 Ok(vec![decode_brick(
-                    *dims,
-                    *origin,
-                    *spacing,
-                    valid,
-                    pos,
-                    sh,
+                    *dims, *origin, *spacing, valid, pos, sh,
                 )?])
             }
             2 => {
@@ -184,7 +179,10 @@ fn decode_brick(
         origin,
         spacing,
         sh: unpack_f32_hex(sh, count * SH_FLOATS_PER_PROBE)?,
-        pos: flat_pos.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+        pos: flat_pos
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect(),
         valid: unpack_walk(valid, count)?,
     };
     if !data.is_consistent() {
@@ -211,7 +209,11 @@ pub fn pack_f32_hex(values: &[f32]) -> String {
 pub fn unpack_f32_hex(s: &str, len: usize) -> Result<Vec<f32>, String> {
     let digits: Vec<u8> = s
         .chars()
-        .map(|c| c.to_digit(16).map(|d| d as u8).ok_or_else(|| format!("SH: «{c}» не hex")))
+        .map(|c| {
+            c.to_digit(16)
+                .map(|d| d as u8)
+                .ok_or_else(|| format!("SH: «{c}» не hex"))
+        })
         .collect::<Result<_, _>>()?;
     if digits.len() != len * 8 {
         return Err(format!(
@@ -236,16 +238,44 @@ mod tests {
     fn sample_data() -> ProbeVolumeData {
         let mut sh = Vec::new();
         for i in 0..(4 * 3 * 2) {
-            sh.extend_from_slice(&[i as f32, 0.5, -1.25, f32::MIN_POSITIVE, 0.0, 1.0, 2.0, 3.0, 4.0,
-                5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0,
-                18.0, 19.0, 20.0, 21.0, 22.0]);
+            sh.extend_from_slice(&[
+                i as f32,
+                0.5,
+                -1.25,
+                f32::MIN_POSITIVE,
+                0.0,
+                1.0,
+                2.0,
+                3.0,
+                4.0,
+                5.0,
+                6.0,
+                7.0,
+                8.0,
+                9.0,
+                10.0,
+                11.0,
+                12.0,
+                13.0,
+                14.0,
+                15.0,
+                16.0,
+                17.0,
+                18.0,
+                19.0,
+                20.0,
+                21.0,
+                22.0,
+            ]);
         }
         ProbeVolumeData {
             dims: [4, 3, 2],
             origin: [-2.0, 0.25, 8.0],
             spacing: [0.5, 1.0, 2.0],
             sh,
-            pos: (0..4 * 3 * 2).map(|i| [i as f32 * 0.1, 0.2, -0.3]).collect(),
+            pos: (0..4 * 3 * 2)
+                .map(|i| [i as f32 * 0.1, 0.2, -0.3])
+                .collect(),
             valid: (0..4 * 3 * 2).map(|i| i % 5 != 3).collect(),
         }
     }
@@ -279,7 +309,9 @@ mod tests {
             origin: Some(data.origin),
             spacing: Some(data.spacing),
             valid: Some(pack_walk(&data.valid)),
-            pos: Some(pack_f32_hex(&data.pos.iter().flat_map(|p| *p).collect::<Vec<_>>())),
+            pos: Some(pack_f32_hex(
+                &data.pos.iter().flat_map(|p| *p).collect::<Vec<_>>(),
+            )),
             sh: Some(pack_f32_hex(&data.sh)),
             bricks: Vec::new(),
             rays_per_probe: 64,
@@ -296,7 +328,14 @@ mod tests {
 
     #[test]
     fn f32_hex_round_trip() {
-        let v = vec![0.0f32, 1.0, -1.0, f32::MIN_POSITIVE, 1234.5678, f32::NEG_INFINITY];
+        let v = vec![
+            0.0f32,
+            1.0,
+            -1.0,
+            f32::MIN_POSITIVE,
+            1234.5678,
+            f32::NEG_INFINITY,
+        ];
         let packed = pack_f32_hex(&v);
         assert_eq!(packed.len(), v.len() * 8);
         assert_eq!(unpack_f32_hex(&packed, v.len()).unwrap(), v);
@@ -314,7 +353,9 @@ mod tests {
             origin: Some(data.origin),
             spacing: Some(data.spacing),
             valid: Some(pack_walk(&data.valid)),
-            pos: Some(pack_f32_hex(&data.pos.iter().flat_map(|p| *p).collect::<Vec<_>>())),
+            pos: Some(pack_f32_hex(
+                &data.pos.iter().flat_map(|p| *p).collect::<Vec<_>>(),
+            )),
             sh: Some(pack_f32_hex(&data.sh)),
             bricks: Vec::new(),
             rays_per_probe: 64,

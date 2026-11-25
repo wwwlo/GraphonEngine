@@ -532,7 +532,7 @@ fn write_probe_asset(
 }
 
 /// Имя для имени файла: буквы/цифры/-/_, остальное — '_', кап 32.
-fn sanitize_stem(s: &str) -> String {
+pub(crate) fn sanitize_stem(s: &str) -> String {
     let stem: String = s
         .chars()
         .map(|c| {

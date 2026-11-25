@@ -1123,6 +1123,7 @@ impl SceneReflectionProbe {
             radius: self.radius,
             blend_distance: self.blend_distance,
             intensity: self.intensity,
+            ..Default::default()
         }
     }
 
@@ -1155,12 +1156,27 @@ pub struct SceneReflectionProbeNode {
     pub rot_x: f32,
     pub rot_y: f32,
     pub rot_z: f32,
-    /// Радиус сферы влияния (м).
+    /// Радиус сферы влияния (м; только форма «sphere»).
     pub radius: f32,
-    /// Ширина кромки бленда у границы сферы, м (0 — жёсткая граница).
+    /// Ширина кромки бленда у границы объёма, м (0 — жёсткая граница).
     pub blend_distance: f32,
     /// Множитель радианса пробы (яркость отражения; 1.0 — нейтраль).
     pub intensity: f32,
+    /// Форма объёма: «sphere» (дефолт) | «box» (Unity Reflection Probe).
+    pub shape: String,
+    /// Полуразмеры бокса (м; только «box»).
+    pub box_half_extents: [f32; 3],
+    /// Смещение центра бокса от точки захвата в локальных осях ноды (м).
+    pub box_offset: [f32; 3],
+    /// Box projection (параллакс-коррекция сэмпла; только «box»).
+    pub box_projection: bool,
+    /// Важность (Unity Importance) — при переполнении бюджета кадра
+    /// выживают более важные.
+    pub importance: i32,
+    /// Режим захвата: «realtime» (дефолт) | «baked» | «custom».
+    pub mode: String,
+    /// Запечённая кубмапа .gecube (rel под assets/); только baked/custom.
+    pub baked_rel: Option<String>,
 }
 
 /// Объём световых проб (запечённый GI): мировой бокс + разрешение
@@ -1486,14 +1502,71 @@ pub struct GesReflectionProbe {
     /// Множитель радианса пробы (0 — проба выключена). 1.0 не пишется.
     #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
     pub intensity: f32,
+    /// Форма объёма влияния: «box» пишется, дефолт «sphere» — нет
+    /// (старые сцены — сферы, поведение v1).
+    #[serde(
+        default = "default_probe_shape",
+        skip_serializing_if = "is_default_probe_shape"
+    )]
+    pub shape: String,
+    /// Полуразмеры бокса (м; только «box»). Дефолт [2, 2, 2] не пишется.
+    #[serde(
+        default = "default_probe_box_extents",
+        skip_serializing_if = "is_default_probe_box_extents"
+    )]
+    pub box_half_extents: [f32; 3],
+    /// Смещение центра бокса от точки захвата (м). Нулевое не пишется.
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub box_offset: [f32; 3],
+    /// Box projection (параллакс-коррекция). false не пишется.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub box_projection: bool,
+    /// Важность (Unity Importance). 0 не пишется.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub importance: i32,
+    /// Режим захвата: «baked»/«custom» пишутся, дефолт «realtime» — нет.
+    #[serde(
+        default = "default_probe_mode",
+        skip_serializing_if = "is_default_probe_mode"
+    )]
+    pub mode: String,
+    /// Запечённая кубмапа .gecube (rel под assets/). None не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baked_rel: Option<String>,
 }
 
+pub(crate) fn default_probe_mode() -> String {
+    "realtime".to_string()
+}
+pub(crate) fn is_default_probe_mode(v: &str) -> bool {
+    v == "realtime"
+}
+
+pub(crate) fn default_probe_shape() -> String {
+    "sphere".to_string()
+}
+pub(crate) fn is_default_probe_shape(v: &str) -> bool {
+    v == "sphere"
+}
+pub(crate) fn default_probe_box_extents() -> [f32; 3] {
+    [2.0, 2.0, 2.0]
+}
+pub(crate) fn is_default_probe_box_extents(v: &[f32; 3]) -> bool {
+    *v == [2.0, 2.0, 2.0]
+}
 impl Default for GesReflectionProbe {
     fn default() -> Self {
         Self {
             radius: default_reflection_probe_radius(),
             blend_distance: default_reflection_probe_blend(),
             intensity: default_one_f32(),
+            shape: default_probe_shape(),
+            box_half_extents: default_probe_box_extents(),
+            box_offset: [0.0; 3],
+            box_projection: false,
+            importance: 0,
+            mode: default_probe_mode(),
+            baked_rel: None,
         }
     }
 }

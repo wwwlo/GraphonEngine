@@ -188,6 +188,7 @@ pub fn test_session() -> EditorSession {
         probe_last_bake: Default::default(),
         probe_bake: None,
         probe_selected: 0,
+        probe_cube_bake: None,
         selected_fog_volume: None,
         selected_reflection_probe: None,
         input_edit_mode: false,

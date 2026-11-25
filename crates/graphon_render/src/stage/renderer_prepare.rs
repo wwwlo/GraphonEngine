@@ -628,14 +628,41 @@ impl Renderer {
         // читают буфер каждый кадр.
         {
             let probes = &snapshot.reflection_probes;
+            // Этап В: запечённые/custom пробы (baked.is_some()) слоем
+            // делятся, но rolling-захват пропускают — их кубы залиты из
+            // ассета (upload ниже). Слот кадра крутится по realtime-подмножеству.
+            let capped = &probes[..probes.len().min(crate::snapshot::MAX_REFLECTION_PROBES)];
+            let realtime: Vec<usize> = capped
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.baked.is_none())
+                .map(|(i, _)| i)
+                .collect();
             let active = snapshot.reflection_probes_enabled
-                && !probes.is_empty()
+                && !realtime.is_empty()
                 && snapshot.debug_view == crate::debug_view::DebugView::Final;
+            // Заливка запечённых слоёв: один раз на ассет (ключ — Arc
+            // данных), смена слота/ассета перезаливает.
+            if snapshot.reflection_probes_enabled {
+                for (i, p) in capped.iter().enumerate() {
+                    let Some(baked) = &p.baked else { continue };
+                    let key = std::sync::Arc::as_ptr(baked) as usize;
+                    if self.probe_baked_uploaded[i] == Some(key) {
+                        continue;
+                    }
+                    upload_probe_cube(queue, &self.resources.probe_cube_tex, i, baked);
+                    self.probe_baked_uploaded[i] = Some(key);
+                }
+            }
             if active {
-                let n = probes.len().min(crate::snapshot::MAX_REFLECTION_PROBES);
-                let slot = (self.frame_index % n as u64) as usize;
+                // Форс-слот бейка (этап В) выигрывает у rolling.
+                let slot = match &self.probe_bake {
+                    // Слот бейка — индекс в списке снапшота (не realtime).
+                    Some((forced, _)) => (*forced).min(capped.len() - 1),
+                    None => realtime[(self.frame_index as usize) % realtime.len()],
+                };
                 self.resources.probe_capture_slot = slot as i32;
-                let probe = probes[slot];
+                let probe = &probes[slot];
                 let far = snapshot.camera.far.max(10.0);
                 for face in 0..6 {
                     let cam = super::frame_data::probe_face_camera(probe.position, face, far);
@@ -677,19 +704,44 @@ impl Renderer {
             } else {
                 self.resources.probe_capture_slot = -1;
             }
-            let mut params = [0.0f32; crate::snapshot::MAX_REFLECTION_PROBES * 8];
+            // Параметры проб: 7 vec4 на пробу (точка захвата+радиус,
+            // кромка+интенсивность+форма+projection, центр бокса,
+            // полуразмеры, 3 строки обратного поворота). Слот пуст —
+            // radius 0 (у бокса маркер занятости w=1: вес по SDF бокса).
+            let mut params = [0.0f32; crate::snapshot::MAX_REFLECTION_PROBES * 28];
             if snapshot.reflection_probes_enabled {
                 for (i, p) in probes
                     .iter()
                     .take(crate::snapshot::MAX_REFLECTION_PROBES)
                     .enumerate()
                 {
-                    params[i * 8] = p.position.x;
-                    params[i * 8 + 1] = p.position.y;
-                    params[i * 8 + 2] = p.position.z;
-                    params[i * 8 + 3] = p.radius.max(0.0);
-                    params[i * 8 + 4] = p.blend_distance.max(0.0);
-                    params[i * 8 + 5] = p.intensity;
+                    let b = i * 28;
+                    let is_box = p.shape == crate::snapshot::ProbeShape::Box;
+                    params[b] = p.position.x;
+                    params[b + 1] = p.position.y;
+                    params[b + 2] = p.position.z;
+                    params[b + 3] = if is_box { 1.0 } else { p.radius.max(0.0) };
+                    params[b + 4] = p.blend_distance.max(0.0);
+                    params[b + 5] = p.intensity;
+                    params[b + 6] = if is_box { 1.0 } else { 0.0 };
+                    params[b + 7] = if is_box && p.box_projection { 1.0 } else { 0.0 };
+                    // Центр бокса (мир) = точка захвата + поворот·смещение.
+                    let center = p.position + p.box_rotation * p.box_offset;
+                    params[b + 8] = center.x;
+                    params[b + 9] = center.y;
+                    params[b + 10] = center.z;
+                    params[b + 12] = p.box_half_extents.x;
+                    params[b + 13] = p.box_half_extents.y;
+                    params[b + 14] = p.box_half_extents.z;
+                    // Мир → локаль бокса: обратный поворот (кватернион
+                    // нормированный — inverse = сопряжение).
+                    let inv = p.box_rotation.normalize().inverse();
+                    let m = glam::Mat3::from_quat(inv);
+                    for (row_i, row) in [m.x_axis, m.y_axis, m.z_axis].iter().enumerate() {
+                        params[b + 16 + row_i * 4] = row.x;
+                        params[b + 17 + row_i * 4] = row.y;
+                        params[b + 18 + row_i * 4] = row.z;
+                    }
                 }
             }
             queue.write_buffer(
@@ -1212,6 +1264,56 @@ impl Renderer {
                 f32_bytes(&uniform),
             );
             self.resources.surface_flash_vertex_count = (flash.verts.len() / 3) as u32;
+        }
+    }
+}
+
+/// Заливка запечённой кубмапы пробы в слой куб-кэша (этап В плана
+/// «отражения объектами сцены»): грани × мипы из плоского буфера
+/// (layout — как у тела .gecube: строки RGBA16F дополнены до 256 Б,
+/// та же раскладка, что производит readback бейка).
+pub(crate) fn upload_probe_cube(
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    slot: usize,
+    data: &[u8],
+) {
+    let size = crate::resources::PROBE_CUBE_SIZE;
+    let mips = crate::resources::PROBE_CUBE_MIPS;
+    let mut offset = 0u64;
+    for face in 0..6u32 {
+        for m in 0..mips {
+            let w = (size >> m).max(1);
+            let row = ((w as u64 * 8 + 255) / 256) * 256;
+            let bytes = (row * w as u64) as usize;
+            if offset as usize + bytes > data.len() {
+                log::warn!("probe baked: данных меньше ожидаемого layout — слой {slot} не залит");
+                return;
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: m,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: slot as u32 * 6 + face,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data[offset as usize..offset as usize + bytes],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: Some(w),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: w,
+                    depth_or_array_layers: 1,
+                },
+            );
+            offset += bytes as u64;
         }
     }
 }

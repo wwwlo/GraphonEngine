@@ -56,6 +56,14 @@ pub struct Renderer {
     /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
     /// накопление статичное, см. gi_scene_key).
     pub(crate) gi_prev_key: Option<u64>,
+    /// Бейк reflection-пробы (этап В плана «отражения объектами сцены»):
+    /// заказ форсированного захвата слота в ближайшем кадре (prepare читает
+    /// вместо rolling) + ответ после submit (service_probe_bake читает слои
+    /// куба). Носитель — рендер-поток (Job::Frame.probe_bake).
+    pub(crate) probe_bake: Option<(usize, std::sync::mpsc::Sender<Result<Vec<u8>, String>>)>,
+    /// Слоты куб-кэша, в которые уже залиты запечённые пиксели (ключ —
+    /// Arc-указатель данных): смена ассета/слота — перезаливка.
+    pub(crate) probe_baked_uploaded: [Option<usize>; crate::snapshot::MAX_REFLECTION_PROBES],
     /// Ключ кадра для reset темпорального накопителя SSR (Этап 3 плана
     /// «аналог HDRP»): камера в ключ НЕ входит — история репроецируется
     /// по velocity/prev_view_proj (как у TAA/тумана), ресет по сцене/
@@ -259,6 +267,8 @@ impl Renderer {
                 // таргеты/пайплайны (ensure_gbuffer_normals_mode).
                 crate::passes::gbuffer::NormalsMode::default(),
             ),
+            probe_bake: None,
+            probe_baked_uploaded: [None; crate::snapshot::MAX_REFLECTION_PROBES],
             frame_index: 0,
             warned_instances: false,
             lod_state: std::collections::HashMap::new(),
@@ -488,6 +498,109 @@ impl Renderer {
         let _ = device.poll(wgpu::PollType::Poll);
         timer.poll_ready();
         timer.begin_map();
+    }
+
+    /// Заказать бейк reflection-пробы (этап В): ближайший кадр захватит
+    /// слот `slot` (вместо rolling-слота), после submit пиксели слоя куба
+    /// (6 граней × PROBE_CUBE_MIPS, RGBA16F, строки дополнены до 256 Б —
+    /// тот же layout, что у тела .gecube) уйдут в `respond`.
+    pub fn request_probe_bake(
+        &mut self,
+        slot: usize,
+        respond: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+    ) {
+        self.probe_bake = Some((slot, respond));
+    }
+
+    /// Readback запечённого слоя после submit кадра (вызов —
+    /// рендер-поток, после queue.submit кадра с форсированным слотом).
+    /// Синхронный (как capture_png): редкий запрос, пауза кадра принята.
+    pub fn service_probe_bake(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some((slot, respond)) = self.probe_bake.take() else {
+            return;
+        };
+        let result = self.readback_probe_cube(device, queue, slot);
+        let _ = respond.send(result);
+    }
+
+    /// Копия слоя куб-кэша пробы в плоский буфер: грани × мипы подряд,
+    /// строки RGBA16F дополнены до 256 Б (контракт .gecube).
+    fn readback_probe_cube(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: usize,
+    ) -> Result<Vec<u8>, String> {
+        let size = crate::resources::PROBE_CUBE_SIZE;
+        let mips = crate::resources::PROBE_CUBE_MIPS;
+        // Раскладка блока грани: mip подряд, строка дополнена до 256.
+        let mut mip_offsets = Vec::with_capacity(mips as usize);
+        let mut face_bytes = 0u64;
+        for m in 0..mips {
+            mip_offsets.push(face_bytes);
+            let w = (size >> m).max(1) as u64;
+            let row = ((w * 8 + 255) / 256) * 256;
+            face_bytes += row * w;
+        }
+        let total = face_bytes * 6;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe bake readback"),
+            size: total,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("probe bake readback"),
+        });
+        for face in 0..6u32 {
+            for m in 0..mips {
+                let w = (size >> m).max(1);
+                let row = ((w as u64 * 8 + 255) / 256) * 256;
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.resources.probe_cube_tex,
+                        mip_level: m,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: slot as u32 * 6 + face,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: face_bytes * face as u64 + mip_offsets[m as usize],
+                            bytes_per_row: Some(row as u32),
+                            rows_per_image: Some(w),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: w,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| tx.send(r).expect("жив"));
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("probe bake: poll: {e}"))?;
+        rx.recv()
+            .map_err(|e| format!("probe bake: map callback: {e}"))?
+            .map_err(|e| format!("probe bake: map: {e}"))?;
+        let data = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("probe bake: view: {e}"))?
+            .to_vec();
+        staging.unmap();
+        Ok(data)
     }
 
     /// Ручка таргета для readback-миниатюры панели «Конвейер» (RG-d):

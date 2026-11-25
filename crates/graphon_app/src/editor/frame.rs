@@ -75,6 +75,7 @@ impl EditorUi {
             custom_chrome,
             session: EditorSession {
                 selected_reflection_probe: None,
+                probe_cube_bake: None,
                 visible: true,
                 selected: None,
                 selected_surface: Some(0),

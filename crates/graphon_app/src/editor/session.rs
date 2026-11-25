@@ -560,6 +560,12 @@ pub struct EditorSession {
     /// Выбранный в секции «Объём проб» вольюм (индекс в world.probe_volumes;
     /// панель клампит на длину списка каждый кадр).
     pub probe_selected: usize,
+    /// Идущий бейк кубмапы reflection-пробы (этап В плана «отражения
+    /// объектами сцены»): инспектор ноды шлёт запрос рендер-потоку
+    /// (Job::Frame.probe_bake) и забирает пиксели из канала на кадре.
+    /// Как и бейк APV, сам бейк не undoable (пишет файл); undoable —
+    /// только привязка rel к ноде.
+    pub probe_cube_bake: Option<ProbeCubeBake>,
     /// Якорь выделения: туманный объём (нода kind: fog_volume, как
     /// пост-вольюм — лист иерархии).
     pub selected_fog_volume: Option<usize>,
@@ -597,6 +603,18 @@ pub struct EditorSession {
     /// «Проект» каждый кадр; ручка отмены — внутри монитора (поток сам
     /// её освобождает на терминальном статусе).
     pub build: std::sync::Arc<std::sync::Mutex<crate::build::job::BuildMonitor>>,
+}
+
+/// Бейк кубмапы reflection-пробы (этап В): нода + слот снапшота кадра
+/// заказа + канал ответа рендер-потока. `tx` Some — запрос ещё не ушёл
+/// (app.rs приложит к ближайшему Job::Frame).
+pub(crate) struct ProbeCubeBake {
+    /// Нода пробы (стабильный id) — запись ассета привяжется к ней.
+    pub node: u64,
+    /// Слот куб-кэша = индекс ноды в активном списке снапшота кадра.
+    pub slot: usize,
+    pub tx: Option<std::sync::mpsc::Sender<Result<Vec<u8>, String>>>,
+    pub rx: std::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
 }
 
 /// Запись буфера копипаста (этап 25a): выделение бывает смешанным —

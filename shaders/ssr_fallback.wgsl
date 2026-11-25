@@ -36,12 +36,20 @@
 // и вес — здесь (номера биндингов свои у gi_apply/ssr_fallback).
 @group(1) @binding(11) var<uniform> probe_params_fb: array<ProbeParamsFb, 16>;
 
+// Зеркало ProbeParams из gi_apply.wgsl (7 vec4 на пробу; раскладка
+// упаковки — renderer_prepare.rs).
 struct ProbeParamsFb {
-    pos_radius: vec4f, // xyz = позиция, w = радиус сферы влияния (0 — пуст)
-    blend_int: vec4f,  // x = ширина кромки бленда
+    pos_radius: vec4f, // xyz = точка захвата, w = радиус сферы (0 — пуст; у бокса 1.0)
+    blend_int: vec4f,  // x = ширина кромки бленда, y = интенсивность, z = форма (0 сфера / 1 бокс), w = box projection
+    box_center: vec4f, // xyz = мировой центр бокса
+    box_ext: vec4f,    // xyz = полуразмеры бокса
+    inv_rot0: vec4f,   // обратный поворот бокса (мир → локаль), строки
+    inv_rot1: vec4f,
+    inv_rot2: vec4f,
 }
 
-// Вес влияния проб в точке (0..1, максимум по сферам).
+// Вес влияния проб в точке (0..1, максимум по объёмам). Сфера — как в v1;
+// бокс — SDF с фейдом от граней (зеркало probe_weight в gi_apply.wgsl).
 fn probe_influence_fb(world: vec3f) -> f32 {
     var w = 0.0;
     for (var i = 0u; i < 16u; i++) {
@@ -49,8 +57,23 @@ fn probe_influence_fb(world: vec3f) -> f32 {
         if (p.pos_radius.w <= 0.0) {
             continue;
         }
-        let d = distance(world, p.pos_radius.xyz);
-        let wi = 1.0 - smoothstep(p.pos_radius.w - p.blend_int.x, p.pos_radius.w, d);
+        var wi = 0.0;
+        if (p.blend_int.z < 0.5) {
+            let d = distance(world, p.pos_radius.xyz);
+            wi = 1.0 - smoothstep(p.pos_radius.w - p.blend_int.x, p.pos_radius.w, d);
+        } else {
+            let d0 = world - p.box_center.xyz;
+            let pl = vec3f(
+                dot(p.inv_rot0.xyz, d0),
+                dot(p.inv_rot1.xyz, d0),
+                dot(p.inv_rot2.xyz, d0),
+            );
+            let q = abs(pl) - p.box_ext.xyz;
+            if (q.x <= 0.0 && q.y <= 0.0 && q.z <= 0.0) {
+                let d_in = -max(q.x, max(q.y, q.z));
+                wi = smoothstep(0.0, max(p.blend_int.x, 1e-3), d_in);
+            }
+        }
         w = max(w, wi);
     }
     return clamp(w, 0.0, 1.0);

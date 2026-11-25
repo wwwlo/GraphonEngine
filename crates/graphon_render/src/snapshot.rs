@@ -802,22 +802,74 @@ impl Default for PlanarSnapshot {
 /// cube-array кэша проб и записи uniform-параметров кадра.
 pub const MAX_REFLECTION_PROBES: usize = 16;
 
-/// Кубмапная reflection-проба (план «аналог HDRP», Этап 4): захват
-/// окружения в слот cube-array из позиции пробы + GGX-префильтр
-/// (стадии probe_capture/probe_prefilter); вклад в спекуляр — остаток
-/// веса после SSR (gi_apply), сфера влияния с кромкой blend_distance.
-/// v1 — только realtime-захват: режим custom (своя кубмапа) и
-/// parallax-proxy (бокс-объём) — следующие этапы.
-#[derive(Clone, Copy, Debug)]
+/// Форма объёма влияния reflection-пробы (план «отражения объектами
+/// сцены», этап Б): сфера (как v1) или бокс (Unity Reflection Probe —
+/// полуразмеры + смещение центра от точки захвата + поворот ноды).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ProbeShape {
+    /// Сфера: radius + blend_distance (поведение v1).
+    #[default]
+    Sphere,
+    /// Бокс: box_half_extents/box_offset/box_rotation; опциональная
+    /// box projection (параллакс-коррекция направления сэмпла).
+    Box,
+}
+
+/// Кубмапная reflection-проба (план «аналог HDRP», Этап 4; этап Б —
+/// Unity-формы): захват окружения в слот cube-array из позиции пробы +
+/// GGX-префильтр (стадии probe_capture/probe_prefilter); вклад в
+/// спекуляр — остаток веса после SSR (gi_apply).
+///
+/// Этап В (режимы Unity): `baked` = Some — проба запечённая/custom:
+/// rolling-захват её пропускает, слот заливается из пикселей
+/// (упаковка — грани × мипы, RGBA16F, плотные строки; формат файла —
+/// .gecube на стороне graphon_app).
+#[derive(Clone, Debug)]
 pub struct ReflectionProbeSnapshot {
-    /// Мировая позиция захвата (центр сферы влияния).
+    /// Мировая позиция захвата (центр сферы влияния; у бокса — точка
+    /// захвата, центр бокса = position + box_rotation·box_offset).
     pub position: Vec3,
-    /// Радиус сферы влияния, м.
+    /// Радиус сферы влияния, м (только Sphere).
     pub radius: f32,
-    /// Ширина кромки бленда у границы сферы, м (0 — жёсткая граница).
+    /// Ширина кромки бленда у границы объёма, м (0 — жёсткая граница).
     pub blend_distance: f32,
     /// Множитель радианса проб (яркость отражения; 1.0 — нейтраль).
     pub intensity: f32,
+    /// Форма объёма влияния (сфера — поведение v1).
+    pub shape: ProbeShape,
+    /// Полуразмеры бокса влияния (только Box), м.
+    pub box_half_extents: Vec3,
+    /// Смещение центра бокса от точки захвата в ЛОКАЛЬНЫХ осях ноды, м.
+    pub box_offset: Vec3,
+    /// Мировая ориентация бокса (поворот ноды; только Box).
+    pub box_rotation: glam::Quat,
+    /// Box projection (параллакс): направление сэмпла корректируется
+    /// пересечением луча с внутренностью бокса (только Box).
+    pub box_projection: bool,
+    /// Важность (Unity Importance): при переполнении бюджета
+    /// MAX_REFLECTION_PROBES выживают более важные (extract сортирует
+    /// по убыванию; равные — в порядке сцены).
+    pub importance: i32,
+    /// Запечённые пиксели (этап В): None — realtime rolling-захват.
+    pub baked: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl Default for ReflectionProbeSnapshot {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            radius: 10.0,
+            blend_distance: 1.0,
+            intensity: 1.0,
+            shape: ProbeShape::Sphere,
+            box_half_extents: Vec3::splat(2.0),
+            box_offset: Vec3::ZERO,
+            box_rotation: glam::Quat::IDENTITY,
+            box_projection: false,
+            importance: 0,
+            baked: None,
+        }
+    }
 }
 
 /// Immutable-вход рендера на кадр.

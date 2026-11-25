@@ -59,6 +59,12 @@ pub fn run(ctx: &mut FrameContext) {
             });
             pass.set_bind_group(0, &ctx.resources.probe_frame_groups[face], &[]);
             pass.set_bind_group(1, &ctx.resources.probe_fwd_group, &[]);
+            // Mesh blend (depth fade, e93b970): дефолтные forward_lit-
+            // пайплайны ждут fade-группу на 3 (fs_forward сэмплирует копию
+            // prepass-глубины; в пробе она не задана — fade-геометрии в
+            // capture-бакетах быть не должно). SG-варианты 3-групповые —
+            // лишняя привязанная группа легальна (как в forward_lit).
+            pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
             // Те же CPU-бакеты, что main-кадр рисует в gbuffer и forward_lit
             // (спайк-решение planar: без перекулла — лишний овердроу принят).
             let draws_a = ctx.resources.graph_draws();

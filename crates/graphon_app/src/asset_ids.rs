@@ -92,6 +92,10 @@ pub enum MetaKind {
     /// Anim Layers / Blender NLA. Биндинг к скелету по имени (как .gean);
     /// назначается аниматору объекта, сама в скин не вливается.
     NlaComposition,
+    /// Запечённая кубмапа reflection-пробы (.gecube, этап В плана
+    /// «отражения объектами сцены»): 6 граней × 8 мипов RGBA16F 128².
+    /// Нода пробы ссылается rel-путём (baked_rel).
+    ReflectionProbeCubemap,
     /// Анимационная машина (.geam): пассивный список записей на скелет —
     /// клип + свои кривые входа/выхода. Переходы гоняет behavior-граф
     /// («Машина: играть»): цель входит по своей кривой, остальные активные
@@ -133,6 +137,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "geim" => Some(MetaKind::InputMap),
         "genav" => Some(MetaKind::NavMesh),
         "gepv" => Some(MetaKind::LightProbeVolume),
+        "gecube" => Some(MetaKind::ReflectionProbeCubemap),
         "genla" => Some(MetaKind::NlaComposition),
         "geam" => Some(MetaKind::AnimMachine),
         _ => None,

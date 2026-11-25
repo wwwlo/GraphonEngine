@@ -60,7 +60,7 @@ pub(crate) use machine::{
 };
 pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
-pub use reflection_probe::ReflectionProbeNode;
+pub use reflection_probe::{ProbeMode, ReflectionProbeNode};
 pub use save_data::{SaveFile, GESAVE_VERSION};
 pub use ui::msdf_font_from_gtex;
 
@@ -1778,6 +1778,10 @@ pub struct World {
     /// узлы иерархии, realtime-захват (rolling, одна проба за кадр)
     /// в слоты cube-array кэша.
     pub reflection_probe_nodes: Vec<ReflectionProbeNode>,
+    /// Запечённые кубмапы проб (этап В): node id → тело .gecube (грани ×
+    /// мипы RGBA16F, строки по 256 Б). Только ноды режима Baked/Custom;
+    /// extract прикрепляет Arc к снапшоту, рендер заливает слой разово.
+    pub reflection_probe_baked: std::collections::HashMap<u64, std::sync::Arc<Vec<u8>>>,
     /// Живые инстансы префабов (этап 14b).
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).

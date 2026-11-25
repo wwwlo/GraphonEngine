@@ -7,6 +7,9 @@
 pub mod asset;
 pub mod bake;
 pub mod bricks;
+/// Запечённая кубмапа reflection-пробы (.gecube) — этап В плана
+/// «отражения объектами сцены».
+pub mod cube;
 
 pub use asset::{ProbeVolumeAsset, GEPV_VERSION};
 pub use bake::{
@@ -14,3 +17,4 @@ pub use bake::{
     ProbeBakeStats,
 };
 pub use bricks::{plan_bricks, BrickGrid};
+pub use cube::{read_gecube, write_gecube, GECUBE_MAGIC};

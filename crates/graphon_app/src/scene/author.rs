@@ -649,6 +649,20 @@ impl SceneData {
                 radius: v.radius,
                 blend_distance: v.blend_distance,
                 intensity: v.intensity,
+                shape: match v.shape.as_str() {
+                    "box" => graphon_render::snapshot::ProbeShape::Box,
+                    _ => graphon_render::snapshot::ProbeShape::Sphere,
+                },
+                box_half_extents: Vec3::from_array(v.box_half_extents),
+                box_offset: Vec3::from_array(v.box_offset),
+                box_projection: v.box_projection,
+                importance: v.importance,
+                mode: match v.mode.as_str() {
+                    "baked" => crate::world::ProbeMode::Baked,
+                    "custom" => crate::world::ProbeMode::Custom,
+                    _ => crate::world::ProbeMode::Realtime,
+                },
+                baked_rel: v.baked_rel.clone(),
             })
             .collect()
     }
@@ -1033,6 +1047,20 @@ impl SceneData {
                         radius: v.radius,
                         blend_distance: v.blend_distance,
                         intensity: v.intensity,
+                        shape: match v.shape {
+                            graphon_render::snapshot::ProbeShape::Box => "box".to_string(),
+                            graphon_render::snapshot::ProbeShape::Sphere => "sphere".to_string(),
+                        },
+                        box_half_extents: v.box_half_extents.to_array(),
+                        box_offset: v.box_offset.to_array(),
+                        box_projection: v.box_projection,
+                        importance: v.importance,
+                        mode: match v.mode {
+                            crate::world::ProbeMode::Baked => "baked".to_string(),
+                            crate::world::ProbeMode::Custom => "custom".to_string(),
+                            crate::world::ProbeMode::Realtime => "realtime".to_string(),
+                        },
+                        baked_rel: v.baked_rel.clone(),
                     }
                 })
                 .collect(),
@@ -1868,6 +1896,20 @@ pub(crate) fn author_reflection_probe(
         radius: v.radius,
         blend_distance: v.blend_distance,
         intensity: v.intensity,
+        shape: match v.shape {
+            graphon_render::snapshot::ProbeShape::Box => "box".to_string(),
+            graphon_render::snapshot::ProbeShape::Sphere => "sphere".to_string(),
+        },
+        box_half_extents: v.box_half_extents.to_array(),
+        box_offset: v.box_offset.to_array(),
+        box_projection: v.box_projection,
+        importance: v.importance,
+        mode: match v.mode {
+            crate::world::ProbeMode::Baked => "baked".to_string(),
+            crate::world::ProbeMode::Custom => "custom".to_string(),
+            crate::world::ProbeMode::Realtime => "realtime".to_string(),
+        },
+        baked_rel: v.baked_rel.clone(),
     })
 }
 

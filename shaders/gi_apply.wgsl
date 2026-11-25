@@ -34,9 +34,74 @@
 @group(1) @binding(11) var ssr_miss_tex: texture_2d<f32>; // R8: 1 = промах
 
 struct ProbeParams {
-    pos_radius: vec4f, // xyz = позиция, w = радиус сферы влияния (0 — слот пуст)
-    blend_int: vec4f,  // x = ширина кромки бленда, y = интенсивность
+    pos_radius: vec4f, // xyz = точка захвата, w = радиус сферы (0 — слот пуст; у бокса 1.0 — маркер занятости)
+    blend_int: vec4f,  // x = ширина кромки бленда, y = интенсивность, z = форма (0 сфера / 1 бокс), w = box projection
+    box_center: vec4f, // xyz = мировой центр бокса (точка захвата + поворот·смещение)
+    box_ext: vec4f,    // xyz = полуразмеры бокса
+    inv_rot0: vec4f,   // обратный поворот бокса (мир → локаль бокса), строки 0..2
+    inv_rot1: vec4f,
+    inv_rot2: vec4f,
 }
+
+// Локальные координаты точки/направления в боксе пробы (мир → локаль).
+// Дублируется в ssr_fallback.wgsl (номера биндингов свои — прецедент
+// дублирования g1_smith в env_spec_bake).
+fn probe_box_local(p: ProbeParams, world: vec3f) -> vec3f {
+    let d = world - p.box_center.xyz;
+    return vec3f(
+        dot(p.inv_rot0.xyz, d),
+        dot(p.inv_rot1.xyz, d),
+        dot(p.inv_rot2.xyz, d),
+    );
+}
+
+// Вес пробы в точке (этап Б плана «отражения объектами сцены»):
+// сфера — дистанционная кромка (поведение v1, бит-паритет); бокс —
+// SDF: снаружи 0, внутри фейд от ближайшей грани на кромку бленда
+// (семантика Unity Blend Distance).
+fn probe_weight(p: ProbeParams, world: vec3f) -> f32 {
+    if (p.blend_int.z < 0.5) {
+        let d = distance(world, p.pos_radius.xyz);
+        return 1.0 - smoothstep(p.pos_radius.w - p.blend_int.x, p.pos_radius.w, d);
+    }
+    let pl = probe_box_local(p, world);
+    let q = abs(pl) - p.box_ext.xyz;
+    if (q.x > 0.0 || q.y > 0.0 || q.z > 0.0) {
+        return 0.0; // снаружи бокса
+    }
+    let d_in = -max(q.x, max(q.y, q.z)); // дистанция до ближайшей грани
+    return smoothstep(0.0, max(p.blend_int.x, 1e-3), d_in);
+}
+
+// Box projection (параллакс-коррекция, как у Unity): направление сэмпла —
+// из точки захвата в пересечение луча (фрагмент + R) с внутренностью
+// бокса. Промах/фрагмент снаружи — направление без коррекции.
+fn probe_project_dir(p: ProbeParams, world: vec3f, r: vec3f) -> vec3f {
+    let pl = probe_box_local(p, world);
+    var rl = vec3f(
+        dot(p.inv_rot0.xyz, r),
+        dot(p.inv_rot1.xyz, r),
+        dot(p.inv_rot2.xyz, r),
+    );
+    // Страж деления: нулевая компонента луча — «бесконечный» шаг (слеб
+    // по этой оси не ограничивает пересечение).
+    rl = select(vec3f(1e-9), rl, abs(rl) > vec3f(1e-9));
+    let he = p.box_ext.xyz;
+    let t1 = (-he - pl) / rl;
+    let t2 = (he - pl) / rl;
+    let tmin = max(max(min(t1.x, t2.x), min(t1.y, t2.y)), min(t1.z, t2.z));
+    let tmax = min(min(max(t1.x, t2.x), max(t1.y, t2.y)), max(t1.z, t2.z));
+    if (tmax <= 0.0 || tmin > tmax) {
+        return r;
+    }
+    let hit_local = pl + rl * tmax;
+    // Локаль → мир: поворот вперёд = транспонирование обратного
+    // (ортонормированный).
+    let hit_world = p.box_center.xyz + p.inv_rot0.xyz * hit_local.x
+        + p.inv_rot1.xyz * hit_local.y + p.inv_rot2.xyz * hit_local.z;
+    return normalize(hit_world - p.pos_radius.xyz);
+}
+
 
 // Интенсивность одного косинус-луча — физическая единица: оценка
 // albedo × ⟨радианс попадания⟩ с косинус-сэмплингом несмещённа
@@ -73,7 +138,7 @@ fn probe_reflection(
     if (miss < 0.01) {
         return vec3f(0.0);
     }
-    let r = reflect(-v, n);
+    let r_base = reflect(-v, n);
     let lod = rough * (PROBE_MIPS - 1.0);
     var acc = vec3f(0.0);
     var w_acc = 0.0;
@@ -82,18 +147,19 @@ fn probe_reflection(
         if (p.pos_radius.w <= 0.0 || w_acc >= 1.0) {
             continue;
         }
-        let d = distance(world, p.pos_radius.xyz);
-        // Кромка: 1 внутри (radius − blend), 0 снаружи radius.
-        let w = 1.0 - smoothstep(
-            p.pos_radius.w - p.blend_int.x,
-            p.pos_radius.w,
-            d,
-        );
+        // Сфера/бокс — общий вес (box-SDF у бокса); кромка как в v1.
+        let w = probe_weight(p, world);
         if (w <= 0.0) {
             continue;
         }
         let remaining = 1.0 - w_acc;
         let take = min(w, remaining);
+        // Box projection (этап Б): у бокса с включённым projection луч
+        // корректируется пересечением с внутренностью бокса.
+        var r = r_base;
+        if (p.blend_int.z > 0.5 && p.blend_int.w > 0.5) {
+            r = probe_project_dir(p, world, r_base);
+        }
         let radiance = textureSampleLevel(
             probe_cubes, linear_sampler, r, i32(i), lod,
         ).rgb;

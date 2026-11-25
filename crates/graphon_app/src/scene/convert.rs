@@ -779,6 +779,13 @@ impl SceneData {
                 radius: v.radius,
                 blend_distance: v.blend_distance,
                 intensity: v.intensity,
+                shape: v.shape.clone(),
+                box_half_extents: v.box_half_extents,
+                box_offset: v.box_offset,
+                box_projection: v.box_projection,
+                importance: v.importance,
+                mode: v.mode.clone(),
+                baked_rel: v.baked_rel.clone(),
             });
             let mut node = Some(node);
             if let Some(pid) = v.parent.filter(|p| *p != v.id) {
@@ -1135,6 +1142,13 @@ impl SceneData {
                     radius: v.radius,
                     blend_distance: v.blend_distance,
                     intensity: v.intensity,
+                    shape: default_probe_shape(),
+                    box_half_extents: default_probe_box_extents(),
+                    box_offset: [0.0; 3],
+                    box_projection: false,
+                    importance: 0,
+                    mode: default_probe_mode(),
+                    baked_rel: None,
                 })
                 .collect(),
             // Легаси-формат (до переезда в ноды kind: fog_volume): каждая
@@ -1964,6 +1978,13 @@ pub(crate) fn walk_nodes(
                     radius: g.radius,
                     blend_distance: g.blend_distance,
                     intensity: g.intensity,
+                    shape: g.shape,
+                    box_half_extents: g.box_half_extents,
+                    box_offset: g.box_offset,
+                    box_projection: g.box_projection,
+                    importance: g.importance,
+                    mode: g.mode,
+                    baked_rel: g.baked_rel,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
