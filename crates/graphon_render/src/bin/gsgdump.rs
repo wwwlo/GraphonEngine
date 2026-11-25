@@ -30,7 +30,16 @@ fn demo() -> ShaderGraph {
         nodes: vec![
             // Альбедо: цвет материала × альбедо-текстура.
             n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
-            n(2, 40.0, 160.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
+            n(
+                2,
+                40.0,
+                160.0,
+                SgNodeKind::SampleTexture {
+                    mip: Default::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(3, 260.0, 90.0, SgNodeKind::Multiply),
             // Шероховатость: mix(0.3, 0.9, fract(uv.x × 8)) — полосы без
             // зеркальных нулей (урок смоука SG2: голый fract давал блеск
@@ -199,7 +208,12 @@ fn demo_loop_post() -> ShaderGraph {
             ), // init
             // Тело: угол = index·(2π/12); смещение = (cos, sin)·r.
             n(4, 300.0, 300.0, SgNodeKind::Uv),
-            n(5, 300.0, 60.0, SgNodeKind::ConstantScalar { value: 0.5235988 }), // 2π/12
+            n(
+                5,
+                300.0,
+                60.0,
+                SgNodeKind::ConstantScalar { value: 0.5235988 },
+            ), // 2π/12
             n(6, 460.0, 180.0, SgNodeKind::Multiply),
             n(7, 620.0, 120.0, SgNodeKind::Cos),
             n(8, 620.0, 240.0, SgNodeKind::Sin),
@@ -209,7 +223,12 @@ fn demo_loop_post() -> ShaderGraph {
             n(12, 1100.0, 300.0, SgNodeKind::Add),
             n(13, 1260.0, 180.0, SgNodeKind::SceneColor),
             // Усреднение суммы → выход.
-            n(14, 300.0, 560.0, SgNodeKind::ConstantScalar { value: 0.083333336 }), // 1/12
+            n(
+                14,
+                300.0,
+                560.0,
+                SgNodeKind::ConstantScalar { value: 0.083333336 },
+            ), // 1/12
             n(15, 180.0, 420.0, SgNodeKind::Multiply),
             n(16, 180.0, 600.0, SgNodeKind::PostOutput),
         ],

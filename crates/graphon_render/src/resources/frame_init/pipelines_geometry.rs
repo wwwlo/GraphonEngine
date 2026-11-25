@@ -282,7 +282,11 @@ impl GeometryPipelines {
             label: Some("forward lit"),
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+                &[
+                    Some(&bgl_frame),
+                    Some(&bgl_forward_light),
+                    Some(&bgl_geometry),
+                ],
             )),
             vertex: VertexState {
                 module: &mesh_forward_shader,
@@ -307,7 +311,11 @@ impl GeometryPipelines {
                 label: Some("forward lit skinned"),
                 layout: Some(&pipeline_layout(
                     device,
-                    &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+                    &[
+                        Some(&bgl_frame),
+                        Some(&bgl_forward_light),
+                        Some(&bgl_geometry),
+                    ],
                 )),
                 vertex: VertexState {
                     module: &mesh_forward_shader,
@@ -352,7 +360,11 @@ impl GeometryPipelines {
             label: Some("planar reflection"),
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+                &[
+                    Some(&bgl_frame),
+                    Some(&bgl_forward_light),
+                    Some(&bgl_geometry),
+                ],
             )),
             vertex: VertexState {
                 module: &mesh_forward_shader,
@@ -377,7 +389,11 @@ impl GeometryPipelines {
                 label: Some("planar reflection skinned"),
                 layout: Some(&pipeline_layout(
                     device,
-                    &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+                    &[
+                        Some(&bgl_frame),
+                        Some(&bgl_forward_light),
+                        Some(&bgl_geometry),
+                    ],
                 )),
                 vertex: VertexState {
                     module: &mesh_forward_shader,
@@ -738,7 +754,10 @@ impl GeometryPipelines {
         // по дистанции (пробы стекла читают чистую rt.depth, self-hit нет).
         let glass_depth_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("glass depth"),
-            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_glass)])),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_glass)],
+            )),
             vertex: VertexState {
                 module: &glass_shader,
                 entry_point: Some("vs_glass"),

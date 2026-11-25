@@ -89,7 +89,8 @@ pub fn run(ctx: &mut FrameContext) {
             pass.set_bind_group(2, geometry, &[ctx.resources.forward_geometry_offset(m, l)]);
             pass.draw_indexed_indirect(
                 ctx.resources.cull_buffer(),
-                ctx.resources.indirect_args_offset(m, l, CullRegion::Forward),
+                ctx.resources
+                    .indirect_args_offset(m, l, CullRegion::Forward),
             );
         }
     }
@@ -125,8 +126,12 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_pipeline(pipeline);
                 let (vb, ib) = if st.stage2_active {
                     (
-                        st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                        st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                        st.vertex_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                        st.index_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
                     )
                 } else {
                     (&st.vertex_buffer, &st.index_buffer)
@@ -175,8 +180,12 @@ fn set_mesh_buffers<'a>(
         (0, Some(st)) => {
             let (vb, ib) = if st.stage2_active {
                 (
-                    st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                    st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                    st.vertex_buffer2
+                        .as_ref()
+                        .expect("stage2_active — буферы есть"),
+                    st.index_buffer2
+                        .as_ref()
+                        .expect("stage2_active — буферы есть"),
                 )
             } else {
                 (&st.vertex_buffer, &st.index_buffer)

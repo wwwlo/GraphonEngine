@@ -115,12 +115,8 @@ mod tests {
     /// Камера, смотрящая из (0,0,5) в начало координат (view −Z, z NDC 0..1).
     fn cam_vp(fov_deg: f32) -> Mat4 {
         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
-        let proj = glam::camera::rh::proj::directx::perspective(
-            fov_deg.to_radians(),
-            1.0,
-            0.1,
-            100.0,
-        );
+        let proj =
+            glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), 1.0, 0.1, 100.0);
         proj * view
     }
 

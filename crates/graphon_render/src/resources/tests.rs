@@ -81,8 +81,12 @@ fn sg_shadow_template_bindings_match_layouts() {
     // Парсинг без regex-зависимости: строки вида `@group(g) @binding(b)`.
     let mut declared: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
     for line in src.lines() {
-        let Some(gpos) = line.find("@group(") else { continue };
-        let Some(bpos) = line.find("@binding(") else { continue };
+        let Some(gpos) = line.find("@group(") else {
+            continue;
+        };
+        let Some(bpos) = line.find("@binding(") else {
+            continue;
+        };
         let g: u32 = line[gpos + 7..]
             .split(')')
             .next()
@@ -97,10 +101,14 @@ fn sg_shadow_template_bindings_match_layouts() {
             .expect("номер биндинга");
         declared.insert((g, b));
     }
-    let g0: std::collections::HashSet<u32> =
-        super::bgl_specs::bgl_shadow_sg_vp_entries().iter().map(|e| e.binding).collect();
-    let g1: std::collections::HashSet<u32> =
-        super::bgl_specs::bgl_shadow_sg_geom_entries().iter().map(|e| e.binding).collect();
+    let g0: std::collections::HashSet<u32> = super::bgl_specs::bgl_shadow_sg_vp_entries()
+        .iter()
+        .map(|e| e.binding)
+        .collect();
+    let g1: std::collections::HashSet<u32> = super::bgl_specs::bgl_shadow_sg_geom_entries()
+        .iter()
+        .map(|e| e.binding)
+        .collect();
     for (group, binding) in &declared {
         let layout = match group {
             0 => &g0,
@@ -115,12 +123,18 @@ fn sg_shadow_template_bindings_match_layouts() {
     // Обязательный минимум, без которого шаблон мёртв. g0b0 (frame) и
     // g0b5 (post) шаблон не объявляет — их даёт common.wgsl.
     for b in [1, 4, 6, 7] {
-        assert!(declared.contains(&(0, b)), "sg_shadow.wgsl не объявляет g0b{b}");
+        assert!(
+            declared.contains(&(0, b)),
+            "sg_shadow.wgsl не объявляет g0b{b}"
+        );
     }
     // g1b3 (sg_params) чистый шаблон не объявляет — декларацию добавляет
     // кодоген; g1b0/b1/b2 — база geometry_sg.
     for b in [0, 1, 2] {
-        assert!(declared.contains(&(1, b)), "sg_shadow.wgsl не объявляет g1b{b}");
+        assert!(
+            declared.contains(&(1, b)),
+            "sg_shadow.wgsl не объявляет g1b{b}"
+        );
     }
 }
 
@@ -181,7 +195,10 @@ fn cs_shadow_cull_excludes_sg_instances() {
 #[test]
 fn shadow_alpha_sampling_is_mipmapped() {
     for (path, src) in [
-        ("shadow.wgsl", include_str!("../../../../shaders/shadow.wgsl")),
+        (
+            "shadow.wgsl",
+            include_str!("../../../../shaders/shadow.wgsl"),
+        ),
         ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
     ] {
         assert!(
@@ -211,8 +228,14 @@ fn alpha_cut_lod_floor_all_cut_sites() {
     for (path, src) in [
         ("mesh.wgsl", crate::shader_graph::MESH_WGSL),
         ("mesh_forward.wgsl", crate::shader_graph::MESH_FORWARD_WGSL),
-        ("mesh_forward_fill.wgsl", crate::shader_graph::MESH_FORWARD_FILL_WGSL),
-        ("shadow.wgsl", include_str!("../../../../shaders/shadow.wgsl")),
+        (
+            "mesh_forward_fill.wgsl",
+            crate::shader_graph::MESH_FORWARD_FILL_WGSL,
+        ),
+        (
+            "shadow.wgsl",
+            include_str!("../../../../shaders/shadow.wgsl"),
+        ),
         ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
     ] {
         assert!(
@@ -231,7 +254,10 @@ fn alpha_cut_lod_floor_all_cut_sites() {
 #[test]
 fn shadow_alpha_cut_matches_view_hashed() {
     for (path, src) in [
-        ("shadow.wgsl", include_str!("../../../../shaders/shadow.wgsl")),
+        (
+            "shadow.wgsl",
+            include_str!("../../../../shaders/shadow.wgsl"),
+        ),
         ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
     ] {
         assert!(
@@ -364,9 +390,8 @@ fn forward_fill_writes_gbuffer1_normals() {
     );
     // Режим RGBA8 (явно: дефолт с 11-18 — RG16, см. второй блок): gbuffer1
     // (индекс 2) writable, gbuffer0/2 (1/3) пустые.
-    let targets = super::gbuffer_fill_target_states_normals(
-        crate::passes::gbuffer::NormalsMode::Rgba8Oct,
-    );
+    let targets =
+        super::gbuffer_fill_target_states_normals(crate::passes::gbuffer::NormalsMode::Rgba8Oct);
     assert!(
         targets[2].as_ref().unwrap().write_mask == ColorWrites::ALL,
         "gbuffer1 fill-таргет обязан быть writable"
@@ -439,7 +464,10 @@ fn alpha_hash_mask_bit_plumbed() {
     );
     for (path, src) in [
         ("mesh.wgsl", crate::shader_graph::MESH_WGSL),
-        ("mesh_forward_fill.wgsl", crate::shader_graph::MESH_FORWARD_FILL_WGSL),
+        (
+            "mesh_forward_fill.wgsl",
+            crate::shader_graph::MESH_FORWARD_FILL_WGSL,
+        ),
     ] {
         assert!(
             src.contains("MASK_BIT_ALPHA_HASH"),
@@ -604,7 +632,13 @@ fn planar_pending_vis_scan() {
     ];
     // Сентинел дефолтного PBR, дубль индекса 0; вариант 3 живёт только во
     // втором списке (forward), вариант 0 — только в первом (deferred).
-    let draws_a = [draw(DEFAULT_PIPELINE_VARIANT), draw(0), draw(0), draw(1), draw(2)];
+    let draws_a = [
+        draw(DEFAULT_PIPELINE_VARIANT),
+        draw(0),
+        draw(0),
+        draw(1),
+        draw(2),
+    ];
     let draws_b = [draw(DEFAULT_PIPELINE_VARIANT), draw(3)];
     assert_eq!(
         FrameResources::planar_pending_vis(&draws_a, &draws_b, &variants),
@@ -690,8 +724,8 @@ fn forward_fill_rebinds_fwd_light_per_draw() {
 #[test]
 fn ssr_flat_dispatch_is_2d_grid() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let rs = std::fs::read_to_string(root.join("src/passes/ssr.rs"))
-        .expect("ssr.rs рядом с крейтом");
+    let rs =
+        std::fs::read_to_string(root.join("src/passes/ssr.rs")).expect("ssr.rs рядом с крейтом");
     let wgsl = std::fs::read_to_string(root.join("../../shaders/ssr_fallback.wgsl"))
         .expect("ssr_fallback.wgsl в shaders/");
     assert_eq!(

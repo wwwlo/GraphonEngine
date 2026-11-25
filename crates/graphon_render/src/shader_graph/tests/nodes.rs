@@ -92,8 +92,8 @@ fn sg26a_uv_nodes_codegen_validates() {
             n(14, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![
-            e(1, 0, 2, 0),  // rotate.uv = uv
-            e(2, 0, 3, 0),  // tiling.uv = rotate
+            e(1, 0, 2, 0), // rotate.uv = uv
+            e(2, 0, 3, 0), // tiling.uv = rotate
             e(3, 0, 4, 0),
             e(4, 0, 14, 1), // roughness = tiling.x
             e(1, 0, 5, 0),  // polar.uv = uv
@@ -102,8 +102,8 @@ fn sg26a_uv_nodes_codegen_validates() {
             e(1, 0, 7, 0),  // twirl.uv = uv
             e(7, 0, 8, 0),  // spherize.uv = twirl
             e(8, 0, 9, 0),
-            e(9, 0, 14, 5), // custom_lighting = spherize.x
-            e(1, 0, 10, 0), // flipbook.uv = uv
+            e(9, 0, 14, 5),  // custom_lighting = spherize.x
+            e(1, 0, 10, 0),  // flipbook.uv = uv
             e(13, 0, 10, 2), // flipbook.frame = time
             e(10, 0, 11, 0),
             e(11, 1, 14, 6), // alpha = flipbook.y
@@ -208,9 +208,7 @@ fn sg26c_misc_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = refract(sg1_0, sg1_0, 0.5);"));
     assert!(src.contains("let sg3_0 = (sg1_0 != sg1_0);"));
-    assert!(src.contains(
-        "let sg8_0 = ((sg1_0 * 0.0 != vec3f(0.0)) & (sg1_0 == sg1_0));"
-    ));
+    assert!(src.contains("let sg8_0 = ((sg1_0 * 0.0 != vec3f(0.0)) & (sg1_0 == sg1_0));"));
     assert!(src.contains("hash12(sg14_0)"));
     assert!(src.contains("let sg19_0 = fract(sg18_0);"));
     assert!(src.contains("let sg20_0 = step(fract(sg17_0), 0.5);"));
@@ -314,9 +312,7 @@ fn sg26d_gradient_codegen_validates() {
     validate_wgsl(&src).unwrap();
     // Ключи отсортированы: чёрный → зелёный → синий; последний ключ
     // продублирован в 4-й сегмент (mix(x, x) = x).
-    assert!(src.contains(
-        "mix(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(0.0, 1.0, 0.0, 1.0)"
-    ));
+    assert!(src.contains("mix(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(0.0, 1.0, 0.0, 1.0)"));
     assert!(src.contains("vec4f(0.0, 0.0, 1.0, 1.0)"));
     assert!(src.contains("clamp(sg3_0, 0.0, 1.0)"));
     assert!(src.contains("max(0.5 - 0.0, 1e-5)"));
@@ -807,26 +803,29 @@ fn sg46_triplanar_codegen_validates() {
         subgraphs: Vec::new(),
         render_state: SgRenderState::default(),
     };
-    let missing = bake_textures(&mut g, &mut |p| {
-        (p == "assets/textures/grid.png").then_some(7)
-    }, &mut |_| None, &mut |_| None);
+    let missing = bake_textures(
+        &mut g,
+        &mut |p| (p == "assets/textures/grid.png").then_some(7),
+        &mut |_| None,
+        &mut |_| None,
+    );
     assert!(missing.is_empty());
     // Путь запёкся, пустой — нет.
     assert!(matches!(
         g.nodes[2].kind,
         SgNodeKind::TriplanarBaked { layer: 7, .. }
     ));
-    assert!(matches!(g.nodes[0].kind, SgNodeKind::TriplanarTexture { .. }));
+    assert!(matches!(
+        g.nodes[0].kind,
+        SgNodeKind::TriplanarTexture { .. }
+    ));
 
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Хелпер живёт в common.wgsl (includ'ится в шаблон).
     assert!(src.contains("sg_triplanar(material_tex"), "{src}");
     // Пустой путь — альбедо материала; запечённый — константа слоя.
-    assert!(
-        src.contains("i32(object.info.w + 0.5)"),
-        "{src}"
-    );
+    assert!(src.contains("i32(object.info.w + 0.5)"), "{src}");
     assert!(src.contains(", 7,"), "{src}");
     // Локальная позиция — объектный varying из VsOutGBuffer.
     assert!(src.contains("in.local"), "{src}");
@@ -909,9 +908,15 @@ fn sg46b_triplanar_mip_modes_emit_helpers() {
         },
     ));
     let s = g.to_gsg_string().unwrap();
-    assert!(s.contains("kind: triplanar-texture"), "нет тега трипланара:\n{s}");
+    assert!(
+        s.contains("kind: triplanar-texture"),
+        "нет тега трипланара:\n{s}"
+    );
     assert!(s.contains("mip: lod"), "нет mip: lod:\n{s}");
-    assert!(!s.contains("mip: standard"), "standard не должен сериализоваться:\n{s}");
+    assert!(
+        !s.contains("mip: standard"),
+        "standard не должен сериализоваться:\n{s}"
+    );
 }
 
 /// SG46c: выходы цветового текстурника — rgb, a, rgba, r, g, b (индексы
@@ -927,14 +932,19 @@ fn sg46c_texture_channel_outputs() {
         consts: Vec::new(),
         nodes: vec![
             n(9, 0.0, 0.0, SgNodeKind::Uv),
-            n(10, 0.0, 0.0, SgNodeKind::BakedTexture {
-                layer: 2,
-                clamp: false,
-                mip: SgMipMode::default(),
-                sampler: None,
-                ty: Default::default(),
-                space: Default::default(),
-            }),
+            n(
+                10,
+                0.0,
+                0.0,
+                SgNodeKind::BakedTexture {
+                    layer: 2,
+                    clamp: false,
+                    mip: SgMipMode::default(),
+                    sampler: None,
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![e(9, 0, 10, 0), e(10, 0, 11, 0), e(10, 3, 11, 1)],
@@ -1038,11 +1048,16 @@ fn sg46e_tex_type_space_codegen() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture {
-                mip: SgMipMode::default(),
-                ty: SgTexType::Normal,
-                space: SgNormalSpace::Tangent,
-            }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: SgMipMode::default(),
+                    ty: SgTexType::Normal,
+                    space: SgNormalSpace::Tangent,
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
@@ -1065,16 +1080,27 @@ fn sg46e_tex_type_space_codegen() {
     ));
     // Серийный след: non-default пишется, default — нет.
     let mut gy = ShaderGraph::new_surface("тип yaml");
-    gy.nodes.push(n(1, 0.0, 0.0, SgNodeKind::SampleTexture {
-        mip: SgMipMode::default(),
-        ty: SgTexType::Normal,
-        space: SgNormalSpace::World,
-    }));
+    gy.nodes.push(n(
+        1,
+        0.0,
+        0.0,
+        SgNodeKind::SampleTexture {
+            mip: SgMipMode::default(),
+            ty: SgTexType::Normal,
+            space: SgNormalSpace::World,
+        },
+    ));
     let s = gy.to_gsg_string().unwrap();
     assert!(s.contains("ty: normal"), "нет ty: normal:\n{s}");
     assert!(s.contains("space: world"), "нет space: world:\n{s}");
-    assert!(!s.contains("ty: default"), "default не должен сериализоваться:\n{s}");
-    assert!(!s.contains("space: tangent"), "tangent не должен сериализоваться:\n{s}");
+    assert!(
+        !s.contains("ty: default"),
+        "default не должен сериализоваться:\n{s}"
+    );
+    assert!(
+        !s.contains("space: tangent"),
+        "tangent не должен сериализоваться:\n{s}"
+    );
 }
 
 /// SG46e: запекание Normal-текстуры идёт в DATA-библиотеку (линейный массив
@@ -1089,22 +1115,32 @@ fn sg46e_bake_normal_uses_data_library() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::ConstantTexture {
-                path: "assets/textures/n.png".into(),
-                clamp: false,
-                mip: SgMipMode::default(),
-                sampler: None,
-                ty: SgTexType::Normal,
-                space: SgNormalSpace::Tangent,
-            }),
-            n(2, 0.0, 0.0, SgNodeKind::ConstantTexture {
-                path: "assets/textures/c.png".into(),
-                clamp: false,
-                mip: SgMipMode::default(),
-                sampler: None,
-                ty: SgTexType::default(),
-                space: SgNormalSpace::Tangent,
-            }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::ConstantTexture {
+                    path: "assets/textures/n.png".into(),
+                    clamp: false,
+                    mip: SgMipMode::default(),
+                    sampler: None,
+                    ty: SgTexType::Normal,
+                    space: SgNormalSpace::Tangent,
+                },
+            ),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::ConstantTexture {
+                    path: "assets/textures/c.png".into(),
+                    clamp: false,
+                    mip: SgMipMode::default(),
+                    sampler: None,
+                    ty: SgTexType::default(),
+                    space: SgNormalSpace::Tangent,
+                },
+            ),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 0)],
@@ -1129,11 +1165,19 @@ fn sg46e_bake_normal_uses_data_library() {
     assert!(missing.is_empty());
     assert!(matches!(
         g.nodes[0].kind,
-        SgNodeKind::BakedTexture { layer: 9, ty: SgTexType::Normal, .. }
+        SgNodeKind::BakedTexture {
+            layer: 9,
+            ty: SgTexType::Normal,
+            ..
+        }
     ));
     assert!(matches!(
         g.nodes[1].kind,
-        SgNodeKind::BakedTexture { layer: 3, ty: SgTexType::Default, .. }
+        SgNodeKind::BakedTexture {
+            layer: 3,
+            ty: SgTexType::Default,
+            ..
+        }
     ));
     // Потеря в data-библиотеке — шахматка + missing (цветный резолвер не
     // должен подставляться для Normal).
@@ -1150,7 +1194,10 @@ fn sg46e_bake_normal_uses_data_library() {
     assert_eq!(missing, vec!["assets/textures/n.png".to_string()]);
     assert!(matches!(
         g2.nodes[0].kind,
-        SgNodeKind::BakedTexture { layer: crate::textures::MISSING_TEXTURE_LAYER, .. }
+        SgNodeKind::BakedTexture {
+            layer: crate::textures::MISSING_TEXTURE_LAYER,
+            ..
+        }
     ));
 }
 
@@ -1166,7 +1213,14 @@ fn sample_normal_feeds_tbn_epilogue() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleNormal { mip: Default::default() }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SampleNormal {
+                    mip: Default::default(),
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![e(1, 0, 2, 4)],
@@ -1187,7 +1241,10 @@ fn sample_normal_feeds_tbn_epilogue() {
     assert!(src.contains(
         "textureSample(material_data_tex, material_sampler, in.uv, i32(object.params3.x + 0.5)).rgb * 2.0 - vec3f(1.0)"
     ));
-    assert!(!src.contains("0.4545"), "sRGB-поправка карты нормалей удалена");
+    assert!(
+        !src.contains("0.4545"),
+        "sRGB-поправка карты нормалей удалена"
+    );
     assert!(src.contains("let sg_normal = sg1_0;"));
     assert!(src.contains("select(geom_n, sg_n_world"));
     // Незапечённый ConstantTexture (панель до extract) валиден: белый слой.
@@ -1322,14 +1379,14 @@ fn static_switch_dead_branch_not_emitted() {
             default: SgParamValue::Scalar(strength),
             is_static: true,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            }],
+        }],
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::Time),
             n(2, 0.0, 0.0, SgNodeKind::Sin),
@@ -1550,12 +1607,12 @@ fn sg27c_param_exposed_and_options_are_editorial() {
         exposed: true,
         options: None,
         range: None,
-    desc: None,
+        desc: None,
         sampler: None,
-        
+
         count: None,
         array_defaults: Vec::new(),
-        });
+    });
     let key_plain = g.structure_key();
     // Внутренний параметр с вариантами выбора — тот же structure_key:
     // семантику многовариантного переключателя несёт нода (SG27d), не флаг.
@@ -1596,12 +1653,12 @@ fn sg27d_enum_switch_variants_prune_and_validate() {
         exposed: true,
         options: Some(vec!["r".into(), "g".into(), "b".into()]),
         range: None,
-    desc: None,
+        desc: None,
         sampler: None,
-        
+
         count: None,
         array_defaults: Vec::new(),
-        });
+    });
     // Именованные константы (SG22e): выбор ветки виден по имени в let.
     g.consts.push(SgConst {
         name: "R".into(),
@@ -1659,7 +1716,7 @@ fn sg27d_enum_switch_variants_prune_and_validate() {
     g.edges.push(e(base + 2, 0, base + 4, 1));
     g.edges.push(e(base + 3, 0, base + 4, 2));
     g.edges.push(e(base + 4, 0, base, 1)); // roughness = выбор (выход из new_surface)
-    // Дефолт статика = 1 → ветка «G», остальные не эмитятся.
+                                           // Дефолт статика = 1 → ветка «G», остальные не эмитятся.
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg5_0 = G;"), "выбрана ветка «g»: {src}");
@@ -1703,7 +1760,10 @@ fn sg27d_enum_switch_variants_prune_and_validate() {
         })
         .expect("EnumSwitch пережил сериализацию");
     assert_eq!(en.0, "режим");
-    assert_eq!(en.1, &vec!["r".to_string(), "g".to_string(), "b".to_string()]);
+    assert_eq!(
+        en.1,
+        &vec!["r".to_string(), "g".to_string(), "b".to_string()]
+    );
 }
 
 /// SG27f: render_state графа — дефолт не пишется в YAML (каноничность
@@ -1735,7 +1795,6 @@ fn sg27f_render_state_round_trip_and_structure() {
     let back = ShaderGraph::from_gsg_str(&text).unwrap();
     assert_eq!(back.render_state, g.render_state);
 }
-
 
 /// SG27g: кастомные интерполяторы — поле в struct VsOutGBuffer (location с
 /// 8), записи в ОБЕИХ vs-функциях, чтение фрагментом in.sg_v_*; пустой
@@ -1799,7 +1858,8 @@ fn sg27g_custom_interpolators_codegen() {
     validate_wgsl(&plain).unwrap();
     // In без Out — UnknownVarying.
     let mut bad = g.clone();
-    bad.nodes.retain(|x| !matches!(x.kind, SgNodeKind::VaryingOut { .. }));
+    bad.nodes
+        .retain(|x| !matches!(x.kind, SgNodeKind::VaryingOut { .. }));
     assert!(fragment_source(MESH_WGSL, Some(&bad)).is_err());
     // Расхождение типов пары — TypeMismatch.
     let mut mm = g.clone();
@@ -1847,10 +1907,15 @@ fn sg27g_varyings_surface_only() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::VaryingIn {
-                name: "tint".into(),
-                ty: SgType::Vec3,
-            }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::VaryingIn {
+                    name: "tint".into(),
+                    ty: SgType::Vec3,
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
@@ -1874,7 +1939,6 @@ fn sg27g_varyings_surface_only() {
     }
     .surface_only());
 }
-
 
 // ── Массивы параметров (42f) ──
 
@@ -1928,10 +1992,16 @@ fn sg43_normal_family_codegen_validates() {
     assert!(src.contains("vec2f(0.01 * 0.0, 0.01 * -1.0)"), "{src}");
     assert!(src.contains("vec2f(0.01 * 0.0, 0.01 * 1.0)"), "{src}");
     // Знаменатель с клампом против деления на ноль (strength узла —
-    assert!(src.contains("normalize(vec3f((sg2_0).xy * sg_params.data[32].x, (sg2_0).z))"), "{src}");
+    assert!(
+        src.contains("normalize(vec3f((sg2_0).xy * sg_params.data[32].x, (sg2_0).z))"),
+        "{src}"
+    );
     assert!(src.contains("(1.0 / (2.0 * max(0.01, 1e-5)))"), "{src}");
     // Strength: растяжение xy + renormalize.
-    assert!(src.contains("normalize(vec3f((sg2_0).xy * sg_params.data[32].x, (sg2_0).z))"), "{src}");
+    assert!(
+        src.contains("normalize(vec3f((sg2_0).xy * sg_params.data[32].x, (sg2_0).z))"),
+        "{src}"
+    );
     // Whiteout: xy складываются, z перемножается (detail — дефолт).
     assert!(src.contains(
         "normalize(vec3f((sg3_0).xy + (vec3f(0.0, 0.0, 1.0)).xy, (sg3_0).z * (vec3f(0.0, 0.0, 1.0)).z))"
@@ -1952,14 +2022,16 @@ fn sg44_color_family_codegen_validates() {
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::Uv),
             n(2, 0.0, 0.0, SgNodeKind::Checkerboard),
-            n(3, 0.0, 0.0, SgNodeKind::BlendColor { mode: SgColorBlendMode::Screen }),
-            n(4, 0.0, 0.0, SgNodeKind::InvertColors),
             n(
-                5,
+                3,
                 0.0,
                 0.0,
-                SgNodeKind::Dither,
+                SgNodeKind::BlendColor {
+                    mode: SgColorBlendMode::Screen,
+                },
             ),
+            n(4, 0.0, 0.0, SgNodeKind::InvertColors),
+            n(5, 0.0, 0.0, SgNodeKind::Dither),
             n(6, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.5; 3] }),
             n(7, 0.0, 0.0, SgNodeKind::Hue),
             n(8, 0.0, 0.0, SgNodeKind::Saturation),
@@ -1995,19 +2067,34 @@ fn sg44_color_family_codegen_validates() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Screen: b + t − b·t; альфа выхода — от base.
-    assert!(src.contains("(sg2_0.rgb + vec4f(1.0).rgb - sg2_0.rgb * vec4f(1.0).rgb)"), "{src}");
-    assert!(src.contains("vec4f((sg2_0.rgb + vec4f(1.0).rgb - sg2_0.rgb * vec4f(1.0).rgb), sg2_0.a)"), "{src}");
+    assert!(
+        src.contains("(sg2_0.rgb + vec4f(1.0).rgb - sg2_0.rgb * vec4f(1.0).rgb)"),
+        "{src}"
+    );
+    assert!(
+        src.contains("vec4f((sg2_0.rgb + vec4f(1.0).rgb - sg2_0.rgb * vec4f(1.0).rgb), sg2_0.a)"),
+        "{src}"
+    );
     // InvertColors: mix(v, 1−v, range).
-    assert!(src.contains("mix(sg3_0, (vec4f(1.0) - sg3_0), vec4f(1.0))"), "{src}");
+    assert!(
+        src.contains("mix(sg3_0, (vec4f(1.0) - sg3_0), vec4f(1.0))"),
+        "{src}"
+    );
     // Dither: hash12 по пикселям кадра (uv — let от ScreenPosition),
     // ± amount/2.
-    assert!(src.contains("hash12((sg10_0) * frame.viewport.zw)"), "{src}");
+    assert!(
+        src.contains("hash12((sg10_0) * frame.viewport.zw)"),
+        "{src}"
+    );
     assert!(src.contains("- 0.5) * 0.004)"), "{src}");
     // Hue: Родригес вокруг серой оси, offset в градусах → радианы.
     assert!(src.contains("cross(vec3f(0.5773502691896258)"), "{src}");
     assert!(src.contains("(0.0 * 0.017453292519943295)"), "{src}");
     // Saturation: luma BT.709.
-    assert!(src.contains("mix(vec3f(dot(sg7_0, vec3f(0.2126, 0.7152, 0.0722))), sg7_0, 1.0)"), "{src}");
+    assert!(
+        src.contains("mix(vec3f(dot(sg7_0, vec3f(0.2126, 0.7152, 0.0722))), sg7_0, 1.0)"),
+        "{src}"
+    );
     // ColorMask: Чебышёв по каналам, край с fuzziness и клампом.
     assert!(src.contains(
         "(1.0 - smoothstep(0.0, (0.0) + max(0.1, 1e-5), max(max(abs(sg2_0 - vec4f(1.0)).x, abs(sg2_0 - vec4f(1.0)).y), max(abs(sg2_0 - vec4f(1.0)).z, abs(sg2_0 - vec4f(1.0)).w))))"
@@ -2057,23 +2144,27 @@ fn sg45_shape_family_codegen_validates() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Эллипс: нормированное расстояние с клампом радиусов, fwidth-край.
-    assert!(src.contains(
-        "length(((sg1_0) - vec2f(0.5)) / max(vec2f(0.5, 0.5), vec2f(1e-5)))"
-    ), "{src}");
+    assert!(
+        src.contains("length(((sg1_0) - vec2f(0.5)) / max(vec2f(0.5, 0.5), vec2f(1e-5)))"),
+        "{src}"
+    );
     assert!(src.contains("(1.0 - smoothstep(0.5 - max(fwidth(length(((sg1_0) - vec2f(0.5)) / max(vec2f(0.5, 0.5), vec2f(1e-5)))), 1e-5)"), "{src}");
     // Скруглённый прямоугольник: box-SDF, roundness ≤ min(w,h)/2.
-    assert!(src.contains(
-        "max(0.0, min(0.1, min(0.5, 0.5) * 0.5))"
-    ), "{src}");
+    assert!(
+        src.contains("max(0.0, min(0.1, min(0.5, 0.5) * 0.5))"),
+        "{src}"
+    );
     assert!(src.contains("min(max((abs(((sg1_0) - vec2f(0.5)) * vec2f(0.5, 0.5)) - (vec2f(0.5, 0.5) * 0.5 - max(0.0, min(0.1, min(0.5, 0.5) * 0.5)))).x"), "{src}");
     // Многоугольник: SDF-хелпер common.wgsl.
-    assert!(src.contains("sg_poly_sdf((sg1_0) - vec2f(0.5), 6.0, 0.4, 0.0)"), "{src}");
+    assert!(
+        src.contains("sg_poly_sdf((sg1_0) - vec2f(0.5), 6.0, 0.4, 0.0)"),
+        "{src}"
+    );
     // Шахматка: GLSL-mod суммы клеток.
     assert!(src.contains(
         "mix(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(1.0), ((floor((sg1_0).x * (vec2f(1.0)).x) + floor((sg1_0).y * (vec2f(1.0)).y)) % 2.0 + 2.0) % 2.0)"
     ), "{src}");
 }
-
 
 /// Этап 9 доработки отражений: нода «Планарное отражение» в glass-графе —
 /// декларации на b7/b8 (b4 — сэмплер, b5 — страница параметров, b6 —
@@ -2108,8 +2199,14 @@ fn sg9x_planar_reflection_glass_scope_codegen() {
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Glass-слоты b7/b8 (не b4/b5 surface-группы).
-    assert!(src.contains("@group(1) @binding(7) var<uniform> planar_params: PlanarParams;"), "{src}");
-    assert!(src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;"), "{src}");
+    assert!(
+        src.contains("@group(1) @binding(7) var<uniform> planar_params: PlanarParams;"),
+        "{src}"
+    );
+    assert!(
+        src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;"),
+        "{src}"
+    );
     // Смещение волн применяется до guard; константа glass-графа читается
     // из страницы параметров (vec2-выражение в позиции смещения).
     let uv_line = src
@@ -2122,7 +2219,10 @@ fn sg9x_planar_reflection_glass_scope_codegen() {
     );
     assert!(uv_line.contains("sg_params.data["), "{uv_line}");
     // Вес валидности и цвет — оба выхода.
-    assert!(src.contains("let sg2_1 = select(0.0, 1.0, sg2_ok);"), "{src}");
+    assert!(
+        src.contains("let sg2_1 = select(0.0, 1.0, sg2_ok);"),
+        "{src}"
+    );
     assert!(
         src.contains(
             "let sg2_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg2_uv, 0.0).rgb, sg2_ok);"
@@ -2160,15 +2260,22 @@ fn sg9x_planar_reflection_surface_scope_codegen() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("@group(1) @binding(4) var<uniform> planar_params: PlanarParams;"), "{src}");
-    assert!(src.contains("@group(1) @binding(5) var planar_reflect_tex: texture_2d<f32>;"), "{src}");
     assert!(
-        src.contains(
-            "let sg1_uv = sg1_p.xy / sg1_p.w * vec2f(0.5) + vec2f(0.5) + vec2f(0.0);"
-        ),
+        src.contains("@group(1) @binding(4) var<uniform> planar_params: PlanarParams;"),
         "{src}"
     );
-    assert!(src.contains("let sg1_1 = select(0.0, 1.0, sg1_ok);"), "{src}");
+    assert!(
+        src.contains("@group(1) @binding(5) var planar_reflect_tex: texture_2d<f32>;"),
+        "{src}"
+    );
+    assert!(
+        src.contains("let sg1_uv = sg1_p.xy / sg1_p.w * vec2f(0.5) + vec2f(0.5) + vec2f(0.0);"),
+        "{src}"
+    );
+    assert!(
+        src.contains("let sg1_1 = select(0.0, 1.0, sg1_ok);"),
+        "{src}"
+    );
 }
 
 /// Этап 9: roundtrip ноды «Планарное отражение» через обратный импортёр —

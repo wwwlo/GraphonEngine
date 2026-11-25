@@ -2,19 +2,18 @@
 
 // ─── Тесты ───────────────────────────────────────────────────────────────
 
+use super::emit::free_vertex_block;
+use super::entry::wgsl_to_free_graph_impl;
+use super::*;
+use crate::shader_graph::SgParamType;
 
-    use super::*;
-    use super::emit::free_vertex_block;
-    use super::entry::wgsl_to_free_graph_impl;
-    use crate::shader_graph::SgParamType;
+const COMPOSITE: &str = include_str!("../../../../shaders/composite.wgsl");
 
-    const COMPOSITE: &str = include_str!("../../../../shaders/composite.wgsl");
+fn import_ok(src: &str) -> (ShaderGraph, Vec<ShaderGraph>) {
+    wgsl_to_free_graph(src, "test").expect("импорт")
+}
 
-    fn import_ok(src: &str) -> (ShaderGraph, Vec<ShaderGraph>) {
-        wgsl_to_free_graph(src, "test").expect("импорт")
-    }
-
-    const STRAIGHT_LINE: &str = r#"
+const STRAIGHT_LINE: &str = r#"
 #import "common.wgsl"
 
 @group(1) @binding(0) var g_albedo_ao: texture_2d<f32>;
@@ -31,74 +30,74 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 }
 "#;
 
-    #[test]
-    fn straight_line_import_and_export() {
-        let (g, _fns) = import_ok(STRAIGHT_LINE);
-        assert_eq!(g.kind, SgKind::Free);
-        assert_eq!(g.entry, "fs_free");
-        assert_eq!(g.entry_param_ty, "VsOut");
-        assert_eq!(g.entry_result_ty, "vec4f");
-        assert_eq!(g.imports, vec!["common.wgsl".to_string()]);
-        // Ресурсы сняты с шапки.
-        // Таблица несёт и импортированные ресурсы (frame/post из
-        // common.wgsl — imported, деклараций экспорт им не эмитит);
-        // свои — те же два, ищем по имени.
-        assert_eq!(g.resources.len(), 4);
-        let by_name = |n: &str| g.resources.iter().find(|r| r.name == n);
-        let own = by_name("g_albedo_ao").expect("g_albedo_ao в таблице");
-        assert_eq!(own.class, SgResourceClass::SampledTexture);
-        assert!(!own.imported);
-        let own = by_name("linear_sampler").expect("linear_sampler в таблице");
-        assert_eq!(own.class, SgResourceClass::Sampler);
-        assert!(!own.imported);
-        assert!(by_name("frame").is_some_and(|r| r.imported));
-        assert!(by_name("post").is_some_and(|r| r.imported));
-        // Ключевые виды узлов.
-        let kinds: Vec<String> = g
-            .nodes
-            .iter()
-            .map(|n| match &n.kind {
-                SgNodeKind::FreeIn { name, .. } => format!("in:{name}"),
-                SgNodeKind::FreeGlobal { path, .. } => format!("g:{path}"),
-                SgNodeKind::Swizzle { mask } => format!("swz:{mask}"),
-                other => format!("{other:?}"),
-            })
-            .collect();
-        // vec3f(in.uv, …) разворачивается в поля пути: in.uv.x / in.uv.y.
-        assert!(kinds.iter().any(|k| k == "in:uv.x"), "{kinds:?}");
-        assert!(kinds.iter().any(|k| k == "in:uv.y"), "{kinds:?}");
-        assert!(
-            kinds.iter().any(|k| k.starts_with("g:frame.params")),
-            "{kinds:?}"
-        );
-        assert!(
-            kinds.iter().any(|k| k == "g:frame.camera_pos.xyz"),
-            "{kinds:?}"
-        );
-        assert!(
-            kinds.iter().any(|k| k == "g:frame.sun_dir.xyz"),
-            "{kinds:?}"
-        );
-        assert!(kinds.iter().any(|k| k == "Lerp"), "{kinds:?}");
-        assert!(kinds.iter().any(|k| k == "Dot"), "{kinds:?}");
+#[test]
+fn straight_line_import_and_export() {
+    let (g, _fns) = import_ok(STRAIGHT_LINE);
+    assert_eq!(g.kind, SgKind::Free);
+    assert_eq!(g.entry, "fs_free");
+    assert_eq!(g.entry_param_ty, "VsOut");
+    assert_eq!(g.entry_result_ty, "vec4f");
+    assert_eq!(g.imports, vec!["common.wgsl".to_string()]);
+    // Ресурсы сняты с шапки.
+    // Таблица несёт и импортированные ресурсы (frame/post из
+    // common.wgsl — imported, деклараций экспорт им не эмитит);
+    // свои — те же два, ищем по имени.
+    assert_eq!(g.resources.len(), 4);
+    let by_name = |n: &str| g.resources.iter().find(|r| r.name == n);
+    let own = by_name("g_albedo_ao").expect("g_albedo_ao в таблице");
+    assert_eq!(own.class, SgResourceClass::SampledTexture);
+    assert!(!own.imported);
+    let own = by_name("linear_sampler").expect("linear_sampler в таблице");
+    assert_eq!(own.class, SgResourceClass::Sampler);
+    assert!(!own.imported);
+    assert!(by_name("frame").is_some_and(|r| r.imported));
+    assert!(by_name("post").is_some_and(|r| r.imported));
+    // Ключевые виды узлов.
+    let kinds: Vec<String> = g
+        .nodes
+        .iter()
+        .map(|n| match &n.kind {
+            SgNodeKind::FreeIn { name, .. } => format!("in:{name}"),
+            SgNodeKind::FreeGlobal { path, .. } => format!("g:{path}"),
+            SgNodeKind::Swizzle { mask } => format!("swz:{mask}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    // vec3f(in.uv, …) разворачивается в поля пути: in.uv.x / in.uv.y.
+    assert!(kinds.iter().any(|k| k == "in:uv.x"), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "in:uv.y"), "{kinds:?}");
+    assert!(
+        kinds.iter().any(|k| k.starts_with("g:frame.params")),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|k| k == "g:frame.camera_pos.xyz"),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|k| k == "g:frame.sun_dir.xyz"),
+        "{kinds:?}"
+    );
+    assert!(kinds.iter().any(|k| k == "Lerp"), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "Dot"), "{kinds:?}");
 
-        // Экспорт валиден naga и содержит ожидаемую сигнатуру.
-        let src = free_source(&g, &[]).unwrap();
-        assert!(src.contains("fn fs_free(in: VsOut) -> @location(0) vec4f"));
-        assert!(src.contains("return sg"));
-        crate::shader_graph::validate_wgsl(&src).expect("экспорт валиден");
+    // Экспорт валиден naga и содержит ожидаемую сигнатуру.
+    let src = free_source(&g, &[]).unwrap();
+    assert!(src.contains("fn fs_free(in: VsOut) -> @location(0) vec4f"));
+    assert!(src.contains("return sg"));
+    crate::shader_graph::validate_wgsl(&src).expect("экспорт валиден");
 
-        // Идемпотентность: повторный импорт экспорта — тот же граф и текст.
-        let (g2, _) = wgsl_to_free_graph(&src, "test").unwrap();
-        assert_eq!(g2.nodes.len(), g.nodes.len());
-        assert_eq!(g2.edges.len(), g.edges.len());
-        let src2 = free_source(&g2, &[]).unwrap();
-        assert_eq!(src, src2, "экспорт стабилен");
-    }
+    // Идемпотентность: повторный импорт экспорта — тот же граф и текст.
+    let (g2, _) = wgsl_to_free_graph(&src, "test").unwrap();
+    assert_eq!(g2.nodes.len(), g.nodes.len());
+    assert_eq!(g2.edges.len(), g.edges.len());
+    let src2 = free_source(&g2, &[]).unwrap();
+    assert_eq!(src, src2, "экспорт стабилен");
+}
 
-    #[test]
-    fn if_return_lowers_to_select() {
-        let src = r#"
+#[test]
+fn if_return_lowers_to_select() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -110,23 +109,23 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(x);
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
-        assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
-        // return vec4f(x) — сплат x в vec4 (CombineVec4).
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::CombineVec4)));
-        crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
-    }
+    let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
+    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
+    // return vec4f(x) — сплат x в vec4 (CombineVec4).
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::CombineVec4)));
+    crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
+}
 
-    #[test]
-    fn early_return_ladder_select_chain() {
-        let src = r#"
+#[test]
+fn early_return_ladder_select_chain() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -141,62 +140,62 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(x, 0.0, 0.0, 1.0);
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
-        let selects = g
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Select))
-            .count();
-        assert_eq!(selects, 2, "лестница из двух if — два select");
-        let compares = g
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Compare { .. }))
-            .count();
-        assert_eq!(compares, 2);
-        crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
-        // Идемпотентность: экспорт → повторный импорт → та же структура
-        // (ids зависят от порядка обхода — сверяем нормированные строки).
-        fn utf8_len(b: u8) -> usize {
-            match b {
-                0x00..=0x7F => 1,
-                0xC0..=0xDF => 2,
-                0xE0..=0xEF => 3,
-                _ => 4,
-            }
+    let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
+    let selects = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::Select))
+        .count();
+    assert_eq!(selects, 2, "лестница из двух if — два select");
+    let compares = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::Compare { .. }))
+        .count();
+    assert_eq!(compares, 2);
+    crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
+    // Идемпотентность: экспорт → повторный импорт → та же структура
+    // (ids зависят от порядка обхода — сверяем нормированные строки).
+    fn utf8_len(b: u8) -> usize {
+        match b {
+            0x00..=0x7F => 1,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            _ => 4,
         }
-        fn norm_line(l: &str) -> String {
-            let b = l.as_bytes();
-            let mut out = String::new();
-            let mut i = 0;
-            while i < b.len() {
-                if l[i..].starts_with("sg") && b.get(i + 2).is_some_and(|d| d.is_ascii_digit()) {
-                    out.push_str("sgN_");
-                    i += 2;
-                    while i < b.len() && b[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                } else {
-                    let n = utf8_len(b[i]);
-                    out.push_str(&l[i..(i + n).min(b.len())]);
-                    i += n;
-                }
-            }
-            out
-        }
-        let _norm = |src: &str| -> Vec<String> {
-            let mut v: Vec<String> = src.lines().map(norm_line).collect();
-            v.sort();
-            v
-        };
-        let src2 = free_source(&g, &[]).unwrap();
-        let (_g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
-        let _ = src2;
     }
+    fn norm_line(l: &str) -> String {
+        let b = l.as_bytes();
+        let mut out = String::new();
+        let mut i = 0;
+        while i < b.len() {
+            if l[i..].starts_with("sg") && b.get(i + 2).is_some_and(|d| d.is_ascii_digit()) {
+                out.push_str("sgN_");
+                i += 2;
+                while i < b.len() && b[i].is_ascii_digit() {
+                    i += 1;
+                }
+            } else {
+                let n = utf8_len(b[i]);
+                out.push_str(&l[i..(i + n).min(b.len())]);
+                i += n;
+            }
+        }
+        out
+    }
+    let _norm = |src: &str| -> Vec<String> {
+        let mut v: Vec<String> = src.lines().map(norm_line).collect();
+        v.sort();
+        v
+    };
+    let src2 = free_source(&g, &[]).unwrap();
+    let (_g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
+    let _ = src2;
+}
 
-    #[test]
-    fn conditional_assignment_lowers_to_select() {
-        let src = r#"
+#[test]
+fn conditional_assignment_lowers_to_select() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -208,25 +207,25 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(result, 1.0);
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
-        // select(vec3f(0.0), vec3f(1.0), cond) — проверяем структуру: Select
-        // с дефолтами-векторами на портах a/b.
-        let sel = g
-            .nodes
-            .iter()
-            .find(|n| matches!(n.kind, SgNodeKind::Select))
-            .expect("select от присваивания");
-        assert!(sel.defaults.contains_key("a") || !g.edges.is_empty());
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
-        crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
-    }
+    let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
+    // select(vec3f(0.0), vec3f(1.0), cond) — проверяем структуру: Select
+    // с дефолтами-векторами на портах a/b.
+    let sel = g
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::Select))
+        .expect("select от присваивания");
+    assert!(sel.defaults.contains_key("a") || !g.edges.is_empty());
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
+    crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
+}
 
-    #[test]
-    fn conditional_assignment_both_branches() {
-        let src = r#"
+#[test]
+fn conditional_assignment_both_branches() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -240,21 +239,21 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return v;
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
-        assert_eq!(
-            g.nodes
-                .iter()
-                .filter(|n| matches!(n.kind, SgNodeKind::Select))
-                .count(),
-            1,
-            "присваивание в обеих ветках — один select"
-        );
-        crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
-    }
+    let (g, _) = wgsl_to_free_graph(src, "t").unwrap();
+    assert_eq!(
+        g.nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Select))
+            .count(),
+        1,
+        "присваивание в обеих ветках — один select"
+    );
+    crate::shader_graph::validate_wgsl(&free_source(&g, &[]).unwrap()).unwrap();
+}
 
-    #[test]
-    fn c_style_for_lowers_to_loop() {
-        let src = r#"
+#[test]
+fn c_style_for_lowers_to_loop() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -266,41 +265,41 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(acc), 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        let loop_node = g
-            .nodes
-            .iter()
-            .find(|n| {
-                matches!(
-                    n.kind,
-                    SgNodeKind::Loop {
-                        fold: crate::shader_graph::SgFold::Add,
-                        ..
-                    }
-                )
-            })
-            .expect("Loop{Add}");
-        let _ = loop_node;
-        // Индекс u32 — через Cast в регионе тела.
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(&n.kind, SgNodeKind::Cast { ty } if ty == "u32")));
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(src2.contains("_i = 0u; sg"));
-        assert!(src2.contains("< u32(max("));
-        assert!(src2.contains("_acc = (sg"));
-        assert!(src2.contains("var sg2_acc = 0.0;") || src2.contains("_acc = 0.0;"));
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-    }
+    let (g, fns) = import_ok(src);
+    let loop_node = g
+        .nodes
+        .iter()
+        .find(|n| {
+            matches!(
+                n.kind,
+                SgNodeKind::Loop {
+                    fold: crate::shader_graph::SgFold::Add,
+                    ..
+                }
+            )
+        })
+        .expect("Loop{Add}");
+    let _ = loop_node;
+    // Индекс u32 — через Cast в регионе тела.
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, SgNodeKind::Cast { ty } if ty == "u32")));
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(src2.contains("_i = 0u; sg"));
+    assert!(src2.contains("< u32(max("));
+    assert!(src2.contains("_acc = (sg"));
+    assert!(src2.contains("var sg2_acc = 0.0;") || src2.contains("_acc = 0.0;"));
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+}
 
-    /// SG21d: compute-entry — builtin-параметр gid, textureStore в
-    /// storage-текстуру, собственный uniform-буфер. Экспорт несёт
-    /// @workgroup_size и сигнатуру с @builtin; кодоген валиден naga,
-    /// реимпорт — снова compute.
-    #[test]
-    fn compute_entry_lowers_to_free_store() {
-        let src = r#"
+/// SG21d: compute-entry — builtin-параметр gid, textureStore в
+/// storage-текстуру, собственный uniform-буфер. Экспорт несёт
+/// @workgroup_size и сигнатуру с @builtin; кодоген валиден naga,
+/// реимпорт — снова compute.
+#[test]
+fn compute_entry_lowers_to_free_store() {
+    let src = r#"
 #import "common.wgsl"
 
 struct Flat { level: f32 }
@@ -312,362 +311,364 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     textureStore(chain_out, vec2<i32>(gid.xy), vec4f(vec3f(opts.level), 1.0));
 }
 "#;
-        let (g, fns) = wgsl_to_free_graph(src, "flat").expect("импорт compute-графа");
-        assert_eq!(g.entry, "cs_main");
-        assert_eq!(g.entry_workgroup, [8, 8, 1]);
-        assert_eq!(g.entry_args.len(), 1);
-        assert_eq!(g.entry_args[0].name, "gid");
-        // Ресурсы: собственный uniform + storage-текстура записи.
-        assert!(g
-            .resources
-            .iter()
-            .any(|r| r.name == "opts" && r.class == SgResourceClass::Uniform && r.min_size == 4));
-        assert!(g
-            .resources
-            .iter()
-            .any(|r| r.name == "chain_out" && r.class == SgResourceClass::StorageTexture));
-        // Резолв: opts — собственность графа, chain_out — движковый слот.
-        let resolved = crate::sg_runtime::resolve_resources(&g.resources)
-            .expect("реестр принимает compute-таблицу");
-        assert!(resolved.iter().any(|r| r.resource.name == "opts"
-            && r.source == crate::sg_runtime::SgResourceSource::GraphOwned));
-        assert!(resolved.iter().any(|r| r.resource.name == "chain_out"
-            && r.source == crate::sg_runtime::SgResourceSource::SgChainOut));
-        // Экспорт: compute-заголовок + запись, naga-валиден.
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(src2.contains("@compute"), "{src2}");
-        assert!(src2.contains("@workgroup_size(8, 8, 1)"), "{src2}");
-        assert!(
-            src2.contains("@builtin(global_invocation_id) gid: vec3u"),
-            "{src2}"
-        );
-        assert!(src2.contains("textureStore(chain_out,"), "{src2}");
-        assert!(src2.contains("opts.level"), "{src2}");
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-        // Реимпорт экспорта — снова compute с той же формой.
-        let (g2, _) = wgsl_to_free_graph(&src2, "flat").unwrap();
-        assert_eq!(g2.entry_workgroup, [8, 8, 1]);
-        assert_eq!(g2.entry_args.len(), 1);
-    }
+    let (g, fns) = wgsl_to_free_graph(src, "flat").expect("импорт compute-графа");
+    assert_eq!(g.entry, "cs_main");
+    assert_eq!(g.entry_workgroup, [8, 8, 1]);
+    assert_eq!(g.entry_args.len(), 1);
+    assert_eq!(g.entry_args[0].name, "gid");
+    // Ресурсы: собственный uniform + storage-текстура записи.
+    assert!(g
+        .resources
+        .iter()
+        .any(|r| r.name == "opts" && r.class == SgResourceClass::Uniform && r.min_size == 4));
+    assert!(g
+        .resources
+        .iter()
+        .any(|r| r.name == "chain_out" && r.class == SgResourceClass::StorageTexture));
+    // Резолв: opts — собственность графа, chain_out — движковый слот.
+    let resolved = crate::sg_runtime::resolve_resources(&g.resources)
+        .expect("реестр принимает compute-таблицу");
+    assert!(resolved.iter().any(|r| r.resource.name == "opts"
+        && r.source == crate::sg_runtime::SgResourceSource::GraphOwned));
+    assert!(resolved.iter().any(|r| r.resource.name == "chain_out"
+        && r.source == crate::sg_runtime::SgResourceSource::SgChainOut));
+    // Экспорт: compute-заголовок + запись, naga-валиден.
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(src2.contains("@compute"), "{src2}");
+    assert!(src2.contains("@workgroup_size(8, 8, 1)"), "{src2}");
+    assert!(
+        src2.contains("@builtin(global_invocation_id) gid: vec3u"),
+        "{src2}"
+    );
+    assert!(src2.contains("textureStore(chain_out,"), "{src2}");
+    assert!(src2.contains("opts.level"), "{src2}");
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+    // Реимпорт экспорта — снова compute с той же формой.
+    let (g2, _) = wgsl_to_free_graph(&src2, "flat").unwrap();
+    assert_eq!(g2.entry_workgroup, [8, 8, 1]);
+    assert_eq!(g2.entry_args.len(), 1);
+}
 
-    /// SG21e: поверхностный контракт свободного графа — FreeOutput с пинами
-    /// sg_*; экспорт инжектирует тело в %SG-блок шаблона поверхности,
-    /// собранный модуль валиден naga. Граф без ресурсов/fn — материал
-    /// gbuffer-пасса.
-    /// SG24f: вершинная стадия свободного графа — тело FreeVertexOutput
-    /// инжектится в ОБЕ vs-функции mesh.wgsl, фрагмент intact.
-    #[test]
-    fn sg24f_free_vertex_material_assembles() {
-        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
-            name: name.into(),
-            ty: ty.into(),
-            default: default.into(),
-        };
-        let mut graph = ShaderGraph {
-            version: SG_VERSION,
-            kind: SgKind::Free,
-            name: "wave".into(),
-            params: Vec::new(),
-            consts: Vec::new(),
-            nodes: vec![
-                SgNode::new(
-                    1,
-                    [0.0, 0.0],
-                    SgNodeKind::FreeOutput {
-                        outputs: vec![
-                            pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
-                            pin("sg_rough", "f32", "0.5"),
-                            pin("sg_metal", "f32", "0.0"),
-                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
-                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
-                        ],
-                    },
-                ),
-                SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
-                SgNode::new(3, [80.0, 0.0], SgNodeKind::SplitVec2),
-                SgNode::new(5, [120.0, 40.0], SgNodeKind::ConstantScalar { value: 0.0 }),
-                SgNode::new(6, [160.0, 0.0], SgNodeKind::CombineVec3),
-                SgNode::new(4, [200.0, 0.0], SgNodeKind::FreeVertexOutput),
-            ],
-            edges: Vec::new(),
-            resources: Vec::new(),
-            entry: String::new(),
-            entry_param_ty: String::new(),
-            entry_result_ty: String::new(),
-            imports: Vec::new(),
-            entry_workgroup: [0; 3],
-            entry_args: Vec::new(),
-            structs: Vec::new(),
-            subgraphs: Vec::new(),
-        render_state: crate::shader_graph::SgRenderState::default(),
-        probe: None,
-            };
-        // Вершинный регион: uv → (x, y, 0) — vec3 в пин позиции (naga
-        // проверяет ширину смещения).
-        for e in [
-            (2u64, 0u32, 3u64, 0u32),
-            (3, 0, 6, 0),
-            (3, 1, 6, 1),
-            (5, 0, 6, 2),
-            (6, 0, 4, 0),
-        ] {
-            graph.edges.push(crate::shader_graph::SgEdge {
-                from_node: e.0,
-                from_port: e.1,
-                to_node: e.2,
-                to_port: e.3,
-            });
-        }
-        assert!(is_free_surface(&graph));
-        let (template, _) =
-            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let src = free_source_surface(&graph, template, &[]).expect("сборка материала с вершиной");
-        // Смещение — в ОБЕ vs-функции.
-        assert_eq!(
-            src.matches("vs_pos = vs_pos +").count(),
-            2,
-            "смещение в обеих vs-функциях: {src}"
-        );
-        assert!(src.contains("let sg2_0 = in.uv;"), "{src}");
-        crate::shader_graph::validate_wgsl(&src).expect("материал с вершиной валиден naga");
-    }
-
-    /// Волна .gsf-3: fn-вызов в свободном surface-графе — тело из списка
-    /// эмиссится на уровень модуля, вызов валиден naga. Отказ при
-    /// отсутствующем теле — понятная ошибка, не битый WGSL.
-    #[test]
-    fn sg_gsf3_free_surface_fn_call_assembles() {
-        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
-            name: name.into(),
-            ty: ty.into(),
-            default: default.into(),
-        };
-        let mut graph = ShaderGraph {
-            version: SG_VERSION,
-            kind: SgKind::Free,
-            name: "wave_fn".into(),
-            params: Vec::new(),
-            consts: Vec::new(),
-            nodes: vec![
-                SgNode::new(
-                    1,
-                    [0.0, 0.0],
-                    SgNodeKind::FreeOutput {
-                        outputs: vec![
-                            pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
-                            pin("sg_rough", "f32", "0.5"),
-                            pin("sg_metal", "f32", "0.0"),
-                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
-                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
-                        ],
-                    },
-                ),
-                SgNode::new(
-                    2,
-                    [40.0, 0.0],
-                    SgNodeKind::ConstantColor {
-                        value: [0.8, 0.6, 0.4],
-                    },
-                ),
-                SgNode::new(
-                    3,
-                    [80.0, 0.0],
-                    SgNodeKind::FunctionCall {
-                        name: "tint".into(),
-                        uid: 0,
-                        path: "fn:tint".into(),
-                        args: vec![pin("c", "vec3f", "")],
-                        rets: vec![pin("col", "vec3f", "")],
-                    },
-                ),
-            ],
-            edges: Vec::new(),
-            resources: Vec::new(),
-            entry: String::new(),
-            entry_param_ty: String::new(),
-            entry_result_ty: String::new(),
-            imports: Vec::new(),
-            entry_workgroup: [0; 3],
-            entry_args: Vec::new(),
-            structs: Vec::new(),
-            subgraphs: Vec::new(),
-            render_state: crate::shader_graph::SgRenderState::default(),
-            probe: None,
-        };
-        graph.edges.push(crate::shader_graph::SgEdge {
-            from_node: 2,
-            from_port: 0,
-            to_node: 3,
-            to_port: 0,
-        });
-        graph.edges.push(crate::shader_graph::SgEdge {
-            from_node: 3,
-            from_port: 0,
-            to_node: 1,
-            to_port: 0,
-        });
-        assert!(is_free_surface(&graph));
-        let (template, _) =
-            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        // Тело tint — passthrough (вход → выход).
-        let mut tint = ShaderGraph {
-            version: SG_VERSION,
-            kind: SgKind::Function,
-            name: "tint".into(),
-            params: Vec::new(),
-            consts: Vec::new(),
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            resources: Vec::new(),
-            entry: String::new(),
-            entry_param_ty: String::new(),
-            entry_result_ty: String::new(),
-            imports: Vec::new(),
-            entry_workgroup: [0; 3],
-            entry_args: Vec::new(),
-            structs: Vec::new(),
-            subgraphs: Vec::new(),
-            render_state: crate::shader_graph::SgRenderState::default(),
-            probe: None,
-        };
-        tint.nodes = vec![
+/// SG21e: поверхностный контракт свободного графа — FreeOutput с пинами
+/// sg_*; экспорт инжектирует тело в %SG-блок шаблона поверхности,
+/// собранный модуль валиден naga. Граф без ресурсов/fn — материал
+/// gbuffer-пасса.
+/// SG24f: вершинная стадия свободного графа — тело FreeVertexOutput
+/// инжектится в ОБЕ vs-функции mesh.wgsl, фрагмент intact.
+#[test]
+fn sg24f_free_vertex_material_assembles() {
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let mut graph = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Free,
+        name: "wave".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
             SgNode::new(
                 1,
-                [40.0, 40.0],
-                SgNodeKind::FunctionInput {
-                    name: "c".into(),
-                    ty: "vec3f".into(),
-                    default: String::new(),
+                [0.0, 0.0],
+                SgNodeKind::FreeOutput {
+                    outputs: vec![
+                        pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
+                        pin("sg_rough", "f32", "0.5"),
+                        pin("sg_metal", "f32", "0.0"),
+                        pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                        pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                    ],
+                },
+            ),
+            SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
+            SgNode::new(3, [80.0, 0.0], SgNodeKind::SplitVec2),
+            SgNode::new(5, [120.0, 40.0], SgNodeKind::ConstantScalar { value: 0.0 }),
+            SgNode::new(6, [160.0, 0.0], SgNodeKind::CombineVec3),
+            SgNode::new(4, [200.0, 0.0], SgNodeKind::FreeVertexOutput),
+        ],
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
+    };
+    // Вершинный регион: uv → (x, y, 0) — vec3 в пин позиции (naga
+    // проверяет ширину смещения).
+    for e in [
+        (2u64, 0u32, 3u64, 0u32),
+        (3, 0, 6, 0),
+        (3, 1, 6, 1),
+        (5, 0, 6, 2),
+        (6, 0, 4, 0),
+    ] {
+        graph.edges.push(crate::shader_graph::SgEdge {
+            from_node: e.0,
+            from_port: e.1,
+            to_node: e.2,
+            to_port: e.3,
+        });
+    }
+    assert!(is_free_surface(&graph));
+    let (template, _) =
+        crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+    let src = free_source_surface(&graph, template, &[]).expect("сборка материала с вершиной");
+    // Смещение — в ОБЕ vs-функции.
+    assert_eq!(
+        src.matches("vs_pos = vs_pos +").count(),
+        2,
+        "смещение в обеих vs-функциях: {src}"
+    );
+    assert!(src.contains("let sg2_0 = in.uv;"), "{src}");
+    crate::shader_graph::validate_wgsl(&src).expect("материал с вершиной валиден naga");
+}
+
+/// Волна .gsf-3: fn-вызов в свободном surface-графе — тело из списка
+/// эмиссится на уровень модуля, вызов валиден naga. Отказ при
+/// отсутствующем теле — понятная ошибка, не битый WGSL.
+#[test]
+fn sg_gsf3_free_surface_fn_call_assembles() {
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let mut graph = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Free,
+        name: "wave_fn".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::FreeOutput {
+                    outputs: vec![
+                        pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
+                        pin("sg_rough", "f32", "0.5"),
+                        pin("sg_metal", "f32", "0.0"),
+                        pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                        pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                    ],
                 },
             ),
             SgNode::new(
                 2,
-                [300.0, 40.0],
-                SgNodeKind::FunctionOutput {
-                    outputs: vec![pin("col", "vec3f", "")],
+                [40.0, 0.0],
+                SgNodeKind::ConstantColor {
+                    value: [0.8, 0.6, 0.4],
                 },
             ),
-        ];
-        tint.edges.push(crate::shader_graph::SgEdge {
-            from_node: 1,
-            from_port: 0,
-            to_node: 2,
-            to_port: 0,
-        });
-        let src = free_source_surface(&graph, template, &[tint])
-            .expect("free-материал с fn-вызовом");
-        assert!(
-            src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
-            "тело на уровне модуля: {src}"
-        );
-        assert!(src.contains("sg_fn_tint("), "точка вызова: {src}");
-        crate::shader_graph::validate_wgsl(&src).expect("модуль валиден naga");
-        // Нет тела в списке — ошибка резолва, не мусорный WGSL.
-        let err = free_source_surface(&graph, template, &[]).unwrap_err();
-        assert!(err.contains("не найдена в списке тел"), "{err}");
-    }
-
-    /// Хвост волны 4: used_fn_bodies — прямые вызовы + транзитивные тела
-    /// (вложенные .gsf→.gsf доехали до эмиссии); отсутствующие тела молча
-    /// пропускаются (потребитель скажет FnMissing).
-    #[test]
-    fn used_fn_bodies_closes_nested_calls() {
-        use crate::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
-        let pin_out = || SgFnPin {
-            name: "out".into(),
-            ty: "vec3f".into(),
-            default: String::new(),
-        };
-        let passthrough = |name: &str, id: Option<&str>| {
-            let mut g = ShaderGraph {
-                version: SG_VERSION,
-                kind: SgKind::Function,
-                name: name.into(),
-                params: Vec::new(),
-                consts: Vec::new(),
-                nodes: vec![SgNode::new(
-                    1,
-                    [40.0, 40.0],
-                    SgNodeKind::FunctionOutput {
-                        outputs: vec![pin_out()],
-                    },
-                )],
-                edges: Vec::new(),
-                resources: Vec::new(),
-                entry: String::new(),
-                entry_param_ty: String::new(),
-                entry_result_ty: String::new(),
-                imports: Vec::new(),
-                entry_workgroup: [0; 3],
-                entry_args: Vec::new(),
-                structs: Vec::new(),
-                subgraphs: Vec::new(),
-                render_state: crate::shader_graph::SgRenderState::default(),
-                probe: None,
-            };
-            if let Some(next) = id {
-                g.nodes.push(SgNode::new(
-                    2,
-                    [300.0, 40.0],
-                    SgNodeKind::FunctionCall {
-                        name: next.into(),
-                        uid: 0,
-                        path: format!("shader_graphs/functions/{next}.gsf"),
-                        args: vec![],
-                        rets: vec![pin_out()],
-                    },
-                ));
-                g.edges.push(SgEdge {
-                    from_node: 2,
-                    from_port: 0,
-                    to_node: 1,
-                    to_port: 0,
-                });
-            }
-            g
-        };
-        let leaf = passthrough("leaf", None);
-        let inner = passthrough("inner", Some("leaf"));
-        let outer = passthrough("outer", Some("inner"));
-        let mut caller = ShaderGraph::new_surface("потребитель");
-        caller.nodes.push(SgNode::new(
-            2,
+            SgNode::new(
+                3,
+                [80.0, 0.0],
+                SgNodeKind::FunctionCall {
+                    name: "tint".into(),
+                    uid: 0,
+                    path: "fn:tint".into(),
+                    args: vec![pin("c", "vec3f", "")],
+                    rets: vec![pin("col", "vec3f", "")],
+                },
+            ),
+        ],
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
+    };
+    graph.edges.push(crate::shader_graph::SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 3,
+        to_port: 0,
+    });
+    graph.edges.push(crate::shader_graph::SgEdge {
+        from_node: 3,
+        from_port: 0,
+        to_node: 1,
+        to_port: 0,
+    });
+    assert!(is_free_surface(&graph));
+    let (template, _) =
+        crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+    // Тело tint — passthrough (вход → выход).
+    let mut tint = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "tint".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
+    };
+    tint.nodes = vec![
+        SgNode::new(
+            1,
             [40.0, 40.0],
-            SgNodeKind::FunctionCall {
-                name: "outer".into(),
-                uid: 0,
-                path: "shader_graphs/functions/outer.gsf".into(),
-                args: vec![],
-                rets: vec![pin_out()],
+            SgNodeKind::FunctionInput {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
             },
-        ));
-        caller.edges.push(SgEdge {
-            from_node: 2,
-            from_port: 0,
-            to_node: 1,
-            to_port: 0,
-        });
-        let mut map = std::collections::HashMap::new();
-        for (i, g) in [
-            ("shader_graphs/functions/outer.gsf", outer),
-            ("shader_graphs/functions/inner.gsf", inner),
-            ("shader_graphs/functions/leaf.gsf", leaf),
-        ] {
-            map.insert((0u64, i.to_string()), g);
-        }
-        let fns = crate::shader_graph::FnMap(map);
-        let bodies = used_fn_bodies(&caller, &fns);
-        assert_eq!(bodies.len(), 3, "замыкание: outer + inner + leaf");
-        // Отсутствующие тела — тихо (пустой список).
-        assert_eq!(used_fn_bodies(&caller, &crate::shader_graph::NoFnSource).len(), 0);
-    }
+        ),
+        SgNode::new(
+            2,
+            [300.0, 40.0],
+            SgNodeKind::FunctionOutput {
+                outputs: vec![pin("col", "vec3f", "")],
+            },
+        ),
+    ];
+    tint.edges.push(crate::shader_graph::SgEdge {
+        from_node: 1,
+        from_port: 0,
+        to_node: 2,
+        to_port: 0,
+    });
+    let src = free_source_surface(&graph, template, &[tint]).expect("free-материал с fn-вызовом");
+    assert!(
+        src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
+        "тело на уровне модуля: {src}"
+    );
+    assert!(src.contains("sg_fn_tint("), "точка вызова: {src}");
+    crate::shader_graph::validate_wgsl(&src).expect("модуль валиден naga");
+    // Нет тела в списке — ошибка резолва, не мусорный WGSL.
+    let err = free_source_surface(&graph, template, &[]).unwrap_err();
+    assert!(err.contains("не найдена в списке тел"), "{err}");
+}
 
-    /// П.3a: сэмпл и загрузка texture_2d_array лоузерятся в FreeCall
-    /// (textureSample ×4, textureLoad ×4 — индекс перед уровнем);
-    /// регенерация валидна naga.
-    #[test]
-    fn p3a_texture_array_samples_import() {
-        let src = r#"
+/// Хвост волны 4: used_fn_bodies — прямые вызовы + транзитивные тела
+/// (вложенные .gsf→.gsf доехали до эмиссии); отсутствующие тела молча
+/// пропускаются (потребитель скажет FnMissing).
+#[test]
+fn used_fn_bodies_closes_nested_calls() {
+    use crate::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
+    let pin_out = || SgFnPin {
+        name: "out".into(),
+        ty: "vec3f".into(),
+        default: String::new(),
+    };
+    let passthrough = |name: &str, id: Option<&str>| {
+        let mut g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Function,
+            name: name.into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![SgNode::new(
+                1,
+                [40.0, 40.0],
+                SgNodeKind::FunctionOutput {
+                    outputs: vec![pin_out()],
+                },
+            )],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
+        };
+        if let Some(next) = id {
+            g.nodes.push(SgNode::new(
+                2,
+                [300.0, 40.0],
+                SgNodeKind::FunctionCall {
+                    name: next.into(),
+                    uid: 0,
+                    path: format!("shader_graphs/functions/{next}.gsf"),
+                    args: vec![],
+                    rets: vec![pin_out()],
+                },
+            ));
+            g.edges.push(SgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 1,
+                to_port: 0,
+            });
+        }
+        g
+    };
+    let leaf = passthrough("leaf", None);
+    let inner = passthrough("inner", Some("leaf"));
+    let outer = passthrough("outer", Some("inner"));
+    let mut caller = ShaderGraph::new_surface("потребитель");
+    caller.nodes.push(SgNode::new(
+        2,
+        [40.0, 40.0],
+        SgNodeKind::FunctionCall {
+            name: "outer".into(),
+            uid: 0,
+            path: "shader_graphs/functions/outer.gsf".into(),
+            args: vec![],
+            rets: vec![pin_out()],
+        },
+    ));
+    caller.edges.push(SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 1,
+        to_port: 0,
+    });
+    let mut map = std::collections::HashMap::new();
+    for (i, g) in [
+        ("shader_graphs/functions/outer.gsf", outer),
+        ("shader_graphs/functions/inner.gsf", inner),
+        ("shader_graphs/functions/leaf.gsf", leaf),
+    ] {
+        map.insert((0u64, i.to_string()), g);
+    }
+    let fns = crate::shader_graph::FnMap(map);
+    let bodies = used_fn_bodies(&caller, &fns);
+    assert_eq!(bodies.len(), 3, "замыкание: outer + inner + leaf");
+    // Отсутствующие тела — тихо (пустой список).
+    assert_eq!(
+        used_fn_bodies(&caller, &crate::shader_graph::NoFnSource).len(),
+        0
+    );
+}
+
+/// П.3a: сэмпл и загрузка texture_2d_array лоузерятся в FreeCall
+/// (textureSample ×4, textureLoad ×4 — индекс перед уровнем);
+/// регенерация валидна naga.
+#[test]
+fn p3a_texture_array_samples_import() {
+    let src = r#"
 #import "common.wgsl"
 
 @group(1) @binding(0) var noise_arr: texture_2d_array<f32>;
@@ -680,31 +681,31 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return s + l;
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "array_sample").expect("импорт массива");
-        let calls: Vec<(String, u32)> = g
-            .nodes
-            .iter()
-            .filter_map(|n| match &n.kind {
-                SgNodeKind::FreeCall { name, args } => Some((name.clone(), *args)),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            calls.contains(&("textureSample".into(), 4)),
-            "сэмпл массива ×4: {calls:?}"
-        );
-        assert!(
-            calls.contains(&("textureLoad".into(), 4)),
-            "textureLoad массива ×4: {calls:?}"
-        );
-    }
+    let (g, _) = wgsl_to_free_graph(src, "array_sample").expect("импорт массива");
+    let calls: Vec<(String, u32)> = g
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::FreeCall { name, args } => Some((name.clone(), *args)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        calls.contains(&("textureSample".into(), 4)),
+        "сэмпл массива ×4: {calls:?}"
+    );
+    assert!(
+        calls.contains(&("textureLoad".into(), 4)),
+        "textureLoad массива ×4: {calls:?}"
+    );
+}
 
-    /// П.3b: gather (компонента первая, индекс массива последним), bias
-    /// (bias после координат) и compare (depth_ref третьим) — FreeCall с
-    /// формами WGSL; comparison-сэмплер — пользовательский слот.
-    #[test]
-    fn p3b_gather_bias_compare_import() {
-        let src = r#"
+/// П.3b: gather (компонента первая, индекс массива последним), bias
+/// (bias после координат) и compare (depth_ref третьим) — FreeCall с
+/// формами WGSL; comparison-сэмплер — пользовательский слот.
+#[test]
+fn p3b_gather_bias_compare_import() {
+    let src = r#"
 #import "common.wgsl"
 
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -723,166 +724,166 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(g.x + ga.x + b.w + c + cl, g.y, g.z, 1.0);
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "gbc").expect("импорт gather/bias/compare");
-        let calls: Vec<(String, u32)> = g
-            .nodes
-            .iter()
-            .filter_map(|n| match &n.kind {
-                SgNodeKind::FreeCall { name, args } => Some((name.clone(), *args)),
-                _ => None,
-            })
-            .collect();
-        for (name, arity) in [
-            ("textureGather", 4),
-            ("textureGather", 5), // с индексом слоя
-            ("textureSampleBias", 4),
-            ("textureSampleCompare", 4),
-            // textureSampleCompareLevel в naga без уровня — 4 аргумента.
-            ("textureSampleCompareLevel", 4),
-        ] {
-            assert!(
-                calls.contains(&(name.into(), arity)),
-                "{name}×{arity}: {calls:?}"
-            );
-        }
-
-        // comparison-сэмплер резолвится в пользовательский слот.
-        let cmp = g
-            .resources
-            .iter()
-            .find(|r| r.name == "cmp_sampler")
-            .expect("ресурс");
-        assert_eq!(
-            cmp.class,
-            crate::shader_graph::SgResourceClass::ComparisonSampler
-        );
-    }
-
-    /// П.3b: comparison-сэмплер реестра — UserComparisonSampler; мусорный
-    /// тип по-прежнему отказ.
-    #[test]
-    fn p3b_user_comparison_sampler_resolves() {
-        use crate::shader_graph::{SgResource, SgResourceClass};
-        let r = SgResource {
-            name: "my_cmp".into(),
-            class: SgResourceClass::ComparisonSampler,
-            ty: "sampler_comparison".into(),
-            group: 1,
-            binding: 0,
-            min_size: 0,
-            values: Vec::new(),
-            texture: String::new(),
-            imported: false,
-        };
-        let resolved = crate::sg_runtime::resolve_resources(std::slice::from_ref(&r))
-            .expect("comparison — user-слот");
-        assert_eq!(
-            resolved[0].source,
-            crate::sg_runtime::SgResourceSource::UserComparisonSampler
-        );
-        let bad = SgResource {
-            ty: "sampler".into(),
-            ..r.clone()
-        };
-        assert!(crate::sg_runtime::resolve_resources(std::slice::from_ref(&bad)).is_err());
-    }
-
-    /// П.3d: структурный return с полями @location(0..N-1) — MRT: FreeOutput
-    /// несёт по пину на цель, имена/типы — из полей исходника.
-    #[test]
-    fn p3d_mrt_import() {
-        let src = r#"
-#import "common.wgsl"
-
-struct MrtOut {
-    @location(0) color: vec4f,
-    @location(1) aux: vec4f,
-}
-
-@fragment
-fn fs_mrt(in: VsOut) -> MrtOut {
-    let lit = frame.sun_dir.xyz * in.uv.x;
-    return MrtOut(vec4f(lit, 1.0), vec4f(in.uv, 0.0, 1.0));
-}
-"#;
-        let (g, _) = import_ok(src);
-        let out = g
-            .nodes
-            .iter()
-            .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
-            .expect("FreeOutput");
-        let SgNodeKind::FreeOutput { outputs } = &out.kind else {
-            unreachable!("нода выхода — FreeOutput")
-        };
-        assert_eq!(outputs.len(), 2, "{outputs:?}");
-        assert_eq!(outputs[0].name, "color");
-        assert_eq!(outputs[0].ty, "vec4f");
-        assert_eq!(outputs[1].name, "aux");
-        assert_eq!(outputs[1].ty, "vec4f");
-        assert_eq!(g.entry_result_ty, "MrtOut");
-    }
-
-    /// П.3d: экспорт MRT-графа — return-структура с @location(i); модуль
-    /// валиден naga; реимпорт даёт те же пины.
-    #[test]
-    fn p3d_mrt_export_roundtrip() {
-        let src = r#"
-#import "common.wgsl"
-
-struct MrtOut {
-    @location(0) color: vec4f,
-    @location(1) aux: vec4f,
-}
-
-@fragment
-fn fs_mrt(in: VsOut) -> MrtOut {
-    let lit = frame.sun_dir.xyz * in.uv.x;
-    return MrtOut(vec4f(lit, 1.0), vec4f(in.uv, 0.0, 1.0));
-}
-"#;
-        let (g, fns) = import_ok(src);
-        let exported = free_source(&g, &fns).expect("экспорт MRT");
-        assert!(exported.contains("struct SgOut {"), "{exported}");
+    let (g, _) = wgsl_to_free_graph(src, "gbc").expect("импорт gather/bias/compare");
+    let calls: Vec<(String, u32)> = g
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::FreeCall { name, args } => Some((name.clone(), *args)),
+            _ => None,
+        })
+        .collect();
+    for (name, arity) in [
+        ("textureGather", 4),
+        ("textureGather", 5), // с индексом слоя
+        ("textureSampleBias", 4),
+        ("textureSampleCompare", 4),
+        // textureSampleCompareLevel в naga без уровня — 4 аргумента.
+        ("textureSampleCompareLevel", 4),
+    ] {
         assert!(
-            exported.contains("@location(0) color: vec4f,"),
-            "{exported}"
-        );
-        assert!(exported.contains("@location(1) aux: vec4f,"), "{exported}");
-        assert!(exported.contains("return SgOut("), "{exported}");
-        crate::shader_graph::validate_wgsl(&exported).expect("модуль валиден naga");
-        // Реимпорт: пины восстанавливаются из полей SgOut.
-        let (g2, _) = wgsl_to_free_graph(&exported, "round").expect("реимпорт");
-        let out = g2
-            .nodes
-            .iter()
-            .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
-            .expect("FreeOutput реимпорта");
-        let SgNodeKind::FreeOutput { outputs } = &out.kind else {
-            unreachable!()
-        };
-        assert_eq!(outputs.len(), 2);
-        assert_eq!(
-            outputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            vec!["color", "aux"]
+            calls.contains(&(name.into(), arity)),
+            "{name}×{arity}: {calls:?}"
         );
     }
 
-    /// П.3d: одиночный @location(0)-return экспортируется как раньше
-    /// (без структуры SgOut).
-    #[test]
-    fn p3d_single_output_export_unchanged() {
-        let (g, fns) = import_ok(STRAIGHT_LINE);
-        let exported = free_source(&g, &fns).expect("экспорт");
-        assert!(!exported.contains("struct SgOut"), "{exported}");
-        assert!(exported.contains("-> @location(0) vec4f"), "{exported}");
-        crate::shader_graph::validate_wgsl(&exported).expect("модуль валиден naga");
-    }
+    // comparison-сэмплер резолвится в пользовательский слот.
+    let cmp = g
+        .resources
+        .iter()
+        .find(|r| r.name == "cmp_sampler")
+        .expect("ресурс");
+    assert_eq!(
+        cmp.class,
+        crate::shader_graph::SgResourceClass::ComparisonSampler
+    );
+}
 
-    /// П.3d: ветвление return'ами с разными значениями целей не выражается
-    /// (цепочка select — на значение, не на набор целей) — честный отказ.
-    #[test]
-    fn p3d_mrt_conditional_return_rejected() {
-        let src = r#"
+/// П.3b: comparison-сэмплер реестра — UserComparisonSampler; мусорный
+/// тип по-прежнему отказ.
+#[test]
+fn p3b_user_comparison_sampler_resolves() {
+    use crate::shader_graph::{SgResource, SgResourceClass};
+    let r = SgResource {
+        name: "my_cmp".into(),
+        class: SgResourceClass::ComparisonSampler,
+        ty: "sampler_comparison".into(),
+        group: 1,
+        binding: 0,
+        min_size: 0,
+        values: Vec::new(),
+        texture: String::new(),
+        imported: false,
+    };
+    let resolved = crate::sg_runtime::resolve_resources(std::slice::from_ref(&r))
+        .expect("comparison — user-слот");
+    assert_eq!(
+        resolved[0].source,
+        crate::sg_runtime::SgResourceSource::UserComparisonSampler
+    );
+    let bad = SgResource {
+        ty: "sampler".into(),
+        ..r.clone()
+    };
+    assert!(crate::sg_runtime::resolve_resources(std::slice::from_ref(&bad)).is_err());
+}
+
+/// П.3d: структурный return с полями @location(0..N-1) — MRT: FreeOutput
+/// несёт по пину на цель, имена/типы — из полей исходника.
+#[test]
+fn p3d_mrt_import() {
+    let src = r#"
+#import "common.wgsl"
+
+struct MrtOut {
+    @location(0) color: vec4f,
+    @location(1) aux: vec4f,
+}
+
+@fragment
+fn fs_mrt(in: VsOut) -> MrtOut {
+    let lit = frame.sun_dir.xyz * in.uv.x;
+    return MrtOut(vec4f(lit, 1.0), vec4f(in.uv, 0.0, 1.0));
+}
+"#;
+    let (g, _) = import_ok(src);
+    let out = g
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+        .expect("FreeOutput");
+    let SgNodeKind::FreeOutput { outputs } = &out.kind else {
+        unreachable!("нода выхода — FreeOutput")
+    };
+    assert_eq!(outputs.len(), 2, "{outputs:?}");
+    assert_eq!(outputs[0].name, "color");
+    assert_eq!(outputs[0].ty, "vec4f");
+    assert_eq!(outputs[1].name, "aux");
+    assert_eq!(outputs[1].ty, "vec4f");
+    assert_eq!(g.entry_result_ty, "MrtOut");
+}
+
+/// П.3d: экспорт MRT-графа — return-структура с @location(i); модуль
+/// валиден naga; реимпорт даёт те же пины.
+#[test]
+fn p3d_mrt_export_roundtrip() {
+    let src = r#"
+#import "common.wgsl"
+
+struct MrtOut {
+    @location(0) color: vec4f,
+    @location(1) aux: vec4f,
+}
+
+@fragment
+fn fs_mrt(in: VsOut) -> MrtOut {
+    let lit = frame.sun_dir.xyz * in.uv.x;
+    return MrtOut(vec4f(lit, 1.0), vec4f(in.uv, 0.0, 1.0));
+}
+"#;
+    let (g, fns) = import_ok(src);
+    let exported = free_source(&g, &fns).expect("экспорт MRT");
+    assert!(exported.contains("struct SgOut {"), "{exported}");
+    assert!(
+        exported.contains("@location(0) color: vec4f,"),
+        "{exported}"
+    );
+    assert!(exported.contains("@location(1) aux: vec4f,"), "{exported}");
+    assert!(exported.contains("return SgOut("), "{exported}");
+    crate::shader_graph::validate_wgsl(&exported).expect("модуль валиден naga");
+    // Реимпорт: пины восстанавливаются из полей SgOut.
+    let (g2, _) = wgsl_to_free_graph(&exported, "round").expect("реимпорт");
+    let out = g2
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+        .expect("FreeOutput реимпорта");
+    let SgNodeKind::FreeOutput { outputs } = &out.kind else {
+        unreachable!()
+    };
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(
+        outputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        vec!["color", "aux"]
+    );
+}
+
+/// П.3d: одиночный @location(0)-return экспортируется как раньше
+/// (без структуры SgOut).
+#[test]
+fn p3d_single_output_export_unchanged() {
+    let (g, fns) = import_ok(STRAIGHT_LINE);
+    let exported = free_source(&g, &fns).expect("экспорт");
+    assert!(!exported.contains("struct SgOut"), "{exported}");
+    assert!(exported.contains("-> @location(0) vec4f"), "{exported}");
+    crate::shader_graph::validate_wgsl(&exported).expect("модуль валиден naga");
+}
+
+/// П.3d: ветвление return'ами с разными значениями целей не выражается
+/// (цепочка select — на значение, не на набор целей) — честный отказ.
+#[test]
+fn p3d_mrt_conditional_return_rejected() {
+    let src = r#"
 #import "common.wgsl"
 
 struct MrtOut {
@@ -898,17 +899,17 @@ fn fs_mrt(in: VsOut) -> MrtOut {
     return MrtOut(vec4f(0.0), vec4f(1.0));
 }
 "#;
-        let err = match wgsl_to_free_graph(src, "mrt_cond") {
-            Err(e) => e.to_string(),
-            Ok(_) => panic!("условный return в MRT должен быть отвергнут"),
-        };
-        assert!(err.contains("ровно один безусловный"), "{err}");
-    }
+    let err = match wgsl_to_free_graph(src, "mrt_cond") {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("условный return в MRT должен быть отвергнут"),
+    };
+    assert!(err.contains("ровно один безусловный"), "{err}");
+}
 
-    /// П.3d: @builtin-поле результата (frag_depth) пином не выражается.
-    #[test]
-    fn p3d_mrt_builtin_member_rejected() {
-        let src = r#"
+/// П.3d: @builtin-поле результата (frag_depth) пином не выражается.
+#[test]
+fn p3d_mrt_builtin_member_rejected() {
+    let src = r#"
 #import "common.wgsl"
 
 struct Bad {
@@ -921,18 +922,18 @@ fn fs_bad(in: VsOut) -> Bad {
     return Bad(vec4f(1.0), 0.5);
 }
 "#;
-        let err = match wgsl_to_free_graph(src, "mrt_builtin") {
-            Err(e) => e.to_string(),
-            Ok(_) => panic!("@builtin в результате должен быть отвергнут"),
-        };
-        assert!(err.contains("@builtin"), "{err}");
-    }
+    let err = match wgsl_to_free_graph(src, "mrt_builtin") {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("@builtin в результате должен быть отвергнут"),
+    };
+    assert!(err.contains("@builtin"), "{err}");
+}
 
-    /// П.3d: поля результата идут по порядку @location(0..N-1) — дырка или
-    /// перестановка ломают контракт «пин = цель по порядку».
-    #[test]
-    fn p3d_mrt_location_order_rejected() {
-        let src = r#"
+/// П.3d: поля результата идут по порядку @location(0..N-1) — дырка или
+/// перестановка ломают контракт «пин = цель по порядку».
+#[test]
+fn p3d_mrt_location_order_rejected() {
+    let src = r#"
 #import "common.wgsl"
 
 struct Swapped {
@@ -945,18 +946,18 @@ fn fs_sw(in: VsOut) -> Swapped {
     return Swapped(vec4f(1.0), vec4f(0.0));
 }
 "#;
-        let err = match wgsl_to_free_graph(src, "mrt_order") {
-            Err(e) => e.to_string(),
-            Ok(_) => panic!("перестановка локаций должна быть отвергнута"),
-        };
-        assert!(err.contains("по порядку"), "{err}");
-    }
+    let err = match wgsl_to_free_graph(src, "mrt_order") {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("перестановка локаций должна быть отвергнута"),
+    };
+    assert!(err.contains("по порядку"), "{err}");
+}
 
-    /// П.3d: скалярный return с @location(1) — понятное сообщение
-    /// (одиночный выход пишется в @location(0)).
-    #[test]
-    fn p3d_scalar_second_location_message() {
-        let src = r#"
+/// П.3d: скалярный return с @location(1) — понятное сообщение
+/// (одиночный выход пишется в @location(0)).
+#[test]
+fn p3d_scalar_second_location_message() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -964,19 +965,19 @@ fn fs_second(in: VsOut) -> @location(1) vec4f {
     return vec4f(in.uv, 0.0, 1.0);
 }
 "#;
-        let err = match wgsl_to_free_graph(src, "second_loc") {
-            Err(e) => e.to_string(),
-            Ok(_) => panic!("@location(1) без структуры должен быть отвергнут"),
-        };
-        assert!(err.contains("@location(1)"), "{err}");
-        assert!(err.contains("структурный return"), "{err}");
-    }
+    let err = match wgsl_to_free_graph(src, "second_loc") {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("@location(1) без структуры должен быть отвергнут"),
+    };
+    assert!(err.contains("@location(1)"), "{err}");
+    assert!(err.contains("структурный return"), "{err}");
+}
 
-    /// П.3c: atomicAdd/atomicExchange по динамическому индексу лоузерятся
-    /// в узлы Atomic; var<workgroup> — дословное объявление модуля.
-    #[test]
-    fn p3c_atomic_import() {
-        let src = r#"
+/// П.3c: atomicAdd/atomicExchange по динамическому индексу лоузерятся
+/// в узлы Atomic; var<workgroup> — дословное объявление модуля.
+#[test]
+fn p3c_atomic_import() {
+    let src = r#"
 #import "common.wgsl"
 
 @group(1) @binding(0) var<storage, read_write> counters: array<atomic<u32>>;
@@ -989,127 +990,125 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(chain_out, vec2i(gid.xy), vec4f(f32(old) / 255.0, 0.0, 0.0, 1.0));
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "atomics").expect("импорт атомиков");
-        let atomics: Vec<(u32, String)> = g
-            .nodes
-            .iter()
-            .filter_map(|n| match &n.kind {
-                SgNodeKind::Atomic { op, path } => Some((
-                    match op {
-                        crate::shader_graph::AtomicOp::Add => 0u32,
-                        crate::shader_graph::AtomicOp::Exchange => 1u32,
-                        _ => 2u32,
-                    },
-                    path.clone(),
-                )),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(atomics.len(), 2, "две атомик-ноды: {atomics:?}");
-        assert!(atomics
-            .iter()
-            .any(|(o, p)| *o == 0 && p.contains("counters[{0}]")));
-        assert!(atomics
-            .iter()
-            .any(|(o, p)| *o == 1 && p.contains("counters[{0}]")));
-        // var<workgroup> нет в источнике — и в графе не появилось.
-        assert!(g.structs.iter().all(|s| !s.contains("var<workgroup>")));
-    }
+    let (g, _) = wgsl_to_free_graph(src, "atomics").expect("импорт атомиков");
+    let atomics: Vec<(u32, String)> = g
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::Atomic { op, path } => Some((
+                match op {
+                    crate::shader_graph::AtomicOp::Add => 0u32,
+                    crate::shader_graph::AtomicOp::Exchange => 1u32,
+                    _ => 2u32,
+                },
+                path.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(atomics.len(), 2, "две атомик-ноды: {atomics:?}");
+    assert!(atomics
+        .iter()
+        .any(|(o, p)| *o == 0 && p.contains("counters[{0}]")));
+    assert!(atomics
+        .iter()
+        .any(|(o, p)| *o == 1 && p.contains("counters[{0}]")));
+    // var<workgroup> нет в источнике — и в графе не появилось.
+    assert!(g.structs.iter().all(|s| !s.contains("var<workgroup>")));
+}
 
-    /// П.3c: кодоген связки workgroup — var<workgroup> на уровень модуля,
-    /// атомик по ней, барьер, запись; модуль валиден naga.
-    #[test]
-    fn p3c_workgroup_codegen_validates() {
-        let mut g = ShaderGraph::code_shell(SgKind::Free);
-        g.name = "wg".into();
-        g.entry = "cs_main".into();
-        g.entry_workgroup = [8, 8, 1];
-        g.entry_args = vec![crate::shader_graph::SgEntryArg {
-            attr: "@builtin(global_invocation_id)".into(),
-            name: "gid".into(),
-            ty: "vec3<u32>".into(),
-        }];
-        use crate::shader_graph::{
-            AtomicOp, SgEdge, SgNode, SgNodeKind, SgResource, SgResourceClass,
-        };
-        g.nodes = vec![
-            SgNode::new(
-                1,
-                [0.0, 0.0],
-                SgNodeKind::WorkgroupVar {
-                    ty: "atomic<u32>".into(),
-                },
-            ),
-            SgNode::new(2, [0.0, 0.0], SgNodeKind::PixelCoord),
-            SgNode::new(
-                3,
-                [0.0, 0.0],
-                SgNodeKind::Atomic {
-                    op: AtomicOp::Add,
-                    path: "sg_wg1".into(),
-                },
-            ),
-            SgNode::new(4, [0.0, 0.0], SgNodeKind::WorkgroupBarrier),
-            SgNode::new(5, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 0.001 }),
-            SgNode::new(6, [0.0, 0.0], SgNodeKind::Cast { ty: "vec2i".into() }),
-            SgNode::new(
-                7,
-                [0.0, 0.0],
-                SgNodeKind::FreeStore {
-                    path: "chain_out".into(),
-                    texture: true,
-                },
-            ),
-            // u32-значение атомика: константа → каст.
-            SgNode::new(8, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 1.0 }),
-            SgNode::new(9, [0.0, 0.0], SgNodeKind::Cast { ty: "u32".into() }),
-            // Результат атомика → красный канал записи: f32 → vec4.
-            SgNode::new(10, [0.0, 0.0], SgNodeKind::Cast { ty: "f32".into() }),
-            SgNode::new(11, [0.0, 0.0], SgNodeKind::CombineVec4),
-        ];
-        g.resources = vec![SgResource {
-            name: "chain_out".into(),
-            class: SgResourceClass::StorageTexture,
-            ty: "texture_storage_2d<rgba8unorm, write>".into(),
-            group: 1,
-            binding: 0,
-            min_size: 0,
-            values: Vec::new(),
-            texture: String::new(),
-            imported: false,
-        }];
-        for (f, fp, t, tp) in [
-            (2u64, 0u32, 6u64, 0u32), // пиксель → vec2i (координата)
-            (8, 0, 9, 0),             // константа → u32
-            (9, 0, 3, 0),             // u32 — значение атомика
-            (3, 0, 10, 0),            // результат атомика → f32
-            (10, 0, 11, 0),           // vec4(r, 0.001, 0.001, 0.001)
-            (5, 0, 11, 1),
-            (5, 0, 11, 2),
-            (5, 0, 11, 3),
-            (6, 0, 7, 0), // textureStore(coord, value)
-            (11, 0, 7, 1),
-        ] {
-            g.edges.push(SgEdge {
-                from_node: f,
-                from_port: fp,
-                to_node: t,
-                to_port: tp,
-            });
-        }
-        let src = free_source(&g, &[]).expect("сборка workgroup-графа");
-        assert!(src.contains("var<workgroup> sg_wg1: atomic<u32>;"), "{src}");
-        assert!(src.contains("atomicAdd(&sg_wg1,"), "{src}");
-        assert!(src.contains("workgroupBarrier();"), "{src}");
-        crate::shader_graph::validate_wgsl(&src).expect("модуль валиден naga");
+/// П.3c: кодоген связки workgroup — var<workgroup> на уровень модуля,
+/// атомик по ней, барьер, запись; модуль валиден naga.
+#[test]
+fn p3c_workgroup_codegen_validates() {
+    let mut g = ShaderGraph::code_shell(SgKind::Free);
+    g.name = "wg".into();
+    g.entry = "cs_main".into();
+    g.entry_workgroup = [8, 8, 1];
+    g.entry_args = vec![crate::shader_graph::SgEntryArg {
+        attr: "@builtin(global_invocation_id)".into(),
+        name: "gid".into(),
+        ty: "vec3<u32>".into(),
+    }];
+    use crate::shader_graph::{AtomicOp, SgEdge, SgNode, SgNodeKind, SgResource, SgResourceClass};
+    g.nodes = vec![
+        SgNode::new(
+            1,
+            [0.0, 0.0],
+            SgNodeKind::WorkgroupVar {
+                ty: "atomic<u32>".into(),
+            },
+        ),
+        SgNode::new(2, [0.0, 0.0], SgNodeKind::PixelCoord),
+        SgNode::new(
+            3,
+            [0.0, 0.0],
+            SgNodeKind::Atomic {
+                op: AtomicOp::Add,
+                path: "sg_wg1".into(),
+            },
+        ),
+        SgNode::new(4, [0.0, 0.0], SgNodeKind::WorkgroupBarrier),
+        SgNode::new(5, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 0.001 }),
+        SgNode::new(6, [0.0, 0.0], SgNodeKind::Cast { ty: "vec2i".into() }),
+        SgNode::new(
+            7,
+            [0.0, 0.0],
+            SgNodeKind::FreeStore {
+                path: "chain_out".into(),
+                texture: true,
+            },
+        ),
+        // u32-значение атомика: константа → каст.
+        SgNode::new(8, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 1.0 }),
+        SgNode::new(9, [0.0, 0.0], SgNodeKind::Cast { ty: "u32".into() }),
+        // Результат атомика → красный канал записи: f32 → vec4.
+        SgNode::new(10, [0.0, 0.0], SgNodeKind::Cast { ty: "f32".into() }),
+        SgNode::new(11, [0.0, 0.0], SgNodeKind::CombineVec4),
+    ];
+    g.resources = vec![SgResource {
+        name: "chain_out".into(),
+        class: SgResourceClass::StorageTexture,
+        ty: "texture_storage_2d<rgba8unorm, write>".into(),
+        group: 1,
+        binding: 0,
+        min_size: 0,
+        values: Vec::new(),
+        texture: String::new(),
+        imported: false,
+    }];
+    for (f, fp, t, tp) in [
+        (2u64, 0u32, 6u64, 0u32), // пиксель → vec2i (координата)
+        (8, 0, 9, 0),             // константа → u32
+        (9, 0, 3, 0),             // u32 — значение атомика
+        (3, 0, 10, 0),            // результат атомика → f32
+        (10, 0, 11, 0),           // vec4(r, 0.001, 0.001, 0.001)
+        (5, 0, 11, 1),
+        (5, 0, 11, 2),
+        (5, 0, 11, 3),
+        (6, 0, 7, 0), // textureStore(coord, value)
+        (11, 0, 7, 1),
+    ] {
+        g.edges.push(SgEdge {
+            from_node: f,
+            from_port: fp,
+            to_node: t,
+            to_port: tp,
+        });
     }
+    let src = free_source(&g, &[]).expect("сборка workgroup-графа");
+    assert!(src.contains("var<workgroup> sg_wg1: atomic<u32>;"), "{src}");
+    assert!(src.contains("atomicAdd(&sg_wg1,"), "{src}");
+    assert!(src.contains("workgroupBarrier();"), "{src}");
+    crate::shader_graph::validate_wgsl(&src).expect("модуль валиден naga");
+}
 
-    /// Хвост SG24f: .wgsl с ОБЕИМИ стадиями — @vertex лоузерится в регион
-    /// FreeVertexOutput (контракт смещений: compose трёх vec3
-    /// position/normal/tangent), фрагмент — как раньше.
-    #[test]
-    fn sg24f_free_vertex_import_lowers_vs() {
-        let src = r#"
+/// Хвост SG24f: .wgsl с ОБЕИМИ стадиями — @vertex лоузерится в регион
+/// FreeVertexOutput (контракт смещений: compose трёх vec3
+/// position/normal/tangent), фрагмент — как раньше.
+#[test]
+fn sg24f_free_vertex_import_lowers_vs() {
+    let src = r#"
 #import "common.wgsl"
 
 struct MeshIn {
@@ -1141,33 +1140,33 @@ fn fs_free(in: FsIn) -> @location(0) vec4f {
     return textureSample(noise_tex, linear_sampler, in.uv);
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "wave").expect("импорт обеих стадий");
-        // Регион вершины: нода + три пина, кормящая цепочка sin/mul/add.
-        let vout = g
-            .nodes
-            .iter()
-            .find(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
-            .expect("FreeVertexOutput создан");
-        let pins: Vec<u64> = g
-            .edges
-            .iter()
-            .filter(|e| e.to_node == vout.id)
-            .map(|e| e.from_node)
-            .collect();
-        assert_eq!(pins.len(), 3, "три смещения: {pins:?}");
-        // Самопроверка уже прошла (vertex-блок валиден в vs-контексте);
-        // standalone-выражение вершины по-прежнему честно отказывает (4c).
-        let err = free_source(&g, &[]).unwrap_err();
-        assert!(err.contains("материалом поверхности"), "{err}");
-        // И тело вершины собирается отдельно (кодоген SG24f).
-        assert!(free_vertex_block(&g).is_ok());
-    }
+    let (g, _) = wgsl_to_free_graph(src, "wave").expect("импорт обеих стадий");
+    // Регион вершины: нода + три пина, кормящая цепочка sin/mul/add.
+    let vout = g
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
+        .expect("FreeVertexOutput создан");
+    let pins: Vec<u64> = g
+        .edges
+        .iter()
+        .filter(|e| e.to_node == vout.id)
+        .map(|e| e.from_node)
+        .collect();
+    assert_eq!(pins.len(), 3, "три смещения: {pins:?}");
+    // Самопроверка уже прошла (vertex-блок валиден в vs-контексте);
+    // standalone-выражение вершины по-прежнему честно отказывает (4c).
+    let err = free_source(&g, &[]).unwrap_err();
+    assert!(err.contains("материалом поверхности"), "{err}");
+    // И тело вершины собирается отдельно (кодоген SG24f).
+    assert!(free_vertex_block(&g).is_ok());
+}
 
-    /// Хвост SG24f: полный vs (поле с @builtin(position)) смещениями не
-    /// выражается — честный отказ с причиной.
-    #[test]
-    fn sg24f_free_vertex_import_full_vs_rejected() {
-        let src = r#"
+/// Хвост SG24f: полный vs (поле с @builtin(position)) смещениями не
+/// выражается — честный отказ с причиной.
+#[test]
+fn sg24f_free_vertex_import_full_vs_rejected() {
+    let src = r#"
 struct VsIn {
     @location(0) pos: vec3f,
 };
@@ -1188,33 +1187,92 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(1.0);
 }
 "#;
-        let err = wgsl_to_free_graph_impl(src, "full").unwrap_err();
-        match err {
-            FreeImportError::UnsupportedConstruct { text, .. } => {
-                assert!(text.contains("контракт смещений"), "{text}");
-            }
-            e => panic!("не та ошибка: {e:?}"),
+    let err = wgsl_to_free_graph_impl(src, "full").unwrap_err();
+    match err {
+        FreeImportError::UnsupportedConstruct { text, .. } => {
+            assert!(text.contains("контракт смещений"), "{text}");
         }
+        e => panic!("не та ошибка: {e:?}"),
     }
+}
 
-    /// Хвост SG24f: vec2 в vec3-пин вершины — дружелюбная ошибка с именем
-    /// пина, шириной и нодой, а не криптика naga на компиляции.
-    #[test]
-    fn sg24f_free_vertex_pin_width_errors() {
-        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
-            name: name.into(),
-            ty: ty.into(),
-            default: default.into(),
-        };
-        let mut graph = ShaderGraph::code_shell(SgKind::Free);
-        graph.name = "wide".into();
-        graph.nodes = vec![
+/// Хвост SG24f: vec2 в vec3-пин вершины — дружелюбная ошибка с именем
+/// пина, шириной и нодой, а не криптика naga на компиляции.
+#[test]
+fn sg24f_free_vertex_pin_width_errors() {
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let mut graph = ShaderGraph::code_shell(SgKind::Free);
+    graph.name = "wide".into();
+    graph.nodes = vec![
+        SgNode::new(
+            1,
+            [0.0, 0.0],
+            SgNodeKind::FreeOutput {
+                outputs: vec![
+                    pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
+                    pin("sg_rough", "f32", "0.5"),
+                    pin("sg_metal", "f32", "0.0"),
+                    pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                    pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                ],
+            },
+        ),
+        SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
+        SgNode::new(4, [200.0, 0.0], SgNodeKind::FreeVertexOutput),
+    ];
+    // uv (vec2) — прямо в пин позиции вершины.
+    graph.edges.push(crate::shader_graph::SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 4,
+        to_port: 0,
+    });
+    let (template, _) =
+        crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+    let err = free_source_surface(&graph, template, &[]).unwrap_err();
+    assert!(err.contains("требует vec3"), "{err}");
+    assert!(err.contains("position"), "{err}");
+    assert!(err.contains("ширины 2"), "{err}");
+}
+
+/// SG24f: standalone free_source вершинную стадию не выражает —
+/// понятная ошибка вместо модуля.
+#[test]
+fn sg24f_free_vertex_standalone_errors() {
+    let mut graph = ShaderGraph::code_shell(SgKind::Free);
+    graph.entry = "fs_free".into();
+    graph
+        .nodes
+        .push(SgNode::new(1, [0.0, 0.0], SgNodeKind::FreeVertexOutput));
+    let err = free_source(&graph, &[]).expect_err("вершина — только материалом");
+    assert!(err.contains("материалом поверхности"), "{err}");
+}
+
+/// SG24f: нода, кормящая ОБЕ стадии, — честный отказ (дубль let).
+#[test]
+fn sg24f_free_vertex_shared_node_errors() {
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let mut graph = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Free,
+        name: "shared".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
             SgNode::new(
                 1,
                 [0.0, 0.0],
                 SgNodeKind::FreeOutput {
                     outputs: vec![
-                        pin("sg_albedo", "vec3f", "vec3f(0.2, 0.4, 0.8)"),
+                        pin("sg_albedo", "vec3f", "vec3f(1.0, 0.0, 0.0)"),
                         pin("sg_rough", "f32", "0.5"),
                         pin("sg_metal", "f32", "0.0"),
                         pin("sg_emissive", "vec3f", "vec3f(0.0)"),
@@ -1223,239 +1281,180 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
                 },
             ),
             SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
-            SgNode::new(4, [200.0, 0.0], SgNodeKind::FreeVertexOutput),
-        ];
-        // uv (vec2) — прямо в пин позиции вершины.
+            SgNode::new(4, [120.0, 0.0], SgNodeKind::FreeVertexOutput),
+        ],
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
+    };
+    // Uv кормит и фрагмент (sg_albedo), и вершину (позиция) — пересечение.
+    for to in [(1u64, 0u32), (4u64, 0u32)] {
         graph.edges.push(crate::shader_graph::SgEdge {
             from_node: 2,
             from_port: 0,
-            to_node: 4,
-            to_port: 0,
+            to_node: to.0,
+            to_port: to.1,
         });
-        let (template, _) =
-            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let err = free_source_surface(&graph, template, &[]).unwrap_err();
-        assert!(err.contains("требует vec3"), "{err}");
-        assert!(err.contains("position"), "{err}");
-        assert!(err.contains("ширины 2"), "{err}");
     }
+    let (template, _) =
+        crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+    let err = free_source_surface(&graph, template, &[]).expect_err("общая нода — отказ");
+    assert!(err.contains("обеих стадиях"), "{err}");
+}
 
-    /// SG24f: standalone free_source вершинную стадию не выражает —
-    /// понятная ошибка вместо модуля.
-    #[test]
-    fn sg24f_free_vertex_standalone_errors() {
-        let mut graph = ShaderGraph::code_shell(SgKind::Free);
-        graph.entry = "fs_free".into();
-        graph
-            .nodes
-            .push(SgNode::new(1, [0.0, 0.0], SgNodeKind::FreeVertexOutput));
-        let err = free_source(&graph, &[]).expect_err("вершина — только материалом");
-        assert!(err.contains("материалом поверхности"), "{err}");
-    }
-
-    /// SG24f: нода, кормящая ОБЕ стадии, — честный отказ (дубль let).
-    #[test]
-    fn sg24f_free_vertex_shared_node_errors() {
-        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
-            name: name.into(),
-            ty: ty.into(),
-            default: default.into(),
-        };
-        let mut graph = ShaderGraph {
-            version: SG_VERSION,
-            kind: SgKind::Free,
-            name: "shared".into(),
-            params: Vec::new(),
-            consts: Vec::new(),
-            nodes: vec![
-                SgNode::new(
-                    1,
-                    [0.0, 0.0],
-                    SgNodeKind::FreeOutput {
-                        outputs: vec![
-                            pin("sg_albedo", "vec3f", "vec3f(1.0, 0.0, 0.0)"),
-                            pin("sg_rough", "f32", "0.5"),
-                            pin("sg_metal", "f32", "0.0"),
-                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
-                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
-                        ],
-                    },
-                ),
-                SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
-                SgNode::new(4, [120.0, 0.0], SgNodeKind::FreeVertexOutput),
-            ],
-            edges: Vec::new(),
-            resources: Vec::new(),
-            entry: String::new(),
-            entry_param_ty: String::new(),
-            entry_result_ty: String::new(),
-            imports: Vec::new(),
-            entry_workgroup: [0; 3],
-            entry_args: Vec::new(),
-            structs: Vec::new(),
-            subgraphs: Vec::new(),
-        render_state: crate::shader_graph::SgRenderState::default(),
-        probe: None,
-            };
-        // Uv кормит и фрагмент (sg_albedo), и вершину (позиция) — пересечение.
-        for to in [(1u64, 0u32), (4u64, 0u32)] {
-            graph.edges.push(crate::shader_graph::SgEdge {
-                from_node: 2,
-                from_port: 0,
-                to_node: to.0,
-                to_port: to.1,
-            });
-        }
-        let (template, _) =
-            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let err = free_source_surface(&graph, template, &[]).expect_err("общая нода — отказ");
-        assert!(err.contains("обеих стадиях"), "{err}");
-    }
-
-    /// SG24f: производная (dpdx) в вершинном регионе — отказ по белому
-    /// списку SG18 (в vs запрещена WGSL).
-    #[test]
-    fn sg24f_free_vertex_whitelist_errors() {
-        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
-            name: name.into(),
-            ty: ty.into(),
-            default: default.into(),
-        };
-        let mut graph = ShaderGraph {
-            version: SG_VERSION,
-            kind: SgKind::Free,
-            name: "ddx".into(),
-            params: Vec::new(),
-            consts: Vec::new(),
-            nodes: vec![
-                SgNode::new(
-                    1,
-                    [0.0, 0.0],
-                    SgNodeKind::FreeOutput {
-                        outputs: vec![
-                            pin("sg_albedo", "vec3f", "vec3f(1.0, 0.0, 0.0)"),
-                            pin("sg_rough", "f32", "0.5"),
-                            pin("sg_metal", "f32", "0.0"),
-                            pin("sg_emissive", "vec3f", "vec3f(0.0)"),
-                            pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
-                        ],
-                    },
-                ),
-                SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
-                SgNode::new(3, [80.0, 0.0], SgNodeKind::Dpdx),
-                SgNode::new(4, [120.0, 0.0], SgNodeKind::FreeVertexOutput),
-            ],
-            edges: Vec::new(),
-            resources: Vec::new(),
-            entry: String::new(),
-            entry_param_ty: String::new(),
-            entry_result_ty: String::new(),
-            imports: Vec::new(),
-            entry_workgroup: [0; 3],
-            entry_args: Vec::new(),
-            structs: Vec::new(),
-            subgraphs: Vec::new(),
-        render_state: crate::shader_graph::SgRenderState::default(),
-        probe: None,
-            };
-        graph.edges.push(crate::shader_graph::SgEdge {
-            from_node: 2,
-            from_port: 0,
-            to_node: 3,
-            to_port: 0,
-        });
-        graph.edges.push(crate::shader_graph::SgEdge {
-            from_node: 3,
-            from_port: 0,
-            to_node: 4,
-            to_port: 0,
-        });
-        let (template, _) =
-            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let err = free_source_surface(&graph, template, &[]).expect_err("dpdx в vs — отказ");
-        assert!(err.contains("небезопасна в вершинной стадии"), "{err}");
-    }
-
-    #[test]
-    fn free_surface_contract_assembles_into_template() {
-        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
-            name: name.into(),
-            ty: ty.into(),
-            default: default.into(),
-        };
-        let graph = ShaderGraph {
-            version: SG_VERSION,
-            kind: SgKind::Free,
-            name: "red".into(),
-            params: Vec::new(),
-            consts: Vec::new(),
-            nodes: vec![SgNode::new(
+/// SG24f: производная (dpdx) в вершинном регионе — отказ по белому
+/// списку SG18 (в vs запрещена WGSL).
+#[test]
+fn sg24f_free_vertex_whitelist_errors() {
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let mut graph = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Free,
+        name: "ddx".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            SgNode::new(
                 1,
                 [0.0, 0.0],
                 SgNodeKind::FreeOutput {
                     outputs: vec![
-                        pin("sg_albedo", "vec3f", "vec3f(0.75, 0.08, 0.08)"),
-                        pin("sg_rough", "f32", "0.6"),
+                        pin("sg_albedo", "vec3f", "vec3f(1.0, 0.0, 0.0)"),
+                        pin("sg_rough", "f32", "0.5"),
                         pin("sg_metal", "f32", "0.0"),
                         pin("sg_emissive", "vec3f", "vec3f(0.0)"),
                         pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
                     ],
                 },
-            )],
-            edges: Vec::new(),
-            resources: Vec::new(),
-            entry: String::new(),
-            entry_param_ty: String::new(),
-            entry_result_ty: String::new(),
-            imports: Vec::new(),
-            entry_workgroup: [0; 3],
-            entry_args: Vec::new(),
-            structs: Vec::new(),
-            subgraphs: Vec::new(),
+            ),
+            SgNode::new(2, [40.0, 0.0], SgNodeKind::Uv),
+            SgNode::new(3, [80.0, 0.0], SgNodeKind::Dpdx),
+            SgNode::new(4, [120.0, 0.0], SgNodeKind::FreeVertexOutput),
+        ],
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
         render_state: crate::shader_graph::SgRenderState::default(),
         probe: None,
-            };
-        assert!(is_free_surface(&graph));
-        let (template, _) =
-            crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
-        let src = free_source_surface(&graph, template, &[]).expect("сборка surface-материала");
-        // Тело в блоке: дефолты пинов + достроенные n_view/shading_model.
-        assert!(
-            src.contains("let sg_albedo = vec3f(0.75, 0.08, 0.08);"),
-            "{src}"
-        );
-        assert!(
-            src.contains("let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;"),
-            "{src}"
-        );
-        assert!(src.contains("let sg_shading_model = 0.0;"), "{src}");
-        // Дефолтный блок шаблона вырезан (одно определение sg_albedo).
-        assert_eq!(src.matches("let sg_albedo").count(), 1, "{src}");
-        crate::shader_graph::validate_wgsl(&src).expect("surface-материал валиден naga");
-        // Негатив: пин контракта не покрыт.
-        let mut broken = graph.clone();
-        if let Some(n) = broken
-            .nodes
-            .iter_mut()
-            .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
-        {
-            if let SgNodeKind::FreeOutput { outputs } = &mut n.kind {
-                outputs.remove(0);
-            }
-        }
-        assert!(!is_free_surface(&broken));
-        assert!(free_source_surface(&broken, template, &[])
-            .unwrap_err()
-            .contains("не покрыты"));
-    }
+    };
+    graph.edges.push(crate::shader_graph::SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 3,
+        to_port: 0,
+    });
+    graph.edges.push(crate::shader_graph::SgEdge {
+        from_node: 3,
+        from_port: 0,
+        to_node: 4,
+        to_port: 0,
+    });
+    let (template, _) =
+        crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+    let err = free_source_surface(&graph, template, &[]).expect_err("dpdx в vs — отказ");
+    assert!(err.contains("небезопасна в вершинной стадии"), "{err}");
+}
 
-    /// Регрессия SG21c: условное накопление с НЕнулевым аккумулятором до
-    /// цикла (в light.wgsl солнце копится до цикла огней). Нейтраль
-    /// select-тела — аддитивный ноль типа, а не стартовое значение: иначе
-    /// каждый вне-условный шаг прибавлял весь накопленный результат заново.
-    #[test]
-    fn conditional_accumulation_nonzero_base() {
-        let src = r#"
+#[test]
+fn free_surface_contract_assembles_into_template() {
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let graph = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Free,
+        name: "red".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![SgNode::new(
+            1,
+            [0.0, 0.0],
+            SgNodeKind::FreeOutput {
+                outputs: vec![
+                    pin("sg_albedo", "vec3f", "vec3f(0.75, 0.08, 0.08)"),
+                    pin("sg_rough", "f32", "0.6"),
+                    pin("sg_metal", "f32", "0.0"),
+                    pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                    pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                ],
+            },
+        )],
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
+    };
+    assert!(is_free_surface(&graph));
+    let (template, _) =
+        crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");
+    let src = free_source_surface(&graph, template, &[]).expect("сборка surface-материала");
+    // Тело в блоке: дефолты пинов + достроенные n_view/shading_model.
+    assert!(
+        src.contains("let sg_albedo = vec3f(0.75, 0.08, 0.08);"),
+        "{src}"
+    );
+    assert!(
+        src.contains("let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;"),
+        "{src}"
+    );
+    assert!(src.contains("let sg_shading_model = 0.0;"), "{src}");
+    // Дефолтный блок шаблона вырезан (одно определение sg_albedo).
+    assert_eq!(src.matches("let sg_albedo").count(), 1, "{src}");
+    crate::shader_graph::validate_wgsl(&src).expect("surface-материал валиден naga");
+    // Негатив: пин контракта не покрыт.
+    let mut broken = graph.clone();
+    if let Some(n) = broken
+        .nodes
+        .iter_mut()
+        .find(|n| matches!(n.kind, SgNodeKind::FreeOutput { .. }))
+    {
+        if let SgNodeKind::FreeOutput { outputs } = &mut n.kind {
+            outputs.remove(0);
+        }
+    }
+    assert!(!is_free_surface(&broken));
+    assert!(free_source_surface(&broken, template, &[])
+        .unwrap_err()
+        .contains("не покрыты"));
+}
+
+/// Регрессия SG21c: условное накопление с НЕнулевым аккумулятором до
+/// цикла (в light.wgsl солнце копится до цикла огней). Нейтраль
+/// select-тела — аддитивный ноль типа, а не стартовое значение: иначе
+/// каждый вне-условный шаг прибавлял весь накопленный результат заново.
+#[test]
+fn conditional_accumulation_nonzero_base() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1469,20 +1468,20 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(acc), 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(
-            src2.contains("select(0.0, 0.25, "),
-            "нейтраль условного накопления — ноль, не база аккумулятора: {src2}"
-        );
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-    }
+    let (g, fns) = import_ok(src);
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(
+        src2.contains("select(0.0, 0.25, "),
+        "нейтраль условного накопления — ноль, не база аккумулятора: {src2}"
+    );
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+}
 
-    #[test]
-    fn conditional_accumulation_loop() {
-        // Плечо light_complexity из light.wgsl: счётчик огней с вкладом
-        // в пиксель — условное накопление под if.
-        let src = r#"
+#[test]
+fn conditional_accumulation_loop() {
+    // Плечо light_complexity из light.wgsl: счётчик огней с вкладом
+    // в пиксель — условное накопление под if.
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1496,82 +1495,81 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(count / 8.0), 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        assert!(g.nodes.iter().any(|n| matches!(
-            n.kind,
-            SgNodeKind::Loop {
-                fold: crate::shader_graph::SgFold::Add,
-                ..
-            }
-        )));
-        // Тело — select(0.0, 1.0, cond): условный вклад в аккумулятор.
-        assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(src2.contains("_acc = (sg"), "fold в экспорте: {src2}");
-        assert!(
-            src2.contains("select(0.0, 1.0, ") && src2.contains("_acc = (sg"),
-            "тело — условный вклад: {src2}"
-        );
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-        // Повторный импорт экспорта — та же структура (нормированно).
-        let (g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
-        let _ = g2;
-        fn utf8_len2(b: u8) -> usize {
-            match b {
-                0x00..=0x7F => 1,
-                0xC0..=0xDF => 2,
-                0xE0..=0xEF => 3,
-                _ => 4,
-            }
+    let (g, fns) = import_ok(src);
+    assert!(g.nodes.iter().any(|n| matches!(
+        n.kind,
+        SgNodeKind::Loop {
+            fold: crate::shader_graph::SgFold::Add,
+            ..
         }
-        let _norm = |src: &str| -> Vec<String> {
-            let mut v: Vec<String> = src
-                .lines()
-                .map(|l| {
-                    let b = l.as_bytes();
-                    let mut out = String::new();
-                    let mut i = 0;
-                    while i < b.len() {
-                        if l[i..].starts_with("sg")
-                            && b.get(i + 2).is_some_and(|d| d.is_ascii_digit())
-                        {
-                            out.push_str("sgN");
-                            i += 2;
-                            while i < b.len() && b[i].is_ascii_digit() {
-                                i += 1;
-                            }
-                        } else {
-                            let n = utf8_len2(b[i]);
-                            out.push_str(&l[i..(i + n).min(b.len())]);
-                            i += n;
-                        }
-                    }
-                    out
-                })
-                .collect();
-            v.sort();
-            v
-        };
-        // Повторный импорт/экспорт стабилен семантически: const-folding
-        // счётчика может схлопнуть каст-узлы, поэтому сверяем валидность и
-        // структуру цикла, а не текст (текстовая идемпотентность — у
-        // нецикловых графов, см. straight_line/лестницу).
-        let src3 = free_source(&g2, &[]).unwrap();
-        let (g3, _) = wgsl_to_free_graph(&src3, "t").unwrap();
-        assert!(g3.nodes.iter().any(|n| matches!(
-            n.kind,
-            SgNodeKind::Loop {
-                fold: crate::shader_graph::SgFold::Add,
-                ..
-            }
-        )));
-        crate::shader_graph::validate_wgsl(&free_source(&g3, &[]).unwrap()).unwrap();
-        let _ = src2;
+    )));
+    // Тело — select(0.0, 1.0, cond): условный вклад в аккумулятор.
+    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(src2.contains("_acc = (sg"), "fold в экспорте: {src2}");
+    assert!(
+        src2.contains("select(0.0, 1.0, ") && src2.contains("_acc = (sg"),
+        "тело — условный вклад: {src2}"
+    );
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+    // Повторный импорт экспорта — та же структура (нормированно).
+    let (g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
+    let _ = g2;
+    fn utf8_len2(b: u8) -> usize {
+        match b {
+            0x00..=0x7F => 1,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            _ => 4,
+        }
     }
+    let _norm = |src: &str| -> Vec<String> {
+        let mut v: Vec<String> = src
+            .lines()
+            .map(|l| {
+                let b = l.as_bytes();
+                let mut out = String::new();
+                let mut i = 0;
+                while i < b.len() {
+                    if l[i..].starts_with("sg") && b.get(i + 2).is_some_and(|d| d.is_ascii_digit())
+                    {
+                        out.push_str("sgN");
+                        i += 2;
+                        while i < b.len() && b[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    } else {
+                        let n = utf8_len2(b[i]);
+                        out.push_str(&l[i..(i + n).min(b.len())]);
+                        i += n;
+                    }
+                }
+                out
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    // Повторный импорт/экспорт стабилен семантически: const-folding
+    // счётчика может схлопнуть каст-узлы, поэтому сверяем валидность и
+    // структуру цикла, а не текст (текстовая идемпотентность — у
+    // нецикловых графов, см. straight_line/лестницу).
+    let src3 = free_source(&g2, &[]).unwrap();
+    let (g3, _) = wgsl_to_free_graph(&src3, "t").unwrap();
+    assert!(g3.nodes.iter().any(|n| matches!(
+        n.kind,
+        SgNodeKind::Loop {
+            fold: crate::shader_graph::SgFold::Add,
+            ..
+        }
+    )));
+    crate::shader_graph::validate_wgsl(&free_source(&g3, &[]).unwrap()).unwrap();
+    let _ = src2;
+}
 
-    #[test]
-    fn dead_code_after_return_is_unsupported() {
-        let src = r#"
+#[test]
+fn dead_code_after_return_is_unsupported() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1580,26 +1578,26 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(1.0);
 }
 "#;
-        let err = wgsl_to_free_graph(src, "t").unwrap_err();
-        assert!(
-            matches!(err, FreeImportError::UnsupportedConstruct { .. }),
-            "{err}"
-        );
-    }
+    let err = wgsl_to_free_graph(src, "t").unwrap_err();
+    assert!(
+        matches!(err, FreeImportError::UnsupportedConstruct { .. }),
+        "{err}"
+    );
+}
 
-    #[test]
-    fn composite_wgsl_is_unsupported() {
-        // Реальный движковый пасс: if/return-лестница — SG20b.
-        let err = wgsl_to_free_graph(COMPOSITE, "composite").unwrap_err();
-        assert!(
-            matches!(err, FreeImportError::UnsupportedConstruct { .. }),
-            "{err}"
-        );
-    }
+#[test]
+fn composite_wgsl_is_unsupported() {
+    // Реальный движковый пасс: if/return-лестница — SG20b.
+    let err = wgsl_to_free_graph(COMPOSITE, "composite").unwrap_err();
+    assert!(
+        matches!(err, FreeImportError::UnsupportedConstruct { .. }),
+        "{err}"
+    );
+}
 
-    #[test]
-    fn casts_lower_to_cast_nodes() {
-        let src = r#"
+#[test]
+fn casts_lower_to_cast_nodes() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1610,19 +1608,19 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(y), 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        let casts = g
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Cast { .. }))
-            .count();
-        assert_eq!(casts, 2, "i32() и f32() — два каста");
-        crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
-    }
+    let (g, fns) = import_ok(src);
+    let casts = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::Cast { .. }))
+        .count();
+    assert_eq!(casts, 2, "i32() и f32() — два каста");
+    crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
+}
 
-    #[test]
-    fn texture_load_query_and_storage_index() {
-        let src = r#"
+#[test]
+fn texture_load_query_and_storage_index() {
+    let src = r#"
 #import "common.wgsl"
 
 @group(1) @binding(3) var g_depth: texture_depth_2d;
@@ -1641,36 +1639,36 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(lit), 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        // FreeCall: textureDimensions + textureLoad.
-        let calls: Vec<String> = g
-            .nodes
+    let (g, fns) = import_ok(src);
+    // FreeCall: textureDimensions + textureLoad.
+    let calls: Vec<String> = g
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::FreeCall { name, args } => Some(format!("{name}×{args}")),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        calls.contains(&"textureDimensions×1".to_string()),
+        "{calls:?}"
+    );
+    assert!(calls.contains(&"textureLoad×3".to_string()), "{calls:?}");
+    // Динамическая индексация storage — FreeAccess с дыркой.
+    assert!(
+        g.nodes
             .iter()
-            .filter_map(|n| match &n.kind {
-                SgNodeKind::FreeCall { name, args } => Some(format!("{name}×{args}")),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            calls.contains(&"textureDimensions×1".to_string()),
-            "{calls:?}"
-        );
-        assert!(calls.contains(&"textureLoad×3".to_string()), "{calls:?}");
-        // Динамическая индексация storage — FreeAccess с дыркой.
-        assert!(
-            g.nodes
-                .iter()
-                .any(|n| matches!(&n.kind, SgNodeKind::FreeAccess { path }
+            .any(|n| matches!(&n.kind, SgNodeKind::FreeAccess { path }
                     if path == "light_clusters[{0}]")),
-            "{:?}",
-            g.nodes.iter().map(|n| &n.kind).collect::<Vec<_>>()
-        );
-        crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
-    }
+        "{:?}",
+        g.nodes.iter().map(|n| &n.kind).collect::<Vec<_>>()
+    );
+    crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
+}
 
-    #[test]
-    fn texture_sample_lowers_to_free_call() {
-        let src = r#"
+#[test]
+fn texture_sample_lowers_to_free_call() {
+    let src = r#"
 #import "common.wgsl"
 
 @group(1) @binding(0) var g_albedo_ao: texture_2d<f32>;
@@ -1682,25 +1680,26 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(albedo.rgb, 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        assert!(g.nodes.iter().any(|n| matches!(
-            &n.kind,
-            SgNodeKind::FreeCall { name, args } if name == "textureSampleLevel" && *args == 4
-        )));
-        // Текстура/сэмплер — узлы-значения (FreeGlobal).
-        assert!(g.nodes.iter().any(
-            |n| matches!(&n.kind, SgNodeKind::FreeGlobal { path, .. } if path == "g_albedo_ao")
-        ));
-        assert!(g.nodes.iter().any(
-            |n| matches!(&n.kind, SgNodeKind::FreeGlobal { path, .. } if path == "linear_sampler")
-        ));
-        crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
-    }
+    let (g, fns) = import_ok(src);
+    assert!(g.nodes.iter().any(|n| matches!(
+        &n.kind,
+        SgNodeKind::FreeCall { name, args } if name == "textureSampleLevel" && *args == 4
+    )));
+    // Текстура/сэмплер — узлы-значения (FreeGlobal).
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, SgNodeKind::FreeGlobal { path, .. } if path == "g_albedo_ao")));
+    assert!(g.nodes.iter().any(
+        |n| matches!(&n.kind, SgNodeKind::FreeGlobal { path, .. } if path == "linear_sampler")
+    ));
+    crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
+}
 
-    /// SG24d: биткаст больше не «не выражается» — нода Bitcast.
-    #[test]
-    fn bitcast_lowers_to_bitcast_node() {
-        let src = r#"
+/// SG24d: биткаст больше не «не выражается» — нода Bitcast.
+#[test]
+fn bitcast_lowers_to_bitcast_node() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1710,16 +1709,16 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(y), 1.0);
 }
 "#;
-        let (g, _) = wgsl_to_free_graph(src, "t").expect("биткаст импортируется");
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "u32")));
-    }
+    let (g, _) = wgsl_to_free_graph(src, "t").expect("биткаст импортируется");
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "u32")));
+}
 
-    #[test]
-    fn parse_error_reports_line() {
-        let src = r#"
+#[test]
+fn parse_error_reports_line() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1728,16 +1727,16 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(x);
 }
 "#;
-        let err = wgsl_to_free_graph(src, "t").unwrap_err();
-        match err {
-            FreeImportError::Parse { line, .. } => assert_eq!(line, 6),
-            other => panic!("{other:?}"),
-        }
+    let err = wgsl_to_free_graph(src, "t").unwrap_err();
+    match err {
+        FreeImportError::Parse { line, .. } => assert_eq!(line, 6),
+        other => panic!("{other:?}"),
     }
+}
 
-    #[test]
-    fn select_and_comparisons_roundtrip() {
-        let src = r#"
+#[test]
+fn select_and_comparisons_roundtrip() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1747,18 +1746,18 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(m, 0.0, 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
-        assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
-        crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
-    }
+    let (g, fns) = import_ok(src);
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::Compare { .. })));
+    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
+    crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
+}
 
-    #[test]
-    fn unary_negate_and_math_nodes() {
-        let src = r#"
+#[test]
+fn unary_negate_and_math_nodes() {
+    let src = r#"
 #import "common.wgsl"
 
 @fragment
@@ -1769,21 +1768,21 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(y + d), 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        let has = |pred: &dyn Fn(&SgNode) -> bool| g.nodes.iter().any(|n| pred(n));
-        assert!(has(&|n| matches!(n.kind, SgNodeKind::Multiply)));
-        assert!(has(&|n| matches!(n.kind, SgNodeKind::Power)));
-        assert!(has(&|n| matches!(n.kind, SgNodeKind::Abs)));
-        assert!(has(&|n| matches!(n.kind, SgNodeKind::Sign)));
-        assert!(has(&|n| matches!(n.kind, SgNodeKind::SmoothStep)));
-        assert!(has(&|n| matches!(n.kind, SgNodeKind::Distance)));
-        assert!(has(&|n| matches!(n.kind, SgNodeKind::Length)));
-        crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
-    }
+    let (g, fns) = import_ok(src);
+    let has = |pred: &dyn Fn(&SgNode) -> bool| g.nodes.iter().any(|n| pred(n));
+    assert!(has(&|n| matches!(n.kind, SgNodeKind::Multiply)));
+    assert!(has(&|n| matches!(n.kind, SgNodeKind::Power)));
+    assert!(has(&|n| matches!(n.kind, SgNodeKind::Abs)));
+    assert!(has(&|n| matches!(n.kind, SgNodeKind::Sign)));
+    assert!(has(&|n| matches!(n.kind, SgNodeKind::SmoothStep)));
+    assert!(has(&|n| matches!(n.kind, SgNodeKind::Distance)));
+    assert!(has(&|n| matches!(n.kind, SgNodeKind::Length)));
+    crate::shader_graph::validate_wgsl(&free_source(&g, &fns).unwrap()).unwrap();
+}
 
-    #[test]
-    fn user_fn_lowers_to_gsf_and_call() {
-        let src = r#"
+#[test]
+fn user_fn_lowers_to_gsf_and_call() {
+    let src = r#"
 #import "common.wgsl"
 
 fn bump(x: f32, k: f32) -> f32 {
@@ -1796,31 +1795,31 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(y), 1.0);
 }
 "#;
-        let (g, fns) = wgsl_to_free_graph(src, "t").expect("импорт");
-        assert_eq!(fns.len(), 1, "одна пользовательская fn");
-        let f = &fns[0];
-        assert_eq!(f.kind, SgKind::Function);
-        assert_eq!(f.name, "bump");
-        assert!(f
-            .nodes
-            .iter()
-            .any(|n| matches!(&n.kind, SgNodeKind::FunctionInput { name, .. } if name == "x")));
-        // Вызов в entry — FunctionCall с плейсхолдером (uid=0, fn:имя).
-        assert!(g.nodes.iter().any(|n| matches!(
-            &n.kind,
-            SgNodeKind::FunctionCall { name, uid, path, .. }
-                if name == "bump" && *uid == 0 && path == "fn:bump"
-        )));
-        // Экспорт: тело fn + вызов sg_fn_bump — валиден naga целиком.
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(src2.contains("fn sg_fn_bump(x: f32, k: f32) -> f32"));
-        assert!(src2.contains("sg_fn_bump("));
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-    }
+    let (g, fns) = wgsl_to_free_graph(src, "t").expect("импорт");
+    assert_eq!(fns.len(), 1, "одна пользовательская fn");
+    let f = &fns[0];
+    assert_eq!(f.kind, SgKind::Function);
+    assert_eq!(f.name, "bump");
+    assert!(f
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, SgNodeKind::FunctionInput { name, .. } if name == "x")));
+    // Вызов в entry — FunctionCall с плейсхолдером (uid=0, fn:имя).
+    assert!(g.nodes.iter().any(|n| matches!(
+        &n.kind,
+        SgNodeKind::FunctionCall { name, uid, path, .. }
+            if name == "bump" && *uid == 0 && path == "fn:bump"
+    )));
+    // Экспорт: тело fn + вызов sg_fn_bump — валиден naga целиком.
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(src2.contains("fn sg_fn_bump(x: f32, k: f32) -> f32"));
+    assert!(src2.contains("sg_fn_bump("));
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+}
 
-    #[test]
-    fn ptr_out_param_becomes_output_pin() {
-        let src = r#"
+#[test]
+fn ptr_out_param_becomes_output_pin() {
+    let src = r#"
 #import "common.wgsl"
 
 fn shadow_probe(uv: vec2f, out_dbg: ptr<function, vec4f>) -> f32 {
@@ -1839,114 +1838,115 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(s), dbg.w);
 }
 "#;
-        let (g, fns) = wgsl_to_free_graph(src, "t").expect("импорт");
-        assert_eq!(fns.len(), 1);
-        let f = &fns[0];
-        // Пины выхода: [out] + dbg (pointee vec4f).
-        let out_node = f
-            .nodes
-            .iter()
-            .find(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
-            .expect("FunctionOutput");
-        let SgNodeKind::FunctionOutput { outputs } = &out_node.kind else {
-            unreachable!()
-        };
-        assert_eq!(outputs.len(), 2, "out + ptr-out: {outputs:?}");
-        assert_eq!(outputs[0].name, "out");
-        assert_eq!(outputs[1].name, "out_dbg");
-        assert_eq!(outputs[1].ty, "vec4f");
-        // Вызов: dbg в вызывающей стороне читается из пина 1.
-        let call = g
-            .nodes
-            .iter()
-            .find(|n| matches!(&n.kind, SgNodeKind::FunctionCall { name, .. } if name == "shadow_probe"))
-            .expect("FunctionCall");
-        let dbg_edge = g.edges.iter().find(|e| {
-            e.from_node == call.id
-                && g.nodes.iter().any(|n| {
-                    n.id == e.to_node
-                        && matches!(&n.kind, SgNodeKind::Swizzle { mask } if mask == "w")
-                })
-        });
-        assert!(dbg_edge.is_some(), "dbg.w читается из результата вызова");
-        // Экспорт: return-структура + поля.
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(src2.contains("struct SgFnOut_shadow_probe"), "{src2}");
-        assert!(src2.contains("sg_fn_shadow_probe("));
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-    }
+    let (g, fns) = wgsl_to_free_graph(src, "t").expect("импорт");
+    assert_eq!(fns.len(), 1);
+    let f = &fns[0];
+    // Пины выхода: [out] + dbg (pointee vec4f).
+    let out_node = f
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. }))
+        .expect("FunctionOutput");
+    let SgNodeKind::FunctionOutput { outputs } = &out_node.kind else {
+        unreachable!()
+    };
+    assert_eq!(outputs.len(), 2, "out + ptr-out: {outputs:?}");
+    assert_eq!(outputs[0].name, "out");
+    assert_eq!(outputs[1].name, "out_dbg");
+    assert_eq!(outputs[1].ty, "vec4f");
+    // Вызов: dbg в вызывающей стороне читается из пина 1.
+    let call = g
+        .nodes
+        .iter()
+        .find(
+            |n| matches!(&n.kind, SgNodeKind::FunctionCall { name, .. } if name == "shadow_probe"),
+        )
+        .expect("FunctionCall");
+    let dbg_edge = g.edges.iter().find(|e| {
+        e.from_node == call.id
+            && g.nodes.iter().any(|n| {
+                n.id == e.to_node && matches!(&n.kind, SgNodeKind::Swizzle { mask } if mask == "w")
+            })
+    });
+    assert!(dbg_edge.is_some(), "dbg.w читается из результата вызова");
+    // Экспорт: return-структура + поля.
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(src2.contains("struct SgFnOut_shadow_probe"), "{src2}");
+    assert!(src2.contains("sg_fn_shadow_probe("));
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+}
 
-    #[test]
-    fn light_wgsl_full_import() {
-        // Приёмка SG20f: настоящий движковый пасс — int-кластеры, storage,
-        // циклы, пользовательские fn, матрицы, движковые хелперы.
-        // Шейдинг с 2026-11-11 живёт в shaders/shading.wgsl (общий с
-        // forward-пассом) — light.wgsl осталась тонкой оболочкой: свои
-        // fn/циклы у неё минимальны, богатство — в импорте shading.wgsl.
-        let src = include_str!("../../../../shaders/light.wgsl");
-        let (g, fns) = wgsl_to_free_graph(src, "light").expect("полный импорт light.wgsl");
-        assert_eq!(g.entry, "fs_deferred_light");
-        assert_eq!(g.entry_param_ty, "VsOut");
-        // Ресурсы шапки сняты (g1b0-b4; uniform/storage/текстуры/сэмплеры
-        // светового набора — в shading.wgsl).
-        assert!(g.resources.len() >= 5, "{:?}", g.resources.len());
-        assert!(g
-            .resources
+#[test]
+fn light_wgsl_full_import() {
+    // Приёмка SG20f: настоящий движковый пасс — int-кластеры, storage,
+    // циклы, пользовательские fn, матрицы, движковые хелперы.
+    // Шейдинг с 2026-11-11 живёт в shaders/shading.wgsl (общий с
+    // forward-пассом) — light.wgsl осталась тонкой оболочкой: свои
+    // fn/циклы у неё минимальны, богатство — в импорте shading.wgsl.
+    let src = include_str!("../../../../shaders/light.wgsl");
+    let (g, fns) = wgsl_to_free_graph(src, "light").expect("полный импорт light.wgsl");
+    assert_eq!(g.entry, "fs_deferred_light");
+    assert_eq!(g.entry_param_ty, "VsOut");
+    // Ресурсы шапки сняты (g1b0-b4; uniform/storage/текстуры/сэмплеры
+    // светового набора — в shading.wgsl).
+    assert!(g.resources.len() >= 5, "{:?}", g.resources.len());
+    assert!(g
+        .resources
+        .iter()
+        .any(|r| r.name == "g_albedo_ao" && r.class == SgResourceClass::SampledTexture));
+    // Пользовательские fn → .gsf: у оболочки их нет (все — shading.wgsl).
+    let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+    assert!(names.is_empty(), "{names:?}");
+    // Тело цикла — Loop{Add}: light_complexity (кластерный цикл точечных
+    // переехал в shading.wgsl).
+    assert_eq!(
+        g.nodes
             .iter()
-            .any(|r| r.name == "g_albedo_ao" && r.class == SgResourceClass::SampledTexture));
-        // Пользовательские fn → .gsf: у оболочки их нет (все — shading.wgsl).
-        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
-        assert!(names.is_empty(), "{names:?}");
-        // Тело цикла — Loop{Add}: light_complexity (кластерный цикл точечных
-        // переехал в shading.wgsl).
-        assert_eq!(
-            g.nodes
-                .iter()
-                .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
-                .count(),
-            1
-        );
-        // Экспорт самодостаточен: fn-тела + вызовы — naga валиден
-        // (самопроверка wgsl_to_free_graph уже прогнала; здесь — экспорт).
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(src2.contains("sun_lighting("));
-        assert!(src2.contains("clustered_points("));
-        assert!(src2.contains("point_lights["));
-        assert!(src2.contains("light_clusters["));
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-        // Повторный импорт экспорта — тоже успешен (структурно может
-        // отличаться из-за const-folding; важна валидность и класс).
-        let (g2, fns2) = match wgsl_to_free_graph(&src2, "light") {
-            Ok(r) => r,
-            Err(e) => {
-                std::fs::write("_light_export.wgsl", &src2).unwrap();
-                panic!("реимпорт экспорта: {e}");
-            }
-        };
-        assert_eq!(g2.kind, SgKind::Free);
-        crate::shader_graph::validate_wgsl(&free_source(&g2, &fns2).unwrap()).unwrap();
-    }
+            .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+            .count(),
+        1
+    );
+    // Экспорт самодостаточен: fn-тела + вызовы — naga валиден
+    // (самопроверка wgsl_to_free_graph уже прогнала; здесь — экспорт).
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(src2.contains("sun_lighting("));
+    assert!(src2.contains("clustered_points("));
+    assert!(src2.contains("point_lights["));
+    assert!(src2.contains("light_clusters["));
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+    // Повторный импорт экспорта — тоже успешен (структурно может
+    // отличаться из-за const-folding; важна валидность и класс).
+    let (g2, fns2) = match wgsl_to_free_graph(&src2, "light") {
+        Ok(r) => r,
+        Err(e) => {
+            std::fs::write("_light_export.wgsl", &src2).unwrap();
+            panic!("реимпорт экспорта: {e}");
+        }
+    };
+    assert_eq!(g2.kind, SgKind::Free);
+    crate::shader_graph::validate_wgsl(&free_source(&g2, &fns2).unwrap()).unwrap();
+}
 
-    #[test]
-    fn free_graph_yaml_roundtrip() {
-        let (g, _fns) = import_ok(STRAIGHT_LINE);
-        let text = g.to_gsg_string().unwrap();
-        let g2 = ShaderGraph::from_gsg_str(&text).unwrap();
-        assert_eq!(g2.kind, SgKind::Free);
-        assert_eq!(g2.entry, "fs_free");
-        assert_eq!(g2.resources, g.resources);
-        assert_eq!(g2.nodes.len(), g.nodes.len());
-        assert_eq!(g2.edges.len(), g.edges.len());
-        // После чтения .gsg экспорт даёт тот же WGSL.
-        assert_eq!(
-            free_source(&g2, &[]).unwrap(),
-            free_source(&g, &[]).unwrap()
-        );
-    }
+#[test]
+fn free_graph_yaml_roundtrip() {
+    let (g, _fns) = import_ok(STRAIGHT_LINE);
+    let text = g.to_gsg_string().unwrap();
+    let g2 = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(g2.kind, SgKind::Free);
+    assert_eq!(g2.entry, "fs_free");
+    assert_eq!(g2.resources, g.resources);
+    assert_eq!(g2.nodes.len(), g.nodes.len());
+    assert_eq!(g2.edges.len(), g.edges.len());
+    // После чтения .gsg экспорт даёт тот же WGSL.
+    assert_eq!(
+        free_source(&g2, &[]).unwrap(),
+        free_source(&g, &[]).unwrap()
+    );
+}
 
-    #[test]
-    fn module_consts_inline_as_literals() {
-        let src = r#"
+#[test]
+fn module_consts_inline_as_literals() {
+    let src = r#"
 #import "common.wgsl"
 
 const TINT: f32 = 0.75;
@@ -1956,39 +1956,39 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(frame.params.x * TINT), 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        // SG22e: TINT — константа графа, чтение — узел NamedConst
-        // (инлайна литералом больше нет).
-        assert_eq!(g.consts.len(), 1);
-        assert_eq!(g.consts[0].name, "TINT");
-        assert_eq!(g.consts[0].value, SgParamValue::Scalar(0.75));
-        let nc = g
-            .nodes
+    let (g, fns) = import_ok(src);
+    // SG22e: TINT — константа графа, чтение — узел NamedConst
+    // (инлайна литералом больше нет).
+    assert_eq!(g.consts.len(), 1);
+    assert_eq!(g.consts[0].name, "TINT");
+    assert_eq!(g.consts[0].value, SgParamValue::Scalar(0.75));
+    let nc = g
+        .nodes
+        .iter()
+        .find(|n| matches!(&n.kind, SgNodeKind::NamedConst { name, .. } if name == "TINT"))
+        .expect("NamedConst TINT");
+    let mul = g
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::Multiply))
+        .expect("Multiply");
+    assert!(
+        g.edges
             .iter()
-            .find(|n| matches!(&n.kind, SgNodeKind::NamedConst { name, .. } if name == "TINT"))
-            .expect("NamedConst TINT");
-        let mul = g
-            .nodes
-            .iter()
-            .find(|n| matches!(n.kind, SgNodeKind::Multiply))
-            .expect("Multiply");
-        assert!(
-            g.edges
-                .iter()
-                .any(|e| e.from_node == nc.id && e.to_node == mul.id),
-            "чтение константы — ребром: {g:?}"
-        );
-        let src2 = free_source(&g, &fns).unwrap();
-        assert!(
-            src2.contains("const TINT: f32 = 0.75;"),
-            "объявление в шапке: {src2}"
-        );
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-    }
+            .any(|e| e.from_node == nc.id && e.to_node == mul.id),
+        "чтение константы — ребром: {g:?}"
+    );
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(
+        src2.contains("const TINT: f32 = 0.75;"),
+        "объявление в шапке: {src2}"
+    );
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+}
 
-    #[test]
-    fn sg22e_consts_table_and_named_const_round_trip() {
-        let src = r#"
+#[test]
+fn sg22e_consts_table_and_named_const_round_trip() {
+    let src = r#"
 #import "common.wgsl"
 
 const TINT = vec3f(1.0, 0.5, 0.0);
@@ -2006,49 +2006,49 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(g + h + d, 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        // Таблица: vec3-конструктор, f32-аннотация, i-суффикс, bool.
-        // Голый целый (AbstractInt) и u32 — мимо (фиксация типа могла бы
-        // сломать валидный исходник).
-        let get = |n: &str| g.consts.iter().find(|c| c.name == n);
-        assert_eq!(g.consts.len(), 4, "{:?}", g.consts);
-        assert_eq!(
-            get("TINT").unwrap().value,
-            SgParamValue::Vec3([1.0, 0.5, 0.0])
-        );
-        assert_eq!(get("GAMMA").unwrap().value, SgParamValue::Scalar(2.2));
-        assert_eq!(get("STEPS").unwrap().value, SgParamValue::Int(SgInt(4)));
-        assert_eq!(get("DEBUG").unwrap().value, SgParamValue::Bool(true));
-        assert!(get("BARE").is_none() && get("WIDTH").is_none());
-        // Использования одиночными значениями — узлы NamedConst
-        // (const-на-const naga сворачивает ещё на фронте — без узлов).
-        for name in ["TINT", "GAMMA", "DEBUG"] {
-            assert!(
-                g.nodes.iter().any(|n| matches!(
-                    &n.kind,
-                    SgNodeKind::NamedConst { name: n, .. } if n == name
-                )),
-                "нет NamedConst {name}"
-            );
-        }
-        // Экспорт: шапка с типизированными объявлениями, validate, реимпорт.
-        let src2 = free_source(&g, &fns).unwrap();
+    let (g, fns) = import_ok(src);
+    // Таблица: vec3-конструктор, f32-аннотация, i-суффикс, bool.
+    // Голый целый (AbstractInt) и u32 — мимо (фиксация типа могла бы
+    // сломать валидный исходник).
+    let get = |n: &str| g.consts.iter().find(|c| c.name == n);
+    assert_eq!(g.consts.len(), 4, "{:?}", g.consts);
+    assert_eq!(
+        get("TINT").unwrap().value,
+        SgParamValue::Vec3([1.0, 0.5, 0.0])
+    );
+    assert_eq!(get("GAMMA").unwrap().value, SgParamValue::Scalar(2.2));
+    assert_eq!(get("STEPS").unwrap().value, SgParamValue::Int(SgInt(4)));
+    assert_eq!(get("DEBUG").unwrap().value, SgParamValue::Bool(true));
+    assert!(get("BARE").is_none() && get("WIDTH").is_none());
+    // Использования одиночными значениями — узлы NamedConst
+    // (const-на-const naga сворачивает ещё на фронте — без узлов).
+    for name in ["TINT", "GAMMA", "DEBUG"] {
         assert!(
-            src2.contains("const TINT: vec3f = vec3f(1.0, 0.5, 0.0);"),
-            "{src2}"
+            g.nodes.iter().any(|n| matches!(
+                &n.kind,
+                SgNodeKind::NamedConst { name: n, .. } if n == name
+            )),
+            "нет NamedConst {name}"
         );
-        assert!(src2.contains("const GAMMA: f32 = 2.2;"));
-        assert!(src2.contains("const STEPS: i32 = 4;"));
-        assert!(src2.contains("const DEBUG: bool = true;"));
-        assert!(!src2.contains("const BARE") && !src2.contains("const WIDTH"));
-        crate::shader_graph::validate_wgsl(&src2).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
-        assert_eq!(g2.consts, g.consts, "реимпорт сохраняет таблицу");
     }
+    // Экспорт: шапка с типизированными объявлениями, validate, реимпорт.
+    let src2 = free_source(&g, &fns).unwrap();
+    assert!(
+        src2.contains("const TINT: vec3f = vec3f(1.0, 0.5, 0.0);"),
+        "{src2}"
+    );
+    assert!(src2.contains("const GAMMA: f32 = 2.2;"));
+    assert!(src2.contains("const STEPS: i32 = 4;"));
+    assert!(src2.contains("const DEBUG: bool = true;"));
+    assert!(!src2.contains("const BARE") && !src2.contains("const WIDTH"));
+    crate::shader_graph::validate_wgsl(&src2).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&src2, "t").unwrap();
+    assert_eq!(g2.consts, g.consts, "реимпорт сохраняет таблицу");
+}
 
-    #[test]
-    fn sg22e_unknown_const_is_codegen_error() {
-        let src = r#"
+#[test]
+fn sg22e_unknown_const_is_codegen_error() {
+    let src = r#"
 #import "common.wgsl"
 
 const TINT: f32 = 0.75;
@@ -2058,77 +2058,77 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(vec3f(frame.params.x * TINT), 1.0);
 }
 "#;
-        let (mut g, fns) = import_ok(src);
-        // Таблица потерялась (ассет правлен руками) — free-кодоген честная
-        // ошибка, не паника.
-        g.consts.clear();
-        let err = free_source(&g, &fns).unwrap_err();
-        assert!(err.contains("TINT"), "{err}");
-    }
+    let (mut g, fns) = import_ok(src);
+    // Таблица потерялась (ассет правлен руками) — free-кодоген честная
+    // ошибка, не паника.
+    g.consts.clear();
+    let err = free_source(&g, &fns).unwrap_err();
+    assert!(err.contains("TINT"), "{err}");
+}
 
-    #[test]
-    fn sg22e_free_surface_consts_emitted_above_sg_block() {
-        // Surface-ветка (SG21e): константы — уровень модуля шапки, до
-        // %SG-блока (тот живёт внутри fn).
-        let red = crate::shader_graph::ShaderGraph::new_surface("red");
-        let mut g = red;
-        g.kind = SgKind::Free;
-        g.consts.push(SgConst {
+#[test]
+fn sg22e_free_surface_consts_emitted_above_sg_block() {
+    // Surface-ветка (SG21e): константы — уровень модуля шапки, до
+    // %SG-блока (тот живёт внутри fn).
+    let red = crate::shader_graph::ShaderGraph::new_surface("red");
+    let mut g = red;
+    g.kind = SgKind::Free;
+    g.consts.push(SgConst {
+        name: "BOOST".into(),
+        ty: crate::shader_graph::SgParamType::Vec3,
+        value: SgParamValue::Vec3([0.6, 0.2, 0.2]),
+    });
+    g.nodes.push(SgNode::new(
+        2,
+        [0.0, 0.0],
+        SgNodeKind::NamedConst {
             name: "BOOST".into(),
             ty: crate::shader_graph::SgParamType::Vec3,
-            value: SgParamValue::Vec3([0.6, 0.2, 0.2]),
-        });
-        g.nodes.push(SgNode::new(
-            2,
-            [0.0, 0.0],
-            SgNodeKind::NamedConst {
-                name: "BOOST".into(),
-                ty: crate::shader_graph::SgParamType::Vec3,
-            },
-        ));
-        let pin = |name: &str, ty: &str, default: &str| SgFnPin {
-            name: name.into(),
-            ty: ty.into(),
-            default: default.into(),
-        };
-        g.nodes.push(SgNode::new(
-            3,
-            [0.0, 0.0],
-            SgNodeKind::FreeOutput {
-                outputs: vec![
-                    pin("sg_albedo", "vec3f", "vec3f(0.5)"),
-                    pin("sg_rough", "f32", "0.5"),
-                    pin("sg_metal", "f32", "0.0"),
-                    pin("sg_emissive", "vec3f", "vec3f(0.0)"),
-                    pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
-                ],
-            },
-        ));
-        g.edges.push(SgEdge {
-            from_node: 2,
-            from_port: 0,
-            to_node: 3,
-            to_port: 0,
-        });
-        let template = crate::shader_graph::template_for(SgKind::Surface)
-            .expect("surface — шаблонный класс")
-            .0
-            .to_string();
-        let src = free_source_surface(&g, &template, &[]).unwrap();
-        let decl_pos = src
-            .find("const BOOST: vec3f = vec3f(0.6, 0.2, 0.2);")
-            .expect("объявление");
-        let block_pos = src.find("//%SG_BEGIN%").expect("маркер");
-        assert!(decl_pos < block_pos, "константы раньше %SG-блока: {src}");
-        assert!(src.contains("= BOOST;"), "чтение константы в теле: {src}");
-        crate::shader_graph::validate_wgsl(&src).unwrap();
-    }
+        },
+    ));
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    g.nodes.push(SgNode::new(
+        3,
+        [0.0, 0.0],
+        SgNodeKind::FreeOutput {
+            outputs: vec![
+                pin("sg_albedo", "vec3f", "vec3f(0.5)"),
+                pin("sg_rough", "f32", "0.5"),
+                pin("sg_metal", "f32", "0.0"),
+                pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+            ],
+        },
+    ));
+    g.edges.push(SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 3,
+        to_port: 0,
+    });
+    let template = crate::shader_graph::template_for(SgKind::Surface)
+        .expect("surface — шаблонный класс")
+        .0
+        .to_string();
+    let src = free_source_surface(&g, &template, &[]).unwrap();
+    let decl_pos = src
+        .find("const BOOST: vec3f = vec3f(0.6, 0.2, 0.2);")
+        .expect("объявление");
+    let block_pos = src.find("//%SG_BEGIN%").expect("маркер");
+    assert!(decl_pos < block_pos, "константы раньше %SG-блока: {src}");
+    assert!(src.contains("= BOOST;"), "чтение константы в теле: {src}");
+    crate::shader_graph::validate_wgsl(&src).unwrap();
+}
 
-    /// SG24d: биткаст — `bitcast<u32>(f)` импортируется нодой Bitcast,
-    /// экспорт содержит вызов, реимпорт сходится.
-    #[test]
-    fn sg24d_bitcast_roundtrip() {
-        let src = r#"
+/// SG24d: биткаст — `bitcast<u32>(f)` импортируется нодой Bitcast,
+/// экспорт содержит вызов, реимпорт сходится.
+#[test]
+fn sg24d_bitcast_roundtrip() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2141,28 +2141,28 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(f, in.uv.y, 0.0, 1.0);
 }
 "#;
-        let (g, _) = import_ok(src);
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "u32")));
-        assert!(g
-            .nodes
-            .iter()
-            .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "f32")));
-        let out = free_source(&g, &[]).unwrap();
-        assert!(out.contains("bitcast<u32>("), "{out}");
-        assert!(out.contains("bitcast<f32>("), "{out}");
-        crate::shader_graph::validate_wgsl(&out).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert_eq!(g2.kind, SgKind::Free);
-    }
+    let (g, _) = import_ok(src);
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "u32")));
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, SgNodeKind::Bitcast { ty } if ty == "f32")));
+    let out = free_source(&g, &[]).unwrap();
+    assert!(out.contains("bitcast<u32>("), "{out}");
+    assert!(out.contains("bitcast<f32>("), "{out}");
+    crate::shader_graph::validate_wgsl(&out).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+    assert_eq!(g2.kind, SgKind::Free);
+}
 
-    /// SG24d: discard — условная форма «if (c) { discard; }» и безусловная;
-    /// экспорт содержит стейтмент, реимпорт сходится.
-    #[test]
-    fn sg24d_discard_roundtrip() {
-        let src = r#"
+/// SG24d: discard — условная форма «if (c) { discard; }» и безусловная;
+/// экспорт содержит стейтмент, реимпорт сходится.
+#[test]
+fn sg24d_discard_roundtrip() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2175,30 +2175,30 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(in.uv, 0.0, 1.0);
 }
 "#;
-        let (g, _) = import_ok(src);
-        let discs: Vec<_> = g
-            .nodes
+    let (g, _) = import_ok(src);
+    let discs: Vec<_> = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::Discard))
+        .collect();
+    assert_eq!(discs.len(), 1, "один Discard");
+    let out = free_source(&g, &[]).unwrap();
+    assert!(out.contains("{ discard; }"), "{out}");
+    crate::shader_graph::validate_wgsl(&out).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+    assert!(
+        g2.nodes
             .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Discard))
-            .collect();
-        assert_eq!(discs.len(), 1, "один Discard");
-        let out = free_source(&g, &[]).unwrap();
-        assert!(out.contains("{ discard; }"), "{out}");
-        crate::shader_graph::validate_wgsl(&out).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert!(
-            g2.nodes
-                .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::Discard)),
-            "реимпорт сохраняет discard"
-        );
-    }
+            .any(|n| matches!(n.kind, SgNodeKind::Discard)),
+        "реимпорт сохраняет discard"
+    );
+}
 
-    /// SG24d: матричные функции — inverse/transpose/determinant над
-    /// uniform-матрицей; экспорт валиден, реимпорт сходится.
-    #[test]
-    fn sg24d_matrix_functions_roundtrip() {
-        let src = r#"
+/// SG24d: матричные функции — inverse/transpose/determinant над
+/// uniform-матрицей; экспорт валиден, реимпорт сходится.
+#[test]
+fn sg24d_matrix_functions_roundtrip() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2216,35 +2216,35 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(det + t.x, in.uv.y, 0.0, 1.0);
 }
 "#;
-        let (g, _) = import_ok(src);
-        for want in [SgNodeKind::MatDeterminant, SgNodeKind::MatTranspose] {
-            assert!(
-                g.nodes
-                    .iter()
-                    .any(|n| matches!(n.kind, SgNodeKind::MatTranspose)
-                        && matches!(want, SgNodeKind::MatTranspose)
-                        || matches!(n.kind, SgNodeKind::MatDeterminant)
-                            && matches!(want, SgNodeKind::MatDeterminant)),
-                "нет ноды {want:?}: {:?}",
-                g.nodes.iter().map(|n| n.kind.title()).collect::<Vec<_>>()
-            );
-        }
-        let out = free_source(&g, &[]).unwrap();
-        assert!(out.contains("determinant("), "{out}");
-        assert!(out.contains("transpose("), "{out}");
-        crate::shader_graph::validate_wgsl(&out).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert!(g2
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::MatDeterminant)));
+    let (g, _) = import_ok(src);
+    for want in [SgNodeKind::MatDeterminant, SgNodeKind::MatTranspose] {
+        assert!(
+            g.nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::MatTranspose)
+                    && matches!(want, SgNodeKind::MatTranspose)
+                    || matches!(n.kind, SgNodeKind::MatDeterminant)
+                        && matches!(want, SgNodeKind::MatDeterminant)),
+            "нет ноды {want:?}: {:?}",
+            g.nodes.iter().map(|n| n.kind.title()).collect::<Vec<_>>()
+        );
     }
+    let out = free_source(&g, &[]).unwrap();
+    assert!(out.contains("determinant("), "{out}");
+    assert!(out.contains("transpose("), "{out}");
+    crate::shader_graph::validate_wgsl(&out).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+    assert!(g2
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::MatDeterminant)));
+}
 
-    /// SG24d: while-форма `while (i < n) { …; i++; }` — один аккумулятор,
-    /// инкремент в теле; lowering в Loop-ноду, экспорт валиден.
-    #[test]
-    fn sg24d_while_loop_roundtrip() {
-        let src = r#"
+/// SG24d: while-форма `while (i < n) { …; i++; }` — один аккумулятор,
+/// инкремент в теле; lowering в Loop-ноду, экспорт валиден.
+#[test]
+fn sg24d_while_loop_roundtrip() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2260,33 +2260,33 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(acc, in.uv.y, 0.0, 1.0);
 }
 "#;
-        let (g, _) = import_ok(src);
-        assert_eq!(
-            g.nodes
-                .iter()
-                .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
-                .count(),
-            1,
-            "while-форма лоузерится в Loop"
-        );
-        let out = free_source(&g, &[]).unwrap();
-        assert!(out.contains("for ("), "{out}");
-        crate::shader_graph::validate_wgsl(&out).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert_eq!(
-            g2.nodes
-                .iter()
-                .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
-                .count(),
-            1
-        );
-    }
+    let (g, _) = import_ok(src);
+    assert_eq!(
+        g.nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+            .count(),
+        1,
+        "while-форма лоузерится в Loop"
+    );
+    let out = free_source(&g, &[]).unwrap();
+    assert!(out.contains("for ("), "{out}");
+    crate::shader_graph::validate_wgsl(&out).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+    assert_eq!(
+        g2.nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+            .count(),
+        1
+    );
+}
 
-    /// SG25: два аккумулятора + break посреди тела — shift-регистры с
-    /// предикатом cont; чтение acc в условии идёт через prev-порт.
-    #[test]
-    fn sg25_two_accumulators_with_break() {
-        let src = r#"
+/// SG25: два аккумулятора + break посреди тела — shift-регистры с
+/// предикатом cont; чтение acc в условии идёт через prev-порт.
+#[test]
+fn sg25_two_accumulators_with_break() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2305,53 +2305,53 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(acc, sum, 0.0, 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        let loops: Vec<_> = g
-            .nodes
+    let (g, fns) = import_ok(src);
+    let loops: Vec<_> = g
+        .nodes
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.kind,
+                SgNodeKind::Loop {
+                    accs: 2,
+                    breakable: true,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(loops.len(), 1, "цикл с 2 каналами и cont: {g:?}");
+    let out = free_source(&g, &fns).unwrap();
+    assert!(out.contains("_acc0 = "), "{out}");
+    assert!(out.contains("_acc1 = "), "{out}");
+    assert!(out.contains("_prev0 = "), "{out}");
+    // cont действительно подключён (не дефолтный !(true)) и читает prev.
+    assert!(!out.contains("(!(true))"), "cont не подключён: {out}");
+    assert!(out.contains("> 8.0"), "{out}");
+    assert!(out.contains(")) { break; }"), "{out}");
+    crate::shader_graph::validate_wgsl(&out).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+    assert_eq!(
+        g2.nodes
             .iter()
-            .filter(|n| {
-                matches!(
-                    n.kind,
-                    SgNodeKind::Loop {
-                        accs: 2,
-                        breakable: true,
-                        ..
-                    }
-                )
-            })
-            .collect();
-        assert_eq!(loops.len(), 1, "цикл с 2 каналами и cont: {g:?}");
-        let out = free_source(&g, &fns).unwrap();
-        assert!(out.contains("_acc0 = "), "{out}");
-        assert!(out.contains("_acc1 = "), "{out}");
-        assert!(out.contains("_prev0 = "), "{out}");
-        // cont действительно подключён (не дефолтный !(true)) и читает prev.
-        assert!(!out.contains("(!(true))"), "cont не подключён: {out}");
-        assert!(out.contains("> 8.0"), "{out}");
-        assert!(out.contains(")) { break; }"), "{out}");
-        crate::shader_graph::validate_wgsl(&out).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert_eq!(
-            g2.nodes
-                .iter()
-                .filter(|n| matches!(
-                    n.kind,
-                    SgNodeKind::Loop {
-                        accs: 2,
-                        breakable: true,
-                        ..
-                    }
-                ))
-                .count(),
-            1,
-            "реимпорт сохранил форму цикла"
-        );
-    }
+            .filter(|n| matches!(
+                n.kind,
+                SgNodeKind::Loop {
+                    accs: 2,
+                    breakable: true,
+                    ..
+                }
+            ))
+            .count(),
+        1,
+        "реимпорт сохранил форму цикла"
+    );
+}
 
-    /// SG25: каналы с разными свёртками — честный отказ (fold один на цикл).
-    #[test]
-    fn sg25_mixed_folds_refused() {
-        let src = r#"
+/// SG25: каналы с разными свёртками — честный отказ (fold один на цикл).
+#[test]
+fn sg25_mixed_folds_refused() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2369,19 +2369,19 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(acc, prod, 0.0, 1.0);
 }
 "#;
-        let err = wgsl_to_free_graph(src, "test").expect_err("разные свёртки обязаны отказать");
-        assert!(
-            err.to_string().contains("разными свёртками")
-                || format!("{err:?}").contains("разными свёртками"),
-            "{err:?}"
-        );
-    }
+    let err = wgsl_to_free_graph(src, "test").expect_err("разные свёртки обязаны отказать");
+    assert!(
+        err.to_string().contains("разными свёртками")
+            || format!("{err:?}").contains("разными свёртками"),
+        "{err:?}"
+    );
+}
 
-    /// SG25: голое присваивание аккумулятора — fold Set; экспорт валиден,
-    /// реимпорт узнаёт Set по строке свёртки без acc.
-    #[test]
-    fn sg25_bare_assignment_is_set() {
-        let src = r#"
+/// SG25: голое присваивание аккумулятора — fold Set; экспорт валиден,
+/// реимпорт узнаёт Set по строке свёртки без acc.
+#[test]
+fn sg25_bare_assignment_is_set() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2397,38 +2397,38 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(acc, 0.0, 0.0, 1.0);
 }
 "#;
-        let (g, fns) = import_ok(src);
-        assert!(
-            g.nodes.iter().any(|n| matches!(
-                n.kind,
-                SgNodeKind::Loop {
-                    fold: crate::shader_graph::SgFold::Set,
-                    accs: 1,
-                    ..
-                }
-            )),
-            "голое присваивание — Set: {g:?}"
-        );
-        let out = free_source(&g, &fns).unwrap();
-        crate::shader_graph::validate_wgsl(&out).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert!(
-            g2.nodes.iter().any(|n| matches!(
-                n.kind,
-                SgNodeKind::Loop {
-                    fold: crate::shader_graph::SgFold::Set,
-                    ..
-                }
-            )),
-            "реимпорт сохранил Set"
-        );
-    }
+    let (g, fns) = import_ok(src);
+    assert!(
+        g.nodes.iter().any(|n| matches!(
+            n.kind,
+            SgNodeKind::Loop {
+                fold: crate::shader_graph::SgFold::Set,
+                accs: 1,
+                ..
+            }
+        )),
+        "голое присваивание — Set: {g:?}"
+    );
+    let out = free_source(&g, &fns).unwrap();
+    crate::shader_graph::validate_wgsl(&out).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+    assert!(
+        g2.nodes.iter().any(|n| matches!(
+            n.kind,
+            SgNodeKind::Loop {
+                fold: crate::shader_graph::SgFold::Set,
+                ..
+            }
+        )),
+        "реимпорт сохранил Set"
+    );
+}
 
-    /// SG24d: switch с кейсами-возвратами (включая мультизначный) —
-    /// select-цепочка; экспорт валиден, реимпорт сходится.
-    #[test]
-    fn sg24d_switch_roundtrip() {
-        let src = r#"
+/// SG24d: switch с кейсами-возвратами (включая мультизначный) —
+/// select-цепочка; экспорт валиден, реимпорт сходится.
+#[test]
+fn sg24d_switch_roundtrip() {
+    let src = r#"
 struct VsOut {
     @location(0) uv: vec2f,
 }
@@ -2449,14 +2449,14 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     }
 }
 "#;
-        let (g, _) = import_ok(src);
-        // select-цепочка: 3 возврата → 2 Select + 3 Compare.
-        assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
-        let out = free_source(&g, &[]).unwrap();
-        assert!(out.contains("select("), "{out}");
-        assert!(out.contains("== 0u"), "{out}");
-        assert!(out.contains("== 2u"), "{out}");
-        crate::shader_graph::validate_wgsl(&out).unwrap();
-        let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert_eq!(g2.kind, SgKind::Free);
-    }
+    let (g, _) = import_ok(src);
+    // select-цепочка: 3 возврата → 2 Select + 3 Compare.
+    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
+    let out = free_source(&g, &[]).unwrap();
+    assert!(out.contains("select("), "{out}");
+    assert!(out.contains("== 0u"), "{out}");
+    assert!(out.contains("== 2u"), "{out}");
+    crate::shader_graph::validate_wgsl(&out).unwrap();
+    let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
+    assert_eq!(g2.kind, SgKind::Free);
+}

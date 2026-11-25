@@ -4,7 +4,7 @@
 //! (число/целое/флаг/vec2/vec3/цвет/текстура), поиск, конвертация типа
 //! на месте (с ремапом нод-чтений), диапазоны слайдеров (Unity Mode:
 //! Slider), перетаскивание параметра на холст (нода-чтение в точке дропа).
-//! Редакторы значений общие с таблицами .gsm/инспектора/пост-оверрайдов.
+//! Редакторы значений общие с инспектором/пост-оверрайдами.
 
 use crate::shader_graph_panel::PanelState;
 use crate::world::World;
@@ -165,7 +165,7 @@ fn type_color(ty: SgParamType) -> (char, (u8, u8, u8)) {
 
 /// Линейный канал → байт sRGB: точная кривая sRGB (как у inline-PBR
 /// пикера albedo — widgets::srgb_of), не приблизительная гамма 2.2 —
-/// цвета .gsg/.gsm должны совпадать с inline-PBR на тех же значениях.
+/// цвета .gsg должны совпадать с inline-PBR на тех же значениях.
 pub(crate) fn linear_to_srgb_byte(lin: f32) -> u8 {
     (crate::editor::inspector::lin2srgb(lin.clamp(0.0, 1.0)) * 255.0).round() as u8
 }
@@ -197,7 +197,7 @@ pub fn color_edit_linear(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
 }
 
 /// Универсальный редактор значения параметра (SG22a): строки Blackboard,
-/// таблицы .gsm/инспектора/пост-оверрайдов. Текстуры — ComboBox библиотеки;
+/// инспектора/пост-оверрайдов. Текстуры — ComboBox библиотеки;
 /// путь вне библиотеки помечается предупреждением. `id_salt` различает
 /// виджеты одного кадра. `int_like` — компоненты целого типа (SG22i:
 /// векторы i/u у констант): шаг 1 без дробной части — кодоген их
@@ -390,17 +390,13 @@ pub(crate) fn texture_transform_ui(
         ui.horizontal(|ui| {
             ui.weak("Тайлинг");
             for v in t.tiling.iter_mut() {
-                changed |= ui
-                    .add(egui::DragValue::new(v).speed(0.01))
-                    .changed();
+                changed |= ui.add(egui::DragValue::new(v).speed(0.01)).changed();
             }
         });
         ui.horizontal(|ui| {
             ui.weak("Оффсет");
             for v in t.offset.iter_mut() {
-                changed |= ui
-                    .add(egui::DragValue::new(v).speed(0.01))
-                    .changed();
+                changed |= ui.add(egui::DragValue::new(v).speed(0.01)).changed();
             }
         });
     });
@@ -873,7 +869,7 @@ fn vertex_input_ui(ui: &mut egui::Ui, panel: &PanelState) {
         ("normal", "vec3f", "@location(1)"),
         ("uv", "vec2f", "@location(2)"),
         ("tangent", "vec4f", "@location(3)"), // w — знак битангента (MikkTSpace)
-        ("color", "vec4f", "@location(6)"), // П4 vertex paint, есть и в fs
+        ("color", "vec4f", "@location(6)"),   // П4 vertex paint, есть и в fs
     ];
     ui.weak("канон меша (фиксирован, VsIn):");
     for (name, ty, loc) in streams {
@@ -1051,7 +1047,10 @@ fn fn_signature_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool
                         if let SgNodeKind::FunctionOutput { outputs } = &mut node.kind {
                             if let Some(pin) = outputs.get_mut(i) {
                                 if ui
-                                    .add_sized([90.0, 18.0], egui::TextEdit::singleline(&mut pin.name))
+                                    .add_sized(
+                                        [90.0, 18.0],
+                                        egui::TextEdit::singleline(&mut pin.name),
+                                    )
                                     .changed()
                                 {
                                     *changed = true;
@@ -1135,9 +1134,13 @@ fn swap_output_pins(panel: &mut PanelState, idx: egui_snarl::NodeId, a: usize, b
     for (o, i) in wires {
         panel.snarl.disconnect(o, i);
         let port = if i.input == a { b } else { a };
-        panel
-            .snarl
-            .connect(o, egui_snarl::InPinId { node: idx, input: port });
+        panel.snarl.connect(
+            o,
+            egui_snarl::InPinId {
+                node: idx,
+                input: port,
+            },
+        );
     }
     if let Some(n) = panel.snarl.get_node_mut(idx) {
         if let SgNodeKind::FunctionOutput { outputs } = &mut n.kind {
@@ -1159,9 +1162,13 @@ fn remove_output_pin(panel: &mut PanelState, idx: egui_snarl::NodeId, port: usiz
     for (o, i) in wires {
         panel.snarl.disconnect(o, i);
         if i.input > port {
-            panel
-                .snarl
-                .connect(o, egui_snarl::InPinId { node: idx, input: i.input - 1 });
+            panel.snarl.connect(
+                o,
+                egui_snarl::InPinId {
+                    node: idx,
+                    input: i.input - 1,
+                },
+            );
         }
     }
     if let Some(n) = panel.snarl.get_node_mut(idx) {
@@ -1183,7 +1190,9 @@ fn struct_fields(structs: &[String], name: &str) -> Vec<(String, String, String)
         let Some(rest) = def.trim_start().strip_prefix("struct ") else {
             continue;
         };
-        let Some((head, body)) = rest.split_once('{') else { continue };
+        let Some((head, body)) = rest.split_once('{') else {
+            continue;
+        };
         if head.trim() != name {
             continue;
         }
@@ -1199,11 +1208,15 @@ fn struct_fields(structs: &[String], name: &str) -> Vec<(String, String, String)
             let mut rest = part.trim().trim_end_matches('}').trim();
             let mut attrs: Vec<String> = Vec::new();
             while let Some(a) = rest.strip_prefix('@') {
-                let Some((a, tail)) = a.split_once(')') else { break };
+                let Some((a, tail)) = a.split_once(')') else {
+                    break;
+                };
                 attrs.push(format!("@{})", a.trim()));
                 rest = tail.trim();
             }
-            let Some((fname, fty)) = rest.split_once(':') else { continue };
+            let Some((fname, fty)) = rest.split_once(':') else {
+                continue;
+            };
             let fname = fname.trim();
             let fty = fty.trim().trim_end_matches(';').trim();
             if fname.is_empty() || fty.is_empty() {
@@ -1253,8 +1266,7 @@ const SURFACE_OUT_WGSL: [(&str, &str); 8] = [
 ];
 
 /// WGSL-имена финалов glass-выхода (SG52): пин → переменная кодогена.
-const GLASS_OUT_WGSL: [(&str, &str); 2] =
-    [("tint", "sg_glass_color"), ("alpha", "sg_glass_alpha")];
+const GLASS_OUT_WGSL: [(&str, &str); 2] = [("tint", "sg_glass_color"), ("alpha", "sg_glass_alpha")];
 
 /// Контракт свободного surface-графа (SG21e) — держать в синхроне с
 /// SURFACE_CONTRACT в shader_graph_universal.rs (там приватен).
@@ -1523,12 +1535,12 @@ pub fn blackboard_ui(
                         range: None,
                         exposed: true,
                         options: None,
-                    desc: None,
+                        desc: None,
                         sampler: None,
-                        
+
                         count: None,
                         array_defaults: Vec::new(),
-                        });
+                    });
                     *changed = true;
                 }
             });
@@ -1644,11 +1656,11 @@ pub fn blackboard_ui(
                         });
                         ui.separator();
                         // Видимость в материалах (SG27c): «внутренний»
-                        // параметр не пробрасывается в .gsm/.gmat.
+                        // параметр не пробрасывается в .gmat.
                         if ui
                             .checkbox(&mut p.exposed, "внешний (в материал)")
                             .on_hover_text(
-                                "выкл — параметр скрыт из оверрайдов .gsm/.gmat, \
+                                "выкл — параметр скрыт из оверрайдов .gmat, \
                                  значение всегда дефолт графа (как Exposed в Unity)",
                             )
                             .changed()
@@ -1683,7 +1695,7 @@ pub fn blackboard_ui(
                                 }
                             }
                         });
-                        // Описание параметра: подсказка в инспекторе/.gsm.
+                        // Описание параметра: подсказка в инспекторе.
                         ui.label(egui::RichText::new("описание:").small());
                         let mut d = p.desc.clone().unwrap_or_default();
                         if ui
@@ -1795,7 +1807,7 @@ pub fn blackboard_ui(
                         let mut slider = p.range.is_some();
                         if ui
                             .checkbox(&mut slider, "слайдер")
-                            .on_hover_text("ограничить значение диапазоном (инспектор и .gsm)")
+                            .on_hover_text("ограничить значение диапазоном (инспектор)")
                             .changed()
                         {
                             p.range = slider.then(|| {
@@ -1894,9 +1906,7 @@ pub fn blackboard_ui(
                         // кодогена). Гейт на фактическую смену полей: без
                         // него невалидный хинт из файла «вылечится» прямо
                         // при отрисовке (предупреждение не увидеть).
-                        if fch
-                            && h.aniso != SgSmpAniso::None
-                            && !h.aniso.allowed(h.filter, h.wrap)
+                        if fch && h.aniso != SgSmpAniso::None && !h.aniso.allowed(h.filter, h.wrap)
                         {
                             h.aniso = SgSmpAniso::None;
                             *changed = true;
@@ -1954,7 +1964,7 @@ pub fn blackboard_ui(
             panel.param_confirm_remove = Some(panel.params[i].name.clone());
         } else {
             panel.param_confirm_remove = None;
-            // SG22d: оверрайды .gsm/.gmat/сцены/поста снимаются свипом
+            // SG22d: оверрайды .gmat/сцены/поста снимаются свипом
             // (файлы переписываются и перезагружаются).
             if let (Some(uid), Some(name)) =
                 (graph_uid, panel.params.get(i).map(|p| p.name.clone()))
@@ -2059,13 +2069,21 @@ mod tests {
         assert_eq!(
             f,
             vec![
-                ("@location(0)".to_string(), "pos".to_string(), "vec3f".to_string()),
+                (
+                    "@location(0)".to_string(),
+                    "pos".to_string(),
+                    "vec3f".to_string()
+                ),
                 (
                     "@location(1) @interpolate(flat)".to_string(),
                     "idx".to_string(),
                     "u32".to_string(),
                 ),
-                ("@builtin(position)".to_string(), "clip".to_string(), "vec4f".to_string()),
+                (
+                    "@builtin(position)".to_string(),
+                    "clip".to_string(),
+                    "vec4f".to_string()
+                ),
             ],
             "{f:?}"
         );
@@ -2336,7 +2354,9 @@ mod tests {
             .unwrap()
             .id;
         assert!(
-            m.edges.iter().any(|e| e.from_node == first_id && e.to_node == 4),
+            m.edges
+                .iter()
+                .any(|e| e.from_node == first_id && e.to_node == 4),
             "ребро «first» → потребитель потеряно: {:?}",
             m.edges
         );
@@ -2415,8 +2435,16 @@ mod tests {
                 .unwrap()
                 .to_port
         };
-        assert_eq!(edge_const(1.0), 1, "константа 1.0 теперь у пина «b» (порт 1)");
-        assert_eq!(edge_const(2.0), 0, "константа 2.0 теперь у пина «a» (порт 0)");
+        assert_eq!(
+            edge_const(1.0),
+            1,
+            "константа 1.0 теперь у пина «b» (порт 1)"
+        );
+        assert_eq!(
+            edge_const(2.0),
+            0,
+            "константа 2.0 теперь у пина «a» (порт 0)"
+        );
         let pin_names: Vec<&str> = m
             .nodes
             .iter()

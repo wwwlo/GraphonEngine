@@ -1,6 +1,6 @@
 //! Сборщик зависимостей билда (Б2): сцены билда из project.gproj →
 //! RefsIndex → транзитивное замыкание (сцена → меши/материалы/небо/звуки;
-//! .gsm → текстуры; .geb → аудио) → манифест файлов для упаковки (Б3).
+//! .geb → аудио) → манифест файлов для упаковки (Б3).
 //!
 //! Источники (.blend/.glb/.png) в манифест НЕ входят — вместо них их
 //! runtime-формы: `.runtimes/**` меша, `.gtex` текстуры, HDRI как есть
@@ -56,7 +56,13 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
     let mut seen_scenes: BTreeSet<String> = BTreeSet::new();
     for r in &project.scenes {
         match crate::project::resolve_scene_path(r, &registry) {
-            Some(p) => push_scene(&mut queue, &mut seen_scenes, &mut warnings, &p, "сцена билда"),
+            Some(p) => push_scene(
+                &mut queue,
+                &mut seen_scenes,
+                &mut warnings,
+                &p,
+                "сцена билда",
+            ),
             None => warnings.push(format!(
                 "сцена билда «{}» не разрешена (uid {}) — пропуск",
                 r.path, r.uid
@@ -71,10 +77,14 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
             Some(p) => {
                 let rel = rel_of(&p);
                 if !seen_scenes.contains(&rel) {
-                    log::info!(
-                        "сборка: стартовая сцена {rel} не была в списке — добавлена в билд"
+                    log::info!("сборка: стартовая сцена {rel} не была в списке — добавлена в билд");
+                    push_scene(
+                        &mut queue,
+                        &mut seen_scenes,
+                        &mut warnings,
+                        &p,
+                        "стартовая сцена",
                     );
-                    push_scene(&mut queue, &mut seen_scenes, &mut warnings, &p, "стартовая сцена");
                 }
             }
             None => warnings.push(format!(
@@ -143,7 +153,7 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
             add_file(&mut plan, &mut files, extra_src, extra_dst);
         }
         // Транзитивно: что ещё нужно этому файлу (материалы → текстуры,
-        // .gsm → родители, .geb → звуки, инстансы → префабы и т.д.).
+        // .geb → звуки, инстансы → префабы и т.д.).
         for dep in index.uses_of(&rel) {
             queue.push(dep.clone());
         }
@@ -179,7 +189,8 @@ fn push_scene(
 /// "assets/scenes/x.ges" — обе формы встречаются).
 fn rel_of(p: &str) -> String {
     let norm = p.replace('\\', "/");
-    norm.strip_prefix("assets/").map_or(norm.clone(), str::to_string)
+    norm.strip_prefix("assets/")
+        .map_or(norm.clone(), str::to_string)
 }
 
 /// Дополнительные файлы ассета по его типу (Б2):
@@ -187,7 +198,7 @@ fn rel_of(p: &str) -> String {
 ///   плюс одноимённые sibling-ассеты `.gean`/`.gskel`;
 /// - текстуры (.png/.jpg/.tga): их `.gtex` из `.runtimes` (по uid из .meta);
 /// - HDRI (.exr/.hdr): сам файл — уже добавлен, это и есть runtime-форма;
-/// - всё остальное (сцены, звуки, .gsg/.gsm/.gmat/.gdm/.geb/.gsf/.gean):
+/// - всё остальное (сцены, звуки, .gsg/.gmat/.gdm/.geb/.gsf/.gean):
 ///   сам файл — тоже runtime-форма, добавлять нечего.
 fn expand_asset(
     assets_root: &Path,
@@ -216,7 +227,13 @@ fn expand_asset(
                 .filter(|p| !p.as_os_str().is_empty())
                 .map_or_else(
                     || asset_ids::RUNTIMES_DIR.to_string(),
-                    |p| format!("{}/{RUNTIMES}", p.display(), RUNTIMES = asset_ids::RUNTIMES_DIR),
+                    |p| {
+                        format!(
+                            "{}/{RUNTIMES}",
+                            p.display(),
+                            RUNTIMES = asset_ids::RUNTIMES_DIR
+                        )
+                    },
                 );
             collect_tree(&rt, &rt_rel, &mut out);
             let found_runtime = !out.is_empty();
@@ -521,7 +538,10 @@ pub(crate) mod tests {
         p.start_scene = Some(ges(0, "scenes/main.ges"));
         let plan = collect(&p, &t.assets()).expect("collect по стартовой");
         assert_eq!(plan.scenes, vec!["scenes/main.ges".to_string()]);
-        assert!(plan.contains_dst("scenes/main.ges"), "стартовая в манифесте");
+        assert!(
+            plan.contains_dst("scenes/main.ges"),
+            "стартовая в манифесте"
+        );
         assert!(
             plan.warnings.is_empty(),
             "предупреждений нет: {:?}",
@@ -657,11 +677,7 @@ nodes:
             t.assets().join("scenes/alt.ges"),
         )
         .unwrap();
-        std::fs::write(
-            t.assets().join("scenes/alt.ges.meta"),
-            "uid: 101\n",
-        )
-        .unwrap();
+        std::fs::write(t.assets().join("scenes/alt.ges.meta"), "uid: 101\n").unwrap();
         let mut p2 = ProjectSettings::default();
         p2.scenes.push(ges(0, "scenes/main.ges"));
         p2.start_scene = Some(ges(0, "scenes/alt.ges"));

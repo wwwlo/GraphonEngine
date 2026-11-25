@@ -111,10 +111,7 @@ pub fn run(ctx: &mut FrameContext) {
                     (mesh_i as u32) * crate::resources::PLANAR_SHADOW_LIST_STRIDE as u32,
                 ],
             );
-            pass.draw_indexed_indirect(
-                &ctx.resources.planar_shadow_args,
-                mesh_i * 32,
-            );
+            pass.draw_indexed_indirect(&ctx.resources.planar_shadow_args, mesh_i * 32);
         }
     }
 }

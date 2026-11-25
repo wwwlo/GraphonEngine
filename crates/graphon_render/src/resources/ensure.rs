@@ -812,6 +812,8 @@ impl FrameResources {
                 full,
                 self.normals_mode,
             );
+            // Свежий ui_overlay пуст — one-shot clear по флагу не нужен.
+            self.ui_overlay_content = false;
             self.rebuild_post_groups(device);
             // Пирамида глубины пересоздана — кулл-группа биндит её вью.
             self.cull_group = Self::build_cull_group(

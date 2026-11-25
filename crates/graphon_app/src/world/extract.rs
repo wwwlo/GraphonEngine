@@ -245,9 +245,6 @@ impl World {
         // Графы кадра (SG2/SG8): уникальные uid — запечённый клон + страница
         // значений параметров и её ключ. Ключ в материал инстанса — он
         // группирует дро-слоты (одинаковые значения → один draw).
-        // Материалы-инстансы (SG17b): material.shader может быть .gsm —
-        // резолвим цепочку до корневого графа, мердж поверх — оверрайды
-        // сущности.
         // Кандидаты на варианты кадра: материалы объектов И материалов
         // поверхностей (42c-фикс: секции с SG-материалом оставались без
         // варианта — вариант не собирался, секция исчезала из кадра).
@@ -268,14 +265,13 @@ impl World {
                     for (k, v) in &o.instance.sg_params {
                         overrides.insert(k.clone(), v.clone());
                     }
-                    let (root, merged) = self.effective_material(a.shader, &overrides);
-                    (root, merged, o.instance.transparent || a.transparent)
+                    (a.shader, overrides, o.instance.transparent || a.transparent)
                 }
-                None => {
-                    let (uid, params) =
-                        self.effective_material(o.instance.material.shader, &o.instance.sg_params);
-                    (uid, params, o.instance.transparent)
-                }
+                None => (
+                    o.instance.material.shader,
+                    o.instance.sg_params.clone(),
+                    o.instance.transparent,
+                ),
             };
             if uid != 0 && self.graph_applies(uid, transparent) {
                 graph_reqs.push((uid, params));
@@ -290,14 +286,11 @@ impl World {
                         for (k, v) in &sm.sg_params {
                             overrides.insert(k.clone(), v.clone());
                         }
-                        let (root, merged) = self.effective_material(a.shader, &overrides);
-                        (root, merged, o.instance.transparent || a.transparent)
+                        (a.shader, overrides, o.instance.transparent || a.transparent)
                     }
                     None => {
                         let transparent = o.instance.transparent || sm.transparent;
-                        let (uid, params) =
-                            self.effective_material(sm.material.shader, &sm.sg_params);
-                        (uid, params, transparent)
+                        (sm.material.shader, sm.sg_params.clone(), transparent)
                     }
                 };
                 if suid != 0 && self.graph_applies(suid, stransparent) {
@@ -315,17 +308,9 @@ impl World {
                             .then(|| self.resolve_material_asset(v.material_asset))
                             .flatten();
                         let (suid, sparams, stransparent) = match &asset {
-                            Some(a) => {
-                                let (root, merged) =
-                                    self.effective_material(a.shader, &a.sg_params);
-                                (root, merged, a.transparent)
-                            }
+                            Some(a) => (a.shader, a.sg_params.clone(), a.transparent),
                             None => match &v.material {
-                                Some(m) => {
-                                    let (uid, params) =
-                                        self.effective_material(m.shader, &Default::default());
-                                    (uid, params, false)
-                                }
+                                Some(m) => (m.shader, Default::default(), false),
                                 None => (0, Default::default(), false),
                             },
                         };
@@ -361,17 +346,17 @@ impl World {
         // Функции кадра (SG19): тела .gsf — резолвер кодогена вариантов.
         let fn_entries = self.fn_frame_entries();
 
-        // Резолв шейдера снапшота (SG17b/SG3/SG8/SG11b): цепочка .gsm до
-        // корневого графа, класс — по прозрачности снапшота, тёплые ключи
-        // страницы/статиков. Один и тот же для объекта и поверхностей (41c).
+        // Резолв шейдера снапшота (SG3/SG8/SG11b): класс — по прозрачности
+        // снапшота, тёплые ключи страницы/статиков. Один и тот же для
+        // объекта и поверхностей (41c).
         let resolve_shader = |material: &mut graphon_render::snapshot::MaterialSnapshot,
                               sg_params: &BTreeMap<String, SgParamValue>,
                               transparent: bool| {
-            let (root_uid, eff) = self.effective_material(material.shader, sg_params);
+            let root_uid = material.shader;
             // Шейдер назначен (uid/сентинел загрузки), но не резолвится —
-            // файл потерян, цепочка .gsm без корня или код не собрался:
-            // дефолтный PBR с розовым альбедо (потеря видна в кадре), а не
-            // тихий PBR с факторами материала.
+            // файл потерян или код не собрался: дефолтный PBR с розовым
+            // альбедо (потеря видна в кадре), а не тихий PBR с факторами
+            // материала.
             if material.shader != 0 && self.shader_kind_of(root_uid).is_none() {
                 *material = graphon_render::snapshot::MaterialSnapshot::missing_asset();
                 return;
@@ -382,7 +367,7 @@ impl World {
                 0
             };
             if material.shader != 0 {
-                let oh = sg_overrides_hash(&eff);
+                let oh = sg_overrides_hash(sg_params);
                 if let Some((k, _, sk)) = self.sg_param_cache.borrow().get(&(material.shader, oh)) {
                     material.sg_params_key = *k;
                     material.sg_statics_key = *sk;
@@ -404,8 +389,8 @@ impl World {
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
         // Значения кастомных параметров (42c поверхностного набора, 42d
         // материального) по снапшотам: дефолты layout'а + оверрайды
-        // (surface_params / цепочка .gsm + material_params). Упаковка — по
-        // типу слова (зеркало шейдера).
+        // (surface_params / значения .gmat + material_params). Упаковка —
+        // по типу слова (зеркало шейдера).
         let custom_frame = self.custom_params_frame();
         let mut surface_values: Vec<u32> = Vec::new();
         let mut material_values: Vec<u32> = Vec::new();
@@ -445,10 +430,7 @@ impl World {
                     None => (
                         o.instance.material,
                         o.instance.sg_params.clone(),
-                        self.effective_material_params(
-                            o.instance.material.shader,
-                            &o.instance.material_params,
-                        ),
+                        o.instance.material_params.clone(),
                         false,
                     ),
                 };
@@ -544,10 +526,7 @@ impl World {
                                     None => (
                                         sm.material,
                                         sm.sg_params.clone(),
-                                        self.effective_material_params(
-                                            sm.material.shader,
-                                            &sm.material_params,
-                                        ),
+                                        sm.material_params.clone(),
                                         false,
                                     ),
                                 };

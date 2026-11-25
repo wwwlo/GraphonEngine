@@ -22,7 +22,7 @@
 use std::path::Path;
 
 use crate::gem::{self, GemLodSource};
-use crate::mesh::{CpuMesh, MeshLod, VERTEX_COLOR_WHITE, MAX_MESH_LODS};
+use crate::mesh::{CpuMesh, MeshLod, MAX_MESH_LODS, VERTEX_COLOR_WHITE};
 
 /// Глобальная heightmap: равномерная сетка высот в мировых координатах.
 /// Единицы — метры; система координат сцены (Y вверх).
@@ -50,10 +50,14 @@ impl HeightGrid {
         heights: Vec<f32>,
     ) -> Result<Self, String> {
         if nx < 2 || nz < 2 {
-            return Err(format!("terrain: сетка высот {nx}×{nz} — минимум 2×2 сэмпла"));
+            return Err(format!(
+                "terrain: сетка высот {nx}×{nz} — минимум 2×2 сэмпла"
+            ));
         }
         if !step.is_finite() || step <= 0.0 {
-            return Err(format!("terrain: шаг сетки {step} — должен быть положительным"));
+            return Err(format!(
+                "terrain: шаг сетки {step} — должен быть положительным"
+            ));
         }
         if heights.len() != nx * nz {
             return Err(format!(
@@ -61,7 +65,13 @@ impl HeightGrid {
                 heights.len()
             ));
         }
-        Ok(Self { nx, nz, min, step, heights })
+        Ok(Self {
+            nx,
+            nz,
+            min,
+            step,
+            heights,
+        })
     }
 
     /// Мировые координаты противоположного угла (максимальные x/z).
@@ -92,17 +102,19 @@ impl HeightGrid {
         let h10 = self.heights[z0 * self.nx + x1];
         let h01 = self.heights[z1 * self.nx + x0];
         let h11 = self.heights[z1 * self.nx + x1];
-        h00 * (1.0 - fx) * (1.0 - fz) + h10 * fx * (1.0 - fz) + h01 * (1.0 - fx) * fz
+        h00 * (1.0 - fx) * (1.0 - fz)
+            + h10 * fx * (1.0 - fz)
+            + h01 * (1.0 - fx) * fz
             + h11 * fx * fz
     }
 
     /// Нормаль поверхности в мировой точке: центральные разности по
     /// глобальной сетке — непрерывны между тайлами и между LOD-уровнями.
     pub fn normal(&self, x: f32, z: f32) -> [f32; 3] {
-        let dx = (self.height(x + self.step, z) - self.height(x - self.step, z))
-            / (2.0 * self.step);
-        let dz = (self.height(x, z + self.step) - self.height(x, z - self.step))
-            / (2.0 * self.step);
+        let dx =
+            (self.height(x + self.step, z) - self.height(x - self.step, z)) / (2.0 * self.step);
+        let dz =
+            (self.height(x, z + self.step) - self.height(x, z - self.step)) / (2.0 * self.step);
         let n = [-dx, 1.0, -dz];
         let len = n[0].hypot(n[1]).hypot(n[2]);
         [n[0] / len, n[1] / len, n[2] / len]
@@ -145,14 +157,21 @@ pub fn build_tile(grid: &HeightGrid, desc: &TileDesc) -> Result<TerrainTile, Str
     for level in 1..desc.lod_levels {
         lods.push(build_level(grid, desc, level));
     }
-    Ok(TerrainTile { name: desc.name.clone(), cpu: build_level(grid, desc, 0), lods })
+    Ok(TerrainTile {
+        name: desc.name.clone(),
+        cpu: build_level(grid, desc, 0),
+        lods,
+    })
 }
 
 /// Пишет тайл в `.gem`: LOD0 в шапке, уровни 1..n блоками LODS/LODV/LODI,
 /// TriBvh запекается писателем (GI-прокси и raycast берут его оттуда).
 pub fn write_tile_gem(path: &Path, tile: &TerrainTile) -> Result<(), String> {
-    let lods: Vec<GemLodSource> =
-        tile.lods.iter().map(|cpu| GemLodSource { cpu, surfaces: &[] }).collect();
+    let lods: Vec<GemLodSource> = tile
+        .lods
+        .iter()
+        .map(|cpu| GemLodSource { cpu, surfaces: &[] })
+        .collect();
     gem::write_mesh_full(path, &tile.name, &tile.cpu, &[], &lods, None, None, &[])
 }
 
@@ -174,13 +193,22 @@ fn validate_desc(desc: &TileDesc) -> Result<(), String> {
         ));
     }
     if !desc.size.is_finite() || desc.size <= 0.0 {
-        return Err(format!("terrain: размер тайла {} — положительное число", desc.size));
+        return Err(format!(
+            "terrain: размер тайла {} — положительное число",
+            desc.size
+        ));
     }
     if desc.skirt < 0.0 || !desc.skirt.is_finite() {
-        return Err(format!("terrain: юбка {} — неотрицательное число", desc.skirt));
+        return Err(format!(
+            "terrain: юбка {} — неотрицательное число",
+            desc.skirt
+        ));
     }
     if !desc.uv_scale.is_finite() || desc.uv_scale <= 0.0 {
-        return Err(format!("terrain: uv_scale {} — положительное число", desc.uv_scale));
+        return Err(format!(
+            "terrain: uv_scale {} — положительное число",
+            desc.uv_scale
+        ));
     }
     Ok(())
 }
@@ -231,7 +259,11 @@ fn make_vert(grid: &HeightGrid, desc: &TileDesc, ix: usize, iz: usize, cell: f32
     let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
     t = [t[0] - n[0] * d, t[1] - n[1] * d, t[2] - n[2] * d];
     let len = t[0].hypot(t[1]).hypot(t[2]);
-    let t = if len > 1e-12 { [t[0] / len, t[1] / len, t[2] / len] } else { [1.0, 0.0, 0.0] };
+    let t = if len > 1e-12 {
+        [t[0] / len, t[1] / len, t[2] / len]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
     [
         local_x,
         h,
@@ -377,7 +409,10 @@ mod tests {
             let wb = vert_world_pos(&west, [-16.0, -32.0]);
             assert_eq!(pos_key(ea), pos_key(wb), "стык по X на iz={iz}");
             // Нормали на шве непрерывны (обе из глобальной сетки).
-            assert_eq!(pos_key([east[3], east[4], east[5]]), pos_key([west[3], west[4], west[5]]));
+            assert_eq!(
+                pos_key([east[3], east[4], east[5]]),
+                pos_key([west[3], west[4], west[5]])
+            );
         }
         // Северный край A == южный край C.
         for ix in 0..17 {
@@ -401,16 +436,23 @@ mod tests {
             for ix in 0..17 {
                 let v = level.vertices[iz * 17 + ix];
                 let base = tile.cpu.vertices[(iz * 2) * 33 + ix * 2];
-                assert_eq!(pos_key([v[0], v[1], v[2]]), pos_key([base[0], base[1], base[2]]));
+                assert_eq!(
+                    pos_key([v[0], v[1], v[2]]),
+                    pos_key([base[0], base[1], base[2]])
+                );
             }
         }
         // Край уровня 2 (res 9) — подмножество края LOD0 (res 33).
         let coarse = &tile.lods[1];
         assert_eq!(coarse.vertices.len(), 9 * 9);
-        let coarse_edge: std::collections::HashSet<_> =
-            boundary_positions(coarse, 9).into_iter().map(pos_key).collect();
-        let fine_edge: std::collections::HashSet<_> =
-            boundary_positions(&tile.cpu, 33).into_iter().map(pos_key).collect();
+        let coarse_edge: std::collections::HashSet<_> = boundary_positions(coarse, 9)
+            .into_iter()
+            .map(pos_key)
+            .collect();
+        let fine_edge: std::collections::HashSet<_> = boundary_positions(&tile.cpu, 33)
+            .into_iter()
+            .map(pos_key)
+            .collect();
         assert!(coarse_edge.is_subset(&fine_edge));
     }
 
@@ -430,7 +472,10 @@ mod tests {
                 .iter()
                 .find(|v| (v[0] - s[0]).abs() < 1e-6 && (v[2] - s[2]).abs() < 1e-6)
                 .unwrap();
-            assert!((top[1] - s[1] - depth).abs() < 1e-4, "юбка на depth ниже кромки");
+            assert!(
+                (top[1] - s[1] - depth).abs() < 1e-4,
+                "юбка на depth ниже кромки"
+            );
         }
         // Геометрические нормали юбочных треугольников направлены вниз/наружу.
         for tri in tile.cpu.indices.chunks_exact(3) {
@@ -457,7 +502,11 @@ mod tests {
             &tile.name,
             &tile.cpu,
             &[],
-            &tile.lods.iter().map(|cpu| GemLodSource { cpu, surfaces: &[] }).collect::<Vec<_>>(),
+            &tile
+                .lods
+                .iter()
+                .map(|cpu| GemLodSource { cpu, surfaces: &[] })
+                .collect::<Vec<_>>(),
             None,
             None,
             &[],
@@ -470,18 +519,32 @@ mod tests {
         // Позиции вершин прошли без потерь (нормали октэдр SNORM16 — ~1e-3).
         for (a, b) in read.cpu.vertices.iter().zip(&tile.cpu.vertices) {
             for k in 0..3 {
-                assert!((a[k] - b[k]).abs() < 1e-4, "позиция вершины {k}: {} vs {}", a[k], b[k]);
+                assert!(
+                    (a[k] - b[k]).abs() < 1e-4,
+                    "позиция вершины {k}: {} vs {}",
+                    a[k],
+                    b[k]
+                );
             }
         }
         // AABB (из вершин — у GemMesh поля нет) покрывает высоты сетки.
-        let max_h = grid.heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let max_h = grid
+            .heights
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
         let max_y = read
             .cpu
             .vertices
             .iter()
             .map(|v| v[1])
             .fold(f32::NEG_INFINITY, f32::max);
-        let min_y = read.cpu.vertices.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min);
+        let min_y = read
+            .cpu
+            .vertices
+            .iter()
+            .map(|v| v[1])
+            .fold(f32::INFINITY, f32::min);
         assert!(max_y <= max_h + 1e-3);
         assert!(min_y < 0.0);
     }

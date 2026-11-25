@@ -166,19 +166,10 @@ mod tests {
         let dims = [16, 6, 16];
         let spacing = [1.0, 1.0, 1.0];
         assert_eq!(edge_distance_m([0.0, 0.0, 0.0], dims, spacing), 0.0);
-        assert_eq!(
-            edge_distance_m([15.0, 5.0, 15.0], dims, spacing),
-            0.0
-        );
-        assert_eq!(
-            edge_distance_m([7.5, 2.5, 7.5], dims, spacing),
-            2.5
-        );
+        assert_eq!(edge_distance_m([15.0, 5.0, 15.0], dims, spacing), 0.0);
+        assert_eq!(edge_distance_m([7.5, 2.5, 7.5], dims, spacing), 2.5);
         // Шаг 2 м по x: расстояния до граней считаются в метрах.
         let spacing2 = [2.0, 1.0, 1.0];
-        assert_eq!(
-            edge_distance_m([0.0, 2.5, 7.5], dims, spacing2),
-            0.0
-        );
+        assert_eq!(edge_distance_m([0.0, 2.5, 7.5], dims, spacing2), 0.0);
     }
 }

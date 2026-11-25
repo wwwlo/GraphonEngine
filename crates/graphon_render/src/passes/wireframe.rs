@@ -137,11 +137,7 @@ pub fn run(ctx: &mut FrameContext) {
                 }
             }
             pass.set_index_buffer(gpu.edge_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_bind_group(
-                1,
-                geometry,
-                &[ctx.resources.forward_geometry_offset(m, 0)],
-            );
+            pass.set_bind_group(1, geometry, &[ctx.resources.forward_geometry_offset(m, 0)]);
             pass.draw_indexed_indirect(
                 ctx.resources.cull_buffer(),
                 ctx.resources

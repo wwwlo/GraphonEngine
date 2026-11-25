@@ -1,7 +1,6 @@
 //! Ядро разбора блоков: BlockParse, PortVal, Matched, parse-helpers, shader_graph_layout (этап R4: механический вынос из shader_graph_import.rs без изменения логики).
 use super::*;
 
-
 /// Значение входного порта ноды.
 #[derive(Clone, Debug)]
 pub(crate) enum PortVal {
@@ -181,7 +180,12 @@ impl BlockParse {
     /// Привязка слота: совпадение с дефолтом порта → Free, ссылка → ребро,
     /// литерал → константа (сплат-обёртка снимается рекурсивно), прочее
     /// выражение → переопределение дефолта пина.
-    pub(crate) fn bind_slot(&self, r: &Rhs, default: &str, is_bool: bool) -> Result<PortVal, SgImportError> {
+    pub(crate) fn bind_slot(
+        &self,
+        r: &Rhs,
+        default: &str,
+        is_bool: bool,
+    ) -> Result<PortVal, SgImportError> {
         // Нормализация без пробелов и скобок: дефолты вида
         // «sg_albedo * object.params.z» приходят деревом с лишними скобками.
         let norm = |s: &str| s.replace(' ', "").replace('(', "").replace(')', "");
@@ -307,7 +311,11 @@ impl BlockParse {
 
     /// Разбор блока: комментарий с именем, let'ы нод, блоки Loop, финальные
     /// let'ы (по именам шаблона). Возвращает имя графа из комментария.
-    pub(crate) fn parse_block(&mut self, kind: SgKind, block: &str) -> Result<String, SgImportError> {
+    pub(crate) fn parse_block(
+        &mut self,
+        kind: SgKind,
+        block: &str,
+    ) -> Result<String, SgImportError> {
         let lines: Vec<&str> = block.lines().collect();
         let mut i = 0;
         let mut name = "импорт".to_string();
@@ -385,7 +393,11 @@ impl BlockParse {
     /// разделяемые ноды приходят в обоих блоках), блоки Loop и финальные
     /// apply-операторы `vs_pos = vs_pos + …` по порядку пинов VertexOutput.
     /// Шапка/сайдкар сняты вызывающим.
-    pub(crate) fn parse_vertex_block(&mut self, block: &str, kind: SgKind) -> Result<(), SgImportError> {
+    pub(crate) fn parse_vertex_block(
+        &mut self,
+        block: &str,
+        kind: SgKind,
+    ) -> Result<(), SgImportError> {
         // Surface пишет три локала (vs_pos/vs_nrm/vs_tan), glass (SG52) —
         // два: у VsIn стекла нет tangent, кодоген не эмитит третий финал.
         let vars: &[&str] = if kind == SgKind::Glass {
@@ -975,16 +987,20 @@ impl BlockParse {
                 .collect(),
             edges,
             subgraphs: Vec::new(),
-        render_state: crate::shader_graph::SgRenderState::default(),
-        probe: None,
-            };
+            render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
+        };
         layout(&mut g);
         Ok(g)
     }
 
     /// Блок цикла (SG12; каналы/prev/cont — SG25). Возвращает индекс строки
     /// ПОСЛЕ закрывающих let'ов.
-    pub(crate) fn parse_loop(&mut self, lines: &[&str], start: usize) -> Result<usize, SgImportError> {
+    pub(crate) fn parse_loop(
+        &mut self,
+        lines: &[&str],
+        start: usize,
+    ) -> Result<usize, SgImportError> {
         // var sg{id}_acc = INIT; (N=1) — либо серия var sg{id}_acc{k} = INIT;
         // (SG25: k = 0..N-1), за которой следует for-строка.
         let t = lines[start].trim_start();
@@ -1412,14 +1428,14 @@ impl BlockParse {
                     default: SgParamValue::Scalar(0.0),
                     is_static: false,
                     range: None,
-                exposed: true,
+                    exposed: true,
                     options: None,
                     desc: None,
                     sampler: None,
 
                     count: None,
                     array_defaults: Vec::new(),
-                    });
+                });
                 row += 1;
             }
             let name = format!("p{s:02}");
@@ -1430,13 +1446,13 @@ impl BlockParse {
                 default: default.clone(),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: self.param_samplers.get(&s).copied(),
 
                 array_defaults: Vec::new(),
-                });
+            });
             row = s + usize::from(count.unwrap_or(1));
         }
         let mut g = ShaderGraph {
@@ -1465,9 +1481,9 @@ impl BlockParse {
                 .collect(),
             edges,
             subgraphs: Vec::new(),
-        render_state: crate::shader_graph::SgRenderState::default(),
-        probe: None,
-            };
+            render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
+        };
         // Имя графа — восстанавливается снаружи (из комментария блока).
         layout(&mut g);
         g.canonicalize();
@@ -1646,7 +1662,6 @@ pub(crate) fn dom_of(im: &BlockParse, ops: &[&Rhs]) -> Ty {
 
 // ─── Узнавание вида выражения ────────────────────────────────────────────
 
-
 // ─── Авто-раскладка ──────────────────────────────────────────────────────
 
 /// Слои по длиннейшему пути от источников: x = глубина, y = порядок в слое.
@@ -1709,4 +1724,3 @@ pub(crate) fn layout(g: &mut ShaderGraph) {
         }
     }
 }
-

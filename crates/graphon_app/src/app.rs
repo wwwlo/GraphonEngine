@@ -182,17 +182,17 @@ pub fn resolve_data_root(exe_dir: &std::path::Path) -> Option<std::path::PathBuf
 /// (include_bytes) — окну не нужен файл на диске; тот же файл линкует
 /// winres в ресурсы exe (build.rs). Генератор дефолта — bin/icon_gen.rs,
 /// автор может подложить свой .ico тем же путём.
-const WINDOW_ICON_ICO: &[u8] =
-    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/player_icon.ico"));
+const WINDOW_ICON_ICO: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/player_icon.ico"
+));
 
 /// Иконка окна (декод .ico → RGBA один раз за процесс; None — битый файл,
 /// окно живёт с системной). Применяется к атрибутам окна редактора и плеера.
 fn window_icon() -> Option<winit::window::Icon> {
     static ICON: std::sync::OnceLock<Option<winit::window::Icon>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| {
-        let img = image::load_from_memory(WINDOW_ICON_ICO)
-            .ok()?
-            .to_rgba8();
+        let img = image::load_from_memory(WINDOW_ICON_ICO).ok()?.to_rgba8();
         let (w, h) = (img.width(), img.height());
         winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
     })
@@ -466,9 +466,7 @@ impl App {
             // Вотчер ассетов — редактору (горячий реимпорт). В билде
             // исходников нет и править нечего — плеер обходится без него.
             watcher: if mode == Mode::Editor {
-                crate::watcher::Watcher::spawn(std::path::Path::new(
-                    crate::asset_ids::ASSETS_ROOT,
-                ))
+                crate::watcher::Watcher::spawn(std::path::Path::new(crate::asset_ids::ASSETS_ROOT))
             } else {
                 None
             },
@@ -518,7 +516,10 @@ impl App {
     fn title_string(&self, dirty: bool) -> String {
         let scene = std::path::Path::new(&self.world.scene_path)
             .file_stem()
-            .map_or_else(|| "нет сцены".to_string(), |s| s.to_string_lossy().into_owned());
+            .map_or_else(
+                || "нет сцены".to_string(),
+                |s| s.to_string_lossy().into_owned(),
+            );
         if self.mode == Mode::Player {
             let name = if self.world.project.name.is_empty() {
                 "Graphon"
@@ -605,11 +606,10 @@ impl App {
             self.saved_window_size,
         );
         self.window_mode = actual;
-        self.topmost_applied =
-            matches!(
-                actual,
-                crate::window_mode::WindowMode::Fullscreen | crate::window_mode::WindowMode::Exclusive
-            );
+        self.topmost_applied = matches!(
+            actual,
+            crate::window_mode::WindowMode::Fullscreen | crate::window_mode::WindowMode::Exclusive
+        );
         if sel.is_some() {
             match self.mode {
                 Mode::Editor => {
@@ -789,12 +789,8 @@ impl App {
                                 self.input.manager.set_pad_axis(a, v);
                             }
                         }
-                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickX, v, _) => {
-                            stick.0 = v
-                        }
-                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickY, v, _) => {
-                            stick.1 = v
-                        }
+                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickX, v, _) => stick.0 = v,
+                        gilrs::EventType::AxisChanged(gilrs::Axis::LeftStickY, v, _) => stick.1 = v,
                         gilrs::EventType::AxisChanged(a, v, _) => {
                             self.input.manager.set_pad_axis(a, v);
                         }
@@ -924,11 +920,7 @@ impl App {
                     crate::watcher::AssetEvent::Changed(rel) => {
                         // SG11a: превью график-шара протухает при внешней
                         // правке .gsg (uid тот же — снимаем кэш до реимпорта).
-                        // SG17b: .gsm — по своему uid (material_instance_uid_of).
-                        let sg_uid = self
-                            .world
-                            .shader_uid_of(&rel)
-                            .or_else(|| self.world.material_instance_uid_of(&rel));
+                        let sg_uid = self.world.shader_uid_of(&rel);
                         // Собственное удаление из браузера шлёт Changed по
                         // уже отсутствующему файлу — реимпортировать нечего
                         // (иначе мусорный warn «файла нет на диске» на каждое
@@ -982,7 +974,13 @@ impl App {
                 let scene = self.world.scene_path.clone();
                 editor.session.bookmark_slots =
                     crate::ribbon::bookmark_labels(self.settings.scene_bookmarks.get(&scene));
-                let frame = editor.build(window, &mut self.world, dt, self.grab != Grab::None, &mut self.input);
+                let frame = editor.build(
+                    window,
+                    &mut self.world,
+                    dt,
+                    self.grab != Grab::None,
+                    &mut self.input,
+                );
                 pending_bookmark_jump = editor.session.pending_bookmark_jump.take();
                 Some(frame)
             }
@@ -1001,7 +999,11 @@ impl App {
         // Vsync/глубина цвета/лимит FPS — свойство свопчейна рендер-потока:
         // летит отдельным Job при расхождении с отправленным (не в снапшоте
         // кадра). Первый кадр отправляет стартовые значения из настроек.
-        let output = (self.world.vsync, self.world.output_depth, self.world.max_fps);
+        let output = (
+            self.world.vsync,
+            self.world.output_depth,
+            self.world.max_fps,
+        );
         if self.sent_render_settings != Some(output) {
             if let Some(render) = &self.render {
                 render.send(Job::RenderSettings {
@@ -1017,10 +1019,7 @@ impl App {
         // (правит секция «Окно» окна «Настройки»), у плеера — self.window_mode
         // (Alt+Enter). Расхождение — применяем к живому окну (рельс и для
         // UI, и для хоткея: единая точка исполнения миграций режима).
-        let session_mode = self
-            .editor
-            .as_ref()
-            .map(|e| e.session.window_prefs.mode);
+        let session_mode = self.editor.as_ref().map(|e| e.session.window_prefs.mode);
         if let Some(m) = session_mode {
             if m != self.window_mode {
                 self.set_window_mode(m);
@@ -1195,7 +1194,8 @@ impl App {
                 Self::capture_cursor(&window, self);
             }
         }
-        let cursor_active = (self.editor.is_none() || self.world.playing) && self.grab == Grab::None;
+        let cursor_active =
+            (self.editor.is_none() || self.world.playing) && self.grab == Grab::None;
         self.cursor.apply(&window, cursor_active);
     }
 
@@ -1499,8 +1499,8 @@ impl ApplicationHandler for App {
                     }
                     None => {
                         log::warn!("эксклюзивный режим: видеорежим {sel:?} не найден — borderless");
-                        attrs =
-                            attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                        attrs = attrs
+                            .with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
                         self.window_mode = crate::window_mode::WindowMode::Fullscreen;
                     }
                 }
@@ -1523,7 +1523,8 @@ impl ApplicationHandler for App {
         if self.mode == Mode::Player
             && matches!(
                 self.window_mode,
-                crate::window_mode::WindowMode::Windowed | crate::window_mode::WindowMode::Borderless
+                crate::window_mode::WindowMode::Windowed
+                    | crate::window_mode::WindowMode::Borderless
             )
         {
             attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(
@@ -1616,7 +1617,9 @@ impl ApplicationHandler for App {
             if self.mode == Mode::Editor {
                 for additive in self.settings.additive_scenes.clone() {
                     if std::path::Path::new(&additive).is_file() {
-                        editor.session.load_scene_additive(&mut self.world, &additive);
+                        editor
+                            .session
+                            .load_scene_additive(&mut self.world, &additive);
                     } else {
                         log::warn!("сцена набора не найдена: {additive}");
                     }
@@ -1671,9 +1674,7 @@ impl ApplicationHandler for App {
         // Смоук-хук сборки (Б4): GRAPHON_BUILD_NOW=1 — собрать игру сразу
         // после старта редактора (проверка пайплайна без кликов по ленте;
         // проект/сцены — обычные GRAPHON_PROJECT/GRAPHON_SCENE).
-        if self.mode == Mode::Editor
-            && std::env::var("GRAPHON_BUILD_NOW").as_deref() == Ok("1")
-        {
+        if self.mode == Mode::Editor && std::env::var("GRAPHON_BUILD_NOW").as_deref() == Ok("1") {
             if let Some(editor) = &mut self.editor {
                 crate::build::job::start(&mut editor.session, &mut self.world, false);
             }
@@ -1717,7 +1718,10 @@ impl ApplicationHandler for App {
             let h = self.world.project.cursor_hotspot;
             self.cursor.request(Some(crate::cursor::CursorSpec {
                 path: self.world.project.cursor.clone(),
-                hotspot: (h[0].clamp(0, u16::MAX as i32) as u16, h[1].clamp(0, u16::MAX as i32) as u16),
+                hotspot: (
+                    h[0].clamp(0, u16::MAX as i32) as u16,
+                    h[1].clamp(0, u16::MAX as i32) as u16,
+                ),
             }));
             self.cursor.ensure(event_loop);
         }
@@ -1826,6 +1830,18 @@ impl ApplicationHandler for App {
                         editor.session.pending_guard = Some(PendingGuard {
                             action: GuardAction::Quit,
                         });
+                    }
+                    return;
+                }
+                // `.gui` живёт отдельно от Play-снимка мира: страж нужен и в Play.
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.session.any_ui_dirty())
+                {
+                    if let Some(editor) = &mut self.editor {
+                        editor.session.ui_close_pending =
+                            Some(crate::editor::UiCloseAction::Quit);
                     }
                     return;
                 }
@@ -2317,6 +2333,18 @@ impl ApplicationHandler for App {
                                 .ctx
                                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
                         }
+                    } else if self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| e.session.any_ui_dirty())
+                    {
+                        if let Some(editor) = &mut self.editor {
+                            editor.session.ui_close_pending =
+                                Some(crate::editor::UiCloseAction::Quit);
+                            editor
+                                .ctx
+                                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        }
                     } else {
                         self.sync_settings();
                         self.render = None; // Drop отправит Exit и дождётся потока
@@ -2374,7 +2402,10 @@ pub fn load_start_scene(world: &mut World) {
         return;
     };
     let Some(path) = crate::project::resolve_scene_path(&r, &world.assets) else {
-        log::warn!("плеер: стартовая сцена — пустая ссылка, сцена по умолчанию ({})", world.scene_path);
+        log::warn!(
+            "плеер: стартовая сцена — пустая ссылка, сцена по умолчанию ({})",
+            world.scene_path
+        );
         return;
     };
     let file = crate::project::scene_file_path(&path);
@@ -2428,10 +2459,8 @@ mod tests {
         let cfg: PlayerCfg = serde_yaml_ng::from_str("fullscreen: true\nvsync: true\n").unwrap();
         assert!(!cfg.autosave_on_exit);
         assert!(!cfg.continue_last_save);
-        let cfg: PlayerCfg = serde_yaml_ng::from_str(
-            "autosave_on_exit: true\ncontinue_last_save: true\n",
-        )
-        .unwrap();
+        let cfg: PlayerCfg =
+            serde_yaml_ng::from_str("autosave_on_exit: true\ncontinue_last_save: true\n").unwrap();
         assert!(cfg.autosave_on_exit);
         assert!(cfg.continue_last_save);
     }
@@ -2604,21 +2633,33 @@ mod pad_nav {
 /// Вибрация геймпада: ff-эффект gilrs (сильный = низкочастотный мотор,
 /// слабый = высокочастотный) длительностью seconds на падах ids. Пады без
 /// ff уже отфильтрованы вызывающим. Ошибки устройства — тихий no-op.
-fn fire_pad_rumble(g: &mut gilrs::Gilrs, ids: &[gilrs::GamepadId], req: crate::world::PadRumbleRequest) {
+fn fire_pad_rumble(
+    g: &mut gilrs::Gilrs,
+    ids: &[gilrs::GamepadId],
+    req: crate::world::PadRumbleRequest,
+) {
     use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
     if ids.is_empty() || req.seconds <= 0.0 {
         return;
     }
     let play_for = Ticks::from_ms((req.seconds * 1000.0).round().max(1.0) as u32);
-    let scheduling = Replay { after: Ticks::from_ms(0), play_for, with_delay: Ticks::from_ms(0) };
+    let scheduling = Replay {
+        after: Ticks::from_ms(0),
+        play_for,
+        with_delay: Ticks::from_ms(0),
+    };
     let effect = EffectBuilder::new()
         .add_effect(BaseEffect {
-            kind: BaseEffectType::Strong { magnitude: rumble_magnitude(req.strong) },
+            kind: BaseEffectType::Strong {
+                magnitude: rumble_magnitude(req.strong),
+            },
             scheduling,
             envelope: Default::default(),
         })
         .add_effect(BaseEffect {
-            kind: BaseEffectType::Weak { magnitude: rumble_magnitude(req.weak) },
+            kind: BaseEffectType::Weak {
+                magnitude: rumble_magnitude(req.weak),
+            },
             scheduling,
             envelope: Default::default(),
         })
@@ -2644,7 +2685,7 @@ fn ui_nav_key(physical: &PhysicalKey, shift: bool) -> Option<graphon_ui::UiNavKe
     let PhysicalKey::Code(code) = physical else {
         return None;
     };
-        Some(match code {
+    Some(match code {
         KeyCode::Tab => {
             if shift {
                 graphon_ui::UiNavKey::BackTab
@@ -2680,7 +2721,10 @@ mod pad_nav_tests {
         assert_eq!(pad_button_nav(gilrs::Button::DPadUp), Some(K::ArrowUp));
         assert_eq!(pad_button_nav(gilrs::Button::DPadDown), Some(K::ArrowDown));
         assert_eq!(pad_button_nav(gilrs::Button::DPadLeft), Some(K::ArrowLeft));
-        assert_eq!(pad_button_nav(gilrs::Button::DPadRight), Some(K::ArrowRight));
+        assert_eq!(
+            pad_button_nav(gilrs::Button::DPadRight),
+            Some(K::ArrowRight)
+        );
         assert_eq!(pad_button_nav(gilrs::Button::South), Some(K::Enter));
         assert_eq!(pad_button_nav(gilrs::Button::East), None);
         assert_eq!(pad_button_nav(gilrs::Button::Start), None);
@@ -2696,19 +2740,35 @@ mod pad_nav_tests {
         assert_eq!(s.feed(0.0, 0.0, t0), None, "центр — тишина");
         assert_eq!(s.feed(0.4, 0.0, t0), None, "ниже порога — тишина");
         assert_eq!(s.feed(0.6, 0.0, t0), Some(K::ArrowRight));
-        assert_eq!(s.feed(0.6, -0.9, t0), Some(K::ArrowUp), "смена направления — сразу");
+        assert_eq!(
+            s.feed(0.6, -0.9, t0),
+            Some(K::ArrowUp),
+            "смена направления — сразу"
+        );
         // Удержание: до задержки повтора — тишина.
-        assert_eq!(s.feed(0.6, -0.9, t0 + std::time::Duration::from_millis(100)), None);
+        assert_eq!(
+            s.feed(0.6, -0.9, t0 + std::time::Duration::from_millis(100)),
+            None
+        );
         // После задержки — повтор, далее по периоду.
         let t1 = t0 + std::time::Duration::from_millis(420);
         assert_eq!(s.feed(0.6, -0.9, t1), Some(K::ArrowUp));
-        assert_eq!(s.feed(0.6, -0.9, t1 + std::time::Duration::from_millis(60)), None);
+        assert_eq!(
+            s.feed(0.6, -0.9, t1 + std::time::Duration::from_millis(60)),
+            None
+        );
         assert_eq!(
             s.feed(0.6, -0.9, t1 + std::time::Duration::from_millis(130)),
             Some(K::ArrowUp)
         );
         // Провал в мёртвую зону сбрасывает удержание.
-        assert_eq!(s.feed(0.0, 0.0, t1 + std::time::Duration::from_millis(200)), None);
-        assert_eq!(s.feed(0.0, 0.8, t1 + std::time::Duration::from_millis(210)), Some(K::ArrowDown));
+        assert_eq!(
+            s.feed(0.0, 0.0, t1 + std::time::Duration::from_millis(200)),
+            None
+        );
+        assert_eq!(
+            s.feed(0.0, 0.8, t1 + std::time::Duration::from_millis(210)),
+            Some(K::ArrowDown)
+        );
     }
 }

@@ -99,12 +99,6 @@ pub(crate) enum Command {
         before: String,
         after: String,
     },
-    /// Правка материала-инстанса (SG17c): снапшоты YAML-текста .gsm.
-    MaterialInstance {
-        rel: String,
-        before: String,
-        after: String,
-    },
     /// Правка материала-ассета (43): снапшоты YAML-текста .gmat.
     MaterialAsset {
         rel: String,
@@ -124,6 +118,8 @@ pub(crate) enum Command {
         rel: String,
         before: String,
         after: String,
+        /// 0 — дискретная правка; одинаковый ненулевой ID — один жест/поле.
+        group: u64,
     },
     /// Спавн эмиттера (этап 11d): undo — удалить по индексу, redo — вернуть.
     EmitterAdd { idx: usize, emitter: AudioEmitter },
@@ -386,7 +382,6 @@ fn cmd_touches_scene(cmd: &Command) -> bool {
     match cmd {
         Command::ShaderGraph { .. }
         | Command::BehaviorGraph { .. }
-        | Command::MaterialInstance { .. }
         | Command::MaterialAsset { .. }
         | Command::PaintStroke { .. }
         | Command::AnimClip { .. }
@@ -684,7 +679,6 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
         Command::ShaderGraph { .. }
             | Command::BehaviorGraph { .. }
             | Command::UiDocument { .. }
-            | Command::MaterialInstance { .. }
             | Command::MaterialAsset { .. }
     );
     if !is_graph {
@@ -710,6 +704,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref rel,
                 ref before,
                 ref after,
+                ..
             } => {
                 // Активный документ сцены или канвас сущности (объект/
                 // пустышка/камера) — пересборка рантайма из текста; чужой
@@ -720,13 +715,6 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 if known {
                     world.apply_ui_source_str(rel, if undo { before } else { after })?;
                 }
-            }
-            Command::MaterialInstance {
-                ref rel,
-                ref before,
-                ref after,
-            } => {
-                world.store_material_instance(rel, if undo { before } else { after })?;
             }
             Command::MaterialAsset {
                 ref rel,
@@ -1944,11 +1932,19 @@ impl EditorSession {
         );
     }
 
-    /// Правка игрового UI с merge подряд идущих правок одного .gui
-    /// (Этап 2): драг оффсетов/полей сливается в одну команду.
-    pub(crate) fn push_ui_document(&mut self, rel: String, before: String, after: String) {
+    /// Правка игрового UI: merge только внутри одного жеста/поля (`group`).
+    pub(crate) fn push_ui_document(
+        &mut self,
+        rel: String,
+        before: String,
+        after: String,
+        group: u64,
+    ) {
         self.merge_push(
-            |c| matches!(c, Command::UiDocument { rel: last_rel, .. } if *last_rel == rel),
+            |c| {
+                group != 0
+                    && matches!(c, Command::UiDocument { rel: last_rel, group: last_group, .. } if *last_rel == rel && *last_group == group)
+            },
             |c| {
                 if let Command::UiDocument {
                     after: last_after, ..
@@ -1961,33 +1957,13 @@ impl EditorSession {
                 rel: rel.clone(),
                 before: before.clone(),
                 after: after.clone(),
-            },
-        );
-    }
-
-    /// Правка материала-инстанса с merge подряд идущих правок одного .gsm
-    /// (SG17c): ползунки оверрайдов сливаются в одну команду.
-    pub(crate) fn push_material_instance(&mut self, rel: String, before: String, after: String) {
-        self.merge_push(
-            |c| matches!(c, Command::MaterialInstance { rel: last_rel, .. } if *last_rel == rel),
-            |c| {
-                if let Command::MaterialInstance {
-                    after: last_after, ..
-                } = c
-                {
-                    *last_after = after.clone();
-                }
-            },
-            || Command::MaterialInstance {
-                rel: rel.clone(),
-                before: before.clone(),
-                after: after.clone(),
+                group,
             },
         );
     }
 
     /// Правка материала-ассета (43): непрерывные правки .gmat схлопываются
-    /// в один шаг — как у .gsm.
+    /// в один шаг.
     pub(crate) fn push_material_asset(&mut self, rel: String, before: String, after: String) {
         self.merge_push(
             |c| matches!(c, Command::MaterialAsset { rel: last_rel, .. } if *last_rel == rel),
@@ -2635,16 +2611,29 @@ impl EditorSession {
         }
     }
 
+    /// Save As / первое сохранение нового документа: история следует за
+    /// identity файла, иначе команды старого rel становятся no-op.
+    pub(crate) fn remap_ui_document_rel(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        for command in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if let Command::UiDocument { rel, .. } = command {
+                if rel == old {
+                    *rel = new.to_string();
+                }
+            }
+        }
+    }
+
     /// Вкладка дизайнера UI по rel (активная или в стэше): пересбор
     /// рантайма из текста undo/redo-команды. Открытого документа нет —
     /// мир уже обновлён apply_command, здесь нечего делать.
     fn refresh_ui_doc_panel(&mut self, rel: &str, text: &str) {
         if self.ui_panel.loaded.as_deref() == Some(rel) {
             self.ui_panel.reload_from_text(text);
-            self.ui_panel.dirty = true;
         } else if let Some(st) = self.ui_stash.get_mut(rel) {
             st.reload_from_text(text);
-            st.dirty = true;
         }
     }
 }
@@ -2702,7 +2691,6 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         MaterialAssign { .. } => "Материал-ассет объекту".into(),
         BehaviorAssign { .. } => "Скрипт сущности".into(),
         ShaderGraph { .. } => "Правка шейдер-графа".into(),
-        MaterialInstance { .. } => "Правка материала .gsm".into(),
         MaterialAsset { .. } => "Правка материала .gmat".into(),
         BehaviorGraph { .. } => "Правка визуального скрипта".into(),
         UiDocument { .. } => "Правка интерфейса".into(),

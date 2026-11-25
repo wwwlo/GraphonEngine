@@ -26,10 +26,7 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         && (panel_kind == SgKind::Surface || !k.surface_only())
         && (panel_kind == SgKind::Glass || !k.glass_only())
         && !(panel_kind == SgKind::Glass
-            && matches!(
-                k,
-                SgNodeKind::VertexTangent | SgNodeKind::VertexColor
-            ))
+            && matches!(k, SgNodeKind::VertexTangent | SgNodeKind::VertexColor))
 }
 
 /// Снапшот пинов кастомных параметров (42a/42b): имена/типы layout'а
@@ -176,7 +173,10 @@ pub(crate) fn spawnable_categories(
     } else {
         let mut by_cat: std::collections::BTreeMap<String, Vec<SgNodeKind>> = Default::default();
         for f in fns {
-            by_cat.entry(fn_category(&f.path)).or_default().push(f.call_kind());
+            by_cat
+                .entry(fn_category(&f.path))
+                .or_default()
+                .push(f.call_kind());
         }
         cats.extend(by_cat);
     }
@@ -252,11 +252,6 @@ pub fn palette_ui(
     settings: &mut crate::editor_settings::EditorSettings,
     changed: &mut bool,
 ) {
-    // Граф инстанса (SG17c) — только чтение: правки в его собственном окне.
-    if panel.instance_loaded.is_some() {
-        ui.weak("инстанс — только чтение");
-        return;
-    }
     ui.add_sized(
         [ui.available_width(), 18.0],
         egui::TextEdit::singleline(&mut panel.palette_search).hint_text("поиск…"),
@@ -557,13 +552,11 @@ mod tests {
             .is_none(),
             "имя функции уже в title"
         );
-        assert!(
-            SgNodeKind::NamedConst {
-                name: "c".into(),
-                ty: shader_graph::SgParamType::Scalar,
-            }
-            .description()
-            .is_none()
-        );
+        assert!(SgNodeKind::NamedConst {
+            name: "c".into(),
+            ty: shader_graph::SgParamType::Scalar,
+        }
+        .description()
+        .is_none());
     }
 }

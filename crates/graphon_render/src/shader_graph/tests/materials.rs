@@ -32,7 +32,16 @@ fn glass_graph_codegen_validates() {
     assert!(src.contains("let sg_glass_color = sg1_0;"));
     // UV доступен и стеклу (этап SG3 добавил uv в VsIn).
     let mut g2 = g.clone();
-    g2.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }));
+    g2.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::SampleTexture {
+            mip: Default::default(),
+            ty: Default::default(),
+            space: Default::default(),
+        },
+    ));
     g2.edges = vec![e(3, 0, 2, 0)];
     validate_wgsl(&fragment_source(GLASS_WGSL, Some(&g2)).unwrap()).unwrap();
 }
@@ -253,10 +262,7 @@ fn screen_probe_roughness_emits_mip_lod() {
     // сходится множеством строк (LOD-форма круглым путём не теряется).
     let export_src = fragment_source_export(GLASS_WGSL, &g, &super::super::NoFnSource).unwrap();
     let back = crate::shader_graph_import::wgsl_to_graph(&export_src).unwrap();
-    assert!(back
-        .edges
-        .iter()
-        .any(|x| x.to_node == 2 && x.to_port == 2));
+    assert!(back.edges.iter().any(|x| x.to_node == 2 && x.to_port == 2));
     let regenerated = fragment_source_export(GLASS_WGSL, &back, &super::super::NoFnSource).unwrap();
     let mut a: Vec<String> = fragment_source_export(GLASS_WGSL, &g, &super::super::NoFnSource)
         .unwrap()
@@ -322,9 +328,9 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("let sg76_0 = sg60_0.xy;"));
     assert!(src.contains("let sg77_0 = (sg76_0 * vec2f(sg80_0));"));
     assert!(src.contains("let sg78_0 = (sg75_0 + sg77_0);"));
-    assert!(
-        src.contains("let sg79_0 = textureSampleLevel(scene_color, linear_sampler, sg78_0, 0.0).rgb;")
-    );
+    assert!(src.contains(
+        "let sg79_0 = textureSampleLevel(scene_color, linear_sampler, sg78_0, 0.0).rgb;"
+    ));
     assert!(src.contains("let sg82_0 = mix(sg69_0, sg79_0, vec3f(sg81_0));"));
     // Planar-отражение (нода 83) в glass-скоупе: декларации на b7/b8
     // (b4 — сэмплер, b5 — страница параметров, b6 — gi_applied), смещение
@@ -333,9 +339,7 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("@group(1) @binding(7) var<uniform> planar_params: PlanarParams;"));
     assert!(src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;"));
     assert!(src.contains("let sg83_p = planar_params.view_proj * vec4f(in.world, 1.0);"));
-    assert!(src.contains(
-        "let sg83_uv = sg83_p.xy / sg83_p.w * vec2f(0.5) + vec2f(0.5) + sg77_0;"
-    ));
+    assert!(src.contains("let sg83_uv = sg83_p.xy / sg83_p.w * vec2f(0.5) + vec2f(0.5) + sg77_0;"));
     assert!(src.contains("let sg83_1 = select(0.0, 1.0, sg83_ok);"));
     assert!(src.contains("let sg84_0 = mix(sg67_0, sg83_0, vec3f(sg83_1));"));
     // Проба не настроена — дефолтные константы шаблона.
@@ -381,5 +385,3 @@ fn fixed_probe_prelude_elision_gate() {
     assert!(contains_ident("refr_uv.x", "refr") == false);
     assert!(contains_ident("(refr)", "refr"));
 }
-
-

@@ -8,14 +8,15 @@ use std::collections::HashMap;
 
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindingResource, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferDescriptor,
-    BufferSize, BufferUsages, ColorTargetState, ColorWrites, CompareFunction, ComputePipeline,
-    ComputePipelineDescriptor, DepthStencilState, Device, Extent3d, Face, FilterMode, FragmentState,
-    MultisampleState, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue,
-    RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderModuleDescriptor,
-    ShaderSource, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-    TextureView, TextureViewDescriptor, TextureViewDimension, VertexAttribute, VertexBufferLayout,
-    VertexFormat, VertexState, VertexStepMode,
+    BindingResource, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
+    BufferBinding, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
+    CompareFunction, ComputePipeline, ComputePipelineDescriptor, DepthStencilState, Device,
+    Extent3d, Face, FilterMode, FragmentState, MultisampleState, PipelineLayoutDescriptor,
+    PrimitiveState, PrimitiveTopology, Queue, RenderPipeline, RenderPipelineDescriptor, Sampler,
+    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, Texture, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
+    VertexStepMode,
 };
 
 use crate::csm::{POINT_FACE_TOTAL, POINT_SHADOW_ATLAS_SIZE};
@@ -32,28 +33,29 @@ mod bgl_specs;
 pub(crate) mod blue_noise;
 use bgl_specs::*;
 
+mod ensure;
+mod frame_init;
+mod frame_types;
+mod getters;
+mod groups;
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
-
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
 mod render_targets;
-mod frame_types;
-mod frame_init;
-mod groups;
-mod ensure;
-mod getters;
 #[cfg(test)]
 mod tests;
 
-pub use layout::*;
-pub(crate) use layout::SG_PARAMS_PAGE_BYTES;
-pub use render_targets::RenderTargets;
-pub use frame_types::{FrameResources, SgFreeLightPass, SgFreeComputePass};
-pub(crate) use frame_types::{DEFAULT_PIPELINE_VARIANT, GraphDraw, SurfaceVariant, WHOLE_MESH_SECTION};
 pub(crate) use frame_types::TessGpuState;
 use frame_types::*;
+pub use frame_types::{FrameResources, SgFreeComputePass, SgFreeLightPass};
+pub(crate) use frame_types::{
+    GraphDraw, SurfaceVariant, DEFAULT_PIPELINE_VARIANT, WHOLE_MESH_SECTION,
+};
+pub(crate) use layout::SG_PARAMS_PAGE_BYTES;
+pub use layout::*;
+pub use render_targets::RenderTargets;
 
 // Начальная ёмкость SH-атласа проб (этап R2: константа переехала из layout.rs вместе с использованием).
 const PROBE_SH_INITIAL: u64 = 4096;
@@ -81,10 +83,7 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "proxy_shading.wgsl",
         include_str!("../../../shaders/proxy_shading.wgsl"),
     ),
-    (
-        "probes.wgsl",
-        include_str!("../../../shaders/probes.wgsl"),
-    ),
+    ("probes.wgsl", include_str!("../../../shaders/probes.wgsl")),
     (
         "shading.wgsl",
         include_str!("../../../shaders/shading.wgsl"),
@@ -268,7 +267,6 @@ fn fog_volume_pair(
     (ta, va, tb, vb, grid)
 }
 
-
 /// Отсечение граней из настроек графа (SG27f); None — без отсечения.
 fn sg_cull_mode(c: crate::shader_graph::SgCull) -> Option<Face> {
     match c {
@@ -379,8 +377,6 @@ fn fnv1a(data: &str) -> u64 {
     crate::hash::fnv1a(data.as_bytes())
 }
 
-
-
 /// Загрузка пользовательской 2D-текстуры из библиотеки (хвост SG24e):
 /// 512² RGBA, формат по источнику (цветная — sRGB с декодом на сэмпле).
 fn upload_user_2d(
@@ -489,5 +485,3 @@ fn upload_user_array(
     });
     (tex, view)
 }
-
-

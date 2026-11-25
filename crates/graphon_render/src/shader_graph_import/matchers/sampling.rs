@@ -161,7 +161,10 @@ pub(crate) fn match_comp(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
 }
 
 /// SampleNormal: normalize(pow(sample.rgb, vec3f(0.4545…)) * 2.0 − vec3f(1.0)).
-pub(crate) fn match_sample_normal(im: &mut BlockParse, arg: &Rhs) -> Result<Option<Matched>, SgImportError> {
+pub(crate) fn match_sample_normal(
+    im: &mut BlockParse,
+    arg: &Rhs,
+) -> Result<Option<Matched>, SgImportError> {
     let Rhs::Bin(op, a, b) = arg else {
         return Ok(None);
     };
@@ -194,7 +197,9 @@ pub(crate) fn match_sample_normal(im: &mut BlockParse, arg: &Rhs) -> Result<Opti
     }
     let uv = im.bind_slot(&ta[2], "in.uv", false)?;
     Ok(Some(Matched {
-        kind: SgNodeKind::SampleNormal { mip: Default::default() },
+        kind: SgNodeKind::SampleNormal {
+            mip: Default::default(),
+        },
         in_ports: vec![uv],
         out_port: 0,
         out_ty: (false, 3),
@@ -234,7 +239,11 @@ pub(crate) fn texture_family(
     // Сэмплер (SG28): имя в коде — пресет хинта / clamp-вариант / общий.
     let (clamp, hint) = sampler_of_name(&args[1].render());
     let kind = if layer.render() == "i32((object.info.w + 0.5))" {
-        SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }
+        SgNodeKind::SampleTexture {
+            mip: Default::default(),
+            ty: Default::default(),
+            space: Default::default(),
+        }
     } else if let Rhs::Call(n, a) = layer {
         // i32(sg_params.data[i].x + 0.5) — текстурный параметр.
         if n == "i32" && a.len() == 1 {
@@ -247,8 +256,7 @@ pub(crate) fn texture_family(
                                 // (assemble ставит его в SgParam.sampler);
                                 // clamp-флаг ноды — из имени сэмплера.
                                 if let Some(h) = hint {
-                                    im.param_samplers
-                                        .insert(param_slot(slot).unwrap_or(0), h);
+                                    im.param_samplers.insert(param_slot(slot).unwrap_or(0), h);
                                 }
                                 let kind = SgNodeKind::ParamTexture {
                                     name: param_name(slot),
@@ -276,7 +284,9 @@ pub(crate) fn texture_family(
     } else if matches!(layer, Rhs::Raw(_)) || matches!(layer, Rhs::Ref(..)) {
         let bound = im.bind_slot(layer, "0", false)?;
         return Ok(Matched {
-            kind: SgNodeKind::SampleTextureLayer { mip: Default::default() },
+            kind: SgNodeKind::SampleTextureLayer {
+                mip: Default::default(),
+            },
             in_ports: vec![uv, bound],
             out_port,
             out_ty: if out_port == 0 {

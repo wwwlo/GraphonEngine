@@ -179,7 +179,11 @@ impl TriBvh {
             return Vec::new();
         }
         let surface = |n: &TriNode| {
-            let e = [n.max[0] - n.min[0], n.max[1] - n.min[1], n.max[2] - n.min[2]];
+            let e = [
+                n.max[0] - n.min[0],
+                n.max[1] - n.min[1],
+                n.max[2] - n.min[2],
+            ];
             2.0 * (e[0] * e[1] + e[1] * e[2] + e[2] * e[0])
         };
         // Выбранные поддеревья (индексы узлов); интерьер разворачивается в
@@ -640,12 +644,10 @@ mod tests {
         }
 
         // Сумма объёмов ≤ объёма корня (коробки не распирают меш).
-        let volume = |b: &([f32; 3], [f32; 3])| {
-            (b.1[0] - b.0[0]) * (b.1[1] - b.0[1]) * (b.1[2] - b.0[2])
-        };
-        let root_v = (root.max[0] - root.min[0])
-            * (root.max[1] - root.min[1])
-            * (root.max[2] - root.min[2]);
+        let volume =
+            |b: &([f32; 3], [f32; 3])| (b.1[0] - b.0[0]) * (b.1[1] - b.0[1]) * (b.1[2] - b.0[2]);
+        let root_v =
+            (root.max[0] - root.min[0]) * (root.max[1] - root.min[1]) * (root.max[2] - root.min[2]);
         let sum: f32 = boxes.iter().map(volume).sum();
         assert!(sum <= root_v + 1e-3, "сумма объёмов {sum} > корня {root_v}");
 

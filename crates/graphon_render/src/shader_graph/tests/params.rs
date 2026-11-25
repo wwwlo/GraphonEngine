@@ -134,14 +134,14 @@ fn sg22e_const_value_is_structural() {
             default: SgParamValue::Scalar(1.0),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            }],
+        }],
         consts: vec![SgConst {
             name: "BOOST".into(),
             value: SgParamValue::Scalar(boost),
@@ -190,14 +190,14 @@ fn structure_key_ignores_param_values() {
             default: SgParamValue::Color(tint),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            }],
+        }],
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: name.into() }),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -231,12 +231,34 @@ fn structure_key_ignores_param_values() {
     );
     // Запечённый слой остаётся структурным (инлайнится в код WGSL).
     let mut d = ShaderGraph::new_surface("слой");
-    d.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }));
+    d.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::BakedTexture {
+            layer: 3,
+            clamp: false,
+            mip: Default::default(),
+            sampler: None,
+            ty: Default::default(),
+            space: Default::default(),
+        },
+    ));
     let mut e5 = d.clone();
     e5.nodes.pop();
-    e5.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }));
+    e5.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::BakedTexture {
+            layer: 5,
+            clamp: false,
+            mip: Default::default(),
+            sampler: None,
+            ty: Default::default(),
+            space: Default::default(),
+        },
+    ));
     assert_ne!(d.structure_key(), e5.structure_key());
 }
 
@@ -436,14 +458,14 @@ fn param_validation_errors() {
         default: SgParamValue::Color([0.0; 4]),
         is_static: false,
         range: None,
-    exposed: true,
+        exposed: true,
         options: None,
         desc: None,
         sampler: None,
-        
+
         count: None,
         array_defaults: Vec::new(),
-        });
+    });
     g2.nodes
         .push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "x".into() }));
     g2.edges.push(e(9, 0, 1, 1));
@@ -459,14 +481,14 @@ fn param_validation_errors() {
             default: SgParamValue::Scalar(0.0),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            });
+        });
     }
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g3)).unwrap_err(),
@@ -488,14 +510,14 @@ fn params_page_layout_and_overrides() {
                 default: SgParamValue::Scalar(1.0),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
             SgParam {
                 name: "alpha".into(),
                 default: SgParamValue::Texture(SgTexture {
@@ -506,24 +528,24 @@ fn params_page_layout_and_overrides() {
                 count: None,
                 array_defaults: Vec::new(),
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                },
+            },
             SgParam {
                 name: "mid".into(),
                 default: SgParamValue::Color([0.1, 0.2, 0.3, 0.4]),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
         ],
         consts: Vec::new(),
         nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
@@ -659,14 +681,14 @@ fn sg22_range_is_not_structural() {
             default: SgParamValue::Scalar(0.5),
             is_static: false,
             range,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            });
+        });
         g.nodes.push(n(
             2,
             0.0,
@@ -875,9 +897,9 @@ fn sg28_sampler_hint_validation() {
             wrap: SgSmpWrap::Clamp,
             aniso: SgSmpAniso::None,
         }),
-    
-    count: None,
-    array_defaults: Vec::new(),
+
+        count: None,
+        array_defaults: Vec::new(),
     });
     g.nodes.push(n(
         2,
@@ -980,7 +1002,7 @@ fn sg28b_node_sampler_edge_beats_hint_and_validation() {
 
     // Без хинта: clamp-флаг ноды по-прежнему material_sampler_clamp.
     let mut legacy = sg28b_const_graph(None);
-    if let SgNodeKind::ConstantTexture { clamp, ..} = &mut legacy.nodes[2].kind {
+    if let SgNodeKind::ConstantTexture { clamp, .. } = &mut legacy.nodes[2].kind {
         *clamp = true;
     }
     let src = fragment_source(MESH_WGSL, Some(&legacy)).unwrap();
@@ -1071,30 +1093,31 @@ fn sg42e_param_global_codegen() {
     // Второй параметр — слово 1 (i32, биткаст), третий — слово 3 (u32).
     let custom3 = SgCustomParams {
         global: vec![
-            SgCustomParam { name: "a".into(), kind: SgCustomKind::F32 },
-            SgCustomParam { name: "b".into(), kind: SgCustomKind::I32 },
-            SgCustomParam { name: "c".into(), kind: SgCustomKind::U32 },
+            SgCustomParam {
+                name: "a".into(),
+                kind: SgCustomKind::F32,
+            },
+            SgCustomParam {
+                name: "b".into(),
+                kind: SgCustomKind::I32,
+            },
+            SgCustomParam {
+                name: "c".into(),
+                kind: SgCustomKind::U32,
+            },
         ],
         surface: Vec::new(),
         material: Vec::new(),
     };
     let mut g3 = ShaderGraph::new_surface("42e");
-    g3.nodes.push(n(
-        2,
-        0.0,
-        0.0,
-        SgNodeKind::ParamGlobal { name: "b".into() },
-    ));
-    g3.nodes.push(n(
-        3,
-        0.0,
-        0.0,
-        SgNodeKind::ParamGlobal { name: "c".into() },
-    ));
+    g3.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::ParamGlobal { name: "b".into() }));
+    g3.nodes
+        .push(n(3, 0.0, 0.0, SgNodeKind::ParamGlobal { name: "c".into() }));
     g3.edges.push(e(2, 0, 1, 1));
     g3.edges.push(e(3, 0, 1, 0));
-    let src = fragment_source_with(MESH_WGSL, &g3, &BTreeMap::new(), &NoFnSource, &custom3)
-        .unwrap();
+    let src =
+        fragment_source_with(MESH_WGSL, &g3, &BTreeMap::new(), &NoFnSource, &custom3).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("f32(bitcast<i32>(frame.globals[0].y))"));
     assert!(src.contains("f32(bitcast<u32>(frame.globals[0].z))"));
@@ -1166,8 +1189,7 @@ fn sg42e_param_global_post_class() {
         probe: None,
     };
     let post_tpl = include_str!("../../../../../shaders/post_graph.wgsl");
-    let src =
-        fragment_source_with(post_tpl, &gp, &BTreeMap::new(), &NoFnSource, &custom).unwrap();
+    let src = fragment_source_with(post_tpl, &gp, &BTreeMap::new(), &NoFnSource, &custom).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("frame.globals[0].x"));
 }
@@ -1188,63 +1210,63 @@ fn sg22_new_param_node_kinds_codegen() {
                 count: None,
                 array_defaults: Vec::new(),
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                },
+            },
             SgParam {
                 name: "flag".into(),
                 default: SgParamValue::Bool(true),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
             SgParam {
                 name: "uv_scale".into(),
                 default: SgParamValue::Vec2([1.0, 2.0]),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
             SgParam {
                 name: "alb".into(),
                 default: SgParamValue::Vec3([0.2, 0.3, 0.4]),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
             SgParam {
                 name: "nrm".into(),
                 default: SgParamValue::Vec3([0.0, 1.0, 0.0]),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
         ],
         consts: Vec::new(),
         nodes: vec![
@@ -1327,53 +1349,53 @@ fn sg22_params_page_packs_new_types() {
             default: SgParamValue::Bool(false),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            },
+        },
         SgParam {
             name: "i".into(),
             default: SgParamValue::Int(SgInt(7)),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            },
+        },
         SgParam {
             name: "v2".into(),
             default: SgParamValue::Vec2([3.0, 4.0]),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            },
+        },
         SgParam {
             name: "v3".into(),
             default: SgParamValue::Vec3([5.0, 6.0, 7.0]),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            
+
             count: None,
             array_defaults: Vec::new(),
-            },
+        },
     ];
     let (page, missing, _) = params_page(&g, &mut |_| None, &BTreeMap::new());
     assert!(missing.is_empty());
@@ -1403,27 +1425,27 @@ fn sg22_static_int_bool_switch() {
                 default: SgParamValue::Int(SgInt(mode)),
                 is_static: true,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
             SgParam {
                 name: "on".into(),
                 default: SgParamValue::Bool(on),
                 is_static: true,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
                 desc: None,
                 sampler: None,
-                
+
                 count: None,
                 array_defaults: Vec::new(),
-                },
+            },
         ];
         g.nodes.extend([
             n(
@@ -1486,14 +1508,14 @@ fn sg22_param_kind_type_mismatch() {
         default: SgParamValue::Scalar(1.0),
         is_static: false,
         range: None,
-    exposed: true,
+        exposed: true,
         options: None,
         desc: None,
         sampler: None,
-        
+
         count: None,
         array_defaults: Vec::new(),
-        });
+    });
     g.nodes
         .push(n(2, 0.0, 0.0, SgNodeKind::ParamInt { name: "x".into() }));
     g.edges.push(e(2, 0, 1, 1));
@@ -1914,7 +1936,10 @@ fn sg22i_const_literals_of_new_wgsl_types() {
     );
     let uv = mk(SgParamType::UVec2, SgParamValue::Vec2([1.0, 0.0]));
     assert_eq!(uv.wgsl_decl(), "const K: vec2u = vec2u(1u, 0u);");
-    let bv = mk(SgParamType::BVec4, SgParamValue::Color([1.0, 0.0, 2.0, 0.0]));
+    let bv = mk(
+        SgParamType::BVec4,
+        SgParamValue::Color([1.0, 0.0, 2.0, 0.0]),
+    );
     assert_eq!(
         bv.wgsl_decl(),
         "const K: vec4<bool> = vec4<bool>(true, false, true, false);"
@@ -1925,7 +1950,10 @@ fn sg22i_const_literals_of_new_wgsl_types() {
     );
     let f = mk(SgParamType::Scalar, SgParamValue::Scalar(0.5));
     assert_eq!(f.wgsl_decl(), "const K: f32 = 0.5;");
-    let c = mk(SgParamType::Color, SgParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    let c = mk(
+        SgParamType::Color,
+        SgParamValue::Color([1.0, 0.0, 0.0, 1.0]),
+    );
     assert_eq!(c.wgsl_decl(), "const K: vec4f = vec4f(1.0, 0.0, 0.0, 1.0);");
 }
 
@@ -1933,14 +1961,12 @@ fn sg22i_const_literals_of_new_wgsl_types() {
 /// значения (фолбэк Deserialize).
 #[test]
 fn sg22i_const_deserialize_without_ty_falls_back_to_value() {
-    let back: SgConst =
-        serde_yaml_ng::from_str("name: BOOST\nvalue: [0.1, 0.2]").unwrap();
+    let back: SgConst = serde_yaml_ng::from_str("name: BOOST\nvalue: [0.1, 0.2]").unwrap();
     assert_eq!(back.ty, SgParamType::Vec2);
     let back: SgConst = serde_yaml_ng::from_str("name: K\nvalue: 1.5").unwrap();
     assert_eq!(back.ty, SgParamType::Scalar);
     // Явное поле побеждает (новые файлы).
-    let back: SgConst =
-        serde_yaml_ng::from_str("name: K\nty: uvec2\nvalue: [1.0, 0.0]").unwrap();
+    let back: SgConst = serde_yaml_ng::from_str("name: K\nty: uvec2\nvalue: [1.0, 0.0]").unwrap();
     assert_eq!(back.ty, SgParamType::UVec2);
     assert_eq!(back.wgsl_decl(), "const K: vec2u = vec2u(1u, 0u);");
 }
@@ -1973,10 +1999,34 @@ fn sg22i_new_base_consts_read_via_cast_and_validate() {
             },
         ],
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::NamedConst { name: "K_U".into(), ty: SgParamType::U32 }),
-            n(2, 0.0, 0.0, SgNodeKind::NamedConst { name: "K_H".into(), ty: SgParamType::F16 }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::NamedConst {
+                    name: "K_U".into(),
+                    ty: SgParamType::U32,
+                },
+            ),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::NamedConst {
+                    name: "K_H".into(),
+                    ty: SgParamType::F16,
+                },
+            ),
             n(3, 0.0, 0.0, SgNodeKind::Add),
-            n(4, 0.0, 0.0, SgNodeKind::NamedConst { name: "K_I2".into(), ty: SgParamType::IVec2 }),
+            n(
+                4,
+                0.0,
+                0.0,
+                SgNodeKind::NamedConst {
+                    name: "K_I2".into(),
+                    ty: SgParamType::IVec2,
+                },
+            ),
             n(5, 0.0, 0.0, SgNodeKind::SplitVec2),
             n(6, 0.0, 0.0, SgNodeKind::CombineVec3),
             n(7, 0.0, 0.0, SgNodeKind::PostOutput),
@@ -2003,7 +2053,10 @@ fn sg22i_new_base_consts_read_via_cast_and_validate() {
         probe: None,
     };
     let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
-    assert!(src.starts_with("enable f16;\n"), "директива — первой строкой");
+    assert!(
+        src.starts_with("enable f16;\n"),
+        "директива — первой строкой"
+    );
     assert!(src.contains("const K_U: u32 = 7u;"));
     assert!(src.contains("const K_H: f16 = 1.5h;"));
     assert!(src.contains("const K_I2: vec2i = vec2i(1, 2);"));
@@ -2045,13 +2098,12 @@ fn sg42f_array_page_rows_and_slots() {
         count: None,
         array_defaults: Vec::new(),
     });
-    g.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    g.params
+        .push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
     let mut ov = BTreeMap::new();
     ov.insert("w[2]".to_string(), SgParamValue::Scalar(9.0));
     let (page, _, _) = crate::shader_graph::params::params_page(&g, &mut |_| None, &ov);
-    let row = |i: usize| {
-        page[i * 4]
-    };
+    let row = |i: usize| page[i * 4];
     assert_eq!(row(0), 0.25, "a — слот 0");
     assert_eq!(row(1), 1.0);
     assert_eq!(row(2), 2.0);
@@ -2071,7 +2123,8 @@ fn sg42f_array_page_rows_and_slots() {
         count: None,
         array_defaults: Vec::new(),
     });
-    let (page2, _, _) = crate::shader_graph::params::params_page(&g2, &mut |_| None, &BTreeMap::new());
+    let (page2, _, _) =
+        crate::shader_graph::params::params_page(&g2, &mut |_| None, &BTreeMap::new());
     // Канонайзер сортирует по имени: a(строка 0), t(1), w[4](2..5).
     assert_eq!(
         page2[1 * 4],
@@ -2087,26 +2140,24 @@ fn sg42f_array_page_rows_and_slots() {
 #[test]
 fn sg42f_param_array_codegen_and_guards() {
     let mut g = ShaderGraph::new_surface("42f");
-    g.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
-    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }));
-    g.nodes.push(n(
-        3,
-        0.0,
-        0.0,
-        SgNodeKind::ParamArray { name: "w".into() },
-    ));
+    g.params
+        .push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    g.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }));
+    g.nodes
+        .push(n(3, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
     g.edges.push(e(2, 0, 3, 0));
     g.edges.push(e(3, 0, 1, 0));
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(
-        src.contains("sg_params.data[0 + min(max(i32(sg_params.data[32].x), 0), 4 - 1)].x")
-    );
+    assert!(src.contains("sg_params.data[0 + min(max(i32(sg_params.data[32].x), 0), 4 - 1)].x"));
 
     // ParamScalar на массиве — ошибка варианта.
     let mut bad = ShaderGraph::new_surface("42f_bad");
-    bad.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
-    bad.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ParamScalar { name: "w".into() }));
+    bad.params
+        .push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    bad.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::ParamScalar { name: "w".into() }));
     bad.edges.push(e(2, 0, 1, 1));
     let err = fragment_source(MESH_WGSL, Some(&bad)).unwrap_err();
     assert!(err.to_string().contains("Элемент массива"), "{err}");
@@ -2116,7 +2167,8 @@ fn sg42f_param_array_codegen_and_guards() {
     let mut p = sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]);
     p.default = SgParamValue::Color([0.0; 4]);
     bad2.params.push(p);
-    bad2.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
+    bad2.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
     bad2.edges.push(e(2, 0, 1, 0));
     assert!(fragment_source(MESH_WGSL, Some(&bad2)).is_err());
 
@@ -2137,8 +2189,10 @@ fn sg42f_param_array_codegen_and_guards() {
             array_defaults: Vec::new(),
         });
     }
-    bad3.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
-    bad3.nodes.push(n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }));
+    bad3.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
+    bad3.nodes
+        .push(n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }));
     bad3.edges.push(e(3, 0, 2, 0));
     bad3.edges.push(e(2, 0, 1, 0));
     let err = fragment_source(MESH_WGSL, Some(&bad3)).unwrap_err();
@@ -2150,9 +2204,12 @@ fn sg42f_param_array_codegen_and_guards() {
 #[test]
 fn sg42f_structure_key() {
     let mut g = ShaderGraph::new_surface("42f");
-    g.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
-    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }));
-    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
+    g.params
+        .push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    g.nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }));
+    g.nodes
+        .push(n(3, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
     g.edges.push(e(3, 0, 1, 0));
     g.edges.push(e(2, 0, 3, 0));
     let base = g.structure_key();
@@ -2162,4 +2219,3 @@ fn sg42f_structure_key() {
     g.params[0].array_defaults = vec![1.0, 2.0, 3.0, 4.0, 5.0];
     assert_ne!(base, g.structure_key(), "count структурен");
 }
-

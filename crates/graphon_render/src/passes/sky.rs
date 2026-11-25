@@ -18,7 +18,11 @@ static SKY_GRAPH_WAS: AtomicU8 = AtomicU8::new(0);
 /// анимированные графы (Время, солнце) работают живьём. Пайплайн и страница
 /// параметров — как у пост-графов (bgl_sg_post, dynamic offset).
 pub fn run_bake(ctx: &mut FrameContext) {
-    let state: u8 = if ctx.snapshot.sky_graph.is_some() { 2 } else { 1 };
+    let state: u8 = if ctx.snapshot.sky_graph.is_some() {
+        2
+    } else {
+        1
+    };
     if SKY_GRAPH_WAS.swap(state, Ordering::Relaxed) != state {
         if state == 1 {
             log::info!("sky_bake skip: граф не задан");
@@ -30,16 +34,29 @@ pub fn run_bake(ctx: &mut FrameContext) {
         ctx.note_skip("sky-граф не задан");
         return;
     };
-    let Some(vi) = ctx.resources.surface_variants.iter().position(|v| {
-        v.uid == g.uid && v.error.is_none() && v.sky_bake.is_some()
-    }) else {
+    let Some(vi) = ctx
+        .resources
+        .surface_variants
+        .iter()
+        .position(|v| v.uid == g.uid && v.error.is_none() && v.sky_bake.is_some())
+    else {
         let variants: Vec<String> = ctx
             .resources
             .surface_variants
             .iter()
-            .map(|v| format!("uid {} err {:?} sky {}", v.uid, v.error.is_some(), v.sky_bake.is_some()))
+            .map(|v| {
+                format!(
+                    "uid {} err {:?} sky {}",
+                    v.uid,
+                    v.error.is_some(),
+                    v.sky_bake.is_some()
+                )
+            })
             .collect();
-        log::info!("sky_bake skip: вариант не найден для uid {}; варианты: {variants:?}", g.uid);
+        log::info!(
+            "sky_bake skip: вариант не найден для uid {}; варианты: {variants:?}",
+            g.uid
+        );
         ctx.note_skip("sky-граф: вариант не скомпилирован");
         return;
     };
@@ -51,7 +68,10 @@ pub fn run_bake(ctx: &mut FrameContext) {
         .sky_bake_view()
         .expect("sky bake: текстура не создана");
     let variant = ctx.resources.surface_variant(vi);
-    let pipeline = variant.sky_bake.as_ref().expect("sky-вариант без пайплайна");
+    let pipeline = variant
+        .sky_bake
+        .as_ref()
+        .expect("sky-вариант без пайплайна");
     let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("sky graph bake"),

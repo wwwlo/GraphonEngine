@@ -93,7 +93,11 @@ pub(crate) fn draw_sg_buckets(
         // страница параметров бакета.
         pass.set_bind_group(0, vp_group, &[0, 0]);
         pass.set_bind_group(1, geom_group, &[gd.byte_offset, gd.params_offset]);
-        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+        pass.draw_indexed(
+            gd.first_index..gd.first_index + gd.index_count,
+            0,
+            0..gd.count,
+        );
     }
 }
 
@@ -102,7 +106,6 @@ pub(crate) fn draw_sg_buckets(
 pub(crate) fn point_sg_vp_index(face: usize) -> usize {
     SHADOW_CASCADES + face
 }
-
 
 pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
@@ -163,7 +166,9 @@ pub fn run(ctx: &mut FrameContext) {
         // Слоты меша (41c, без капа 4): пары (меш, локальная секция) из
         // инстансов кадра — только существующие секции рисуют дро; пасс
         // маппит их в слоты той же таблицей, что cs_shadow_cull.
-        let pairs = ctx.resources.shadow_draw_pairs(&ctx.snapshot.instances, mesh_count);
+        let pairs = ctx
+            .resources
+            .shadow_draw_pairs(&ctx.snapshot.instances, mesh_count);
         let (section_base, total_slots) = ctx.resources.frame_shadow_slots();
         for (mesh_i, locals) in &pairs {
             let gpu = ctx.resources.mesh(MeshId(*mesh_i as u32));
@@ -174,7 +179,9 @@ pub fn run(ctx: &mut FrameContext) {
             let tess = ctx.resources.tess_state(MeshId(*mesh_i as u32));
             for local in locals {
                 let slot = (section_base[*mesh_i as usize] + local) as usize;
-                let slot_lod = ctx.resources.shadow_slot_lod(cascade, slot, total_slots as usize);
+                let slot_lod = ctx
+                    .resources
+                    .shadow_slot_lod(cascade, slot, total_slots as usize);
                 match &gpu.skin_buffer {
                     Some(skin) => {
                         pass.set_pipeline(&ctx.resources.shadow_skinned_pipeline);

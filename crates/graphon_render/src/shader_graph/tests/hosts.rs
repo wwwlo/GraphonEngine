@@ -75,7 +75,16 @@ fn fragment_node_in_compute_is_forbidden() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: Default::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::ComputeOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
@@ -376,4 +385,3 @@ fn sky_dir_node_is_sky_only() {
         SgError::NodeKindForbidden { reason, .. } if reason.contains("sky-графам")
     ));
 }
-

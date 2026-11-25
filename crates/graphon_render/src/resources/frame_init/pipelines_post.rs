@@ -30,7 +30,12 @@ pub(crate) struct PostPipelines {
 }
 
 impl PostPipelines {
-    pub(crate) fn create(device: &Device, layouts: &FrameLayouts, shaders: &FrameShaders, target_format: TextureFormat) -> Self {
+    pub(crate) fn create(
+        device: &Device,
+        layouts: &FrameLayouts,
+        shaders: &FrameShaders,
+        target_format: TextureFormat,
+    ) -> Self {
         let FrameLayouts {
             bgl_frame,
             bgl_frame_compute,
@@ -51,9 +56,9 @@ impl PostPipelines {
             ..
         } = layouts.clone();
         // LDR-цепочка пишет в не-sRGB таргеты (ручной sRGB-энкод в шейдерах);
-// свопчейн (blit/rcas) — в target_format.
-let ldr = crate::resources::ldr_format_of(target_format);
-let FrameShaders {
+        // свопчейн (blit/rcas) — в target_format.
+        let ldr = crate::resources::ldr_format_of(target_format);
+        let FrameShaders {
             blit_shader,
             bloom_shader,
             cas_shader,

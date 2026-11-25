@@ -130,17 +130,14 @@ fn vertex_stage_roundtrip() {
         .find(|x| matches!(x.kind, SgNodeKind::VertexOutput))
         .expect("VertexOutput восстановлен");
     // Волна приехала в пин position, остальные пины свободны.
-    assert!(
-        back.edges
-            .iter()
-            .any(|x| x.to_node == vout.id && x.to_port == 0)
-    );
-    assert!(
-        !back
-            .edges
-            .iter()
-            .any(|x| x.to_node == vout.id && x.to_port != 0)
-    );
+    assert!(back
+        .edges
+        .iter()
+        .any(|x| x.to_node == vout.id && x.to_port == 0));
+    assert!(!back
+        .edges
+        .iter()
+        .any(|x| x.to_node == vout.id && x.to_port != 0));
     // Полная регенерация — то же множество строк, что у исходника.
     let regenerated = fragment_source_export(
         crate::shader_graph::MESH_WGSL,
@@ -168,12 +165,10 @@ fn no_vertex_markers_no_vertex_output() {
     )
     .unwrap();
     let back = wgsl_to_graph(&src).unwrap();
-    assert!(
-        !back
-            .nodes
-            .iter()
-            .any(|x| matches!(x.kind, SgNodeKind::VertexOutput))
-    );
+    assert!(!back
+        .nodes
+        .iter()
+        .any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
 }
 
 /// SG26f: equirect-окружение проходит обратный импортёр — вызов
@@ -277,7 +272,7 @@ fn sg26f_env_roundtrip() {
 /// регенерация сходится с исходником.
 #[test]
 fn sg25_shift_register_roundtrip() {
-    use crate::shader_graph::{SG_VERSION, SgFold};
+    use crate::shader_graph::{SgFold, SG_VERSION};
     let g = ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Surface,
@@ -854,7 +849,7 @@ fn tint_fn() -> ShaderGraph {
 
 #[test]
 fn sg19_handwritten_triplanar_import() {
-    use crate::shader_graph::{FnMap, validate_wgsl};
+    use crate::shader_graph::{validate_wgsl, FnMap};
     let src =
         include_str!("../../../../assets/shader_graphs/examples/example_triplanar_surface.wgsl");
     let (g, fns) = handwritten_to_graph(src, "triplanar_demo").unwrap();
@@ -892,11 +887,10 @@ fn sg19_handwritten_triplanar_import() {
         |n| matches!(&n.kind, SgNodeKind::FunctionCall { name, .. } if name == "grid_factor")
     ));
     // Сэмплы с явным слоем (аргумент функции).
-    assert!(
-        tri.nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::SampleTextureLayer { .. }))
-    );
+    assert!(tri
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::SampleTextureLayer { .. })));
     // Генерация с телами валидна (naga).
     let mut map = FnMap(std::collections::HashMap::new());
     for f in &fns {
@@ -1006,21 +1000,19 @@ fn sg19_function_roundtrip() {
         _ => unreachable!(),
     }
     // Рёбра: WorldPos → вызов → альбедо выхода.
-    assert!(
-        back.edges
-            .iter()
-            .any(|e| e.from_node == 10 && e.to_node == call.id)
-    );
+    assert!(back
+        .edges
+        .iter()
+        .any(|e| e.from_node == 10 && e.to_node == call.id));
     let out = back
         .nodes
         .iter()
         .find(|n| matches!(n.kind, SgNodeKind::SurfaceOutput))
         .unwrap();
-    assert!(
-        back.edges
-            .iter()
-            .any(|e| e.from_node == call.id && e.to_node == out.id)
-    );
+    assert!(back
+        .edges
+        .iter()
+        .any(|e| e.from_node == call.id && e.to_node == out.id));
 }
 
 /// Экспорт .wgsl (SG14c) с вызовами функций: тела fn едут в экспорт

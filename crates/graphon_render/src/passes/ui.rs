@@ -4,8 +4,12 @@
 //! уходят в `ui overlay`-текстуру через queue.write_texture, вершины/индексы
 //! (px) конвертируются в NDC и пишутся в динамические буферы, batches
 //! рисуются со scissor. Premultiplied-бленд пайплайна; очистка таргета —
-//! LoadOp::Clear(TRANSPARENT) каждый кадр (урок «призрака интерфейса»:
-//! рантайм перерисывает содержимое с нуля, персистентность не переносить).
+//! LoadOp::Clear(TRANSPARENT) при отрисовке (урок «призрака интерфейса»:
+//! рантайм перерисовывает содержимое с нуля, персистентность не переносить).
+//! Таргет персистентный и переживает замену мира: когда UI исчезает (сцена
+//! без документа, пустой кадр), однократный clear по флагу
+//! `FrameResources::ui_overlay_content` гасит прошлый контент — иначе блит
+//! сэмплил бы протухшее меню поверх сцен без UI.
 //!
 //! shortcut: VB/IB фиксированной ёмкости (UI_VERT_CAP/UI_IDX_CAP) — превышение
 //! режет кадр с WARN в лог; апгрейд — растущие буферы, но device в пассы
@@ -23,39 +27,101 @@ pub const UI_IDX_CAP: usize = 131072;
 /// (ядро аллоцирует слоты под эти габариты) — менять только в паре.
 pub const ATLAS_TEX_SIZE: u32 = 2048;
 
-/// Экранный UI: печать мега-документа в ui_overlay полного размера.
-pub fn run(ctx: &mut FrameContext) {
-    let Some(frame) = ctx.snapshot.ui.as_ref() else {
-        ctx.note_skip("нет UI-документа");
-        return;
+/// Решение пасса по кадру UI и состоянию таргета (вынесено для тестов).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UiOverlayAction {
+    /// Рисовать кадр (run_into сам очистит таргет Clear'ом).
+    Draw,
+    /// UI исчез, но таргет хранит прошлый контент — однократный clear.
+    ClearStale,
+    /// Ничего не делать (причина — для отчёта «Конвейер»).
+    Skip(&'static str),
+}
+
+/// Выбор действия: без UI-документа и при опустевшем кадре протухший
+/// таргет гасится однократно (флаг `stale` = ui_overlay_content); кадр без
+/// изменений таргет не трогает — он хранит валидный прошлый кадр.
+fn overlay_action(ui: Option<&graphon_ui::RenderFrame>, stale: bool) -> UiOverlayAction {
+    let Some(frame) = ui else {
+        return if stale {
+            UiOverlayAction::ClearStale
+        } else {
+            UiOverlayAction::Skip("нет UI-документа")
+        };
     };
     if !frame.changed {
         // Этап 4.11: кадр не менялся — без upload и Clear (таргет хранит
         // прошлый кадр; мутации/анимации ставят changed сами).
-        ctx.note_skip("UI без изменений");
-        return;
+        return UiOverlayAction::Skip("UI без изменений");
     }
-    let (w, h) = (
-        ctx.resources.rt.full_size.0 as f32,
-        ctx.resources.rt.full_size.1 as f32,
-    );
-    let vb = ctx.resources.ui_vertex_buffer.clone();
-    let ib = ctx.resources.ui_index_buffer.clone();
-    run_into(
-        ctx,
-        &ctx.resources.rt.ui_overlay.clone(),
-        w,
-        h,
-        frame,
-        "ui overlay",
-        &vb,
-        &ib,
-    );
+    if frame.verts.is_empty() || frame.batches.is_empty() {
+        // Документ есть, но рисовать нечего (всё скрыто): тот же призрак,
+        // что и у сцены без UI, — гасим протухший контент.
+        return if stale {
+            UiOverlayAction::ClearStale
+        } else {
+            UiOverlayAction::Skip("UI пуст")
+        };
+    }
+    UiOverlayAction::Draw
+}
+
+/// Экранный UI: печать мега-документа в ui_overlay полного размера.
+pub fn run(ctx: &mut FrameContext) {
+    match overlay_action(ctx.snapshot.ui.as_ref(), ctx.resources.ui_overlay_content) {
+        UiOverlayAction::Skip(reason) => ctx.note_skip(reason),
+        UiOverlayAction::ClearStale => {
+            ctx.note_pass("ui overlay clear");
+            let stamp = ctx.gpu_stamp();
+            let target = ctx.resources.rt.ui_overlay.clone();
+            let pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui overlay clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: stamp,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            drop(pass);
+            ctx.resources.ui_overlay_content = false;
+        }
+        UiOverlayAction::Draw => {
+            let frame = ctx.snapshot.ui.as_ref().expect("Draw только с кадром UI");
+            let (w, h) = (
+                ctx.resources.rt.full_size.0 as f32,
+                ctx.resources.rt.full_size.1 as f32,
+            );
+            let vb = ctx.resources.ui_vertex_buffer.clone();
+            let ib = ctx.resources.ui_index_buffer.clone();
+            if run_into(
+                ctx,
+                &ctx.resources.rt.ui_overlay.clone(),
+                w,
+                h,
+                frame,
+                "ui overlay",
+                &vb,
+                &ib,
+            ) {
+                ctx.resources.ui_overlay_content = true;
+            }
+        }
+    }
 }
 
 /// Общая печать кадра UI в заданный таргет: дельты атласа, VB/IB (px → NDC
 /// по размеру таргета), батчи со scissor, Clear(TRANSPARENT) (урок
 /// «призрака интерфейса»: рантайм перерисывает содержимое с нуля).
+/// Возвращает true, если render-pass реально закодирован (кадр не пуст и
+/// влез в буферы) — по нему run взводит флаг ui_overlay_content.
 fn run_into(
     ctx: &mut FrameContext,
     target: &wgpu::TextureView,
@@ -65,10 +131,10 @@ fn run_into(
     label: &'static str,
     vertex_buffer: &wgpu::Buffer,
     index_buffer: &wgpu::Buffer,
-) {
+) -> bool {
     if frame.verts.is_empty() || frame.batches.is_empty() {
         ctx.note_skip("UI пуст");
-        return;
+        return false;
     }
     if frame.verts.len() > UI_VERT_CAP || frame.indices.len() > UI_IDX_CAP {
         ctx.note_skip("UI превысил ёмкость буферов");
@@ -79,7 +145,7 @@ fn run_into(
             UI_VERT_CAP,
             UI_IDX_CAP
         );
-        return;
+        return false;
     }
     ctx.note_pass(label);
 
@@ -130,15 +196,10 @@ fn run_into(
         verts[o + 8] = v.extra[0];
         verts[o + 9] = v.extra[1];
     }
-    let bytes = unsafe {
-        std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4)
-    };
+    let bytes = unsafe { std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4) };
     ctx.queue.write_buffer(vertex_buffer, 0, bytes);
     let idx_bytes = unsafe {
-        std::slice::from_raw_parts(
-            frame.indices.as_ptr().cast::<u8>(),
-            frame.indices.len() * 4,
-        )
+        std::slice::from_raw_parts(frame.indices.as_ptr().cast::<u8>(), frame.indices.len() * 4)
     };
     ctx.queue.write_buffer(index_buffer, 0, idx_bytes);
 
@@ -175,7 +236,12 @@ fn run_into(
                 s[2].max(1),
                 s[3].max(1),
             ),
-            None => (ox as u32, oy as u32, tw - ox.min(0.0) as u32, th - oy.min(0.0) as u32),
+            None => (
+                ox as u32,
+                oy as u32,
+                tw - ox.min(0.0) as u32,
+                th - oy.min(0.0) as u32,
+            ),
         };
         let sx = sx.min(tw - 1);
         let sy = sy.min(th - 1);
@@ -183,5 +249,72 @@ fn run_into(
         let sh = sh.min(th - sy).max(1);
         pass.set_scissor_rect(sx, sy, sw, sh);
         pass.draw_indexed(b.start..b.start + b.count, 0, 0..1);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{overlay_action, UiOverlayAction};
+
+    fn frame(changed: bool, empty: bool) -> graphon_ui::RenderFrame {
+        let mut f = graphon_ui::RenderFrame {
+            changed,
+            ..Default::default()
+        };
+        if !empty {
+            f.verts.push(graphon_ui::UiVertex {
+                pos: [0.0, 0.0],
+                uv: [0.0, 0.0],
+                color: [1.0; 4],
+                extra: [0.0; 2],
+            });
+            f.indices.push(0);
+            f.batches.push(graphon_ui::RenderBatch {
+                start: 0,
+                count: 3,
+                scissor: None,
+            });
+        }
+        f
+    }
+
+    /// Сцена без UI после сцены с UI: протухший таргет гасится однократно.
+    #[test]
+    fn no_document_clears_stale_target() {
+        assert_eq!(overlay_action(None, true), UiOverlayAction::ClearStale);
+        assert_eq!(
+            overlay_action(None, false),
+            UiOverlayAction::Skip("нет UI-документа")
+        );
+    }
+
+    /// Кадр без изменений таргет не трогает — он хранит валидный контент.
+    #[test]
+    fn unchanged_frame_keeps_target() {
+        let f = frame(false, false);
+        assert_eq!(
+            overlay_action(Some(&f), true),
+            UiOverlayAction::Skip("UI без изменений")
+        );
+    }
+
+    /// Документ опустел (всё скрыто) — тот же призрак, что у сцены без UI.
+    #[test]
+    fn empty_frame_clears_stale_target() {
+        let f = frame(true, true);
+        assert_eq!(overlay_action(Some(&f), true), UiOverlayAction::ClearStale);
+        assert_eq!(
+            overlay_action(Some(&f), false),
+            UiOverlayAction::Skip("UI пуст")
+        );
+    }
+
+    /// Непустой изменённый кадр — отрисовка (Clear внутри run_into).
+    #[test]
+    fn drawn_frame() {
+        let f = frame(true, false);
+        assert_eq!(overlay_action(Some(&f), false), UiOverlayAction::Draw);
+        assert_eq!(overlay_action(Some(&f), true), UiOverlayAction::Draw);
     }
 }

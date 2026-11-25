@@ -87,12 +87,8 @@ pub enum EnvelopePreset {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum NlaEnvelope {
-    Preset {
-        preset: EnvelopePreset,
-    },
-    Keys {
-        keys: Vec<(f32, f32)>,
-    },
+    Preset { preset: EnvelopePreset },
+    Keys { keys: Vec<(f32, f32)> },
 }
 
 impl Default for NlaEnvelope {
@@ -182,10 +178,10 @@ pub enum NlaIkTarget {
         #[serde(default)]
         offset: [f32; 3],
     },
-/// Цель — рантайм-оверрайд из геймплея (`NlaEvalContext::ik_overrides`
-/// по имени стрипа; пишет нода графа поведения «Цель IK NLA»).
-/// Оверрайда нет — стрип молча пропускается.
-Runtime,
+    /// Цель — рантайм-оверрайд из геймплея (`NlaEvalContext::ik_overrides`
+    /// по имени стрипа; пишет нода графа поведения «Цель IK NLA»).
+    /// Оверрайда нет — стрип молча пропускается.
+    Runtime,
     /// Пин к полу на окне стрипа (FeetLock-полоса): мир в начале окна
     /// захватывает точку — конец цепи прижимается к полу (CPU-рейкаст)
     /// + `floor_offset`; пока окно активно, цель — та же мировая точка.
@@ -307,7 +303,10 @@ pub struct NlaLane {
 /// Ассет `.genla`: NLA-композиция поверх скелета.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct NlaAsset {
-    #[serde(default = "default_version", skip_serializing_if = "is_version_current")]
+    #[serde(
+        default = "default_version",
+        skip_serializing_if = "is_version_current"
+    )]
     pub version: u32,
     /// Имя скелета (`Skeleton::name`) — резолв клипов clip-стрипов идёт
     /// по библиотеке скина меша с этим скелетом.
@@ -491,10 +490,7 @@ fn vnoise(t: f32, seed: u32) -> f32 {
     let u = ss(f);
     let seed = seed as i32;
     let cell = |n: i32| -> f32 {
-        ihash(
-            n.wrapping_mul(1619)
-                .wrapping_add(seed.wrapping_mul(7919)) as u32,
-        )
+        ihash(n.wrapping_mul(1619).wrapping_add(seed.wrapping_mul(7919)) as u32)
     };
     let a = cell(i as i32);
     let b = cell(i as i32 + 1);
@@ -573,7 +569,9 @@ pub fn strip_scalar_content(strip: &NlaStrip, u: f32) -> Option<f32> {
 
 // ─── Оценка стека ─────────────────────────────────────────────────────────
 
-use crate::anim::{Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton};
+use crate::anim::{
+    Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton,
+};
 use glam::{Quat, Vec3};
 
 /// Резолв контента clip-стрипов: скелет (rest как база дельт) и клипы скина.
@@ -937,7 +935,9 @@ fn aim_chain_of(strip: &NlaStrip, end: usize, skeleton: &Skeleton) -> Option<Vec
             let mut v = vec![end as u16];
             let mut cur = end;
             while v.len() < AIM_CHAIN_MAX {
-                let Some(&p) = skeleton.parents.get(cur) else { break };
+                let Some(&p) = skeleton.parents.get(cur) else {
+                    break;
+                };
                 if p < 0 {
                     break;
                 }
@@ -984,8 +984,7 @@ pub fn bake_clip(
     }
     let frames_n = asset.length_frames.max(1) as usize;
     let fps = asset.fps.max(1) as f32;
-    let eval_frame = |frame: f32,
-                      speeds: Option<&std::collections::HashMap<String, f32>>| {
+    let eval_frame = |frame: f32, speeds: Option<&std::collections::HashMap<String, f32>>| {
         let mut pose = skeleton.rest_local.clone();
         let ctx = NlaEvalContext {
             skeleton,
@@ -1075,16 +1074,28 @@ fn strip_loc_content(
         NlaKind::Noise => {
             let gate = ctx.speed_gate(bone, strip.noise.speed_ref);
             Some(Vec3::new(
-                noise_sample(u, axis_seed(strip.noise.seed, 0), strip.noise.freq, strip.noise.oct)
-                    * strip.noise.amp
+                noise_sample(
+                    u,
+                    axis_seed(strip.noise.seed, 0),
+                    strip.noise.freq,
+                    strip.noise.oct,
+                ) * strip.noise.amp
                     * gate
                     * w,
-                noise_sample(u, axis_seed(strip.noise.seed, 1), strip.noise.freq, strip.noise.oct)
-                    * strip.noise.amp
+                noise_sample(
+                    u,
+                    axis_seed(strip.noise.seed, 1),
+                    strip.noise.freq,
+                    strip.noise.oct,
+                ) * strip.noise.amp
                     * gate
                     * w,
-                noise_sample(u, axis_seed(strip.noise.seed, 2), strip.noise.freq, strip.noise.oct)
-                    * strip.noise.amp
+                noise_sample(
+                    u,
+                    axis_seed(strip.noise.seed, 2),
+                    strip.noise.freq,
+                    strip.noise.oct,
+                ) * strip.noise.amp
                     * gate
                     * w,
             ))
@@ -1094,7 +1105,11 @@ fn strip_loc_content(
             let delta = v.t - rest.t;
             // REP подставляет абсолютную локальную позу из клипа, ADD/SUB —
             // дельту относительно rest (Unity-конвенция аддитивных клипов).
-            Some(if strip.mode == NlaMode::Rep { v.t * w } else { delta * w })
+            Some(if strip.mode == NlaMode::Rep {
+                v.t * w
+            } else {
+                delta * w
+            })
         }
         NlaKind::Ik | NlaKind::Aim => None,
     }
@@ -1110,7 +1125,11 @@ fn strip_rot_content(
 ) -> Option<Quat> {
     let axis = |deg: f32| -> Quat {
         let a = Vec3::from(strip.axis);
-        let a = if a.length_squared() > 1e-8 { a.normalize() } else { Vec3::Y };
+        let a = if a.length_squared() > 1e-8 {
+            a.normalize()
+        } else {
+            Vec3::Y
+        };
         Quat::from_axis_angle(a, deg.to_radians())
     };
     match strip.kind {
@@ -1141,7 +1160,11 @@ fn strip_rot_content(
                 Some(Quat::slerp(Quat::IDENTITY, v.r, w.clamp(0.0, 1.0)))
             } else {
                 let delta = rest.r.conjugate() * v.r;
-                Some(Quat::slerp(Quat::IDENTITY, delta.normalize(), w.clamp(0.0, 1.0)))
+                Some(Quat::slerp(
+                    Quat::IDENTITY,
+                    delta.normalize(),
+                    w.clamp(0.0, 1.0),
+                ))
             }
         }
         NlaKind::Ik | NlaKind::Aim => None,
@@ -1191,7 +1214,6 @@ fn interp_vec3_keys(keys: &[(f32, Vec3)], u: f32) -> Option<Vec3> {
     }
     Some(last.1)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1302,9 +1324,21 @@ mod tests {
             parents: vec![-1, 0, 1],
             names: vec!["hip".into(), "knee".into(), "foot".into()],
             rest_local: vec![
-                LocalTransform { t: vec3(0.0, 0.0, 0.0), r: Quat::IDENTITY, s: vec3(1.0, 1.0, 1.0) },
-                LocalTransform { t: vec3(1.0, 0.0, 0.0), r: Quat::IDENTITY, s: vec3(1.0, 1.0, 1.0) },
-                LocalTransform { t: vec3(1.0, 0.0, 0.0), r: Quat::IDENTITY, s: vec3(1.0, 1.0, 1.0) },
+                LocalTransform {
+                    t: vec3(0.0, 0.0, 0.0),
+                    r: Quat::IDENTITY,
+                    s: vec3(1.0, 1.0, 1.0),
+                },
+                LocalTransform {
+                    t: vec3(1.0, 0.0, 0.0),
+                    r: Quat::IDENTITY,
+                    s: vec3(1.0, 1.0, 1.0),
+                },
+                LocalTransform {
+                    t: vec3(1.0, 0.0, 0.0),
+                    r: Quat::IDENTITY,
+                    s: vec3(1.0, 1.0, 1.0),
+                },
             ],
             inverse_binds: vec![Mat4::IDENTITY; 3],
         }
@@ -1364,7 +1398,10 @@ mod tests {
     #[test]
     fn bake_clip_matches_apply_to_pose() {
         let skel = test_skeleton();
-        let asset = one_lane_asset(vec![lane("l", vec![rot_keys_strip("r", NlaMode::Add, 90.0)])]);
+        let asset = one_lane_asset(vec![lane(
+            "l",
+            vec![rot_keys_strip("r", NlaMode::Add, 90.0)],
+        )]);
         let clip = bake_clip("baked", &asset, &skel, &[], None).unwrap();
         assert_eq!(clip.channels.len(), 4, "2 джойнта × (T+R)");
         assert!((clip.duration - 100.0 / 24.0).abs() < 1e-6);
@@ -1382,11 +1419,9 @@ mod tests {
             "половина пути 0→90°"
         );
         // Джойнт 0 без дорожек — rest по всем кадрам.
-        assert!(
-            channel_vec3(&clip, 0, ChannelTarget::Translation)
-                .iter()
-                .all(|&t| t == Vec3::ZERO)
-        );
+        assert!(channel_vec3(&clip, 0, ChannelTarget::Translation)
+            .iter()
+            .all(|&t| t == Vec3::ZERO));
     }
 
     #[test]
@@ -1420,7 +1455,10 @@ mod tests {
         let skel = chain3_skeleton();
         let ik = NlaStrip {
             kind: NlaKind::Ik,
-            target: NlaIkTarget::Entity { node: "prop".into(), offset: [0.5, 1.2, 0.0] },
+            target: NlaIkTarget::Entity {
+                node: "prop".into(),
+                offset: [0.5, 1.2, 0.0],
+            },
             ..strip("grab", NlaMode::Add, NlaChannel::Rot, NlaKind::Ik)
         };
         let mut l = lane("l", vec![ik]);
@@ -1439,7 +1477,13 @@ mod tests {
     fn bake_clip_speed_gate_two_pass() {
         // Неподвижная база: гейт ss(0)=0 — шум запекается как тишина.
         let n = NlaStrip {
-            noise: NlaNoise { seed: 3, freq: 2.0, oct: 2, amp: 30.0, speed_ref: 1.0 },
+            noise: NlaNoise {
+                seed: 3,
+                freq: 2.0,
+                oct: 2,
+                amp: 30.0,
+                speed_ref: 1.0,
+            },
             ..strip("jitter", NlaMode::Add, NlaChannel::Rot, NlaKind::Noise)
         };
         let asset = one_lane_asset(vec![lane("l", vec![n.clone()])]);
@@ -1585,11 +1629,9 @@ mod tests {
         let mut m = lane("base", vec![rot_keys_strip("a", NlaMode::Add, 30.0)]);
         m.mute = true;
         let asset = one_lane_asset(vec![m]);
-        assert!(
-            asset
-                .evaluate_bone("hand.L", NlaChannel::Rot, 5.0, &ctx(&skel, &[]))
-                .is_none()
-        );
+        assert!(asset
+            .evaluate_bone("hand.L", NlaChannel::Rot, 5.0, &ctx(&skel, &[]))
+            .is_none());
     }
 
     #[test]
@@ -1603,16 +1645,12 @@ mod tests {
             }],
         )]);
         let skel = test_skeleton();
-        assert!(
-            asset
-                .evaluate_bone("hand.L", NlaChannel::Rot, 5.0, &ctx(&skel, &[]))
-                .is_none()
-        );
-        assert!(
-            asset
-                .evaluate_bone("hand.L", NlaChannel::Rot, 25.0, &ctx(&skel, &[]))
-                .is_some()
-        );
+        assert!(asset
+            .evaluate_bone("hand.L", NlaChannel::Rot, 5.0, &ctx(&skel, &[]))
+            .is_none());
+        assert!(asset
+            .evaluate_bone("hand.L", NlaChannel::Rot, 25.0, &ctx(&skel, &[]))
+            .is_some());
     }
 
     #[test]
@@ -2124,16 +2162,12 @@ mod tests {
         let skel = ik_skeleton();
         let asset = one_lane_asset(vec![ik_lane(vec![ik_strip([1.0, -1.5, 0.0])])]);
         let c = ctx(&skel, &[]);
-        assert!(
-            asset
-                .evaluate_bone("foot", NlaChannel::Loc, 5.0, &c)
-                .is_none()
-        );
-        assert!(
-            asset
-                .evaluate_bone("foot", NlaChannel::Rot, 5.0, &c)
-                .is_none()
-        );
+        assert!(asset
+            .evaluate_bone("foot", NlaChannel::Loc, 5.0, &c)
+            .is_none());
+        assert!(asset
+            .evaluate_bone("foot", NlaChannel::Rot, 5.0, &c)
+            .is_none());
     }
 
     #[test]
@@ -2495,10 +2529,16 @@ mod tests {
     fn genla_rejects_garbage_and_truncated_empty_means_default() {
         let empty = NlaAsset::from_genla_str("").expect("пустая строка = дефолт");
         assert_eq!(empty, NlaAsset::new_empty());
-        assert!(NlaAsset::from_genla_str("not yaml at all::: [").is_err(), "мусор");
+        assert!(
+            NlaAsset::from_genla_str("not yaml at all::: [").is_err(),
+            "мусор"
+        );
         let truncated =
             "version: 4\nfps: 24\nlength_frames: 48\nlanes:\n  - name: x\n    bone: y\n    strips:\n      - name: z\n        kind: ke";
-        assert!(NlaAsset::from_genla_str(truncated).is_err(), "обрезок: {truncated}");
+        assert!(
+            NlaAsset::from_genla_str(truncated).is_err(),
+            "обрезок: {truncated}"
+        );
     }
 
     /// Неизвестный вид стрипа отклоняется десериализацией enum'а.
@@ -2536,7 +2576,9 @@ mod tests {
         let chain = aim_chain_of(&aim, 0, &skel).expect("цепь прицела");
         assert!(chain.len() <= AIM_CHAIN_MAX, "кап цепи: {chain:?}");
         let mut ik = strip("и", NlaMode::Rep, NlaChannel::Rot, NlaKind::Ik);
-        ik.target = NlaIkTarget::World { point: [1.0, 0.0, 0.0] };
+        ik.target = NlaIkTarget::World {
+            point: [1.0, 0.0, 0.0],
+        };
         let asset = one_lane_asset(vec![NlaLane {
             name: "l".into(),
             bone: "a".into(),
@@ -2590,8 +2632,8 @@ mod tests {
         a.fps = 0;
         let clip = bake_clip("пусто", &a, &skel, &[], None).expect("бейк fps=0");
         assert!(clip.duration.is_finite() && clip.duration > 0.0);
-        let clip = bake_clip("пусто", &NlaAsset::new_empty(), &skel, &[], None)
-            .expect("бейк пустого");
+        let clip =
+            bake_clip("пусто", &NlaAsset::new_empty(), &skel, &[], None).expect("бейк пустого");
         assert_eq!(clip.channels.len(), skel.num_joints() * 2);
         let ChannelValues::Vec3(t0) = &clip.channels[0].values else {
             panic!("translation — vec3")

@@ -35,12 +35,11 @@ pub fn bake_textures(
                 let sampler = *sampler;
                 // SG46e: Normal — слой из DATA-библиотеки (линейный массив
                 // нормалей), Default — цветной sRGB-массив.
-                let resolver: &mut dyn FnMut(&str) -> Option<u32> =
-                    if *ty == SgTexType::Normal {
-                        resolve_data
-                    } else {
-                        resolve
-                    };
+                let resolver: &mut dyn FnMut(&str) -> Option<u32> = if *ty == SgTexType::Normal {
+                    resolve_data
+                } else {
+                    resolve
+                };
                 let ty = *ty;
                 let space = *space;
                 match resolver(path) {

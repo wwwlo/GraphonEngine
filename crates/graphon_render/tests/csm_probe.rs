@@ -15,8 +15,7 @@ fn probe_cascade_projections() {
         glam::vec3(0.500, 0.487, 0.716).normalize(),
         0.1,
         80.0,
-        &graphon_render::snapshot::ShadowSettings::default()
-            .split_distances_for(80.0),
+        &graphon_render::snapshot::ShadowSettings::default().split_distances_for(80.0),
         64.0,
         graphon_render::snapshot::DEFAULT_SHADOW_CASCADE_SIZE,
     );

@@ -53,7 +53,7 @@ pub fn run(ctx: &mut FrameContext) {
         multiview_mask: None,
     });
 
-        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     // Непрозрачный forward (Э3 v2) считается в обоих режимах — иначе
     // forward-объекты невидимы в хитмапе. Гейт has_forward: без forward-
     // инстансов списки региона пусты, второй проход цикла не нужен.
@@ -88,11 +88,17 @@ pub fn run(ctx: &mut FrameContext) {
                     match (l, tess) {
                         (0, Some(st)) => {
                             pass.set_vertex_buffer(0, st.vertex_buffer.slice(..));
-                            pass.set_index_buffer(st.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(
+                                st.index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
                         }
                         _ => {
                             pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(
+                                gpu.index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
                         }
                     }
                 }

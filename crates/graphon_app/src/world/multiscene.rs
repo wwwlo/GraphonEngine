@@ -52,12 +52,6 @@ impl World {
         for (uid, c) in additive.shader_codes {
             self.shader_codes.entry(uid).or_insert(c);
         }
-        for (uid, m) in additive.material_instances {
-            self.material_instances.entry(uid).or_insert(m);
-        }
-        for (uid, p) in additive.material_instance_paths {
-            self.material_instance_paths.entry(uid).or_insert(p);
-        }
         for (uid, m) in additive.materials {
             self.materials.entry(uid).or_insert(m);
         }
@@ -78,7 +72,6 @@ impl World {
         }
         // Кэши резолва материалов/параметров описывают прежний состав мира.
         self.material_asset_cache.borrow_mut().clear();
-        self.material_resolve_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
 
         // Сущности: дописываем с ремапом ссылок на библиотеки.
@@ -163,7 +156,11 @@ impl World {
         // (id уникальны мировым used-сетом — ремапа сущностей нет).
         self.child_order.roots.extend(additive.child_order.roots);
         for (p, kids) in additive.child_order.by_parent {
-            self.child_order.by_parent.entry(p).or_default().extend(kids);
+            self.child_order
+                .by_parent
+                .entry(p)
+                .or_default()
+                .extend(kids);
         }
 
         self.recompute_hierarchy();

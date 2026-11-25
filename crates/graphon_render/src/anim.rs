@@ -72,20 +72,20 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use crate::blend_space::BlendSpace;
 
 // === этап R5: механический вынос без изменения логики ===
-mod types;
-mod sample;
 mod controller;
 mod layered;
 mod root_motion;
+mod sample;
+mod types;
 
-pub use types::*;
-pub use sample::*;
 pub use controller::*;
 pub use layered::*;
 pub use root_motion::*;
+pub use sample::*;
+pub use types::*;
 
-pub(crate) use sample::*;
 pub(crate) use root_motion::*;
+pub(crate) use sample::*;
 
 #[cfg(test)]
 mod tests;

@@ -245,7 +245,6 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
         }
         AssetKind::ShaderGraph
         | AssetKind::Material
-        | AssetKind::MaterialInstance
         | AssetKind::DecalMaterial
         | AssetKind::ShaderCode
         | AssetKind::ShaderFunction => {
@@ -289,7 +288,10 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
             let win = Rect::from_center_size(c, vec2(10.0 * k, 8.0 * k));
             p.rect_stroke(win, 0.8, frame, StrokeKind::Inside);
             p.line_segment(
-                [win.left_top() + vec2(0.0, 2.2 * k), win.right_top() + vec2(0.0, 2.2 * k)],
+                [
+                    win.left_top() + vec2(0.0, 2.2 * k),
+                    win.right_top() + vec2(0.0, 2.2 * k),
+                ],
                 frame,
             );
             p.rect_filled(
@@ -323,7 +325,12 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
             // пиктограммы окна в рельсе).
             let accent = crate::theme::ACCENT;
             let body = Rect::from_center_size(c, vec2(14.0 * k, 10.0 * k));
-            p.rect_stroke(body, 1.5 * k, Stroke::new(1.1 * k.max(0.8), accent), StrokeKind::Middle);
+            p.rect_stroke(
+                body,
+                1.5 * k,
+                Stroke::new(1.1 * k.max(0.8), accent),
+                StrokeKind::Middle,
+            );
             for i in 0..3 {
                 let key = Rect::from_center_size(
                     c + vec2((-4.0 + i as f32 * 4.0) * k, 0.0),
@@ -370,7 +377,10 @@ pub(crate) fn paint_curve_big(p: &egui::Painter, rect: Rect) {
     // Сетка-рамка (как фон редактора кривой) + ломаная с ключами.
     p.rect_stroke(r, 2.0, Stroke::new(1.0, GHOST), StrokeKind::Inside);
     p.line_segment(
-        [egui::pos2(r.left(), r.center().y), egui::pos2(r.right(), r.center().y)],
+        [
+            egui::pos2(r.left(), r.center().y),
+            egui::pos2(r.right(), r.center().y),
+        ],
         Stroke::new(0.5, Color32::from_gray(60)),
     );
     let pts = [
@@ -379,10 +389,7 @@ pub(crate) fn paint_curve_big(p: &egui::Painter, rect: Rect) {
         egui::pos2(r.left() + r.width() * 0.62, r.bottom() - r.height() * 0.42),
         egui::pos2(r.left() + r.width() * 0.92, r.top() + r.height() * 0.35),
     ];
-    p.add(egui::Shape::line(
-        pts.to_vec(),
-        Stroke::new(1.8, accent),
-    ));
+    p.add(egui::Shape::line(pts.to_vec(), Stroke::new(1.8, accent)));
     for pt in pts {
         p.circle_filled(pt, 3.0, accent);
         p.circle_stroke(pt, 3.0, Stroke::new(1.0, Color32::BLACK));
@@ -521,7 +528,10 @@ pub(crate) fn paint_ui_big(p: &egui::Painter, rect: Rect) {
     p.rect_stroke(win, 4.0, stroke, StrokeKind::Middle);
     let title_h = win.height() * 0.22;
     p.line_segment(
-        [win.left_top() + vec2(0.0, title_h), win.right_top() + vec2(0.0, title_h)],
+        [
+            win.left_top() + vec2(0.0, title_h),
+            win.right_top() + vec2(0.0, title_h),
+        ],
         stroke,
     );
     let btn = Rect::from_center_size(
@@ -656,8 +666,6 @@ pub(crate) fn paint_cube_icon(ui: &mut egui::Ui) {
     ));
 }
 
-
-
 /// Пятиконечная звезда (избранное) — рисованная, без глифов шрифта.
 pub(crate) fn paint_star(p: &egui::Painter, rect: Rect, filled: bool) {
     let c = rect.center();
@@ -686,4 +694,3 @@ pub(crate) fn paint_magnifier(p: &egui::Painter, rect: Rect) {
 }
 
 // ─── Тесты ───────────────────────────────────────────────────────────────
-

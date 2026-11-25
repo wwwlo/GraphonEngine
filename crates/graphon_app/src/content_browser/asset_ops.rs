@@ -183,39 +183,6 @@ pub(crate) fn drop_payload(
                 Err(e) => log::warn!("материал «{rel}»: {e}"),
             }
         }
-        // Материал-инстанс (SG17b): Unity-семантика общих материалов —
-        // дроп заворачивается в .gmat с шейдером = этой цепочкой .gsm
-        // (как дроп .gsg выше), а не оседает inline-ссылкой на объекте:
-        // значения живут в ассете, правки распространяются всем пользователям.
-        AssetKind::MaterialInstance => {
-            let Some(instance) = session.selected else {
-                log::info!("материал-инстанс назначается выделенному объекту — выделения нет");
-                return;
-            };
-            let rel = new_material_asset(world, session, &drag.key);
-            if rel.is_empty() {
-                return;
-            }
-            if let Some(surface) = session.selected_surface {
-                match world.load_material_asset(&rel) {
-                    Ok(uid) => {
-                        session.assign_surface_material(world, instance, surface, uid);
-                        log::info!(
-                            "материал «{rel}» назначен поверхности {surface} инстанса {instance}"
-                        );
-                    }
-                    Err(e) => log::warn!("материал «{rel}»: {e}"),
-                }
-                return;
-            }
-            match world.load_material_asset(&rel) {
-                Ok(uid) => {
-                    session.assign_material(world, instance, uid);
-                    log::info!("материал «{rel}» назначен инстансу {instance}");
-                }
-                Err(e) => log::warn!("материал «{rel}»: {e}"),
-            }
-        }
         // Материал-ассет (43): назначение ссылкой — объект (или выбранная
         // поверхность) полностью рисуется материалом.
         AssetKind::Material => {
@@ -789,8 +756,6 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
     match kind {
         // Шейдер-граф (SG5): компиляция ленивая, при назначении материалу.
         AssetKind::ShaderGraph => {}
-        // Материал-инстанс (SG17b): данные без загрузки — при назначении.
-        AssetKind::MaterialInstance => {}
         // Материал-ассет (43): данные без загрузки — при назначении.
         AssetKind::Material => {}
         // Материал декали (50b): данные без загрузки — при назначении.
@@ -1182,96 +1147,8 @@ pub(crate) fn new_shader_code(
     rel
 }
 
-/// Создать материал-инстанс (SG17c) рядом с .gsg: <stem>_inst.gsm с
-/// parent = uid+путь графа, прогрузка, обновление браузера. Возвращает rel.
-pub(crate) fn new_material_instance(
-    world: &mut World,
-    session: &mut EditorSession,
-    parent_rel: &str,
-) -> String {
-    let uid = match world.shader_uid_of(parent_rel) {
-        Some(u) => Some(u),
-        None => world.load_shader_graph(parent_rel).ok(),
-    };
-    let Some(uid) = uid else {
-        log::warn!("создание инстанса: граф {parent_rel} не загрузился");
-        session.add_toast(
-            crate::toast::Kind::Error,
-            format!("Граф {parent_rel} не загрузился — инстанс не создан"),
-        );
-        return String::new();
-    };
-    let root = PathBuf::from(ROOT);
-    let dir = match parent_rel.rfind('/') {
-        Some(i) => &parent_rel[..i],
-        None => "",
-    };
-    let stem = last_seg(parent_rel)
-        .strip_suffix(".gsg")
-        .unwrap_or_else(|| last_seg(parent_rel));
-    let mut rel = String::new();
-    for i in 0..1000 {
-        let name = if i == 0 {
-            format!("{stem}_inst.gsm")
-        } else {
-            format!("{stem}_inst_{i}.gsm")
-        };
-        let candidate = if dir.is_empty() {
-            name
-        } else {
-            format!("{dir}/{name}")
-        };
-        if !root.join(&candidate).exists() {
-            rel = candidate;
-            break;
-        }
-    }
-    if rel.is_empty() {
-        log::warn!("создание инстанса: свободных имён нет");
-        session.add_toast(
-            crate::toast::Kind::Warn,
-            "Свободных имён нет — инстанс не создан",
-        );
-        return rel;
-    }
-    let inst = crate::material_instance::MaterialInstance::new(stem, uid, parent_rel);
-    let Ok(text) = inst.to_gsm_string() else {
-        log::warn!("создание {rel}: не согласуется");
-        session.add_toast(crate::toast::Kind::Error, "Материал-инстанс не согласуется");
-        return rel;
-    };
-    if let Err(e) = std::fs::write(root.join(&rel), text) {
-        log::warn!("создание {rel}: {e}");
-        session.add_toast(
-            crate::toast::Kind::Error,
-            format!("Создание {rel} не удалось: {e}"),
-        );
-        return rel;
-    }
-    match world.load_material_instance(&rel) {
-        Ok(_) => {
-            log::info!("создан материал-инстанс {rel}");
-            session.add_toast(
-                crate::toast::Kind::Success,
-                format!("Материал-инстанс создан: {rel}"),
-            );
-        }
-        Err(e) => {
-            log::warn!("создан {rel}, но загрузка не прошла: {e}");
-            session.add_toast(
-                crate::toast::Kind::Warn,
-                format!("Инстанс записан, но не загрузился: {e}"),
-            );
-        }
-    }
-    session.browser.listing = None;
-    session.browser.select_single(&rel);
-    session.refs_dirty = true;
-    rel
-}
-
 /// Создать материал-ассет (43) рядом с шейдером: <stem>.gmat с шейдером =
-/// uid+путь источника (.gsg или .gsm), прогрузка, обновление браузера.
+/// uid+путь источника (.gsg), прогрузка, обновление браузера.
 /// Возвращает rel.
 pub(crate) fn new_material_asset(
     world: &mut World,
@@ -1284,7 +1161,6 @@ pub(crate) fn new_material_asset(
     };
     let stem = last_seg(shader_rel)
         .strip_suffix(".gsg")
-        .or_else(|| last_seg(shader_rel).strip_suffix(".gsm"))
         .unwrap_or_else(|| last_seg(shader_rel));
     new_material_asset_at(world, session, dir, stem, Some(shader_rel))
 }
@@ -1821,20 +1697,9 @@ pub(crate) fn asset_context_menu(
             export_to_gem(world, session, rel);
             ui.close();
         }
-        // Создать инстанс (SG17c): соседний .gsm поверх .gsg —
-        // переиспользуемый набор оверрайдов параметров.
-        if kind == AssetKind::ShaderGraph
-            && ui
-                .button("Создать инстанс (.gsm)")
-                .on_hover_text("Материал-инстанс: оверрайды параметров поверх графа")
-                .clicked()
-        {
-            new_material_instance(world, session, rel);
-            ui.close();
-        }
         // Создать материал (43): .gmat с этим шейдером — полный материал
         // (текстура/PBR/параметры), назначаемый объектам и поверхностям.
-        if matches!(kind, AssetKind::ShaderGraph | AssetKind::MaterialInstance)
+        if kind == AssetKind::ShaderGraph
             && ui
                 .button("Создать материал (.gmat)")
                 .on_hover_text("Материал-ассет: шейдер + текстура + PBR, назначается объектам")

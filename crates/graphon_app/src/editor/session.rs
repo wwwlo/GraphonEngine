@@ -91,6 +91,17 @@ pub enum GuardAction {
     CloseScene(super::scenes::SceneHandle),
 }
 
+/// Действие стража несохранённых `.gui`-документов.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiCloseAction {
+    /// Закрыть одну вкладку по rel (пустая строка — новый документ).
+    Tab(String),
+    /// Закрыть весь дизайнер со всеми вкладками.
+    Editor,
+    /// Выйти из приложения.
+    Quit,
+}
+
 /// Отложенное действие, ждущее решения модалки стража: пока Some —
 /// модалка показана, действие не выполнено.
 pub struct PendingGuard {
@@ -251,6 +262,8 @@ pub struct EditorSession {
     /// документов — в ui_stash (per rel); несохранённый новый — под "".
     pub ui_tabs: Vec<String>,
     pub ui_stash: std::collections::HashMap<String, crate::ui_panel::PanelState>,
+    /// Отложенное закрытие грязной вкладки/дизайнера или выхода из приложения.
+    pub ui_close_pending: Option<UiCloseAction>,
     /// Очередь запросов превью трим-региона из панели поведения
     /// (waveform-трим): (ключ буфера, start, end) секунд. App дренит её
     /// раз в кадр в AudioSystem::toggle_preview_region (рядом с браузерными).
@@ -455,10 +468,8 @@ pub struct EditorSession {
     /// Кэш масок шума расселения (порт textureForScaling): путь → маска.
     /// Ошибка декода кэшируется как None — предупреждение один раз, дабы
     /// идут с множителем 1. Session-only, перезапуск редактора перечитывает.
-    pub scatter_noise_cache: std::collections::HashMap<
-        String,
-        Option<std::sync::Arc<crate::scatter_noise::NoiseMask>>,
-    >,
+    pub scatter_noise_cache:
+        std::collections::HashMap<String, Option<std::sync::Arc<crate::scatter_noise::NoiseMask>>>,
     /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,
@@ -540,7 +551,8 @@ pub struct EditorSession {
     /// узла «Мир» показывает под кнопкой): статистика или ошибка — по имени
     /// вольюма (мультивольюмы, этап 2). Параметры бейка — в записи вольюма
     /// (world.probe_volumes[i].bake, .ges settings.probe_volumes).
-    pub probe_last_bake: std::collections::HashMap<String, Result<crate::probes::ProbeBakeStats, String>>,
+    pub probe_last_bake:
+        std::collections::HashMap<String, Result<crate::probes::ProbeBakeStats, String>>,
     /// Идущее запекание в потоке (этап 4): секция «Объём проб» рисует
     /// прогресс и забирает результат на кадре (пишет .gepv, привязывает
     /// к вольюму). Пока Some — кнопка «Запечь» выключена.
@@ -999,10 +1011,8 @@ impl EditorSession {
             0 => None,
             1 => Some(spheres[0]),
             _ => {
-                let center = spheres
-                    .iter()
-                    .fold(Vec3::ZERO, |acc, (c, _)| acc + *c)
-                    / spheres.len() as f32;
+                let center =
+                    spheres.iter().fold(Vec3::ZERO, |acc, (c, _)| acc + *c) / spheres.len() as f32;
                 let radius = spheres
                     .iter()
                     .map(|(c, r)| (*c - center).length() + *r)

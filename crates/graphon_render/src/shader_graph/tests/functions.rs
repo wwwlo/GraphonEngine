@@ -327,7 +327,9 @@ fn sg19_fn_resource_pins_sampler_layer_end_to_end() {
         SgNode::new(
             4,
             [320.0, 80.0],
-            SgNodeKind::SampleTextureLayer { mip: Default::default() },
+            SgNodeKind::SampleTextureLayer {
+                mip: Default::default(),
+            },
         ),
         SgNode::new(
             5,
@@ -350,8 +352,7 @@ fn sg19_fn_resource_pins_sampler_layer_end_to_end() {
         });
     }
     let mut g = ShaderGraph::new_surface("потребитель");
-    g.nodes
-        .push(SgNode::new(10, [40.0, 200.0], SgNodeKind::Uv));
+    g.nodes.push(SgNode::new(10, [40.0, 200.0], SgNodeKind::Uv));
     g.nodes.push(SgNode::new(
         11,
         [40.0, 320.0],
@@ -423,8 +424,14 @@ fn sg19_fn_resource_pins_sampler_layer_end_to_end() {
         src.contains("fn sg_fn_texfn(uv: vec2f, layer: i32, smp: sampler) -> vec4f {"),
         "сигнатура с ресурсными параметрами: {src}"
     );
-    assert!(src.contains("sg_smp_point_clamp"), "argv сэмплера — пресет: {src}");
-    assert!(src.contains(", 2, sg_smp_point_clamp"), "слой — дефолт снапшота: {src}");
+    assert!(
+        src.contains("sg_smp_point_clamp"),
+        "argv сэмплера — пресет: {src}"
+    );
+    assert!(
+        src.contains(", 2, sg_smp_point_clamp"),
+        "слой — дефолт снапшота: {src}"
+    );
     validate_wgsl(&src).unwrap();
 }
 
@@ -883,7 +890,8 @@ fn sg19_structure_key_hashes_fn_body() {
         },
     ));
     for i in 0..200u64 {
-        fn_g.nodes.push(SgNode::new(2 + i, [0.0, 0.0], SgNodeKind::Multiply));
+        fn_g.nodes
+            .push(SgNode::new(2 + i, [0.0, 0.0], SgNodeKind::Multiply));
     }
     fn_g.nodes.push(SgNode::new(
         402,
@@ -1142,11 +1150,7 @@ fn sg19_fn_texture_object_pin_end_to_end() {
             },
         ),
         SgNode::new(5, [320.0, 200.0], SgNodeKind::Reroute),
-        SgNode::new(
-            6,
-            [560.0, 160.0],
-            SgNodeKind::SampleObject,
-        ),
+        SgNode::new(6, [560.0, 160.0], SgNodeKind::SampleObject),
         SgNode::new(
             7,
             [820.0, 160.0],
@@ -1160,7 +1164,14 @@ fn sg19_fn_texture_object_pin_end_to_end() {
         ),
     ];
     // uv→uv, tex→рерут→tex, smp→smp, layer→layer, сэмпл→выход.
-    for (f, t, tp) in [(1, 6, 1), (2, 5, 0), (5, 6, 0), (3, 6, 3), (4, 6, 2), (6, 7, 0)] {
+    for (f, t, tp) in [
+        (1, 6, 1),
+        (2, 5, 0),
+        (5, 6, 0),
+        (3, 6, 3),
+        (4, 6, 2),
+        (6, 7, 0),
+    ] {
         fn_g.edges.push(SgEdge {
             from_node: f,
             from_port: 0,
@@ -1169,8 +1180,7 @@ fn sg19_fn_texture_object_pin_end_to_end() {
         });
     }
     let mut g = ShaderGraph::new_surface("потребитель");
-    g.nodes
-        .push(SgNode::new(10, [40.0, 200.0], SgNodeKind::Uv));
+    g.nodes.push(SgNode::new(10, [40.0, 200.0], SgNodeKind::Uv));
     g.nodes.push(SgNode::new(
         11,
         [40.0, 320.0],
@@ -1583,7 +1593,8 @@ fn sg19_function_call_in_compute_codegen_validates() {
         [240.0, 40.0],
         SgNodeKind::ConstantScalar { value: 2.0 },
     ));
-    f.nodes.push(SgNode::new(3, [440.0, 40.0], SgNodeKind::Multiply));
+    f.nodes
+        .push(SgNode::new(3, [440.0, 40.0], SgNodeKind::Multiply));
     f.nodes.push(SgNode::new(
         4,
         [640.0, 40.0],
@@ -1604,7 +1615,8 @@ fn sg19_function_call_in_compute_codegen_validates() {
     g.nodes[0].kind = SgNodeKind::ComputeOutput;
     g.nodes
         .push(SgNode::new(9, [40.0, 100.0], SgNodeKind::PixelCoord));
-    g.nodes.push(SgNode::new(10, [40.0, 240.0], SgNodeKind::SplitVec2));
+    g.nodes
+        .push(SgNode::new(10, [40.0, 240.0], SgNodeKind::SplitVec2));
     g.nodes.push(SgNode::new(
         11,
         [240.0, 240.0],
@@ -1677,7 +1689,8 @@ fn sg19_fn_body_compute_node_for_compute_host() {
             default: "vec2f(0.0)".into(),
         },
     ));
-    f.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ChainLoad));
+    f.nodes
+        .push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ChainLoad));
     f.nodes.push(SgNode::new(
         3,
         [440.0, 40.0],
@@ -1776,7 +1789,13 @@ fn sg19_fn_body_screensize_follows_host_class() {
         },
     ));
     f.edges.push(e(1, 0, 2, 0));
-    let fns = || fn_map(vec![("shader_graphs/functions/frame_size.gsf", 80, f.clone())]);
+    let fns = || {
+        fn_map(vec![(
+            "shader_graphs/functions/frame_size.gsf",
+            80,
+            f.clone(),
+        )])
+    };
 
     // Post-потребитель: размер — со scene_color.
     let mut post = ShaderGraph::new_surface("пост");
@@ -1881,7 +1900,8 @@ fn sg19_fn_body_fragment_node_rejected_for_compute_host() {
             default: "vec2f(0.0)".into(),
         },
     ));
-    f.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::SceneColor));
+    f.nodes
+        .push(SgNode::new(2, [240.0, 40.0], SgNodeKind::SceneColor));
     f.nodes.push(SgNode::new(
         3,
         [440.0, 40.0],
@@ -1973,7 +1993,8 @@ fn sg19_fn_body_compute_node_rejected_for_surface_host() {
             default: "vec2f(0.0)".into(),
         },
     ));
-    f.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ChainLoad));
+    f.nodes
+        .push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ChainLoad));
     f.nodes.push(SgNode::new(
         3,
         [440.0, 40.0],
@@ -2183,7 +2204,9 @@ fn sg19_nested_loops_via_function_surface() {
     // Два for с ОДНИМ именем счётчика (sg2_i) — но в РАЗНЫХ функциях:
     // внешний (sg12_i) во фрагменте, внутренний (sg2_i) в sg_fn_sum_to.
     assert!(
-        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"),
+        src.contains(
+            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"
+        ),
         "внешний for по константе: {src}"
     );
     assert!(
@@ -2324,10 +2347,15 @@ fn sg19_nested_loops_via_function_post() {
     )
     .unwrap();
     assert!(
-        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"),
+        src.contains(
+            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"
+        ),
         "внешний for: {src}"
     );
-    assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "тело fn: {src}");
+    assert!(
+        src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"),
+        "тело fn: {src}"
+    );
     validate_wgsl(&src).unwrap();
 }
 
@@ -2450,11 +2478,19 @@ fn sg19_nested_loops_via_function_compute() {
     )
     .unwrap();
     assert!(
-        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"),
+        src.contains(
+            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"
+        ),
         "внешний for: {src}"
     );
-    assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "тело fn: {src}");
-    assert!(src.contains("let sg_color = vec4f(sg12_0);"), "сплат: {src}");
+    assert!(
+        src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"),
+        "тело fn: {src}"
+    );
+    assert!(
+        src.contains("let sg_color = vec4f(sg12_0);"),
+        "сплат: {src}"
+    );
     validate_wgsl(&src).unwrap();
 }
 
@@ -2593,7 +2629,8 @@ fn sg19_fn_chain_with_loops() {
         [440.0, 240.0],
         SgNodeKind::ConstantScalar { value: 2.0 },
     ));
-    a.nodes.push(SgNode::new(7, [640.0, 100.0], SgNodeKind::Multiply));
+    a.nodes
+        .push(SgNode::new(7, [640.0, 100.0], SgNodeKind::Multiply));
     a.nodes.push(SgNode::new(
         8,
         [840.0, 40.0],
@@ -2605,13 +2642,13 @@ fn sg19_fn_chain_with_loops() {
             }],
         },
     ));
-    a.edges.push(e(1, 0, 2, 0));  // count = n
-    a.edges.push(e(3, 0, 2, 1));  // init = 0
-    a.edges.push(e(2, 1, 5, 0));  // index → sum_to
-    a.edges.push(e(5, 0, 2, 2));  // вызов → body
-    a.edges.push(e(2, 0, 7, 0));  // out цикла → ×2
+    a.edges.push(e(1, 0, 2, 0)); // count = n
+    a.edges.push(e(3, 0, 2, 1)); // init = 0
+    a.edges.push(e(2, 1, 5, 0)); // index → sum_to
+    a.edges.push(e(5, 0, 2, 2)); // вызов → body
+    a.edges.push(e(2, 0, 7, 0)); // out цикла → ×2
     a.edges.push(e(6, 0, 7, 1));
-    a.edges.push(e(7, 0, 8, 0));  // → возврат
+    a.edges.push(e(7, 0, 8, 0)); // → возврат
 
     // Потребитель: пост-цикл по double_sum. Id 11+ — выход new_surface
     // занимает id 1.
@@ -2676,13 +2713,22 @@ fn sg19_fn_chain_with_loops() {
     // Три for: потребитель (sg12_i) + цикл в double_sum (sg2_i) + цикл
     // в sum_to (sg2_i — имя счётчика в другой fn, коллизии нет).
     assert_eq!(src.matches("for (var sg").count(), 3, "три for: {src}");
-    assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "fn B: {src}");
-    assert!(src.contains("fn sg_fn_double_sum(n: f32) -> f32 {"), "fn A: {src}");
+    assert!(
+        src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"),
+        "fn B: {src}"
+    );
+    assert!(
+        src.contains("fn sg_fn_double_sum(n: f32) -> f32 {"),
+        "fn A: {src}"
+    );
     // Тела обеих fn — до точки вызова.
     let pos_a = src.find("fn sg_fn_double_sum").unwrap();
     let pos_b = src.find("fn sg_fn_sum_to").unwrap();
     let pos_call = src.find("sg_fn_double_sum(f32(sg12_i))").unwrap();
-    assert!(pos_a < pos_call && pos_b < pos_call, "fn раньше вызова: {src}");
+    assert!(
+        pos_a < pos_call && pos_b < pos_call,
+        "fn раньше вызова: {src}"
+    );
     validate_wgsl(&src).unwrap();
 }
 
@@ -2968,4 +3014,3 @@ fn sg19_multi_output_function_uses_struct() {
 }
 
 // ── Кастомные параметры поверхностей (42a) ────────────────────────────
-

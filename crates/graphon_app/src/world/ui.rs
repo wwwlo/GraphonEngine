@@ -44,7 +44,10 @@ impl World {
         self.instances
             .iter()
             .any(|e| e.canvas.as_ref().is_some_and(hit))
-            || self.groups.iter().any(|e| e.canvas.as_ref().is_some_and(hit))
+            || self
+                .groups
+                .iter()
+                .any(|e| e.canvas.as_ref().is_some_and(hit))
             || self
                 .cameras
                 .iter()
@@ -54,8 +57,8 @@ impl World {
     /// Догрузить UI-источник с диска и пересобрать рантайм.
     pub fn load_ui_source(&mut self, rel: &str) -> Result<(), String> {
         let path = on_disk(rel);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let doc: graphon_ui::UiDocument =
             serde_yaml_ng::from_str(&text).map_err(|e| format!("разбор .gui: {e}"))?;
         self.ui_src.insert(rel.to_string(), doc);
@@ -82,7 +85,7 @@ impl World {
             params: Vec::new(),
             elements: Vec::new(),
             animations: Vec::new(),
-};
+        };
         if let Some(rel) = self.ui_doc.clone() {
             match self.ui_src.get(&rel) {
                 Some(doc) => {
@@ -174,18 +177,19 @@ impl World {
         }
         // Канвасы пишутся в мега-рантайм с префиксом `#<id>/`.
         let mut canvases: Vec<(u64, Vec<(String, String)>)> = Vec::new();
-        let mut collect =
-            |id: u64, c: &crate::scene::SceneCanvas, out: &mut Vec<(u64, Vec<(String, String)>)>| {
-                if !c.bindings.is_empty() {
-                    out.push((
-                        id,
-                        c.bindings
-                            .iter()
-                            .map(|b| (b.var.clone(), b.path.clone()))
-                            .collect(),
-                    ));
-                }
-            };
+        let mut collect = |id: u64,
+                           c: &crate::scene::SceneCanvas,
+                           out: &mut Vec<(u64, Vec<(String, String)>)>| {
+            if !c.bindings.is_empty() {
+                out.push((
+                    id,
+                    c.bindings
+                        .iter()
+                        .map(|b| (b.var.clone(), b.path.clone()))
+                        .collect(),
+                ));
+            }
+        };
         for o in &self.instances {
             if let Some(c) = &o.canvas {
                 collect(o.id, c, &mut canvases);
@@ -213,9 +217,7 @@ impl World {
                 let full = format!("#{id}/{path}");
                 let converted = match &value {
                     crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiValue::F32(*v),
-                    crate::behavior_graph::BgValue::Str(v) => {
-                        graphon_ui::UiValue::Str(v.clone())
-                    }
+                    crate::behavior_graph::BgValue::Str(v) => graphon_ui::UiValue::Str(v.clone()),
                     crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiValue::Bool(*v),
                     crate::behavior_graph::BgValue::Vec3(v) => {
                         graphon_ui::UiValue::Color([v[0], v[1], v[2], 1.0])
@@ -232,7 +234,9 @@ impl World {
                     None => return,
                 };
                 if !written {
-                    log::warn!("биндинг UI «{var}»→«{path}» (канвас #{id}): элемент/поле не найдены");
+                    log::warn!(
+                        "биндинг UI «{var}»→«{path}» (канвас #{id}): элемент/поле не найдены"
+                    );
                 }
                 self.ui_binding_cache.insert(key, value);
             }
@@ -398,7 +402,7 @@ fn build_runtime(doc: graphon_ui::UiDocument) -> graphon_ui::UiRuntime {
 /// Картинки Image/NineSlice/текстур Button (Этап 4.7 + сталкер-меню
 /// 11-20): уникальные rel-пути из документа → декодинг PNG → слоты
 /// UI-атласа (до первой раскладки/bake).
-fn load_doc_images(runtime: &mut graphon_ui::UiRuntime) {
+pub(crate) fn load_doc_images(runtime: &mut graphon_ui::UiRuntime) {
     let mut image_rels: Vec<String> = Vec::new();
     for el in &runtime.doc().elements {
         for c in &el.components {
@@ -473,28 +477,43 @@ pub(crate) fn load_doc_ease_curves(runtime: &mut graphon_ui::UiRuntime) {
     }
 }
 
-/// Собрать шрифты документа: уникальные ключи Text/Button → fontdb.
-pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicFonts {
-    let mut fonts = graphon_ui::CosmicFonts::new();
-    let mut keys: Vec<String> = Vec::new();
-    for el in &doc.elements {
-        for c in &el.components {
-            match c {
-                graphon_ui::Component::Text(t) => {
-                    if !keys.contains(&t.font) {
-                        keys.push(t.font.clone());
-                    }
-                }
-                graphon_ui::Component::Button(b) => {
-                    if !keys.contains(&b.font) {
-                        keys.push(b.font.clone());
-                    }
-                }
-                _ => {}
-            }
+/// Ключ шрифта компонента, если он выводит текст и ключ не пустой.
+fn component_font(component: &graphon_ui::Component) -> Option<&str> {
+    let key = match component {
+        graphon_ui::Component::Text(c) => &c.font,
+        graphon_ui::Component::Button(c) => &c.font,
+        graphon_ui::Component::CheckBox(c) => &c.font,
+        graphon_ui::Component::RadioButton(c) => &c.font,
+        graphon_ui::Component::Tabs(c) => &c.font,
+        graphon_ui::Component::TextInput(c) => &c.font,
+        graphon_ui::Component::Dropdown(c) => &c.font,
+        graphon_ui::Component::Tooltip(c) => &c.font,
+        graphon_ui::Component::RichText(c) => &c.font,
+        _ => return None,
+    };
+    (!key.is_empty()).then_some(key.as_str())
+}
+
+/// Уникальные непустые ключи шрифтов всех текстовых компонентов документа.
+fn collect_font_keys(doc: &graphon_ui::UiDocument) -> Vec<&str> {
+    let mut keys = Vec::new();
+    let components = doc
+        .elements
+        .iter()
+        .flat_map(|element| element.components.iter());
+    for key in components.filter_map(component_font) {
+        if !keys.contains(&key) {
+            keys.push(key);
         }
     }
-    for key in keys {
+    keys
+}
+
+/// Собрать шрифты документа: уникальные непустые ключи всех текстовых
+/// компонентов → fontdb. «default» и опциональные `.gtex` обрабатываются ниже.
+pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicFonts {
+    let mut fonts = graphon_ui::CosmicFonts::new();
+    for key in collect_font_keys(doc) {
         let file = if key == "default" {
             "roboto-regular.ttf".to_string()
         } else {
@@ -503,7 +522,7 @@ pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicF
         let fpath = fonts_root().join(&file);
         match std::fs::read(&fpath) {
             Ok(data) => {
-                if let Err(e) = fonts.add_font(&key, data) {
+                if let Err(e) = fonts.add_font(key, data) {
                     log::warn!("шрифт UI «{key}» ({file}): {e}");
                 }
             }
@@ -518,9 +537,11 @@ pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicF
                 .and_then(|(img, fnt)| msdf_font_from_gtex(&img, &fnt));
             match loaded {
                 Some(font) => {
-                    fonts.add_msdf_font(&key, font);
+                    fonts.add_msdf_font(key, font);
                 }
-                None => log::warn!("MSDF-шрифт UI «{key}» ({gpath:?}): битый/нет чанка GFNT/не Rgba8"),
+                None => {
+                    log::warn!("MSDF-шрифт UI «{key}» ({gpath:?}): битый/нет чанка GFNT/не Rgba8")
+                }
             }
         }
     }
@@ -559,4 +580,73 @@ pub fn msdf_font_from_gtex(
         plate_px: fnt.plate_px,
         glyphs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_font_keys;
+    use graphon_ui::{
+        Button, CheckBox, Component, Dropdown, RadioButton, RichText, Tabs, Text, TextInput,
+        Tooltip, UiDocument,
+    };
+
+    #[test]
+    fn collects_every_font_component_once_and_skips_empty_keys() {
+        let components = [
+            Component::Text(Text::default()),
+            Component::Button(Button {
+                font: "button".into(),
+                ..Default::default()
+            }),
+            Component::CheckBox(CheckBox {
+                font: "checkbox".into(),
+                ..Default::default()
+            }),
+            Component::RadioButton(RadioButton {
+                font: "radio".into(),
+                ..Default::default()
+            }),
+            Component::Tabs(Tabs {
+                font: "tabs".into(),
+                ..Default::default()
+            }),
+            Component::TextInput(TextInput {
+                font: "input".into(),
+                ..Default::default()
+            }),
+            Component::Dropdown(Dropdown {
+                font: "dropdown".into(),
+                ..Default::default()
+            }),
+            Component::Tooltip(Tooltip {
+                font: "tooltip".into(),
+                ..Default::default()
+            }),
+            Component::RichText(RichText {
+                font: "rich".into(),
+                ..Default::default()
+            }),
+        ];
+        let mut doc = UiDocument {
+            version: 1,
+            params: Vec::new(),
+            elements: Vec::new(),
+            animations: Vec::new(),
+        };
+        doc.add_element(None, "fonts");
+        doc.elements[0].components.extend(components.clone());
+        doc.elements[0].components.extend(components);
+        doc.elements[0].components.push(Component::Text(Text {
+            font: String::new(),
+            ..Default::default()
+        }));
+
+        assert_eq!(
+            collect_font_keys(&doc),
+            vec![
+                "default", "button", "checkbox", "radio", "tabs", "input", "dropdown", "tooltip",
+                "rich",
+            ]
+        );
+    }
 }

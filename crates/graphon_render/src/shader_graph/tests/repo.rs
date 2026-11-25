@@ -149,4 +149,3 @@ fn repo_example_nested_loop_post_validates() {
     );
     validate_wgsl(&src).unwrap();
 }
-

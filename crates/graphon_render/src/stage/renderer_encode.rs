@@ -2,7 +2,6 @@
 use super::*;
 
 impl Renderer {
-
     /// Cull-буфер кадра: заголовок + indirect-аргументы, шейдер-графы
     /// (варианты SG2, бакеты SG8, страницы параметров) и слоты фильтра
     /// vs_shadow.
@@ -221,7 +220,14 @@ impl Renderer {
                 let idx = match shadow_bucket_of.get(&key) {
                     Some(&idx) => idx,
                     None => {
-                        shadow_buckets.push((vi, inst.mesh.0, inst.section, key.3, lod, Vec::new()));
+                        shadow_buckets.push((
+                            vi,
+                            inst.mesh.0,
+                            inst.section,
+                            key.3,
+                            lod,
+                            Vec::new(),
+                        ));
                         shadow_bucket_of.insert(key, shadow_buckets.len() - 1);
                         shadow_buckets.len() - 1
                     }
@@ -508,20 +514,22 @@ impl Renderer {
                     ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
                     .copy_from_slice(chunk);
                 let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
-                self.resources.shadow_graph_draws.push(resources::GraphDraw {
-                    variant: *vi,
-                    mesh: *mesh,
-                    byte_offset: resources::cull_shadow_graph_slot_bytes(
-                        mesh_count as u64,
-                        shadow_slot,
-                    ),
-                    params_offset: resources::sg_params_page_offset(page),
-                    count: chunk.len() as u32,
-                    first_index,
-                    index_count,
-                    lod: *lod,
-                    depth: 0.0,
-                });
+                self.resources
+                    .shadow_graph_draws
+                    .push(resources::GraphDraw {
+                        variant: *vi,
+                        mesh: *mesh,
+                        byte_offset: resources::cull_shadow_graph_slot_bytes(
+                            mesh_count as u64,
+                            shadow_slot,
+                        ),
+                        params_offset: resources::sg_params_page_offset(page),
+                        count: chunk.len() as u32,
+                        first_index,
+                        index_count,
+                        lod: *lod,
+                        depth: 0.0,
+                    });
                 if let Some(src) = page_src {
                     pages[page * page_floats..page * page_floats + page_floats]
                         .copy_from_slice(src);
@@ -643,7 +651,8 @@ impl Renderer {
         let mut shadow_args = vec![
             0u32;
             resources::shadow_args_base(mesh_count as u64) as usize
-                + (resources::MAX_SHADOW_VOLUMES * total_slots.max(1) as u64
+                + (resources::MAX_SHADOW_VOLUMES
+                    * total_slots.max(1) as u64
                     * resources::CULL_ARGS_STRIDE) as usize
         ];
         shadow_args[0] = volumes as u32;
@@ -707,10 +716,7 @@ impl Renderer {
                                 .lod_absolute_range((l as usize).saturating_sub(1))
                                 .unwrap_or((0, 0)),
                             Some(si) => asset
-                                .lod_absolute_surface_range(
-                                    (l as usize).saturating_sub(1),
-                                    si,
-                                )
+                                .lod_absolute_surface_range((l as usize).saturating_sub(1), si)
                                 .unwrap_or((0, 0)),
                         },
                         _ => match surface {
@@ -948,4 +954,3 @@ impl Renderer {
         &self.resources.rt.gbuffer1_tex
     }
 }
-

@@ -233,10 +233,7 @@ fn sg19_custom_expr_unknown_placeholder_rejected() {
         &SgCustomParams::default(),
     )
     .unwrap_err();
-    assert!(
-        err.to_string().contains("не является пином ноды"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("не является пином ноды"), "{err}");
 }
 
 /// Мульти-выход Custom WGSL: два выхода через `let {имя}`, промежуточный
@@ -383,7 +380,10 @@ fn sg19_custom_expr_multi_output_emits_and_validates() {
         &SgCustomParams::default(),
     )
     .unwrap();
-    assert!(src.contains("let t = sg1_0 * 2.0;"), "промежуточный let: {src}");
+    assert!(
+        src.contains("let t = sg1_0 * 2.0;"),
+        "промежуточный let: {src}"
+    );
     assert!(src.contains("let sg2_0 = t;"), "выход h: {src}");
     assert!(src.contains("let sg2_1 = t.x;"), "выход n: {src}");
     assert!(
@@ -594,4 +594,3 @@ fn custom_negative_fn(custom: SgNodeKind) -> ShaderGraph {
     }
     fn_g
 }
-

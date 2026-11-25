@@ -78,32 +78,6 @@ impl World {
                 log::warn!("стек compute-графов: лимит {MAX_SG_COMPUTE_STACK}, «{key}» отброшен");
                 break;
             }
-            // Инстанс compute-графа (SG17c-хвост): .gsm → корень + мердж
-            // в оверрайды страницы (шаблонные compute-графы читают sg_params).
-            if key.ends_with(".gsm") {
-                match self
-                    .load_material_instance(key)
-                    .ok()
-                    .and_then(|uid| self.resolve_material(uid))
-                {
-                    Some(resolved) if resolved.root_uid != 0 => {
-                        let kind = self.shader_kind_of(resolved.root_uid);
-                        if kind == Some(graphon_render::SgKind::Compute) {
-                            if !self.compute_graph_uids.contains(&resolved.root_uid) {
-                                self.compute_graph_uids.push(resolved.root_uid);
-                                self.compute_sg_params
-                                    .insert(resolved.root_uid, resolved.merged);
-                            } else {
-                                log::warn!("compute-инстанс «{key}»: корень уже в стеке");
-                            }
-                        } else {
-                            log::warn!("compute-инстанс «{key}»: корень — {kind:?}, пропущен");
-                        }
-                    }
-                    _ => log::warn!("compute-инстанс «{key}»: не резолвится"),
-                }
-                continue;
-            }
             let loaded = if key.ends_with(".wgsl") {
                 self.load_shader_code(key)
             } else {
@@ -334,7 +308,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 .collect(),
             // Заполняется в extract (слияние с surface_params инстансов).
             surface_values: Vec::new(),
-            // 42d: заполняется в extract (мерж цепочки .gsm + оверрайдов).
+            // 42d: заполняется в extract (значения .gmat + оверрайдов).
             material_values: Vec::new(),
             // 42e: глобальный набор — упакованные слова (v1: дефолт =
             // значение), едут в Frame.globals кадра.
@@ -374,8 +348,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         // непонятен. Функции может ещё не быть (автозагрузка — отдельная
         // волна) — отсутствие молча, расхождение найденного тела — шум.
         for node in &graph.nodes {
-            if let graphon_render::SgNodeKind::FunctionCall { name, uid, path: fp, args, rets } =
-                &node.kind
+            if let graphon_render::SgNodeKind::FunctionCall {
+                name,
+                uid,
+                path: fp,
+                args,
+                rets,
+            } = &node.kind
             {
                 let uid = if *uid != 0 && self.shader_functions.contains_key(uid) {
                     *uid
@@ -389,12 +368,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     .graph
                     .nodes
                     .iter()
-                    .filter(|n| {
-                        matches!(
-                            n.kind,
-                            graphon_render::SgNodeKind::FunctionInput { .. }
-                        )
-                    })
+                    .filter(|n| matches!(n.kind, graphon_render::SgNodeKind::FunctionInput { .. }))
                     .count();
                 let body_rets: usize = f
                     .graph
@@ -433,7 +407,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
-        self.material_resolve_cache.borrow_mut().clear();
         self.touch();
         let g = self.shader_graphs[&uid].clone();
         self.autoload_fn_deps(&g, path);
@@ -491,37 +464,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         Ok(uid)
     }
 
-    /// Загрузка материала-инстанса .gsm (SG17b): uid из sidecar .meta;
-    /// перезагрузка сбрасывает кэши резолва и страниц (мердж оверрайдов
-    /// изменился). Ошибка возвращается наружу, старый ассет не затирается.
-    pub fn load_material_instance(&mut self, path: &str) -> Result<u64, String> {
-        use crate::asset_ids::{ensure_uid, MetaKind};
-        let resolved = crate::gltf::resolve_asset_path(path);
-        let uid = ensure_uid(&resolved, MetaKind::MaterialInstance)
-            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: {e}"))?;
-        let inst = crate::material_instance::MaterialInstance::from_gsm_str(&text)
-            .map_err(|e| format!("{path}: {e}"))?;
-        let unknown = self.unknown_instance_params(&inst);
-        if !unknown.is_empty() {
-            log::warn!(
-                "материал-инстанс «{path}»: чужие параметры (не существуют у корневого графа, рантайм не читает): {}",
-                unknown.join(", ")
-            );
-        }
-        self.material_instances.insert(uid, inst);
-        self.material_instance_paths
-            .insert(uid, graph_rel_key(path));
-        self.material_resolve_cache.borrow_mut().clear();
-        self.sg_param_cache.borrow_mut().clear();
-        self.touch();
-        Ok(uid)
-    }
-
     /// Загрузка материала-ассета .gmat (этап 43): uid из sidecar .meta;
     /// перезагрузка сбрасывает кэши резолва и страниц (материал изменился
     /// у всех пользователей). Шейдер ассета прогружается сразу (load_shader_any
-    /// — граф/.gsm/.wgsl), текстура доливается в библиотеку, если ещё не
+    /// — граф/.wgsl), текстура доливается в библиотеку, если ещё не
     /// загружена (сцена грузит только свои texture_refs). Ошибка возвращается
     /// наружу, старый ассет под тем же uid не затирается.
     /// Долив текстуры в библиотеку по ключу, если её там ещё нет (44b:
@@ -617,7 +563,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
         self.materials.insert(uid, mat);
         self.material_paths.insert(uid, graph_rel_key(path));
-        self.material_resolve_cache.borrow_mut().clear();
         self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
@@ -722,14 +667,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     /// Загрузка шейдера любого типа по расширению (41b, сборщик мира):
-    /// .wgsl — рукописный код (SG16), .gsm — материал-инстанс (SG17),
-    /// остальное — .gsg-граф. Тот же диспетчер, что у спавна префабов —
-    /// теперь и .ges-сцены не теряют назначенные материалы.
+    /// .wgsl — рукописный код (SG16), остальное — .gsg-граф. Тот же
+    /// диспетчер, что у спавна префабов — теперь и .ges-сцены не теряют
+    /// назначенные материалы.
     pub fn load_shader_any(&mut self, path: &str) -> Result<u64, String> {
         let uid = if path.ends_with(".wgsl") {
             self.load_shader_code(path)
-        } else if path.ends_with(".gsm") {
-            self.load_material_instance(path)
         } else {
             self.load_shader_graph(path)
         };
@@ -742,19 +685,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     /// Прогрузка шейдера по ссылке GesRef (.gmat) с учётом переименований:
-    /// ретаргет при переименовании чинит только .gsm-родителей, поэтому
-    /// путь в .gmat протухает, а граф под своим uid не загружен — резолв
-    /// получал None и рисовал розовый «потерянный шейдер». uid в .meta
-    /// стабилен при переименовании/переносе в браузере (fs_rename двигает
-    /// .meta вместе с файлом), поэтому сначала спрашиваем реестр assets
-    /// о ТЕКУЩЕМ пути по uid; путь из ссылки — фолбэк (uid=0, старые сцены,
-    /// переименование вне редактора, где .meta пересоздаётся с новым uid).
+    /// путь в .gmat может протухнуть при переименовании вне редактора, а
+    /// граф под своим uid — не загружен: резолв получал None и рисовал
+    /// розовый «потерянный шейдер». uid в .meta стабилен при
+    /// переименовании/переносе в браузере (fs_rename двигает .meta вместе
+    /// с файлом), поэтому сначала спрашиваем реестр assets о ТЕКУЩЕМ пути
+    /// по uid; путь из ссылки — фолбэк (uid=0, старые сцены, переименование
+    /// вне редактора, где .meta пересоздаётся с новым uid).
     pub fn load_shader_gesref(&mut self, g: &crate::scene::GesRef) -> Result<u64, String> {
         let loaded = |w: &Self, uid: u64| {
-            uid != 0
-                && (w.shader_graphs.contains_key(&uid)
-                    || w.material_instances.contains_key(&uid)
-                    || w.shader_codes.contains_key(&uid))
+            uid != 0 && (w.shader_graphs.contains_key(&uid) || w.shader_codes.contains_key(&uid))
         };
         if loaded(self, g.uid) {
             return Ok(g.uid);
@@ -848,155 +788,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .collect()
     }
 
-    /// Резолв цепочки .gsm (SG17b): подъём по parent до корневого графа,
-    /// мердж оверрайдов «родитель заполняет только отсутствующее». None —
-    /// uid не инстанс. Циклы и битые родители: warn + деградация к дефолтам
-    /// (root_uid 0 → рендер дефолтной поверхности).
-    pub fn resolve_material(&self, uid: u64) -> Option<crate::material_instance::ResolvedMaterial> {
-        if let Some(hit) = self.material_resolve_cache.borrow().get(&uid) {
-            return hit.clone();
-        }
-        let resolved = self.resolve_material_uncached(uid);
-        self.material_resolve_cache
-            .borrow_mut()
-            .insert(uid, resolved.clone());
-        resolved
-    }
-
-    fn resolve_material_uncached(
-        &self,
-        uid: u64,
-    ) -> Option<crate::material_instance::ResolvedMaterial> {
-        use crate::material_instance::ResolvedMaterial;
-        if !self.material_instances.contains_key(&uid) {
-            return None;
-        }
-        let mut merged = BTreeMap::new();
-        let mut mat_merged = BTreeMap::new();
-        let mut visited: Vec<u64> = vec![uid];
-        let mut cur = uid;
-        let root_uid = loop {
-            let Some(inst) = self.material_instances.get(&cur) else {
-                break cur;
-            };
-            // Ребёнок сильнее: поднимаемся вверх, родитель заполняет
-            // только отсутствующие ключи.
-            for (k, v) in &inst.params {
-                merged.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-            for (k, v) in &inst.material_params {
-                mat_merged.entry(k.clone()).or_insert(*v);
-            }
-            let parent_uid = self.material_instance_parent_uid(inst);
-            match parent_uid {
-                Some(p) if visited.contains(&p) => {
-                    log::warn!("материал-инстанс: цикл цепочки parent у uid {uid} — дефолты");
-                    return Some(ResolvedMaterial {
-                        root_uid: 0,
-                        merged,
-                        material_params: mat_merged,
-                    });
-                }
-                Some(p) => {
-                    visited.push(p);
-                    cur = p;
-                }
-                None => {
-                    log::warn!(
-                        "материал-инстанс: родитель «{}» не резолвится (uid {uid}) — дефолты",
-                        inst.parent.path
-                    );
-                    return Some(ResolvedMaterial {
-                        root_uid: 0,
-                        merged,
-                        material_params: mat_merged,
-                    });
-                }
-            }
-        };
-        Some(ResolvedMaterial {
-            root_uid,
-            merged,
-            material_params: mat_merged,
-        })
-    }
-
-    /// uid родителя .gsm: явный uid (если грузился) или путь через карты
-    /// загруженных .gsm/.gsg, затем через реестр ассетов (uid ⇄ rel —
-    /// переживает переименования и разные формы пути при загрузке).
-    fn material_instance_parent_uid(
-        &self,
-        inst: &crate::material_instance::MaterialInstance,
-    ) -> Option<u64> {
-        if inst.parent.uid != 0 {
-            // Явный uid: годится, если родитель действительно загружен
-            // (.gsm или .gsg); иначе путь-фолбэк.
-            if self.material_instances.contains_key(&inst.parent.uid)
-                || self.shader_graphs.contains_key(&inst.parent.uid)
-            {
-                return Some(inst.parent.uid);
-            }
-        }
-        let rel = graph_rel_key(&inst.parent.path);
-        let by_gsm = self
-            .material_instance_paths
-            .iter()
-            .find(|(_, p)| **p == rel)
-            .map(|(u, _)| *u);
-        by_gsm
-            .or_else(|| self.shader_uid_of(&inst.parent.path))
-            .or_else(|| {
-                let uid = self.assets.uid_of(&rel)?;
-                (self.shader_graphs.contains_key(&uid)
-                    || self.material_instances.contains_key(&uid))
-                .then_some(uid)
-            })
-    }
-
-    /// Эффективный материал сущности (SG17b): если material.shader —
-    /// инстанс, корневой граф + мердж цепочки, поверх — оверрайды сущности.
-    /// Не инстанс — пара без изменений.
-    pub fn effective_material(
-        &self,
-        shader_uid: u64,
-        entity_params: &BTreeMap<String, SgParamValue>,
-    ) -> (u64, BTreeMap<String, SgParamValue>) {
-        match self.resolve_material(shader_uid) {
-            Some(r) => {
-                let mut merged = r.merged;
-                for (k, v) in entity_params {
-                    merged.insert(k.clone(), v.clone());
-                }
-                (r.root_uid, merged)
-            }
-            None => (shader_uid, entity_params.clone()),
-        }
-    }
-
-    /// Эффективные значения материального набора кастомных параметров
-    /// (42d): мерж цепочки .gsm (если material.shader — инстанс), поверх —
-    /// оверрайд сущности/поверхности. Не инстанс — оверрайд без изменений.
-    pub fn effective_material_params(
-        &self,
-        shader_uid: u64,
-        entity_params: &BTreeMap<String, f32>,
-    ) -> BTreeMap<String, f32> {
-        match self.resolve_material(shader_uid) {
-            Some(r) => {
-                let mut merged = r.material_params;
-                for (k, v) in entity_params {
-                    merged.insert(k.clone(), *v);
-                }
-                merged
-            }
-            None => entity_params.clone(),
-        }
-    }
-
     /// Резолв материала-ассета (43): uid → снапшот поверхности. Шейдер
     /// резолвится по uid/пути (прогружен load_material_asset'ом), текстура —
-    /// слой библиотеки, материальные значения — цепочка .gsm шейдера +
-    /// custom_params ассета. Кэшируется до перезагрузки ассетов.
+    /// слой библиотеки, материальные значения — custom_params ассета.
+    /// Кэшируется до перезагрузки ассетов.
     pub(crate) fn resolve_material_asset(
         &self,
         uid: u64,
@@ -1018,36 +813,23 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         use crate::world::ResolvedMaterialAsset;
         let mat = self.materials.get(&uid)?;
         // Шейдер ассета: явный uid (если действительно прогружен) или путь
-        // через реестры — прецедент material_instance_parent_uid.
+        // через реестры.
         let shader_uid = mat.shader.as_ref().and_then(|g| {
             if g.uid != 0
                 && (self.shader_graphs.contains_key(&g.uid)
-                    || self.material_instances.contains_key(&g.uid)
                     || self.shader_codes.contains_key(&g.uid))
             {
                 return Some(g.uid);
             }
             self.shader_uid_of(&g.path)
-                .or_else(|| self.material_instance_uid_of(&g.path))
                 .or_else(|| self.shader_code_uid_of(&g.path))
         });
         // Шейдер назначен, но не резолвится (файл потерян/не собрался):
         // розовый дефолт вместо тихого PBR-факторов ассета — та же
         // конвенция, что у потерянного .gmat и потерянного шейдера объекта.
         let shader_lost = mat.shader.is_some() && shader_uid.is_none();
-        // Материальные значения: цепочка .gsm шейдера сильнее дефолтов
-        // layout'а, значения ассета — поверх цепочки.
-        let mut material_params = BTreeMap::new();
-        if let Some(s) = shader_uid {
-            if let Some(r) = self.resolve_material(s) {
-                for (k, v) in &r.material_params {
-                    material_params.insert(k.clone(), *v);
-                }
-            }
-        }
-        for (k, v) in &mat.custom_params {
-            material_params.insert(k.clone(), *v);
-        }
+        // Материальные значения: значения ассета поверх дефолтов layout'а.
+        let material_params = mat.custom_params.clone();
         // Keywords: принудительный true для статических булевых параметров
         // корневого графа с совпавшими именами (аналог [Toggle] у Unity).
         // Инъекция прямо в sg_params резолва: extract мерджит эту карту как
@@ -1056,15 +838,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         // значение в sg_params keyword перекрывает.
         let mut sg_params = mat.sg_params.clone();
         if !mat.keywords.is_empty() {
-            let root_uid = shader_uid.and_then(|s| {
-                if self.shader_graphs.contains_key(&s) {
-                    Some(s)
-                } else {
-                    self.resolve_material(s)
-                        .map(|r| r.root_uid)
-                        .filter(|u| *u != 0)
-                }
-            });
+            let root_uid = shader_uid.filter(|s| self.shader_graphs.contains_key(s));
             let mut matched = 0usize;
             if let Some(r) = root_uid {
                 if let Some(g) = self.shader_graphs.get(&r) {
@@ -1170,7 +944,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
-        self.material_resolve_cache.borrow_mut().clear();
         self.touch();
         let g = self.shader_graphs[&uid].clone();
         self.autoload_fn_deps(&g, path);
@@ -1186,62 +959,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .map(|(uid, _)| *uid)
     }
 
-    /// uid загруженного .gsm по rel-пути (вотчер/браузер, SG17b).
-    /// Чужие параметры инстанса (SG22j): оверрайды, которых нет у
-    /// корневого графа цепочки — рантайм их не читает (layout uniform-
-    /// страницы строится по параметрам корня). Пусто — валидно или корень
-    /// не загружен (сравнивать нечем).
-    pub fn unknown_instance_params(
-        &self,
-        inst: &crate::material_instance::MaterialInstance,
-    ) -> Vec<String> {
-        let Some(pu) = self.shader_uid_of(&inst.parent.path) else {
-            return Vec::new();
-        };
-        let root = self
-            .resolve_material(pu)
-            .map(|r| if r.root_uid != 0 { r.root_uid } else { pu })
-            .unwrap_or(pu);
-        let Some(g) = self.shader_graphs.get(&root) else {
-            return Vec::new();
-        };
-        inst.params
-            .keys()
-            .filter(|k| !g.params.iter().any(|p| &p.name == *k))
-            .cloned()
-            .collect()
-    }
-
-    pub fn material_instance_uid_of(&self, rel: &str) -> Option<u64> {
-        let key = graph_rel_key(rel);
-        self.material_instance_paths
-            .iter()
-            .find(|(_, p)| **p == key)
-            .map(|(uid, _)| *uid)
-    }
-
-    /// Обновить .gsm в мире из текста (undo/redo SG17c:
-    /// Command::MaterialInstance) — по образцу store_shader_graph: диск
-    /// пишет вызывающий, мир получает распарсенный ассет под тем же uid.
-    pub fn store_material_instance(&mut self, path: &str, text: &str) -> Result<u64, String> {
-        use crate::asset_ids::{ensure_uid, MetaKind};
-        let resolved = crate::gltf::resolve_asset_path(path);
-        let uid = ensure_uid(&resolved, MetaKind::MaterialInstance)
-            .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let inst = crate::material_instance::MaterialInstance::from_gsm_str(text)
-            .map_err(|e| format!("{path}: {e}"))?;
-        self.material_instances.insert(uid, inst);
-        self.material_instance_paths
-            .insert(uid, graph_rel_key(path));
-        self.material_resolve_cache.borrow_mut().clear();
-        self.sg_param_cache.borrow_mut().clear();
-        self.touch();
-        Ok(uid)
-    }
-
     /// Обновить .gmat в мире из текста (undo/redo 43: Command::MaterialAsset)
-    /// — по образцу store_material_instance: диск пишет вызывающий, мир
-    /// получает распарсенный ассет под тем же uid.
+    /// — диск пишет вызывающий, мир получает распарсенный ассет под тем же uid.
     pub fn store_material_asset(&mut self, path: &str, text: &str) -> Result<u64, String> {
         use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
@@ -1251,7 +970,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .map_err(|e| format!("{path}: {e}"))?;
         self.materials.insert(uid, mat);
         self.material_paths.insert(uid, graph_rel_key(path));
-        self.material_resolve_cache.borrow_mut().clear();
         self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
         self.touch();
@@ -1264,34 +982,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.post_graph_uids.clear();
         self.post_sg_params.clear();
         for key in keys {
-            // Инстанс пост-графа (SG17c-хвост): .gsm резолвится до корня,
-            // мердж цепочки едет в оверрайды страницы. Два инстанса одного
-            // корня в цепочке конфликтуют (карта по корню) — первый с
-            // оверрайдами выигрывает, дубликат корня не пушится.
-            if key.ends_with(".gsm") {
-                match self
-                    .load_material_instance(key)
-                    .ok()
-                    .and_then(|uid| self.resolve_material(uid))
-                {
-                    Some(resolved) if resolved.root_uid != 0 => {
-                        let kind = self.shader_kind_of(resolved.root_uid);
-                        if kind == Some(graphon_render::SgKind::Post) {
-                            if !self.post_graph_uids.contains(&resolved.root_uid) {
-                                self.post_graph_uids.push(resolved.root_uid);
-                                self.post_sg_params
-                                    .insert(resolved.root_uid, resolved.merged);
-                            } else {
-                                log::warn!("пост-инстанс «{key}»: корень уже в цепочке");
-                            }
-                        } else {
-                            log::warn!("пост-инстанс «{key}»: корень — {kind:?}, пропущен");
-                        }
-                    }
-                    _ => log::warn!("пост-инстанс «{key}»: не резолвится"),
-                }
-                continue;
-            }
             let loaded = if key.ends_with(".wgsl") {
                 self.load_shader_code(key)
             } else {
@@ -1561,8 +1251,6 @@ pub(crate) fn graph_rel_key(path: &str) -> String {
 pub struct SgOverrideHits {
     /// Всего затронутых мест (включая рантайм-копию пост-стека).
     pub count: usize,
-    /// rel-пути .gsm с ключом (цепочка корнем в этот граф).
-    pub instances: Vec<String>,
     /// rel-пути .gmat с этим шейдером и ключом.
     pub materials: Vec<String>,
     /// Индексы объектов мира с ключом (материал объекта/поверхностей).
@@ -1580,19 +1268,6 @@ impl World {
             return hits;
         };
         let gkey = gkey.as_str();
-        // .gsm-цепочки: оверрайды мержатся на корень.
-        for (iuid, inst) in &self.material_instances {
-            if inst.params.contains_key(name)
-                && self
-                    .resolve_material(*iuid)
-                    .is_some_and(|r| r.root_uid == uid)
-            {
-                hits.count += 1;
-                if let Some(rel) = self.material_instance_paths.get(iuid) {
-                    hits.instances.push(rel.clone());
-                }
-            }
-        }
         // .gmat: ключ в sg_params материала с этим шейдером.
         for (muid, mat) in &self.materials {
             if mat
@@ -1610,14 +1285,9 @@ impl World {
             }
         }
         // Объекты: материал объекта + оверрайды поверхностей (41b) поверх
-        // того же графа. Сырой uid шейдера: .gsm резолвится до корня
-        // цепочки, прямой .gsg — корень сам (семантика effective_material).
+        // того же графа.
         for (i, wo) in self.instances.iter().enumerate() {
-            let root = match self.resolve_material(wo.instance.material.shader) {
-                Some(r) => r.root_uid,
-                None => wo.instance.material.shader,
-            };
-            if root != uid {
+            if wo.instance.material.shader != uid {
                 continue;
             }
             let hit = wo.instance.sg_params.contains_key(name)
@@ -1643,7 +1313,7 @@ impl World {
     }
 
     /// Переименовать ключ оверрайда во всех затронутых местах (SG22d):
-    /// файлы .gsm/.gmat переписываются и перезагружаются, объекты и пост —
+    /// файлы .gmat переписываются и перезагружаются, объекты и пост —
     /// в памяти мира (сцена сохранится обычным Ctrl+S). Возвращает число
     /// обновлённых мест. Undo правки .gsg свип не откатывает — он логируется.
     pub fn sg_param_rename_sweep(&mut self, uid: u64, old: &str, new: &str) -> usize {
@@ -1654,29 +1324,7 @@ impl World {
         if hits.count == 0 {
             return 0;
         }
-        // .gsm: чтение → правка ключа → запись → перезагрузка мира.
-        for rel in &hits.instances {
-            let path = crate::gltf::resolve_asset_path(rel);
-            let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
-                let mut inst =
-                    crate::material_instance::MaterialInstance::from_gsm_str(&text).ok()?;
-                let v = inst.params.remove(old)?;
-                inst.params.insert(new.to_string(), v);
-                inst.to_gsm_string().ok()
-            });
-            let Some(after) = rewritten else {
-                log::warn!("свип: {rel} не переписан");
-                continue;
-            };
-            if let Err(e) = std::fs::write(&path, &after) {
-                log::warn!("свип: запись {rel}: {e}");
-                continue;
-            }
-            if let Err(e) = self.load_material_instance(rel) {
-                log::warn!("свип: перезагрузка {rel}: {e}");
-            }
-        }
-        // .gmat — тот же цикл.
+        // .gmat: чтение → правка ключа → запись → перезагрузка мира.
         for rel in &hits.materials {
             let path = crate::gltf::resolve_asset_path(rel);
             let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
@@ -1721,9 +1369,8 @@ impl World {
         }
         self.touch();
         log::info!(
-            "переименование «{old}»→«{new}»: оверрайдов обновлено {} (.gsm {}, .gmat {}, объекты {}, пост {})",
+            "переименование «{old}»→«{new}»: оверрайдов обновлено {} (.gmat {}, объекты {}, пост {})",
             hits.count,
-            hits.instances.len(),
             hits.materials.len(),
             hits.objects.len(),
             usize::from(hits.post_runtime)
@@ -1737,24 +1384,6 @@ impl World {
         let hits = self.sg_param_override_hits(uid, name);
         if hits.count == 0 {
             return 0;
-        }
-        for rel in &hits.instances {
-            let path = crate::gltf::resolve_asset_path(rel);
-            let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
-                let mut inst =
-                    crate::material_instance::MaterialInstance::from_gsm_str(&text).ok()?;
-                inst.params.remove(name)?;
-                inst.to_gsm_string().ok()
-            });
-            if let Some(after) = rewritten {
-                if let Err(e) = std::fs::write(&path, &after) {
-                    log::warn!("свип: запись {rel}: {e}");
-                    continue;
-                }
-                if let Err(e) = self.load_material_instance(rel) {
-                    log::warn!("свип: перезагрузка {rel}: {e}");
-                }
-            }
         }
         for rel in &hits.materials {
             let path = crate::gltf::resolve_asset_path(rel);
@@ -1800,9 +1429,8 @@ mod sg16_tests {
     use crate::asset_ids::AssetRegistry;
     use crate::scene::SceneData;
 
-    /// Временный каталог с .gsg-графом и набором .gsm (SG17b): корневой
-    /// граф с одним скалярным параметром `tint` (дефолт 0.5) + узел
-    /// albedo→output; .gsm пишутся вызывающим в тот же каталог.
+    /// Временный каталог с .gsg-графом: граф с одним скалярным параметром
+    /// `tint` (дефолт 0.5) + узел albedo→output.
     struct TempInst {
         root: std::path::PathBuf,
         gsg: String,
@@ -1844,13 +1472,6 @@ mod sg16_tests {
             std::fs::write(&gsg_path, g.to_gsg_string().unwrap()).unwrap();
             let gsg = gsg_path.to_string_lossy().replace('\\', "/");
             Self { root, gsg }
-        }
-
-        /// Записать .gsm в каталог (путь — строкой с «/»).
-        fn write(&self, name: &str, inst: &crate::material_instance::MaterialInstance) -> String {
-            let path = self.root.join(name);
-            std::fs::write(&path, inst.to_gsm_string().unwrap()).unwrap();
-            path.to_string_lossy().replace('\\', "/")
         }
     }
 
@@ -2185,163 +1806,6 @@ mod sg16_tests {
         );
     }
 
-    // ── Материалы-инстансы .gsm (SG17b) ─────────────────────────────────
-
-    use crate::material_instance::MaterialInstance;
-
-    /// Цепочка .gsm: резолв до корневого графа, мердж «родитель заполняет
-    /// отсутствующее», оверрайды сущности поверх цепочки.
-    #[test]
-    fn material_instance_chain_resolves_and_merges() {
-        let t = TempInst::new("chain");
-        let mut world = empty_world();
-        let root = world.load_shader_graph(&t.gsg).expect("корневой .gsg");
-
-        let mut mid = MaterialInstance::new("mid", 0, &t.gsg);
-        mid.params.insert("tint".into(), SgParamValue::Scalar(0.8));
-        mid.params.insert("rough".into(), SgParamValue::Scalar(0.2));
-        mid.material_params.insert("mat_g".into(), 0.4);
-        let mid_path = t.write("mid.gsm", &mid);
-
-        let mut leaf = MaterialInstance::new("leaf", 0, &mid_path);
-        leaf.params
-            .insert("rough".into(), SgParamValue::Scalar(0.9));
-        // 42d: материальные значения мержатся по той же цепочке.
-        leaf.material_params.insert("mat_g".into(), 0.8);
-        leaf.material_params.insert("heat".into(), -2.0);
-        let leaf_path = t.write("leaf.gsm", &leaf);
-
-        let mid_uid = world.load_material_instance(&mid_path).unwrap();
-        let leaf_uid = world.load_material_instance(&leaf_path).unwrap();
-        assert_ne!(mid_uid, root);
-        assert_ne!(leaf_uid, mid_uid);
-
-        // Резолв листа: корень — .gsg, мердж — mid поверх root, leaf поверх mid.
-        let r = world.resolve_material(leaf_uid).expect("лист — инстанс");
-        assert_eq!(r.root_uid, root);
-        assert_eq!(
-            r.merged.get("tint"),
-            Some(&SgParamValue::Scalar(0.8)),
-            "tint от mid (у root 0.5)"
-        );
-        assert_eq!(
-            r.merged.get("rough"),
-            Some(&SgParamValue::Scalar(0.9)),
-            "rough от leaf"
-        );
-
-        // Оверрайды сущности поверх цепочки.
-        let mut entity = BTreeMap::new();
-        entity.insert("tint".into(), SgParamValue::Scalar(1.0));
-        let (uid, eff) = world.effective_material(leaf_uid, &entity);
-        assert_eq!(uid, root);
-        assert_eq!(eff.get("tint"), Some(&SgParamValue::Scalar(1.0)));
-        assert_eq!(eff.get("rough"), Some(&SgParamValue::Scalar(0.9)));
-
-        // Значения материального набора (42d): цепочка в резолве, оверрайд
-        // сущности сильнее; у не-инстанса — оверрайд без изменений.
-        assert_eq!(
-            r.material_params.get("mat_g"),
-            Some(&0.8),
-            "mat_g от leaf (у mid 0.4)"
-        );
-        assert_eq!(r.material_params.get("heat"), Some(&-2.0));
-        let mut vals = BTreeMap::new();
-        vals.insert("mat_g".into(), 1.2f32);
-        let merged = world.effective_material_params(leaf_uid, &vals);
-        assert_eq!(merged.get("mat_g"), Some(&1.2));
-        assert_eq!(merged.get("heat"), Some(&-2.0), "хвост цепочки сохранён");
-        assert!(world
-            .effective_material_params(root, &BTreeMap::new())
-            .is_empty());
-
-        // Не-инстанс проходит без изменений.
-        let (uid, eff) = world.effective_material(root, &BTreeMap::new());
-        assert_eq!(uid, root);
-        assert!(eff.is_empty());
-    }
-
-    /// SG17c-хвост: .gsm в пост-цепочке и compute-стеке резолвится до
-    /// корня, мердж цепочки едет в оверрайды страницы; чужой класс корня
-    /// пропускается.
-    #[test]
-    fn chains_accept_gsm_instances() {
-        use graphon_render::shader_graph::{SgParam, SgParamValue};
-        let mk_root = |root: &std::path::Path, name: &str, kind: graphon_render::SgKind| {
-            let mut g = graphon_render::ShaderGraph::code_shell(kind);
-            g.name = name.into();
-            g.params.push(SgParam {
-                name: "tint".into(),
-                default: SgParamValue::Scalar(0.5),
-                is_static: false,
-                range: None,
-                exposed: true,
-                options: None,
-                desc: None,
-                sampler: None,
-
-                count: None,
-                array_defaults: Vec::new(),
-            });
-            let p = root.join(format!("{name}.gsg"));
-            std::fs::write(&p, g.to_gsg_string().unwrap()).unwrap();
-            p.to_string_lossy().replace('\\', "/")
-        };
-        let root = std::env::temp_dir().join(format!(
-            // Префикс уникален относительно тегов TempInst («chain» занят
-            // тестом material_instances_chain_merge — параллельный прогон
-            // ловил его remove_dir_all в Drop: os error 5/2 на свежих файлах).
-            "graphon_sg17_chainacc_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let post = mk_root(&root, "post_root", graphon_render::SgKind::Post);
-        let compute = mk_root(&root, "compute_root", graphon_render::SgKind::Compute);
-        let surface = mk_root(&root, "surface_root", graphon_render::SgKind::Surface);
-        let write_inst = |name: &str, parent: &str| {
-            let inst = MaterialInstance::new(name, 0, parent);
-            let p = root.join(format!("{name}.gsm"));
-            std::fs::write(&p, inst.to_gsm_string().unwrap()).unwrap();
-            let mut inst = inst;
-            inst.params.insert("tint".into(), SgParamValue::Scalar(0.9));
-            std::fs::write(&p, inst.to_gsm_string().unwrap()).unwrap();
-            p.to_string_lossy().replace('\\', "/")
-        };
-        let post_inst = write_inst("post_inst", &post);
-        let compute_inst = write_inst("compute_inst", &compute);
-        let surface_inst = write_inst("surface_inst", &surface);
-
-        let mut world = empty_world();
-        let post_uid = world.load_shader_graph(&post).unwrap();
-        let compute_uid = world.load_shader_graph(&compute).unwrap();
-
-        world.apply_post_chain(&[post_inst.clone(), surface_inst.clone()]);
-        assert_eq!(world.post_graph_uids, vec![post_uid], "инстанс → корень");
-        assert_eq!(
-            world
-                .post_sg_params
-                .get(&post_uid)
-                .and_then(|m| m.get("tint")),
-            Some(&SgParamValue::Scalar(0.9)),
-            "мердж инстанса — в оверрайды страницы"
-        );
-
-        world.apply_compute_stack(&[compute_inst.clone(), surface_inst.clone()]);
-        assert_eq!(world.compute_graph_uids, vec![compute_uid]);
-        assert_eq!(
-            world
-                .compute_sg_params
-                .get(&compute_uid)
-                .and_then(|m| m.get("tint")),
-            Some(&SgParamValue::Scalar(0.9))
-        );
-
-        // Чужой класс корня — пропуск: поверхностный .gsm не попадает никуда.
-        world.apply_post_chain(&[surface_inst]);
-        assert!(world.post_graph_uids.is_empty());
-    }
-
     /// SG22d: свип оверрайдов при переименовании/удалении параметра —
     /// .gsm/.gmat переписываются на диске и перезагружаются, оверрайд
     /// объекта и пост-стека переезжают в памяти; несуществующее имя — 0.
@@ -2350,12 +1814,6 @@ mod sg16_tests {
         let t = TempInst::new("sweep"); // .gsg с параметром «tint»
         let mut world = empty_world();
         let root = world.load_shader_graph(&t.gsg).expect("корневой .gsg");
-
-        // .gsm с оверрайдом tint.
-        let mut inst = MaterialInstance::new("leaf", 0, &t.gsg);
-        inst.params.insert("tint".into(), SgParamValue::Scalar(0.8));
-        let inst_path = t.write("leaf.gsm", &inst);
-        let inst_uid = world.load_material_instance(&inst_path).unwrap();
 
         // .gmat с этим шейдером и оверрайдом tint.
         let mut mat = crate::graphon_material::GraphonMaterial::new("мат");
@@ -2384,10 +1842,9 @@ mod sg16_tests {
                 .collect(),
         );
 
-        // Хитсы: .gsm + .gmat + объект + пост.
+        // Хитсы: .gmat + объект + пост.
         let hits = world.sg_param_override_hits(root, "tint");
-        assert_eq!(hits.count, 4, "{hits:?}");
-        assert_eq!(hits.instances, vec![inst_path.clone()]);
+        assert_eq!(hits.count, 3, "{hits:?}");
         assert_eq!(hits.materials, vec![gmat_path.clone()]);
         assert_eq!(hits.objects, vec![0]);
         assert!(hits.post_runtime);
@@ -2396,11 +1853,8 @@ mod sg16_tests {
         assert_eq!(world.sg_param_override_hits(root, "нет").count, 0);
         assert_eq!(world.sg_param_rename_sweep(root, "нет", "x"), 0);
 
-        // Свип переименования: все четыре места переехали.
-        assert_eq!(world.sg_param_rename_sweep(root, "tint", "оттенок"), 4);
-        let r = world.resolve_material(inst_uid).expect("инстанс жив");
-        assert_eq!(r.merged.get("оттенок"), Some(&SgParamValue::Scalar(0.8)));
-        assert!(r.merged.get("tint").is_none(), "старый ключ ушёл из мерджа");
+        // Свип переименования: все три места переехали.
+        assert_eq!(world.sg_param_rename_sweep(root, "tint", "оттенок"), 3);
         let m = world.materials.get(&mat_uid).unwrap();
         assert!(m.sg_params.contains_key("оттенок"));
         let on_disk = std::fs::read_to_string(crate::gltf::resolve_asset_path(&gmat_path)).unwrap();
@@ -2414,114 +1868,17 @@ mod sg16_tests {
             Some(&SgParamValue::Scalar(0.1))
         );
         assert_eq!(world.sg_param_override_hits(root, "tint").count, 0);
-        assert_eq!(world.sg_param_override_hits(root, "оттенок").count, 4);
+        assert_eq!(world.sg_param_override_hits(root, "оттенок").count, 3);
 
         // Свип удаления: оверрайды сняты во всех местах.
-        assert_eq!(world.sg_param_remove_sweep(root, "оттенок"), 4);
+        assert_eq!(world.sg_param_remove_sweep(root, "оттенок"), 3);
         assert_eq!(world.sg_param_override_hits(root, "оттенок").count, 0);
-        assert!(world
-            .resolve_material(inst_uid)
-            .unwrap()
-            .merged
-            .get("оттенок")
-            .is_none());
         assert!(world.instances[0]
             .instance
             .sg_params
             .get("оттенок")
             .is_none());
         assert!(world.post_sg_params[&root].get("оттенок").is_none());
-    }
-
-    /// Цикл цепочки и битый родитель: деградация к дефолтам (root 0),
-    /// не паника и не вечный цикл.
-    #[test]
-    fn material_instance_cycle_and_missing_parent_degrade() {
-        let t = TempInst::new("cycle");
-        let mut world = empty_world();
-
-        let a = MaterialInstance::new("a", 0, "b.gsm");
-        let b = MaterialInstance::new("b", 0, "a.gsm");
-        let a_path = t.write("a.gsm", &a);
-        let b_path = t.write("b.gsm", &b);
-        let au = world.load_material_instance(&a_path).unwrap();
-        world.load_material_instance(&b_path).unwrap();
-        let r = world.resolve_material(au).expect("a — инстанс");
-        assert_eq!(r.root_uid, 0, "цикл — дефолтная поверхность");
-
-        let orphan = MaterialInstance::new("x", 0, "нет_такого.gsg");
-        let op = t.write("orphan.gsm", &orphan);
-        let ou = world.load_material_instance(&op).unwrap();
-        let r = world.resolve_material(ou).expect("orphan — инстанс");
-        assert_eq!(r.root_uid, 0, "битый родитель — дефолтная поверхность");
-    }
-
-    /// Extract end-to-end: материал-инстанс на сущности — в снапшот едет
-    /// корневой граф, ключ страницы — от мерджа цепочки + оверрайдов.
-    #[test]
-    fn material_instance_flows_to_extract() {
-        let t = TempInst::new("extr");
-        let mut world = empty_world();
-        let root = world.load_shader_graph(&t.gsg).unwrap();
-        let mut inst = MaterialInstance::new("инстанс", 0, &t.gsg);
-        inst.params.insert("tint".into(), SgParamValue::Scalar(0.9));
-        let ip = t.write("inst.gsm", &inst);
-        let iu = world.load_material_instance(&ip).unwrap();
-
-        world.instances[0].instance.material.shader = iu;
-        // Оверрайд сущности — различает страницы при равной цепочке.
-        world.instances[0]
-            .instance
-            .sg_params
-            .insert("tint".into(), SgParamValue::Scalar(0.3));
-        // Поверхностный слот (41b): оверрайд поверхности главенствует —
-        // назначение едет ему (тем же значением).
-        let sm = world.instances[0]
-            .instance
-            .surface_mats
-            .get_mut(&0)
-            .expect("поверхность материализована при загрузке сцены");
-        sm.material.shader = iu;
-        sm.sg_params
-            .insert("tint".into(), SgParamValue::Scalar(0.3));
-
-        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
-        let m = &snap.instances[0].material;
-        assert_eq!(m.shader, root, "в снапшоте — корневой граф");
-        assert_ne!(m.sg_params_key, 0, "страница мерджа назначена");
-
-        // Записи кадра: одна surface-запись с корневым uid.
-        let entries = &snap.surface_graphs;
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].uid, root, "uid корня в кадре");
-    }
-
-    /// Реимпорт вотчера: правка .gsm на диске обновляет мердж под тем же
-    /// uid (кэш резолва сброшен).
-    #[test]
-    fn watcher_reimport_updates_material_instance() {
-        let t = TempInst::new("watch_gsm");
-        let mut world = empty_world();
-        let mut inst = MaterialInstance::new("i", 0, &t.gsg);
-        inst.params.insert("tint".into(), SgParamValue::Scalar(0.1));
-        let ip = t.write("i.gsm", &inst);
-        let uid = world.load_material_instance(&ip).unwrap();
-        assert_eq!(
-            world.resolve_material(uid).unwrap().merged.get("tint"),
-            Some(&SgParamValue::Scalar(0.1))
-        );
-
-        inst.params.insert("tint".into(), SgParamValue::Scalar(0.6));
-        std::fs::write(t.root.join("i.gsm"), inst.to_gsm_string().unwrap()).unwrap();
-        world
-            .reimport_asset_in(&t.root, &ip)
-            .expect("реимпорт .gsm");
-        assert_eq!(
-            world.resolve_material(uid).unwrap().merged.get("tint"),
-            Some(&SgParamValue::Scalar(0.6)),
-            "мердж перечитан, uid тот же"
-        );
-        assert_eq!(world.material_instance_uid_of(&ip), Some(uid));
     }
 
     /// 42a/42b: layout «Мира» едет в кадр — имена/типы/порядок слов и
@@ -2683,8 +2040,8 @@ mod sg16_tests {
     }
 
     /// 42d: extract мержит значения материального набора — приоритет
-    /// дефолты layout'а < цепочка .gsm < оверрайд объекта; секция с
-    /// оверрайдом SurfaceMat берёт значения своего материала.
+    /// дефолты layout'а < .gmat < оверрайд объекта; секция с оверрайдом
+    /// SurfaceMat берёт значения своего материала.
     #[test]
     fn extract_merges_material_param_values() {
         use crate::world::{CustomParam, ParamKind, WorldObject};
@@ -2697,16 +2054,22 @@ mod sg16_tests {
             kind: ParamKind::F32,
             default: 0.6,
         }];
-        // Инстанс с материальным значением в цепочке.
-        let mut inst = MaterialInstance::new("инстанс", 0, &t.gsg);
-        inst.material_params.insert("mat_g".into(), 0.4);
-        let ip = t.write("inst.gsm", &inst);
-        let iu = world.load_material_instance(&ip).unwrap();
+        // .gmat с шейдером графа и материальным значением mat_g = 0.4.
+        let root = world.load_shader_graph(&t.gsg).unwrap();
+        let mut mat = crate::graphon_material::GraphonMaterial::new("мат");
+        mat.shader = Some(crate::scene::GesRef {
+            uid: root,
+            path: t.gsg.clone(),
+        });
+        mat.custom_params.insert("mat_g".into(), 0.4);
+        let gmat_path = t.root.join("m.gmat").to_string_lossy().replace('\\', "/");
+        std::fs::write(&gmat_path, mat.to_gmat_string().unwrap()).unwrap();
+        let mu = world.load_material_asset(&gmat_path).unwrap();
 
         let mk_object =
             |id: u64,
              mesh: MeshId,
-             shader: u64,
+             asset: u64,
              mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
                 grass: None,
                 scatter: None,
@@ -2721,15 +2084,12 @@ mod sg16_tests {
                     mesh,
                     transform: glam::Mat4::IDENTITY,
                     prev_transform: glam::Mat4::IDENTITY,
-                    material: graphon_render::snapshot::MaterialSnapshot {
-                        shader,
-                        ..Default::default()
-                    },
+                    material: graphon_render::snapshot::MaterialSnapshot::default(),
                     transparent: false,
                     cast_shadows: true,
                     sg_params: Default::default(),
                     material_params: mat_params,
-                    material_asset: 0,
+                    material_asset: asset,
                     surface_mats: Default::default(),
                     surface_params: Default::default(),
                     morph_weights: Vec::new(),
@@ -2778,8 +2138,8 @@ mod sg16_tests {
                 cols: Vec::new(),
             },
         );
-        // 1: цепочка .gsm без оверрайда → 0.4; 2: оверрайд объекта → 0.9;
-        // 3: без инстанса → дефолт 0.6; секция 1 — SurfaceMat 0.2.
+        // 1: значение .gmat без оверрайда → 0.4; 2: оверрайд объекта → 0.9;
+        // 3: без ассета → дефолт 0.6; секция 1 — SurfaceMat 0.2.
         let mut ovr = std::collections::BTreeMap::new();
         ovr.insert("mat_g".to_string(), 0.9f32);
         let mut sm_params = std::collections::BTreeMap::new();
@@ -2787,25 +2147,22 @@ mod sg16_tests {
         world.instances.push(mk_object(
             crate::scene::new_scene_id(),
             MeshId::CUBE,
-            iu,
+            mu,
             Default::default(),
         ));
         world.instances.push(mk_object(
             crate::scene::new_scene_id(),
             MeshId::CUBE,
-            iu,
+            mu,
             ovr,
         ));
         let mut third = mk_object(crate::scene::new_scene_id(), two, 0, Default::default());
         third.instance.surface_mats.insert(
             1,
             crate::world::SurfaceMat {
-                material: graphon_render::snapshot::MaterialSnapshot {
-                    shader: iu,
-                    ..Default::default()
-                },
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
                 sg_params: Default::default(),
-                material_asset: 0,
+                material_asset: mu,
                 material_params: sm_params,
                 transparent: false,
             },
@@ -2818,17 +2175,17 @@ mod sg16_tests {
         assert_eq!(
             snap.custom_params.material_values[0],
             0.4f32.to_bits(),
-            "цепочка .gsm"
+            "значение .gmat"
         );
         assert_eq!(
             snap.custom_params.material_values[1],
             0.9f32.to_bits(),
-            "оверрайд объекта сильнее цепочки"
+            "оверрайд объекта сильнее ассета"
         );
         assert_eq!(
             snap.custom_params.material_values[2],
             0.6f32.to_bits(),
-            "без инстанса и оверрайда — дефолт layout'а"
+            "без ассета и оверрайда — дефолт layout'а"
         );
         assert_eq!(
             snap.custom_params.material_values[3],
@@ -2838,8 +2195,8 @@ mod sg16_tests {
     }
 
     /// 43: материал-ассет определяет снапшот — PBR/шейдер/значения из
-    /// .gmat (цепочка .gsm шейдера < custom_params ассета < оверрайды
-    /// объекта); без ассета — inline-материал.
+    /// .gmat (custom_params ассета сильнее дефолтов layout'а, оверрайды
+    /// объекта сильнее ассета); без ассета — inline-материал.
     #[test]
     fn extract_material_asset_overrides_inline() {
         use crate::world::WorldObject;
@@ -2849,16 +2206,11 @@ mod sg16_tests {
         let mut world = empty_world();
         world.instances.clear();
         let root = world.load_shader_graph(&t.gsg).unwrap();
-        // Инстанс с материальным значением — шейдер ассета.
-        let mut inst = MaterialInstance::new("инстанс", 0, &t.gsg);
-        inst.material_params.insert("mat_g".into(), 0.4);
-        let ip = t.write("inst.gsm", &inst);
-        let _iu = world.load_material_instance(&ip).unwrap();
-        // .gmat: шейдер — .gsm-инстанс, PBR, значения ассета поверх цепочки.
+        // .gmat: шейдер — граф, PBR, значения ассета поверх дефолтов.
         let mut mat = crate::graphon_material::GraphonMaterial::new("тест");
         mat.shader = Some(crate::scene::GesRef {
             uid: 0,
-            path: ip.clone(),
+            path: t.gsg.clone(),
         });
         mat.albedo = [0.2, 0.4, 0.8];
         mat.roughness = 0.25;
@@ -2940,15 +2292,15 @@ mod sg16_tests {
             Default::default(),
         ));
         let snap = world.extract(1.0, 50.0, 0.1, 80.0);
-        // Объект 1: PBR/шейдер из ассета (шейдер ассета — .gsm → корень).
+        // Объект 1: PBR/шейдер из ассета.
         let m0 = &snap.instances[0].material;
-        assert_eq!(m0.shader, root, "цепочка .gsm шейдера ассета резолвится");
+        assert_eq!(m0.shader, root, "шейдер из ассета");
         assert_eq!(m0.albedo, glam::Vec3::new(0.2, 0.4, 0.8), "PBR из ассета");
         assert!(
             (m0.roughness - 0.25).abs() < 1e-6,
             "шероховатость из ассета"
         );
-        // Значения: ассет (0.7) сильнее цепочки .gsm (0.4).
+        // Значения: ассет (0.7) сильнее дефолта layout'а (0.6).
         assert_eq!(snap.custom_params.material_values[0], 0.7f32.to_bits());
         // Объект 2: оверрайды объекта поверх ассета — другая страница.
         let m1 = &snap.instances[1].material;

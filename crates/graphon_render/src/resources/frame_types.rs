@@ -1011,6 +1011,12 @@ pub struct FrameResources {
     pub(crate) sg_user_textures: HashMap<String, (u64, Texture, TextureView)>,
 
     pub rt: RenderTargets,
+    /// В rt.ui_overlay есть нарисованный UI прошлых кадров: взводится пассом
+    /// ui_overlay после отрисовки, гасится его one-shot clear'ом (UI исчез —
+    /// смена сцены/документа) и пересозданием rt в ensure_size. Без флага
+    /// протухшие пиксели меню блендились бы блитом поверх сцен без UI
+    /// (таргет персистентный, переживает замену мира).
+    pub(crate) ui_overlay_content: bool,
     pub(crate) groups: RtGroups,
     pub(crate) target_format: TextureFormat,
 }

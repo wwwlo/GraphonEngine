@@ -11,9 +11,9 @@
 //! кадр N+1 стартует map_async (колбэк — в опросе устройства), и как только
 //! данные готовы, тики конвертируются в мс через `get_timestamp_period`.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::cell::Cell;
 
 use wgpu::{CommandEncoder, Device, QuerySet, Queue};
 
@@ -120,7 +120,11 @@ impl GpuTimer {
         });
         let staging = [0, 1].map(|i| {
             device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(if i == 0 { "gpu timer staging a" } else { "gpu timer staging b" }),
+                label: Some(if i == 0 {
+                    "gpu timer staging a"
+                } else {
+                    "gpu timer staging b"
+                }),
                 size: capacity as u64 * 8,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,

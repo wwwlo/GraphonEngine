@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use crate::editor::EditorSession;
 use crate::world::World;
 
-
 /// Груз для перетаскивания тайла ассета в вьюпорт. pub(crate): дроп
 /// (нода ConstantTexture, см. `sg_canvas_surface` + shader_graph_panel).
 #[derive(Clone)]
@@ -63,8 +62,8 @@ pub struct SgPreviewRequest {
     pub graph: graphon_render::ShaderGraph,
     /// Меш превью (SG27e): сфера/плоскость/куб — выбор редактора.
     pub mesh: graphon_render::mesh::MeshId,
-    /// Оверрайды страницы (SG17c): у .gsm — резолвнутый мердж цепочки,
-    /// у .gsg — пусто (дефолты). uid при этом — корневой граф.
+    /// Оверрайды страницы: у .gmat — значения ассета, у .gsg — пусто
+    /// (дефолты). uid при этом — корневой граф.
     pub overrides: std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue>,
 }
 
@@ -181,19 +180,18 @@ impl KindFilters {
             AssetKind::Sound => self.sound,
             // Клипы анимации живут со скелетами — один фильтр типа.
             AssetKind::Skeleton | AssetKind::AnimationClip => self.skeleton,
-            AssetKind::ShaderGraph
-            | AssetKind::ShaderCode
-            | AssetKind::MaterialInstance
-            | AssetKind::ShaderFunction => self.shader,
+            AssetKind::ShaderGraph | AssetKind::ShaderCode | AssetKind::ShaderFunction => {
+                self.shader
+            }
             AssetKind::Material | AssetKind::DecalMaterial => self.material,
-        AssetKind::BehaviorGraph => self.behavior,
-        AssetKind::UiDocument => self.ui,
-        AssetKind::Curve => self.curve,
-        AssetKind::InputMap => self.input_map,
+            AssetKind::BehaviorGraph => self.behavior,
+            AssetKind::UiDocument => self.ui,
+            AssetKind::Curve => self.curve,
+            AssetKind::InputMap => self.input_map,
             AssetKind::NavMesh => self.navmesh,
             AssetKind::NlaComposition => self.nla,
             AssetKind::AnimMachine => self.anim_machine,
-    }
+        }
     }
 
     /// Живёт только для тестов фильтров.
@@ -277,9 +275,6 @@ pub enum AssetKind {
     /// Шейдер-граф .gsg (этап SG5): двойной клик — редактор графа (SG6),
     /// драг на выделенный объект — назначить материалу.
     ShaderGraph,
-    /// Материал-инстанс .gsm (SG17b): оверрайды параметров поверх .gsg /
-    /// другого .gsm; драг на объект — назначить (extract резолвит цепочку).
-    MaterialInstance,
     /// Материал-ассет .gmat (этап 43): полный материал — шейдер+текстура+
     /// PBR+параметры; драг на объект/поверхность — назначить ссылкой.
     Material,
@@ -435,7 +430,6 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gesk" | "gskel" => Some(AssetKind::Skeleton),
         "gean" => Some(AssetKind::AnimationClip),
         "gsg" => Some(AssetKind::ShaderGraph),
-        "gsm" => Some(AssetKind::MaterialInstance),
         "gmat" => Some(AssetKind::Material),
         "gdm" => Some(AssetKind::DecalMaterial),
         "geb" => Some(AssetKind::BehaviorGraph),
@@ -463,10 +457,9 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::Material => "materials",
         // Материалы декалей — тоже своя папка (50b).
         AssetKind::DecalMaterial => "decals",
-        AssetKind::ShaderGraph
-        | AssetKind::ShaderCode
-        | AssetKind::MaterialInstance
-        | AssetKind::ShaderFunction => "shader_graphs",
+        AssetKind::ShaderGraph | AssetKind::ShaderCode | AssetKind::ShaderFunction => {
+            "shader_graphs"
+        }
         AssetKind::BehaviorGraph => "behaviors",
         AssetKind::UiDocument => "ui",
         AssetKind::Curve => "curves",
@@ -564,29 +557,29 @@ fn last_seg(rel: &str) -> &str {
 }
 
 // === этап R7: механический вынос без изменения логики ===
-mod fs_ops;
 pub(crate) mod asset_ops;
-mod tiles;
+mod fs_ops;
 mod icons;
 mod import_params;
 #[cfg(test)]
 pub(crate) mod tests;
+mod tiles;
 
-pub use fs_ops::*;
 pub use asset_ops::*;
-pub use tiles::*;
-pub use icons::*;
-pub use import_params::*;
-pub(crate) use fs_ops::*;
 pub(crate) use asset_ops::*;
-pub(crate) use tiles::*;
+pub use fs_ops::*;
+pub(crate) use fs_ops::*;
+pub use icons::*;
 pub(crate) use icons::*;
+pub use import_params::*;
 pub(crate) use import_params::*;
+pub use tiles::*;
+pub(crate) use tiles::*;
 
 /// Поверхность живого холста шейдер-графа (окно или док) в координатах
 /// экрана прошлого кадра. Релиз текстуры над ней НЕ съедается дропом
 /// браузера: snarl_ui рисуется ниже по кадру и ставит ноду ConstantTexture.
-/// Окно с .gsm/.gmat холста snarl не содержит — груз отдаётся обычному пути.
+/// Окно с .gmat холста snarl не содержит — груз отдаётся обычному пути.
 fn sg_canvas_surface(session: &EditorSession) -> Option<egui::Rect> {
     if !session.shader_editor_open {
         return None;
@@ -1359,7 +1352,9 @@ fn browser_body_ui(
                         // выбирается пикером в инспекторе.
                         if ui
                             .button("Создать материал")
-                            .on_hover_text("Материал .gmat со встроенным PBR; шейдер выбирается в инспекторе")
+                            .on_hover_text(
+                                "Материал .gmat со встроенным PBR; шейдер выбирается в инспекторе",
+                            )
                             .clicked()
                         {
                             new_material_asset_default(world, session, &cwd);
@@ -1380,7 +1375,9 @@ fn browser_body_ui(
                         // шаблонных графов нодой FunctionCall.
                         if ui
                             .button("Создать шейдер-функцию")
-                            .on_hover_text("Функция .gsf — вызывается нодой FunctionCall в шаблонных графах")
+                            .on_hover_text(
+                                "Функция .gsf — вызывается нодой FunctionCall в шаблонных графах",
+                            )
                             .clicked()
                         {
                             new_shader_graph_asset(world, session, &cwd, MaterialPreset::Function);
@@ -1404,7 +1401,12 @@ fn browser_body_ui(
                             .on_hover_text("Граф .gsg с пресетом Custom Lighting")
                             .clicked()
                         {
-                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::CustomLighting);
+                            new_shader_graph_asset(
+                                world,
+                                session,
+                                &cwd,
+                                MaterialPreset::CustomLighting,
+                            );
                             ui.close();
                         }
                         // Пустая сцена .ges (как Ctrl+N редактора): двойной
@@ -1424,7 +1426,11 @@ fn browser_body_ui(
                             .on_hover_text("Новый ассет .gecv: кривая MinMaxCurve")
                             .clicked()
                         {
-                            new_curve_file(session, &cwd, crate::curve::CurveAsset::default_curve());
+                            new_curve_file(
+                                session,
+                                &cwd,
+                                crate::curve::CurveAsset::default_curve(),
+                            );
                             ui.close();
                         }
                         if ui
@@ -1463,7 +1469,9 @@ fn browser_body_ui(
                         // кривыми входа/выхода (переходы гоняет скрипт).
                         if ui
                             .button("Создать анимационную машину")
-                            .on_hover_text("Новый ассет .geam: анимации скелета + кривые смешивания")
+                            .on_hover_text(
+                                "Новый ассет .geam: анимации скелета + кривые смешивания",
+                            )
                             .clicked()
                         {
                             new_machine_file(session, &cwd);
@@ -1893,11 +1901,13 @@ fn delete_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
             };
             ui.label(format!("Безвозвратно удалить {what}?"));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                for (rel, is_dir) in &targets {
-                    ui.label(format!("{}{rel}", if *is_dir { "📁 " } else { "· " }));
-                }
-            });
+            egui::ScrollArea::vertical()
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    for (rel, is_dir) in &targets {
+                        ui.label(format!("{}{rel}", if *is_dir { "📁 " } else { "· " }));
+                    }
+                });
             if !usage.is_empty() {
                 ui.add_space(4.0);
                 ui.colored_label(
@@ -1934,7 +1944,6 @@ fn delete_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         session.browser.delete_pending = None;
     }
 }
-
 
 #[cfg(test)]
 pub(crate) use tests::sg22i_material_files;

@@ -132,7 +132,7 @@ fn pick_cube_targets(world: &World, n: usize) -> Vec<usize> {
 /// Назначение SG-шейдера объекту: с 41b поверхностные слоты
 /// главенствуют — секционный меш (вся демо-сцена материализована
 /// при загрузке) игнорирует объектный material.shader; лить надо и в
-/// surface_mats (см. тест material_instance_flows_to_extract).
+/// surface_mats.
 fn assign_object_shader(o: &mut graphon_app::world::WorldObject, uid: u64) {
     o.instance.material.shader = uid;
     for sm in o.instance.surface_mats.values_mut() {

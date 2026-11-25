@@ -297,4 +297,3 @@ pub(crate) fn buffer_min_size(module: &Module, ty: naga::Handle<naga::Type>) -> 
         }
     }
 }
-

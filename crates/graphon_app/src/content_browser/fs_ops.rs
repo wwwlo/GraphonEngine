@@ -1,7 +1,6 @@
 //! FS-слой браузера: чтение мешей, перемещение/переименование/удаление, retarget редакторов (этап R7: механический вынос из content_browser.rs без изменения логики).
 use super::*;
 
-
 /// Имена мешей внутри glTF-файла (JSON читается без загрузки буферов).
 /// Неименованные получают «mesh_N»; нечитаемый файл — пустой список.
 /// Позиции соответствуют индексам мешей документа (importer берёт имя
@@ -338,17 +337,8 @@ pub(crate) fn retarget_open_editors(session: &mut EditorSession, old_rel: &str, 
             None
         }
     };
-    if let Some(nu) = remap(p.instance_loaded.as_deref().unwrap_or("")) {
-        p.instance_loaded = Some(nu);
-    }
     if let Some(nu) = remap(p.loaded.as_deref().unwrap_or("")) {
         p.loaded = Some(nu);
-    }
-    // Рабочая копия: родитель переехал — путь в ней тоже.
-    if let Some(inst) = p.instance.as_mut() {
-        if let Some(nu) = remap(&inst.parent.path) {
-            inst.parent.path = nu;
-        }
     }
 }
 
@@ -426,47 +416,20 @@ pub(crate) fn retarget_instance_parents_in(
     for user in users {
         if user.ends_with(".ges") || user.ends_with(".gesp") {
             retarget_scene_shader_slots(root, &user, old_rel, new_rel, &dir_old, &dir_new);
-            continue;
         }
-        if !user.ends_with(".gsm") {
-            continue;
-        }
-        let path = root.join(&user);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(mut inst) = crate::material_instance::MaterialInstance::from_gsm_str(&text) else {
-            continue;
-        };
-        inst.parent.path = if inst.parent.path == old_rel {
-            new_rel.to_string()
-        } else if let Some(tail) = inst.parent.path.strip_prefix(&dir_old) {
-            format!("{dir_new}{tail}")
-        } else {
-            continue;
-        };
-        let Ok(after) = inst.to_gsm_string() else {
-            continue;
-        };
-        if after == text {
-            continue;
-        }
-        if let Err(e) = std::fs::write(&path, &after) {
-            log::warn!("ретаргет {user}: {e}");
-            continue;
-        }
-        // Мир: перезагрузка (uid тот же, кэши резолва сбросятся).
-        if let Err(e) = world.load_material_instance(&user) {
-            log::warn!("ретаргет {user}: {e}");
-        }
-        log::info!("ретаргет {user}: родитель → {}", inst.parent.path);
     }
 }
 
 /// Замена пути в слоте шейдера: точное совпадение или префикс папки
 /// (перенос каталога). true — путь переписан. Слот может хранить путь с
 /// префиксом «assets/» (так пишет to_ges) — префикс сохраняем.
-fn retarget_shader_slot(p: &mut String, old_rel: &str, new_rel: &str, dir_old: &str, dir_new: &str) -> bool {
+fn retarget_shader_slot(
+    p: &mut String,
+    old_rel: &str,
+    new_rel: &str,
+    dir_old: &str,
+    dir_new: &str,
+) -> bool {
     let (prefixed, bare) = match p.strip_prefix("assets/") {
         Some(b) => (true, b.to_string()),
         None => (false, p.clone()),
@@ -548,7 +511,12 @@ pub(crate) fn after_fs_change(world: &mut World, session: &mut EditorSession, ol
 
 /// Дроп тайла на папку дерева: перенос файла + обновление избранных
 /// ассетов, реестра uid и кэшей панели.
-pub(crate) fn move_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, dest_dir: &str) {
+pub(crate) fn move_asset(
+    world: &mut World,
+    session: &mut EditorSession,
+    old_rel: &str,
+    dest_dir: &str,
+) {
     match fs_move(&PathBuf::from(ROOT), old_rel, dest_dir) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
@@ -567,7 +535,12 @@ pub(crate) fn move_asset(world: &mut World, session: &mut EditorSession, old_rel
 }
 
 /// Переименование файла (попап из контекст-меню тайла).
-pub(crate) fn rename_asset(world: &mut World, session: &mut EditorSession, old_rel: &str, new_name: &str) {
+pub(crate) fn rename_asset(
+    world: &mut World,
+    session: &mut EditorSession,
+    old_rel: &str,
+    new_name: &str,
+) {
     match fs_rename(&PathBuf::from(ROOT), old_rel, new_name) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
@@ -586,7 +559,12 @@ pub(crate) fn rename_asset(world: &mut World, session: &mut EditorSession, old_r
 }
 
 /// Переименование папки дерева (inline-редактирование строки).
-pub(crate) fn rename_folder(world: &mut World, session: &mut EditorSession, old_rel: &str, new_name: &str) {
+pub(crate) fn rename_folder(
+    world: &mut World,
+    session: &mut EditorSession,
+    old_rel: &str,
+    new_name: &str,
+) {
     match fs_rename_dir(&PathBuf::from(ROOT), old_rel, new_name) {
         Ok(new_rel) if new_rel == old_rel => {}
         Ok(new_rel) => {
@@ -610,7 +588,11 @@ pub(crate) fn rename_folder(world: &mut World, session: &mut EditorSession, old_
 /// текстуры по uid) не трогаем: remove-API нет, объекты продолжат рисовать
 /// удалённый меш до перезагрузки сцены (фолбэк — куб/белый), как и при
 /// внешнем удалении файла.
-pub(crate) fn confirm_delete(world: &mut World, session: &mut EditorSession, targets: Vec<(String, bool)>) {
+pub(crate) fn confirm_delete(
+    world: &mut World,
+    session: &mut EditorSession,
+    targets: Vec<(String, bool)>,
+) {
     let root = PathBuf::from(ROOT);
     let mut done: Vec<(String, bool)> = Vec::new();
     let mut errors: Vec<String> = Vec::new();

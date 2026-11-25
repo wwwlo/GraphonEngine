@@ -1,6 +1,6 @@
 //! Входные точки импорта WGSL->граф: ошибки, LineMap, wgsl_to_free_graph*, харвест констант/структур, lower_user_fn (этап R3: механический вынос из shader_graph_universal.rs без изменения логики).
-use super::*;
 use super::emit::{free_vertex_block, inject_sg_blocks};
+use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FreeImportError {
@@ -136,7 +136,6 @@ fn expand_imports_with_lines(
 }
 
 // ─── WGSL-имена типов ────────────────────────────────────────────────────
-
 
 // ─── Импорт ──────────────────────────────────────────────────────────────
 
@@ -806,9 +805,9 @@ pub fn wgsl_to_free_graph_impl(
         entry_args,
         structs: user_structs,
         subgraphs: Vec::new(),
-    render_state: crate::shader_graph::SgRenderState::default(),
-    probe: None,
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
+    };
     graph.nodes.extend(vertex_nodes);
     graph.edges.extend(vertex_edges);
     for (id, d) in lower.defaults {
@@ -1168,9 +1167,9 @@ fn lower_user_fn<'a>(
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    render_state: crate::shader_graph::SgRenderState::default(),
-    probe: None,
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+        probe: None,
+    };
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
             n.defaults = d;
@@ -1180,4 +1179,3 @@ fn lower_user_fn<'a>(
     graph.canonicalize();
     Ok(graph)
 }
-

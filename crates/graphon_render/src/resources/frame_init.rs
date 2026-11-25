@@ -1325,6 +1325,7 @@ impl FrameResources {
             smaa_nearest_sampler: None,
             sg_user_textures: HashMap::new(),
             rt,
+            ui_overlay_content: false,
             groups,
             target_format,
         }

@@ -27,12 +27,7 @@ impl RefsIndex {
         let mut index = Self::default();
         let mut files = Vec::new();
         walk_scenes(root, "", &mut files);
-        // Материалы-инстансы (SG17b): отдельный список — парсятся своим
-        // форматом, ссылки (parent + текстурные params) добавляются в общий
-        // индекс «используется в».
-        let mut instances = Vec::new();
-        walk_material_instances(root, "", &mut instances);
-        // Материалы-ассеты (43): тот же приём — shader/texture ссылки.
+        // Материалы-ассеты (43): shader/texture ссылки.
         let mut mats = Vec::new();
         walk_material_assets(root, "", &mut mats);
         // Материалы декалей (50b): albedo/normal/mr ссылки.
@@ -40,39 +35,6 @@ impl RefsIndex {
         walk_decal_materials(root, "", &mut decal_mats);
         // Пустой реестр: резолв ссылок парсеру не нужен — берём сырые пути.
         let empty = AssetRegistry::empty();
-        // .gsm: ссылка на родителя + текстурные значения params.
-        for rel in instances {
-            let path = root.join(&rel);
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                log::warn!("индекс ссылок: {rel} не читается");
-                continue;
-            };
-            let Ok(inst) = crate::material_instance::MaterialInstance::from_gsm_str(&text) else {
-                log::warn!("индекс ссылок: {rel} не разбирается как .gsm");
-                continue;
-            };
-            let mut uses: Vec<String> = Vec::new();
-            if let Some(asset) = asset_rel_from_key(&inst.parent.path) {
-                uses.push(asset);
-            }
-            for v in inst.params.values() {
-                if let graphon_render::shader_graph::SgParamValue::Texture(t) = v {
-                    if let Some(asset) = asset_rel_from_key(&t.path) {
-                        uses.push(asset);
-                    }
-                }
-            }
-            uses.sort();
-            uses.dedup();
-            uses.retain(|a| a != &rel);
-            index.uses_of.insert(rel.clone(), uses.clone());
-            for asset in uses {
-                let users = index.users_of.entry(asset).or_default();
-                if !users.contains(&rel) {
-                    users.push(rel.clone());
-                }
-            }
-        }
         // .gmat: ссылки на шейдер и текстуру.
         for rel in mats {
             let path = root.join(&rel);
@@ -355,35 +317,6 @@ fn walk_scenes(root: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Обход дерева: только .gsm (SG17b) — ссылки материала-инстанса.
-fn walk_material_instances(root: &Path, rel: &str, out: &mut Vec<String>) {
-    let dir = if rel.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel)
-    };
-    let Ok(read) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let child = if rel.is_empty() {
-            name.clone()
-        } else {
-            format!("{rel}/{name}")
-        };
-        if ft.is_dir() {
-            walk_material_instances(root, &child, out);
-        } else if name.ends_with(".gsm") {
-            out.push(child);
-        }
-    }
-}
-
 /// Обход дерева: только .gmat (43) — ссылки материала-ассета.
 fn walk_material_assets(root: &Path, rel: &str, out: &mut Vec<String>) {
     let dir = if rel.is_empty() {
@@ -521,10 +454,10 @@ fn register_uses(index: &mut RefsIndex, rel: &str, mut uses: Vec<String>) {
 /// ссылок нод: ложные срабатывания для сборщика безвредны (файла нет —
 /// предупреждение), а новые типы нод (LoadScene и пр.) покрываются сразу.
 fn asset_strings_from_yaml(text: &str) -> Vec<String> {
-    const EXTS: [&str; 26] = [
+    const EXTS: [&str; 25] = [
         ".png", ".jpg", ".jpeg", ".tga", ".exr", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".glb",
-        ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gsm", ".gmat", ".gdm", ".geb",
-        ".gsf", ".wgsl", ".gean", ".gskel", ".gesk",
+        ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gmat", ".gdm", ".geb", ".gsf",
+        ".wgsl", ".gean", ".gskel", ".gesk",
     ];
     fn walk(v: &serde_yaml_ng::Value, out: &mut Vec<String>) {
         match v {
@@ -719,7 +652,8 @@ nodes:
 
     /// Шейдер-граф материала виден в обоих направлениях индекса (SG7e).
     #[test]
-    fn shader_graph_in_index() {        let t = TempDir::new("shader_refs");
+    fn shader_graph_in_index() {
+        let t = TempDir::new("shader_refs");
         std::fs::write(
             t.0.join("main.ges"),
             concat!(

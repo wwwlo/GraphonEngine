@@ -1,7 +1,6 @@
 //! Слои: LayerMode, AnimLayer, MAX_ANIM_LAYERS, LayeredAnimator (этап R5: механический вынос из anim.rs без изменения логики).
 use super::*;
 
-
 /// Кап слоёв на аниматор (0 = база, полнотелая локомоция; 1+ = верх
 /// тела/оверлеи). Больше четырёх редактор не даёт создать.
 pub const MAX_ANIM_LAYERS: usize = 4;
@@ -633,7 +632,11 @@ impl LayeredAnimator {
 
     /// FeetLock: верхний активный клип базового слоя внутри окна события
     /// контакта (сек; wrap лупа — окно, переходящее через конец клипа).
-    pub(crate) fn feet_contact(&self, m: &crate::pose_mod::FeetLockModifier, clips: &[Clip]) -> bool {
+    pub(crate) fn feet_contact(
+        &self,
+        m: &crate::pose_mod::FeetLockModifier,
+        clips: &[Clip],
+    ) -> bool {
         let Some(l) = self.layers.first() else {
             return false;
         };
@@ -1043,4 +1046,3 @@ impl LayeredAnimator {
         }
     }
 }
-

@@ -837,8 +837,11 @@ fn sg_fn_{}({}) -> {} {{
             .map(|i| input_expr(g, out_node, i))
             .collect();
         if outputs.len() == 1 {
-            out.push_str(&format!("    return {};
-", ret_exprs[0]));
+            out.push_str(&format!(
+                "    return {};
+",
+                ret_exprs[0]
+            ));
         } else {
             out.push_str(&format!(
                 "    return SgFnOut_{}({});
@@ -847,8 +850,10 @@ fn sg_fn_{}({}) -> {} {{
                 ret_exprs.join(", ")
             ));
         }
-        out.push_str("}
-");
+        out.push_str(
+            "}
+",
+        );
     }
     Ok(out)
 }
@@ -1020,7 +1025,10 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
 /// входящие рёбра готовы. Выходная нода не эмитится — её вход и есть
 /// return. Compute (SG21d): return-ов нет — корни достижимости сами
 /// записи и циклы (side effects). Возвращает (тело, id выхода).
-pub(crate) fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u64>), String> {
+pub(crate) fn free_can_body(
+    graph: &ShaderGraph,
+    compute: bool,
+) -> Result<(String, Option<u64>), String> {
     // Константы графа (SG22e): чтения обязаны ссылаться на таблицу —
     // иначе эмиссия имени даст невалидный WGSL.
     for n in &graph.nodes {

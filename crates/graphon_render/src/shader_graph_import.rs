@@ -64,28 +64,27 @@ impl fmt::Display for SgImportError {
 
 impl std::error::Error for SgImportError {}
 
+mod handwritten;
+mod lex;
+mod matchers;
+mod parse;
 /// Sidecar переопределённых дефолтов пинов: строки «// graphon-default:
 /// id порт = выражение» вынимаются из блока до разбора (иначе парсер
 /// споткнётся о комментарий) и применяются к нодам после него. Выражение
 /// — дословный хвост строки (может содержать пробелы и «=»).
-
 // === этап R4: механический вынос без изменения логики ===
 mod template;
-mod lex;
-mod parse;
-mod matchers;
-mod handwritten;
 #[cfg(test)]
 mod tests;
 
 pub use handwritten::handwritten_to_graph;
-pub use parse::shader_graph_layout;
-pub(crate) use template::extract_defaults_sidecar;
-pub(crate) use lex::*;
-pub(crate) use parse::*;
-pub(crate) use matchers::*;
-pub(crate) use template::*;
 pub(crate) use handwritten::*;
+pub(crate) use lex::*;
+pub(crate) use matchers::*;
+pub use parse::shader_graph_layout;
+pub(crate) use parse::*;
+pub(crate) use template::extract_defaults_sidecar;
+pub(crate) use template::*;
 
 pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
     wgsl_to_graph_full(src).map(|(g, _)| g)

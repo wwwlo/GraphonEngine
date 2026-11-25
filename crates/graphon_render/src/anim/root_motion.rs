@@ -150,7 +150,11 @@ pub(crate) fn quat_from_scaled_axis(off: Vec3) -> Quat {
 }
 
 /// Скорости суставов слоя (51e): между прошлой и текущей позой на шаге dt.
-pub(crate) fn joint_velocity(prev: &[LocalTransform], cur: &[LocalTransform], dt: f32) -> Vec<JointVel> {
+pub(crate) fn joint_velocity(
+    prev: &[LocalTransform],
+    cur: &[LocalTransform],
+    dt: f32,
+) -> Vec<JointVel> {
     prev.iter()
         .zip(cur)
         .map(|(p, c)| JointVel {
@@ -212,5 +216,3 @@ pub(crate) fn add_local(
     out.r = (delta * out.r).normalize();
     out
 }
-
-

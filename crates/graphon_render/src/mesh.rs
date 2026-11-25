@@ -969,13 +969,19 @@ pub fn compute_tangents(vertices: &mut [[f32; 16]], indices: &[u32]) {
             3
         }
         fn position(&self, face: usize, vert: usize) -> [f32; 3] {
-            self.corner(face, vert).map(|v| [v[0], v[1], v[2]]).unwrap_or([0.0; 3])
+            self.corner(face, vert)
+                .map(|v| [v[0], v[1], v[2]])
+                .unwrap_or([0.0; 3])
         }
         fn normal(&self, face: usize, vert: usize) -> [f32; 3] {
-            self.corner(face, vert).map(|v| [v[3], v[4], v[5]]).unwrap_or([0.0; 3])
+            self.corner(face, vert)
+                .map(|v| [v[3], v[4], v[5]])
+                .unwrap_or([0.0; 3])
         }
         fn tex_coord(&self, face: usize, vert: usize) -> [f32; 2] {
-            self.corner(face, vert).map(|v| [v[6], v[7]]).unwrap_or([0.0; 2])
+            self.corner(face, vert)
+                .map(|v| [v[6], v[7]])
+                .unwrap_or([0.0; 2])
         }
         fn set_tangent(&mut self, ts: Option<TangentSpace>, face: usize, vert: usize) {
             let Some(slot) = self
@@ -1004,7 +1010,11 @@ pub fn compute_tangents(vertices: &mut [[f32; 16]], indices: &[u32]) {
         let n = [v[3], v[4], v[5]];
         // Ортонормализация: убрать нормальную составляющую.
         let dot = n[0] * enc[0] + n[1] * enc[1] + n[2] * enc[2];
-        let mut t = [enc[0] - n[0] * dot, enc[1] - n[1] * dot, enc[2] - n[2] * dot];
+        let mut t = [
+            enc[0] - n[0] * dot,
+            enc[1] - n[1] * dot,
+            enc[2] - n[2] * dot,
+        ];
         let len = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
         if len.is_finite() && len > 1e-9 {
             t = [t[0] / len, t[1] / len, t[2] / len];
@@ -1445,10 +1455,10 @@ pub fn torus(segments: u32, rings: u32) -> CpuMesh {
 /// Куст травы (расселение, Э1): пять твёрдых клиньев-лезвий вокруг центра.
 /// Высота ~0.35, радиус ~0.12; uv.y — доля высоты (0 у корня, 1 у кончика) —
 /// вес вершинного ветра в shader-графе. Раскладка фиксированная (без RNG) —
-  // детерминизм для тестов; разнообразие даёт случайный поворот/масштаб
-  // инстанса при расстановке. LOD (Э6): уровень 1 — три клина через один
-  // ([0,2,4] — круг покрыт равномерно), уровень 2 — два ([1,3]); экстенты
-  // общие — выбор уровня идёт общим механизмом 49c по экранному радиусу.
+// детерминизм для тестов; разнообразие даёт случайный поворот/масштаб
+// инстанса при расстановке. LOD (Э6): уровень 1 — три клина через один
+// ([0,2,4] — круг покрыт равномерно), уровень 2 — два ([1,3]); экстенты
+// общие — выбор уровня идёт общим механизмом 49c по экранному радиусу.
 pub fn blade() -> CpuMesh {
     blade_tuft(&[0, 1, 2, 3, 4])
 }
@@ -1490,17 +1500,9 @@ fn blade_tuft(take: &[usize]) -> CpuMesh {
         let base = vertices.len() as u32;
         let vert = |p: [f32; 3], v: f32, side: f32| {
             [
-                p[0],
-                p[1],
-                p[2],
-                n[0],
-                n[1],
-                n[2],
-                side, // u: 0/1 поперёк клина
+                p[0], p[1], p[2], n[0], n[1], n[2], side, // u: 0/1 поперёк клина
                 v,    // v: доля высоты — вес ветра
-                0.0,
-                0.0,
-                0.0,
+                0.0, 0.0, 0.0,
             ]
         };
         // Корень/середина — двойные вершины (лево/право), кончик — одна.
@@ -1536,7 +1538,17 @@ fn blade_tuft(take: &[usize]) -> CpuMesh {
             1.0,
         ));
         vertices.push(vert(tip, 1.0, 0.5));
-        indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 2, base + 3, base + 4]);
+        indices.extend_from_slice(&[
+            base,
+            base + 1,
+            base + 2,
+            base + 1,
+            base + 3,
+            base + 2,
+            base + 2,
+            base + 3,
+            base + 4,
+        ]);
     }
     let mut cpu = cpu_white(vertices, indices);
     compute_tangents(&mut cpu.vertices, &cpu.indices);
@@ -1560,7 +1572,9 @@ mod tests {
         let face3 = [0.0f32, -0.70710678, 0.70710678]; // tri ABE — 45° к ABC
         let mk = |p: [f32; 3], n: [f32; 3], uv: [f32; 2]| {
             with_color(
-                [p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], 0.0, 0.0, 0.0],
+                [
+                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], 0.0, 0.0, 0.0,
+                ],
                 VERTEX_COLOR_WHITE,
             )
         };
@@ -1597,7 +1611,11 @@ mod tests {
 
         // Складка 45°: A и B на tri ABC/ABE получают среднее face1+face3.
         let fold = {
-            let s = [face1[0] + face3[0], face1[1] + face3[1], face1[2] + face3[2]];
+            let s = [
+                face1[0] + face3[0],
+                face1[1] + face3[1],
+                face1[2] + face3[2],
+            ];
             let l = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
             [s[0] / l, s[1] / l, s[2] / l]
         };
@@ -1863,15 +1881,30 @@ mod tests {
         let lib = MeshLibrary::procedural();
         assert_eq!(lib.id_of("blade"), Some(MeshId::BLADE));
         let a = lib.asset(MeshId::BLADE);
-        assert!(a.bounds_radius > 0.1 && a.bounds_radius < 1.0, "радиус куста");
+        assert!(
+            a.bounds_radius > 0.1 && a.bounds_radius < 1.0,
+            "радиус куста"
+        );
         assert!(a.aabb_max[1] > 0.3, "высота куста ~0.36");
         assert_eq!(lib.len(), 7, "семь процедурных слотов");
         // LOD (Э6): два уровня, геометрия меньше, экстенты общие.
         assert_eq!(a.lod_count(), 3, "LOD0 + два уровня");
-        assert_eq!(a.lods[0].cpu.vertices.len(), 15, "LOD1: 3 клина по 5 вершин");
-        assert_eq!(a.lods[0].cpu.indices.len(), 9 * 3, "LOD1: 3 клина по 3 треуг.");
+        assert_eq!(
+            a.lods[0].cpu.vertices.len(),
+            15,
+            "LOD1: 3 клина по 5 вершин"
+        );
+        assert_eq!(
+            a.lods[0].cpu.indices.len(),
+            9 * 3,
+            "LOD1: 3 клина по 3 треуг."
+        );
         assert_eq!(a.lods[1].cpu.vertices.len(), 10, "LOD2: 2 клина");
-        assert_eq!(a.lods[1].cpu.indices.len(), 6 * 3, "LOD2: 2 клина по 3 треуг.");
+        assert_eq!(
+            a.lods[1].cpu.indices.len(),
+            6 * 3,
+            "LOD2: 2 клина по 3 треуг."
+        );
         assert_eq!(a.lods[0].name, "blade_LOD1");
     }
 
@@ -1954,10 +1987,58 @@ mod tests {
         let quad = |u_flip: bool| {
             let mut cpu = cpu_white(
                 vec![
-                    [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, if u_flip { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0],
-                    [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, if u_flip { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0, 0.0],
-                    [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, if u_flip { 0.0 } else { 1.0 }, 1.0, 0.0, 0.0, 0.0],
-                    [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, if u_flip { 1.0 } else { 0.0 }, 1.0, 0.0, 0.0, 0.0],
+                    [
+                        -0.5,
+                        0.0,
+                        -0.5,
+                        0.0,
+                        1.0,
+                        0.0,
+                        if u_flip { 1.0 } else { 0.0 },
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.5,
+                        0.0,
+                        -0.5,
+                        0.0,
+                        1.0,
+                        0.0,
+                        if u_flip { 0.0 } else { 1.0 },
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.5,
+                        0.0,
+                        0.5,
+                        0.0,
+                        1.0,
+                        0.0,
+                        if u_flip { 0.0 } else { 1.0 },
+                        1.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        -0.5,
+                        0.0,
+                        0.5,
+                        0.0,
+                        1.0,
+                        0.0,
+                        if u_flip { 1.0 } else { 0.0 },
+                        1.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
                 ],
                 vec![0, 2, 1, 0, 3, 2],
             );
@@ -1983,16 +2064,13 @@ mod tests {
         let mut cpu = CpuMesh {
             vertices: vec![
                 [
-                    0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
-                    1.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
                 ],
                 [
-                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
-                    1.0,
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
                 ],
                 [
-                    0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
-                    1.0,
+                    0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
                 ],
             ],
             indices: vec![0, 1, 2],

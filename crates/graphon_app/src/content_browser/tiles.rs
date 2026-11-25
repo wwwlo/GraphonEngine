@@ -1,7 +1,6 @@
 //! Тайлы и листинг: tile_*, форматирование времени/размеров, kind_of_*/delete_targets (этап R7: механический вынос без изменения логики).
 use super::*;
 
-
 /// Каркас тайла: фон, иконка, выделение, подпись, тултип. Возвращает
 /// response — клики/двойные клики/драг на усмотрение вызывающего.
 /// Ячейка ассета по текущему [`ViewMode`] (общий вход для всех типов
@@ -345,7 +344,6 @@ pub(crate) fn civil_parts(secs: u64) -> (i64, u32, u32, u32, u32) {
 
 // ─── Иконки (рисование — без зависимости от глифов шрифта) ─────────────
 
-
 // ─── Панель «Параметры» и контекст-меню (этап 15e) ──────────────────────
 
 /// rel ассета из ключа выделения: «file:rel#имя» → rel; виртуальные ключи
@@ -418,7 +416,6 @@ pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Skeleton => "Скелет",
         AssetKind::AnimationClip => "Клипы анимации",
         AssetKind::ShaderGraph => "Шейдер-граф",
-        AssetKind::MaterialInstance => "Материал-инстанс",
         AssetKind::Material => "Материал",
         AssetKind::DecalMaterial => "Материал декали",
         AssetKind::BehaviorGraph => "Визуальный скрипт",
@@ -534,9 +531,6 @@ pub(crate) fn entry_tiles(
         AssetKind::Prefab => prefab_tile(ui, world, session, e),
         AssetKind::Sound => sound_tile(ui, world, session, e),
         AssetKind::ShaderGraph => shader_graph_tile(ui, world, session, previews, e),
-        AssetKind::MaterialInstance => {
-            material_instance_tile(ui, world, session, previews, e)
-        }
         AssetKind::Material => material_tile(ui, world, session, previews, e),
         // Материал декали .gdm (50b): превью нет (плоское пятно, не шар);
         // двойной клик — в инспектор выделенной декали (50c), драг —
@@ -640,12 +634,7 @@ fn shader_function_tile(
 }
 
 /// Кривая/градиент (.gecv): двойной клик — редактор кривой.
-fn curve_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn curve_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -695,12 +684,7 @@ fn input_map_tile(
 }
 
 /// Навмеш (.genav): двойной клик — окно «Навмеш».
-fn navmesh_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn navmesh_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -721,12 +705,7 @@ fn navmesh_tile(
 }
 
 /// NLA-композиция (.genla): двойной клик — окно «НЛА».
-fn nla_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn nla_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -750,12 +729,7 @@ fn nla_tile(
 }
 
 /// Анимационная машина (.geam): двойной клик — окно «Анимационная машина».
-fn machine_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn machine_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -779,12 +753,7 @@ fn machine_tile(
 }
 
 /// Папка: двойной клик — навигация; контекст-меню — удаление.
-fn folder_tile(
-    ui: &mut egui::Ui,
-    _world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn folder_tile(ui: &mut egui::Ui, _world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -815,12 +784,7 @@ fn folder_tile(
     });
 }
 
-fn texture_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn texture_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let thumb = texture_thumb(ui, session, &rel);
     let tex_id = thumb.as_ref().map(|t| t.id());
@@ -859,12 +823,7 @@ fn texture_tile(
 }
 
 /// Сцена (.ges): активная помечена ●; двойной клик — загрузка.
-fn scene_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn scene_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     // Активная сцена (открыта в редакторе) помечена ● — при
     // мультисценности в папке несколько .ges, активную должно быть
@@ -898,12 +857,7 @@ fn scene_tile(
 
 /// Префаб: двойной клик — спавн в центр вида; драг — DnD в вьюпорт
 /// (этап 14b). Точка дропа обрабатывается в drop_payload.
-fn prefab_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn prefab_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -929,12 +883,7 @@ fn prefab_tile(
 }
 
 /// Звук: двойной клик — play/stop превью; драг — спавн эмиттера в вьюпорте.
-fn sound_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn sound_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     // Ключ буфера — как при импорте («assets/sounds/x.wav»).
     let key = format!("{ROOT}/{rel}");
@@ -1057,77 +1006,8 @@ fn shader_graph_tile(
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
 
-/// Материал-инстанс .gsm (SG17b): превью-шар корневого графа с
-/// резолвнутым мерджем оверрайдов; ключ — sgpreview:{uid}:{хэш}
-/// (правка .gsm меняет хэш — тайл перезапросит кадр).
-fn material_instance_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    previews: &PreviewStore,
-    e: &AssetEntry,
-) {
-    let rel = e.rel.clone();
-    // Ленивая загрузка (как у .gsg): uid есть — читаем мир, нет —
-    // грузим один раз (каждый кадр перезагружать нельзя: загрузчик
-    // сбрасывает кэши страниц).
-    let inst = match world.material_instance_uid_of(&rel) {
-        Some(u) => world.material_instances.get(&u).cloned(),
-        None => world
-            .load_material_instance(&rel)
-            .ok()
-            .and_then(|u| world.material_instances.get(&u).cloned()),
-    };
-    let resolved = inst.as_ref().and_then(|i| {
-        world
-            .shader_uid_of(&i.parent.path)
-            .or_else(|| world.load_shader_graph(&i.parent.path).ok())
-            .and_then(|pu| world.resolve_material(pu))
-    });
-    let root_graph = resolved
-        .as_ref()
-        .and_then(|r| world.shader_graphs.get(&r.root_uid).cloned());
-    let (uid, key) = match (&inst, &resolved) {
-        (Some(_i), Some(r)) => {
-            let oh = crate::world::sg_overrides_hash(&r.merged);
-            (r.root_uid, format!("sgpreview:{}:{oh}", r.root_uid))
-        }
-        _ => (0, String::new()),
-    };
-    let request = root_graph.clone().map(|g| SgPreviewRequest {
-        uid,
-        key: key.clone(),
-        graph: g,
-        mesh: graphon_render::mesh::MeshId::SPHERE,
-        overrides: resolved
-            .as_ref()
-            .map(|r| r.merged.clone())
-            .unwrap_or_default(),
-    });
-    let preview_id = preview_tile_id(ui, world, &mut session.browser, previews, request);
-    let resp = tile_frame(
-        ui,
-        session,
-        e.kind,
-        (e.size, e.modified),
-        &rel,
-        &e.name,
-        rel.clone(),
-        move |p, r| match preview_id {
-            Some((id, w, h)) => paint_image(p, r, id, w, h),
-            None => paint_graph_big(p, r),
-        },
-    );
-    if resp.double_clicked() {
-        session.shader_editing = Some(rel.clone());
-        session.shader_editor_open = true;
-    }
-    // Драг — груз: дроп на выделенный объект назначает материал.
-    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
-}
-
-/// Материал-ассет .gmat (43): превью-шар его шейдера (граф или
-/// корень цепочки .gsm с params ассета); без шейдера — иконка.
+/// Материал-ассет .gmat (43): превью-шар его шейдера (граф с params
+/// ассета); без шейдера — иконка.
 /// Драг — назначить выделенному объекту/поверхности.
 fn material_tile(
     ui: &mut egui::Ui,
@@ -1137,8 +1017,8 @@ fn material_tile(
     e: &AssetEntry,
 ) {
     let rel = e.rel.clone();
-    // Ленивая загрузка — как у .gsm: uid есть — из мира, нет —
-    // одна загрузка (лоадер сбрасывает кэши страниц).
+    // Ленивая загрузка: uid есть — из мира, нет — одна загрузка
+    // (лоадер сбрасывает кэши страниц).
     let mat = match world.material_asset_uid_of(&rel) {
         Some(u) => world.materials.get(&u).cloned(),
         None => world
@@ -1147,29 +1027,21 @@ fn material_tile(
             .and_then(|u| world.materials.get(&u).cloned()),
     };
     // Шейдер ассета: явный uid (если прогружен) или путь через
-    // реестры графов/инстансов.
+    // реестр графов.
     let shader_uid = mat.as_ref().and_then(|m| m.shader.as_ref()).and_then(|g| {
-        if g.uid != 0
-            && (world.shader_graphs.contains_key(&g.uid)
-                || world.material_instances.contains_key(&g.uid))
-        {
+        if g.uid != 0 && world.shader_graphs.contains_key(&g.uid) {
             Some(g.uid)
         } else {
-            world
-                .shader_uid_of(&g.path)
-                .or_else(|| world.material_instance_uid_of(&g.path))
+            world.shader_uid_of(&g.path)
         }
     });
-    // .gsm — корень цепочки и мерж оверрайдов; .gsg — сам граф.
-    let (root_uid, overrides) = match shader_uid.and_then(|u| world.resolve_material(u)) {
-        Some(r) => (r.root_uid, r.merged),
-        None => (
-            shader_uid.unwrap_or(0),
-            mat.as_ref()
-                .map(|m| m.sg_params.clone())
-                .unwrap_or_default(),
-        ),
-    };
+    // .gsg — сам граф с оверрайдами ассета.
+    let (root_uid, overrides) = (
+        shader_uid.unwrap_or(0),
+        mat.as_ref()
+            .map(|m| m.sg_params.clone())
+            .unwrap_or_default(),
+    );
     let oh = crate::world::sg_overrides_hash(&overrides);
     let key = if root_uid != 0 {
         format!("sgpreview:{root_uid}:{oh}")
@@ -1267,12 +1139,7 @@ fn behavior_graph_tile(
 }
 
 /// Игровой UI (.gui, Этап 2): двойной клик — дизайнер «Интерфейс».
-fn ui_doc_tile(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    e: &AssetEntry,
-) {
+fn ui_doc_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
         ui,
@@ -1345,8 +1212,8 @@ fn animation_clip_tile(
         },
     );
     let resp = if resp.hovered() {
-        let info = graphon_render::gem::read_anim_clip(&PathBuf::from(ROOT).join(&rel))
-            .map(|set| {
+        let info =
+            graphon_render::gem::read_anim_clip(&PathBuf::from(ROOT).join(&rel)).map(|set| {
                 let total: f32 = set.clips.iter().map(|c| c.duration).sum();
                 let n = set.clips.len();
                 format!(
@@ -1574,10 +1441,7 @@ pub(crate) fn mesh_thumb_resolve(
             if world.meshes.id_of(key).is_none()
                 && session.browser.pending_previews.insert(key.to_string())
             {
-                crate::world::ensure_file_mesh(
-                    std::sync::Arc::make_mut(&mut world.meshes),
-                    key,
-                );
+                crate::world::ensure_file_mesh(std::sync::Arc::make_mut(&mut world.meshes), key);
             }
             if let Some(id) = world.meshes.id_of(key) {
                 session

@@ -50,6 +50,18 @@ pub(crate) fn asset_pick_ui_labeled(
     current: Option<&str>,
     label: Option<&str>,
 ) -> PickChange {
+    asset_pick_ui_labeled_filtered(ui, id_salt, kinds, current, label, |_| true)
+}
+
+/// Вариант пикера с дополнительным фильтром rel-путей (например, UI — только PNG).
+pub(crate) fn asset_pick_ui_labeled_filtered(
+    ui: &mut egui::Ui,
+    id_salt: egui::Id,
+    kinds: &[crate::content_browser::AssetKind],
+    current: Option<&str>,
+    label: Option<&str>,
+    accept: impl Fn(&str) -> bool,
+) -> PickChange {
     let mut change = PickChange::None;
     let combo = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(label.unwrap_or("(нет)"))
@@ -57,7 +69,10 @@ pub(crate) fn asset_pick_ui_labeled(
             if ui.selectable_label(current.is_none(), "(нет)").clicked() {
                 change = PickChange::Clear;
             }
-            for rel in project_asset_rels(kinds) {
+            for rel in project_asset_rels(kinds)
+                .into_iter()
+                .filter(|rel| accept(rel))
+            {
                 if ui
                     .selectable_label(current == Some(rel.as_str()), &rel)
                     .clicked()
@@ -317,11 +332,15 @@ fn create_material_from_surface(
     use crate::content_browser::asset_ops::write_material_asset;
     use crate::graphon_material::GraphonMaterial;
     use crate::scene::GesRef;
-    use graphon_render::textures::{MISSING_TEXTURE_LAYER, TextureLibrary};
+    use graphon_render::textures::{TextureLibrary, MISSING_TEXTURE_LAYER};
 
     let stem = {
         let name = world.instances[idx].name.trim();
-        let raw = if name.is_empty() { "Материал" } else { name };
+        let raw = if name.is_empty() {
+            "Материал"
+        } else {
+            name
+        };
         let s = crate::gem_convert::sanitize_file_part(raw);
         if s.is_empty() {
             "Материал".to_string()
@@ -330,7 +349,11 @@ fn create_material_from_surface(
         }
     };
     let mut mat = GraphonMaterial::new(&stem);
-    mat.albedo = [sm.material.albedo.x, sm.material.albedo.y, sm.material.albedo.z];
+    mat.albedo = [
+        sm.material.albedo.x,
+        sm.material.albedo.y,
+        sm.material.albedo.z,
+    ];
     mat.roughness = sm.material.roughness;
     mat.metalness = sm.material.metalness;
     mat.emissive = sm.material.emissive_intensity;
@@ -567,7 +590,6 @@ pub(crate) fn material_section(
                 ui.label("Шейдер:");
                 let shaders = [
                     crate::content_browser::AssetKind::ShaderGraph,
-                    crate::content_browser::AssetKind::MaterialInstance,
                     crate::content_browser::AssetKind::ShaderCode,
                 ];
                 let label = current
@@ -610,7 +632,6 @@ pub(crate) fn material_section(
                 ui.label("Шейдер:");
                 let shaders = [
                     crate::content_browser::AssetKind::ShaderGraph,
-                    crate::content_browser::AssetKind::MaterialInstance,
                     crate::content_browser::AssetKind::ShaderCode,
                 ];
                 if sm.material.shader == 0 {
@@ -713,12 +734,6 @@ pub(crate) fn material_section(
                 &mut edits.dirty_surface,
                 active_shader,
             );
-            // Параметры инстанса (SG17c): назначен .gsm — подписью ниже.
-            if world.material_instances.contains_key(&active_shader) {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Инстанс (.gsm)").weak());
-                instance_params_section(ui, world, session, active_shader);
-            }
         }
         // ── ▾ Параметры поверхности (Surface Options у Unity) ──
         // .gmat правит ассет (рабочая копия), inline — оверрайд поверхности.
@@ -881,7 +896,8 @@ pub(crate) fn material_section(
                 ) {
                     asset_dirty = true;
                 }
-                if ui.small_button("Сбросить параметры материала").clicked() {
+                if ui.small_button("Сбросить параметры материала").clicked()
+                {
                     working.custom_params.clear();
                     asset_dirty = true;
                 }
@@ -894,20 +910,27 @@ pub(crate) fn material_section(
                 ) {
                     edits.dirty_surface = true;
                 }
-                if ui.small_button("Сбросить параметры материала").clicked() {
+                if ui.small_button("Сбросить параметры материала").clicked()
+                {
                     sm.material_params.clear();
                     edits.dirty_surface = true;
                 }
             }
-            // Миграция: per-surface значения поверх ассета больше не
-            // редактируются построчно — снять можно только здесь.
+            // Локальные оверрайды материала (per-renderer): мержатся
+            // поверх custom_params ассета в extract, поэтому видны и
+            // редактируются построчно. «сброс» снимает ключ, «в ассет»
+            // переносит значение в custom_params .gmat для всех
+            // пользователей (сохранится общим циклом записи ниже).
             if sm.material_asset != 0 && !sm.material_params.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.weak("Локальные оверрайды материала");
+                    ui.weak(format!(
+                        "Локальные оверрайды материала ({})",
+                        sm.material_params.len()
+                    ));
                     if ui
-                        .small_button("снять")
+                        .small_button("снять все")
                         .on_hover_text(
-                            "Старые per-object значения: объект снова следует общему материалу",
+                            "Убрать все per-object значения: объект снова следует общему материалу",
                         )
                         .clicked()
                     {
@@ -915,6 +938,64 @@ pub(crate) fn material_section(
                         edits.dirty_surface = true;
                     }
                 });
+                let overrides: Vec<(String, f32)> = sm
+                    .material_params
+                    .iter()
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                for (name, mut value) in overrides {
+                    let kind = world
+                        .custom_params
+                        .material
+                        .iter()
+                        .find(|p| p.name == name)
+                        .map(|p| p.kind)
+                        .unwrap_or(crate::world::ParamKind::F32);
+                    let mut changed = false;
+                    let mut reset = false;
+                    let mut to_asset = false;
+                    ui.horizontal(|ui| {
+                        ui.monospace(egui::RichText::new("•").small());
+                        ui.label(&name);
+                        changed = custom_value_widget_ui(ui, kind, &mut value);
+                        if ui
+                            .small_button("сброс")
+                            .on_hover_text(
+                                "Снять локальный оверрайд: значение снова из общего материала",
+                            )
+                            .clicked()
+                        {
+                            reset = true;
+                        }
+                        if working_asset.is_some()
+                            && ui
+                                .small_button("в ассет")
+                                .on_hover_text(
+                                    "Перенести значение в .gmat для всех пользователей материала",
+                                )
+                                .clicked()
+                        {
+                            to_asset = true;
+                        }
+                    });
+                    if changed {
+                        sm.material_params.insert(name.clone(), value);
+                        edits.dirty_surface = true;
+                    }
+                    if reset {
+                        sm.material_params.remove(&name);
+                        edits.dirty_surface = true;
+                    }
+                    if to_asset {
+                        if let (Some((_, working)), Some(v)) =
+                            (working_asset.as_mut(), sm.material_params.remove(&name))
+                        {
+                            working.custom_params.insert(name, v);
+                            asset_dirty = true;
+                            edits.dirty_surface = true;
+                        }
+                    }
+                }
             }
         }
         // Единый цикл записи ассета за кадр (поверхностные опции, PBR-строки,
@@ -969,7 +1050,7 @@ pub(crate) fn object_graph_params_live(
     shader: u64,
 ) -> Vec<graphon_render::shader_graph::SgParam> {
     let panel = &session.shader_panel;
-    if panel.instance_loaded.is_none() {
+    {
         if let Some(rel) = panel.loaded.as_deref() {
             if !rel.is_empty() && world.shader_uid_of(rel) == Some(shader) {
                 // Рабочая копия панели поверх реестра (SG22h): правки
@@ -1000,13 +1081,6 @@ pub(crate) fn object_graph_params(
     let filter = |g: &graphon_render::shader_graph::ShaderGraph| {
         g.params.iter().filter(|p| p.exposed).cloned().collect()
     };
-    if let Some(r) = world.resolve_material(shader) {
-        return world
-            .shader_graphs
-            .get(&r.root_uid)
-            .map(filter)
-            .unwrap_or_default();
-    }
     world
         .shader_graphs
         .get(&shader)
@@ -1119,11 +1193,9 @@ pub(crate) fn sg_params_section(
     // Оверрайды пишутся поверхности (41d): без оверрайда — сидировка,
     // apply материализует её вместе со значениями. Inline — единственный
     // адрес значений (общего ассета нет, как MPB у Unity).
-    // Фолбэк строки: у инстанса — мердж цепочки (SG17b), у обычного графа —
-    // дефолты (пустая карта).
-    let fallbacks = world
-        .effective_material(shader, &std::collections::BTreeMap::new())
-        .1;
+    // Фолбэк строки — дефолты графа (пустая карта).
+    let fallbacks: std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue> =
+        std::collections::BTreeMap::new();
     let tex_names: Vec<String> = world.texture_names();
     for p in &graph_params {
         let overridden = sm.sg_params.contains_key(&p.name);
@@ -1201,9 +1273,11 @@ pub(crate) fn sg_params_section(
 /// все пользователи материала обновляются (рабочая копия → один цикл
 /// записи save_material_asset в конце кадра). Фолбэк строки: дефолты
 /// графа < мердж цепочки .gsm < sg_params ассета. «•» — явное значение в
-/// ассете, «сброс» возвращает дефолт. Оверрайды поверхности здесь больше
-/// не редактируются — старые (сцены до Unity-модели) мержатся поверх
-/// ассета и снимаются строкой «Локальные оверрайды» внизу.
+/// ассете, «сброс» возвращает дефолт. Локальные оверрайды
+/// поверхности (per-renderer) мержатся поверх ассета в extract и
+/// редактируются построчно блоком «Локальные оверрайды поверхности»
+/// внизу: «сброс» снимает ключ, «в ассет» переносит значение в общий
+/// материал.
 fn sg_params_asset_rows_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1219,9 +1293,7 @@ fn sg_params_asset_rows_ui(
         // Ассет потерян — material_section показывает «Материал потерян».
         return;
     };
-    let mut fallbacks = world
-        .effective_material(shader, &std::collections::BTreeMap::new())
-        .1;
+    let mut fallbacks = std::collections::BTreeMap::new();
     for (k, v) in working.sg_params.clone() {
         fallbacks.insert(k, v);
     }
@@ -1308,316 +1380,122 @@ fn sg_params_asset_rows_ui(
             dirty = true;
         }
     }
-    if dirty {
-        save_material_asset(world, session, &rel, working);
-    }
-    // Миграция: per-surface оверрайды, сделанные до Unity-модели, мержатся
-    // поверх ассета и больше не редактируются построчно — снять можно
-    // только здесь (объект снова следует общему материалу).
-    let stale = sm.sg_params.len();
-    if stale > 0 {
+    // Локальные оверрайды поверхности (per-renderer, MPB-модель): мержатся
+    // поверх ассета в extract, поэтому видны и редактируются построчно.
+    // «сброс» снимает ключ (значение снова из ассета), «в ассет» переносит
+    // значение в .gmat для всех пользователей — сохранится общим циклом
+    // записи ниже. Ключи вне текущего графа (остались после его правки)
+    // показываем без range/options — снять можно всегда.
+    if !sm.sg_params.is_empty() {
         ui.separator();
         ui.horizontal(|ui| {
-            ui.weak(format!("Локальные оверрайды поверхности: {stale}"));
+            ui.weak(format!(
+                "Локальные оверрайды поверхности ({})",
+                sm.sg_params.len()
+            ));
             if ui
-                .small_button("снять")
-                .on_hover_text("Старые per-object значения: объект снова следует общему материалу")
+                .small_button("снять все")
+                .on_hover_text(
+                    "Убрать все per-object значения: объект снова следует общему материалу",
+                )
                 .clicked()
             {
                 sm.sg_params.clear();
                 *dirty_surface = true;
             }
         });
-    }
-}
-
-/// Параметры материала-инстанса (SG17c): правки пишутся прямо в .gsm
-/// (файл + мир + undo Command::MaterialInstance). • — оверрайд данного
-/// .gsm; фолбэк строки — мердж цепочки выше.
-pub(crate) fn instance_params_section(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    shader: u64,
-) {
-    use graphon_render::shader_graph::SgParamValue;
-    let Some(mut inst) = world.material_instances.get(&shader).cloned() else {
-        return;
-    };
-    let Some(rel) = world.material_instance_paths.get(&shader).cloned() else {
-        return;
-    };
-    let resolved = world.resolve_material(shader);
-    // Живая правка родительского графа (SG22h): открыт в панели — новые
-    // параметры видны в таблице инстанса до сохранения.
-    let graph_params = resolved
-        .as_ref()
-        .map(|r| r.root_uid)
-        .map(|root| object_graph_params_live(world, session, root))
-        .unwrap_or_default();
-    let chain = resolved.map(|r| r.merged).unwrap_or_default();
-    let tex_names: Vec<String> = world.texture_names();
-    ui.horizontal(|ui| {
-        if ui
-            .small_button("Открыть инстанс")
-            .on_hover_text("Таблица оверрайдов в панели графа")
-            .clicked()
-        {
-            session.shader_editing = Some(rel.clone());
-            session.shader_editor_open = true;
-        }
-        if ui.small_button("Открыть граф").clicked() {
-            session.shader_editing = Some(inst.parent.path.clone());
-            session.shader_editor_open = true;
-        }
-    });
-    let mut array_dirty = false;
-    for p in &graph_params {
-        let overridden = inst.params.contains_key(&p.name);
-        let mut value = inst
-            .params
-            .get(&p.name)
-            .cloned()
-            .or_else(|| chain.get(&p.name).cloned())
-            .unwrap_or_else(|| p.default.clone());
-        if let Some(_n) = p.count {
-            // Массив (42f): элементы — скалярные оверрайды name[j] в .gsm.
-            if array_override_rows_ui(ui, p, &mut inst.params) {
-                array_dirty = true;
-            }
-            continue;
-        }
-        let mut edit: Option<SgParamValue> = None;
-        let mut reset = false;
-        // Propagate-вверх (Unity Apply to Parent): значение уедет родителю
-        // (.gsm — оверрайд, .gsg — дефолт параметра), оверрайд снимется.
-        let mut up = false;
-        ui.horizontal(|ui| {
-            ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-            // Описание параметра (hints Godot-стиля) — подсказкой на имени.
-            let name_resp = ui.label(&p.name);
-            if let Some(d) = &p.desc {
-                name_resp.on_hover_text(d);
-            }
-            if let SgParamValue::Texture(t) = &value {
-                sg_texture_thumb_ui(ui, session, t);
-            }
-            // SG22b: общий редактор значений (все типы + слайдер).
-            if crate::sg_blackboard::param_value_ui(
-                ui,
-                egui::Id::new("gsm_param_ins").with(&p.name),
-                &mut value,
-                &tex_names,
-                p.range,
-                false,
-                p.options.as_deref(),
-                true,
-            ) {
-                edit = Some(value.clone());
-            }
-            if overridden && ui.small_button("сброс").clicked() {
-                reset = true;
-            }
-            // Propagate-вверх (Unity Apply to Parent): значение уедет
-            // родителю (.gsm — оверрайд, .gsg — дефолт параметра),
-            // локальный оверрайд снимется.
-            if overridden
-                && ui
-                    .small_button("↑")
-                    .on_hover_text("Применить к родителю — значение уедет вверх, оверрайд снимется")
-                    .clicked()
-            {
-                up = true;
-            }
-        });
-        // Трансформ UV текстурного параметра — строками под полем.
-        if let SgParamValue::Texture(t) = &mut value {
-            ui.horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.vertical(|ui| {
-                    if crate::sg_blackboard::texture_transform_ui(
-                        ui,
-                        egui::Id::new("gsm_param_tr").with(&p.name),
-                        t,
-                    ) {
-                        edit = Some(SgParamValue::Texture(t.clone()));
-                    }
-                });
+        let overrides: Vec<(String, SgParamValue)> = sm
+            .sg_params
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (name, mut value) in overrides {
+            let param = graph_params.iter().find(|p| p.name == name);
+            let keyworded = param.is_some_and(|p| {
+                p.is_static
+                    && working.keywords.contains(&p.name)
+                    && matches!(p.default, SgParamValue::Bool(_))
             });
-        }
-        if edit.is_some() || reset || up {
-            // Снапшот «до» — с диска (мир мог отстать от ручной правки).
-            let path = crate::gltf::resolve_asset_path(&rel);
-            let before = std::fs::read_to_string(&path).unwrap_or_default();
-            if up {
-                // Родитель первым: при ошибке локальный оверрайд остаётся.
-                let parent_rel = inst.parent.path.clone();
-                if let Some(v) = inst.params.get(&p.name).cloned() {
-                    match crate::shader_graph_panel::propagate_param_up(
-                        world,
-                        session,
-                        None,
-                        &parent_rel,
-                        &p.name,
-                        v,
-                    ) {
-                        Ok(()) => {
-                            inst.params.remove(&p.name);
-                        }
-                        Err(e) => {
-                            log::warn!("пропагейт «{}»: {e}", p.name);
-                            session.add_toast(crate::toast::Kind::Error, format!("Пропагейт: {e}"));
-                        }
-                    }
-                }
-            } else if reset {
-                inst.params.remove(&p.name);
-            } else if let Some(v) = edit {
-                inst.params.insert(p.name.clone(), v);
-            }
-            let after = match inst.to_gsm_string() {
-                Ok(t) => t,
-                Err(e) => {
-                    log::warn!("{rel}: {e}");
-                    continue;
-                }
-            };
-            if after != before {
-                if let Err(e) = std::fs::write(&path, &after) {
-                    log::warn!("запись {rel}: {e}");
-                    continue;
-                }
-                if let Err(e) = world.load_material_instance(&rel) {
-                    log::warn!("{e}");
-                }
-                session.push_material_instance(rel.clone(), before, after);
-            }
-        }
-    }
-    // Чужие параметры (SG22j): оверрайды вне корневого графа — рантайм
-    // их не читает; предупреждение + чистка одной кнопкой.
-    let unknown = world.unknown_instance_params(&inst);
-    if !unknown.is_empty() {
-        ui.colored_label(
-            egui::Color32::from_rgb(0xe0, 0xa0, 0x40),
-            format!(
-                "Чужие параметры ({}): {} — рантайм не читает",
-                unknown.len(),
-                unknown.join(", ")
-            ),
-        );
-        if ui
-            .small_button("Убрать чужие")
-            .on_hover_text("Удалить из .gsm и сохранить")
-            .clicked()
-        {
-            for n in &unknown {
-                inst.params.remove(n);
-            }
-            let path = crate::gltf::resolve_asset_path(&rel);
-            let before = std::fs::read_to_string(&path).unwrap_or_default();
-            if let Ok(after) = inst.to_gsm_string() {
-                if after != before && std::fs::write(&path, &after).is_ok() {
-                    if let Err(e) = world.load_material_instance(&rel) {
-                        log::warn!("{e}");
-                    }
-                    session.push_material_instance(rel.clone(), before, after);
-                }
-            }
-        }
-    }
-    // Значения материального набора (42d): тот же цикл записи в .gsm —
-    // общие для всех пользователей материала, сильнее дефолтов layout'а,
-    // слабее оверрайдов объектов/поверхностей.
-    let mat_layout = world.custom_params.material.clone();
-    if !mat_layout.is_empty() {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Кастомные параметры").weak());
-        for p in &mat_layout {
-            let overridden = inst.material_params.contains_key(&p.name);
-            let mut value = inst
-                .material_params
-                .get(&p.name)
-                .copied()
-                .unwrap_or(p.default);
-            let mut edit: Option<f32> = None;
+            let mut edit: Option<SgParamValue> = None;
             let mut reset = false;
-            let mut up = false;
+            let mut to_asset = false;
             ui.horizontal(|ui| {
-                ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-                ui.label(&p.name);
-                if custom_value_widget_ui(ui, p.kind, &mut value) {
-                    edit = Some(value);
+                ui.monospace(egui::RichText::new("•").small());
+                let name_resp = ui.label(&name);
+                if let Some(d) = param.and_then(|p| p.desc.as_deref()) {
+                    name_resp.on_hover_text(d);
                 }
-                if overridden && ui.small_button("сброс").clicked() {
+                if let SgParamValue::Texture(t) = &value {
+                    sg_texture_thumb_ui(ui, session, t);
+                }
+                if keyworded {
+                    let mut on = true;
+                    ui.add_enabled(false, egui::Checkbox::without_text(&mut on))
+                        .on_hover_text(
+                            "Включён keyword’ом материала: значение форсится в true при резолве. Список Keywords — в окне материала (двойной клик по .gmat).",
+                        );
+                    ui.weak("keyword");
+                } else if crate::sg_blackboard::param_value_ui(
+                    ui,
+                    egui::Id::new("sg_param_local").with(&name),
+                    &mut value,
+                    &tex_names,
+                    param.and_then(|p| p.range),
+                    false,
+                    param.and_then(|p| p.options.as_deref()),
+                    true,
+                ) {
+                    edit = Some(value.clone());
+                }
+                if ui
+                    .small_button("сброс")
+                    .on_hover_text("Снять локальный оверрайд: значение снова из общего материала")
+                    .clicked()
+                {
                     reset = true;
                 }
-                // Propagate-вверх material_params (42d) — только .gsm-родителю:
-                // у корневого .gsg такой карты нет.
-                if overridden
-                    && inst.parent.path.ends_with(".gsm")
-                    && ui
-                        .small_button("↑")
-                        .on_hover_text(
-                            "Применить к родителю — значение уедет вверх, оверрайд снимется",
-                        )
-                        .clicked()
+                if ui
+                    .small_button("в ассет")
+                    .on_hover_text("Перенести значение в .gmat для всех пользователей материала")
+                    .clicked()
                 {
-                    up = true;
+                    to_asset = true;
                 }
             });
-            if edit.is_some() || reset || up || array_dirty {
-                // Снапшот «до» — с диска (мир мог отстать от ручной правки).
-                let path = crate::gltf::resolve_asset_path(&rel);
-                let before = std::fs::read_to_string(&path).unwrap_or_default();
-                if up {
-                    // Родитель первым: при ошибке локальный оверрайд остаётся.
-                    let parent_rel = inst.parent.path.clone();
-                    if let Some(v) = inst.material_params.get(&p.name).copied() {
-                        match crate::shader_graph_panel::propagate_material_param_up(
-                            world,
-                            session,
-                            None,
-                            &parent_rel,
-                            &p.name,
-                            v,
+            // Трансформ UV текстурного оверрайда — строками под полем.
+            if let SgParamValue::Texture(t) = &mut value {
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        if crate::sg_blackboard::texture_transform_ui(
+                            ui,
+                            egui::Id::new("sg_param_local_tr").with(&name),
+                            t,
                         ) {
-                            Ok(()) => {
-                                inst.material_params.remove(&p.name);
-                            }
-                            Err(e) => {
-                                log::warn!("пропагейт «{}»: {e}", p.name);
-                                session.add_toast(
-                                    crate::toast::Kind::Error,
-                                    format!("Пропагейт: {e}"),
-                                );
-                            }
+                            edit = Some(SgParamValue::Texture(t.clone()));
                         }
-                    }
-                } else if reset {
-                    inst.material_params.remove(&p.name);
-                } else if let Some(v) = edit {
-                    inst.material_params.insert(p.name.clone(), v);
-                }
-                let after = match inst.to_gsm_string() {
-                    Ok(t) => t,
-                    Err(e) => {
-                        log::warn!("{rel}: {e}");
-                        continue;
-                    }
-                };
-                if after != before {
-                    if let Err(e) = std::fs::write(&path, &after) {
-                        log::warn!("запись {rel}: {e}");
-                        continue;
-                    }
-                    if let Err(e) = world.load_material_instance(&rel) {
-                        log::warn!("{e}");
-                    }
-                    session.push_material_instance(rel.clone(), before, after);
+                    });
+                });
+            }
+            if let Some(v) = edit {
+                sm.sg_params.insert(name.clone(), v);
+                *dirty_surface = true;
+            }
+            if reset {
+                sm.sg_params.remove(&name);
+                *dirty_surface = true;
+            }
+            if to_asset {
+                if let Some(v) = sm.sg_params.remove(&name) {
+                    working.sg_params.insert(name, v);
+                    dirty = true;
+                    *dirty_surface = true;
                 }
             }
         }
+    }
+    if dirty {
+        save_material_asset(world, session, &rel, working);
     }
 }
 

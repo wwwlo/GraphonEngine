@@ -183,7 +183,8 @@ impl ShadowPipelines {
             });
 
         // Мягкие тени Tiny Glade (фаза 5b): марч по атласу и накопление.
-        let shadow_r8 = || {            Some(ColorTargetState {
+        let shadow_r8 = || {
+            Some(ColorTargetState {
                 format: TextureFormat::R8Unorm,
                 blend: None,
                 write_mask: ColorWrites::ALL,
@@ -306,8 +307,11 @@ impl ShadowPipelines {
             make_sg_default("shadow sg default skinned", "vs_sg_shadow_skinned", true);
         let shadow_sg_default_point_pipeline =
             make_sg_default("shadow sg default point", "vs_sg_point_shadow", false);
-        let shadow_sg_default_point_skinned_pipeline =
-            make_sg_default("shadow sg default point skinned", "vs_sg_point_shadow_skinned", true);
+        let shadow_sg_default_point_skinned_pipeline = make_sg_default(
+            "shadow sg default point skinned",
+            "vs_sg_point_shadow_skinned",
+            true,
+        );
 
         Self {
             shadow_pipeline,

@@ -104,7 +104,10 @@ impl TextureLibrary {
                     mips: missing_mips,
                 },
             ],
-            generations: vec![crate::next_asset_generation(), crate::next_asset_generation()],
+            generations: vec![
+                crate::next_asset_generation(),
+                crate::next_asset_generation(),
+            ],
         }
     }
 
@@ -168,7 +171,11 @@ impl TextureLibrary {
     }
 
     fn push_base(&mut self, name: String, base: Vec<u8>, mips: Vec<Vec<u8>>) -> u32 {
-        self.assets.push(TextureAsset { name, rgba: base, mips });
+        self.assets.push(TextureAsset {
+            name,
+            rgba: base,
+            mips,
+        });
         self.generations.push(crate::next_asset_generation());
         self.assets.len() as u32 - 1
     }
@@ -281,14 +288,11 @@ fn gen_mip_chain(base: &[u8]) -> Vec<Vec<u8>> {
 /// цепочка генерируется box'ом.
 fn resized_with_mips(base: Vec<u8>, mips: &[(u32, u32, Vec<u8>)]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let ok = mips.len() == SUB_MIP_COUNT
-        && mips
-            .iter()
-            .enumerate()
-            .all(|(i, (w, h, data))| {
-                *w == TEXTURE_SIZE >> (i + 1)
-                    && *h == TEXTURE_SIZE >> (i + 1)
-                    && data.len() == (w * h * 4) as usize
-            });
+        && mips.iter().enumerate().all(|(i, (w, h, data))| {
+            *w == TEXTURE_SIZE >> (i + 1)
+                && *h == TEXTURE_SIZE >> (i + 1)
+                && data.len() == (w * h * 4) as usize
+        });
     if ok {
         (base, mips.iter().map(|(_, _, d)| d.clone()).collect())
     } else {

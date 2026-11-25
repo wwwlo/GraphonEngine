@@ -58,11 +58,6 @@ mod sg22h_live_params {
         let mut other = crate::editor::test_session();
         other.shader_panel.loaded = None;
         assert_eq!(object_graph_params_live(&world, &other, uid).len(), 1);
-        // Инстанс-режим панели не подменяет список.
-        let mut inst = crate::editor::test_session();
-        inst.shader_panel.loaded = Some(rel.to_string());
-        inst.shader_panel.instance_loaded = Some("shader_graphs/x.gsm".into());
-        assert_eq!(object_graph_params_live(&world, &inst, uid).len(), 1);
         // Чужой uid — из реестра.
         assert_eq!(object_graph_params_live(&world, &session, 12345).len(), 0);
     }
@@ -537,7 +532,10 @@ mod canvas_section_guard {
         }
         // Носитель-камера: та же секция.
         session.select_entity_slot(&world, EntitySlot::Camera(world.cameras.len() - 1));
-        for needle in ["Игровой UI", "события и свойства канваса адресуют эту сущность"] {
+        for needle in [
+            "Игровой UI",
+            "события и свойства канваса адресуют эту сущность",
+        ] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),

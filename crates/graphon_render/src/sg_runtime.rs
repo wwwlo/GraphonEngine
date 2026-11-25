@@ -196,9 +196,9 @@ impl SgResourceSource {
     /// Класс ресурса, который движок кладёт в слот.
     pub fn class(&self) -> SgResourceClass {
         match self {
-            SgResourceSource::FrameUniform | SgResourceSource::PointLights | SgResourceSource::PostUniform => {
-                SgResourceClass::Uniform
-            }
+            SgResourceSource::FrameUniform
+            | SgResourceSource::PointLights
+            | SgResourceSource::PostUniform => SgResourceClass::Uniform,
             SgResourceSource::ProbeSh => SgResourceClass::StorageRead,
             SgResourceSource::ProbeTable => SgResourceClass::Uniform,
             SgResourceSource::UserSampler => SgResourceClass::Sampler,

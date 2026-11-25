@@ -105211,6 +105211,7 @@ nodes:
       uid: 3426960763312710570
       path: meshes/Terrain/вода.blend#Water
     transparent: false
+    cast_shadows: false
     material:
       albedo:
       - 1.0
@@ -105636,7 +105637,7 @@ nodes:
     scale:
     - 1.0
     - 1.0
-    - 0.99999726
+    - 0.99999714
   mesh:
     source:
       path: procedural:cube

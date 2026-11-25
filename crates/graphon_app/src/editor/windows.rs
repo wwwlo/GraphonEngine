@@ -290,8 +290,7 @@ pub(crate) fn floating_window_ui(
         }
         (Some(r), None) => {
             // Нет ещё базового размера (первый показ) — запоминаем как есть.
-            ui.ctx()
-                .data_mut(|d| d.insert_persisted(good_key, r));
+            ui.ctx().data_mut(|d| d.insert_persisted(good_key, r));
         }
         _ => {}
     }
@@ -557,9 +556,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                     world.normals_mode = mode;
                 }
             });
-            normals_resp
-            .response
-            .on_hover_text(
+            normals_resp.response.on_hover_text(
                 "Формат нормалей в GBuffer1: RGBA8 oct — дефолт (8 бит/канал, \
                  дизер ±½LSB маскирует бэндинг); RG16 oct и RGB10A2 XYZ — \
                  точные режимы (~0.004°/~0.36° против ~0.9°), для гладких \
@@ -668,10 +665,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             // не остаётся (страж-тест поймал пропажу).
             ui.checkbox(&mut world.dlaa_enabled, "DLAA (сглаживание краёв)");
             if ui
-                .add(
-                    egui::Slider::new(&mut world.post.dlaa_strength, 0.0..=1.0)
-                        .text("сила DLAA"),
-                )
+                .add(egui::Slider::new(&mut world.post.dlaa_strength, 0.0..=1.0).text("сила DLAA"))
                 .changed()
             {
                 world.touch();
@@ -691,10 +685,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 world.touch();
             }
             if ui
-                .add(
-                    egui::Slider::new(&mut world.post.smaa_strength, 0.0..=2.0)
-                        .text("сила SMAA"),
-                )
+                .add(egui::Slider::new(&mut world.post.smaa_strength, 0.0..=2.0).text("сила SMAA"))
                 .on_hover_text(
                     "Не-канонический множитель бленда: 1.0 — канонический SMAA, \
                      >1 — сильнее (гало у рёбер), 0 — выкл",
@@ -865,10 +856,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             if world.fog.sky_mode == graphon_render::snapshot::FogSkyMode::Blend {
                 let mut blend = world.fog.sky_blend;
                 if ui
-                    .add(
-                        egui::Slider::new(&mut blend, 0.0..=1.0)
-                            .text("Смешивание с небом"),
-                    )
+                    .add(egui::Slider::new(&mut blend, 0.0..=1.0).text("Смешивание с небом"))
                     .changed()
                 {
                     world.fog.sky_blend = blend;
@@ -907,8 +895,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                         world.fog_noise = None;
                     } else {
                         match crate::fog_noise::load_fog_noise(
-                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
-                                .join(&picked),
+                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&picked),
                         ) {
                             Ok(n) => world.fog_noise = Some(n),
                             Err(e) => log::warn!("Шум тумана «{picked}»: {e}"),
@@ -969,8 +956,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                         world.fog_heightmap = None;
                     } else {
                         match crate::fog_noise::load_fog_noise(
-                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
-                                .join(&picked),
+                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&picked),
                         ) {
                             Ok(n) => world.fog_heightmap = Some(n),
                             Err(e) => log::warn!("Карта высот тумана «{picked}»: {e}"),
@@ -980,7 +966,9 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 }
             })
             .response
-            .on_hover_text("Светлая = высоко, тёмная = низко; рельеф не обязан совпадать с геометрией");
+            .on_hover_text(
+                "Светлая = высоко, тёмная = низко; рельеф не обязан совпадать с геометрией",
+            );
             ui.horizontal(|ui| {
                 ui.label("Угол");
                 let mut ox = world.fog.heightmap_offset[0];
@@ -1147,32 +1135,41 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             if world.fog.bands.len() < max_bands {
                 ui.menu_button("+ Лента", |ui| {
                     if ui.button("Река (по уровню воды)").clicked() {
-                        world.fog.bands.push(graphon_render::snapshot::FogBandSnapshot {
-                            kind: graphon_render::snapshot::FogBandKind::River,
-                            density: 0.05,
-                            level: 0.0,
-                            softness: 1.0,
-                        });
+                        world
+                            .fog
+                            .bands
+                            .push(graphon_render::snapshot::FogBandSnapshot {
+                                kind: graphon_render::snapshot::FogBandKind::River,
+                                density: 0.05,
+                                level: 0.0,
+                                softness: 1.0,
+                            });
                         world.touch();
                         ui.close();
                     }
                     if ui.button("Слой (полоса по высоте)").clicked() {
-                        world.fog.bands.push(graphon_render::snapshot::FogBandSnapshot {
-                            kind: graphon_render::snapshot::FogBandKind::Layer,
-                            density: 0.1,
-                            level: 2.0,
-                            softness: 1.0,
-                        });
+                        world
+                            .fog
+                            .bands
+                            .push(graphon_render::snapshot::FogBandSnapshot {
+                                kind: graphon_render::snapshot::FogBandKind::Layer,
+                                density: 0.1,
+                                level: 2.0,
+                                softness: 1.0,
+                            });
                         world.touch();
                         ui.close();
                     }
                     if ui.button("Рельеф (по карте высот)").clicked() {
-                        world.fog.bands.push(graphon_render::snapshot::FogBandSnapshot {
-                            kind: graphon_render::snapshot::FogBandKind::Terrain,
-                            density: 0.15,
-                            level: 0.0,
-                            softness: 2.0,
-                        });
+                        world
+                            .fog
+                            .bands
+                            .push(graphon_render::snapshot::FogBandSnapshot {
+                                kind: graphon_render::snapshot::FogBandKind::Terrain,
+                                density: 0.15,
+                                level: 0.0,
+                                softness: 2.0,
+                            });
                         world.touch();
                         ui.close();
                     }
@@ -1578,7 +1575,11 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let save_all = session.dirty_count() > 1;
-                let save_label = if save_all { "💾 Сохранить все" } else { "💾 Сохранить" };
+                let save_label = if save_all {
+                    "💾 Сохранить все"
+                } else {
+                    "💾 Сохранить"
+                };
                 if ui
                     .button(save_label)
                     .on_hover_text(if save_all {
@@ -1658,6 +1659,87 @@ pub(crate) fn shader_guard_ui(
         });
 }
 
+/// Страж несохранённых `.gui`: активная и stash-вкладки сохраняются единой
+/// операцией; ошибка записи оставляет модалку и отменяет закрытие.
+pub(crate) fn ui_guard_ui(ctx: &egui::Context, world: &mut World, session: &mut EditorSession) {
+    let Some(action) = session.ui_close_pending.clone() else {
+        return;
+    };
+    let text = match &action {
+        crate::editor::UiCloseAction::Tab(rel) => {
+            format!(
+                "Закрыть интерфейс «{}» без сохранения?",
+                if rel.is_empty() { "новый" } else { rel }
+            )
+        }
+        crate::editor::UiCloseAction::Editor => {
+            "Закрыть дизайнер со всеми несохранёнными интерфейсами?".to_string()
+        }
+        crate::editor::UiCloseAction::Quit => {
+            "Выйти из редактора? Есть несохранённые интерфейсы.".to_string()
+        }
+    };
+    egui::Window::new(egui::RichText::new("Несохранённые интерфейсы").strong())
+        .id(egui::Id::new("ui_document_guard"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.label(text);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("💾 Сохранить").clicked() {
+                    let saved = match &action {
+                        crate::editor::UiCloseAction::Tab(rel) => session
+                            .save_ui_tab(world, rel)
+                            .map_err(|e| session.add_toast(crate::toast::Kind::Error, e))
+                            .is_ok(),
+                        crate::editor::UiCloseAction::Editor
+                        | crate::editor::UiCloseAction::Quit => {
+                            if session.save_all_dirty_ui(world) {
+                                true
+                            } else {
+                                session.add_toast(
+                                    crate::toast::Kind::Error,
+                                    "Не все интерфейсы удалось сохранить",
+                                );
+                                false
+                            }
+                        }
+                    };
+                    if saved {
+                        match &action {
+                            crate::editor::UiCloseAction::Tab(rel) => {
+                                session.close_ui_tab_now(rel);
+                            }
+                            crate::editor::UiCloseAction::Editor => {
+                                session.ui_editor_open = false;
+                            }
+                            crate::editor::UiCloseAction::Quit => {
+                                session.quit_confirmed = true;
+                            }
+                        }
+                        session.ui_close_pending = None;
+                    }
+                }
+                if ui.button("Не сохранять").clicked() {
+                    match &action {
+                        crate::editor::UiCloseAction::Tab(rel) => {
+                            session.close_ui_tab_now(rel);
+                        }
+                        crate::editor::UiCloseAction::Editor => session.discard_all_ui(),
+                        crate::editor::UiCloseAction::Quit => session.quit_confirmed = true,
+                    }
+                    session.ui_close_pending = None;
+                }
+                if ui.button("Отмена").clicked() {
+                    session.ui_close_pending = None;
+                }
+            });
+        });
+}
+
 /// Отчёт проверки/ошибки рукописного .wgsl (SG16): отдельное окно — текст
 /// модалки загрузки сцены («мир заменён») не про шейдер. Закрывается ОК
 /// или крестиком.
@@ -1702,10 +1784,7 @@ fn paint_profiler_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     for (i, h) in [0.30f32, 0.52, 0.74].iter().enumerate() {
         let x = x0 + i as f32 * (bar_w + gap);
         painter.rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(x, base - s.y * h),
-                egui::vec2(bar_w, s.y * h),
-            ),
+            egui::Rect::from_min_size(egui::pos2(x, base - s.y * h), egui::vec2(bar_w, s.y * h)),
             1.0,
             c,
         );
@@ -1893,7 +1972,12 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     if toggle(ui, session.input_window_open, "Ввод", &paint_input_icon) {
         session.input_window_open = !session.input_window_open;
     }
-    if toggle(ui, session.navmesh_window_open, "Навмеш", &paint_navmesh_icon) {
+    if toggle(
+        ui,
+        session.navmesh_window_open,
+        "Навмеш",
+        &paint_navmesh_icon,
+    ) {
         session.navmesh_window_open = !session.navmesh_window_open;
     }
     if toggle(
@@ -1922,10 +2006,14 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
         crate::editor::WIN_UI,
         &crate::editor::widgets::paint_ui_icon,
     ) {
-        session.ui_editor_open = !session.ui_editor_open;
-        if session.ui_editor_open && session.ui_editing.is_none() {
-            // Без ассета — новый документ UI.
-            session.ui_editing = Some(String::new());
+        if session.ui_editor_open && session.any_ui_dirty() {
+            session.ui_close_pending = Some(crate::editor::UiCloseAction::Editor);
+        } else {
+            session.ui_editor_open = !session.ui_editor_open;
+            if session.ui_editor_open && session.ui_editing.is_none() {
+                // Без ассета — новый документ UI.
+                session.ui_editing = Some(String::new());
+            }
         }
     }
     if toggle(ui, session.anim_open, WIN_ANIM, &paint_anim_icon) {
@@ -2008,7 +2096,10 @@ mod tests {
         // высоту (400) трогать нельзя.
         for _ in 0..3 {
             let h = run(&mut world, &mut session, small);
-            assert!(h < 300.0, "панель должна была ужаться на маленьком экране: {h}");
+            assert!(
+                h < 300.0,
+                "панель должна была ужаться на маленьком экране: {h}"
+            );
         }
         // Восстановление на большой экран — высота возвращается к 400.
         let mut restored = 0.0;
@@ -2042,24 +2133,23 @@ mod tests {
         let big = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
         let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 480.0));
         let mut t = 10.0f64;
-        let mut run =
-            |world: &mut World, session: &mut EditorSession, screen: egui::Rect| -> f32 {
-                let mut raw = egui::RawInput::default();
-                raw.screen_rect = Some(screen);
-                t += 0.05;
-                raw.time = Some(t);
-                let h = std::cell::Cell::new(0.0f32);
-                let mut full = ctx.run_ui(raw, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        crate::shader_graph_panel::show(ui, world, session, &previews);
-                        if let Some(r) = session.float_rects.values().next() {
-                            h.set(r[3]);
-                        }
-                    });
+        let mut run = |world: &mut World, session: &mut EditorSession, screen: egui::Rect| -> f32 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            t += 0.05;
+            raw.time = Some(t);
+            let h = std::cell::Cell::new(0.0f32);
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::shader_graph_panel::show(ui, world, session, &previews);
+                    if let Some(r) = session.float_rects.values().next() {
+                        h.set(r[3]);
+                    }
                 });
-                full.textures_delta.clear();
-                h.get()
-            };
+            });
+            full.textures_delta.clear();
+            h.get()
+        };
         // Прогрев (второй кадр — первый полноценный, sizing-пасс первый).
         let mut healthy = 0.0;
         for _ in 0..3 {
@@ -2077,7 +2167,10 @@ mod tests {
         for _ in 0..3 {
             let _ = run(&mut world, &mut session, small);
             let h = area_h(&ctx).unwrap_or(0.0);
-            assert!(h <= 481.0 && h > 0.0, "ожидали ужатое окно на маленьком экране: {h}");
+            assert!(
+                h <= 481.0 && h > 0.0,
+                "ожидали ужатое окно на маленьком экране: {h}"
+            );
         }
         // В настройки за время эпизода писался ЗДОРОВЫЙ размер.
         let persisted = session.float_rects.values().next().copied().unwrap();
@@ -2341,7 +2434,8 @@ mod tests {
             let _ = run(&mut world, &mut session, vec![]);
         }
         let texts = run(&mut world, &mut session, vec![]);
-        for needle in ["Дальность тумана", "Туман на небе", "Ветер", "+ Лента"] {
+        for needle in ["Дальность тумана", "Туман на небе", "Ветер", "+ Лента"]
+        {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "док (секция открыта): «{needle}» пропала: {texts:?}"
@@ -2423,14 +2517,14 @@ mod tests {
             let _ = run(&mut world, &mut session, vec![]);
         }
         let texts = run(&mut world, &mut session, vec![]);
-        for needle in ["Дальность тумана", "Туман на небе", "Ветер", "+ Лента"] {
+        for needle in ["Дальность тумана", "Туман на небе", "Ветер", "+ Лента"]
+        {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "плавающее окно (секция открыта): «{needle}» пропала: {texts:?}"
             );
         }
     }
-
 
     /// Секция «Пост-обработка» (default_open): строки DLAA и SMAA (чекбокс +
     /// слайдер) обязаны быть в кадре в обоих вариантах (док + плавающее

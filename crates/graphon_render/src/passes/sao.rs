@@ -140,7 +140,9 @@ mod tests {
                 let f = (1.0 - vv / (RADIUS * RADIUS)).max(0.0);
                 sum += f * (vn * vv.sqrt().recip() - BIAS).max(0.0);
             }
-            let a = (1.0 - (sum * (3.0 / N as f32)).sqrt()).clamp(0.0, 1.0).powf(2.0);
+            let a = (1.0 - (sum * (3.0 / N as f32)).sqrt())
+                .clamp(0.0, 1.0)
+                .powf(2.0);
             let a = (a.powf(0.2) + 1.2 * a * a * a * a) / 2.2;
             (1.0 + (a - 1.0) * 2.5).clamp(0.0, 1.0)
         };
@@ -149,7 +151,10 @@ mod tests {
         // основания стены; открытый пол — у нижнего края экрана.
         let occluded = sao([0.5, 49.5 / 64.0]);
         let open = sao([0.5, 0.95]);
-        assert!(open > 0.99, "открытый пол должен быть без AO (ao={open:.4})");
+        assert!(
+            open > 0.99,
+            "открытый пол должен быть без AO (ao={open:.4})"
+        );
         assert!(
             occluded < open - 0.05,
             "пол у основания стены темнее открытого (у стены {occluded:.4}, открытый {open:.4})"

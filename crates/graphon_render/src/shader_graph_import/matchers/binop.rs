@@ -55,10 +55,8 @@ pub(crate) fn match_binop(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched
                         if let Rhs::Bin(op3, aa, ab) = &fa[0] {
                             if op3 == "/" && same(a, aa) && same(bb, ab) {
                                 let dom = dom_of(im, &[a, bb]);
-                                let pa =
-                                    im.bind_slot(unwrap_to(a, dom.1, false), "0.0", false)?;
-                                let pb =
-                                    im.bind_slot(unwrap_to(bb, dom.1, false), "1.0", false)?;
+                                let pa = im.bind_slot(unwrap_to(a, dom.1, false), "0.0", false)?;
+                                let pb = im.bind_slot(unwrap_to(bb, dom.1, false), "1.0", false)?;
                                 return Ok(Some(Matched {
                                     kind: SgNodeKind::Mod,
                                     in_ports: vec![pa, pb],
@@ -164,7 +162,11 @@ pub(crate) fn match_not(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>,
 
 /// Френель: (f0 + (1.0 − f0) · pow(1.0 − saturate(cos), 5.0|vecNf(5.0)));
 /// ширина фиксируется обёрткой пятёрки. None — не френель (обычный Add).
-pub(crate) fn match_fresnel(im: &mut BlockParse, a: &Rhs, b: &Rhs) -> Result<Option<Matched>, SgImportError> {
+pub(crate) fn match_fresnel(
+    im: &mut BlockParse,
+    a: &Rhs,
+    b: &Rhs,
+) -> Result<Option<Matched>, SgImportError> {
     let Rhs::Bin(op, m1, m2) = b else {
         return Ok(None);
     };

@@ -232,15 +232,14 @@ impl CustomParamsLayout {
 /// материал. Не равен ни одному uid реестра.
 pub const MISSING_MATERIAL_UID: u64 = u64::MAX;
 
-/// Сентинел «шейдер потерян»: ссылка на .gsg/.gsm/.wgsl была (путь в .ges),
+/// Сентинел «шейдер потерян»: ссылка на .gsg/.wgsl была (путь в .ges),
 /// но файл не читается/не собирается — extract ведёт материал по дефолтному
 /// PBR с розовым альбедо ([`MaterialSnapshot::missing_asset`]), потеря
 /// видна в кадре. Не равен ни одному uid реестра.
 pub const MISSING_SHADER_UID: u64 = u64::MAX;
 
 /// Материал поверхности (41b): полный слот поверх материала объекта —
-/// снимок PBR + uid шейдера + оверрайды sg_params. Цепочка .gsm резолвится
-/// в extract так же, как у материала объекта.
+/// снимок PBR + uid шейдера + оверрайды sg_params.
 #[derive(Clone, Debug)]
 pub struct SurfaceMat {
     pub material: MaterialSnapshot,
@@ -250,7 +249,7 @@ pub struct SurfaceMat {
     /// из полей ниже.
     pub material_asset: u64,
     /// Значения кастомных параметров материального набора (42d): оверрайд
-    /// материала поверхности — extract мержит его с цепочкой .gsm поверх
+    /// материала поверхности — extract мержит его поверх
     /// дефолтов layout'а; материал объекта не участвует.
     pub material_params: BTreeMap<String, f32>,
     /// Прозрачная поверхность PBR-импорта (alpha blend): секция уходит в
@@ -290,11 +289,11 @@ pub struct ResolvedMaterialAsset {
     pub forward: bool,
     /// Режим среза альфы в forward-пути (hashed alpha test, Wyman'17).
     pub alpha_hashed: bool,
-    /// Сырой uid шейдера ассета (.gsg / .gsm-инстанс / .wgsl); 0 —
-    /// дефолтная PBR-поверхность. Цепочку .gsm резолвит resolve_shader.
+    /// Сырой uid шейдера ассета (.gsg / .wgsl); 0 — дефолтная
+    /// PBR-поверхность.
     pub shader: u64,
     pub sg_params: BTreeMap<String, SgParamValue>,
-    /// Материальные значения: цепочка .gsm шейдера + custom_params ассета.
+    /// Материальные значения: custom_params ассета.
     pub material_params: BTreeMap<String, f32>,
 }
 
@@ -343,7 +342,7 @@ pub struct MeshInstance {
     /// поменять.
     pub lod_override: Option<u8>,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
-    /// ассета .gsg (Unigine .mat / UE MaterialInstance). extract мержит их
+    /// ассета .gsg (Unigine .mat). extract мержит их
     /// с дефолтами в uniform-страницу кадра.
     pub sg_params: BTreeMap<String, SgParamValue>,
     /// Материалы поверхностей (41b): индекс поверхности → оверрайд.
@@ -356,7 +355,7 @@ pub struct MeshInstance {
     /// блоков. Материальный набор общих правок не имеет (дефолты).
     pub surface_params: BTreeMap<u32, BTreeMap<String, f32>>,
     /// Значения кастомных параметров материального набора (42d): имя →
-    /// значение. Приоритет снизу вверх: дефолты layout'а < цепочка .gsm
+    /// значение. Приоритет снизу вверх: дефолты layout'а < .gmat
     /// материала < эта карта; у поверхности с оверрайдом вместо неё —
     /// `SurfaceMat::material_params`.
     pub material_params: BTreeMap<String, f32>,
@@ -1417,12 +1416,6 @@ pub struct World {
     /// Рукописные .wgsl-шейдеры (SG16): uid → ассет. material.shader и
     /// пост/compute-цепочки ссылаются на них тем же uid, что и на графы.
     pub shader_codes: HashMap<u64, ShaderCodeAsset>,
-    /// Материалы-инстансы (SG17b): загруженные .gsm по uid. material.shader
-    /// может указывать и на них — extract резолвит цепочку до корневого
-    /// графа ([`crate::world::World::resolve_material`]).
-    pub material_instances: HashMap<u64, crate::material_instance::MaterialInstance>,
-    /// Пути .gsm по uid (SG17b): rel-ключ для обратного поиска и вотчера.
-    pub material_instance_paths: HashMap<u64, String>,
     /// Материалы-ассеты (.gmat, этап 43): полный материал (шейдер+текстура+
     /// PBR+параметры) по uid; объекты/поверхности ссылаются material_asset.
     pub materials: HashMap<u64, crate::graphon_material::GraphonMaterial>,
@@ -1479,11 +1472,6 @@ pub struct World {
             ),
         >,
     >,
-    /// Кэш резолва цепочек .gsm (SG17b): uid материала → корень + мердж
-    /// оверрайдов. None — uid не инстанс (отрицательное кэширование).
-    /// Сбрасывается при загрузке .gsm/.gsg и рескане (переименования).
-    material_resolve_cache:
-        std::cell::RefCell<HashMap<u64, Option<crate::material_instance::ResolvedMaterial>>>,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
     /// пауза замораживает кадр вместе с остальной симуляцией).
     particle_frame: crate::particles::ParticleFrame,

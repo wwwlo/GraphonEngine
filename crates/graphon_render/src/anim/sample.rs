@@ -125,7 +125,12 @@ pub(crate) fn sample_quat(values: &[Quat], times: &[f32], t: f32, interp: Interp
 
 /// Морф-веса (51d) в момент t: компоненты (список морфов) интерполируются
 /// независимо, покомпонентный lerp; короткие ключи дополняются нулями.
-pub(crate) fn sample_weights(values: &[Vec<f32>], times: &[f32], t: f32, interp: Interpolation) -> Vec<f32> {
+pub(crate) fn sample_weights(
+    values: &[Vec<f32>],
+    times: &[f32],
+    t: f32,
+    interp: Interpolation,
+) -> Vec<f32> {
     let n = values.iter().map(|v| v.len()).max().unwrap_or(0);
     let at = |v: &[f32], i: usize| -> f32 { v.get(i).copied().unwrap_or(0.0) };
     if values.len() < 2 {

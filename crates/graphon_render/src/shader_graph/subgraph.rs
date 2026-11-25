@@ -317,7 +317,7 @@ pub fn flatten(graph: &ShaderGraph) -> ShaderGraph {
     g.edges = edges;
     g.canonicalize();
     g
-    }
+}
 
 /// Максимальный id ноды по основному списку И всем записям (аллокация id
 /// глобально уникальна — рёбра записей ссылаются в то же пространство).

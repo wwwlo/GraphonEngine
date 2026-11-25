@@ -55,12 +55,6 @@ pub struct PanelState {
     /// семантические выражения («in.uv») правятся через явное «✎»,
     /// буфер держит текст между кадрами.
     pub defaults_edit: Option<(u64, String, String)>,
-    /// Режим инстанса (SG17c): rel открытого .gsm. Snarl держит
-    /// родительский граф (только WGSL-просмотр); None — обычный режим.
-    pub instance_loaded: Option<String>,
-    /// Рабочая копия .gsm: правится таблицей оверрайдов, пишется кнопкой
-    /// «Сохранить» (undo — Command::MaterialInstance по снапшотам текста).
-    pub instance: Option<crate::material_instance::MaterialInstance>,
     /// mtime .gsg на момент загрузки/сохранения (SG24c): вотчер и внешние
     /// редакторы меняют файл — панель обязана увидеть это до «Сохранить»,
     /// иначе сохранение молча откатит внешнюю правку. None — новый граф.
@@ -75,8 +69,6 @@ pub struct PanelState {
     /// Открытый подграф (SG10c): snarl показывает его внутренности вместо
     /// основного списка; model() маршрутизирует видимые ноды в запись.
     pub open_subgraph: Option<u64>,
-    /// Показать холст родителя в режиме инстанса (SG17c-хвост, read-only).
-    pub canvas_open: bool,
     /// Превью нод (как в Unreal/Unity): миниатюра выхода каждой вычислимой
     /// ноды в теле узла ([`crate::sg_node_preview`]).
     pub previews_on: bool,
@@ -175,14 +167,11 @@ impl Default for PanelState {
             selected: Vec::new(),
             defaults_edit: None,
             open_subgraph: None,
-            canvas_open: true,
             previews_on: true,
             node_previews: Default::default(),
             mmb_down: false,
             mmb_last: None,
             dock_rect: None,
-            instance_loaded: None,
-            instance: None,
             loaded_mtime: None,
             dirty: false,
             conflict: false,
@@ -262,9 +251,6 @@ impl PanelState {
         };
         self.dirty = false;
         self.conflict = false;
-        // Граф вытесняет режим инстанса (SG17c).
-        self.instance_loaded = None;
-        self.instance = None;
     }
 
     /// Заменить граф пресетом «Unlit» (кнопка в «Деталях»): правка, а не
@@ -396,7 +382,7 @@ impl PanelState {
     /// Открыть тело функции .gsf в панели (даблклик по вызову / кнопка в
     /// «Деталях»): функция догружается в мир, если её ещё нет.
     pub(crate) fn enter_function_from_world(&mut self, world: &mut World, uid: u64, path: &str) {
-        if self.conflict || self.instance_loaded.is_some() {
+        if self.conflict {
             return;
         }
         let uid = if uid != 0 && world.shader_functions.contains_key(&uid) {
@@ -576,9 +562,6 @@ impl PanelState {
 
     /// Ctrl+V: вставка буфера со нарастающим смещением.
     pub(crate) fn paste_selection(&mut self) {
-        if self.instance_loaded.is_some() {
-            return;
-        }
         let Some(cb) = self.clipboard.clone() else {
             return;
         };
@@ -588,9 +571,6 @@ impl PanelState {
 
     /// Ctrl+D: дубль выделения рядом (буфер обмена не трогаем).
     pub(crate) fn duplicate_selection(&mut self) {
-        if self.instance_loaded.is_some() {
-            return;
-        }
         let Some(cb) = self.extract_selection() else {
             return;
         };
@@ -601,9 +581,6 @@ impl PanelState {
     /// SgNode.id с поиском свежего NodeId на каждую итерацию: NodeId —
     /// плоский индекс Vec и сдвигается при remove_node.
     pub(crate) fn delete_selection(&mut self) {
-        if self.instance_loaded.is_some() {
-            return;
-        }
         let ids: Vec<u64> = self
             .selected
             .iter()
@@ -965,13 +942,6 @@ pub fn save_open_graph(
     previews: &crate::content_browser::PreviewStore,
     world: &mut World,
 ) {
-    // Режим инстанса (SG17c): панель держит РОДИТЕЛЬСКИЙ .gsg — глобальный
-    // Ctrl+S обязан писать .gsm (та же семантика, что у кнопки «Сохранить»),
-    // иначе молча перезаписывался бы родитель.
-    if let Some(rel) = session.shader_panel.instance_loaded.clone() {
-        save_instance(world, session, previews, &rel);
-        return;
-    }
     match session.shader_panel.save(world) {
         Ok(saved) => {
             log::info!("шейдер-граф сохранён: {saved}");
@@ -1020,13 +990,12 @@ pub(crate) fn fn_signature_problems(g: &ShaderGraph) -> Vec<String> {
     if out_n != 1 {
         problems.push(format!("функция: выходных нод {out_n}, ждётся 1"));
     }
-    let valid =
-        |s: &str| match s.chars().next() {
-            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
-                s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            }
-            _ => false,
-        };
+    let valid = |s: &str| match s.chars().next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+            s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        _ => false,
+    };
     let mut args: Vec<&str> = Vec::new();
     for n in &g.nodes {
         if let SgNodeKind::FunctionInput { name, .. } = &n.kind {
@@ -1091,4 +1060,3 @@ pub(crate) fn export_wgsl(panel: &PanelState, fns: &[ShaderGraph]) -> Result<Str
         .unwrap_or_else(|_| rel.replace(".gsg", ".wgsl"));
     Ok(wgsl_rel)
 }
-

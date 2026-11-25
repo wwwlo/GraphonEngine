@@ -122,6 +122,7 @@ impl EditorUi {
                 ui_panel: Default::default(),
                 ui_tabs: Vec::new(),
                 ui_stash: Default::default(),
+                ui_close_pending: None,
                 ui_editor_docked: false,
                 behavior_sound_preview: Vec::new(),
                 play_snapshot: None,
@@ -241,12 +242,12 @@ impl EditorUi {
                 nla_draft: None,
                 nla_draft_rel: None,
                 nla_saved_text: None,
-            machine_window_open: false,
-            machine_window_docked: true,
-            machine_editing: None,
-            machine_draft: None,
-            machine_draft_rel: None,
-            machine_saved_text: None,
+                machine_window_open: false,
+                machine_window_docked: true,
+                machine_editing: None,
+                machine_draft: None,
+                machine_draft_rel: None,
+                machine_saved_text: None,
                 nla_editor: Default::default(),
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
@@ -481,44 +482,45 @@ impl EditorUi {
         // В Play гизмо скрыто — редактирование сцены приостановлено.
         // В режиме кисти (П5b) и расселения (Э1) гизмо скрывается — ЛКМ
         // красит/сажает, не драгает.
-        let gizmo_node = if world.playing || session.tool == Tool::Brush || session.tool == Tool::Scatter {
-            None
-        } else if let Some(i) = session.selected.filter(|i| *i < world.instances.len()) {
-            Some(GizmoNode::Object(i))
-        } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
-            Some(GizmoNode::Group(i))
-        } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
-            Some(GizmoNode::Light(i))
-        } else if let Some(i) = session
-            .selected_emitter
-            .filter(|i| *i < world.emitters.len())
-        {
-            // 39: полный родитель — гизмо у эмиттера всегда (правится
-            // локальная поза, set_world_transform_batch переводит в local).
-            Some(GizmoNode::Emitter(i))
-        } else if let Some(i) = session
-            .selected_particles
-            .filter(|i| *i < world.particles.len())
-        {
-            Some(GizmoNode::Particles(i))
-        } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
-            Some(GizmoNode::Decal(i))
-        } else if let Some(i) = session
-            .selected_post_volume
-            .filter(|i| *i < world.post_volumes.len())
-        {
-            Some(GizmoNode::PostVolume(i))
-        } else if let Some(i) = session
-            .selected_fog_volume
-            .filter(|i| *i < world.fog_volume_nodes.len())
-        {
-            Some(GizmoNode::FogVolume(i))
-        } else {
-            session
-                .selected_camera
-                .filter(|i| *i < world.cameras.len())
-                .map(GizmoNode::Camera)
-        };
+        let gizmo_node =
+            if world.playing || session.tool == Tool::Brush || session.tool == Tool::Scatter {
+                None
+            } else if let Some(i) = session.selected.filter(|i| *i < world.instances.len()) {
+                Some(GizmoNode::Object(i))
+            } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
+                Some(GizmoNode::Group(i))
+            } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
+                Some(GizmoNode::Light(i))
+            } else if let Some(i) = session
+                .selected_emitter
+                .filter(|i| *i < world.emitters.len())
+            {
+                // 39: полный родитель — гизмо у эмиттера всегда (правится
+                // локальная поза, set_world_transform_batch переводит в local).
+                Some(GizmoNode::Emitter(i))
+            } else if let Some(i) = session
+                .selected_particles
+                .filter(|i| *i < world.particles.len())
+            {
+                Some(GizmoNode::Particles(i))
+            } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
+                Some(GizmoNode::Decal(i))
+            } else if let Some(i) = session
+                .selected_post_volume
+                .filter(|i| *i < world.post_volumes.len())
+            {
+                Some(GizmoNode::PostVolume(i))
+            } else if let Some(i) = session
+                .selected_fog_volume
+                .filter(|i| *i < world.fog_volume_nodes.len())
+            {
+                Some(GizmoNode::FogVolume(i))
+            } else {
+                session
+                    .selected_camera
+                    .filter(|i| *i < world.cameras.len())
+                    .map(GizmoNode::Camera)
+            };
         // Физический размер вьюпорта — точка спавна новых объектов (луч из
         // центра экрана в землю). egui работает в points, мир — в пикселях.
         let win_px = {
@@ -541,8 +543,10 @@ impl EditorUi {
             }
             if !session.visible {
                 // UI редактора не рисуется — игровой UI раскладывается на
-                // весь таргет (дырки нет).
+                // весь таргет (дырки нет). Страж закрытия `.gui` обязан
+                // остаться доступным даже после F1, иначе Quit зависнет.
                 session.ui_hole_px = None;
+                ui_guard_ui(ctx, world, session);
                 return;
             }
             // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
@@ -669,7 +673,8 @@ impl EditorUi {
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
             let nla_rect = crate::nla_editor::docked_ui(ctx, world, session);
             let machine_rect = crate::machine_editor::docked_ui(ctx, world, session);
-            let scatter_rect = crate::editor::scatter_window::docked_ui(ctx, world, session, &previews);
+            let scatter_rect =
+                crate::editor::scatter_window::docked_ui(ctx, world, session, &previews);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -849,6 +854,8 @@ impl EditorUi {
             // Модалка стража закрытия панели шейдер-графа — тем же
             // паттерном: крестик/тоггл при dirty держит окно до решения.
             shader_guard_ui(ctx, world, session, &previews);
+            // Аналогичный страж активных и фоновых `.gui`-вкладок.
+            ui_guard_ui(ctx, world, session);
             // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
             // паттерном поверх всего.
             shader_report_ui(ctx, session);
@@ -968,9 +975,7 @@ impl EditorUi {
             .ok()
             .and_then(|slot| slot.as_ref().cloned())
         {
-            session
-                .profiler_panel
-                .push_frame(&report, dt * 1e3, ui_ms);
+            session.profiler_panel.push_frame(&report, dt * 1e3, ui_ms);
         }
         UiFrame {
             pixels_per_point: full.pixels_per_point,

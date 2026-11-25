@@ -3,6 +3,7 @@
 //! варианты (default serde), поля — snake_case.
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 /// Типизированное значение свойства (app конвертирует BgValue ↔ UiValue).
 /// Живёт в model.rs: параметры UI-фрагментов (UiParam) сериализуются
@@ -72,27 +73,26 @@ impl UiDocument {
         name
     }
 
-    /// Удалить элемент и всё поддерево. false — нет такого элемента.
+    /// Удалить элемент и всё поддерево вместе с треками, которые адресуют
+    /// удалённые элементы. Пустые анимации сохраняются. false — элемента нет.
     pub fn remove_element(&mut self, name: &str) -> bool {
-        if self.find(name).is_none() {
+        let Some(indices) = self.subtree_indices(name) else {
             return false;
-        }
-        let mut kill = vec![name.to_string()];
-        while let Some(n) = kill.pop() {
-            let children: Vec<String> = self
-                .elements
-                .iter()
-                .filter(|e| e.parent.as_deref() == Some(n.as_str()))
-                .map(|e| e.name.clone())
-                .collect();
-            kill.extend(children);
-            self.elements.retain(|e| e.name != n);
+        };
+        let removed: HashSet<String> = indices
+            .iter()
+            .map(|&i| self.elements[i].name.clone())
+            .collect();
+        self.elements.retain(|e| !removed.contains(e.name.as_str()));
+        for anim in &mut self.animations {
+            anim.tracks
+                .retain(|t| !removed.contains(track_element(&t.path)));
         }
         true
     }
 
-    /// Переименовать элемент; ссылки parent детей едут за ним. Err — имя
-    /// занято или элемента нет.
+    /// Переименовать элемент; ссылки parent детей и первый сегмент путей
+    /// треков едут за ним. Err — имя занято или элемента нет.
     pub fn rename_element(&mut self, old: &str, new: &str) -> Result<(), String> {
         if new.is_empty() {
             return Err("пустое имя".into());
@@ -107,6 +107,13 @@ impl UiDocument {
         for e in &mut self.elements {
             if e.parent.as_deref() == Some(old) {
                 e.parent = Some(new.to_string());
+            }
+        }
+        for anim in &mut self.animations {
+            for track in &mut anim.tracks {
+                if track_element(&track.path) == old {
+                    track.path = replace_track_element(&track.path, new);
+                }
             }
         }
         Ok(())
@@ -143,69 +150,166 @@ impl UiDocument {
     /// Дублировать элемент со всем поддеревом (дизайнер: Ctrl+D/меню).
     /// Копии получают свободные имена (база — имя оригинала), корень копии
     /// подвешивается к тому же родителю, порядок — сразу за оригиналом.
-    /// Возвращает имя нового корня. None — элемента нет.
+    /// Возвращает имя нового корня. None — элемента нет. В каждую анимацию
+    /// добавляются копии только тех треков, чьи цели входят в поддерево;
+    /// сами анимации и их события не дублируются.
     pub fn duplicate_subtree(&mut self, name: &str) -> Option<String> {
         let src_root = self.find(name)?;
-        // Поддерево в порядке BFS (родитель раньше детей), КЛОНЫ элементов:
-        // вставка копий в вектор сдвинула бы живые индексы.
-        let mut subtree: Vec<UiElement> = vec![self.elements[src_root].clone()];
-        let mut cursor = 0;
-        while cursor < subtree.len() {
-            let pname = subtree[cursor].name.clone();
-            for e in &self.elements {
-                if e.parent.as_deref() == Some(pname.as_str()) {
-                    subtree.push(e.clone());
-                }
-            }
-            cursor += 1;
-        }
-        let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut new_root: Option<String> = None;
-        let mut inserted_after = src_root;
-        for (k, el) in subtree.iter().enumerate() {
-            // База имени: «panel_2» → «panel» (добавление выдаст «panel_3»);
-            // суффикс без цифр — имя как есть.
-            let base = match el.name.rfind('_') {
-                Some(p)
-                    if !el.name[p + 1..].is_empty()
-                        && el.name[p + 1..].chars().all(|c| c.is_ascii_digit()) =>
-                {
-                    &el.name[..p]
-                }
-                _ => el.name.as_str(),
-            };
-            let mut fresh = el.clone();
-            fresh.name = self.unique_name(base);
-            if k == 0 {
-                new_root = Some(fresh.name.clone());
-            } else {
-                // Родитель уже обработан (BFS) — в карте имён.
-                fresh.parent = Some(
-                    names
-                        .get(el.parent.as_deref().unwrap_or(""))
-                        .cloned()
-                        .unwrap_or_else(|| el.parent.clone().unwrap_or_default()),
-                );
-            }
-            names.insert(el.name.clone(), fresh.name.clone());
-            inserted_after += 1;
-            self.elements.insert(inserted_after, fresh);
-        }
-        new_root
+        let subtree = self.extract_subtree(name)?;
+        let parent = self.elements[src_root].parent.clone();
+        let (new_root, names) =
+            self.insert_subtree_mapped(parent.as_deref(), &subtree, Some(src_root + 1))?;
+        self.append_remapped_tracks(&names);
+        Some(new_root)
     }
 
     /// Вырезать поддерево в виде BFS-списка клонов (шаблоны дизайнера 2v):
     /// корень первым, дети следуют за родителями, имена — оригинальные
     /// (свободные выдаст insert_subtree при вставке). Не мутирует документ.
     pub fn extract_subtree(&self, name: &str) -> Option<Vec<UiElement>> {
-        self.find(name)?;
-        let mut out: Vec<UiElement> = vec![self.elements[self.find(name)?].clone()];
+        let indices = self.subtree_indices(name)?;
+        Some(
+            indices
+                .into_iter()
+                .map(|i| self.elements[i].clone())
+                .collect(),
+        )
+    }
+
+    /// Сформировать документ буфера обмена: элементы поддерева и только
+    /// адресующие его треки. Метаданные анимаций сохраняются, события не
+    /// копируются: при вставке переносятся исключительно треки.
+    pub fn extract_subtree_document(&self, name: &str) -> Option<UiDocument> {
+        let elements = self.extract_subtree(name)?;
+        let targets: HashSet<String> = elements.iter().map(|e| e.name.clone()).collect();
+        let animations = self
+            .animations
+            .iter()
+            .filter_map(|anim| {
+                let tracks: Vec<AnimTrack> = anim
+                    .tracks
+                    .iter()
+                    .filter(|t| targets.contains(track_element(&t.path)))
+                    .cloned()
+                    .collect();
+                (!tracks.is_empty()).then(|| UiAnim {
+                    name: anim.name.clone(),
+                    duration: anim.duration,
+                    tracks,
+                    events: Vec::new(),
+                    mode: anim.mode,
+                })
+            })
+            .collect();
+        Some(UiDocument {
+            version: self.version,
+            params: Vec::new(),
+            elements,
+            animations,
+        })
+    }
+
+    /// Вставить поддерево (extract_subtree/шаблон): элементам выдаются
+    /// свободные имена, родители перенацеливаются по карте BFS-имён,
+    /// корень подвешивается к `parent` (None — корень документа). Порядок —
+    /// хвост вектора. Возвращает имя нового корня.
+    pub fn insert_subtree(
+        &mut self,
+        parent: Option<&str>,
+        subtree: &[UiElement],
+    ) -> Option<String> {
+        self.insert_subtree_mapped(parent, subtree, None)
+            .map(|(root, _)| root)
+    }
+
+    /// Вставить документ буфера обмена с переименованием элементов и
+    /// переносом первого сегмента путей внутренних треков. Треки добавляются
+    /// в одноимённую анимацию; если её нет, она создаётся с длительностью и
+    /// режимом источника. Анимации и события не дублируются.
+    pub fn insert_subtree_document(
+        &mut self,
+        parent: Option<&str>,
+        source: &UiDocument,
+    ) -> Option<String> {
+        let (new_root, names) = self.insert_subtree_mapped(parent, &source.elements, None)?;
+        for source_anim in &source.animations {
+            let tracks: Vec<AnimTrack> = source_anim
+                .tracks
+                .iter()
+                .filter_map(|track| remap_track(track, &names))
+                .collect();
+            if tracks.is_empty() {
+                continue;
+            }
+            if let Some(anim) = self
+                .animations
+                .iter_mut()
+                .find(|anim| anim.name == source_anim.name)
+            {
+                anim.tracks.extend(tracks);
+            } else {
+                self.animations.push(UiAnim {
+                    name: source_anim.name.clone(),
+                    duration: source_anim.duration,
+                    tracks,
+                    events: Vec::new(),
+                    mode: source_anim.mode,
+                });
+            }
+        }
+        Some(new_root)
+    }
+
+    /// Переместить поддерево одним блоком среди соседей под тем же родителем.
+    /// Индекс относится к итоговому списку соседей без перемещаемого корня и
+    /// зажимается сверху: 0 — первым, usize::MAX — последним. Остальные
+    /// элементы сохраняют относительный порядок, внутри блока — BFS с
+    /// родителем раньше детей.
+    pub fn reorder_subtree(&mut self, name: &str, new_sibling_index: usize) -> Result<(), String> {
+        let indices = self
+            .subtree_indices(name)
+            .ok_or_else(|| format!("элемента «{name}» нет"))?;
+        let root = self.find(name).expect("поддерево начинается с корня");
+        let parent = self.elements[root].parent.clone();
+        let moved: HashSet<usize> = indices.iter().copied().collect();
+        let siblings: Vec<usize> = self
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| !moved.contains(i) && e.parent == parent)
+            .map(|(i, _)| i)
+            .collect();
+        let target = new_sibling_index.min(siblings.len());
+        let before = siblings.get(target).copied();
+        let block: Vec<UiElement> = indices.iter().map(|&i| self.elements[i].clone()).collect();
+        let mut out = Vec::with_capacity(self.elements.len());
+        for (i, element) in self.elements.iter().enumerate() {
+            if before == Some(i) {
+                out.extend(block.iter().cloned());
+            }
+            if !moved.contains(&i) {
+                out.push(element.clone());
+            }
+        }
+        if before.is_none() {
+            out.extend(block);
+        }
+        self.elements = out;
+        Ok(())
+    }
+
+    /// Индексы поддерева в BFS-порядке. Защита по индексам не даёт циклу в
+    /// повреждённом документе зациклить редакторскую операцию.
+    fn subtree_indices(&self, name: &str) -> Option<Vec<usize>> {
+        let root = self.find(name)?;
+        let mut out = vec![root];
+        let mut seen = HashSet::from([root]);
         let mut cursor = 0;
         while cursor < out.len() {
-            let pname = out[cursor].name.clone();
-            for e in &self.elements {
-                if e.parent.as_deref() == Some(pname.as_str()) {
-                    out.push(e.clone());
+            let parent_name = self.elements[out[cursor]].name.clone();
+            for (i, element) in self.elements.iter().enumerate() {
+                if element.parent.as_deref() == Some(parent_name.as_str()) && seen.insert(i) {
+                    out.push(i);
                 }
             }
             cursor += 1;
@@ -213,41 +317,48 @@ impl UiDocument {
         Some(out)
     }
 
-    /// Вставить поддерево (extract_subtree/шаблон): элементам выдаются
-    /// свободные имена, родители перенацеливаются по карте BFS-имён,
-    /// корень подвешивается к `parent` (None — корень документа). Порядок —
-    /// хвост вектора. Возвращает имя нового корня.
-    pub fn insert_subtree(&mut self, parent: Option<&str>, subtree: &[UiElement]) -> Option<String> {
-        let first = subtree.first()?;
-        let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut new_root: Option<String> = None;
-        for (k, el) in subtree.iter().enumerate() {
-            let base = match el.name.rfind('_') {
-                Some(p)
-                    if !el.name[p + 1..].is_empty()
-                        && el.name[p + 1..].chars().all(|c| c.is_ascii_digit()) =>
-                {
-                    &el.name[..p]
-                }
-                _ => el.name.as_str(),
-            };
-            let mut fresh = el.clone();
-            fresh.name = self.unique_name(base);
+    /// Общая вставка клонов с картой «старое имя → новое». `insert_at` —
+    /// позиция корня; None — добавление в хвост.
+    fn insert_subtree_mapped(
+        &mut self,
+        parent: Option<&str>,
+        subtree: &[UiElement],
+        insert_at: Option<usize>,
+    ) -> Option<(String, HashMap<String, String>)> {
+        subtree.first()?;
+        let mut names = HashMap::new();
+        let mut new_root = None;
+        let insert_at = insert_at.unwrap_or(self.elements.len());
+        for (insert_at, (k, element)) in (insert_at..).zip(subtree.iter().enumerate()) {
+            let mut fresh = element.clone();
+            fresh.name = self.unique_name(subtree_name_base(&element.name));
             if k == 0 {
                 fresh.parent = parent.map(str::to_string);
                 new_root = Some(fresh.name.clone());
             } else {
-                fresh.parent = Some(
+                fresh.parent = element.parent.as_ref().map(|old_parent| {
                     names
-                        .get(el.parent.as_deref().unwrap_or(""))
+                        .get(old_parent)
                         .cloned()
-                        .unwrap_or_else(|| el.parent.clone().unwrap_or_default()),
-                );
+                        .unwrap_or_else(|| old_parent.clone())
+                });
             }
-            names.insert(el.name.clone(), fresh.name.clone());
-            self.elements.push(fresh);
+            names.insert(element.name.clone(), fresh.name.clone());
+            self.elements.insert(insert_at, fresh);
         }
-        new_root
+        new_root.map(|root| (root, names))
+    }
+
+    /// Добавить в существующие анимации копии треков по карте переименования.
+    fn append_remapped_tracks(&mut self, names: &HashMap<String, String>) {
+        for anim in &mut self.animations {
+            let copies: Vec<AnimTrack> = anim
+                .tracks
+                .iter()
+                .filter_map(|track| remap_track(track, names))
+                .collect();
+            anim.tracks.extend(copies);
+        }
     }
 
     /// Свободное имя на основе базы («panel» → «panel», «panel_2», …).
@@ -320,6 +431,37 @@ impl UiDocument {
     }
 }
 
+/// Первый сегмент property-path — имя элемента-цели трека.
+fn track_element(path: &str) -> &str {
+    path.split('.').next().unwrap_or("")
+}
+
+/// Заменить только первый сегмент пути, сохранив остальной путь посимвольно.
+fn replace_track_element(path: &str, new_element: &str) -> String {
+    let old_element = track_element(path);
+    format!("{new_element}{}", &path[old_element.len()..])
+}
+
+/// Скопировать трек, если его цель входит в карту переименованного поддерева.
+fn remap_track(track: &AnimTrack, names: &HashMap<String, String>) -> Option<AnimTrack> {
+    let new_element = names.get(track_element(&track.path))?;
+    let mut copy = track.clone();
+    copy.path = replace_track_element(&track.path, new_element);
+    Some(copy)
+}
+
+/// База свободного имени: «panel_2» → «panel», суффикс без цифр не снимается.
+fn subtree_name_base(name: &str) -> &str {
+    match name.rfind('_') {
+        Some(p)
+            if !name[p + 1..].is_empty() && name[p + 1..].chars().all(|c| c.is_ascii_digit()) =>
+        {
+            &name[..p]
+        }
+        _ => name,
+    }
+}
+
 /// Значение ключа UI-анимации (Этап 4.3): число (value/size/spacing) или
 /// цвет [r,g,b,a]. Untagged — как BgValue: число читается как F32, seq из
 /// 4 — как Color.
@@ -351,9 +493,7 @@ pub enum AnimEase {
     /// Дискретный переход к следующему ключу на его t.
     Step,
     /// Кастомная кривая: rel-путь `.gecv` от assets/ (LUT сэмплится по f).
-    Curve {
-        asset: String,
-    },
+    Curve { asset: String },
 }
 
 impl serde::Serialize for AnimEase {
@@ -367,9 +507,13 @@ impl serde::Serialize for AnimEase {
             AnimEase::Step => s.serialize_str("step"),
             AnimEase::Curve { asset } => {
                 let mut m = s.serialize_map(Some(1))?;
-                m.serialize_entry("curve", &serde_yaml_ng::to_value(&CurveRef {
-                    asset: asset.clone(),
-                }).map_err(serde::ser::Error::custom)?)?;
+                m.serialize_entry(
+                    "curve",
+                    &serde_yaml_ng::to_value(&CurveRef {
+                        asset: asset.clone(),
+                    })
+                    .map_err(serde::ser::Error::custom)?,
+                )?;
                 m.end()
             }
         }
@@ -395,16 +539,17 @@ impl<'de> serde::Deserialize<'de> for AnimEase {
                 "ease_out" => Ok(AnimEase::EaseOut),
                 "ease_in_out" => Ok(AnimEase::EaseInOut),
                 "step" => Ok(AnimEase::Step),
-                other => Err(D::Error::custom(format!(
-                    "неизвестный easing '{other}'"
-                ))),
+                other => Err(D::Error::custom(format!("неизвестный easing '{other}'"))),
             };
         }
-        if let Ok(m) = serde_yaml_ng::from_value::<std::collections::BTreeMap<String, serde_yaml_ng::Value>>(v.clone()) {
+        if let Ok(m) = serde_yaml_ng::from_value::<
+            std::collections::BTreeMap<String, serde_yaml_ng::Value>,
+        >(v.clone())
+        {
             if m.len() == 1 {
                 if let Some(cv) = m.get("curve") {
-                    let cr: CurveRef = serde_yaml_ng::from_value(cv.clone())
-                        .map_err(D::Error::custom)?;
+                    let cr: CurveRef =
+                        serde_yaml_ng::from_value(cv.clone()).map_err(D::Error::custom)?;
                     return Ok(AnimEase::Curve { asset: cr.asset });
                 }
             }
@@ -646,7 +791,9 @@ impl<'de> serde::Deserialize<'de> for Component {
                     "panel" => Component::Panel(from_value(&value).map_err(A::Error::custom)?),
                     "text" => Component::Text(from_value(&value).map_err(A::Error::custom)?),
                     "button" => Component::Button(from_value(&value).map_err(A::Error::custom)?),
-                    "checkbox" => Component::CheckBox(from_value(&value).map_err(A::Error::custom)?),
+                    "checkbox" => {
+                        Component::CheckBox(from_value(&value).map_err(A::Error::custom)?)
+                    }
                     "progress_bar" => {
                         Component::ProgressBar(from_value(&value).map_err(A::Error::custom)?)
                     }
@@ -674,9 +821,7 @@ impl<'de> serde::Deserialize<'de> for Component {
                     "clip_rect" => {
                         Component::ClipRect(from_value(&value).map_err(A::Error::custom)?)
                     }
-                    "tooltip" => {
-                        Component::Tooltip(from_value(&value).map_err(A::Error::custom)?)
-                    }
+                    "tooltip" => Component::Tooltip(from_value(&value).map_err(A::Error::custom)?),
                     "scroll_bar" => {
                         Component::ScrollBar(from_value(&value).map_err(A::Error::custom)?)
                     }
@@ -687,15 +832,11 @@ impl<'de> serde::Deserialize<'de> for Component {
                         Component::Fragment(from_value(&value).map_err(A::Error::custom)?)
                     }
                     other => {
-                        return Err(A::Error::custom(format!(
-                            "неизвестный компонент '{other}'"
-                        )))
+                        return Err(A::Error::custom(format!("неизвестный компонент '{other}'")))
                     }
                 };
                 if a.next_entry::<String, serde_yaml_ng::Value>()?.is_some() {
-                    return Err(A::Error::custom(
-                        "компонент — ровно одна map: имя + поля",
-                    ));
+                    return Err(A::Error::custom("компонент — ровно одна map: имя + поля"));
                 }
                 Ok(c)
             }
@@ -1128,106 +1269,106 @@ impl Default for Tabs {
 }
 
 /// Однострочное текстовое поле (волна TextInput). Редактирование —
-    /// рантайм-состояние (каретка, блинк), в документе живёт только
-    /// `value`. Фон: normal/hover/active (последний — при редактировании).
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct TextInput {
-        #[serde(default)]
-        pub value: String,
-        #[serde(default)]
-        pub placeholder: String,
-        #[serde(default = "default_font")]
-        pub font: String,
-        #[serde(default = "default_text_size")]
-        pub size: f32,
-        #[serde(default = "default_normal")]
-        pub normal: [f32; 4],
-        #[serde(default = "default_hover")]
-        pub hover: [f32; 4],
-        /// Фон при редактировании.
-        #[serde(default = "default_tab_active")]
-        pub active: [f32; 4],
-        #[serde(default = "default_white")]
-        pub text_color: [f32; 4],
-        #[serde(default = "default_placeholder_color")]
-        pub placeholder_color: [f32; 4],
-        #[serde(default = "default_white")]
-        pub caret_color: [f32; 4],
-    }
+/// рантайм-состояние (каретка, блинк), в документе живёт только
+/// `value`. Фон: normal/hover/active (последний — при редактировании).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextInput {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default = "default_normal")]
+    pub normal: [f32; 4],
+    #[serde(default = "default_hover")]
+    pub hover: [f32; 4],
+    /// Фон при редактировании.
+    #[serde(default = "default_tab_active")]
+    pub active: [f32; 4],
+    #[serde(default = "default_white")]
+    pub text_color: [f32; 4],
+    #[serde(default = "default_placeholder_color")]
+    pub placeholder_color: [f32; 4],
+    #[serde(default = "default_white")]
+    pub caret_color: [f32; 4],
+}
 
-    fn default_placeholder_color() -> [f32; 4] {
-        [0.5, 0.5, 0.55, 0.8]
-    }
+fn default_placeholder_color() -> [f32; 4] {
+    [0.5, 0.5, 0.55, 0.8]
+}
 
-    impl Default for TextInput {
-        fn default() -> Self {
-            Self {
-                value: String::new(),
-                placeholder: String::new(),
-                font: default_font(),
-                size: default_text_size(),
-                normal: default_normal(),
-                hover: default_hover(),
-                active: default_tab_active(),
-                text_color: default_white(),
-                placeholder_color: default_placeholder_color(),
-                caret_color: default_white(),
-            }
+impl Default for TextInput {
+    fn default() -> Self {
+        Self {
+            value: String::new(),
+            placeholder: String::new(),
+            font: default_font(),
+            size: default_text_size(),
+            normal: default_normal(),
+            hover: default_hover(),
+            active: default_tab_active(),
+            text_color: default_white(),
+            placeholder_color: default_placeholder_color(),
+            caret_color: default_white(),
         }
     }
+}
 
-    /// Выпадающий список (волна TextInput). Открытый список рисует строки
-    /// вниз от кнопки — оверлей в z документа (поздний элемент = выше).
-    /// `open` транзиентен — в .gui не пишется.
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Dropdown {
-        #[serde(default)]
-        pub options: Vec<String>,
-        #[serde(default)]
-        pub selected: usize,
-        /// Высота строки кнопки и пунктов, px.
-        #[serde(default = "default_row_height")]
-        pub row_height: f32,
-        #[serde(default = "default_font")]
-        pub font: String,
-        #[serde(default = "default_text_size")]
-        pub size: f32,
-        #[serde(default = "default_normal")]
-        pub normal: [f32; 4],
-        #[serde(default = "default_hover")]
-        pub hover: [f32; 4],
-        /// Фон выбранного пункта / открытой кнопки.
-        #[serde(default = "default_tab_active")]
-        pub active: [f32; 4],
-        #[serde(default = "default_white")]
-        pub text_color: [f32; 4],
-        /// Список открыт (транзиент, не сериализуется).
-        #[serde(default, skip)]
-        pub open: bool,
-    }
+/// Выпадающий список (волна TextInput). Открытый список рисует строки
+/// вниз от кнопки — оверлей в z документа (поздний элемент = выше).
+/// `open` транзиентен — в .gui не пишется.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dropdown {
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub selected: usize,
+    /// Высота строки кнопки и пунктов, px.
+    #[serde(default = "default_row_height")]
+    pub row_height: f32,
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_text_size")]
+    pub size: f32,
+    #[serde(default = "default_normal")]
+    pub normal: [f32; 4],
+    #[serde(default = "default_hover")]
+    pub hover: [f32; 4],
+    /// Фон выбранного пункта / открытой кнопки.
+    #[serde(default = "default_tab_active")]
+    pub active: [f32; 4],
+    #[serde(default = "default_white")]
+    pub text_color: [f32; 4],
+    /// Список открыт (транзиент, не сериализуется).
+    #[serde(default, skip)]
+    pub open: bool,
+}
 
-    fn default_row_height() -> f32 {
-        24.0
-    }
+fn default_row_height() -> f32 {
+    24.0
+}
 
-    impl Default for Dropdown {
-        fn default() -> Self {
-            Self {
-                options: vec!["Вариант 1".into(), "Вариант 2".into()],
-                selected: 0,
-                row_height: default_row_height(),
-                font: default_font(),
-                size: default_text_size(),
-                normal: default_normal(),
-                hover: default_hover(),
-                active: default_tab_active(),
-                text_color: default_white(),
-                open: false,
-            }
+impl Default for Dropdown {
+    fn default() -> Self {
+        Self {
+            options: vec!["Вариант 1".into(), "Вариант 2".into()],
+            selected: 0,
+            row_height: default_row_height(),
+            font: default_font(),
+            size: default_text_size(),
+            normal: default_normal(),
+            hover: default_hover(),
+            active: default_tab_active(),
+            text_color: default_white(),
+            open: false,
         }
     }
+}
 
-    /// Картинка из UI-атласа (Этап 4.7). `texture` — rel-путь ассета (загрузка и
+/// Картинка из UI-атласа (Этап 4.7). `texture` — rel-путь ассета (загрузка и
 /// декодинг — app-сторона, ядро получает готовый RGBA через `image_slot`).
 /// Точечный элемент меряется в натуральный размер картинки (пока слот не
 /// загружен — [0,0], раскладка уходит в stretch-фолбэк).
@@ -1504,16 +1645,17 @@ impl UiDocument {
 /// Итерация по документу с раскрытием слотов (рекурсия — по вложенным
 /// фрагментам через `expand_slot`). Индексы: вставка идёт ПОСЛЕ текущего,
 /// обрабатываемые элементы не сдвигаются.
-fn expand_doc(doc: &mut UiDocument, loader: &mut dyn FnMut(&str) -> Result<UiDocument, String>, chain: &mut Vec<String>) {
+fn expand_doc(
+    doc: &mut UiDocument,
+    loader: &mut dyn FnMut(&str) -> Result<UiDocument, String>,
+    chain: &mut Vec<String>,
+) {
     let mut i = 0;
     while i < doc.elements.len() {
-        let frag = doc.elements[i]
-            .components
-            .iter()
-            .find_map(|c| match c {
-                Component::Fragment(f) => Some(f.clone()),
-                _ => None,
-            });
+        let frag = doc.elements[i].components.iter().find_map(|c| match c {
+            Component::Fragment(f) => Some(f.clone()),
+            _ => None,
+        });
         let Some(frag) = frag else {
             i += 1;
             continue;
@@ -1623,10 +1765,7 @@ fn expand_slot(
         let local_name = fe.name.strip_prefix('#').unwrap_or(&fe.name);
         el.name = format!("{prefix}{local_name}");
         el.parent = Some(match fe.parent.as_deref() {
-            Some(p) => format!(
-                "{prefix}{}",
-                p.strip_prefix('#').unwrap_or(p)
-            ),
+            Some(p) => format!("{prefix}{}", p.strip_prefix('#').unwrap_or(p)),
             None => slot_name.clone(),
         });
         substitute_params(&mut el, &params, &mut warned_missing);
@@ -1708,7 +1847,11 @@ fn substitute_params(
 
 /// Подстановка в одну строку: `{имя}` → значение параметра. `{{`/`}}`
 /// экранирования нет — правило простое: неизвестный токен остаётся как есть.
-fn sub(s: &mut String, params: &std::collections::HashMap<String, UiValue>, warned: &mut std::collections::HashSet<String>) {
+fn sub(
+    s: &mut String,
+    params: &std::collections::HashMap<String, UiValue>,
+    warned: &mut std::collections::HashSet<String>,
+) {
     if !s.contains('{') {
         return;
     }
@@ -1726,7 +1869,10 @@ fn sub(s: &mut String, params: &std::collections::HashMap<String, UiValue>, warn
         };
         let name = &after[..end];
         let name_like = !name.is_empty()
-            && (name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_'))
+            && (name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_'))
             && name.chars().all(|c| c.is_alphanumeric() || c == '_');
         match params.get(name) {
             Some(UiValue::Str(v)) => out.push_str(v),

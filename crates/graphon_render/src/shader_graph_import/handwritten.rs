@@ -173,7 +173,9 @@ pub(crate) fn self_line(_lines: &[&str], _i: usize) -> Result<(), SgImportError>
 /// Идентификатор WGSL (для lhs присваиваний, SG23) — Unicode-буквы.
 pub(crate) fn is_ident(s: &str) -> bool {
     !s.is_empty()
-        && s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
@@ -314,9 +316,9 @@ pub(crate) fn parse_const_value(ty: SgParamType, expr: &str) -> Option<SgParamVa
     if width == 1 {
         return Some(match ty {
             T::Int => SgParamValue::Int(crate::shader_graph::SgInt(expr.parse().ok()?)),
-            T::U32 => SgParamValue::Scalar(
-                expr.strip_suffix('u')?.parse::<i32>().ok()?.max(0) as f32,
-            ),
+            T::U32 => {
+                SgParamValue::Scalar(expr.strip_suffix('u')?.parse::<i32>().ok()?.max(0) as f32)
+            }
             T::F16 => SgParamValue::Scalar(expr.strip_suffix('h')?.parse().ok()?),
             T::Bool => SgParamValue::Bool(expr.parse().ok()?),
             _ => SgParamValue::Scalar(expr.parse().ok()?),
@@ -423,7 +425,10 @@ pub(crate) fn fn_signature(t: &str) -> Option<(String, Vec<(String, String)>, St
 }
 
 /// Пользовательская функция рукописного шейдера → FnDef + индекс за блоком.
-pub(crate) fn parse_handwritten_fn(lines: &[&str], start: usize) -> Result<(FnDef, usize), SgImportError> {
+pub(crate) fn parse_handwritten_fn(
+    lines: &[&str],
+    start: usize,
+) -> Result<(FnDef, usize), SgImportError> {
     let t = lines[start].trim_start();
     let Some((name, args, ret)) = fn_signature(t) else {
         return Err(SgImportError::UnsupportedConstruct {
@@ -900,9 +905,8 @@ impl BlockParse {
                 .collect(),
             edges,
             subgraphs: Vec::new(),
-        render_state: crate::shader_graph::SgRenderState::default(),
-        probe: None,
-            })
+            render_state: crate::shader_graph::SgRenderState::default(),
+            probe: None,
+        })
     }
 }
-

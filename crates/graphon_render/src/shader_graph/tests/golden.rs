@@ -276,8 +276,12 @@ fn codegen_wgsl_golden_shadow() {
         &SgCustomParams::default(),
     )
     .unwrap();
-    let norm = |s: &str| s.replace('\u{0d}', "
-");
+    let norm = |s: &str| {
+        s.replace(
+            '\u{0d}', "
+",
+        )
+    };
     assert_eq!(
         norm(&src),
         norm(include_str!("../../../tests/golden/sg_shadow_min.wgsl"))

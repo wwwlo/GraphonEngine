@@ -16,9 +16,9 @@
 //! дельта свежего атласа, поэтому смена документа безопасна).
 
 use wgpu::{
-    BindGroup, BindGroupLayout, Buffer, ColorTargetState, ColorWrites, Device, Extent3d, FilterMode,
-    LoadOp, Operations, Queue, RenderPassDescriptor, RenderPipeline, StoreOp,
-    Texture, TextureAspect, TextureFormat, TextureView,
+    BindGroup, BindGroupLayout, Buffer, ColorTargetState, ColorWrites, Device, Extent3d,
+    FilterMode, LoadOp, Operations, Queue, RenderPassDescriptor, RenderPipeline, StoreOp, Texture,
+    TextureAspect, TextureFormat, TextureView,
 };
 
 /// Ёмкость VB/IB (паритет пасса игрового UI — дизайн-документы мелкие).
@@ -65,27 +65,28 @@ impl UiDesignerBaker {
             min_filter: FilterMode::Linear,
             ..Default::default()
         });
-        let bgl: BindGroupLayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ui designer bake"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+        let bgl: BindGroupLayout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ui designer bake"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ui designer bake"),
             layout: &bgl,
@@ -212,7 +213,6 @@ impl UiDesignerBaker {
         self.texture.as_ref()
     }
 
-
     /// GPU-атлас панели (readback в смоуках/тестах).
     pub fn texture_atlas(&self) -> &Texture {
         &self.atlas_tex
@@ -328,15 +328,11 @@ impl UiDesignerBaker {
             verts[o + 8] = v.extra[0];
             verts[o + 9] = v.extra[1];
         }
-        let bytes = unsafe {
-            std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4) };
         queue.write_buffer(&self.vb, 0, bytes);
         let idx_bytes = unsafe {
-            std::slice::from_raw_parts(
-                frame.indices.as_ptr().cast::<u8>(),
-                frame.indices.len() * 4,
-            )
+            std::slice::from_raw_parts(frame.indices.as_ptr().cast::<u8>(), frame.indices.len() * 4)
         };
         queue.write_buffer(&self.ib, 0, idx_bytes);
 
@@ -376,12 +372,8 @@ impl UiDesignerBaker {
                     Some([sx, sy, sw, sh]) => {
                         let x0 = (sx as f32 * zoom + ox).round().clamp(0.0, w as f32) as u32;
                         let y0 = (sy as f32 * zoom + oy).round().clamp(0.0, h as f32) as u32;
-                        let x1 = ((sx + sw) as f32 * zoom + ox)
-                            .round()
-                            .clamp(0.0, w as f32) as u32;
-                        let y1 = ((sy + sh) as f32 * zoom + oy)
-                            .round()
-                            .clamp(0.0, h as f32) as u32;
+                        let x1 = ((sx + sw) as f32 * zoom + ox).round().clamp(0.0, w as f32) as u32;
+                        let y1 = ((sy + sh) as f32 * zoom + oy).round().clamp(0.0, h as f32) as u32;
                         (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
                     }
                     None => (0, 0, w, h),

@@ -35,16 +35,15 @@ use crate::shader_graph_import::shader_graph_layout;
 
 // ─── Ошибки ──────────────────────────────────────────────────────────────
 
-
 // === этап R3: механический вынос без изменения логики ===
-mod naga_types;
-mod lower;
-mod entry;
 mod emit;
+mod entry;
+mod lower;
+mod naga_types;
 #[cfg(test)]
 mod tests;
 
-pub use entry::{wgsl_to_free_graph, FreeImportError};
 pub use emit::{free_source, free_source_surface, is_free_surface, used_fn_bodies};
-pub(crate) use naga_types::*;
+pub use entry::{wgsl_to_free_graph, FreeImportError};
 pub(crate) use lower::*;
+pub(crate) use naga_types::*;

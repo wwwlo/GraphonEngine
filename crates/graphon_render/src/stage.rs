@@ -21,19 +21,20 @@ use crate::resources::{
 use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
-
 // === этап R6: механический вынос без изменения логики ===
 mod frame_data;
-mod renderer_service;
-mod renderer_prepare;
 mod renderer_encode;
+mod renderer_prepare;
+mod renderer_service;
 mod scene_keys;
 #[cfg(test)]
 mod tests;
 
 pub use frame_data::*;
+pub(crate) use frame_data::*;
+pub(crate) use frame_data::*;
 pub use renderer_service::Renderer;
-pub(crate) use renderer_service::{PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE};
-pub(crate) use frame_data::*;
+pub(crate) use renderer_service::{
+    PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE,
+};
 pub(crate) use scene_keys::*;
-pub(crate) use frame_data::*;

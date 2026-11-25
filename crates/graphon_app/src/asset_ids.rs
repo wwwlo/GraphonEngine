@@ -58,9 +58,6 @@ pub enum MetaKind {
     Sound,
     /// Шейдер-граф (.gsg, этап SG5): узловый граф → WGSL.
     ShaderGraph,
-    /// Материал-инстанс (.gsm, SG17b): оверрайды параметров поверх
-    /// .gsg-графа или другого .gsm (цепочки).
-    MaterialInstance,
     /// Материал-ассет (.gmat, этап 43): полный материал — шейдер
     /// (опционален) + текстура + PBR + параметры; назначается объекту
     /// ссылкой и обновляет всех пользователей.
@@ -126,7 +123,6 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         // Звук (37a): wav + сжатые (symphonia декодирует по контенту).
         "wav" | "ogg" | "mp3" | "flac" => Some(MetaKind::Sound),
         "gsg" => Some(MetaKind::ShaderGraph),
-        "gsm" => Some(MetaKind::MaterialInstance),
         "gmat" => Some(MetaKind::Material),
         "gdm" => Some(MetaKind::DecalMaterial),
         "geb" => Some(MetaKind::BehaviorGraph),

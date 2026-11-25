@@ -94,7 +94,7 @@ fn append_prefixed_merges_canvas_document() {
         params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
-};
+    };
     other.add_element(None, "12/root");
     assert!(mega.append_prefixed("#", &other).is_err());
     assert_eq!(mega.elements.len(), n);
@@ -109,7 +109,7 @@ fn append_prefixed_two_canvases() {
         params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
-};
+    };
     let c1 = doc_vbox();
     let c2 = doc_vbox();
     mega.append_prefixed("#7/", &c1).unwrap();
@@ -130,13 +130,13 @@ fn append_prefixed_empty_canvas() {
         params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
-};
+    };
     let empty = UiDocument {
         version: 1,
         params: Vec::new(),
         elements: Vec::new(),
         animations: Vec::new(),
-};
+    };
     mega.append_prefixed("#3/", &empty).unwrap();
     assert_eq!(mega.elements.len(), 1);
     assert!(mega.find("#3").is_some());
@@ -202,11 +202,35 @@ elements:
     let laid = layout::layout(&doc, vp(), &mut measure);
     let r = |n: &str| laid.rects[doc.find(n).unwrap()].rect;
     // full: viewport [10, 20, 1280-30, 720-40]
-    assert_eq!(r("full"), UiRect { x: 10.0, y: 20.0, w: 1240.0, h: 660.0 });
+    assert_eq!(
+        r("full"),
+        UiRect {
+            x: 10.0,
+            y: 20.0,
+            w: 1240.0,
+            h: 660.0
+        }
+    );
     // point: правый нижний угол, ширина 100 (off_r-off_l), высота 50
-    assert_eq!(r("point"), UiRect { x: 1180.0, y: 670.0, w: 100.0, h: 50.0 });
+    assert_eq!(
+        r("point"),
+        UiRect {
+            x: 1180.0,
+            y: 670.0,
+            w: 100.0,
+            h: 50.0
+        }
+    );
     // auto: точечный якорь в центре, размер из measure
-    assert_eq!(r("auto"), UiRect { x: 640.0, y: 360.0, w: 80.0, h: 24.0 });
+    assert_eq!(
+        r("auto"),
+        UiRect {
+            x: 640.0,
+            y: 360.0,
+            w: 80.0,
+            h: 24.0
+        }
+    );
 }
 
 #[test]
@@ -216,22 +240,91 @@ fn layout_box_vertical_stacks_children() {
     let laid = layout::layout(&doc, vp(), &mut measure);
     let r = |n: &str| laid.rects[doc.find(n).unwrap()].rect;
     // root: viewport + offsets [10,10,-10,-10]
-    assert_eq!(r("root"), UiRect { x: 10.0, y: 10.0, w: 1260.0, h: 700.0 });
+    assert_eq!(
+        r("root"),
+        UiRect {
+            x: 10.0,
+            y: 10.0,
+            w: 1260.0,
+            h: 700.0
+        }
+    );
     // зона = root − padding(8): y от 18; a: 100x20 (stretch width! content[0]>0 → min(100, zone))
-    assert_eq!(r("a"), UiRect { x: 18.0, y: 18.0, w: 100.0, h: 20.0 });
+    assert_eq!(
+        r("a"),
+        UiRect {
+            x: 18.0,
+            y: 18.0,
+            w: 100.0,
+            h: 20.0
+        }
+    );
     // b: ниже с spacing 4
-    assert_eq!(r("b"), UiRect { x: 18.0, y: 42.0, w: 100.0, h: 20.0 });
+    assert_eq!(
+        r("b"),
+        UiRect {
+            x: 18.0,
+            y: 42.0,
+            w: 100.0,
+            h: 20.0
+        }
+    );
 }
 
 #[test]
 fn batcher_splits_by_scissor_and_opaque_first() {
     let mut b = batch::BatchBuilder::new();
     let white = [0.0, 0.0, 1.0 / 2048.0, 1.0 / 2048.0];
-    let clip = UiRect { x: 4.0, y: 4.0, w: 10.0, h: 10.0 };
-    b.push(UiRect { x: 0.0, y: 0.0, w: 5.0, h: 5.0 }, white, [1.0, 1.0, 1.0, 1.0], None);
-    b.push(UiRect { x: 0.0, y: 6.0, w: 5.0, h: 5.0 }, white, [1.0, 0.0, 0.0, 0.5], Some(clip));
-    b.push(UiRect { x: 0.0, y: 12.0, w: 5.0, h: 5.0 }, white, [0.0, 1.0, 0.0, 0.5], Some(clip));
-    b.push(UiRect { x: 0.0, y: 18.0, w: 5.0, h: 5.0 }, white, [0.0, 0.0, 1.0, 1.0], None);
+    let clip = UiRect {
+        x: 4.0,
+        y: 4.0,
+        w: 10.0,
+        h: 10.0,
+    };
+    b.push(
+        UiRect {
+            x: 0.0,
+            y: 0.0,
+            w: 5.0,
+            h: 5.0,
+        },
+        white,
+        [1.0, 1.0, 1.0, 1.0],
+        None,
+    );
+    b.push(
+        UiRect {
+            x: 0.0,
+            y: 6.0,
+            w: 5.0,
+            h: 5.0,
+        },
+        white,
+        [1.0, 0.0, 0.0, 0.5],
+        Some(clip),
+    );
+    b.push(
+        UiRect {
+            x: 0.0,
+            y: 12.0,
+            w: 5.0,
+            h: 5.0,
+        },
+        white,
+        [0.0, 1.0, 0.0, 0.5],
+        Some(clip),
+    );
+    b.push(
+        UiRect {
+            x: 0.0,
+            y: 18.0,
+            w: 5.0,
+            h: 5.0,
+        },
+        white,
+        [0.0, 0.0, 1.0, 1.0],
+        None,
+    );
     let frame = b.build(Vec::new());
     assert_eq!(frame.verts.len(), 16);
     assert_eq!(frame.indices.len(), 24);
@@ -292,7 +385,10 @@ elements:
     // Нажали внутри, отпустили снаружи — не клик.
     rt.on_mouse_button(0, true, 150.0, 120.0);
     rt.on_mouse_button(0, false, 500.0, 500.0);
-    assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
+    assert!(rt
+        .take_events()
+        .iter()
+        .all(|e| e.kind != UiEventKind::Click));
 }
 
 /// Оффсет вьюпорта (регресс «кнопки меню не по центру вьюпорта»):
@@ -315,19 +411,23 @@ elements:
     let mut rt = runtime_with_font(doc);
     rt.set_viewport([400.0, 300.0]); // размер дырки
     rt.set_origin([300.0, 200.0]); // дырка в окне
-    // Центр дырки в ОКОННЫХ координатах (300+200, 200+150) — попадание.
+                                   // Центр дырки в ОКОННЫХ координатах (300+200, 200+150) — попадание.
     rt.on_mouse_move(500.0, 350.0);
     rt.on_mouse_button(0, true, 500.0, 350.0);
     rt.on_mouse_button(0, false, 500.0, 350.0);
     let ev = rt.take_events();
     assert!(
-        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "btn"),
+        ev.iter()
+            .any(|e| e.kind == UiEventKind::Click && e.path == "btn"),
         "клик по центру дырки попадает: {ev:?}"
     );
     // Точка слева-выше окна дырки (локально отрицательная) — промах.
     rt.on_mouse_button(0, true, 100.0, 100.0);
     rt.on_mouse_button(0, false, 100.0, 100.0);
-    assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
+    assert!(rt
+        .take_events()
+        .iter()
+        .all(|e| e.kind != UiEventKind::Click));
     // bake несёт origin — пасс сдвигает вывод в дырку.
     let frame = rt.bake();
     assert_eq!(frame.origin, [300.0, 200.0]);
@@ -422,16 +522,31 @@ elements:
     .unwrap();
     let mut rt = runtime_with_font(doc);
     // Рамка вокруг a: b частично снаружи — не берём; root больше рамки — не берём.
-    let names = rt.elements_in_rect(UiRect { x: 90.0, y: 90.0, w: 90.0, h: 60.0 });
+    let names = rt.elements_in_rect(UiRect {
+        x: 90.0,
+        y: 90.0,
+        w: 90.0,
+        h: 60.0,
+    });
     assert_eq!(names, vec!["a".to_string()]);
     // Рамка на всё вьюпорт: root целиком не влезает, точно влезают a и b.
-    let names = rt.elements_in_rect(UiRect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 });
+    let names = rt.elements_in_rect(UiRect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    });
     assert!(names.contains(&"a".to_string()) && names.contains(&"b".to_string()));
     assert!(!names.contains(&"root".to_string()));
     assert!(!names.contains(&"hidden_el".to_string()));
     // Вырожденная рамка (просто клик) — ничего.
     assert!(rt
-        .elements_in_rect(UiRect { x: 120.0, y: 120.0, w: 0.0, h: 0.0 })
+        .elements_in_rect(UiRect {
+            x: 120.0,
+            y: 120.0,
+            w: 0.0,
+            h: 0.0
+        })
         .is_empty());
 }
 
@@ -498,8 +613,12 @@ elements:
     // Количество глиф-квадов изменилось (100 → 42, другая ширина).
     assert_ne!(before.verts.len(), after.verts.len());
     // Промах поля — ошибка без паники.
-    assert!(rt.set_property("label.text.nope", UiValue::F32(1.0)).is_err());
-    assert!(rt.set_property("ghost.text.value", UiValue::Str("x".into())).is_err());
+    assert!(rt
+        .set_property("label.text.nope", UiValue::F32(1.0))
+        .is_err());
+    assert!(rt
+        .set_property("ghost.text.value", UiValue::Str("x".into()))
+        .is_err());
 }
 
 #[test]
@@ -702,16 +821,25 @@ elements:
         UiValue::Str("Музыка".into())
     );
     // Числовые пути слайдера.
-    rt.set_property("vol.slider.value", UiValue::F32(0.7)).unwrap();
-    rt.set_property("vol.slider.max", UiValue::F32(2.0)).unwrap();
+    rt.set_property("vol.slider.value", UiValue::F32(0.7))
+        .unwrap();
+    rt.set_property("vol.slider.max", UiValue::F32(2.0))
+        .unwrap();
     assert_eq!(
         rt.get_property("vol.slider.value").unwrap(),
         UiValue::F32(0.7)
     );
-    assert_eq!(rt.get_property("vol.slider.max").unwrap(), UiValue::F32(2.0));
+    assert_eq!(
+        rt.get_property("vol.slider.max").unwrap(),
+        UiValue::F32(2.0)
+    );
     // Тип не тот — ошибка без паники.
-    assert!(rt.set_property("chk.checkbox.checked", UiValue::F32(1.0)).is_err());
-    assert!(rt.set_property("vol.slider.value", UiValue::Bool(true)).is_err());
+    assert!(rt
+        .set_property("chk.checkbox.checked", UiValue::F32(1.0))
+        .is_err());
+    assert!(rt
+        .set_property("vol.slider.value", UiValue::Bool(true))
+        .is_err());
     assert!(rt.get_property("chk.checkbox.nope").is_err());
 }
 
@@ -843,11 +971,7 @@ elements:
     // Глифы текста тултипа идут ПОСЛЕ его фона (поверх). Поиск с
     // ограничением индекса: белый глиф «B» кнопки (opaque-first) раньше.
     let bg_start = frame.verts.iter().position(|v| v.color == bg).unwrap();
-    let bg_end = frame
-        .verts
-        .iter()
-        .rposition(|v| v.color == bg)
-        .unwrap();
+    let bg_end = frame.verts.iter().rposition(|v| v.color == bg).unwrap();
     let text_after = frame
         .verts
         .iter()
@@ -946,11 +1070,17 @@ elements:
     let v0 = tl[0];
     let v1 = tl[1];
     let v3 = tl[3];
-    assert!(v0.uv[0] < v1.uv[0] && v0.uv[1] < v3.uv[1], "TL: uv без зеркала");
+    assert!(
+        v0.uv[0] < v1.uv[0] && v0.uv[1] < v3.uv[1],
+        "TL: uv без зеркала"
+    );
     let b0 = br[0];
     let b1 = br[1];
     let b3 = br[3];
-    assert!(b0.uv[0] > b1.uv[0] && b0.uv[1] > b3.uv[1], "BR: uv зеркален");
+    assert!(
+        b0.uv[0] > b1.uv[0] && b0.uv[1] > b3.uv[1],
+        "BR: uv зеркален"
+    );
     // Прямые части: средняя колонна — обычный квад (угол по (26, 10)).
     assert!(quad_at(26.0, 10.0).iter().all(|v| v.extra[0] <= 0.5));
     // Второй bake — дельт нет (плашка в кэше слота).
@@ -1002,12 +1132,7 @@ elements:
         });
     assert_eq!(
         tl,
-        Some([
-            [0.0, 0.0],
-            [30.0, 0.0],
-            [30.0, 30.0],
-            [0.0, 30.0]
-        ]),
+        Some([[0.0, 0.0], [30.0, 0.0], [30.0, 30.0], [0.0, 30.0]]),
         "TL угол big — r=30"
     );
 }
@@ -1157,16 +1282,16 @@ elements:
         .iter()
         .filter(|v| (v.color[0] - 1.0).abs() < 1e-6 && (v.color[3] - 0.45).abs() < 1e-6)
         .collect();
-    let main: Vec<_> = frame
-        .verts
-        .iter()
-        .filter(|v| v.color[3] > 0.9)
-        .collect();
+    let main: Vec<_> = frame.verts.iter().filter(|v| v.color[3] > 0.9).collect();
     assert_eq!(glow.len(), 8, "свечение: полупрозрачная копия");
     assert_eq!(main.len(), 8, "основной проход");
     // Дубль раньше в потоке вершин (порядок внутри прозрачной группы
     // стабилен — stable sort по opaque).
-    let first_glow = frame.verts.iter().position(|v| (v.color[3] - 0.45).abs() < 1e-6).unwrap();
+    let first_glow = frame
+        .verts
+        .iter()
+        .position(|v| (v.color[3] - 0.45).abs() < 1e-6)
+        .unwrap();
     let first_main = frame.verts.iter().position(|v| v.color[3] > 0.9).unwrap();
     assert!(first_glow < first_main, "свечение под текстом");
     // Позиции пар совпадают (тот же layout/offset).
@@ -1234,7 +1359,10 @@ animations:
     // Скрабб за пределы duration: ping_pong — треугольная фаза
     // (t=1.75 → 0.25), once-зажим смотрится в других тестах.
     rt.seek_anim("pulse", 1.75).unwrap();
-    assert!((alpha(&rt) - 0.25).abs() < 1e-6, "ping_pong t=1.75 → фаза 0.25");
+    assert!(
+        (alpha(&rt) - 0.25).abs() < 1e-6,
+        "ping_pong t=1.75 → фаза 0.25"
+    );
     // Неизвестная анимация — ошибка; anim_time у неактивной — None.
     assert!(rt.seek_anim("nope", 0.0).is_err());
     rt.stop_anim("pulse");
@@ -1335,7 +1463,11 @@ animations:
 "#;
     let mut doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
     assert_eq!(doc.animations.len(), 1);
-    assert_eq!(doc.animations[0].tracks.len(), 2, "round-trip YAML анимаций");
+    assert_eq!(
+        doc.animations[0].tracks.len(),
+        2,
+        "round-trip YAML анимаций"
+    );
 
     let mut rt = runtime_with_font(doc.clone());
     // Зажим крайними ключами и lerp.
@@ -1389,7 +1521,11 @@ animations:
         animations: Vec::new(),
     };
     mega.append_prefixed("#7/", &doc).unwrap();
-    let anim = mega.animations.iter().find(|a| a.name == "#7/fade_in").expect("префикс имени");
+    let anim = mega
+        .animations
+        .iter()
+        .find(|a| a.name == "#7/fade_in")
+        .expect("префикс имени");
     assert!(
         anim.tracks.iter().any(|t| t.path == "#7/panel.panel.color"),
         "префикс путей треков"
@@ -1426,7 +1562,8 @@ fn keyboard_focus_navigates_and_activates() {
     rt.on_key(crate::UiNavKey::Enter);
     let ev = rt.take_events();
     assert!(
-        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "ok"),
+        ev.iter()
+            .any(|e| e.kind == UiEventKind::Click && e.path == "ok"),
         "Enter на фокусе — Click по первой кнопке: {ev:?}"
     );
     // Следующая Tab — вторая кнопка; BackTab — обратно (цикл).
@@ -1434,14 +1571,16 @@ fn keyboard_focus_navigates_and_activates() {
     rt.on_key(crate::UiNavKey::Space);
     let ev = rt.take_events();
     assert!(
-        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "cancel"),
+        ev.iter()
+            .any(|e| e.kind == UiEventKind::Click && e.path == "cancel"),
         "Space активирует вторую кнопку: {ev:?}"
     );
     rt.on_key(crate::UiNavKey::BackTab);
     rt.on_key(crate::UiNavKey::Enter);
     let ev = rt.take_events();
     assert!(
-        ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "ok"),
+        ev.iter()
+            .any(|e| e.kind == UiEventKind::Click && e.path == "ok"),
         "BackTab вернул фокус на первую: {ev:?}"
     );
     // Стрелки тоже двигают; мышь снимает фокус (hover важнее).
@@ -1586,11 +1725,7 @@ animations:
     rt.stop_anim("out");
     rt.play_anim("steps").unwrap();
     rt.tick_anims(0.9);
-    assert_eq!(
-        read(&rt),
-        0.0,
-        "step держит прежний ключ до следующего"
-    );
+    assert_eq!(read(&rt), 0.0, "step держит прежний ключ до следующего");
     rt.tick_anims(0.2); // за t=1.0
     assert_eq!(read(&rt), 1.0, "после ключа — новое значение");
 }
@@ -1643,10 +1778,7 @@ animations:
     assert_eq!(ev[0].path, "hit");
     assert_eq!(ev[0].value.as_deref(), Some("once_anim"));
     rt.tick_anims(0.5);
-    assert!(
-        rt.take_events().is_empty(),
-        "once — событие не повторяется"
-    );
+    assert!(rt.take_events().is_empty(), "once — событие не повторяется");
 
     // loop: каждый цикл. 1.4 → 1.6 — проход 0.5 второго круга.
     rt.play_anim("loop_anim").unwrap();
@@ -1751,17 +1883,9 @@ elements:
     assert_eq!(frame.verts.len(), 36, "9 квадов сетки");
     assert_eq!(frame.indices.len(), 54);
     // Dest-сетка: колонки {0,10,90,100}, строки {0,8,52,60}.
-    let xs: std::collections::BTreeSet<i32> = frame
-        .verts
-        .iter()
-        .map(|v| v.pos[0] as i32)
-        .collect();
+    let xs: std::collections::BTreeSet<i32> = frame.verts.iter().map(|v| v.pos[0] as i32).collect();
     assert_eq!(xs, [0, 10, 90, 100].into_iter().collect());
-    let ys: std::collections::BTreeSet<i32> = frame
-        .verts
-        .iter()
-        .map(|v| v.pos[1] as i32)
-        .collect();
+    let ys: std::collections::BTreeSet<i32> = frame.verts.iter().map(|v| v.pos[1] as i32).collect();
     assert_eq!(ys, [0, 8, 52, 60].into_iter().collect());
     // UV: 4 уникальные грани по каждой оси (сетка 3×3 внутри слота).
     let us: std::collections::BTreeSet<i32> = frame
@@ -1798,11 +1922,7 @@ elements:
         .image_slot("ui/s.png", 40, 40, vec![128u8; 40 * 40 * 4]);
     let frame = rt.bake();
     // 10+10 > 12 → кромки по 6, центр 0. Грани: {0, 6, 6, 12}.
-    let xs: std::collections::BTreeSet<i32> = frame
-        .verts
-        .iter()
-        .map(|v| v.pos[0] as i32)
-        .collect();
+    let xs: std::collections::BTreeSet<i32> = frame.verts.iter().map(|v| v.pos[0] as i32).collect();
     assert_eq!(xs, [0, 6, 12].into_iter().collect(), "центр схлопнулся");
 }
 
@@ -1998,10 +2118,12 @@ elements:
     rt.on_mouse_button(0, true, 150.0, 112.0);
     rt.on_mouse_button(0, false, 150.0, 112.0);
     let ev = rt.take_events();
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Change
+        && e.path == "r1"
+        && e.value.as_deref() == Some("true")));
     assert!(ev
         .iter()
-        .any(|e| e.kind == UiEventKind::Change && e.path == "r1" && e.value.as_deref() == Some("true")));
-    assert!(ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "r1"));
+        .any(|e| e.kind == UiEventKind::Click && e.path == "r1"));
     assert_eq!(
         rt.get_property("r1.radio_button.checked").unwrap(),
         UiValue::Bool(true)
@@ -2042,7 +2164,9 @@ elements:
         rt.get_property("r1.radio_button.group").unwrap(),
         UiValue::Str("mode".into())
     );
-    assert!(rt.set_property("r1.radio_button.checked", UiValue::F32(1.0)).is_err());
+    assert!(rt
+        .set_property("r1.radio_button.checked", UiValue::F32(1.0))
+        .is_err());
 }
 
 #[test]
@@ -2068,9 +2192,9 @@ elements:
         UiValue::F32(1.0)
     );
     let ev = rt.take_events();
-    assert!(ev
-        .iter()
-        .any(|e| e.kind == UiEventKind::Change && e.path == "tabs" && e.value.as_deref() == Some("1")));
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Change
+        && e.path == "tabs"
+        && e.value.as_deref() == Some("1")));
     // Клик ниже полосы заголовков (y=200) — не переключает и не кликает.
     rt.on_mouse_button(0, true, 250.0, 200.0);
     rt.on_mouse_button(0, false, 250.0, 200.0);
@@ -2132,7 +2256,6 @@ elements:
     )
     .is_err());
 }
-
 
 // --- LayoutBox::Grid (волна 11-18) -------------------------------------------
 
@@ -2222,7 +2345,10 @@ elements:
         rt.layout_rect(idx).unwrap()
     };
     // Ячейки 100x50; explicit размер 30x30 сохраняется.
-    assert_eq!((rect("a").x, rect("a").y, rect("a").w, rect("a").h), (0.0, 0.0, 30.0, 30.0));
+    assert_eq!(
+        (rect("a").x, rect("a").y, rect("a").w, rect("a").h),
+        (0.0, 0.0, 30.0, 30.0)
+    );
     assert_eq!((rect("b").x, rect("b").y), (100.0, 0.0));
     assert_eq!((rect("c").x, rect("c").y), (0.0, 50.0));
     assert_eq!((rect("d").x, rect("d").y), (100.0, 50.0));
@@ -2269,14 +2395,16 @@ elements:
     let doc: UiDocument = serde_yaml_ng::from_str(src).unwrap();
     let out = serde_yaml_ng::to_string(&doc).unwrap();
     assert!(out.contains("columns: 3"), "явные колонки пишутся: {out}");
-    assert!(out.contains("row_height: 64"), "явная высота пишется: {out}");
+    assert!(
+        out.contains("row_height: 64"),
+        "явная высота пишется: {out}"
+    );
     // Заданные-дефолтом поля не пишутся (старые документы чистые).
     assert!(!out.contains("row_height: null"), "None не пишется: {out}");
     assert!(!out.contains("columns: 0"), "0 колонок не пишется: {out}");
     let doc2: UiDocument = serde_yaml_ng::from_str(&out).unwrap();
     assert_eq!(doc, doc2);
 }
-
 
 // --- duplicate_subtree (дизайнер, волна 11-18) -------------------------------
 
@@ -2320,7 +2448,6 @@ elements:
     assert!(doc.find("root").is_some());
     assert!(doc.duplicate_subtree("ghost").is_none());
 }
-
 
 // --- TextInput / Dropdown (волна 11-18, вторая часть) ------------------------
 
@@ -2382,9 +2509,9 @@ elements:
     rt.on_key(UiNavKey::Enter);
     assert!(!rt.has_text_edit());
     let ev = rt.take_events();
-    assert!(ev
-        .iter()
-        .any(|e| e.kind == UiEventKind::Change && e.path == "inp" && e.value.as_deref() == Some("риве ")));
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Change
+        && e.path == "inp"
+        && e.value.as_deref() == Some("риве ")));
     assert!(!rt.on_text_input("x"));
     // Повторный вход: значение не менялось с прошлого фокуса — blur без
     // Change (клик мимо по кнопке).
@@ -2408,7 +2535,10 @@ elements:
     rt.on_key(UiNavKey::Tab);
     assert!(!rt.has_text_edit());
     let ev = rt.take_events();
-    assert!(ev.iter().all(|e| e.kind != UiEventKind::Change), "значение не менялось — Change нет");
+    assert!(
+        ev.iter().all(|e| e.kind != UiEventKind::Change),
+        "значение не менялось — Change нет"
+    );
 }
 
 #[test]
@@ -2465,7 +2595,9 @@ elements:
     rt.on_mouse_button(0, true, 150.0, 110.0);
     rt.on_mouse_button(0, false, 150.0, 110.0);
     let ev = rt.take_events();
-    assert!(ev.iter().any(|e| e.kind == UiEventKind::Click && e.path == "dd"));
+    assert!(ev
+        .iter()
+        .any(|e| e.kind == UiEventKind::Click && e.path == "dd"));
     assert!(ev.iter().all(|e| e.kind != UiEventKind::Change));
     // Открытый список: клик по второму пункту (y = 100 + 26*2 + 13).
     rt.on_mouse_move(150.0, 165.0);
@@ -2476,9 +2608,9 @@ elements:
         UiValue::F32(1.0)
     );
     let ev = rt.take_events();
-    assert!(ev
-        .iter()
-        .any(|e| e.kind == UiEventKind::Change && e.path == "dd" && e.value.as_deref() == Some("Лук")));
+    assert!(ev.iter().any(|e| e.kind == UiEventKind::Change
+        && e.path == "dd"
+        && e.value.as_deref() == Some("Лук")));
     // Клик мимо (по нижней кнопке) закрывает без выбора: повторное открытие
     // и клик мимо.
     rt.on_mouse_move(150.0, 110.0);
@@ -2507,7 +2639,8 @@ elements:
         .iter()
         .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("Посох")));
     // Путь selected из графа: зажим к последнему варианту.
-    rt.set_property("dd.dropdown.selected", UiValue::F32(99.0)).unwrap();
+    rt.set_property("dd.dropdown.selected", UiValue::F32(99.0))
+        .unwrap();
     rt.on_mouse_move(10.0, 10.0);
     assert_eq!(
         rt.get_property("dd.dropdown.selected").unwrap(),
@@ -2620,14 +2753,19 @@ elements:
         rt.get_property("i.text_input.value").unwrap(),
         UiValue::Str("xyz".into())
     );
-    rt.set_property("d.dropdown.selected", UiValue::F32(0.0)).unwrap();
+    rt.set_property("d.dropdown.selected", UiValue::F32(0.0))
+        .unwrap();
     assert_eq!(
         rt.get_property("d.dropdown.selected").unwrap(),
         UiValue::F32(0.0)
     );
     // Тип не тот — ошибка без паники.
-    assert!(rt.set_property("i.text_input.value", UiValue::F32(1.0)).is_err());
-    assert!(rt.set_property("d.dropdown.selected", UiValue::Str("а".into())).is_err());
+    assert!(rt
+        .set_property("i.text_input.value", UiValue::F32(1.0))
+        .is_err());
+    assert!(rt
+        .set_property("d.dropdown.selected", UiValue::Str("а".into()))
+        .is_err());
 }
 
 // --- Волна виджетов 11-19: Tooltip / ScrollBar / RichText -------------------
@@ -2681,7 +2819,10 @@ elements:
     // Ритм кадров: bake сразу (якорь тултипа ставится, показа нет), потом
     // время, потом bake с показом.
     rt.on_mouse_move(150.0, 20.0);
-    assert!(bg_quads(&mut rt).is_empty(), "якорь поставлен, задержка не прошла");
+    assert!(
+        bg_quads(&mut rt).is_empty(),
+        "якорь поставлен, задержка не прошла"
+    );
     rt.advance_time(0.4);
     let tips = bg_quads(&mut rt);
     assert_eq!(tips.len(), 4, "тултип у верхнего края: {tips:?}");
@@ -2756,14 +2897,17 @@ elements:
         UiValue::F32(0.1)
     );
     // Зажим из графа: значение вне 0..1 клампится при раскладке.
-    rt.set_property("sb.scroll_bar.value", UiValue::F32(5.0)).unwrap();
+    rt.set_property("sb.scroll_bar.value", UiValue::F32(5.0))
+        .unwrap();
     rt.on_mouse_move(10.0, 10.0); // дергаем ensure_layout
     assert_eq!(
         rt.get_property("sb.scroll_bar.value").unwrap(),
         UiValue::F32(1.0)
     );
     // Промах поля — ошибка без паники.
-    assert!(rt.set_property("sb.scroll_bar.value", UiValue::Str("x".into())).is_err());
+    assert!(rt
+        .set_property("sb.scroll_bar.value", UiValue::Str("x".into()))
+        .is_err());
 }
 
 /// RichText: сегменты красятся разными тинтами глифов, метрики совпадают
@@ -2803,7 +2947,10 @@ elements:
     // Сегментация честная: красные глифы правее белых (порядок в склейке).
     let white_max_x = white.iter().map(|v| v.pos[0]).fold(0.0f32, f32::max);
     let red_min_x = red.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
-    assert!(white_max_x < red_min_x, "красное за белым: {white_max_x} vs {red_min_x}");
+    assert!(
+        white_max_x < red_min_x,
+        "красное за белым: {white_max_x} vs {red_min_x}"
+    );
     // Метрики: ширина == у plain-текста той же склейки.
     let w_plain = {
         let mut fonts = CosmicFonts::new();
@@ -2817,14 +2964,18 @@ elements:
             .layout_rich(
                 "default",
                 20.0,
-                &[("HP ".into(), [1.0; 4]), ("42".into(), [1.0, 0.0, 0.0, 1.0])],
+                &[
+                    ("HP ".into(), [1.0; 4]),
+                    ("42".into(), [1.0, 0.0, 0.0, 1.0]),
+                ],
                 None,
             )
             .width
     };
     assert!((w_plain - w_rich).abs() < 0.5, "{w_plain} vs {w_rich}");
     // Property-пути.
-    rt.set_property("r.rich_text.size", UiValue::F32(30.0)).unwrap();
+    rt.set_property("r.rich_text.size", UiValue::F32(30.0))
+        .unwrap();
     assert_eq!(
         rt.get_property("r.rich_text.size").unwrap(),
         UiValue::F32(30.0)
@@ -2879,7 +3030,8 @@ elements:
         UiValue::Color([0.1, 0.2, 0.3, 1.0])
     );
     // delay_ms из графа отрицательным не бывает.
-    rt.set_property("b.tooltip.delay_ms", UiValue::F32(-5.0)).unwrap();
+    rt.set_property("b.tooltip.delay_ms", UiValue::F32(-5.0))
+        .unwrap();
     assert_eq!(
         rt.get_property("b.tooltip.delay_ms").unwrap(),
         UiValue::F32(0.0)
@@ -2922,10 +3074,7 @@ animations:
     rt.play_anim("grow").unwrap();
     rt.tick_anims(0.5);
     match rt.get_property("p.panel.color").unwrap() {
-        UiValue::Color(c) => assert!(
-            c[0] > 0.95,
-            "LUT-половина пути даёт финал: {c:?}"
-        ),
+        UiValue::Color(c) => assert!(c[0] > 0.95, "LUT-половина пути даёт финал: {c:?}"),
         other => panic!("цвет: {other:?}"),
     }
     // Без LUT — линейный фолбэк (без паники): тот же док, свежий рантайм.
@@ -2935,10 +3084,7 @@ animations:
     rt2.play_anim("grow").unwrap();
     rt2.tick_anims(0.5);
     match rt2.get_property("p.panel.color").unwrap() {
-        UiValue::Color(c) => assert!(
-            (c[0] - 0.5).abs() < 0.05,
-            "фолбэк линеен: {c:?}"
-        ),
+        UiValue::Color(c) => assert!((c[0] - 0.5).abs() < 0.05, "фолбэк линеен: {c:?}"),
         other => panic!("цвет: {other:?}"),
     }
     // Serde round-trip Curve (asset не теряется).
@@ -3035,11 +3181,7 @@ elements:
         frame.verts.iter().any(|v| v.extra[0] > 0.5),
         "MSDF-квад в кадре"
     );
-    let msdf_verts: Vec<_> = frame
-        .verts
-        .iter()
-        .filter(|v| v.extra[0] > 0.5)
-        .collect();
+    let msdf_verts: Vec<_> = frame.verts.iter().filter(|v| v.extra[0] > 0.5).collect();
     assert!(
         msdf_verts
             .iter()
@@ -3052,8 +3194,6 @@ elements:
     let max_u = msdf_verts.iter().fold(0.0f32, |a, v| a.max(v.uv[0]));
     assert!(max_u > min_u, "uv квада не вырожден");
 }
-
-
 
 /// Текстуры состояний Button (11-20, меню как в сталкере): image/
 /// hover_image/pressed_image выбираются состоянием; fallback
@@ -3103,10 +3243,14 @@ elements:
     let bg_span = |rt: &mut UiRuntime| -> (f32, f32) {
         let frame = rt.bake();
         assert_eq!(frame.verts.len(), 8, "по одному кваду на кнопку");
-        let us: std::collections::BTreeSet<i32> =
-            frame.verts[..4].iter().map(|v| (v.uv[0] * 1e6).round() as i32).collect();
-        let vs: std::collections::BTreeSet<i32> =
-            frame.verts[..4].iter().map(|v| (v.uv[1] * 1e6).round() as i32).collect();
+        let us: std::collections::BTreeSet<i32> = frame.verts[..4]
+            .iter()
+            .map(|v| (v.uv[0] * 1e6).round() as i32)
+            .collect();
+        let vs: std::collections::BTreeSet<i32> = frame.verts[..4]
+            .iter()
+            .map(|v| (v.uv[1] * 1e6).round() as i32)
+            .collect();
         (
             (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6,
             (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6,
@@ -3121,18 +3265,29 @@ elements:
     // Hover — hover_image (8×7); тинт = hover (красный).
     rt.on_mouse_move(150.0, 120.0);
     let frame = rt.bake();
-    let us: std::collections::BTreeSet<i32> =
-        frame.verts[..4].iter().map(|v| (v.uv[0] * 1e6).round() as i32).collect();
-    let vs: std::collections::BTreeSet<i32> =
-        frame.verts[..4].iter().map(|v| (v.uv[1] * 1e6).round() as i32).collect();
+    let us: std::collections::BTreeSet<i32> = frame.verts[..4]
+        .iter()
+        .map(|v| (v.uv[0] * 1e6).round() as i32)
+        .collect();
+    let vs: std::collections::BTreeSet<i32> = frame.verts[..4]
+        .iter()
+        .map(|v| (v.uv[1] * 1e6).round() as i32)
+        .collect();
     let w = (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6;
     let h = (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6;
     assert!(near(w, 8.0 * s) && near(h, 7.0 * s), "hover → hover_image");
-    assert_eq!(frame.verts[0].color, [1.0, 0.0, 0.0, 1.0], "тинт hover-цветом");
+    assert_eq!(
+        frame.verts[0].color,
+        [1.0, 0.0, 0.0, 1.0],
+        "тинт hover-цветом"
+    );
     // Pressed — pressed_image (9×6).
     rt.on_mouse_button(0, true, 150.0, 120.0);
     let (wu, hv) = bg_span(&mut rt);
-    assert!(near(wu, 9.0 * s) && near(hv, 6.0 * s), "pressed → pressed_image");
+    assert!(
+        near(wu, 9.0 * s) && near(hv, 6.0 * s),
+        "pressed → pressed_image"
+    );
     rt.on_mouse_button(0, false, 150.0, 120.0);
     // btn2 — только image: hover и pressed падают на него же (8×6).
     rt.on_mouse_move(150.0, 220.0);
@@ -3147,7 +3302,10 @@ elements:
         .collect();
     let w = (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6;
     let h = (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6;
-    assert!(near(w, 8.0 * s) && near(h, 6.0 * s), "hover без hover_image → image");
+    assert!(
+        near(w, 8.0 * s) && near(h, 6.0 * s),
+        "hover без hover_image → image"
+    );
     rt.on_mouse_button(0, true, 150.0, 220.0);
     let frame = rt.bake();
     let us: std::collections::BTreeSet<i32> = frame.verts[4..8]
@@ -3160,10 +3318,16 @@ elements:
         .collect();
     let w = (*us.iter().next_back().unwrap() - *us.iter().next().unwrap()) as f32 / 1e6;
     let h = (*vs.iter().next_back().unwrap() - *vs.iter().next().unwrap()) as f32 / 1e6;
-    assert!(near(w, 8.0 * s) && near(h, 6.0 * s), "pressed без своих → image");
+    assert!(
+        near(w, 8.0 * s) && near(h, 6.0 * s),
+        "pressed без своих → image"
+    );
     // Задание текстуры состояния из графов (property-пути).
-    rt.set_property("btn2.button.hover_image", UiValue::Str("ui/btn_h.png".into()))
-        .unwrap();
+    rt.set_property(
+        "btn2.button.hover_image",
+        UiValue::Str("ui/btn_h.png".into()),
+    )
+    .unwrap();
     assert_eq!(
         rt.get_property("btn2.button.hover_image").unwrap(),
         UiValue::Str("ui/btn_h.png".into())
@@ -3206,7 +3370,11 @@ elements:
     // в opaque-группу (рисуется ПЕРВЫМ — под интерфейсом).
     rt.set_fade([0.0, 0.0, 0.0, 1.0]);
     let frame = rt.bake();
-    assert_eq!(frame.verts[n..][0].color[3], 0.998, "чёрная точка не opaque");
+    assert_eq!(
+        frame.verts[n..][0].color[3],
+        0.998,
+        "чёрная точка не opaque"
+    );
     // Гашение: [0;4] — квад пропадает.
     rt.set_fade([0.0; 4]);
     assert_eq!(rt.bake().verts.len(), n, "альфа 0 — квада нет");
@@ -3621,4 +3789,427 @@ elements:
         })
         .unwrap();
     assert_eq!(segs[0].text, "One");
+}
+
+// --- Структурные операции редактора с анимационными треками -----------------
+
+#[test]
+fn rename_and_remove_update_animation_targets() {
+    let mut doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - { name: root }
+  - { name: panel, parent: root }
+  - { name: child, parent: panel }
+  - { name: panel_extra, parent: root }
+  - { name: outside }
+animations:
+  - name: edit
+    duration: 1
+    events: [{ t: 0.5, name: kept }]
+    tracks:
+      - { path: panel.visible, keys: [{ t: 0, value: 1 }] }
+      - { path: child.visible, keys: [{ t: 0, value: 1 }] }
+      - { path: panel_extra.visible, keys: [{ t: 0, value: 1 }] }
+      - { path: outside.visible, keys: [{ t: 0, value: 1 }] }
+"#,
+    )
+    .unwrap();
+
+    doc.rename_element("panel", "group").unwrap();
+    let paths: Vec<&str> = doc.animations[0]
+        .tracks
+        .iter()
+        .map(|track| track.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "group.visible",
+            "child.visible",
+            "panel_extra.visible",
+            "outside.visible"
+        ],
+        "переименовывается только точное имя первого сегмента"
+    );
+
+    assert!(doc.remove_element("group"));
+    assert!(doc.find("group").is_none());
+    assert!(doc.find("child").is_none());
+    let paths: Vec<&str> = doc.animations[0]
+        .tracks
+        .iter()
+        .map(|track| track.path.as_str())
+        .collect();
+    assert_eq!(paths, ["panel_extra.visible", "outside.visible"]);
+    assert_eq!(doc.animations.len(), 1, "пустые анимации не удаляются");
+    assert_eq!(doc.animations[0].events.len(), 1, "события сохраняются");
+}
+
+#[test]
+fn duplicate_subtree_copies_only_internal_tracks() {
+    let mut doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - { name: root }
+  - { name: node, parent: root }
+  - { name: child, parent: node }
+  - { name: leaf, parent: child }
+  - { name: outside }
+animations:
+  - name: move
+    duration: 2
+    mode: loop
+    events: [{ t: 0.5, name: original_event }]
+    tracks:
+      - { path: node.transform.offsets.0, keys: [{ t: 0, value: 0 }] }
+      - { path: child.transform.offsets.0, keys: [{ t: 0, value: 0 }] }
+      - { path: leaf.transform.offsets.0, keys: [{ t: 0, value: 0 }] }
+      - { path: outside.transform.offsets.0, keys: [{ t: 0, value: 0 }] }
+"#,
+    )
+    .unwrap();
+
+    let root = doc.duplicate_subtree("node").unwrap();
+    assert_eq!(root, "node_2");
+    let child = doc
+        .elements
+        .iter()
+        .find(|element| element.parent.as_deref() == Some("node_2"))
+        .expect("ребёнок копии")
+        .name
+        .clone();
+    let leaf = doc
+        .elements
+        .iter()
+        .find(|element| element.parent.as_deref() == Some(child.as_str()))
+        .expect("вложенный ребёнок копии")
+        .name
+        .clone();
+    assert_eq!(doc.animations.len(), 1, "анимация не дублируется");
+    assert_eq!(doc.animations[0].events.len(), 1, "событие не дублируется");
+    let paths: Vec<&str> = doc.animations[0]
+        .tracks
+        .iter()
+        .map(|track| track.path.as_str())
+        .collect();
+    assert_eq!(
+        paths.len(),
+        7,
+        "три внутренних трека копируются, внешний — нет"
+    );
+    assert_eq!(
+        &paths[4..],
+        [
+            "node_2.transform.offsets.0",
+            "child_2.transform.offsets.0",
+            "leaf_2.transform.offsets.0"
+        ]
+    );
+    assert_eq!(child, "child_2");
+    assert_eq!(leaf, "leaf_2");
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|path| path.starts_with("outside."))
+            .count(),
+        1,
+        "исходный внешний трек остался в единственном экземпляре"
+    );
+}
+
+#[test]
+fn subtree_document_clipboard_remaps_tracks_and_yaml_roundtrip() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+params: [{ name: document_param, value: 1 }]
+elements:
+  - { name: root }
+  - { name: group, parent: root }
+  - { name: child, parent: group }
+  - { name: leaf, parent: child }
+  - { name: outside }
+animations:
+  - name: pulse
+    duration: 1.5
+    mode: ping_pong
+    events: [{ t: 0.5, name: source_event }]
+    tracks:
+      - { path: group.transform.offsets.0, keys: [{ t: 0, value: 0 }] }
+      - { path: leaf.transform.offsets.0, keys: [{ t: 1, value: 10 }] }
+      - { path: outside.transform.offsets.0, keys: [{ t: 0, value: 0 }] }
+  - name: fade
+    duration: 2
+    tracks:
+      - { path: child.transform.offsets.1, keys: [{ t: 0, value: 0 }] }
+"#,
+    )
+    .unwrap();
+    let source = doc.extract_subtree_document("group").unwrap();
+    assert_eq!(source.elements.len(), 3);
+    assert!(
+        source.params.is_empty(),
+        "параметры всего документа не копируются"
+    );
+    assert_eq!(source.animations.len(), 2);
+    assert_eq!(source.animations[0].tracks.len(), 2);
+    assert!(source.animations[0].events.is_empty());
+    assert!(source.animations[0]
+        .tracks
+        .iter()
+        .all(|track| !track.path.starts_with("outside.")));
+
+    let yaml = serde_yaml_ng::to_string(&source).unwrap();
+    let source: UiDocument = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert_eq!(source.elements.len(), 3);
+    assert_eq!(source.animations[0].mode, AnimPlayMode::PingPong);
+
+    let mut destination = doc.clone();
+    destination
+        .animations
+        .retain(|animation| animation.name == "pulse");
+    let root = destination
+        .insert_subtree_document(Some("root"), &source)
+        .unwrap();
+    assert_eq!(root, "group_2");
+    assert_eq!(destination.animations.len(), 2, "fade создан при вставке");
+    let pulse = &destination.animations[0];
+    assert_eq!(
+        pulse.tracks.len(),
+        5,
+        "к трём исходным добавлены два внутренних"
+    );
+    assert_eq!(
+        pulse.events.len(),
+        1,
+        "события существующей анимации не тронуты"
+    );
+    assert!(pulse
+        .tracks
+        .iter()
+        .any(|track| track.path == "group_2.transform.offsets.0"));
+    assert!(pulse
+        .tracks
+        .iter()
+        .any(|track| track.path == "leaf_2.transform.offsets.0"));
+    assert_eq!(
+        pulse
+            .tracks
+            .iter()
+            .filter(|track| track.path.starts_with("outside."))
+            .count(),
+        1
+    );
+    let fade = destination
+        .animations
+        .iter()
+        .find(|animation| animation.name == "fade")
+        .unwrap();
+    assert_eq!(fade.duration, 2.0);
+    assert!(fade.events.is_empty(), "события буфера не вставляются");
+    assert_eq!(fade.tracks[0].path, "child_2.transform.offsets.1");
+    let copied_child = destination.find("child_2").unwrap();
+    assert_eq!(
+        destination.elements[copied_child].parent.as_deref(),
+        Some("group_2")
+    );
+}
+
+#[test]
+fn reorder_subtree_moves_nested_block_and_clamps_index() {
+    let mut doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - { name: root }
+  - { name: a, parent: root }
+  - { name: b, parent: root }
+  - { name: a_child, parent: a }
+  - { name: b_child, parent: b }
+  - { name: a_leaf, parent: a_child }
+  - { name: c, parent: root }
+"#,
+    )
+    .unwrap();
+    fn names(doc: &UiDocument) -> Vec<&str> {
+        doc.elements
+            .iter()
+            .map(|element| element.name.as_str())
+            .collect()
+    }
+
+    doc.reorder_subtree("a", 1).unwrap();
+    assert_eq!(
+        names(&doc),
+        ["root", "b", "b_child", "a", "a_child", "a_leaf", "c"]
+    );
+    let before = doc.clone();
+    doc.reorder_subtree("a", 1).unwrap();
+    assert_eq!(doc, before, "повтор того же индекса детерминирован");
+
+    doc.reorder_subtree("a", usize::MAX).unwrap();
+    assert_eq!(
+        names(&doc),
+        ["root", "b", "b_child", "c", "a", "a_child", "a_leaf"],
+        "большой индекс зажимается в конец списка соседей"
+    );
+    doc.reorder_subtree("a", 0).unwrap();
+    assert_eq!(
+        names(&doc),
+        ["root", "a", "a_child", "a_leaf", "b", "b_child", "c"]
+    );
+    let a = doc.find("a").unwrap();
+    let child = doc.find("a_child").unwrap();
+    let leaf = doc.find("a_leaf").unwrap();
+    assert!(a < child && child < leaf, "родители остаются раньше детей");
+    assert_eq!(doc.elements[a].parent.as_deref(), Some("root"));
+    assert!(doc.reorder_subtree("missing", 0).is_err());
+}
+
+// --- Структурная валидация документа ----------------------------------------
+
+#[test]
+fn validation_accepts_valid_legacy_document() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: root
+  - name: child
+    parent: root
+"#,
+    )
+    .unwrap();
+    assert!(doc.validate().is_empty());
+    let yaml = serde_yaml_ng::to_string(&doc).unwrap();
+    let decoded: UiDocument = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert_eq!(decoded, doc, "старый YAML читается и пишется без миграции");
+}
+
+#[test]
+fn validation_finds_structural_errors_and_indices() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+params:
+  - { name: shared, value: 1 }
+  - { name: shared, value: 2 }
+elements:
+  - name: a
+    components:
+      - tabs: { labels: [one], active: 2 }
+      - dropdown: { options: [one], selected: 1 }
+      - fragment:
+          path: ""
+          params: [{ name: local, value: 1 }, { name: local, value: 2 }]
+  - { name: a, parent: ghost }
+  - { name: b, parent: c }
+  - { name: c, parent: b }
+"#,
+    )
+    .unwrap();
+    let issues = doc.validate();
+    for expected in [
+        "повторяющееся имя параметра «shared»",
+        "повторяющееся имя параметра «local»",
+        "повторяющееся имя элемента «a»",
+        "родитель «ghost» не найден",
+        "цикл родителей",
+        "Tabs: активная вкладка",
+        "Dropdown: выбранный пункт",
+    ] {
+        assert!(
+            issues.iter().any(|issue| issue.message.contains(expected)),
+            "нет диагностики «{expected}»: {issues:?}"
+        );
+    }
+    assert!(issues
+        .iter()
+        .all(|issue| issue.severity == UiIssueSeverity::Error));
+    assert!(issues
+        .iter()
+        .any(|issue| issue.element.as_deref() == Some("b")
+            && issue.message.contains("цикл родителей")));
+}
+
+#[test]
+fn validation_checks_animation_paths_types_and_times() {
+    let mut doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: panel
+    components: [{ panel: {} }]
+  - name: flag
+    components: [{ checkbox: {} }]
+animations:
+  - name: broken
+    duration: 1
+    events:
+      - { t: 0.5, name: hit }
+      - { t: 1.5, name: hit }
+    tracks:
+      - path: missing.panel.color
+        keys: [{ t: 0, value: [1, 1, 1, 1] }]
+      - path: panel.panel.color
+        keys: [{ t: 2, value: 1 }]
+      - path: flag.checkbox.checked
+        keys: [{ t: 0, value: 1 }]
+      - path: panel.panel.corner_radius
+        keys: [{ t: 1, value: 4 }, { t: 0.5, value: 2 }]
+      - path: panel.panel.corner_radius
+        keys: []
+  - name: broken
+    duration: 0
+    tracks: []
+  - name: nan_values
+    duration: 1
+    tracks:
+      - path: panel.panel.corner_radius
+        keys: [{ t: 0, value: 0 }]
+"#,
+    )
+    .unwrap();
+    doc.animations[2].tracks[0].keys[0].t = f32::NAN;
+    doc.animations[2].tracks[0].keys[0].value = AnimValue::F32(f32::INFINITY);
+
+    let issues = doc.validate();
+    for expected in [
+        "некорректный путь",
+        "неанимируемое свойство",
+        "тип значения не совпадает",
+        "ключи трека не отсортированы",
+        "повторяющееся имя события",
+        "событие 1: время",
+        "повторяющееся имя анимации",
+        "длительность 0",
+        "вне допустимой оси анимации",
+        "значение содержит NaN или бесконечность",
+    ] {
+        assert!(
+            issues.iter().any(|issue| issue.message.contains(expected)),
+            "нет диагностики «{expected}»: {issues:?}"
+        );
+    }
+    let wrong_type = issues
+        .iter()
+        .find(|issue| issue.message.contains("тип значения не совпадает"))
+        .unwrap();
+    assert_eq!(wrong_type.severity, UiIssueSeverity::Error);
+    assert_eq!(wrong_type.element.as_deref(), Some("panel"));
+    assert_eq!(wrong_type.animation.as_deref(), Some("broken"));
+    assert_eq!(wrong_type.track, Some(1));
+    assert!(issues.iter().any(|issue| {
+        issue.severity == UiIssueSeverity::Warning
+            && issue.track == Some(4)
+            && issue.message.contains("трек не содержит ключей")
+    }));
+    assert!(issues.iter().any(|issue| {
+        issue.severity == UiIssueSeverity::Warning
+            && issue.animation.as_deref() == Some("broken")
+            && issue.message.contains("анимация не содержит треков")
+    }));
 }

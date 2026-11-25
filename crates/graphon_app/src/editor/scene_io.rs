@@ -115,8 +115,7 @@ impl EditorSession {
                 // парсера (uid-подмены, дубли id…) — окном-сводкой. Теги вне
                 // словаря проекта (закрытый реестр) — туда же.
                 self.load_error = None;
-                let mut tag_warnings =
-                    crate::project::unknown_scene_tags(&scene, &world.project);
+                let mut tag_warnings = crate::project::unknown_scene_tags(&scene, &world.project);
                 self.load_warnings = scene.warnings;
                 self.load_warnings.append(&mut tag_warnings);
                 self.selected = None;
@@ -205,10 +204,16 @@ impl EditorSession {
         match World::latest_save().map(|p| (p.clone(), crate::world::SaveFile::load(&p))) {
             Some((_, Ok(save))) => self.start_play_with_save(world, &save),
             Some((path, Err(e))) => {
-                self.add_toast(crate::toast::Kind::Error, format!("Сейв {}: {e}", path.display()));
+                self.add_toast(
+                    crate::toast::Kind::Error,
+                    format!("Сейв {}: {e}", path.display()),
+                );
             }
             None => {
-                self.add_toast(crate::toast::Kind::Warn, "Нет ни одного сейва (saves/*.gesave)");
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    "Нет ни одного сейва (saves/*.gesave)",
+                );
             }
         }
     }
@@ -383,7 +388,10 @@ impl EditorSession {
             }
             Err(e) => {
                 log::warn!("сохранение не удалось: {e}");
-                self.add_toast(crate::toast::Kind::Error, format!("Сохранение не удалось: {e}"));
+                self.add_toast(
+                    crate::toast::Kind::Error,
+                    format!("Сохранение не удалось: {e}"),
+                );
                 false
             }
         }
@@ -422,7 +430,9 @@ impl EditorSession {
         let handle = self.push_scene(path.to_owned(), scene, ids);
         log::info!(
             "сцена «{name}» добавлена аддитивно: {} сущностей (handle {handle})",
-            self.scenes[self.scene_index(handle).unwrap()].entity_ids.len()
+            self.scenes[self.scene_index(handle).unwrap()]
+                .entity_ids
+                .len()
         );
         self.add_toast(
             crate::toast::Kind::Success,
@@ -461,7 +471,11 @@ impl EditorSession {
 
     /// Непосредственное закрытие (без стража): деселект, bulk-despawn,
     /// чистка undo, смена активной при необходимости.
-    pub(crate) fn close_scene_now(&mut self, world: &mut World, handle: super::scenes::SceneHandle) {
+    pub(crate) fn close_scene_now(
+        &mut self,
+        world: &mut World,
+        handle: super::scenes::SceneHandle,
+    ) {
         let Some(idx) = self.scene_index(handle) else {
             return;
         };
@@ -560,7 +574,13 @@ impl EditorSession {
             GuardAction::CloseScene(handle) => self.close_scene_now(world, handle),
             // Выход из приложения: main.rs завершает цикл по флагу
             // (exit живёт в обоих путях закрытия окна).
-            GuardAction::Quit => self.quit_confirmed = true,
+            GuardAction::Quit => {
+                if self.any_ui_dirty() {
+                    self.ui_close_pending = Some(super::UiCloseAction::Quit);
+                } else {
+                    self.quit_confirmed = true;
+                }
+            }
         }
     }
 
@@ -704,10 +724,7 @@ mod tests {
         // Чистая сцена — сразу Play из стартовой.
         session.play_start_scene(&mut world);
         assert!(world.playing, "вход в Play из стартовой");
-        assert!(
-            world.instances.len() > 0,
-            "в мире контент стартовой (demo)"
-        );
+        assert!(world.instances.len() > 0, "в мире контент стартовой (demo)");
         assert_eq!(
             session.scenes[0].name, "Демо-сцена фазы 1",
             "открыта стартовая сцена"
@@ -715,19 +732,14 @@ mod tests {
 
         session.exit_play(&mut world);
         assert!(!world.playing);
-        assert_eq!(
-            world.instances.len(),
-            0,
-            "пулы вернулись к сцене редактора"
-        );
+        assert_eq!(world.instances.len(), 0, "пулы вернулись к сцене редактора");
         assert_eq!(session.scene_path, "editor.ges", "путь сцены восстановлен");
         assert_eq!(world.scene_path, "editor.ges");
-        assert_eq!(world.scene_name, editor_scene.name, "имя сцены восстановлено");
         assert_eq!(
-            session.scenes.len(),
-            1,
-            "реестр мультисцены — как до входа"
+            world.scene_name, editor_scene.name,
+            "имя сцены восстановлено"
         );
+        assert_eq!(session.scenes.len(), 1, "реестр мультисцены — как до входа");
         assert_eq!(session.scenes[0].name, editor_scene.name);
         assert_eq!(session.selected, Some(0), "выделение восстановлено");
         assert!(
@@ -965,8 +977,7 @@ mod tests {
         assert_eq!(session.scenes.len(), 2);
 
         // Уникальность id всех четырёх объектов.
-        let ids: std::collections::HashSet<u64> =
-            world.instances.iter().map(|o| o.id).collect();
+        let ids: std::collections::HashSet<u64> = world.instances.iter().map(|o| o.id).collect();
         assert_eq!(ids.len(), 4, "коллизий id нет");
 
         // Ремап parent: ребёнок каждой копии ссылается на куб СВОЕЙ копии.
@@ -987,11 +998,8 @@ mod tests {
 
         // Ремап джойнтов: обе пары (оригинал + перегенерированная) живут.
         assert_eq!(world.physics_joints.len(), 2);
-        let joint_pairs: std::collections::HashSet<(u64, u64)> = world
-            .physics_joints
-            .iter()
-            .map(|j| (j.a, j.b))
-            .collect();
+        let joint_pairs: std::collections::HashSet<(u64, u64)> =
+            world.physics_joints.iter().map(|j| (j.a, j.b)).collect();
         assert!(joint_pairs.contains(&(id0, id1)), "исходной пары");
         assert!(
             joint_pairs.iter().any(|(a, b)| *a != id0 && *b != id1),
@@ -1062,7 +1070,11 @@ mod tests {
         // Последнюю закрыть нельзя.
         let last = session.scenes[0].handle;
         session.close_scene(&mut world, last);
-        assert_eq!(session.scenes.len(), 1, "последняя сцена закрытию не подлежит");
+        assert_eq!(
+            session.scenes.len(),
+            1,
+            "последняя сцена закрытию не подлежит"
+        );
 
         let _ = std::fs::remove_file(&path_a);
         let _ = std::fs::remove_file(&path_b);

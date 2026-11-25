@@ -1,7 +1,6 @@
 //! UI панели: Events/PendingAction/AlignOp/MinimapFit/draw_*, show/docked_ui/sg_window_ui/show_*/body_ui/snarl_ui, InstanceBody, dist_to_segment (этап R9: механический вынос из shader_graph_panel.rs без изменения логики).
 use super::*;
 
-
 /// События структурных правок из колбэков вьюера.
 #[derive(Default)]
 pub(crate) struct Events {
@@ -51,8 +50,7 @@ pub(crate) fn port_match(snarl: &Snarl<SgNode>, from: &OutPin, to: &InPin) -> bo
     // Ресурсные типы (SamplerState и текстура-объект) — строго к своим
     // портам, как в кодогене (матрица — на общем пути: в полиморфные
     // ноды она легальна).
-    let resource =
-        |t: SgType| matches!(t, SgType::SamplerState | SgType::Texture2DArray);
+    let resource = |t: SgType| matches!(t, SgType::SamplerState | SgType::Texture2DArray);
     if target_reroute {
         true
     } else if got.is_bool() || want.is_bool() {
@@ -132,7 +130,10 @@ impl AlignOp {
 /// Новые позиции для align/distribute. Выравнивание — по позициям нод
 /// (рамки нод примерно одной ширины, как в Blender); распределение —
 /// равные промежутки между соседними по оси (крайние неподвижны).
-pub(crate) fn align_positions(positions: &[(u64, egui::Pos2)], op: AlignOp) -> Vec<(u64, egui::Pos2)> {
+pub(crate) fn align_positions(
+    positions: &[(u64, egui::Pos2)],
+    op: AlignOp,
+) -> Vec<(u64, egui::Pos2)> {
     let mut out: Vec<(u64, egui::Pos2)> = positions.to_vec();
     if positions.len() < 2 {
         return out;
@@ -243,8 +244,7 @@ impl MinimapFit {
 
 /// Миникарта холста (Unity SG): точки нод + рамка видимой области; клик
 /// центрирует вид на точке, драг тащит вид (пан следующего кадра).
-/// Панорамирование вида — не правка графа: в read-only режиме (.gsm)
-/// работает.
+/// Панорамирование вида — не правка графа.
 pub(crate) fn draw_minimap(
     ui: &egui::Ui,
     panel: &mut PanelState,
@@ -481,11 +481,6 @@ pub(crate) fn show_core(
         session.shader_editor_open = false;
         return None;
     };
-    // Материал-инстанс (SG17c): отдельное ядро — таблица оверрайдов
-    // поверх read-only родительского графа.
-    if rel.ends_with(".gsm") {
-        return show_instance_core(ui, world, session, previews, docked, &rel);
-    }
     // Материал-ассет (.gmat, SG22i): отдельное ядро — редактор материала
     // (параметры/текстуры/PBR), как Material Editor в UE по двойному клику.
     if rel.ends_with(".gmat") {
@@ -552,118 +547,6 @@ pub(crate) fn show_core(
     dock_rect
 }
 
-// ─── Режим инстанса (SG17c) ─────────────────────────────────────────────
-
-/// Ядро панели в режиме .gsm: рабочая копия инстанса + таблица оверрайдов
-/// поверх родительского графа. Граф read-only — правки параметров пишутся
-/// в .gsm кнопкой «Сохранить» (undo — Command::MaterialInstance).
-pub(crate) fn show_instance_core(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-    previews: &crate::content_browser::PreviewStore,
-    docked: bool,
-    rel: &str,
-) -> Option<egui::Rect> {
-    // Рабочая копия перечитывается при смене ассета; диск — истина в момент
-    // открытия (как ensure_loaded у графа; resync после undo — при
-    // переоткрытии).
-    if session.shader_panel.instance_loaded.as_deref() != Some(rel) {
-        let loaded = world
-            .load_material_instance(rel)
-            .ok()
-            .and_then(|uid| world.material_instances.get(&uid).cloned());
-        match loaded {
-            Some(inst) => {
-                session.shader_panel.instance = Some(inst);
-                session.shader_panel.instance_loaded = Some(rel.to_string());
-            }
-            None => {
-                log::warn!("материал-инстанс «{rel}»: не читается");
-                session.shader_editing = None;
-                return None;
-            }
-        }
-    }
-    let panel = &mut session.shader_panel;
-    let Some(inst) = panel.instance.clone() else {
-        return None;
-    };
-    // Родительский граф в snarl — источник params и холста.
-    if panel.loaded.as_deref() != Some(inst.parent.path.as_str()) {
-        panel.ensure_loaded(&inst.parent.path);
-    }
-    // Холст инстанса — основной список: вход в подграф из прошлого
-    // состояния панели сбрасывается (из read-only записи не выйти).
-    if panel.open_subgraph.is_some() {
-        panel.exit_subgraph();
-    }
-    let name = inst.name.clone();
-    let parent_rel = inst.parent.path.clone();
-
-    let mut save_requested = false;
-    let mut open_parent = false;
-    let mut propagate: Option<(String, String, shader_graph::SgParamValue)> = None;
-    let mut propagate_mat: Option<(String, String, f32)> = None;
-    let title = format!("{} — {} (.gsm)", crate::editor::WIN_SHADER_GRAPH, name);
-    let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
-        instance_body_ui(
-            ui,
-            InstanceBody {
-                world,
-                browser: &mut session.browser,
-                previews,
-                panel: &mut session.shader_panel,
-                inst: &inst,
-            },
-            &mut save_requested,
-            &mut open_parent,
-            &mut propagate,
-            &mut propagate_mat,
-        )
-    });
-    if open_parent {
-        session.shader_editing = Some(parent_rel);
-    }
-    if save_requested {
-        save_instance(world, session, previews, rel);
-    }
-    // Propagate-вверх (Unity Apply to Parent): значение уезжает родителю,
-    // затем локальный оверрайд снимается и лист сохраняется.
-    if let Some((up_rel, key, value)) = propagate {
-        match propagate_param_up(world, session, Some(previews), &up_rel, &key, value) {
-            Ok(()) => {
-                if let Some(inst) = session.shader_panel.instance.as_mut() {
-                    inst.params.remove(&key);
-                }
-                save_instance(world, session, previews, rel);
-                log::info!("оверрайд «{key}» перенесён родителю {up_rel}");
-            }
-            Err(e) => {
-                log::warn!("пропагейт «{key}»: {e}");
-                session.add_toast(crate::toast::Kind::Error, format!("Пропагейт: {e}"));
-            }
-        }
-    }
-    // То же для кастомных параметров материального набора (42d).
-    if let Some((up_rel, key, value)) = propagate_mat {
-        match propagate_material_param_up(world, session, Some(previews), &up_rel, &key, value) {
-            Ok(()) => {
-                if let Some(inst) = session.shader_panel.instance.as_mut() {
-                    inst.material_params.remove(&key);
-                }
-                save_instance(world, session, previews, rel);
-                log::info!("параметр «{key}» перенесён родителю {up_rel}");
-            }
-            Err(e) => {
-                log::warn!("пропагейт «{key}»: {e}");
-                session.add_toast(crate::toast::Kind::Error, format!("Пропагейт: {e}"));
-            }
-        }
-    }
-    dock_rect
-}
-
 /// Режим материала (.gmat, SG22i): рабочая копия берётся из мира каждый
 /// кадр, правки пишутся в ассет сразу (файл + мир + undo — цикл
 /// `save_material_asset` инспектора, 43). Двойной клик в браузере.
@@ -721,7 +604,6 @@ pub(crate) fn material_body_ui(
         ui.label("Шейдер:");
         let shaders = [
             crate::content_browser::AssetKind::ShaderGraph,
-            crate::content_browser::AssetKind::MaterialInstance,
             crate::content_browser::AssetKind::ShaderCode,
         ];
         let current = mat.shader.as_ref().map(|g| g.path.clone());
@@ -753,28 +635,15 @@ pub(crate) fn material_body_ui(
     }
     ui.separator();
 
-    // Параметры графа: корень цепочки шейдера (как в инстанс-таблице).
+    // Параметры графа шейдера материала.
     let shader_uid = mat.shader.as_ref().and_then(|g| {
         if g.uid != 0 && world.shader_graphs.contains_key(&g.uid) {
             Some(g.uid)
         } else {
-            world
-                .shader_uid_of(&g.path)
-                .or_else(|| world.material_instance_uid_of(&g.path))
+            world.shader_uid_of(&g.path)
         }
     });
-    let root_uid = match shader_uid {
-        // Обычный граф resolve_material не резолвит (это не цепочка .gsm) —
-        // фолбэк на сам uid.
-        Some(u) => {
-            Some(
-                world
-                    .resolve_material(u)
-                    .map_or(u, |r| if r.root_uid != 0 { r.root_uid } else { u }),
-            )
-        }
-        None => None,
-    };
+    let root_uid = shader_uid;
     // Класс графа против прозрачности ассета: рендер молча роняет такой
     // граф (graph_applies — объект рисуется встроенным PBR); маркер
     // вместо тишины. Объектная прозрачность в окне ассета не видна —
@@ -844,8 +713,8 @@ pub(crate) fn material_body_ui(
                     dirty_params = true;
                 }
                 // Propagate-вверх (Unity Apply to Parent): значение уезжает
-                // родителю материала (.gsm — оверрайд, .gsg — дефолт
-                // параметра), локальный оверрайд снимается.
+                // родителю материала (.gsg — дефолт параметра), локальный
+                // оверрайд снимается.
                 if overridden && !keyworded {
                     let parent_rel = mat
                         .shader
@@ -899,7 +768,11 @@ pub(crate) fn material_body_ui(
         for kw in mat.keywords.iter() {
             ui.horizontal(|ui| {
                 ui.label(format!("«{kw}»"));
-                if ui.small_button("✕").on_hover_text("Убрать keyword").clicked() {
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Убрать keyword")
+                    .clicked()
+                {
                     removed = Some(kw.clone());
                 }
             });
@@ -973,435 +846,9 @@ pub(crate) fn material_body_ui(
     }
 }
 
-/// Данные тела инстанса (R4): источники таблицы оверрайдов одним пакетом.
-pub(crate) struct InstanceBody<'a> {
-    pub(crate) world: &'a mut World,
-    pub(crate) browser: &'a mut crate::content_browser::Browser,
-    pub(crate) previews: &'a crate::content_browser::PreviewStore,
-    pub(crate) panel: &'a mut PanelState,
-    pub(crate) inst: &'a crate::material_instance::MaterialInstance,
-}
-
-/// Тело режима инстанса: шапка (родитель, открыть граф, сохранить, WGSL) +
-/// таблица оверрайдов параметров корневого графа.
-pub(crate) fn instance_body_ui(
-    ui: &mut egui::Ui,
-    cx: InstanceBody<'_>,
-    save_requested: &mut bool,
-    open_parent: &mut bool,
-    propagate: &mut Option<(String, String, shader_graph::SgParamValue)>,
-    propagate_mat: &mut Option<(String, String, f32)>,
-) {
-    let InstanceBody {
-        world,
-        browser,
-        previews,
-        panel,
-        inst,
-    } = cx;
-    ui.horizontal(|ui| {
-        ui.label(format!("Родитель: {}", inst.parent.path));
-        if ui
-            .button("Открыть граф →")
-            .on_hover_text("Править родительский .gsg в редакторе графа")
-            .clicked()
-        {
-            *open_parent = true;
-        }
-        ui.separator();
-        if ui.button("Сохранить (Ctrl+S)").clicked() {
-            *save_requested = true;
-        }
-        ui.toggle_value(&mut panel.canvas_open, "Холст")
-            .on_hover_text("Холст родительского графа — только чтение (правки в его окне)");
-        ui.toggle_value(&mut panel.wgsl_open, "WGSL");
-    });
-    ui.separator();
-    // Холст родителя read-only (SG17c-хвост): видеть граф, который
-    // переопределяет инстанс; правки (рёбра/меню/дропы) вьюер игнорирует.
-    // Высота ограничена: snarl занимает доступную ячейку целиком, без
-    // потолка он выталкивает таблицу параметров за клип окна.
-    if panel.canvas_open {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_min_height(300.0);
-            ui.set_max_height(300.0);
-            ui.set_min_width(ui.available_width());
-            let mut ro_changed = false;
-            snarl_ui(ui, world, panel, browser, previews, &mut ro_changed);
-        });
-        ui.separator();
-    }
-
-    // Параметры корневого графа + унаследованные значения (корневые
-    // дефолты ← цепочка выше родителя; сам инстанс в цепочку не входит).
-    let parent_uid = world.shader_uid_of(&inst.parent.path);
-    let resolved = parent_uid.and_then(|u| world.resolve_material(u));
-    let root_uid = match &resolved {
-        Some(r) => (r.root_uid != 0).then_some(r.root_uid),
-        None => parent_uid,
-    };
-    let graph_params: Vec<shader_graph::SgParam> = match root_uid {
-        Some(r) => world
-            .shader_graphs
-            .get(&r)
-            .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())
-            .unwrap_or_default(),
-        None => panel.params.iter().filter(|p| p.exposed).cloned().collect(),
-    };
-    let mut inherited: std::collections::BTreeMap<String, shader_graph::SgParamValue> =
-        match root_uid {
-            Some(r) => world
-                .shader_graphs
-                .get(&r)
-                .map(|g| {
-                    g.params
-                        .iter()
-                        .map(|p| (p.name.clone(), p.default.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            None => panel
-                .params
-                .iter()
-                .map(|p| (p.name.clone(), p.default.clone()))
-                .collect(),
-        };
-    if let Some(r) = &resolved {
-        for (k, v) in &r.merged {
-            inherited.insert(k.clone(), v.clone());
-        }
-    }
-    let tex_names: Vec<String> = world.texture_names();
-
-    // Превью-шар (SG22j): корень цепочки + мерж (родитель ← сам инстанс),
-    // ключ sgpreview:{root}:{хэш} — как тайл браузера; запрос идёт в
-    // рендер-поток один раз, кадр приходит в previews.
-    {
-        let mut ov = resolved
-            .as_ref()
-            .map(|r| r.merged.clone())
-            .unwrap_or_default();
-        for (k, v) in &inst.params {
-            ov.insert(k.clone(), v.clone());
-        }
-        let request = root_uid.and_then(|r| {
-            world.shader_graphs.get(&r).cloned().map(|g| {
-                let oh = crate::world::sg_overrides_hash(&ov);
-                crate::content_browser::SgPreviewRequest {
-                    uid: r,
-                    key: format!("sgpreview:{r}:{oh}"),
-                    graph: g,
-                    mesh: graphon_render::mesh::MeshId::SPHERE,
-                    overrides: ov.clone(),
-                }
-            })
-        });
-        if let Some((id, w, h)) =
-            crate::content_browser::preview_tile_id(ui, world, browser, previews, request)
-        {
-            // Превью в окне инстанса крупнее тайла браузера (SG17c-хвост).
-            let side = 160.0;
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
-            crate::content_browser::paint_image(ui.painter(), rect, id, w, h);
-        }
-    }
-
-    let unknown = world.unknown_instance_params(inst);
-    if graph_params.is_empty() {
-        if !unknown.is_empty() {
-            ui.colored_label(
-                crate::sg_blackboard::WARN_ORANGE,
-                format!(
-                    "Чужие параметры ({}): {} — у корневого графа параметров нет, рантайм не читает",
-                    unknown.len(),
-                    unknown.join(", ")
-                ),
-            );
-        }
-        ui.colored_label(
-            crate::sg_blackboard::WARN_SOFT,
-            "У родительского графа нет параметров (или он не загружен)",
-        );
-        return;
-    }
-    // WGSL родителя — до мутирующего займа instance (замыкание ScrollArea
-    // читает panel иначе); fns — резолв FunctionCall свободного графа.
-    let wgsl = panel.wgsl_open.then(|| {
-        let fns = fn_graphs(world);
-        panel.generated_with(&fns)
-    });
-    let Some(inst) = panel.instance.as_mut() else {
-        return;
-    };
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        egui::Grid::new("gsm_params_grid")
-            .num_columns(4)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                for p in &graph_params {
-                    let overridden = inst.params.contains_key(&p.name);
-                    if overridden {
-                        ui.label("•");
-                    } else {
-                        ui.label(" ");
-                    }
-                    ui.label(if p.is_static {
-                        format!("{} (стат)", p.name)
-                    } else {
-                        p.name.clone()
-                    });
-                    let mut current = inst
-                        .params
-                        .get(&p.name)
-                        .cloned()
-                        .or_else(|| inherited.get(&p.name).cloned())
-                        .unwrap_or_else(|| p.default.clone());
-                    // SG22b: общий редактор значений (все типы + слайдер).
-                    if crate::sg_blackboard::param_value_ui(
-                        ui,
-                        egui::Id::new("gsm_param").with(&p.name),
-                        &mut current,
-                        &tex_names,
-                        p.range,
-                        false,
-                        p.options.as_deref(),
-                        false,
-                    ) {
-                        inst.params.insert(p.name.clone(), current);
-                    }
-                    if overridden {
-                        if ui
-                            .button("⟳")
-                            .on_hover_text("Убрать оверрайд (значение родителя)")
-                            .clicked()
-                        {
-                            inst.params.remove(&p.name);
-                        }
-                        // Propagate-вверх (Unity Apply to Parent): значение
-                        // уезжает родителю, локальный оверрайд снимется.
-                        // Исполняется в show_instance_core — здесь нет
-                        // session (undo/сохранение).
-                        if ui
-                            .button("↑")
-                            .on_hover_text(
-                                "Применить к родителю — значение уедет вверх, оверрайд снимется",
-                            )
-                            .clicked()
-                        {
-                            *propagate = Some((
-                                inst.parent.path.clone(),
-                                p.name.clone(),
-                                inst.params
-                                    .get(&p.name)
-                                    .cloned()
-                                    .unwrap_or_else(|| p.default.clone()),
-                            ));
-                        }
-                    } else {
-                        ui.label("");
-                    }
-                    ui.end_row();
-                }
-            });
-        ui.label(
-            "• — оверрайд инстанса; без маркера — значение родителя (правка создаёт оверрайд).",
-        )
-        .on_hover_text("Слои: дефолты корневого .gsg < цепочка .gsm < оверрайды сущности");
-        // Чужие параметры (SG22j): оверрайды, которых нет у корневого
-        // графа — рантайм их не читает; чистка прямо в таблице.
-        if !unknown.is_empty() {
-            ui.separator();
-            ui.colored_label(
-                crate::sg_blackboard::WARN_ORANGE,
-                format!(
-                    "Чужие параметры ({}) — нет у корневого графа:",
-                    unknown.len()
-                ),
-            );
-            for name in &unknown {
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    if ui
-                        .small_button("✕")
-                        .on_hover_text("Убрать из .gsm (рантайм не читает)")
-                        .clicked()
-                    {
-                        inst.params.remove(name);
-                    }
-                });
-            }
-            if ui.small_button("Убрать все").clicked() {
-                for name in &unknown {
-                    inst.params.remove(name);
-                }
-            }
-        }
-        // Кастомные параметры материального набора (42d) — тот же явный
-        // список оверрайдов, что в инспекторе (•/сброс/↑), но из самого
-        // окна .gsm: без объекта в сцене значения цепочки не поправить.
-        // Правки уходят в рабочую копию и пишутся общим сохранением окна
-        // (как оверрайды params выше); «↑» — только .gsm-родителю (у
-        // корневого .gsg такой карты нет).
-        let mat_layout = world.custom_params.material.clone();
-        if !mat_layout.is_empty() {
-            ui.separator();
-            ui.label(egui::RichText::new("Кастомные параметры").weak());
-            for p in &mat_layout {
-                let overridden = inst.material_params.contains_key(&p.name);
-                let mut value = inst.material_params.get(&p.name).copied().unwrap_or(p.default);
-                let mut edit: Option<f32> = None;
-                let mut reset = false;
-                let mut up = false;
-                ui.horizontal(|ui| {
-                    ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-                    ui.label(&p.name);
-                    if crate::editor::inspector::custom_value_widget_ui(ui, p.kind, &mut value) {
-                        edit = Some(value);
-                    }
-                    if overridden && ui.small_button("сброс").clicked() {
-                        reset = true;
-                    }
-                    if overridden
-                        && inst.parent.path.ends_with(".gsm")
-                        && ui
-                            .small_button("↑")
-                            .on_hover_text(
-                                "Применить к родителю — значение уедет вверх, оверрайд снимется",
-                            )
-                            .clicked()
-                    {
-                        up = true;
-                    }
-                });
-                if up {
-                    *propagate_mat = Some((
-                        inst.parent.path.clone(),
-                        p.name.clone(),
-                        inst.material_params.get(&p.name).copied().unwrap_or(p.default),
-                    ));
-                } else if reset {
-                    inst.material_params.remove(&p.name);
-                } else if let Some(v) = edit {
-                    inst.material_params.insert(p.name.clone(), v);
-                }
-            }
-            ui.label("• — оверрайд этого .gsm; без маркера — значение родителя.")
-                .on_hover_text("Слои: дефолты layout'а < цепочка .gsm < объект/поверхность (42d)");
-        }
-        if let Some((src, err)) = &wgsl {
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    ui.monospace(egui::RichText::new(src).small());
-                });
-            if let Some(e) = err {
-                ui.colored_label(crate::sg_blackboard::ERROR_RED, e);
-            }
-        }
-    });
-}
-
-/// Сохранить .gsm из панели: канонический текст на диск, перезагрузка
-/// мира, undo (снапшоты до/после), инвалидация превью инстанса.
-pub(crate) fn save_instance(
-    world: &mut World,
-    session: &mut EditorSession,
-    previews: &crate::content_browser::PreviewStore,
-    rel: &str,
-) {
-    let Some(inst) = session.shader_panel.instance.clone() else {
-        return;
-    };
-    save_instance_value(world, session, Some(previews), rel, inst);
-}
-
-/// Ядро сохранения .gsm (канонический текст на диск, перезагрузка мира,
-/// undo, инвалидация превью) — доступно и вне панели (propagate-вверх,
-/// инспектор). `previews` — None там, где стор не в руках (инспектор).
-pub(crate) fn save_instance_value(
-    world: &mut World,
-    session: &mut EditorSession,
-    previews: Option<&crate::content_browser::PreviewStore>,
-    rel: &str,
-    inst: crate::material_instance::MaterialInstance,
-) {
-    let Ok(after) = inst.to_gsm_string() else {
-        return;
-    };
-    let path = crate::gltf::resolve_asset_path(rel);
-    let before = std::fs::read_to_string(&path).unwrap_or_default();
-    if after == before {
-        log::info!("материал-инстанс {rel}: без изменений");
-        return;
-    }
-    if let Err(e) = std::fs::write(&path, &after) {
-        log::warn!("запись {rel}: {e}");
-        return;
-    }
-    if let Err(e) = world.load_material_instance(rel) {
-        log::warn!("{e}");
-    }
-    session.push_material_instance(rel.to_string(), before, after);
-    // Превью инстанса (ключ с хэшем оверрайдов) протухло.
-    if let Some(uid) = world.material_instance_uid_of(rel) {
-        let prefix = format!("sgpreview:{uid}:");
-        session
-            .browser
-            .thumbs
-            .retain(|k, _| !k.starts_with(&prefix));
-        session
-            .browser
-            .pending_previews
-            .retain(|k| !k.starts_with(&prefix));
-        let stale: Vec<String> = previews
-            .map(|pv| {
-                pv.lock()
-                    .unwrap()
-                    .keys()
-                    .filter(|k| k.starts_with(&prefix))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        for k in stale {
-            if let Some(pv) = previews {
-                crate::content_browser::previews_lock(pv).remove(&k);
-            }
-        }
-    }
-    log::info!("материал-инстанс сохранён: {rel}");
-}
-
-/// Propagate-вверх (Unity «Apply to Parent») в .gsm-родителя: значение
-/// пишет вызывающий через `set`, родитель сохраняется своим циклом.
-fn propagate_into_gsm_parent(
-    world: &mut World,
-    session: &mut EditorSession,
-    previews: Option<&crate::content_browser::PreviewStore>,
-    parent_rel: &str,
-    set: impl FnOnce(&mut crate::material_instance::MaterialInstance),
-) -> Result<(), String> {
-    let uid = match world.material_instance_uid_of(parent_rel) {
-        Some(u) => u,
-        None => world
-            .load_material_instance(parent_rel)
-            .map_err(|e| format!("родитель {parent_rel}: {e}"))?,
-    };
-    let mut parent = world
-        .material_instances
-        .get(&uid)
-        .cloned()
-        .ok_or_else(|| format!("родитель {parent_rel} не в мире"))?;
-    set(&mut parent);
-    save_instance_value(world, session, previews, parent_rel, parent);
-    Ok(())
-}
-
 /// Propagate-вверх оверрайда параметра (Unity «Apply to Parent»): значение
-/// уезжает на уровень вверх — .gsm-родителю (в его params) или корневому
-/// .gsg (в default параметра — меняет дефолт для ВСЕХ материалов графа).
-/// Локальный оверрайд вызывающий снимает сам после Ok.
+/// уезжает в корневой .gsg (в default параметра — меняет дефолт для ВСЕХ
+/// материалов графа). Локальный оверрайд вызывающий снимает сам после Ok.
 pub(crate) fn propagate_param_up(
     world: &mut World,
     session: &mut EditorSession,
@@ -1410,11 +857,6 @@ pub(crate) fn propagate_param_up(
     key: &str,
     value: graphon_render::shader_graph::SgParamValue,
 ) -> Result<(), String> {
-    if parent_rel.ends_with(".gsm") {
-        return propagate_into_gsm_parent(world, session, previews, parent_rel, |p| {
-            p.params.insert(key.to_string(), value);
-        });
-    }
     // Корневой граф: значение становится дефолтом параметра. Смена дефолта
     // — данные, не структура: генерация WGSL не меняется, валидация панели
     // не нужна.
@@ -1449,26 +891,6 @@ pub(crate) fn propagate_param_up(
         }
     }
     Ok(())
-}
-
-/// Propagate-вверх material_params (42d): только .gsm-родитель — у
-/// корневого .gsg такой карты нет.
-pub(crate) fn propagate_material_param_up(
-    world: &mut World,
-    session: &mut EditorSession,
-    previews: Option<&crate::content_browser::PreviewStore>,
-    parent_rel: &str,
-    key: &str,
-    value: f32,
-) -> Result<(), String> {
-    if !parent_rel.ends_with(".gsm") {
-        return Err(format!(
-            "material_params есть только у .gsm-цепочки — родитель {parent_rel} не принимает"
-        ));
-    }
-    propagate_into_gsm_parent(world, session, previews, parent_rel, |p| {
-        p.material_params.insert(key.to_string(), value);
-    })
 }
 
 /// Тело редактора — общее для дока и плавающего окна (этап 29).
@@ -1777,7 +1199,13 @@ pub(crate) fn body_ui(
                     ui.set_min_width(width - 8.0);
                     ui.set_max_width(width - 8.0);
                     ui.vertical(|ui| {
-                        crate::sg_palette::palette_ui(ui, world, panel, &mut browser.settings, changed);
+                        crate::sg_palette::palette_ui(
+                            ui,
+                            world,
+                            panel,
+                            &mut browser.settings,
+                            changed,
+                        );
                     });
                 });
         }
@@ -1823,9 +1251,7 @@ pub(crate) fn snarl_ui(
     let mut events = Events::default();
     let tex_names: Vec<String> = world.texture_names();
     let fn_list = crate::sg_palette::fn_entries(world);
-    // Холст инстанса (SG17c-хвост) — только чтение: правки графа делаются
-    // в его собственном окне.
-    let read_only = panel.instance_loaded.is_some();
+    let read_only = false;
     // Snarl::show не отдаёт Response — область холста берём до отрисовки
     // (снarl заполняет всё доступное место своей ячейки).
     let snarl_rect = ui.available_rect_before_wrap();
@@ -2067,10 +1493,16 @@ pub(crate) fn snarl_ui(
                     .find(|(_, r)| r.contains(p))
                     .map(|(id, _)| *id);
                 let call = hit.and_then(|id| {
-                    panel.snarl.nodes().find(|n| n.id == id).and_then(|n| match &n.kind {
-                        SgNodeKind::FunctionCall { uid, path, .. } => Some((*uid, path.clone())),
-                        _ => None,
-                    })
+                    panel
+                        .snarl
+                        .nodes()
+                        .find(|n| n.id == id)
+                        .and_then(|n| match &n.kind {
+                            SgNodeKind::FunctionCall { uid, path, .. } => {
+                                Some((*uid, path.clone()))
+                            }
+                            _ => None,
+                        })
                 });
                 if let Some((uid, path)) = call {
                     panel.enter_function_from_world(world, uid, &path);
@@ -2254,7 +1686,13 @@ pub(crate) fn snarl_ui(
                                     SgNode::new(
                                         next_id,
                                         [snarl_pos.x, snarl_pos.y],
-                                        SgNodeKind::FunctionCall { name, uid, path, args, rets },
+                                        SgNodeKind::FunctionCall {
+                                            name,
+                                            uid,
+                                            path,
+                                            args,
+                                            rets,
+                                        },
                                     ),
                                 );
                                 *changed = true;
@@ -2295,4 +1733,3 @@ pub(crate) fn snarl_ui(
         None => {}
     }
 }
-

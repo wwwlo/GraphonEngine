@@ -2106,6 +2106,196 @@ nodes:
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Локальные оверрайды поверхности поверх .gmat (per-renderer, MPB):
+    /// блок «Локальные оверрайды поверхности» виден построчно в ОБЕИХ
+    /// вариантах панели (egui-layout-guard), «сброс» снимает ключ (ассет
+    /// не тронут), «в ассет» переносит значение в .gmat (мир + диск) и
+    /// снимает локальный ключ.
+    #[test]
+    fn local_surface_overrides_rows_reset_and_promote() {
+        let (root, prev, _lock, uid, _gsg_uid, mut world, mut session) =
+            shared_material_fixture("local");
+
+        // Поверхностный оверрайд поверх ассета (старые сцены / patch).
+        let with_override = |world: &mut crate::world::World| {
+            let inst = &mut world.instances[0].instance;
+            let (material, transparent) = (inst.material, inst.transparent);
+            let sm = inst
+                .surface_mats
+                .entry(0)
+                .or_insert(crate::world::SurfaceMat {
+                    material,
+                    sg_params: Default::default(),
+                    material_asset: uid,
+                    material_params: Default::default(),
+                    transparent,
+                });
+            sm.sg_params.insert(
+                "ступень".to_string(),
+                graphon_render::shader_graph::SgParamValue::Scalar(3.0),
+            );
+        };
+        with_override(&mut world);
+
+        let ctx = egui::Context::default();
+        let mut frame = |world: &mut crate::world::World,
+                         session: &mut crate::editor::EditorSession,
+                         screen: egui::Vec2,
+                         events: Vec<egui::Event>|
+         -> (Vec<String>, Vec<(String, egui::Pos2)>) {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            raw.events = events;
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            let texts: Vec<(String, egui::Pos2)> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos)),
+                    _ => None,
+                })
+                .collect();
+            (texts.iter().map(|(t, _)| t.clone()).collect(), texts)
+        };
+        let click = |pressed: bool, p: egui::Pos2| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let dock = egui::vec2(1600.0, 1400.0);
+
+        // Видимость: док.
+        frame(&mut world, &mut session, dock, vec![]);
+        let (texts, pos) = frame(&mut world, &mut session, dock, vec![]);
+        for needle in ["Локальные оверрайды поверхности (1)", "в ассет", "сброс"]
+        {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Видимость: плавающее окно (первый кадр — sizing-пасс, ловушка №3;
+        // высокий rect — ловушка №7).
+        session.details.docked = false;
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
+        let float_screen = egui::vec2(1600.0, 5000.0);
+        let _ = frame(&mut world, &mut session, float_screen, vec![]);
+        let (texts, _) = frame(&mut world, &mut session, float_screen, vec![]);
+        for needle in ["Локальные оверрайды поверхности (1)", "в ассет"]
+        {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+        session.details.docked = true;
+
+        // «сброс»: ключ снят, ассет не изменился (кнопка одна — у ассета
+        // явных значений пока нет).
+        let (_, pos) = frame(&mut world, &mut session, dock, vec![]);
+        let reset_p = pos
+            .iter()
+            .find(|(t, _)| t == "сброс")
+            .map(|(_, p)| *p)
+            .expect("кнопка «сброс» в кадре");
+        frame(
+            &mut world,
+            &mut session,
+            dock,
+            vec![egui::Event::PointerMoved(reset_p), click(true, reset_p)],
+        );
+        frame(&mut world, &mut session, dock, vec![click(false, reset_p)]);
+        frame(&mut world, &mut session, dock, vec![]);
+        let sm = world.instances[0]
+            .instance
+            .surface_mats
+            .get(&0)
+            .expect("оверрайд поверхности жив");
+        assert!(
+            !sm.sg_params.contains_key("ступень"),
+            "«сброс» не снял локальный ключ: {:?}",
+            sm.sg_params
+        );
+        assert!(
+            world
+                .materials
+                .get(&uid)
+                .and_then(|m| m.sg_params.get("ступень"))
+                .is_none(),
+            "«сброс» не должен трогать ассет"
+        );
+
+        // «в ассет»: значение уехало в .gmat (мир + диск), ключ снят.
+        with_override(&mut world);
+        frame(&mut world, &mut session, dock, vec![]);
+        let (_, pos) = frame(&mut world, &mut session, dock, vec![]);
+        let promote_p = pos
+            .iter()
+            .find(|(t, _)| t == "в ассет")
+            .map(|(_, p)| *p)
+            .expect("кнопка «в ассет» в кадре");
+        frame(
+            &mut world,
+            &mut session,
+            dock,
+            vec![egui::Event::PointerMoved(promote_p), click(true, promote_p)],
+        );
+        frame(
+            &mut world,
+            &mut session,
+            dock,
+            vec![click(false, promote_p)],
+        );
+        frame(&mut world, &mut session, dock, vec![]);
+        let value = world
+            .materials
+            .get(&uid)
+            .and_then(|m| m.sg_params.get("ступень"))
+            .cloned()
+            .expect("значение перенесено в ассет");
+        assert_eq!(
+            value,
+            graphon_render::shader_graph::SgParamValue::Scalar(3.0),
+            "в ассет уехало значение оверрайда"
+        );
+        let sm = world.instances[0]
+            .instance
+            .surface_mats
+            .get(&0)
+            .expect("оверрайд поверхности жив");
+        assert!(
+            !sm.sg_params.contains_key("ступень"),
+            "«в ассет» не снял локальный ключ: {:?}",
+            sm.sg_params
+        );
+        let on_disk = std::fs::read_to_string(root.join("assets/materials/M.gmat")).unwrap();
+        assert!(
+            on_disk.contains("ступень"),
+            ".gmat не обновлён на диске: {on_disk}"
+        );
+
+        std::env::set_current_dir(prev).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Конвертация inline → ассет: кнопка «Создать материал» в инспекторе
     /// создаёт .gmat из значений поверхности (alpha_cutoff едет в ассет) и
     /// назначает её — поверхность больше не имеет per-object значений.

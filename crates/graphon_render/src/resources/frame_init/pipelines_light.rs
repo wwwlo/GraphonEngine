@@ -116,10 +116,8 @@ impl LightPipelines {
         // Бейк спекулярного IBL: префильтр кубмапы окружения (диспетч:
         // 128²/64 × 6 граней × 8 мипов) и BRDF LUT (64²). Перебейк — по
         // хэшу неба в пассе env_spec; здесь пайплайны статичны.
-        let env_spec_layout = pipeline_layout(
-            device,
-            &[Some(&bgl_frame_compute), Some(&bgl_env_spec)],
-        );
+        let env_spec_layout =
+            pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_env_spec)]);
         let env_spec_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
             label: Some("env spec bake"),
             layout: Some(&env_spec_layout),

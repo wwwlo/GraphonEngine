@@ -8,8 +8,8 @@
 //! стадии (gbuffer: слот LOD0 меша заменяется ими, формат [f32;16] тот же —
 //! пайплайны не меняются).
 
-use crate::stage::FrameContext;
 use crate::resources::UNIFORM_SLOT_BYTES;
+use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     let jobs = ctx.resources.tess_jobs();

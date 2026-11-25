@@ -1241,10 +1241,7 @@ pub fn write_anim_clip_bytes(
         blocks.push(prepare_block(BLOCK_TAGS, &tags_payload(clip_tags)));
     }
     if clips.iter().any(|c| c.sync_group.is_some()) {
-        blocks.push(prepare_block(
-            BLOCK_SYNC,
-            &sync_groups_payload(clips, &[]),
-        ));
+        blocks.push(prepare_block(BLOCK_SYNC, &sync_groups_payload(clips, &[])));
     }
     if clips.iter().any(|c| !c.curves.is_empty()) {
         blocks.push(prepare_block(BLOCK_CURV, &curves_payload(clips)));
@@ -1273,7 +1270,8 @@ pub fn write_anim_clip(
     sections: &[ClipSection],
     clip_tags: &[Vec<String>],
 ) -> Result<(), String> {
-    let bytes = write_anim_clip_bytes(name, skeleton_name, joint_count, clips, sections, clip_tags)?;
+    let bytes =
+        write_anim_clip_bytes(name, skeleton_name, joint_count, clips, sections, clip_tags)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gean: не удалось записать {}: {e}", path.display()))
 }
@@ -1572,7 +1570,11 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
         n => return Err(format!("gem: блоков TANG {n} — допустим один")),
     };
     if let Some(tang) = &tang_block {
-        let stride = if gem_version == FORMAT_VERSION_V1 { 12 } else { 16 };
+        let stride = if gem_version == FORMAT_VERSION_V1 {
+            12
+        } else {
+            16
+        };
         expect_len(BLOCK_TANG, tang.len(), vertex_count as u64 * stride as u64)?;
         for (v, c) in vertices.iter_mut().zip(tang.chunks_exact(stride)) {
             v[8] = read_f32(&c[0..4]);
@@ -2658,8 +2660,7 @@ pub fn read_skeleton_bytes_full(
         blend_spaces.extend(parse_bspaces(&block_bytes(data, e)?, clip_count)?);
     }
     // Клип-блоки (общий хвост с .gean): EVNT/RMOT/SECT/TAGS/SYNG/CURV.
-    let (clips, sections, clip_tags) =
-        clip_stream_blocks(data, &table, clips, &mut blend_spaces)?;
+    let (clips, sections, clip_tags) = clip_stream_blocks(data, &table, clips, &mut blend_spaces)?;
 
     Ok((
         Skeleton {

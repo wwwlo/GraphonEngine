@@ -26,6 +26,7 @@ mod msdf;
 mod render;
 mod runtime;
 mod text;
+mod validation;
 
 pub use atlas::{Atlas, AtlasDelta, AtlasKey};
 pub use batch::{RenderBatch, RenderFrame, UiVertex};
@@ -35,6 +36,7 @@ pub use msdf::{MsdfFont, MsdfGlyph};
 pub use render::{rasterize, UiView};
 pub use runtime::{UiEvent, UiEventKind, UiNavKey, UiRuntime, UiValue};
 pub use text::CosmicFonts;
+pub use validation::{UiIssue, UiIssueSeverity};
 
 #[cfg(test)]
 mod tests;

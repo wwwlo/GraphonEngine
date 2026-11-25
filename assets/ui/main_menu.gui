@@ -2,6 +2,8 @@ version: 1
 # Главное меню (каркас «как в Сталкере»): тёмные доски-заглушки поверх 3D-фона.
 # Текстуры состояний (image/hover_image/pressed_image) добавляются позже —
 # плейсхолдеры под них уже в модели Button.
+# Подписи — дочерние Text с явным центрированием по видимым глифам.
+# Альфа передних элементов ≤ 0.998 сохраняет z-порядок документа в батчере.
 elements:
   # Затемнение поверх 3D-сцены (SoC-меню полупрозрачное).
   - name: dim
@@ -19,71 +21,118 @@ elements:
       anchor_min: [0.5, 0.5]
       anchor_max: [0.5, 0.5]
       offsets: [-190.0, -122.0, 190.0, 122.0]
-    components:
-      - layout_box:
-          kind: vertical
-          spacing: 12.0
-          padding: [0.0, 0.0, 0.0, 0.0]
 
   - name: btn_new
     parent: menu
     transform:
       anchor_min: [0.0, 0.0]
       anchor_max: [0.0, 0.0]
-      offsets: [0.0, 0.0, 380.0, 46.0]
+      offsets: [0.0, 0.0, 380.0, 40.0]
     components:
       - button:
-          text: "Новая игра"
+          text: ""
           size: 21.0
           normal: [0.13, 0.12, 0.11, 0.94]
           hover: [0.30, 0.22, 0.12, 0.97]
-          pressed: [0.07, 0.06, 0.05, 1.0]
-          text_color: [0.87, 0.84, 0.76, 1.0]
+          pressed: [0.07, 0.06, 0.05, 0.998]
+          text_color: [0.87, 0.84, 0.76, 0.998]
+
+  - name: btn_new_label
+    parent: btn_new
+    transform:
+      anchor_min: [0.0, 0.0]
+      anchor_max: [0.0, 0.0]
+      offsets: [0.0, 28.0, 380.0, 54.0]
+    components:
+      - text:
+          value: "Новая игра"
+          size: 21.0
+          align: center
+          color: [0.87, 0.84, 0.76, 0.998]
 
   - name: btn_load
     parent: menu
     transform:
       anchor_min: [0.0, 0.0]
       anchor_max: [0.0, 0.0]
-      offsets: [0.0, 0.0, 380.0, 46.0]
+      offsets: [0.0, 52.0, 380.0, 92.0]
     components:
       - button:
-          text: "Загрузить игру"
+          text: ""
           size: 21.0
           normal: [0.13, 0.12, 0.11, 0.94]
           hover: [0.30, 0.22, 0.12, 0.97]
-          pressed: [0.07, 0.06, 0.05, 1.0]
-          text_color: [0.87, 0.84, 0.76, 1.0]
+          pressed: [0.07, 0.06, 0.05, 0.998]
+          text_color: [0.87, 0.84, 0.76, 0.998]
+
+  - name: btn_load_label
+    parent: btn_load
+    transform:
+      anchor_min: [0.0, 0.0]
+      anchor_max: [0.0, 0.0]
+      offsets: [0.0, 28.0, 380.0, 54.0]
+    components:
+      - text:
+          value: "Загрузить игру"
+          size: 21.0
+          align: center
+          color: [0.87, 0.84, 0.76, 0.998]
 
   - name: btn_options
     parent: menu
     transform:
       anchor_min: [0.0, 0.0]
       anchor_max: [0.0, 0.0]
-      offsets: [0.0, 0.0, 380.0, 46.0]
+      offsets: [0.0, 104.0, 380.0, 144.0]
     components:
       - button:
-          text: "Опции"
+          text: ""
           size: 21.0
           normal: [0.13, 0.12, 0.11, 0.94]
           hover: [0.30, 0.22, 0.12, 0.97]
-          pressed: [0.07, 0.06, 0.05, 1.0]
-          text_color: [0.87, 0.84, 0.76, 1.0]
+          pressed: [0.07, 0.06, 0.05, 0.998]
+          text_color: [0.87, 0.84, 0.76, 0.998]
+
+  - name: btn_options_label
+    parent: btn_options
+    transform:
+      anchor_min: [0.0, 0.0]
+      anchor_max: [0.0, 0.0]
+      offsets: [0.0, 28.0, 380.0, 54.0]
+    components:
+      - text:
+          value: "Опции"
+          size: 21.0
+          align: center
+          color: [0.87, 0.84, 0.76, 0.998]
 
   - name: btn_quit
     parent: menu
     transform:
       anchor_min: [0.0, 0.0]
       anchor_max: [0.0, 0.0]
-      offsets: [0.0, 0.0, 380.0, 46.0]
+      offsets: [0.0, 156.0, 380.0, 196.0]
     components:
       - button:
-          text: "Выйти из игры"
+          text: ""
           size: 21.0
           normal: [0.13, 0.12, 0.11, 0.94]
           hover: [0.30, 0.22, 0.12, 0.97]
-          pressed: [0.07, 0.06, 0.05, 1.0]
-          text_color: [0.87, 0.84, 0.76, 1.0]
+          pressed: [0.07, 0.06, 0.05, 0.998]
+          text_color: [0.87, 0.84, 0.76, 0.998]
+
+  - name: btn_quit_label
+    parent: btn_quit
+    transform:
+      anchor_min: [0.0, 0.0]
+      anchor_max: [0.0, 0.0]
+      offsets: [0.0, 28.0, 380.0, 54.0]
+    components:
+      - text:
+          value: "Выйти из игры"
+          size: 21.0
+          align: center
+          color: [0.87, 0.84, 0.76, 0.998]
 
   # Экран «Загрузить»: список сейвов (наполняется нодой «UI: пункты списка»).
   - name: load_panel
@@ -109,7 +158,7 @@ elements:
           size: 22.0
           align: center
           letter_spacing: 2.0
-          color: [0.9, 0.85, 0.7, 1.0]
+          color: [0.9, 0.85, 0.7, 0.998]
           glow: [1.0, 0.9, 0.6, 0.2]
 
   - name: save_list
@@ -123,6 +172,10 @@ elements:
           options: ["Нет сохранений"]
           row_height: 32.0
           size: 18.0
+          normal: [0.16, 0.16, 0.19, 0.998]
+          hover: [0.22, 0.22, 0.26, 0.998]
+          active: [0.22, 0.22, 0.26, 0.998]
+          text_color: [1.0, 1.0, 1.0, 0.998]
 
   - name: load_hint
     parent: load_panel
@@ -134,7 +187,7 @@ elements:
       - text:
           value: "Выбор пункта загружает игру немедленно"
           size: 14.0
-          color: [0.6, 0.58, 0.52, 1.0]
+          color: [0.6, 0.58, 0.52, 0.998]
 
   - name: load_back
     parent: load_panel
@@ -144,12 +197,25 @@ elements:
       offsets: [170.0, 252.0, 350.0, 296.0]
     components:
       - button:
-          text: "Назад"
+          text: ""
           size: 18.0
           normal: [0.13, 0.12, 0.11, 0.94]
           hover: [0.30, 0.22, 0.12, 0.97]
-          pressed: [0.07, 0.06, 0.05, 1.0]
-          text_color: [0.87, 0.84, 0.76, 1.0]
+          pressed: [0.07, 0.06, 0.05, 0.998]
+          text_color: [0.87, 0.84, 0.76, 0.998]
+
+  - name: load_back_label
+    parent: load_back
+    transform:
+      anchor_min: [0.0, 0.0]
+      anchor_max: [0.0, 0.0]
+      offsets: [0.0, 25.0, 180.0, 49.0]
+    components:
+      - text:
+          value: "Назад"
+          size: 18.0
+          align: center
+          color: [0.87, 0.84, 0.76, 0.998]
 
   # Экран «Опции»: слайдеры-заглушки (мастер-гейна из графов пока нет —
   # значения только отображаются).
@@ -176,7 +242,7 @@ elements:
           size: 22.0
           align: center
           letter_spacing: 2.0
-          color: [0.9, 0.85, 0.7, 1.0]
+          color: [0.9, 0.85, 0.7, 0.998]
           glow: [1.0, 0.9, 0.6, 0.2]
 
   - name: master_label
@@ -189,7 +255,7 @@ elements:
       - text:
           value: "Громкость мастер"
           size: 17.0
-          color: [0.8, 0.78, 0.7, 1.0]
+          color: [0.8, 0.78, 0.7, 0.998]
 
   - name: master_val
     parent: options_panel
@@ -202,7 +268,7 @@ elements:
           value: "70"
           size: 17.0
           align: right
-          color: [0.9, 0.85, 0.7, 1.0]
+          color: [0.9, 0.85, 0.7, 0.998]
 
   - name: master_vol
     parent: options_panel
@@ -216,9 +282,9 @@ elements:
           min: 0.0
           max: 1.0
           step: 0.05
-          fill: [0.45, 0.35, 0.18, 1.0]
-          back: [0.1, 0.1, 0.11, 1.0]
-          handle: [0.75, 0.62, 0.35, 1.0]
+          fill: [0.45, 0.35, 0.18, 0.998]
+          back: [0.1, 0.1, 0.11, 0.998]
+          handle: [0.75, 0.62, 0.35, 0.998]
 
   - name: music_label
     parent: options_panel
@@ -230,7 +296,7 @@ elements:
       - text:
           value: "Громкость музыка"
           size: 17.0
-          color: [0.8, 0.78, 0.7, 1.0]
+          color: [0.8, 0.78, 0.7, 0.998]
 
   - name: music_val
     parent: options_panel
@@ -243,7 +309,7 @@ elements:
           value: "70"
           size: 17.0
           align: right
-          color: [0.9, 0.85, 0.7, 1.0]
+          color: [0.9, 0.85, 0.7, 0.998]
 
   - name: music_vol
     parent: options_panel
@@ -257,9 +323,9 @@ elements:
           min: 0.0
           max: 1.0
           step: 0.05
-          fill: [0.45, 0.35, 0.18, 1.0]
-          back: [0.1, 0.1, 0.11, 1.0]
-          handle: [0.75, 0.62, 0.35, 1.0]
+          fill: [0.45, 0.35, 0.18, 0.998]
+          back: [0.1, 0.1, 0.11, 0.998]
+          handle: [0.75, 0.62, 0.35, 0.998]
 
   - name: opt_back
     parent: options_panel
@@ -269,9 +335,22 @@ elements:
       offsets: [170.0, 252.0, 350.0, 296.0]
     components:
       - button:
-          text: "Назад"
+          text: ""
           size: 18.0
           normal: [0.13, 0.12, 0.11, 0.94]
           hover: [0.30, 0.22, 0.12, 0.97]
-          pressed: [0.07, 0.06, 0.05, 1.0]
-          text_color: [0.87, 0.84, 0.76, 1.0]
+          pressed: [0.07, 0.06, 0.05, 0.998]
+          text_color: [0.87, 0.84, 0.76, 0.998]
+
+  - name: opt_back_label
+    parent: opt_back
+    transform:
+      anchor_min: [0.0, 0.0]
+      anchor_max: [0.0, 0.0]
+      offsets: [0.0, 25.0, 180.0, 49.0]
+    components:
+      - text:
+          value: "Назад"
+          size: 18.0
+          align: center
+          color: [0.87, 0.84, 0.76, 0.998]

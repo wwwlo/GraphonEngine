@@ -7,12 +7,17 @@
 //! (`graphon_ui::rasterize`) остался в ядре для тестов. Панель живёт
 //! парой «док/плавающее окно» (образец — behavior_panel): структурные правки
 //! пишутся в undo снапшотами YAML-текста (Command::UiDocument, слияние по
-//! rel); запись на диск — кнопка «Сохранить» (обновляет рантайм мира, если
-//! документ — активный ui_doc сцены).
+//! group ID жеста/поля); запись на диск — кнопка «Сохранить» (обновляет
+//! рантайм мира, если документ — активный ui_doc сцены).
 
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::EditorSession;
 use crate::world::World;
+
+mod assets;
+#[cfg(test)]
+mod expansion_tests;
+mod validation;
 
 const UI_SPEC: DockSpec = DockSpec {
     panel_id: "ui_editor_dock",
@@ -45,7 +50,11 @@ const TL_LABEL_W: f32 = 150.0;
 /// Драг по таймлайну (2v волна 3).
 enum TlDrag {
     /// Ключ трека: индекс трека + ключа + стартовый t.
-    Key { track: usize, key: usize, start_t: f32 },
+    Key {
+        track: usize,
+        key: usize,
+        start_t: f32,
+    },
     /// Событие оси: индекс + стартовый t.
     Event { idx: usize, start_t: f32 },
     /// Рулер: курсор следует указателю (seek каждый кадр).
@@ -94,6 +103,11 @@ pub struct PanelState {
     marquee: Option<[egui::Pos2; 2]>,
     /// Драг в дереве (имя тащимого элемента) → репарент по отпусканию.
     tree_drag: Option<String>,
+    /// Поиск и свёрнутые ветки иерархии (состояние текущего документа).
+    tree_filter: String,
+    tree_collapsed: std::collections::HashSet<String>,
+    /// Внутренний clipboard поддерева и связанных animation-треков.
+    clipboard: Vec<graphon_ui::UiDocument>,
     /// Превью нажатия кнопок на канвасе (прошлое состояние ЛКМ).
     last_primary_down: bool,
     /// Ожидающий GPU-бейк канваса (забирает app.rs в Job::Frame; рендер-
@@ -121,11 +135,14 @@ pub struct PanelState {
     tl_drag: Option<TlDrag>,
     /// Ключ, открытый в редакторе значения (dblclick): [трек, ключ].
     tl_edit: Option<[usize; 2]>,
-    /// Снимок документа до первой аним-мутации в правке: seek/▶ пишут
-    /// сэмплы прямо в doc — пока снимок жив, «Сохранить» закрыт, а ■/стоп
-    /// откатывает (паритет превью; без этого «Сохранить» писал бы
-    /// sampled-значения в .gui).
-    anim_snapshot: Option<graphon_ui::UiDocument>,
+    /// Черновик переименования выбранной анимации.
+    tl_rename: Option<String>,
+    /// Временный runtime интерактивного/анимационного превью. Авторский
+    /// `runtime` остаётся источником YAML, undo и сохранения.
+    preview_runtime: Option<graphon_ui::UiRuntime>,
+    /// Активно превью анимации (Seek/▶); при выключении transient runtime
+    /// удаляется, если не включён интерактивный Preview.
+    anim_preview: bool,
     /// Шаблоны пользователя (2v волна 4): кеш поддеревьев из
     /// assets/ui_templates/*.yaml (имя файла → BFS-список элементов).
     templates: Vec<(String, Vec<graphon_ui::UiElement>)>,
@@ -135,12 +152,21 @@ pub struct PanelState {
     /// (клик пишет конкретный RGBA; «@имя» в [f32;4] не выразить).
     themes: Vec<(String, [f32; 4])>,
     themes_loaded: bool,
-    /// Интерактивное превью (2v волна 2): ввод канваса живёт в рантайме
-    /// (клики/скролл/фокус/текст), правки документа заблокированы;
-    /// выход — пересбор рантайма из pristine-копии.
+    /// Ключи TTF из assets/fonts, читаются один раз на документ.
+    font_options: Vec<String>,
+    /// После смены texture/font/easing обновить runtime один раз после UI.
+    resources_dirty: bool,
+    /// Интерактивное превью (2v волна 2): ввод канваса живёт в отдельном
+    /// runtime, правки авторского документа заблокированы.
     preview: bool,
-    /// Документ на момент входа в превью (восстанавливается на выходе).
-    preview_doc: Option<graphon_ui::UiDocument>,
+    /// Группа текущей непрерывной правки для undo (0 — дискретная команда).
+    edit_group: u64,
+    /// Сохранённый YAML: dirty вычисляется сравнением, а не липким флагом.
+    saved_text: String,
+    /// Внешняя версия изменилась при несохранённых локальных правках.
+    external_conflict: bool,
+    /// Ошибка загрузки, видимая пользователю вместо молчаливого stale-документа.
+    load_error: Option<String>,
     /// Последние события рантайма превью: «Kind path=value» (новые в конце).
     preview_events: Vec<String>,
     /// Превью разрешения канваса (волна 2): root-size раскладки/бейка в
@@ -152,6 +178,9 @@ pub struct PanelState {
     /// битый/отсутствующий). Диск читаем один раз на путь; смена документа
     /// чистит (другой контекст).
     frag_defs: std::collections::HashMap<String, Option<graphon_ui::UiDocument>>,
+    /// Кэш структурных и файловых замечаний; пересчёт после правки/по кнопке.
+    issues: Vec<graphon_ui::UiIssue>,
+    issues_dirty: bool,
 }
 
 /// Ручка ресайза гизмо (волна 2): за какие края тянем.
@@ -258,7 +287,9 @@ const HANDLE_PX: f32 = 7.0;
 fn handle_rects(rect: egui::Rect) -> [(ResizeHandle, egui::Rect); 8] {
     let h = HANDLE_PX * 0.5;
     let c = rect.center();
-    let at = |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(HANDLE_PX, HANDLE_PX));
+    let at = |x: f32, y: f32| {
+        egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(HANDLE_PX, HANDLE_PX))
+    };
     [
         (ResizeHandle::TopLeft, at(rect.left(), rect.top())),
         (ResizeHandle::TopRight, at(rect.right(), rect.top())),
@@ -359,8 +390,7 @@ fn sel_rect_screen(panel: &mut PanelState) -> Option<egui::Rect> {
             rt.layout_rect(i).map(|r| {
                 egui::Rect::from_min_max(
                     panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom),
-                    panel.origin
-                        + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom),
+                    panel.origin + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom),
                 )
             })
         })
@@ -394,8 +424,14 @@ fn anchor_corners_screen(panel: &mut PanelState) -> Option<[(AnchorCorner, egui:
     Some([
         (AnchorCorner::TopLeft, at(t.anchor_min[0], t.anchor_min[1])),
         (AnchorCorner::TopRight, at(t.anchor_max[0], t.anchor_min[1])),
-        (AnchorCorner::BottomLeft, at(t.anchor_min[0], t.anchor_max[1])),
-        (AnchorCorner::BottomRight, at(t.anchor_max[0], t.anchor_max[1])),
+        (
+            AnchorCorner::BottomLeft,
+            at(t.anchor_min[0], t.anchor_max[1]),
+        ),
+        (
+            AnchorCorner::BottomRight,
+            at(t.anchor_max[0], t.anchor_max[1]),
+        ),
     ])
 }
 
@@ -575,6 +611,9 @@ impl Default for PanelState {
             drag: None,
             marquee: None,
             tree_drag: None,
+            tree_filter: String::new(),
+            tree_collapsed: std::collections::HashSet::new(),
+            clipboard: Vec::new(),
             last_primary_down: false,
             gpu_req: None,
             gpu_rx: None,
@@ -587,17 +626,26 @@ impl Default for PanelState {
             tl_time: 0.0,
             tl_drag: None,
             tl_edit: None,
-            anim_snapshot: None,
+            tl_rename: None,
+            preview_runtime: None,
+            anim_preview: false,
             templates: Vec::new(),
             templates_loaded: false,
             themes: Vec::new(),
             themes_loaded: false,
+            font_options: Vec::new(),
+            resources_dirty: false,
             preview: false,
-            preview_doc: None,
+            edit_group: 0,
+            saved_text: String::new(),
+            external_conflict: false,
+            load_error: None,
             preview_events: Vec::new(),
             resolution: DESIGN_RES,
             safe_area: false,
             frag_defs: std::collections::HashMap::new(),
+            issues: Vec::new(),
+            issues_dirty: true,
         }
     }
 }
@@ -623,6 +671,17 @@ fn blank_doc() -> graphon_ui::UiDocument {
     }
 }
 
+/// Runtime дизайнера с теми же ресурсами, что игровой UI: шрифты,
+/// изображения и LUT easing загружаются до первой раскладки/bake.
+fn designer_runtime(doc: graphon_ui::UiDocument, resolution: [f32; 2]) -> graphon_ui::UiRuntime {
+    let fonts = crate::world::ui::collect_fonts(&doc);
+    let mut rt = graphon_ui::UiRuntime::new(doc, fonts);
+    rt.set_viewport(resolution);
+    crate::world::ui::load_doc_images(&mut rt);
+    crate::world::ui::load_doc_ease_curves(&mut rt);
+    rt
+}
+
 impl PanelState {
     /// Загрузить ассет в дизайнер (если ещё не он).
     pub fn ensure_loaded(&mut self, rel: &str) {
@@ -637,13 +696,14 @@ impl PanelState {
             }) {
             Ok(doc) => {
                 self.set_doc(doc, rel);
-                self.saved_mtime = std::fs::metadata(&resolved)
-                    .and_then(|m| m.modified())
-                    .ok();
+                self.saved_mtime = std::fs::metadata(&resolved).and_then(|m| m.modified()).ok();
             }
             Err(e) => {
                 log::warn!("интерфейс «{rel}»: {e}");
-                self.loaded = Some(rel.to_string());
+                self.load_error = Some(format!("{rel}: {e}"));
+                if self.runtime.is_none() {
+                    self.loaded = Some(rel.to_string());
+                }
             }
         }
     }
@@ -656,85 +716,107 @@ impl PanelState {
         self.set_doc(blank_doc(), "");
     }
 
-    /// Вкл/выкл интерактивного превью. Вход — снимок документа; выход —
-    /// пересбор рантайма из снимка (мутации hover/press/edit/анимаций
-    /// сдуты, паритет stop_play → rebuild_ui).
+    /// Вкл/выкл интерактивного превью. Все виджетные мутации живут в
+    /// отдельном runtime; авторский документ и его dirty-baseline не трогаем.
     pub fn set_preview(&mut self, on: bool) {
         if on == self.preview {
             return;
         }
-        if on {
-            self.preview_doc = self.runtime.as_ref().map(|rt| rt.doc().clone());
-        } else if let Some(doc) = self.preview_doc.take() {
-            let rel = self.loaded.clone().unwrap_or_default();
-            self.set_doc(doc, &rel);
-        }
         self.preview = on;
+        self.anim_preview = false;
+        self.playing_anims.clear();
+        if on {
+            self.refresh_preview_runtime();
+        } else {
+            self.preview_runtime = None;
+        }
         self.preview_events.clear();
         self.drag = None;
         self.marquee = None;
         self.tree_drag = None;
+        self.last_primary_down = false;
     }
 
-    /// Снимок документа перед первой аним-мутацией в правке (сэмплы
-    /// seek/▶ пишутся в doc напрямую — без отката «Сохранить» записал бы
-    /// sampled-значения). Пока снимок жив, сохранение закрыто.
-    fn anim_ensure_snapshot(&mut self) {
-        if self.anim_snapshot.is_none() {
-            self.anim_snapshot = self.runtime.as_ref().map(|rt| rt.doc().clone());
-        }
-    }
-
-    /// Откат аним-мутаций (■ / новый ▶ / выключение таймлайна): doc
-    /// возвращается из снимка, активные анимации гаснут. true — был снимок.
-    fn anim_restore(&mut self) -> bool {
-        let Some(snap) = self.anim_snapshot.take() else {
-            return false;
+    /// Пересобрать transient runtime из текущего авторского документа.
+    fn refresh_preview_runtime(&mut self) {
+        let Some(doc) = self.runtime.as_ref().map(|rt| rt.doc().clone()) else {
+            self.preview_runtime = None;
+            return;
         };
-        if let Some(rt) = self.runtime.as_mut() {
-            rt.stop_all_anims();
-            *rt.doc_mut() = snap;
-            rt.invalidate();
+        self.preview_runtime = Some(designer_runtime(doc, self.resolution));
+    }
+
+    /// Runtime для отрисовки и ввода: transient при Preview/Seek, иначе авторский.
+    fn view_runtime_mut(&mut self) -> Option<&mut graphon_ui::UiRuntime> {
+        if self.preview_runtime.is_some() {
+            self.preview_runtime.as_mut()
+        } else {
+            self.runtime.as_mut()
         }
+    }
+
+    /// Первая аним-мутация создаёт transient runtime из авторского документа.
+    fn anim_ensure_preview(&mut self) {
+        if !self.anim_preview {
+            self.refresh_preview_runtime();
+            self.anim_preview = true;
+        }
+    }
+
+    /// Завершить анимационное превью без восстановления всего документа:
+    /// ключи и структурные правки, сделанные после ▶, остаются в авторском runtime.
+    fn anim_restore(&mut self) -> bool {
+        if !self.anim_preview {
+            return false;
+        }
+        self.anim_preview = false;
         self.playing_anims.clear();
+        if self.preview {
+            self.refresh_preview_runtime();
+        } else {
+            self.preview_runtime = None;
+        }
         true
     }
 
     /// Пересбор рантайма из YAML-текста (undo/redo команды .gui из
-    /// редактора): вид (zoom/origin) сохраняется, документ заменяется.
+    /// редактора): saved-baseline сохраняется, поэтому возврат к точке
+    /// сохранения снова делает документ чистым.
     pub fn reload_from_text(&mut self, text: &str) {
         if let Ok(doc) = serde_yaml_ng::from_str::<graphon_ui::UiDocument>(text) {
             let rel = self.loaded.clone().unwrap_or_default();
+            let saved = self.saved_text.clone();
             self.set_doc(doc, &rel);
+            self.saved_text = saved;
+            self.refresh_dirty();
         }
     }
 
     fn set_doc(&mut self, doc: graphon_ui::UiDocument, rel: &str) {
-        let fonts = crate::world::ui::collect_fonts(&doc);
-        let mut rt = graphon_ui::UiRuntime::new(doc, fonts);
-        rt.set_viewport(self.resolution);
-        // Кастомные easing-кривые анимаций — LUT в рантайм (превью
-        // сэмплит их как игра; нет файла — линейный фолбэк).
-        crate::world::ui::load_doc_ease_curves(&mut rt);
-        self.runtime = Some(rt);
+        self.saved_text = serde_yaml_ng::to_string(&doc).unwrap_or_default();
+        self.font_options = assets::load_font_options();
+        self.resources_dirty = false;
+        self.runtime = Some(designer_runtime(doc, self.resolution));
         self.loaded = Some(rel.to_string());
         self.selected.clear();
+        self.tree_filter.clear();
+        self.tree_collapsed.clear();
         self.drag = None;
         // Новый документ — другой атлас/кадр: старая текстура не валидна.
         self.gpu_tex = None;
-        // Анимации предыдущего документа к новому не относятся.
         self.playing_anims.clear();
         // Кеш UI-фрагментов — к контексту старого документа.
         self.frag_defs.clear();
-        // Превью относится к конкретному документу: новый — из режима правки.
+        self.issues_dirty = true;
         self.preview = false;
-        self.preview_doc = None;
+        self.preview_runtime = None;
+        self.anim_preview = false;
         self.preview_events.clear();
-        // Таймлайн/снимок — к контексту старого документа.
         self.tl_drag = None;
         self.tl_edit = None;
-        self.anim_snapshot = None;
-        // Документ пришёл с диска/извне — совпадает с источником.
+        self.tl_rename = None;
+        self.external_conflict = false;
+        self.load_error = None;
         self.dirty = false;
     }
 
@@ -743,15 +825,18 @@ impl PanelState {
         self.gpu_req.take()
     }
 
-    /// Перечитать с диска при чужой внешней правке (вотчер). Грязное
-    /// состояние (несохранённые правки) не трогаем — только лог.
+    /// Внешняя правка: чистый документ перечитывается только после успешного
+    /// разбора; грязный получает явный конфликт и никогда не теряет правки.
     pub fn check_external(&mut self) {
+        if self.external_conflict {
+            return;
+        }
         let Some(rel) = self.loaded.as_deref().filter(|r| !r.is_empty()) else {
             return;
         };
+        let resolved = crate::gltf::resolve_asset_path(rel);
         let (Ok(mtime), Some(stamp)) = (
-            std::fs::metadata(crate::gltf::resolve_asset_path(rel))
-                .and_then(|m| m.modified()),
+            std::fs::metadata(&resolved).and_then(|m| m.modified()),
             self.saved_mtime,
         ) else {
             return;
@@ -759,12 +844,96 @@ impl PanelState {
         if mtime <= stamp {
             return;
         }
-        // Панель не ведёт dirty-флаг (правки идут через undo до «Сохранить»):
-        // перечитываем всегда — несохранённое состояние восстановится undo.
-        log::info!("интерфейс «{rel}» изменён снаружи — перечитан");
-        let rel = rel.to_string();
-        self.loaded = None;
-        self.ensure_loaded(&rel);
+        if self.dirty {
+            self.external_conflict = true;
+            log::warn!("интерфейс «{rel}» изменён снаружи при несохранённых правках");
+            return;
+        }
+        match std::fs::read_to_string(&resolved)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                serde_yaml_ng::from_str::<graphon_ui::UiDocument>(&text).map_err(|e| e.to_string())
+            }) {
+            Ok(doc) => {
+                let rel = rel.to_string();
+                self.set_doc(doc, &rel);
+                self.saved_mtime = Some(mtime);
+                log::info!("интерфейс «{rel}» изменён снаружи — перечитан");
+            }
+            Err(e) => {
+                self.load_error = Some(format!("{rel}: внешняя версия не прочитана: {e}"));
+                self.saved_mtime = Some(mtime);
+                log::warn!("интерфейс «{rel}»: внешняя версия не прочитана: {e}");
+            }
+        }
+    }
+
+    /// Решение конфликта «Перечитать»: локальные правки отбрасываются явно.
+    pub fn reload_external(&mut self) {
+        let Some(rel) = self.loaded.clone().filter(|r| !r.is_empty()) else {
+            return;
+        };
+        let resolved = crate::gltf::resolve_asset_path(&rel);
+        match std::fs::read_to_string(&resolved)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                serde_yaml_ng::from_str::<graphon_ui::UiDocument>(&text).map_err(|e| e.to_string())
+            }) {
+            Ok(doc) => {
+                self.set_doc(doc, &rel);
+                self.saved_mtime = std::fs::metadata(resolved).and_then(|m| m.modified()).ok();
+            }
+            Err(e) => self.load_error = Some(format!("{rel}: {e}")),
+        }
+    }
+
+    /// Решение конфликта «Оставить мои»: файл не перезаписывается до Save.
+    pub fn keep_local_changes(&mut self) {
+        self.external_conflict = false;
+        self.saved_mtime = self
+            .loaded
+            .as_deref()
+            .filter(|r| !r.is_empty())
+            .and_then(|rel| {
+                std::fs::metadata(crate::gltf::resolve_asset_path(rel))
+                    .and_then(|m| m.modified())
+                    .ok()
+            });
+    }
+
+    pub fn refresh_dirty(&mut self) {
+        self.dirty = self.doc_text() != self.saved_text;
+    }
+
+    fn refresh_issues(&mut self) {
+        if !self.issues_dirty {
+            return;
+        }
+        self.issues = self
+            .runtime
+            .as_ref()
+            .map(|rt| {
+                let mut issues = rt.doc().validate();
+                issues.extend(validation::validate_assets(rt.doc()));
+                issues
+            })
+            .unwrap_or_default();
+        self.issues_dirty = false;
+    }
+
+    /// Применить отложенную смену ресурсов после завершения заёмов egui.
+    fn flush_resource_changes(&mut self) {
+        if !std::mem::take(&mut self.resources_dirty) {
+            return;
+        }
+        let Some(rt) = self.runtime.as_mut() else {
+            return;
+        };
+        let fonts = crate::world::ui::collect_fonts(rt.doc());
+        *rt.fonts_mut() = fonts;
+        crate::world::ui::load_doc_images(rt);
+        crate::world::ui::load_doc_ease_curves(rt);
+        rt.invalidate();
     }
 
     /// Сериализация документа (undo-снапшоты/сохранение).
@@ -808,10 +977,98 @@ impl PanelState {
         self.saved_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         crate::world::ui::reload_ui_doc_if_active(world, &rel)?;
         self.loaded = Some(rel.clone());
+        self.saved_text = text;
+        self.external_conflict = false;
+        self.dirty = false;
         Ok(rel)
     }
 
+    /// «Сохранить как»: отмена диалога не меняет документ; путь обязан быть
+    /// внутри assets, чтобы ссылки/сборка продолжали работать.
+    pub fn save_as(&mut self, world: &mut World) -> Result<Option<String>, String> {
+        let mut dialog = rfd::FileDialog::new().add_filter("Graphon UI", &["gui"]);
+        if let Some(rel) = self.loaded.as_deref().filter(|r| !r.is_empty()) {
+            let path = crate::gltf::resolve_asset_path(rel);
+            if let Some(dir) = path.parent() {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(name) = path.file_name() {
+                dialog = dialog.set_file_name(name.to_string_lossy());
+            }
+        } else {
+            dialog = dialog
+                .set_directory(crate::world::ui::ui_assets_root().join("ui"))
+                .set_file_name("ui.gui");
+        }
+        let Some(mut path) = dialog.save_file() else {
+            return Ok(None);
+        };
+        match path.extension().and_then(|ext| ext.to_str()) {
+            None => {
+                let _ = path.set_extension("gui");
+            }
+            Some(ext) if ext.eq_ignore_ascii_case("gui") => {}
+            Some(_) => return Err("файл должен иметь расширение .gui".into()),
+        }
+        let root = crate::world::ui::ui_assets_root();
+        let rel = path
+            .strip_prefix(&root)
+            .map_err(|_| "файл должен находиться внутри assets/".to_string())?
+            .to_str()
+            .ok_or_else(|| "путь не является UTF-8".to_string())?
+            .replace('\\', "/");
+        let previous = self.loaded.clone();
+        self.loaded = Some(rel);
+        match self.save(world) {
+            Ok(saved) => Ok(Some(saved)),
+            Err(error) => {
+                self.loaded = previous;
+                Err(error)
+            }
+        }
+    }
+
     // ─── мелкие помощники ──────────────────────────────────────────────
+
+    /// Может ли глобальный dispatcher передать клавишу канвасу `.gui`.
+    pub(crate) fn canvas_accepts_edit_input(&self, pos: egui::Pos2) -> bool {
+        !self.preview && self.canvas_rect.is_some_and(|rect| rect.contains(pos))
+    }
+
+    /// Стабильный ключ одного жеста/поля. Нулевое значение запрещает merge:
+    /// rename → цвет → добавление элемента остаются отдельными командами.
+    fn continuous_edit_group(&self, ctx: &egui::Context) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some(drag) = &self.drag {
+            "canvas".hash(&mut h);
+            drag.start.x.to_bits().hash(&mut h);
+            drag.start.y.to_bits().hash(&mut h);
+            std::mem::discriminant(&drag.mode).hash(&mut h);
+            self.selected.hash(&mut h);
+        } else if let Some(drag) = &self.tl_drag {
+            "timeline".hash(&mut h);
+            self.tl_anim.hash(&mut h);
+            match drag {
+                TlDrag::Key { track, key, .. } => {
+                    track.hash(&mut h);
+                    key.hash(&mut h);
+                }
+                TlDrag::Event { idx, .. } => idx.hash(&mut h),
+                TlDrag::Ruler => "ruler".hash(&mut h),
+            }
+        } else if let Some(id) = ctx.memory(|m| m.focused()) {
+            id.hash(&mut h);
+        } else {
+            return 0;
+        }
+        let value = h.finish();
+        if value == 0 {
+            1
+        } else {
+            value
+        }
+    }
 
     fn doc(&self) -> Option<&graphon_ui::UiDocument> {
         self.runtime.as_ref().map(|rt| rt.doc())
@@ -866,6 +1123,100 @@ impl EditorSession {
             self.ui_tabs.push(rel.to_string());
         }
     }
+
+    pub fn any_ui_dirty(&self) -> bool {
+        self.ui_panel.dirty || self.ui_stash.values().any(|state| state.dirty)
+    }
+
+    /// Сохранить активный документ и синхронизировать rel вкладки после
+    /// автоматического имени нового `.gui`.
+    pub(crate) fn save_active_ui(&mut self, world: &mut World) -> Result<String, String> {
+        let old = self.ui_panel.loaded.clone().unwrap_or_default();
+        let rel = self.ui_panel.save(world)?;
+        if old != rel {
+            self.remap_ui_document_rel(&old, &rel);
+            for tab in &mut self.ui_tabs {
+                if *tab == old {
+                    *tab = rel.clone();
+                }
+            }
+        }
+        if !rel.is_empty() && !self.ui_tabs.iter().any(|tab| tab == &rel) {
+            self.ui_tabs.push(rel.clone());
+        }
+        self.ui_editing = Some(rel.clone());
+        Ok(rel)
+    }
+
+    pub fn save_ui_tab(&mut self, world: &mut World, rel: &str) -> Result<(), String> {
+        if self.ui_panel.loaded.as_deref() == Some(rel) {
+            return self.save_active_ui(world).map(|_| ());
+        }
+        let Some(mut state) = self.ui_stash.remove(rel) else {
+            return Ok(());
+        };
+        match state.save(world) {
+            Ok(new_rel) => {
+                self.remap_ui_document_rel(rel, &new_rel);
+                for tab in &mut self.ui_tabs {
+                    if tab == rel {
+                        *tab = new_rel.clone();
+                    }
+                }
+                if !new_rel.is_empty() && !self.ui_tabs.iter().any(|tab| tab == &new_rel) {
+                    self.ui_tabs.push(new_rel.clone());
+                }
+                self.ui_stash.insert(new_rel, state);
+                Ok(())
+            }
+            Err(e) => {
+                self.ui_stash.insert(rel.to_string(), state);
+                Err(e)
+            }
+        }
+    }
+
+    /// false — хотя бы один документ не записался; закрытие отменяется.
+    pub fn save_all_dirty_ui(&mut self, world: &mut World) -> bool {
+        if self.ui_panel.dirty && self.save_active_ui(world).is_err() {
+            return false;
+        }
+        let dirty: Vec<String> = self
+            .ui_stash
+            .iter()
+            .filter(|(_, state)| state.dirty)
+            .map(|(rel, _)| rel.clone())
+            .collect();
+        for rel in dirty {
+            if self.save_ui_tab(world, &rel).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn close_ui_tab_now(&mut self, rel: &str) {
+        self.ui_tabs.retain(|tab| tab != rel);
+        self.ui_stash.remove(rel);
+        if self.ui_editing.as_deref() == Some(rel) {
+            // Не возвращать закрытый активный документ через stash на
+            // следующем кадре переключения вкладки.
+            self.ui_panel = PanelState::default();
+            self.ui_editing = self.ui_tabs.last().cloned();
+            if self.ui_editing.is_none() {
+                self.ui_editor_open = false;
+            }
+        }
+    }
+
+    /// «Не сохранять» при закрытии всего дизайнера: stash и активный
+    /// transient-документ удаляются, повторное открытие читает файлы с диска.
+    pub fn discard_all_ui(&mut self) {
+        self.ui_stash.clear();
+        self.ui_panel = PanelState::default();
+        self.ui_editing = None;
+        self.ui_editor_open = false;
+    }
 }
 
 /// Общее ядро пары док/окно: загрузка, контейнер, undo, сохранение.
@@ -906,6 +1257,7 @@ fn show_core(
         session.ui_panel.ensure_loaded(&rel);
         session.ui_panel.check_external();
     }
+    session.ui_panel.refresh_issues();
     let float_title = (!docked).then(|| {
         let name = session
             .ui_panel
@@ -937,6 +1289,7 @@ fn show_core(
     let before = panel.doc_text();
     let mut changed = false;
     let mut save_requested = false;
+    let mut save_as_requested = false;
     let mut captured: Option<(String, egui::Rect)> = None;
     let mut tab_req: Option<TabReq> = None;
 
@@ -947,6 +1300,7 @@ fn show_core(
                 panel,
                 &mut changed,
                 &mut save_requested,
+                &mut save_as_requested,
                 &tabs,
                 &tabs_dirty,
                 &mut tab_req,
@@ -968,6 +1322,7 @@ fn show_core(
                     panel,
                     &mut changed,
                     &mut save_requested,
+                    &mut save_as_requested,
                     &tabs,
                     &tabs_dirty,
                     &mut tab_req,
@@ -981,7 +1336,12 @@ fn show_core(
         if out.pin_dock_clicked {
             session.ui_editor_docked = true;
         }
-        session.ui_editor_open = open;
+        if !open && session.any_ui_dirty() {
+            session.ui_close_pending = Some(crate::editor::UiCloseAction::Editor);
+            session.ui_editor_open = true;
+        } else {
+            session.ui_editor_open = open;
+        }
         out.shown
     };
 
@@ -990,20 +1350,66 @@ fn show_core(
     // behavior_panel).
     let mut toast: Option<(crate::toast::Kind, String)> = None;
     if save_requested {
-        match session.ui_panel.save(world) {
+        match session.save_active_ui(world) {
             Ok(saved_rel) => {
                 log::info!("интерфейс сохранён: {saved_rel}");
                 session.ui_editing = Some(saved_rel.clone());
                 // Документ совпал с диском — индикатор ● гаснет.
                 session.ui_panel.dirty = false;
+                session.ui_panel.issues_dirty = true;
+                session.ui_panel.refresh_issues();
+                let errors = session
+                    .ui_panel
+                    .issues
+                    .iter()
+                    .filter(|issue| issue.severity == graphon_ui::UiIssueSeverity::Error)
+                    .count();
+                toast = Some((
+                    if errors == 0 {
+                        crate::toast::Kind::Success
+                    } else {
+                        crate::toast::Kind::Warn
+                    },
+                    if errors == 0 {
+                        format!("Интерфейс сохранён: {saved_rel}")
+                    } else {
+                        format!("Интерфейс сохранён: {saved_rel}; проблем: {errors}")
+                    },
+                ));
+            }
+            Err(e) => {
+                log::warn!("сохранение интерфейса: {e}");
+                toast = Some((
+                    crate::toast::Kind::Error,
+                    format!("Сохранение не удалось: {e}"),
+                ));
+            }
+        }
+    } else if save_as_requested {
+        let previous = session.ui_panel.loaded.clone().unwrap_or_default();
+        match session.ui_panel.save_as(world) {
+            Ok(Some(saved_rel)) => {
+                session.remap_ui_document_rel(&previous, &saved_rel);
+                for tab in &mut session.ui_tabs {
+                    if *tab == previous {
+                        *tab = saved_rel.clone();
+                    }
+                }
+                session.ui_editing = Some(saved_rel.clone());
+                if !session.ui_tabs.iter().any(|tab| tab == &saved_rel) {
+                    session.ui_tabs.push(saved_rel.clone());
+                }
                 toast = Some((
                     crate::toast::Kind::Success,
                     format!("Интерфейс сохранён: {saved_rel}"),
                 ));
             }
+            Ok(None) => {}
             Err(e) => {
-                log::warn!("сохранение интерфейса: {e}");
-                toast = Some((crate::toast::Kind::Error, format!("Сохранение не удалось: {e}")));
+                toast = Some((
+                    crate::toast::Kind::Error,
+                    format!("Сохранение не удалось: {e}"),
+                ));
             }
         }
     }
@@ -1020,12 +1426,13 @@ fn show_core(
         let after = panel.doc_text();
         if before != after {
             let rel = panel.loaded.clone().unwrap_or_default();
+            let group = panel.edit_group;
             // panel больше не трогаем до конца блока — push берёт session.
-            session.push_ui_document(rel, before, after);
-            // Правка ушла в undo-историю — документ отличается от диска
-            // (индикатор ● на вкладке; закрытие грязной вкладки держит
-            // её стейт в стэше до конца сессии).
-            session.ui_panel.dirty = true;
+            session.push_ui_document(rel, before, after, group);
+            // Правка ушла в undo-историю; сравнение с saved-baseline также
+            // корректно обрабатывает серию правок обратно к сохранённому YAML.
+            session.ui_panel.issues_dirty = true;
+            session.ui_panel.refresh_dirty();
         }
     }
     if let Some((t, r)) = captured {
@@ -1037,22 +1444,15 @@ fn show_core(
         match req {
             TabReq::Switch(rel) => session.ui_editing = Some(rel),
             TabReq::Close(rel) => {
-                session.ui_tabs.retain(|t| t != &rel);
-                // Чистую вкладку закрыли окончательно — стейт не нужен.
-                // Грязную держим в стэше до конца сессии (переоткрытие
-                // вернёт несохранённые правки).
-                if session
-                    .ui_stash
-                    .get(&rel)
-                    .map_or(true, |s| !s.dirty)
-                {
-                    session.ui_stash.remove(&rel);
-                }
-                if session.ui_editing.as_deref() == Some(rel.as_str()) {
-                    session.ui_editing = session.ui_tabs.last().cloned();
-                    if session.ui_editing.is_none() {
-                        session.ui_editor_open = false;
-                    }
+                let dirty = if session.ui_panel.loaded.as_deref() == Some(rel.as_str()) {
+                    session.ui_panel.dirty
+                } else {
+                    session.ui_stash.get(&rel).is_some_and(|state| state.dirty)
+                };
+                if dirty {
+                    session.ui_close_pending = Some(crate::editor::UiCloseAction::Tab(rel));
+                } else {
+                    session.close_ui_tab_now(&rel);
                 }
             }
             TabReq::Move(rel, right) => {
@@ -1079,6 +1479,7 @@ fn body_ui(
     panel: &mut PanelState,
     changed: &mut bool,
     save: &mut bool,
+    save_as: &mut bool,
     tabs: &[String],
     tabs_dirty: &[bool],
     tab_req: &mut Option<TabReq>,
@@ -1126,10 +1527,7 @@ fn body_ui(
             .unwrap_or("<новый документ>");
         ui.label(name);
         if ui
-            .add_enabled(
-                !panel.preview && panel.anim_snapshot.is_none(),
-                egui::Button::new("Сохранить"),
-            )
+            .add_enabled(!panel.preview, egui::Button::new("Сохранить"))
             .clicked()
         {
             *save = true;
@@ -1147,11 +1545,17 @@ fn body_ui(
         // Превью разрешения (волна 2): раскладка/бейк под выбранный
         // root-size; смена — пересчёт вписывания (zoom=0 → refit).
         egui::ComboBox::from_id_salt("ui_res_preview")
-            .selected_text(format!("{:.0}×{:.0}", panel.resolution[0], panel.resolution[1]))
+            .selected_text(format!(
+                "{:.0}×{:.0}",
+                panel.resolution[0], panel.resolution[1]
+            ))
             .show_ui(ui, |ui| {
                 for r in RESOLUTION_PRESETS {
                     let label = format!("{:.0}×{:.0}", r[0], r[1]);
-                    if ui.selectable_value(&mut panel.resolution, r, label).changed() {
+                    if ui
+                        .selectable_value(&mut panel.resolution, r, label)
+                        .changed()
+                    {
                         panel.zoom = 0.0; // refit под новый размер
                         if let Some(rt) = panel.runtime.as_mut() {
                             rt.set_viewport(panel.resolution);
@@ -1168,7 +1572,11 @@ fn body_ui(
         if snap_on {
             let mut step = panel.snap_step;
             if ui
-                .add(egui::DragValue::new(&mut step).speed(1.0).range(2.0..=128.0))
+                .add(
+                    egui::DragValue::new(&mut step)
+                        .speed(1.0)
+                        .range(2.0..=128.0),
+                )
                 .changed()
             {
                 panel.snap_step = step.max(2.0);
@@ -1185,6 +1593,28 @@ fn body_ui(
             panel.timeline = timeline;
         }
     });
+    if let Some(error) = panel.load_error.clone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.small_button("Скрыть").clicked() {
+                panel.load_error = None;
+            }
+        });
+    }
+    if panel.external_conflict {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Файл изменён снаружи. Локальные правки не перезаписаны.",
+            );
+            if ui.button("Перечитать").clicked() {
+                panel.reload_external();
+            }
+            if ui.button("Оставить мои").clicked() {
+                panel.keep_local_changes();
+            }
+        });
+    }
     ui.separator();
     // Палитра — вертикальная панель слева: высоту дока/окна и правую
     // колонку не трогаем (стражи хвоста колонки держат компоновку),
@@ -1194,8 +1624,9 @@ fn body_ui(
         *changed |= palette_ui(ui, panel);
     }
 
-    // Таймлайн анимаций — bottom-панель окна (2v волна 3).
-    if panel.timeline {
+    // Таймлайн — авторский редактор, в интерактивном Preview полностью скрыт,
+    // чтобы ни один контрол не менял authoring document в обход dirty/undo.
+    if panel.timeline && !panel.preview {
         *changed |= timeline_ui(ui, panel);
     }
 
@@ -1211,16 +1642,23 @@ fn body_ui(
             egui::ScrollArea::vertical()
                 .id_salt("ui_panel_side_scroll")
                 .show(ui, |ui| {
-                    side_changed |= tree_ui(ui, panel);
-                    ui.separator();
-                    side_changed |= inspector_ui(ui, panel);
-                    ui.separator();
-                    anims_ui(ui, panel);
-                    preview_events_ui(ui, panel);
-                    ui.separator();
-                    side_changed |= fragment_params_ui(ui, panel);
-                    ui.separator();
-                    side_changed |= align_ui(ui, panel);
+                    if panel.preview {
+                        anims_ui(ui, panel);
+                        preview_events_ui(ui, panel);
+                    } else {
+                        side_changed |= tree_ui(ui, panel);
+                        ui.separator();
+                        side_changed |= inspector_ui(ui, panel);
+                        ui.separator();
+                        issues_ui(ui, panel);
+                        ui.separator();
+                        anims_ui(ui, panel);
+                        preview_events_ui(ui, panel);
+                        ui.separator();
+                        side_changed |= fragment_params_ui(ui, panel);
+                        ui.separator();
+                        side_changed |= align_ui(ui, panel);
+                    }
                 });
         });
     // Превью — read-only: правки из панелей (дерево/инспектор/параметры)
@@ -1233,6 +1671,26 @@ fn body_ui(
 
     // Канвас — остаток.
     canvas_ui(ui, panel, changed);
+    if !panel.preview && !ui.ctx().egui_wants_keyboard_input() {
+        let (ctrl, shift, s) = ui.input(|i| {
+            (
+                i.modifiers.ctrl,
+                i.modifiers.shift,
+                i.key_pressed(egui::Key::S),
+            )
+        });
+        // Ctrl+S обрабатывает App::run_editor_action (одна запись).
+        // Здесь только отдельное «Сохранить как».
+        if ctrl && shift && s {
+            *save_as = true;
+        }
+    }
+    panel.flush_resource_changes();
+    panel.edit_group = if *changed {
+        panel.continuous_edit_group(ui.ctx())
+    } else {
+        0
+    };
 }
 
 /// Каталог шаблонов пользователя (2v волна 4): assets/ui_templates/.
@@ -1249,9 +1707,7 @@ fn load_templates(panel: &mut PanelState) {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "yaml") {
                 if let Ok(text) = std::fs::read_to_string(&p) {
-                    if let Ok(els) =
-                        serde_yaml_ng::from_str::<Vec<graphon_ui::UiElement>>(&text)
-                    {
+                    if let Ok(els) = serde_yaml_ng::from_str::<Vec<graphon_ui::UiElement>>(&text) {
                         let name = p
                             .file_stem()
                             .and_then(|s| s.to_str())
@@ -1283,14 +1739,18 @@ fn save_template(panel: &mut PanelState, elem: &str) {
     // Имя файла — база имени («panel_2» → «panel»), небуквы → '_'.
     let base = elem
         .rfind('_')
-        .filter(|&p| {
-            !elem[p + 1..].is_empty() && elem[p + 1..].chars().all(|c| c.is_ascii_digit())
-        })
+        .filter(|&p| !elem[p + 1..].is_empty() && elem[p + 1..].chars().all(|c| c.is_ascii_digit()))
         .map(|p| &elem[..p])
         .unwrap_or(elem);
     let safe: String = base
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let path = dir.join(format!("{safe}.yaml"));
     match serde_yaml_ng::to_string(&sub) {
@@ -1332,9 +1792,8 @@ fn load_themes(panel: &mut PanelState) {
     panel.themes.clear();
     let path = theme_file();
     if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Ok(map) = serde_yaml_ng::from_str::<
-            std::collections::BTreeMap<String, [f32; 4]>,
-        >(&text)
+        if let Ok(map) =
+            serde_yaml_ng::from_str::<std::collections::BTreeMap<String, [f32; 4]>>(&text)
         {
             panel.themes = map.into_iter().collect();
         }
@@ -1358,7 +1817,11 @@ fn ui_color_edit(ui: &mut egui::Ui, themes: &[(String, [f32; 4])], c: &mut [f32;
                     (col[2].clamp(0.0, 1.0) * 255.0) as u8,
                 );
                 if ui
-                    .add(egui::Button::new("  ").fill(col32).min_size(egui::vec2(18.0, 14.0)))
+                    .add(
+                        egui::Button::new("  ")
+                            .fill(col32)
+                            .min_size(egui::vec2(18.0, 14.0)),
+                    )
                     .on_hover_text(name.clone())
                     .clicked()
                 {
@@ -1381,96 +1844,104 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     egui::Panel::left("ui_palette_bar")
         .frame(egui::Frame::NONE)
         .resizable(false)
-        .exact_size(96.0)
+        .exact_size(110.0)
         .show(ui, |ui| {
-            ui.separator();
-            ui.weak("Виджеты");
-            ui.add_space(2.0);
-            for tpl in KindTemplate::ALL {
-                let resp = ui.dnd_drag_source(
-                    egui::Id::new(("ui_palette_item", tpl)),
-                    tpl,
-                    |ui| ui.small_button(tpl.label()),
-                );
-                if resp.inner.clicked() {
-                    clicked = Some(tpl);
-                }
-            }
-            // Шаблоны пользователя: вставка из кеша (сохранение — ПКМ
-            // по элементу дерева «Сохранить как шаблон»).
-            ui.separator();
-            ui.weak("Шаблоны");
-            if !panel.templates_loaded {
-                load_templates(panel);
-            }
-            for (i, (name, _)) in panel.templates.iter().enumerate() {
-                if ui.small_button(name).clicked() {
-                    insert_template = Some(i);
-                }
-            }
-            if ui
-                .small_button("⟳")
-                .on_hover_text("Обновить список шаблонов")
-                .clicked()
-            {
-                panel.templates_loaded = false;
-            }
-            // Стили проекта: редактирование assets/ui_theme.yaml — те же
-            // цвета, что сэмплами под пикерами инспектора (правая колонка
-            // не трогаем — высоту дока едим только мы).
-            ui.separator();
-            ui.weak("Стили");
-            if !panel.themes_loaded {
-                load_themes(panel);
-            }
-            let mut theme_dirty = false;
-            let mut kill_theme = None;
-            for (i, (name, col)) in panel.themes.clone().iter().enumerate() {
-                let mut n = name.clone();
-                let mut c = *col;
-                ui.horizontal(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("ui_palette_scroll")
+                .show(ui, |ui| {
+                    ui.separator();
+                    ui.weak("Виджеты");
+                    ui.add_space(2.0);
+                    for tpl in KindTemplate::ALL {
+                        let resp = ui.dnd_drag_source(
+                            egui::Id::new(("ui_palette_item", tpl)),
+                            tpl,
+                            |ui| ui.small_button(tpl.label()),
+                        );
+                        if resp.inner.clicked() {
+                            clicked = Some(tpl);
+                        }
+                    }
+                    // Шаблоны пользователя: вставка из кеша (сохранение — ПКМ
+                    // по элементу дерева «Сохранить как шаблон»).
+                    ui.separator();
+                    ui.weak("Шаблоны");
+                    if !panel.templates_loaded {
+                        load_templates(panel);
+                    }
+                    for (i, (name, _)) in panel.templates.iter().enumerate() {
+                        if ui.small_button(name).clicked() {
+                            insert_template = Some(i);
+                        }
+                    }
                     if ui
-                        .add(egui::TextEdit::singleline(&mut n).desired_width(56.0))
-                        .changed()
+                        .small_button("⟳")
+                        .on_hover_text("Обновить список шаблонов")
+                        .clicked()
                     {
-                        panel.themes[i].0 = n;
+                        panel.templates_loaded = false;
+                    }
+                    // Стили проекта: редактирование assets/ui_theme.yaml — те же
+                    // цвета, что сэмплами под пикерами инспектора (правая колонка
+                    // не трогаем — высоту дока едим только мы).
+                    ui.separator();
+                    ui.weak("Стили");
+                    if !panel.themes_loaded {
+                        load_themes(panel);
+                    }
+                    let mut theme_dirty = false;
+                    let mut kill_theme = None;
+                    for (i, (name, col)) in panel.themes.clone().iter().enumerate() {
+                        let mut n = name.clone();
+                        let mut c = *col;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut n).desired_width(56.0))
+                                .changed()
+                            {
+                                panel.themes[i].0 = n;
+                                theme_dirty = true;
+                            }
+                            if crate::sg_blackboard::color_edit_linear(ui, &mut c) {
+                                panel.themes[i].1 = c;
+                                theme_dirty = true;
+                            }
+                            if ui.small_button("✕").clicked() {
+                                kill_theme = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = kill_theme {
+                        panel.themes.remove(i);
                         theme_dirty = true;
                     }
-                    if crate::sg_blackboard::color_edit_linear(ui, &mut c) {
-                        panel.themes[i].1 = c;
+                    if ui.small_button("＋ стиль").clicked() {
+                        let mut n = 1;
+                        loop {
+                            let name = if n == 1 {
+                                "accent".into()
+                            } else {
+                                format!("accent_{n}")
+                            };
+                            if !panel.themes.iter().any(|(t, _)| t == &name) {
+                                panel.themes.push((name, [0.8, 0.5, 0.1, 1.0]));
+                                break;
+                            }
+                            n += 1;
+                        }
                         theme_dirty = true;
                     }
-                    if ui.small_button("✕").clicked() {
-                        kill_theme = Some(i);
+                    if theme_dirty {
+                        // Сразу на диск (файл — точка общего доступа с миром).
+                        let map: std::collections::BTreeMap<String, [f32; 4]> =
+                            panel.themes.iter().cloned().collect();
+                        if let Ok(text) = serde_yaml_ng::to_string(&map) {
+                            if let Err(e) = std::fs::write(theme_file(), text) {
+                                log::warn!("ui_theme.yaml: {e}");
+                            }
+                        }
                     }
                 });
-            }
-            if let Some(i) = kill_theme {
-                panel.themes.remove(i);
-                theme_dirty = true;
-            }
-            if ui.small_button("＋ стиль").clicked() {
-                let mut n = 1;
-                loop {
-                    let name = if n == 1 { "accent".into() } else { format!("accent_{n}") };
-                    if !panel.themes.iter().any(|(t, _)| t == &name) {
-                        panel.themes.push((name, [0.8, 0.5, 0.1, 1.0]));
-                        break;
-                    }
-                    n += 1;
-                }
-                theme_dirty = true;
-            }
-            if theme_dirty {
-                // Сразу на диск (файл — точка общего доступа с миром).
-                let map: std::collections::BTreeMap<String, [f32; 4]> =
-                    panel.themes.iter().cloned().collect();
-                if let Ok(text) = serde_yaml_ng::to_string(&map) {
-                    if let Err(e) = std::fs::write(theme_file(), text) {
-                        log::warn!("ui_theme.yaml: {e}");
-                    }
-                }
-            }
         });
     if let Some(tpl) = clicked {
         // Центр видимой области канваса в дизайн-координатах (пока
@@ -1485,7 +1956,10 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                     (c.y - panel.origin.y) / panel.zoom,
                 )
             })
-            .unwrap_or(egui::pos2(panel.resolution[0] * 0.5, panel.resolution[1] * 0.5));
+            .unwrap_or(egui::pos2(
+                panel.resolution[0] * 0.5,
+                panel.resolution[1] * 0.5,
+            ));
         add_element(panel, None, tpl, Some([center.x, center.y]));
         return true;
     }
@@ -1517,27 +1991,175 @@ fn ui_value_to_anim(v: graphon_ui::UiValue) -> Option<graphon_ui::AnimValue> {
     }
 }
 
-/// Кандидаты треков для выделенного элемента: transform offsets + поля
-/// компонентов с f32/цветом (булево/строки AnimValue не поддерживает).
+/// Кандидаты треков для выделенного элемента: все F32/Color-пути,
+/// уже поддерживаемые runtime. Строки/bool AnimValue не поддерживает.
 fn track_candidates(rt: &graphon_ui::UiRuntime, elem: &str) -> Vec<(&'static str, String)> {
-    let mut out: Vec<(&'static str, String)> = ["Лево", "Верх", "Право", "Низ"]
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (*l, format!("{elem}.transform.offsets.{i}")))
-        .collect();
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    for (field, label) in [
+        ("offsets.0", "Лево"),
+        ("offsets.1", "Верх"),
+        ("offsets.2", "Право"),
+        ("offsets.3", "Низ"),
+        ("anchor_min.0", "Якорь min X"),
+        ("anchor_min.1", "Якорь min Y"),
+        ("anchor_max.0", "Якорь max X"),
+        ("anchor_max.1", "Якорь max Y"),
+    ] {
+        out.push((label, format!("{elem}.transform.{field}")));
+    }
     let Some(idx) = rt.doc().find(elem) else {
         return out;
     };
     for c in &rt.doc().elements[idx].components {
-        let add = match c {
-            graphon_ui::Component::Panel(_) => Some(("Цвет панели", "panel.color")),
-            graphon_ui::Component::Text(_) => Some(("Цвет текста", "text.color")),
-            graphon_ui::Component::ProgressBar(_) => Some(("Значение", "progress_bar.value")),
-            graphon_ui::Component::Slider(_) => Some(("Значение", "slider.value")),
-            _ => None,
+        let (comp, fields): (&str, &[(&str, &str)]) = match c {
+            graphon_ui::Component::Panel(_) => (
+                "panel",
+                &[
+                    ("color", "Цвет панели"),
+                    ("corner_radius", "Скругление панели"),
+                ],
+            ),
+            graphon_ui::Component::Text(_) => (
+                "text",
+                &[
+                    ("size", "Кегль текста"),
+                    ("color", "Цвет текста"),
+                    ("letter_spacing", "Трекинг"),
+                    ("glow", "Свечение"),
+                ],
+            ),
+            graphon_ui::Component::Button(_) => (
+                "button",
+                &[
+                    ("size", "Кегль кнопки"),
+                    ("normal", "Цвет кнопки"),
+                    ("hover", "Цвет наведения"),
+                    ("pressed", "Цвет нажатия"),
+                    ("text_color", "Цвет подписи"),
+                    ("corner_radius", "Скругление кнопки"),
+                ],
+            ),
+            graphon_ui::Component::CheckBox(_) => (
+                "checkbox",
+                &[
+                    ("size", "Кегль флажка"),
+                    ("box_size", "Размер бокса"),
+                    ("normal", "Цвет флажка"),
+                    ("hover", "Цвет наведения"),
+                    ("check", "Цвет галки"),
+                    ("text_color", "Цвет подписи"),
+                ],
+            ),
+            graphon_ui::Component::ProgressBar(_) => (
+                "progress_bar",
+                &[
+                    ("value", "Значение прогресса"),
+                    ("fill", "Заполнение"),
+                    ("back", "Фон прогресса"),
+                ],
+            ),
+            graphon_ui::Component::Slider(_) => (
+                "slider",
+                &[
+                    ("value", "Значение слайдера"),
+                    ("min", "Минимум"),
+                    ("max", "Максимум"),
+                    ("step", "Шаг слайдера"),
+                    ("track_height", "Высота трека"),
+                    ("handle_size", "Размер ручки"),
+                    ("fill", "Заполнение слайдера"),
+                    ("back", "Фон слайдера"),
+                    ("handle", "Цвет ручки"),
+                ],
+            ),
+            graphon_ui::Component::ScrollView(_) => (
+                "scroll_view",
+                &[
+                    ("scroll_x", "Скролл X"),
+                    ("scroll_y", "Скролл Y"),
+                    ("wheel_step", "Шаг колеса"),
+                    ("bar_width", "Ширина полосы"),
+                    ("bar_track", "Трек полосы"),
+                    ("bar_handle", "Ручка полосы"),
+                ],
+            ),
+            graphon_ui::Component::RadioButton(_) => (
+                "radio_button",
+                &[
+                    ("size", "Кегль варианта"),
+                    ("box_size", "Размер точки"),
+                    ("normal", "Цвет варианта"),
+                    ("hover", "Цвет наведения"),
+                    ("check", "Цвет точки"),
+                    ("text_color", "Цвет подписи"),
+                ],
+            ),
+            graphon_ui::Component::Tabs(_) => (
+                "tabs",
+                &[
+                    ("active", "Активная вкладка"),
+                    ("header_height", "Высота полосы вкладок"),
+                    ("size", "Кегль вкладок"),
+                    ("normal", "Цвет вкладки"),
+                    ("hover", "Цвет наведения вкладки"),
+                    ("active_color", "Цвет активной вкладки"),
+                    ("text_color", "Цвет текста вкладок"),
+                ],
+            ),
+            graphon_ui::Component::TextInput(_) => (
+                "text_input",
+                &[
+                    ("size", "Кегль ввода"),
+                    ("normal", "Цвет поля"),
+                    ("hover", "Цвет наведения поля"),
+                    ("active", "Цвет активного поля"),
+                    ("text_color", "Цвет ввода"),
+                    ("placeholder_color", "Цвет плейсхолдера"),
+                    ("caret_color", "Цвет каретки"),
+                ],
+            ),
+            graphon_ui::Component::Dropdown(_) => (
+                "dropdown",
+                &[
+                    ("selected", "Выбранный пункт"),
+                    ("row_height", "Высота строки"),
+                    ("size", "Кегль списка"),
+                    ("normal", "Цвет списка"),
+                    ("hover", "Цвет наведения списка"),
+                    ("active", "Цвет выбранного"),
+                    ("text_color", "Цвет текста списка"),
+                ],
+            ),
+            graphon_ui::Component::Image(_) => ("image", &[("color", "Тинт изображения")]),
+            graphon_ui::Component::NineSlice(_) => ("nine_slice", &[("color", "Тинт NineSlice")]),
+            graphon_ui::Component::Tooltip(_) => (
+                "tooltip",
+                &[
+                    ("delay_ms", "Задержка подсказки"),
+                    ("size", "Кегль подсказки"),
+                    ("bg", "Фон подсказки"),
+                    ("text_color", "Текст подсказки"),
+                    ("corner_radius", "Скругление подсказки"),
+                ],
+            ),
+            graphon_ui::Component::ScrollBar(_) => (
+                "scroll_bar",
+                &[
+                    ("value", "Значение полосы"),
+                    ("thickness", "Толщина полосы"),
+                    ("wheel_step", "Шаг колеса полосы"),
+                    ("track", "Цвет трека полосы"),
+                    ("handle", "Цвет ручки полосы"),
+                ],
+            ),
+            graphon_ui::Component::RichText(_) => ("rich_text", &[("size", "Кегль RichText")]),
+            graphon_ui::Component::Canvas(_)
+            | graphon_ui::Component::LayoutBox(_)
+            | graphon_ui::Component::ClipRect(_)
+            | graphon_ui::Component::Fragment(_) => continue,
         };
-        if let Some((label, suffix)) = add {
-            out.push((label, format!("{elem}.{suffix}")));
+        for (field, label) in fields {
+            out.push((label, format!("{elem}.{comp}.{field}")));
         }
     }
     out
@@ -1547,14 +2169,14 @@ fn track_candidates(rt: &graphon_ui::UiRuntime, elem: &str) -> Vec<(&'static str
 /// Рулер + дорожки ключей + дорожка событий; ▶/■ с курсора, ◆ запись
 /// текущих значений в ключи, ＋ трек/событие/анимация. Правки структуры
 /// (добавление/удаление/перемещение) — через changed → undo-снапшоты;
-/// скраббинг/▶ — рантайм-мутации, откатываются anim_snapshot (■).
+/// скраббинг/▶ — только transient preview_runtime; ■ удаляет его,
+/// авторские ключи и структурные правки не откатываются.
 fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     let mut changed = false;
     // Короткий заём рантайма: имена анимаций и данные выбранной.
     let (anim_names, selected, has_doc) = match panel.runtime.as_ref() {
         Some(rt) => {
-            let names: Vec<String> =
-                rt.doc().animations.iter().map(|a| a.name.clone()).collect();
+            let names: Vec<String> = rt.doc().animations.iter().map(|a| a.name.clone()).collect();
             let sel = panel
                 .tl_anim
                 .clone()
@@ -1582,6 +2204,8 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     // ── Тулбар ──
     let mut add_anim_clicked = false;
     let mut add_event_clicked = false;
+    let mut duplicate_anim_clicked = false;
+    let mut delete_anim_clicked = false;
     ui.horizontal(|ui| {
         ui.weak("Таймлайн");
         egui::ComboBox::from_id_salt("ui_tl_anim")
@@ -1592,18 +2216,40 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                     ui.selectable_value(&mut panel.tl_anim, Some(n.clone()), n);
                 }
             });
+        ui.menu_button("Анимация", |ui| {
+            if ui.button("Переименовать").clicked() {
+                panel.tl_rename = Some(sel.clone());
+                ui.close();
+            }
+            if ui.button("Дублировать").clicked() {
+                duplicate_anim_clicked = true;
+                ui.close();
+            }
+            if ui.button("Удалить").clicked() {
+                delete_anim_clicked = true;
+                ui.close();
+            }
+        });
         // ▶/■ с курсора: снапшот ДО первой мутации, откат на ■.
-        if ui.small_button("▶").on_hover_text("Играть с курсора").clicked() {
+        if ui
+            .small_button("▶")
+            .on_hover_text("Играть с курсора")
+            .clicked()
+        {
             let t = panel.tl_time;
-            panel.anim_ensure_snapshot();
-            if let Some(rt) = panel.runtime.as_mut() {
+            panel.anim_ensure_preview();
+            if let Some(rt) = panel.view_runtime_mut() {
                 if rt.seek_anim(&sel, t).is_ok() && !panel.playing_anims.contains(&sel) {
                     panel.playing_anims.push(sel.clone());
                 }
             }
         }
-        if ui.small_button("■").on_hover_text("Стоп и откат сэмплов").clicked() {
-            if let Some(rt) = panel.runtime.as_mut() {
+        if ui
+            .small_button("■")
+            .on_hover_text("Стоп и завершение transient Preview")
+            .clicked()
+        {
+            if let Some(rt) = panel.view_runtime_mut() {
                 rt.stop_anim(&sel);
             }
             panel.playing_anims.retain(|n| n != &sel);
@@ -1618,7 +2264,12 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         }
         let mut t = panel.tl_time;
         if ui
-            .add(egui::DragValue::new(&mut t).speed(0.01).range(0.0..=f64::MAX as f32).prefix("t "))
+            .add(
+                egui::DragValue::new(&mut t)
+                    .speed(0.01)
+                    .range(0.0..=f64::MAX as f32)
+                    .prefix("t "),
+            )
             .changed()
         {
             panel.tl_time = t.max(0.0);
@@ -1635,7 +2286,12 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         }
         let mut dur2 = dur;
         if ui
-            .add(egui::DragValue::new(&mut dur2).speed(0.05).range(0.05..=60.0).prefix("длит "))
+            .add(
+                egui::DragValue::new(&mut dur2)
+                    .speed(0.05)
+                    .range(0.05..=60.0)
+                    .prefix("длит "),
+            )
             .changed()
         {
             if let Some(rt) = panel.runtime.as_mut() {
@@ -1646,9 +2302,9 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             }
         }
         let mut mode2 = mode;
-        egui::ComboBox::from_id_salt("ui_tl_mode").selected_text(tl_mode_label(mode)).show_ui(
-            ui,
-            |ui| {
+        egui::ComboBox::from_id_salt("ui_tl_mode")
+            .selected_text(tl_mode_label(mode))
+            .show_ui(ui, |ui| {
                 for m in [
                     graphon_ui::AnimPlayMode::Once,
                     graphon_ui::AnimPlayMode::Loop,
@@ -1656,8 +2312,7 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                 ] {
                     ui.selectable_value(&mut mode2, m, tl_mode_label(m));
                 }
-            },
-        );
+            });
         if mode2 != mode {
             if let Some(rt) = panel.runtime.as_mut() {
                 if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == sel) {
@@ -1717,6 +2372,62 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         add_event_clicked = ui.small_button("＋ событие").clicked();
         add_anim_clicked = ui.small_button("＋ анимация").clicked();
     });
+    if let Some(mut draft) = panel.tl_rename.clone() {
+        ui.horizontal(|ui| {
+            ui.label("Имя анимации");
+            ui.add(egui::TextEdit::singleline(&mut draft).desired_width(160.0));
+            if ui.button("Применить").clicked() {
+                let name = draft.trim();
+                let unique = panel.runtime.as_ref().is_some_and(|rt| {
+                    !name.is_empty()
+                        && !rt
+                            .doc()
+                            .animations
+                            .iter()
+                            .any(|a| a.name == name && a.name != sel)
+                });
+                if unique {
+                    if let Some(a) = panel
+                        .runtime
+                        .as_mut()
+                        .and_then(|rt| rt.doc_mut().animations.iter_mut().find(|a| a.name == sel))
+                    {
+                        a.name = name.to_string();
+                        panel.tl_anim = Some(name.to_string());
+                        panel.tl_rename = None;
+                        changed = true;
+                    }
+                }
+            }
+            if ui.button("Отмена").clicked() {
+                panel.tl_rename = None;
+            } else if panel.tl_rename.is_some() {
+                panel.tl_rename = Some(draft);
+            }
+        });
+    }
+    if duplicate_anim_clicked {
+        if let Some(rt) = panel.runtime.as_mut() {
+            if let Some(mut copy) = rt.doc().animations.iter().find(|a| a.name == sel).cloned() {
+                copy.name = unique_anim_name(rt, &format!("{sel}_copy"));
+                panel.tl_anim = Some(copy.name.clone());
+                rt.doc_mut().animations.push(copy);
+                changed = true;
+            }
+        }
+    }
+    if delete_anim_clicked {
+        if let Some(rt) = panel.runtime.as_mut() {
+            let before = rt.doc().animations.len();
+            rt.doc_mut().animations.retain(|a| a.name != sel);
+            if rt.doc().animations.len() != before {
+                panel.playing_anims.retain(|n| n != &sel);
+                panel.tl_anim = rt.doc().animations.first().map(|a| a.name.clone());
+                panel.anim_restore();
+                changed = true;
+            }
+        }
+    }
     if add_anim_clicked {
         add_anim(panel);
         changed = true;
@@ -1727,7 +2438,11 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == sel) {
                 let mut n = 1;
                 loop {
-                    let name = if n == 1 { "event".into() } else { format!("event_{n}") };
+                    let name = if n == 1 {
+                        "event".into()
+                    } else {
+                        format!("event_{n}")
+                    };
                     if !a.events.iter().any(|e| e.name == name) {
                         a.events.push(graphon_ui::AnimKeyEvent { t, name });
                         changed = true;
@@ -1741,8 +2456,9 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     // Играющая анимация двигает курсор (скраббер живой).
     if panel.playing_anims.contains(&sel) {
         if let Some(t) = panel
-            .runtime
+            .preview_runtime
             .as_ref()
+            .or(panel.runtime.as_ref())
             .and_then(|rt| rt.anim_time(&sel))
         {
             panel.tl_time = t;
@@ -1750,7 +2466,7 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     }
 
     // ── Рулер + дорожки ──
-    let (duration, n_tracks, n_events) = {
+    let (duration, n_tracks) = {
         let Some(rt) = panel.runtime.as_ref() else {
             return changed;
         };
@@ -1758,14 +2474,15 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             .animations
             .iter()
             .find(|a| a.name == sel)
-            .map(|a| (a.duration, a.tracks.len(), a.events.len()))
-            .unwrap_or((1.0, 0, 0))
+            .map(|a| (a.duration, a.tracks.len()))
+            .unwrap_or((1.0, 0))
     };
     let dur_total = (duration * 1.15).max(1.0);
     let lane_w = ((ui.available_width() - TL_LABEL_W).max(120.0) / dur_total * dur_total).max(60.0);
     let px_per_sec = lane_w / dur_total;
-    egui::ScrollArea::horizontal()
+    egui::ScrollArea::both()
         .id_salt("ui_tl_scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(TL_LABEL_W + lane_w);
             // Рулер.
@@ -1823,12 +2540,29 @@ fn timeline_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
 
             // Дорожки ключей.
             for ti in 0..n_tracks {
-                tl_track_row(ui, panel, &sel, ti, lane0, lane_w, px_per_sec, duration, &mut changed);
+                tl_track_row(
+                    ui,
+                    panel,
+                    &sel,
+                    ti,
+                    lane0,
+                    lane_w,
+                    px_per_sec,
+                    duration,
+                    &mut changed,
+                );
             }
             // Дорожка событий.
-            if n_events > 0 || true {
-                tl_events_row(ui, panel, &sel, lane0, lane_w, px_per_sec, duration, &mut changed);
-            }
+            tl_events_row(
+                ui,
+                panel,
+                &sel,
+                lane0,
+                lane_w,
+                px_per_sec,
+                duration,
+                &mut changed,
+            );
         });
 
     // Редактор значения ключа (dblclick по ключу).
@@ -1864,7 +2598,11 @@ fn add_anim(panel: &mut PanelState) {
     };
     let mut n = 1;
     loop {
-        let name = if n == 1 { "anim".into() } else { format!("anim_{n}") };
+        let name = if n == 1 {
+            "anim".into()
+        } else {
+            format!("anim_{n}")
+        };
         if !rt.doc().animations.iter().any(|a| a.name == name) {
             rt.doc_mut().animations.push(graphon_ui::UiAnim {
                 name: name.clone(),
@@ -1881,10 +2619,25 @@ fn add_anim(panel: &mut PanelState) {
     }
 }
 
-/// Скраббинг: снапшот до первой мутации + seek без событий оси.
+fn unique_anim_name(rt: &graphon_ui::UiRuntime, base: &str) -> String {
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}_{n}")
+        };
+        if !rt.doc().animations.iter().any(|a| a.name == name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+/// Скраббинг: transient runtime до первой мутации + seek без событий оси.
 fn tl_seek(panel: &mut PanelState, anim: &str, t: f32) {
-    panel.anim_ensure_snapshot();
-    if let Some(rt) = panel.runtime.as_mut() {
+    panel.anim_ensure_preview();
+    if let Some(rt) = panel.view_runtime_mut() {
         if let Err(e) = rt.seek_anim(anim, t) {
             log::warn!("таймлайн: {e}");
         }
@@ -1894,28 +2647,44 @@ fn tl_seek(panel: &mut PanelState, anim: &str, t: f32) {
 /// ◆: записать текущие значения свойств треков ключами в позицию курсора
 /// (ключ в пределах TL_SNAP заменяется).
 fn tl_record_keys(panel: &mut PanelState, anim: &str) -> bool {
-    let Some(rt) = panel.runtime.as_mut() else {
-        return false;
-    };
     let t = panel.tl_time;
-    let mut changed = false;
-    let Some(a) = rt.doc().animations.iter().find(|a| a.name == anim) else {
-        return false;
+    let values: Vec<Option<graphon_ui::AnimValue>> = {
+        let Some(author) = panel.runtime.as_ref() else {
+            return false;
+        };
+        let Some(a) = author.doc().animations.iter().find(|a| a.name == anim) else {
+            return false;
+        };
+        let visible = panel.preview_runtime.as_ref().unwrap_or(author);
+        a.tracks
+            .iter()
+            .map(|track| {
+                visible
+                    .get_property(&track.path)
+                    .ok()
+                    .and_then(ui_value_to_anim)
+            })
+            .collect()
     };
-    let paths: Vec<String> = a.tracks.iter().map(|tr| tr.path.clone()).collect();
-    for (ti, path) in paths.iter().enumerate() {
-        let Ok(v) = rt.get_property(path) else {
+    let mut changed = false;
+    for (ti, value) in values.into_iter().enumerate() {
+        let Some(av) = value else {
             continue;
         };
-        let Some(av) = ui_value_to_anim(v) else {
-            continue;
-        };
-        if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+        if let Some(a) = panel
+            .runtime
+            .as_mut()
+            .and_then(|rt| rt.doc_mut().animations.iter_mut().find(|a| a.name == anim))
+        {
             let keys = &mut a.tracks[ti].keys;
             if let Some(k) = keys.iter_mut().find(|k| (k.t - t).abs() < TL_SNAP) {
                 k.value = av;
             } else {
-                keys.push(graphon_ui::AnimKey { t, value: av, ease: Default::default() });
+                keys.push(graphon_ui::AnimKey {
+                    t,
+                    value: av,
+                    ease: Default::default(),
+                });
                 keys.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
             }
             changed = true;
@@ -1949,10 +2718,8 @@ fn tl_track_row(
         (tr.path.clone(), tr.keys.len())
     };
     ui.horizontal(|ui| {
-        let (lr, _) = ui.allocate_exact_size(
-            egui::vec2(TL_LABEL_W, TL_TRACK_H),
-            egui::Sense::hover(),
-        );
+        let (lr, label_resp) =
+            ui.allocate_exact_size(egui::vec2(TL_LABEL_W, TL_TRACK_H), egui::Sense::click());
         ui.painter().text(
             lr.min + egui::vec2(2.0, 4.0),
             egui::Align2::LEFT_TOP,
@@ -1960,6 +2727,57 @@ fn tl_track_row(
             egui::FontId::proportional(11.0),
             ui.visuals().text_color(),
         );
+        label_resp.context_menu(|ui| {
+            ui.label(&path);
+            if ui
+                .add_enabled(ti > 0, egui::Button::new("Трек выше"))
+                .clicked()
+            {
+                if let Some(a) = panel
+                    .runtime
+                    .as_mut()
+                    .and_then(|rt| rt.doc_mut().animations.iter_mut().find(|a| a.name == anim))
+                {
+                    a.tracks.swap(ti, ti - 1);
+                    *changed = true;
+                }
+                ui.close();
+            }
+            let can_down = panel.runtime.as_ref().is_some_and(|rt| {
+                rt.doc()
+                    .animations
+                    .iter()
+                    .find(|a| a.name == anim)
+                    .is_some_and(|a| ti + 1 < a.tracks.len())
+            });
+            if ui
+                .add_enabled(can_down, egui::Button::new("Трек ниже"))
+                .clicked()
+            {
+                if let Some(a) = panel
+                    .runtime
+                    .as_mut()
+                    .and_then(|rt| rt.doc_mut().animations.iter_mut().find(|a| a.name == anim))
+                {
+                    a.tracks.swap(ti, ti + 1);
+                    *changed = true;
+                }
+                ui.close();
+            }
+            if ui.button("Удалить трек").clicked() {
+                if let Some(a) = panel
+                    .runtime
+                    .as_mut()
+                    .and_then(|rt| rt.doc_mut().animations.iter_mut().find(|a| a.name == anim))
+                {
+                    if ti < a.tracks.len() {
+                        a.tracks.remove(ti);
+                        *changed = true;
+                    }
+                }
+                ui.close();
+            }
+        });
         let (lane, lane_resp) = ui.allocate_exact_size(
             egui::vec2(lane_w, TL_TRACK_H),
             egui::Sense::click_and_drag(),
@@ -1988,8 +2806,14 @@ fn tl_track_row(
                 ) {
                     if let Some(av) = ui_value_to_anim(v) {
                         let keys = &mut a.tracks[ti].keys;
-                        keys.push(graphon_ui::AnimKey { t, value: av, ease: Default::default() });
-                        keys.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
+                        keys.push(graphon_ui::AnimKey {
+                            t,
+                            value: av,
+                            ease: Default::default(),
+                        });
+                        keys.sort_by(|x, y| {
+                            x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal)
+                        });
                         *changed = true;
                     }
                 }
@@ -2016,15 +2840,27 @@ fn tl_track_row(
                 egui::pos2(cx, cy),
                 egui::vec2(11.0, TL_TRACK_H - 4.0),
             );
-            let resp = ui.interact(kr, ui.id().with(("tl_key", ti, ki)), egui::Sense::click_and_drag());
+            let resp = ui.interact(
+                kr,
+                ui.id().with(("tl_key", ti, ki)),
+                egui::Sense::click_and_drag(),
+            );
             let hot = resp.hovered() || resp.dragged();
             painter.circle_filled(
                 egui::pos2(cx, cy),
                 if hot { 5.5 } else { 4.5 },
-                if hot { egui::Color32::WHITE } else { crate::theme::ACCENT },
+                if hot {
+                    egui::Color32::WHITE
+                } else {
+                    crate::theme::ACCENT
+                },
             );
             if resp.drag_started() {
-                panel.tl_drag = Some(TlDrag::Key { track: ti, key: ki, start_t: key_t });
+                panel.tl_drag = Some(TlDrag::Key {
+                    track: ti,
+                    key: ki,
+                    start_t: key_t,
+                });
             }
             if let Some(TlDrag::Key { track, key, .. }) = panel.tl_drag {
                 if track == ti && key == ki && resp.dragged() {
@@ -2047,9 +2883,9 @@ fn tl_track_row(
                 // Пересортировка после драга (ключ мог уехать мимо соседа).
                 if let Some(rt) = panel.runtime.as_mut() {
                     if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
-                        a.tracks[ti]
-                            .keys
-                            .sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
+                        a.tracks[ti].keys.sort_by(|x, y| {
+                            x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal)
+                        });
                     }
                 }
             }
@@ -2059,7 +2895,10 @@ fn tl_track_row(
             resp.context_menu(|ui| {
                 ui.label(format!("Ключ {path} @ {key_t:.2}s"));
                 let cur = panel.runtime.as_ref().and_then(|rt| {
-                    rt.doc().animations.iter().find(|a| a.name == anim)
+                    rt.doc()
+                        .animations
+                        .iter()
+                        .find(|a| a.name == anim)
                         .and_then(|a| a.tracks.get(ti))
                         .and_then(|tr| tr.keys.get(ki))
                         .map(|k| k.ease.clone())
@@ -2073,12 +2912,19 @@ fn tl_track_row(
                         ("step", graphon_ui::AnimEase::Step),
                     ] {
                         if ui
-                            .selectable_label(std::mem::discriminant(&cur) == std::mem::discriminant(&make), label)
+                            .selectable_label(
+                                std::mem::discriminant(&cur) == std::mem::discriminant(&make),
+                                label,
+                            )
                             .clicked()
                         {
                             if let Some(rt) = panel.runtime.as_mut() {
-                                if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
-                                    if let Some(k) = a.tracks.get_mut(ti).and_then(|tr| tr.keys.get_mut(ki)) {
+                                if let Some(a) =
+                                    rt.doc_mut().animations.iter_mut().find(|a| a.name == anim)
+                                {
+                                    if let Some(k) =
+                                        a.tracks.get_mut(ti).and_then(|tr| tr.keys.get_mut(ki))
+                                    {
                                         k.ease = make;
                                         *changed = true;
                                     }
@@ -2095,14 +2941,23 @@ fn tl_track_row(
                     };
                     ui.separator();
                     ui.label("curve (.gecv):");
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut asset).desired_width(140.0))
-                        .changed()
-                    {
+                    if assets::asset_path_edit(
+                        ui,
+                        ("ui_key_curve", ti, ki),
+                        &[crate::content_browser::AssetKind::Curve],
+                        &mut asset,
+                    ) {
                         if let Some(rt) = panel.runtime.as_mut() {
-                            if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
-                                if let Some(k) = a.tracks.get_mut(ti).and_then(|tr| tr.keys.get_mut(ki)) {
-                                    k.ease = graphon_ui::AnimEase::Curve { asset: asset.clone() };
+                            if let Some(a) =
+                                rt.doc_mut().animations.iter_mut().find(|a| a.name == anim)
+                            {
+                                if let Some(k) =
+                                    a.tracks.get_mut(ti).and_then(|tr| tr.keys.get_mut(ki))
+                                {
+                                    k.ease = graphon_ui::AnimEase::Curve {
+                                        asset: asset.clone(),
+                                    };
+                                    panel.resources_dirty = true;
                                     *changed = true;
                                 }
                             }
@@ -2112,7 +2967,9 @@ fn tl_track_row(
                     ui.separator();
                     if ui.small_button("Удалить ключ").clicked() {
                         if let Some(rt) = panel.runtime.as_mut() {
-                            if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                            if let Some(a) =
+                                rt.doc_mut().animations.iter_mut().find(|a| a.name == anim)
+                            {
                                 if ti < a.tracks.len() && ki < a.tracks[ti].keys.len() {
                                     a.tracks[ti].keys.remove(ki);
                                     *changed = true;
@@ -2188,10 +3045,8 @@ fn tl_events_row(
             .unwrap_or(0)
     };
     ui.horizontal(|ui| {
-        let (lr, _) = ui.allocate_exact_size(
-            egui::vec2(TL_LABEL_W, TL_TRACK_H),
-            egui::Sense::hover(),
-        );
+        let (lr, _) =
+            ui.allocate_exact_size(egui::vec2(TL_LABEL_W, TL_TRACK_H), egui::Sense::hover());
         ui.painter().text(
             lr.min + egui::vec2(2.0, 4.0),
             egui::Align2::LEFT_TOP,
@@ -2199,10 +3054,8 @@ fn tl_events_row(
             egui::FontId::proportional(11.0),
             ui.visuals().weak_text_color(),
         );
-        let (lane, _) = ui.allocate_exact_size(
-            egui::vec2(lane_w, TL_TRACK_H),
-            egui::Sense::hover(),
-        );
+        let (lane, _) =
+            ui.allocate_exact_size(egui::vec2(lane_w, TL_TRACK_H), egui::Sense::hover());
         for ei in 0..n {
             let (et, name) = {
                 let Some(rt) = panel.runtime.as_ref() else {
@@ -2222,7 +3075,11 @@ fn tl_events_row(
                 egui::pos2(cx - 5.0, top),
                 egui::vec2(120.0f32.min(lane.right() - cx + 5.0), TL_TRACK_H - 4.0),
             );
-            let resp = ui.interact(rect, ui.id().with(("tl_ev", ei)), egui::Sense::click_and_drag());
+            let resp = ui.interact(
+                rect,
+                ui.id().with(("tl_ev", ei)),
+                egui::Sense::click_and_drag(),
+            );
             let col = egui::Color32::from_rgb(0x7c, 0x5c, 0xd8);
             let painter = ui.painter();
             // Флажок: штырь + треугольник.
@@ -2238,7 +3095,10 @@ fn tl_events_row(
                 col,
             );
             if resp.drag_started() {
-                panel.tl_drag = Some(TlDrag::Event { idx: ei, start_t: et });
+                panel.tl_drag = Some(TlDrag::Event {
+                    idx: ei,
+                    start_t: et,
+                });
             }
             if let Some(TlDrag::Event { idx, .. }) = panel.tl_drag {
                 if idx == ei && resp.dragged() {
@@ -2262,15 +3122,32 @@ fn tl_events_row(
                 panel.tl_drag = None;
                 if let Some(rt) = panel.runtime.as_mut() {
                     if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
-                        a.events.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal));
+                        a.events.sort_by(|x, y| {
+                            x.t.partial_cmp(&y.t).unwrap_or(std::cmp::Ordering::Equal)
+                        });
                     }
                 }
             }
             resp.context_menu(|ui| {
                 ui.label(format!("Событие «{name}»"));
+                if let Some(event) = panel.runtime.as_mut().and_then(|rt| {
+                    rt.doc_mut()
+                        .animations
+                        .iter_mut()
+                        .find(|a| a.name == anim)
+                        .and_then(|a| a.events.get_mut(ei))
+                }) {
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut event.name))
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                }
                 if ui.small_button("Удалить").clicked() {
                     if let Some(rt) = panel.runtime.as_mut() {
-                        if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim) {
+                        if let Some(a) = rt.doc_mut().animations.iter_mut().find(|a| a.name == anim)
+                        {
                             if ei < a.events.len() {
                                 a.events.remove(ei);
                                 *changed = true;
@@ -2288,44 +3165,95 @@ fn tl_events_row(
 /// D&D-репарент (драг строки → отпускание над целью).
 fn tree_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     let mut changed = false;
-    ui.label("Элементы");
+    ui.horizontal(|ui| {
+        ui.label("Элементы");
+        ui.add(
+            egui::TextEdit::singleline(&mut panel.tree_filter)
+                .hint_text("Поиск")
+                .desired_width(150.0),
+        );
+    });
     let Some(doc) = panel.doc().cloned() else {
         ui.weak("нет документа");
         return false;
     };
-    // Корни: parent == None или родитель не найден (битая ссылка — корень).
+    let filter = panel.tree_filter.trim().to_lowercase();
+    let visible = tree_visible_indices(&doc, &filter);
     let roots: Vec<usize> = doc
         .elements
         .iter()
         .enumerate()
-        .filter(|(_, e)| match e.parent.as_deref() {
-            None => true,
-            Some(p) => doc.find(p).is_none(),
+        .filter(|(i, e)| {
+            visible.contains(i)
+                && match e.parent.as_deref() {
+                    None => true,
+                    Some(p) => doc.find(p).is_none(),
+                }
         })
         .map(|(i, _)| i)
         .collect();
-    let mut drop: Option<(String, String)> = None; // (тащим, на кого)
+    let mut drop: Option<(String, String)> = None;
     for &r in &roots {
-        tree_node(ui, panel, &doc, r, 0, &mut changed, &mut drop);
+        tree_node(
+            ui,
+            panel,
+            &doc,
+            r,
+            0,
+            &visible,
+            !filter.is_empty(),
+            &mut changed,
+            &mut drop,
+        );
     }
-    // Отпускание мимо строк — сброс драга (drop обработан в tree_node).
-    if ui.input(|i| i.pointer.any_released()) {
-        panel.tree_drag = None;
-    }
-    if let Some((drag_name, target)) = drop {
-        if drag_name != target {
+    let mut drop_root = false;
+    if let Some(drag_name) = panel.tree_drag.clone() {
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+        let hot = rect.contains(ui.input(|i| i.pointer.latest_pos()).unwrap_or_default());
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Отпустите — перенести в корень",
+            egui::FontId::proportional(11.0),
+            if hot {
+                crate::theme::ACCENT
+            } else {
+                ui.visuals().weak_text_color()
+            },
+        );
+        if hot && ui.input(|i| i.pointer.any_released()) {
+            drop_root = true;
+            drop = None;
             if let Some(rt) = panel.runtime.as_mut() {
-                match rt.doc_mut().reparent(&drag_name, Some(&target)) {
+                match rt.doc_mut().reparent(&drag_name, None) {
                     Ok(()) => {
                         rt.invalidate();
                         changed = true;
                     }
-                    Err(e) => log::warn!("репарент: {e}"),
+                    Err(e) => log::warn!("перенос в корень: {e}"),
                 }
             }
         }
     }
-    // Тулбар добавления корневого.
+    if ui.input(|i| i.pointer.any_released()) {
+        panel.tree_drag = None;
+    }
+    if !drop_root {
+        if let Some((drag_name, target)) = drop {
+            if drag_name != target {
+                if let Some(rt) = panel.runtime.as_mut() {
+                    match rt.doc_mut().reparent(&drag_name, Some(&target)) {
+                        Ok(()) => {
+                            rt.invalidate();
+                            changed = true;
+                        }
+                        Err(e) => log::warn!("репарент: {e}"),
+                    }
+                }
+            }
+        }
+    }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("＋ Панель").clicked() {
@@ -2344,21 +3272,97 @@ fn tree_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     changed
 }
 
+/// Индексы совпадений и всех их предков; пустой фильтр показывает всё.
+fn tree_visible_indices(
+    doc: &graphon_ui::UiDocument,
+    filter: &str,
+) -> std::collections::HashSet<usize> {
+    if filter.is_empty() {
+        return (0..doc.elements.len()).collect();
+    }
+    let mut out = std::collections::HashSet::new();
+    for (idx, el) in doc.elements.iter().enumerate() {
+        if !el.name.to_lowercase().contains(filter) {
+            continue;
+        }
+        out.insert(idx);
+        let mut parent = el.parent.clone();
+        let mut guard = 0;
+        while let Some(name) = parent {
+            let Some(pi) = doc.find(&name) else {
+                break;
+            };
+            if !out.insert(pi) {
+                break;
+            }
+            parent = doc.elements[pi].parent.clone();
+            guard += 1;
+            if guard > doc.elements.len() {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn tree_node(
     ui: &mut egui::Ui,
     panel: &mut PanelState,
     doc: &graphon_ui::UiDocument,
     idx: usize,
     depth: usize,
+    visible: &std::collections::HashSet<usize>,
+    force_open: bool,
     changed: &mut bool,
     drop: &mut Option<(String, String)>,
 ) {
+    if !visible.contains(&idx) {
+        return;
+    }
     let el = &doc.elements[idx];
     let name = el.name.clone();
+    let children: Vec<usize> = doc
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| visible.contains(i) && e.parent.as_deref() == Some(name.as_str()))
+        .map(|(i, _)| i)
+        .collect();
+    let siblings: Vec<String> = doc
+        .elements
+        .iter()
+        .filter(|e| e.parent == el.parent)
+        .map(|e| e.name.clone())
+        .collect();
+    let sibling_index = siblings.iter().position(|n| n == &name).unwrap_or(0);
     let is_sel = panel.selected.contains(&name);
     ui.horizontal(|ui| {
         ui.add_space(depth as f32 * 14.0);
-        let label = if el.visible { name.clone() } else { format!("{} (скрыт)", name) };
+        if children.is_empty() {
+            ui.add_space(18.0);
+        } else {
+            let collapsed = panel.tree_collapsed.contains(&name) && !force_open;
+            if ui
+                .small_button(if collapsed { "▸" } else { "▾" })
+                .on_hover_text(if collapsed {
+                    "Развернуть"
+                } else {
+                    "Свернуть"
+                })
+                .clicked()
+            {
+                if collapsed {
+                    panel.tree_collapsed.remove(&name);
+                } else {
+                    panel.tree_collapsed.insert(name.clone());
+                }
+            }
+        }
+        let label = if el.visible {
+            name.clone()
+        } else {
+            format!("{} (скрыт)", name)
+        };
         let resp = ui.selectable_label(is_sel, label);
         if resp.clicked() {
             let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
@@ -2384,22 +3388,37 @@ fn tree_node(
         }
         resp.context_menu(|ui| {
             ui.label("Добавить дочерний:");
-            for (label, tpl) in [
-                ("Панель", KindTemplate::Panel),
-                ("Текст", KindTemplate::Text),
-                ("Кнопка", KindTemplate::Button),
-                ("Прогресс", KindTemplate::Progress),
-                ("Контейнер", KindTemplate::Container),
-                ("Обрезка", KindTemplate::Clip),
-                ("Скролл", KindTemplate::Scroll),
-                ("Радио", KindTemplate::Radio),
-                ("Вкладки", KindTemplate::Tabs),
-                ("Поле ввода", KindTemplate::Input),
-                ("Список", KindTemplate::List),
-            ] {
-                if ui.button(label).clicked() {
+            for tpl in KindTemplate::ALL {
+                if ui.button(tpl.label()).clicked() {
                     add_element(panel, Some(&name), tpl, None);
                     *changed = true;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.label("Порядок (z и фокус):");
+            for (label, target) in [
+                ("Выше", sibling_index.saturating_sub(1)),
+                (
+                    "Ниже",
+                    (sibling_index + 1).min(siblings.len().saturating_sub(1)),
+                ),
+                ("На задний план", 0),
+                ("На передний план", siblings.len().saturating_sub(1)),
+            ] {
+                if ui
+                    .add_enabled(target != sibling_index, egui::Button::new(label))
+                    .clicked()
+                {
+                    if let Some(rt) = panel.runtime.as_mut() {
+                        match rt.doc_mut().reorder_subtree(&name, target) {
+                            Ok(()) => {
+                                rt.invalidate();
+                                *changed = true;
+                            }
+                            Err(e) => log::warn!("порядок UI: {e}"),
+                        }
+                    }
                     ui.close();
                 }
             }
@@ -2414,41 +3433,37 @@ fn tree_node(
                 }
                 ui.close();
             }
-            // Шаблон пользователя (2v волна 4): поддерево → yaml в
-            // assets/ui_templates/ (палитра показывает кеш).
             if ui.button("Сохранить как шаблон").clicked() {
                 save_template(panel, &name);
                 ui.close();
             }
             if ui.button("Удалить поддерево").clicked() {
                 if let Some(rt) = panel.runtime.as_mut() {
-                    let mut kill = vec![name.clone()];
-                    while let Some(n) = kill.pop() {
-                        for c in rt.doc().elements.iter().filter(|e| e.parent.as_deref() == Some(n.as_str())) {
-                            kill.push(c.name.clone());
-                        }
-                        rt.doc_mut().remove_element(&n);
+                    if rt.doc_mut().remove_element(&name) {
+                        panel.selected.retain(|s| rt.doc().find(s).is_some());
+                        rt.invalidate();
+                        *changed = true;
                     }
-                    panel.selected.retain(|s| {
-                        // выжившие — те, что ещё есть в документе
-                        rt.doc().find(s).is_some()
-                    });
-                    rt.invalidate();
-                    *changed = true;
                 }
                 ui.close();
             }
         });
     });
-    let children: Vec<usize> = doc
-        .elements
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.parent.as_deref() == Some(name.as_str()))
-        .map(|(i, _)| i)
-        .collect();
+    if panel.tree_collapsed.contains(&name) && !force_open {
+        return;
+    }
     for c in children {
-        tree_node(ui, panel, doc, c, depth + 1, changed, drop);
+        tree_node(
+            ui,
+            panel,
+            doc,
+            c,
+            depth + 1,
+            visible,
+            force_open,
+            changed,
+            drop,
+        );
     }
 }
 
@@ -2467,22 +3482,38 @@ enum KindTemplate {
     Tabs,
     Input,
     List,
+    CheckBox,
+    Slider,
+    Image,
+    NineSlice,
+    Tooltip,
+    ScrollBar,
+    RichText,
+    Fragment,
 }
 
 impl KindTemplate {
-    /// Все шаблоны — порядок палитры (11 вариантов match add_element).
-    const ALL: [KindTemplate; 11] = [
+    /// Все шаблоны — порядок палитры (19 вариантов match add_element).
+    const ALL: [KindTemplate; 19] = [
         KindTemplate::Panel,
         KindTemplate::Text,
         KindTemplate::Button,
+        KindTemplate::CheckBox,
         KindTemplate::Progress,
+        KindTemplate::Slider,
+        KindTemplate::Image,
+        KindTemplate::NineSlice,
         KindTemplate::Container,
         KindTemplate::Clip,
         KindTemplate::Scroll,
+        KindTemplate::ScrollBar,
         KindTemplate::Radio,
         KindTemplate::Tabs,
         KindTemplate::Input,
         KindTemplate::List,
+        KindTemplate::Tooltip,
+        KindTemplate::RichText,
+        KindTemplate::Fragment,
     ];
 
     /// Подпись в палитре.
@@ -2499,6 +3530,14 @@ impl KindTemplate {
             KindTemplate::Tabs => "Вкладки",
             KindTemplate::Input => "Поле ввода",
             KindTemplate::List => "Список",
+            KindTemplate::CheckBox => "Флажок",
+            KindTemplate::Slider => "Слайдер",
+            KindTemplate::Image => "Изображение",
+            KindTemplate::NineSlice => "NineSlice",
+            KindTemplate::Tooltip => "Подсказка",
+            KindTemplate::ScrollBar => "Полоса",
+            KindTemplate::RichText => "RichText",
+            KindTemplate::Fragment => "Фрагмент",
         }
     }
 }
@@ -2535,9 +3574,176 @@ fn duplicate_selected(panel: &mut PanelState) -> bool {
     changed
 }
 
+/// Верхние элементы выделения: потомки выделенного корня отдельно не копируются
+/// и при nudge не получают двойное смещение.
+fn selected_roots(panel: &PanelState) -> Vec<String> {
+    let Some(rt) = panel.runtime.as_ref() else {
+        return Vec::new();
+    };
+    panel
+        .selected
+        .iter()
+        .filter(|name| {
+            let Some(mut idx) = rt.doc().find(name) else {
+                return false;
+            };
+            let mut guard = 0;
+            while let Some(parent) = rt.doc().elements[idx].parent.as_deref() {
+                // Любой выделенный предок, не только непосредственный:
+                // иначе A → B → C при выделении A+C копирует C дважды.
+                if panel.selected.iter().any(|selected| selected == parent) {
+                    return false;
+                }
+                let Some(parent_idx) = rt.doc().find(parent) else {
+                    break;
+                };
+                idx = parent_idx;
+                guard += 1;
+                if guard > rt.doc().elements.len() {
+                    break;
+                }
+            }
+            true
+        })
+        .cloned()
+        .collect()
+}
+
+fn copy_selected(panel: &mut PanelState, cut: bool) -> bool {
+    let roots = selected_roots(panel);
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    panel.clipboard = roots
+        .iter()
+        .filter_map(|name| rt.doc().extract_subtree_document(name))
+        .collect();
+    if !cut || panel.clipboard.is_empty() {
+        return false;
+    }
+    for name in roots {
+        rt.doc_mut().remove_element(&name);
+    }
+    panel.selected.clear();
+    rt.invalidate();
+    true
+}
+
+fn paste_selected(panel: &mut PanelState) -> bool {
+    let clipboard = panel.clipboard.clone();
+    if clipboard.is_empty() {
+        return false;
+    }
+    let parent = insert_parent(panel);
+    let mut fresh = Vec::new();
+    if let Some(rt) = panel.runtime.as_mut() {
+        for source in &clipboard {
+            if let Some(name) = rt
+                .doc_mut()
+                .insert_subtree_document(parent.as_deref(), source)
+            {
+                fresh.push(name);
+            }
+        }
+        if !fresh.is_empty() {
+            rt.invalidate();
+            panel.selected = fresh;
+            panel.resources_dirty = true;
+            return true;
+        }
+    }
+    false
+}
+
+fn delete_selected(panel: &mut PanelState) -> bool {
+    let roots = selected_roots(panel);
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for name in roots {
+        changed |= rt.doc_mut().remove_element(&name);
+    }
+    if changed {
+        panel.selected.clear();
+        rt.invalidate();
+    }
+    changed
+}
+
+fn nudge_selected(panel: &mut PanelState, dx: f32, dy: f32) -> bool {
+    let roots = selected_roots(panel);
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for name in roots {
+        if let Some(idx) = rt.doc().find(&name) {
+            let offsets = &mut rt.doc_mut().elements[idx].transform.offsets;
+            offsets[0] += dx;
+            offsets[2] += dx;
+            offsets[1] += dy;
+            offsets[3] += dy;
+            changed = true;
+        }
+    }
+    if changed {
+        rt.invalidate();
+    }
+    changed
+}
+
+fn fit_selection(panel: &mut PanelState) {
+    let Some(canvas) = panel.canvas_rect else {
+        return;
+    };
+    let mut bounds: Option<graphon_ui::UiRect> = None;
+    if let Some(rt) = panel.runtime.as_mut() {
+        for name in &panel.selected {
+            let Some(idx) = rt.doc().find(name) else {
+                continue;
+            };
+            let Some(r) = rt.layout_rect(idx) else {
+                continue;
+            };
+            bounds = Some(match bounds {
+                None => r,
+                Some(b) => graphon_ui::UiRect {
+                    x: b.x.min(r.x),
+                    y: b.y.min(r.y),
+                    w: (b.x + b.w).max(r.x + r.w) - b.x.min(r.x),
+                    h: (b.y + b.h).max(r.y + r.h) - b.y.min(r.y),
+                },
+            });
+        }
+    }
+    let b = bounds.unwrap_or(graphon_ui::UiRect {
+        x: 0.0,
+        y: 0.0,
+        w: panel.resolution[0],
+        h: panel.resolution[1],
+    });
+    if b.w <= 0.0 || b.h <= 0.0 {
+        return;
+    }
+    let z = ((canvas.width() - 32.0) / b.w)
+        .min((canvas.height() - 32.0) / b.h)
+        .clamp(0.05, 4.0);
+    panel.zoom = z;
+    panel.origin = egui::pos2(
+        canvas.center().x - (b.x + b.w * 0.5) * z,
+        canvas.center().y - (b.y + b.h * 0.5) * z,
+    );
+}
+
 /// Добавить элемент шаблона; родитель — единственное выделение (иначе корень).
 /// `pos` — центр в дизайн-координатах (drop палитры); None — [0,0] шаблона.
-fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate, pos: Option<[f32; 2]>) {
+fn add_element(
+    panel: &mut PanelState,
+    parent: Option<&str>,
+    tpl: KindTemplate,
+    pos: Option<[f32; 2]>,
+) {
     if panel.runtime.is_none() {
         return;
     }
@@ -2586,10 +3792,12 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate, 
         KindTemplate::Progress => (
             "progress",
             [0.0, 0.0, 220.0, 18.0],
-            vec![graphon_ui::Component::ProgressBar(graphon_ui::ProgressBar {
-                value: 0.5,
-                ..Default::default()
-            })],
+            vec![graphon_ui::Component::ProgressBar(
+                graphon_ui::ProgressBar {
+                    value: 0.5,
+                    ..Default::default()
+                },
+            )],
         ),
         KindTemplate::Container => (
             "box",
@@ -2609,16 +3817,20 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate, 
         KindTemplate::Scroll => (
             "scroll",
             [0.0, 0.0, 240.0, 180.0],
-            vec![graphon_ui::Component::ScrollView(graphon_ui::ScrollView::default())],
+            vec![graphon_ui::Component::ScrollView(
+                graphon_ui::ScrollView::default(),
+            )],
         ),
         KindTemplate::Radio => (
             "radio",
             [0.0, 0.0, 180.0, 24.0],
-            vec![graphon_ui::Component::RadioButton(graphon_ui::RadioButton {
-                text: "Вариант".into(),
-                group: "group_1".into(),
-                ..Default::default()
-            })],
+            vec![graphon_ui::Component::RadioButton(
+                graphon_ui::RadioButton {
+                    text: "Вариант".into(),
+                    group: "group_1".into(),
+                    ..Default::default()
+                },
+            )],
         ),
         KindTemplate::Tabs => (
             "tabs",
@@ -2636,7 +3848,70 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate, 
         KindTemplate::List => (
             "dropdown",
             [0.0, 0.0, 220.0, 26.0],
-            vec![graphon_ui::Component::Dropdown(graphon_ui::Dropdown::default())],
+            vec![graphon_ui::Component::Dropdown(
+                graphon_ui::Dropdown::default(),
+            )],
+        ),
+        KindTemplate::CheckBox => (
+            "checkbox",
+            [0.0, 0.0, 180.0, 24.0],
+            vec![graphon_ui::Component::CheckBox(graphon_ui::CheckBox {
+                text: "Флажок".into(),
+                ..Default::default()
+            })],
+        ),
+        KindTemplate::Slider => (
+            "slider",
+            [0.0, 0.0, 220.0, 24.0],
+            vec![graphon_ui::Component::Slider(graphon_ui::Slider::default())],
+        ),
+        KindTemplate::Image => (
+            "image",
+            [0.0, 0.0, 160.0, 160.0],
+            vec![graphon_ui::Component::Image(graphon_ui::Image::default())],
+        ),
+        KindTemplate::NineSlice => (
+            "nine_slice",
+            [0.0, 0.0, 220.0, 120.0],
+            vec![graphon_ui::Component::NineSlice(
+                graphon_ui::NineSlice::default(),
+            )],
+        ),
+        KindTemplate::Tooltip => (
+            "tooltip",
+            [0.0, 0.0, 180.0, 40.0],
+            vec![
+                graphon_ui::Component::Button(graphon_ui::Button::default()),
+                graphon_ui::Component::Tooltip(graphon_ui::Tooltip {
+                    text: "Подсказка".into(),
+                    ..Default::default()
+                }),
+            ],
+        ),
+        KindTemplate::ScrollBar => (
+            "scroll_bar",
+            [0.0, 0.0, 16.0, 180.0],
+            vec![graphon_ui::Component::ScrollBar(
+                graphon_ui::ScrollBar::default(),
+            )],
+        ),
+        KindTemplate::RichText => (
+            "rich_text",
+            [0.0, 0.0, 260.0, 48.0],
+            vec![graphon_ui::Component::RichText(graphon_ui::RichText {
+                segments: vec![graphon_ui::RichSegment {
+                    text: "Форматированный текст".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })],
+        ),
+        KindTemplate::Fragment => (
+            "fragment",
+            [0.0, 0.0, 220.0, 120.0],
+            vec![graphon_ui::Component::Fragment(
+                graphon_ui::Fragment::default(),
+            )],
         ),
     };
     let name = rt.doc_mut().add_element(parent.as_deref(), base);
@@ -2654,6 +3929,62 @@ fn add_element(panel: &mut PanelState, parent: Option<&str>, tpl: KindTemplate, 
     rt.doc_mut().elements[idx].components = comps;
     rt.invalidate();
     panel.selected = vec![name];
+}
+
+// ─── Проверка документа ───────────────────────────────────────────────────────
+
+fn issues_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
+    let errors = panel
+        .issues
+        .iter()
+        .filter(|issue| issue.severity == graphon_ui::UiIssueSeverity::Error)
+        .count();
+    let title = if panel.issues.is_empty() {
+        "Проблемы".to_string()
+    } else {
+        format!("Проблемы: {errors} ошибок, {} всего", panel.issues.len())
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt("ui_document_issues")
+        .default_open(true)
+        .show(ui, |ui| {
+            if ui.small_button("Проверить сейчас").clicked() {
+                panel.issues_dirty = true;
+                panel.refresh_issues();
+            }
+            if panel.issues.is_empty() {
+                ui.weak("Замечаний нет");
+                return;
+            }
+            for issue in panel.issues.clone() {
+                let (icon, color) = match issue.severity {
+                    graphon_ui::UiIssueSeverity::Error => ("Ошибка", ui.visuals().error_fg_color),
+                    graphon_ui::UiIssueSeverity::Warning => {
+                        ("Предупреждение", ui.visuals().warn_fg_color)
+                    }
+                };
+                let short: String = issue.message.chars().take(96).collect();
+                let resp = ui
+                    .selectable_label(false, format!("{icon}: {short}"))
+                    .on_hover_text(&issue.message);
+                ui.painter().rect_stroke(
+                    resp.rect,
+                    0.0,
+                    egui::Stroke::new(0.5, color),
+                    egui::StrokeKind::Inside,
+                );
+                if resp.clicked() {
+                    if let Some(element) = issue.element {
+                        panel.selected = vec![element];
+                    }
+                    if let Some(animation) = issue.animation {
+                        panel.tl_anim = Some(animation);
+                        panel.timeline = true;
+                        panel.tl_edit = issue.track.map(|track| [track, 0]);
+                    }
+                }
+            }
+        });
 }
 
 // ─── Превью анимаций ─────────────────────────────────────────────────────────
@@ -2683,21 +4014,14 @@ fn anims_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         ui.horizontal(|ui| {
             if ui.small_button(btn).clicked() {
                 if playing {
-                    if let Some(rt) = panel.runtime.as_mut() {
+                    if let Some(rt) = panel.view_runtime_mut() {
                         rt.stop_anim(&name);
                     }
                     panel.playing_anims.retain(|n| n != &name);
-                    // Откат сэмплов: play писал в doc (сохранение закрыто,
-                    // пока снимок жив).
                     panel.anim_restore();
                 } else {
-                    // Снимок ДО первой мутации (паритет таймлайна).
-                    panel.anim_ensure_snapshot();
-                    match panel
-                        .runtime
-                        .as_mut()
-                        .map(|rt| rt.play_anim(&name))
-                    {
+                    panel.anim_ensure_preview();
+                    match panel.view_runtime_mut().map(|rt| rt.play_anim(&name)) {
                         Some(Ok(())) => panel.playing_anims.push(name.clone()),
                         Some(Err(e)) => log::warn!("превью анимации: {e}"),
                         None => {}
@@ -2883,7 +4207,11 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         }
     }
     panel.last_canvas_rect = Some(canvas_rect);
-    let Some(rt) = panel.runtime.as_mut() else {
+    let Some(rt) = (if panel.preview_runtime.is_some() {
+        panel.preview_runtime.as_mut()
+    } else {
+        panel.runtime.as_mut()
+    }) else {
         ui.painter().text(
             canvas_rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -2946,25 +4274,34 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         });
     }
 
-    // Превью-состояния: наводим рантайм на канвас (hover/press кнопок).
+    // Мутирующий ввод идёт только в transient Preview. В режиме правки
+    // клик по CheckBox/Slider/Tabs/TextInput является выделением, а не правкой YAML.
     let pointer_design = ui
         .input(|i| i.pointer.latest_pos())
         .filter(|p| canvas_rect.contains(*p))
-        .map(|p| egui::pos2((p.x - panel.origin.x) / panel.zoom, (p.y - panel.origin.y) / panel.zoom));
-    if let Some(d) = pointer_design {
-        rt.on_mouse_move(d.x, d.y);
-        let down = ui.input(|i| i.pointer.primary_down());
-        if down != panel.last_primary_down {
-            rt.on_mouse_button(0, down, d.x, d.y);
-            panel.last_primary_down = down;
+        .map(|p| {
+            egui::pos2(
+                (p.x - panel.origin.x) / panel.zoom,
+                (p.y - panel.origin.y) / panel.zoom,
+            )
+        });
+    if panel.preview {
+        if let Some(d) = pointer_design {
+            rt.on_mouse_move(d.x, d.y);
+            let down = ui.input(|i| i.pointer.primary_down());
+            if down != panel.last_primary_down {
+                rt.on_mouse_button(0, down, d.x, d.y);
+                panel.last_primary_down = down;
+            }
+        } else {
+            rt.on_mouse_move(-1.0, -1.0);
+            if panel.last_primary_down {
+                rt.on_mouse_button(0, false, -1.0, -1.0);
+                panel.last_primary_down = false;
+            }
         }
     } else {
-        // Указатель за пределами канваса — гасим hover-состояния кнопок.
-        rt.on_mouse_move(-1.0, -1.0);
-        if panel.last_primary_down {
-            rt.on_mouse_button(0, false, -1.0, -1.0);
-            panel.last_primary_down = false;
-        }
+        panel.last_primary_down = false;
     }
     // Превью: клавиатурная навигация и текстовый ввод живут в рантайме
     // (паритет ui_nav_dispatch в app.rs: edit-клавиши — только при текстовом
@@ -3032,6 +4369,9 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         // События превью — в панель «События» (новые в конец, хвост отрезаем).
         for ev in rt.take_events() {
             let mut s = format!("{:?} {}", ev.kind, ev.path);
+            if let Some(index) = ev.index {
+                s.push_str(&format!(" [{index}]"));
+            }
             if let Some(v) = ev.value {
                 s.push_str(&format!(" = {v}"));
             }
@@ -3110,24 +4450,27 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         // ёмкости (текстура растёт амортизированно, паритет baker).
         let uv = egui::Rect::from_min_max(
             egui::Pos2::ZERO,
-            egui::pos2(size[0] as f32 / cap[0] as f32, size[1] as f32 / cap[1] as f32),
+            egui::pos2(
+                size[0] as f32 / cap[0] as f32,
+                size[1] as f32 / cap[1] as f32,
+            ),
         );
         let img_rect = egui::Rect::from_min_size(
             panel.origin + visible.min.to_vec2() * panel.zoom,
             egui::vec2(size[0] as f32, size[1] as f32),
         );
-        ui.painter().with_clip_rect(canvas_rect).image(
-            *id,
-            img_rect,
-            uv,
-            egui::Color32::WHITE,
-        );
+        ui.painter()
+            .with_clip_rect(canvas_rect)
+            .image(*id, img_rect, uv, egui::Color32::WHITE);
     }
 
     // Рамка канваса.
     let canvas_frame = egui::Rect::from_min_size(
         panel.origin,
-        egui::vec2(panel.resolution[0] * panel.zoom, panel.resolution[1] * panel.zoom),
+        egui::vec2(
+            panel.resolution[0] * panel.zoom,
+            panel.resolution[1] * panel.zoom,
+        ),
     );
     ui.painter().with_clip_rect(canvas_rect).rect_stroke(
         canvas_frame,
@@ -3141,16 +4484,9 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     // экраны/чёлки; абсолют в px зависел бы от устройства).
     if panel.safe_area {
         let safe = egui::Rect::from_min_max(
-            panel.origin
-                + egui::vec2(
-                    canvas_frame.width() * 0.04,
-                    canvas_frame.height() * 0.06,
-                ),
+            panel.origin + egui::vec2(canvas_frame.width() * 0.04, canvas_frame.height() * 0.06),
             canvas_frame.right_bottom()
-                - egui::vec2(
-                    canvas_frame.width() * 0.04,
-                    canvas_frame.height() * 0.06,
-                ),
+                - egui::vec2(canvas_frame.width() * 0.04, canvas_frame.height() * 0.06),
         );
         let painter = ui.painter().with_clip_rect(canvas_rect);
         painter.rect_stroke(
@@ -3178,7 +4514,10 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         let mut x = (vis_min.x / step).ceil() * step;
         while x < vis_max.x {
             painter.line_segment(
-                [egui::pos2(screen_x(x), canvas_rect.top()), egui::pos2(screen_x(x), canvas_rect.bottom())],
+                [
+                    egui::pos2(screen_x(x), canvas_rect.top()),
+                    egui::pos2(screen_x(x), canvas_rect.bottom()),
+                ],
                 egui::Stroke::new(0.5, col),
             );
             x += step;
@@ -3186,7 +4525,10 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         let mut y = (vis_min.y / step).ceil() * step;
         while y < vis_max.y {
             painter.line_segment(
-                [egui::pos2(canvas_rect.left(), screen_y(y)), egui::pos2(canvas_rect.right(), screen_y(y))],
+                [
+                    egui::pos2(canvas_rect.left(), screen_y(y)),
+                    egui::pos2(canvas_rect.right(), screen_y(y)),
+                ],
                 egui::Stroke::new(0.5, col),
             );
             y += step;
@@ -3215,27 +4557,66 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     }
 
     // Клик-выделение и драг перемещения.
-    let resp = ui.interact(canvas_rect, ui.make_persistent_id("ui_canvas"), egui::Sense::click_and_drag());
+    let resp = ui.interact(
+        canvas_rect,
+        ui.make_persistent_id("ui_canvas"),
+        egui::Sense::click_and_drag(),
+    );
     if panel.preview {
         // Канвас в превью интерактивен через рантайм (ввод выше) — правок
         // и выделения здесь нет. interact оставлен (гейтит скролл родителя).
         return;
     }
-    // Ctrl+D — дублировать выделенные (верхние в выделении: чей родитель
-    // не выделен). Текстовые поля (rename) клавишу глотают сами. До заёма
-    // design_pos (замыкание держит panel иммьютабельно).
-    if !panel.selected.is_empty()
-        && !ui.ctx().egui_wants_keyboard_input()
-        && ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.ctrl)
-    {
-        *changed |= duplicate_selected(panel);
+    // Горячие клавиши правки активны только над канвасом и не перехватывают
+    // текстовые поля/Preview. Nudge работает с повтором key_pressed ОС.
+    if resp.hovered() && !ui.ctx().egui_wants_keyboard_input() {
+        let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+        if ctrl && ui.input(|i| i.key_pressed(egui::Key::D)) {
+            *changed |= duplicate_selected(panel);
+        } else if ctrl && ui.input(|i| i.key_pressed(egui::Key::C)) {
+            *changed |= copy_selected(panel, false);
+        } else if ctrl && ui.input(|i| i.key_pressed(egui::Key::X)) {
+            *changed |= copy_selected(panel, true);
+        } else if ctrl && ui.input(|i| i.key_pressed(egui::Key::V)) {
+            *changed |= paste_selected(panel);
+        } else if ctrl && ui.input(|i| i.key_pressed(egui::Key::A)) {
+            panel.selected = panel
+                .runtime
+                .as_ref()
+                .map(|rt| rt.doc().elements.iter().map(|e| e.name.clone()).collect())
+                .unwrap_or_default();
+        } else if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            *changed |= delete_selected(panel);
+        } else if ui.input(|i| i.key_pressed(egui::Key::F)) {
+            fit_selection(panel);
+        } else if !ctrl {
+            let step = if shift { 10.0 } else { 1.0 };
+            let mut delta = egui::Vec2::ZERO;
+            ui.input(|i| {
+                delta.x = if i.key_pressed(egui::Key::ArrowLeft) {
+                    -step
+                } else if i.key_pressed(egui::Key::ArrowRight) {
+                    step
+                } else {
+                    0.0
+                };
+                delta.y = if i.key_pressed(egui::Key::ArrowUp) {
+                    -step
+                } else if i.key_pressed(egui::Key::ArrowDown) {
+                    step
+                } else {
+                    0.0
+                };
+            });
+            if delta != egui::Vec2::ZERO {
+                *changed |= nudge_selected(panel, delta.x, delta.y);
+            }
+        }
     }
     // Захват origin/zoom по значению: замыкание не должно заимствовать
     // panel (дальше уходим в &mut — E0502, ловушка из памяти проекта).
     let (origin, zoom) = (panel.origin, panel.zoom);
-    let design_pos = |p: egui::Pos2| {
-        egui::pos2((p.x - origin.x) / zoom, (p.y - origin.y) / zoom)
-    };
+    let design_pos = |p: egui::Pos2| egui::pos2((p.x - origin.x) / zoom, (p.y - origin.y) / zoom);
     // Drop палитры: виджет в точку отпускания (дизайн-координаты).
     if let Some(tpl) = resp.dnd_release_payload::<KindTemplate>() {
         if let Some(p) = resp.interact_pointer_pos() {
@@ -3275,7 +4656,9 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 .as_mut()
                 .and_then(|rt| rt.element_at([d.x, d.y]))
             {
-                let name = panel.runtime.as_ref().unwrap().doc().elements[idx].name.clone();
+                let name = panel.runtime.as_ref().unwrap().doc().elements[idx]
+                    .name
+                    .clone();
                 let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
                 if ctrl {
                     if let Some(pos) = panel.selected.iter().position(|n| n == &name) {
@@ -3306,7 +4689,9 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                     .map(|i| {
                         vec![(
                             name,
-                            panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets,
+                            panel.runtime.as_ref().unwrap().doc().elements[i]
+                                .transform
+                                .offsets,
                         )]
                     })
                     .unwrap_or_default();
@@ -3331,7 +4716,9 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 });
             }
         } else if panel.selected.len() > 1 {
-            if let Some(h) = p.and_then(|p| group_bounds_screen(panel).and_then(|r| handle_at(r, p))) {
+            if let Some(h) =
+                p.and_then(|p| group_bounds_screen(panel).and_then(|r| handle_at(r, p)))
+            {
                 drag = Some(DragState {
                     start: p.map(design_pos).unwrap_or_default(),
                     start_offsets: Vec::new(),
@@ -3349,8 +4736,17 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             let over_sel = resp
                 .interact_pointer_pos()
                 .map(design_pos)
-                .and_then(|d| panel.runtime.as_mut().and_then(|rt| rt.element_at([d.x, d.y])))
-                .map(|idx| panel.runtime.as_ref().unwrap().doc().elements[idx].name.clone())
+                .and_then(|d| {
+                    panel
+                        .runtime
+                        .as_mut()
+                        .and_then(|rt| rt.element_at([d.x, d.y]))
+                })
+                .map(|idx| {
+                    panel.runtime.as_ref().unwrap().doc().elements[idx]
+                        .name
+                        .clone()
+                })
                 .is_some_and(|n| panel.selected.contains(&n));
             if over_sel {
                 let start_offsets = panel
@@ -3361,7 +4757,14 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                             .runtime
                             .as_ref()
                             .and_then(|rt| rt.doc().find(n))
-                            .map(|i| (n.clone(), panel.runtime.as_ref().unwrap().doc().elements[i].transform.offsets))
+                            .map(|i| {
+                                (
+                                    n.clone(),
+                                    panel.runtime.as_ref().unwrap().doc().elements[i]
+                                        .transform
+                                        .offsets,
+                                )
+                            })
                     })
                     .collect();
                 // Стартовые rect'ы — для смарт-гайдов (магнит к соседям).
@@ -3377,7 +4780,10 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                     })
                     .collect();
                 drag = Some(DragState {
-                    start: resp.interact_pointer_pos().map(design_pos).unwrap_or_default(),
+                    start: resp
+                        .interact_pointer_pos()
+                        .map(design_pos)
+                        .unwrap_or_default(),
                     start_offsets,
                     start_rects,
                     moved: false,
@@ -3503,7 +4909,8 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                                         let nx1 = ox + (it.rect[0] + it.rect[2] - ox) * sx;
                                         let ny0 = oy + (it.rect[1] - oy) * sy;
                                         let ny1 = oy + (it.rect[1] + it.rect[3] - oy) * sy;
-                                        let (amin, amax, p) = (it.anchor_min, it.anchor_max, it.parent);
+                                        let (amin, amax, p) =
+                                            (it.anchor_min, it.anchor_max, it.parent);
                                         rt.doc_mut().elements[i].transform.offsets = [
                                             nx0 - p[0] - amin[0] * p[2],
                                             ny0 - p[1] - amin[1] * p[3],
@@ -3650,7 +5057,11 @@ fn fragment_params_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                             changed |= ui_color_edit(ui, themes, c);
                         }
                     }
-                    if ui.small_button("✕").on_hover_text("Удалить параметр").clicked() {
+                    if ui
+                        .small_button("✕")
+                        .on_hover_text("Удалить параметр")
+                        .clicked()
+                    {
                         kill = Some(i);
                     }
                 });
@@ -3663,7 +5074,11 @@ fn fragment_params_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                 // Уникальное имя: param, param_2, …
                 let mut n = 1;
                 loop {
-                    let name = if n == 1 { "param".into() } else { format!("param_{n}") };
+                    let name = if n == 1 {
+                        "param".into()
+                    } else {
+                        format!("param_{n}")
+                    };
                     if !rt.doc().params.iter().any(|p| p.name == name) {
                         rt.doc_mut().params.push(graphon_ui::UiParam {
                             name,
@@ -3711,8 +5126,7 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
             continue;
         };
         let tl = panel.origin + egui::vec2(r.x * panel.zoom, r.y * panel.zoom);
-        let br = panel.origin
-            + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom);
+        let br = panel.origin + egui::vec2((r.x + r.w) * panel.zoom, (r.y + r.h) * panel.zoom);
         slot_rects.push((
             egui::Rect::from_min_max(tl, br),
             if path.is_empty() {
@@ -3792,7 +5206,10 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
                 (a_br, br),
                 (egui::pos2(a_tl.x, a_br.y), egui::pos2(tl.x, br.y)),
             ] {
-                painter.line_segment([a, b], egui::Stroke::new(1.0, anchor_col.gamma_multiply(0.7)));
+                painter.line_segment(
+                    [a, b],
+                    egui::Stroke::new(1.0, anchor_col.gamma_multiply(0.7)),
+                );
             }
             // Ручки anchors: 4 угла anchor-box (драг двигает якоря).
             // Углы считаем инлайн: rt уже заимствован, helper с &mut panel
@@ -3805,7 +5222,15 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
             ] {
                 let hr = egui::Rect::from_center_size(c, egui::vec2(HANDLE_PX, HANDLE_PX));
                 let hot = hovered.is_some_and(|p| hr.expand(2.0).contains(p));
-                painter.rect_filled(hr, 1.0, if hot { egui::Color32::WHITE } else { anchor_col });
+                painter.rect_filled(
+                    hr,
+                    1.0,
+                    if hot {
+                        egui::Color32::WHITE
+                    } else {
+                        anchor_col
+                    },
+                );
                 painter.rect_stroke(
                     hr,
                     1.0,
@@ -3817,11 +5242,7 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
             // независимые квадраты по экранному rect'у.
             for (_, r) in handle_rects(egui::Rect::from_min_max(tl, br)) {
                 let hot = hovered.is_some_and(|p| r.contains(p));
-                painter.rect_filled(
-                    r,
-                    1.0,
-                    if hot { egui::Color32::WHITE } else { accent },
-                );
+                painter.rect_filled(r, 1.0, if hot { egui::Color32::WHITE } else { accent });
                 painter.rect_stroke(
                     r,
                     1.0,
@@ -3842,11 +5263,7 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
             );
             for (_, r) in handle_rects(g) {
                 let hot = hovered.is_some_and(|p| r.contains(p));
-                painter.rect_filled(
-                    r,
-                    1.0,
-                    if hot { egui::Color32::WHITE } else { accent },
-                );
+                painter.rect_filled(r, 1.0, if hot { egui::Color32::WHITE } else { accent });
                 painter.rect_stroke(
                     r,
                     1.0,
@@ -3860,15 +5277,254 @@ fn draw_gizmos(ui: &mut egui::Ui, panel: &mut PanelState, canvas_rect: egui::Rec
 
 // ─── Инспектор ──────────────────────────────────────────────────────────────
 
+/// YAML-поля одного варианта Component для точечного multi-edit патча.
+fn component_yaml_fields(
+    component: &graphon_ui::Component,
+) -> Result<(serde_yaml_ng::Value, serde_yaml_ng::Mapping), String> {
+    let serde_yaml_ng::Value::Mapping(mut root) =
+        serde_yaml_ng::to_value(component).map_err(|e| e.to_string())?
+    else {
+        return Err("компонент сериализован не map".into());
+    };
+    if root.len() != 1 {
+        return Err("ожидался один вариант компонента".into());
+    }
+    let (variant, fields) = root.into_iter().next().expect("len == 1");
+    let serde_yaml_ng::Value::Mapping(fields) = fields else {
+        return Err("поля компонента сериализованы не map".into());
+    };
+    Ok((variant, fields))
+}
+
+/// Перенести в target только поля, которые отличаются между original и edited.
+/// Остальные индивидуальные значения цели сохраняются, включая удалённые
+/// serde-поля при переходе edited к default.
+fn apply_component_changes(
+    target: &mut graphon_ui::Component,
+    original: &graphon_ui::Component,
+    edited: &graphon_ui::Component,
+) -> Result<(), String> {
+    let (variant, original_fields) = component_yaml_fields(original)?;
+    let (edited_variant, edited_fields) = component_yaml_fields(edited)?;
+    let (target_variant, mut target_fields) = component_yaml_fields(target)?;
+    if variant != edited_variant || variant != target_variant {
+        return Err("типы компонентов в multi-edit различаются".into());
+    }
+    let mut keys = Vec::new();
+    for key in original_fields.keys().chain(edited_fields.keys()) {
+        if !keys.iter().any(|known| known == key) {
+            keys.push(key.clone());
+        }
+    }
+    for key in keys {
+        if original_fields.get(&key) == edited_fields.get(&key) {
+            continue;
+        }
+        match edited_fields.get(&key) {
+            Some(value) => {
+                target_fields.insert(key, value.clone());
+            }
+            None => {
+                target_fields.remove(&key);
+            }
+        }
+    }
+    let mut root = serde_yaml_ng::Mapping::new();
+    root.insert(variant, serde_yaml_ng::Value::Mapping(target_fields));
+    *target = serde_yaml_ng::from_value(serde_yaml_ng::Value::Mapping(root))
+        .map_err(|e| format!("multi-edit компонента: {e}"))?;
+    // При массовом сокращении списков индекс каждой цели зажимается
+    // относительно её НОВОГО labels/options, а не только у первой копии.
+    match target {
+        graphon_ui::Component::Tabs(tabs) => {
+            tabs.active = tabs.active.min(tabs.labels.len().saturating_sub(1));
+        }
+        graphon_ui::Component::Dropdown(dropdown) => {
+            dropdown.selected = dropdown
+                .selected
+                .min(dropdown.options.len().saturating_sub(1));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn apply_transform_changes(
+    target: &mut graphon_ui::Transform2D,
+    original: &graphon_ui::Transform2D,
+    edited: &graphon_ui::Transform2D,
+) {
+    for axis in 0..2 {
+        if edited.anchor_min[axis] != original.anchor_min[axis] {
+            target.anchor_min[axis] = edited.anchor_min[axis];
+        }
+        if edited.anchor_max[axis] != original.anchor_max[axis] {
+            target.anchor_max[axis] = edited.anchor_max[axis];
+        }
+        if edited.pivot[axis] != original.pivot[axis] {
+            target.pivot[axis] = edited.pivot[axis];
+        }
+    }
+    for edge in 0..4 {
+        if edited.offsets[edge] != original.offsets[edge] {
+            target.offsets[edge] = edited.offsets[edge];
+        }
+    }
+}
+
+/// Общие свойства мультивыделения. Компонент редактируется на временной
+/// копии и атомарно применяется ко всем однотипным компонентам выделения.
+fn multi_inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
+    ui.label(format!("Инспектор — {} элементов", panel.selected.len()));
+    if !panel.themes_loaded {
+        load_themes(panel);
+    }
+    let names = panel.selected.clone();
+    let mut changed = false;
+    let frag_defs = &mut panel.frag_defs;
+    let themes = &panel.themes;
+    let font_options = &panel.font_options;
+    let resources_dirty = &mut panel.resources_dirty;
+    let Some(rt) = panel.runtime.as_mut() else {
+        return false;
+    };
+    let Some(first) = names.first().and_then(|n| rt.doc().find(n)) else {
+        return false;
+    };
+    let original_transform = rt.doc().elements[first].transform;
+    let mut common_transform = original_transform;
+    let mut transform_edited = false;
+    egui::CollapsingHeader::new("Общая трансформа")
+        .id_salt("ui_multi_transform")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.weak("Начальные значения — из первого выделенного");
+            for (label, values) in [
+                ("Якорь min", &mut common_transform.anchor_min),
+                ("Якорь max", &mut common_transform.anchor_max),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    transform_edited |= ui
+                        .add(
+                            egui::DragValue::new(&mut values[0])
+                                .speed(0.01)
+                                .range(0.0..=1.0),
+                        )
+                        .changed();
+                    transform_edited |= ui
+                        .add(
+                            egui::DragValue::new(&mut values[1])
+                                .speed(0.01)
+                                .range(0.0..=1.0),
+                        )
+                        .changed();
+                });
+            }
+            for (row, label) in ["Лево", "Верх", "Право", "Низ"].into_iter().enumerate()
+            {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    transform_edited |= ui
+                        .add(egui::DragValue::new(&mut common_transform.offsets[row]).speed(1.0))
+                        .changed();
+                });
+            }
+        });
+    if transform_edited {
+        for name in &names {
+            if let Some(idx) = rt.doc().find(name) {
+                let target = &mut rt.doc_mut().elements[idx].transform;
+                apply_transform_changes(target, &original_transform, &common_transform);
+            }
+        }
+        changed = true;
+    }
+    let mut visible = rt.doc().elements[first].visible;
+    if ui.checkbox(&mut visible, "Видимость всех").changed() {
+        for name in &names {
+            if let Some(idx) = rt.doc().find(name) {
+                rt.doc_mut().elements[idx].visible = visible;
+            }
+        }
+        changed = true;
+    }
+
+    let components = rt.doc().elements[first].components.clone();
+    for source in components {
+        let all_have_same = names.iter().all(|name| {
+            rt.doc().find(name).is_some_and(|idx| {
+                rt.doc().elements[idx]
+                    .components
+                    .iter()
+                    .any(|c| std::mem::discriminant(c) == std::mem::discriminant(&source))
+            })
+        });
+        if !all_have_same {
+            continue;
+        }
+        let title = comp_title(&source).to_string();
+        let mut temp_element = rt.doc().elements[first].clone();
+        temp_element.name = "multi".into();
+        temp_element.parent = None;
+        temp_element.components = vec![source.clone()];
+        let mut temp_rt = graphon_ui::UiRuntime::new(
+            graphon_ui::UiDocument {
+                version: 1,
+                params: Vec::new(),
+                elements: vec![temp_element],
+                animations: Vec::new(),
+            },
+            graphon_ui::CosmicFonts::new(),
+        );
+        let mut component_changed = false;
+        egui::CollapsingHeader::new(format!("Общий: {title}"))
+            .id_salt(("ui_multi_component", title))
+            .default_open(false)
+            .show(ui, |ui| {
+                component_changed = component_editor(
+                    ui,
+                    &mut temp_rt,
+                    frag_defs,
+                    0,
+                    0,
+                    themes,
+                    font_options,
+                    resources_dirty,
+                );
+            });
+        if component_changed {
+            let edited = temp_rt.doc().elements[0].components[0].clone();
+            for name in &names {
+                if let Some(idx) = rt.doc().find(name) {
+                    if let Some(target) = rt.doc_mut().elements[idx]
+                        .components
+                        .iter_mut()
+                        .find(|c| std::mem::discriminant(&**c) == std::mem::discriminant(&edited))
+                    {
+                        if let Err(e) = apply_component_changes(target, &source, &edited) {
+                            log::warn!("{e}");
+                        }
+                    }
+                }
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        rt.invalidate();
+    }
+    changed
+}
+
 fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     let mut changed = false;
     ui.label("Инспектор");
     let Some(name) = panel.single_sel() else {
-        if !panel.selected.is_empty() {
-            ui.weak(format!("выделено элементов: {}", panel.selected.len()));
-        } else {
-            ui.weak("ничего не выделено");
+        if panel.selected.len() > 1 {
+            return multi_inspector_ui(ui, panel);
         }
+        ui.weak("ничего не выделено");
         return false;
     };
     if !panel.themes_loaded {
@@ -3876,6 +5532,8 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     }
     let frag_defs = &mut panel.frag_defs;
     let themes = &panel.themes;
+    let font_options = &panel.font_options;
+    let resources_dirty = &mut panel.resources_dirty;
     let Some(rt) = panel.runtime.as_mut() else {
         return false;
     };
@@ -3887,7 +5545,9 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     let mut rename = name.clone();
     ui.horizontal(|ui| {
         ui.label("Имя");
-        if ui.add(egui::TextEdit::singleline(&mut rename).desired_width(140.0)).lost_focus()
+        if ui
+            .add(egui::TextEdit::singleline(&mut rename).desired_width(140.0))
+            .lost_focus()
             && rename != name
         {
             match rt.doc_mut().rename_element(&name, rename.trim()) {
@@ -3917,15 +5577,40 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             let mut t = rt.doc().elements[idx].transform;
             ui.horizontal(|ui| {
                 ui.label("Якорь min");
-                changed |= ui.add(egui::DragValue::new(&mut t.anchor_min[0]).range(0.0..=1.0).speed(0.01)).changed();
-                changed |= ui.add(egui::DragValue::new(&mut t.anchor_min[1]).range(0.0..=1.0).speed(0.01)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.anchor_min[0])
+                            .range(0.0..=1.0)
+                            .speed(0.01),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.anchor_min[1])
+                            .range(0.0..=1.0)
+                            .speed(0.01),
+                    )
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Якорь max");
-                changed |= ui.add(egui::DragValue::new(&mut t.anchor_max[0]).range(0.0..=1.0).speed(0.01)).changed();
-                changed |= ui.add(egui::DragValue::new(&mut t.anchor_max[1]).range(0.0..=1.0).speed(0.01)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.anchor_max[0])
+                            .range(0.0..=1.0)
+                            .speed(0.01),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.anchor_max[1])
+                            .range(0.0..=1.0)
+                            .speed(0.01),
+                    )
+                    .changed();
             });
-            for (row_i, label) in ["Лево", "Верх", "Право", "Низ"].iter().enumerate() {
+            for (row_i, label) in ["Лево", "Верх", "Право", "Низ"].iter().enumerate()
+            {
                 ui.horizontal(|ui| {
                     ui.label(*label);
                     changed |= ui
@@ -3948,11 +5633,24 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.small_button("✕").on_hover_text("Удалить компонент").clicked() {
+                    if ui
+                        .small_button("✕")
+                        .on_hover_text("Удалить компонент")
+                        .clicked()
+                    {
                         remove_comp = Some(ci);
                     }
                 });
-                changed |= component_editor(ui, rt, frag_defs, idx, ci, themes);
+                changed |= component_editor(
+                    ui,
+                    rt,
+                    frag_defs,
+                    idx,
+                    ci,
+                    themes,
+                    font_options,
+                    resources_dirty,
+                );
             });
     }
     if let Some(ci) = remove_comp {
@@ -4006,17 +5704,28 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
 }
 
 /// Доступные к добавлению компоненты (без дубликатов одного вида).
-fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, graphon_ui::Component)> {
+fn addable_components(
+    have: &[graphon_ui::Component],
+) -> Vec<(&'static str, graphon_ui::Component)> {
     let has = |f: fn(&graphon_ui::Component) -> bool| have.iter().any(f);
     let mut out = Vec::new();
     if !has(|c| matches!(c, graphon_ui::Component::Panel(_))) {
-        out.push(("Panel", graphon_ui::Component::Panel(graphon_ui::Panel::default())));
+        out.push((
+            "Panel",
+            graphon_ui::Component::Panel(graphon_ui::Panel::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Text(_))) {
-        out.push(("Text", graphon_ui::Component::Text(graphon_ui::Text::default())));
+        out.push((
+            "Text",
+            graphon_ui::Component::Text(graphon_ui::Text::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Button(_))) {
-        out.push(("Button", graphon_ui::Component::Button(graphon_ui::Button::default())));
+        out.push((
+            "Button",
+            graphon_ui::Component::Button(graphon_ui::Button::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::CheckBox(_))) {
         out.push((
@@ -4031,7 +5740,10 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
         ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Slider(_))) {
-        out.push(("Slider", graphon_ui::Component::Slider(graphon_ui::Slider::default())));
+        out.push((
+            "Slider",
+            graphon_ui::Component::Slider(graphon_ui::Slider::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::ScrollView(_))) {
         out.push((
@@ -4046,7 +5758,10 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
         ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Tabs(_))) {
-        out.push(("Tabs", graphon_ui::Component::Tabs(graphon_ui::Tabs::default())));
+        out.push((
+            "Tabs",
+            graphon_ui::Component::Tabs(graphon_ui::Tabs::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::TextInput(_))) {
         out.push((
@@ -4061,7 +5776,10 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
         ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Image(_))) {
-        out.push(("Image", graphon_ui::Component::Image(graphon_ui::Image::default())));
+        out.push((
+            "Image",
+            graphon_ui::Component::Image(graphon_ui::Image::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::NineSlice(_))) {
         out.push((
@@ -4076,16 +5794,28 @@ fn addable_components(have: &[graphon_ui::Component]) -> Vec<(&'static str, grap
         ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::ClipRect(_))) {
-        out.push(("ClipRect", graphon_ui::Component::ClipRect(graphon_ui::ClipRect {})));
+        out.push((
+            "ClipRect",
+            graphon_ui::Component::ClipRect(graphon_ui::ClipRect {}),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Tooltip(_))) {
-        out.push(("Tooltip", graphon_ui::Component::Tooltip(graphon_ui::Tooltip::default())));
+        out.push((
+            "Tooltip",
+            graphon_ui::Component::Tooltip(graphon_ui::Tooltip::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::ScrollBar(_))) {
-        out.push(("ScrollBar", graphon_ui::Component::ScrollBar(graphon_ui::ScrollBar::default())));
+        out.push((
+            "ScrollBar",
+            graphon_ui::Component::ScrollBar(graphon_ui::ScrollBar::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::RichText(_))) {
-        out.push(("RichText", graphon_ui::Component::RichText(graphon_ui::RichText::default())));
+        out.push((
+            "RichText",
+            graphon_ui::Component::RichText(graphon_ui::RichText::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Fragment(_))) {
         out.push((
@@ -4106,6 +5836,8 @@ fn component_editor(
     idx: usize,
     ci: usize,
     themes: &[(String, [f32; 4])],
+    font_options: &[String],
+    resources_dirty: &mut bool,
 ) -> bool {
     let mut changed = false;
     let Some(comp) = rt.doc_mut().elements[idx].components.get_mut(ci) else {
@@ -4130,17 +5862,28 @@ fn component_editor(
             });
         }
         graphon_ui::Component::Text(t) => {
-            ui.horizontal(|ui| {
-                ui.label("Текст");
-                changed |= ui.add(egui::TextEdit::singleline(&mut t.value).desired_width(180.0)).changed();
-            });
+            ui.label("Текст");
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut t.value)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(1),
+                )
+                .changed();
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
-            });
-            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
                 ui.label("Шрифт");
-                changed |= ui.add(egui::TextEdit::singleline(&mut t.font).desired_width(120.0)).changed();
+                if assets::font_edit(ui, ("ui_text_font", ci), &mut t.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Цвет");
@@ -4156,7 +5899,10 @@ fn component_editor(
                             graphon_ui::TextAlign::Center,
                             graphon_ui::TextAlign::Right,
                         ] {
-                            if ui.selectable_value(&mut t.align, a, format!("{a:?}")).changed() {
+                            if ui
+                                .selectable_value(&mut t.align, a, format!("{a:?}"))
+                                .changed()
+                            {
                                 changed = true;
                             }
                         }
@@ -4180,24 +5926,48 @@ fn component_editor(
         graphon_ui::Component::Button(b) => {
             ui.horizontal(|ui| {
                 ui.label("Подпись");
-                changed |= ui.add(egui::TextEdit::singleline(&mut b.text).desired_width(140.0)).changed();
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut b.text).desired_width(140.0))
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut b.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut b.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_button_font", ci), &mut b.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             // Текстуры состояний (11-20, меню как в сталкере): пусто —
             // цветная заливка; цвета состояний затинтовывают текстуру.
-            for (label, t) in [
+            for (ti, (label, t)) in [
                 ("Текстура", &mut b.image),
                 ("Текстура нав.", &mut b.hover_image),
                 ("Текстура наж.", &mut b.pressed_image),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    changed |= ui
-                        .add(egui::TextEdit::singleline(t).desired_width(180.0))
-                        .changed();
+                    if assets::asset_path_edit(
+                        ui,
+                        ("ui_button_texture", ci, ti),
+                        &[crate::content_browser::AssetKind::Texture],
+                        t,
+                    ) {
+                        *resources_dirty = true;
+                        changed = true;
+                    }
                 });
             }
             ui.weak("путь от assets/ (png); пусто = заливка цветом");
@@ -4227,7 +5997,9 @@ fn component_editor(
         graphon_ui::Component::ProgressBar(pb) => {
             ui.horizontal(|ui| {
                 ui.label("Значение");
-                changed |= ui.add(egui::Slider::new(&mut pb.value, 0.0..=1.0)).changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut pb.value, 0.0..=1.0))
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Заполнение");
@@ -4244,15 +6016,36 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Подпись");
-                changed |= ui.add(egui::TextEdit::singleline(&mut cb.text).desired_width(140.0)).changed();
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut cb.text).desired_width(140.0))
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut cb.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut cb.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_checkbox_font", ci), &mut cb.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Бокс");
-                changed |= ui.add(egui::DragValue::new(&mut cb.box_size).speed(0.5).range(4.0..=128.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut cb.box_size)
+                            .speed(0.5)
+                            .range(4.0..=128.0),
+                    )
+                    .changed();
             });
             for (label, c) in [
                 ("Обычный", &mut cb.normal),
@@ -4275,17 +6068,39 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Мин");
-                changed |= ui.add(egui::DragValue::new(&mut s.min).speed(0.01)).changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut s.min).speed(0.01))
+                    .changed();
                 ui.label("Макс");
-                changed |= ui.add(egui::DragValue::new(&mut s.max).speed(0.01)).changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut s.max).speed(0.01))
+                    .changed();
                 ui.label("Шаг");
-                changed |= ui.add(egui::DragValue::new(&mut s.step).speed(0.01).range(0.0..=1e6)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut s.step)
+                            .speed(0.01)
+                            .range(0.0..=1e6),
+                    )
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Трек");
-                changed |= ui.add(egui::DragValue::new(&mut s.track_height).speed(0.2).range(1.0..=64.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut s.track_height)
+                            .speed(0.2)
+                            .range(1.0..=64.0),
+                    )
+                    .changed();
                 ui.label("Ручка");
-                changed |= ui.add(egui::DragValue::new(&mut s.handle_size).speed(0.2).range(2.0..=128.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut s.handle_size)
+                            .speed(0.2)
+                            .range(2.0..=128.0),
+                    )
+                    .changed();
             });
             for (label, c) in [
                 ("Заполнение", &mut s.fill),
@@ -4301,16 +6116,40 @@ fn component_editor(
         graphon_ui::Component::ScrollView(sv) => {
             ui.horizontal(|ui| {
                 ui.label("Скролл");
-                changed |= ui.add(egui::DragValue::new(&mut sv.scroll_x).speed(1.0).range(0.0..=1e6)).changed();
-                changed |= ui.add(egui::DragValue::new(&mut sv.scroll_y).speed(1.0).range(0.0..=1e6)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut sv.scroll_x)
+                            .speed(1.0)
+                            .range(0.0..=1e6),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut sv.scroll_y)
+                            .speed(1.0)
+                            .range(0.0..=1e6),
+                    )
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Шаг колеса");
-                changed |= ui.add(egui::DragValue::new(&mut sv.wheel_step).speed(0.5).range(1.0..=512.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut sv.wheel_step)
+                            .speed(0.5)
+                            .range(1.0..=512.0),
+                    )
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Полосы");
-                changed |= ui.add(egui::DragValue::new(&mut sv.bar_width).speed(0.5).range(0.0..=64.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut sv.bar_width)
+                            .speed(0.5)
+                            .range(0.0..=64.0),
+                    )
+                    .changed();
             });
             for (label, c) in [
                 ("Трек полосы", &mut sv.bar_track),
@@ -4328,20 +6167,43 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Подпись");
-                changed |= ui.add(egui::TextEdit::singleline(&mut r.text).desired_width(140.0)).changed();
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut r.text).desired_width(140.0))
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Группа");
-                changed |= ui.add(egui::TextEdit::singleline(&mut r.group).desired_width(140.0)).changed();
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut r.group).desired_width(140.0))
+                    .changed();
             });
             ui.weak("взаимоисключение в пределах группы");
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut r.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut r.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_radio_font", ci), &mut r.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Бокс");
-                changed |= ui.add(egui::DragValue::new(&mut r.box_size).speed(0.5).range(4.0..=128.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut r.box_size)
+                            .speed(0.5)
+                            .range(4.0..=128.0),
+                    )
+                    .changed();
             });
             for (label, c) in [
                 ("Обычный", &mut r.normal),
@@ -4376,7 +6238,11 @@ fn component_editor(
                 ui.label("Активная");
                 let mut active = t.active as i64;
                 if ui
-                    .add(egui::DragValue::new(&mut active).speed(0.1).range(0..=t.labels.len().saturating_sub(1) as i64))
+                    .add(
+                        egui::DragValue::new(&mut active)
+                            .speed(0.1)
+                            .range(0..=t.labels.len().saturating_sub(1) as i64),
+                    )
                     .changed()
                 {
                     t.active = active.max(0) as usize;
@@ -4385,11 +6251,30 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Полоса");
-                changed |= ui.add(egui::DragValue::new(&mut t.header_height).speed(0.5).range(8.0..=128.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.header_height)
+                            .speed(0.5)
+                            .range(8.0..=128.0),
+                    )
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_tabs_font", ci), &mut t.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             for (label, c) in [
                 ("Обычная", &mut t.normal),
@@ -4406,15 +6291,32 @@ fn component_editor(
         graphon_ui::Component::TextInput(t) => {
             ui.horizontal(|ui| {
                 ui.label("Значение");
-                changed |= ui.add(egui::TextEdit::singleline(&mut t.value).desired_width(160.0)).changed();
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut t.value).desired_width(160.0))
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Плейсхолдер");
-                changed |= ui.add(egui::TextEdit::singleline(&mut t.placeholder).desired_width(140.0)).changed();
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut t.placeholder).desired_width(140.0))
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_input_font", ci), &mut t.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             for (label, c) in [
                 ("Обычный", &mut t.normal),
@@ -4431,8 +6333,10 @@ fn component_editor(
             }
         }
         graphon_ui::Component::Dropdown(d) => {
-            let mut options = d.options.join("
-");
+            let mut options = d.options.join(
+                "
+",
+            );
             // Многострочный редактор на своей строке (узкая боковая колонка).
             ui.label("Варианты (по строке):");
             changed |= ui
@@ -4465,9 +6369,28 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Строка");
-                changed |= ui.add(egui::DragValue::new(&mut d.row_height).speed(0.5).range(8.0..=128.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut d.row_height)
+                            .speed(0.5)
+                            .range(8.0..=128.0),
+                    )
+                    .changed();
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut d.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut d.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_dropdown_font", ci), &mut d.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             for (label, c) in [
                 ("Обычный", &mut d.normal),
@@ -4484,9 +6407,15 @@ fn component_editor(
         graphon_ui::Component::Image(im) => {
             ui.horizontal(|ui| {
                 ui.label("Текстура");
-                changed |= ui
-                    .add(egui::TextEdit::singleline(&mut im.texture).desired_width(180.0))
-                    .changed();
+                if assets::asset_path_edit(
+                    ui,
+                    ("ui_image_texture", ci),
+                    &[crate::content_browser::AssetKind::Texture],
+                    &mut im.texture,
+                ) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             ui.weak("путь от assets/ (png): ui/icon.png");
             ui.horizontal(|ui| {
@@ -4497,15 +6426,23 @@ fn component_editor(
         graphon_ui::Component::NineSlice(ns) => {
             ui.horizontal(|ui| {
                 ui.label("Текстура");
-                changed |= ui
-                    .add(egui::TextEdit::singleline(&mut ns.texture).desired_width(180.0))
-                    .changed();
+                if assets::asset_path_edit(
+                    ui,
+                    ("ui_nine_texture", ci),
+                    &[crate::content_browser::AssetKind::Texture],
+                    &mut ns.texture,
+                ) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             ui.weak("путь от assets/ (png): ui/frame.png");
             ui.horizontal(|ui| {
                 ui.label("Кромки");
                 for v in &mut ns.insets {
-                    changed |= ui.add(egui::DragValue::new(v).speed(0.5).range(0.0..=512.0)).changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(v).speed(0.5).range(0.0..=512.0))
+                        .changed();
                 }
             });
             ui.horizontal(|ui| {
@@ -4525,7 +6462,10 @@ fn component_editor(
                             graphon_ui::LayoutKind::Stack,
                             graphon_ui::LayoutKind::Grid,
                         ] {
-                            if ui.selectable_value(&mut lb.kind, k, format!("{k:?}")).changed() {
+                            if ui
+                                .selectable_value(&mut lb.kind, k, format!("{k:?}"))
+                                .changed()
+                            {
                                 changed = true;
                             }
                         }
@@ -4536,14 +6476,22 @@ fn component_editor(
                 ui.horizontal(|ui| {
                     ui.label("Колонок (0 авто)");
                     changed |= ui
-                        .add(egui::DragValue::new(&mut lb.columns).speed(0.2).range(0..=64))
+                        .add(
+                            egui::DragValue::new(&mut lb.columns)
+                                .speed(0.2)
+                                .range(0..=64),
+                        )
                         .changed();
                 });
                 ui.horizontal(|ui| {
                     ui.label("Высота строки");
                     let mut fixed = lb.row_height.unwrap_or(48.0);
                     if ui
-                        .add(egui::DragValue::new(&mut fixed).speed(0.5).range(1.0..=1024.0))
+                        .add(
+                            egui::DragValue::new(&mut fixed)
+                                .speed(0.5)
+                                .range(1.0..=1024.0),
+                        )
                         .changed()
                     {
                         lb.row_height = Some(fixed.max(1.0));
@@ -4566,7 +6514,9 @@ fn component_editor(
             // схлопывается в ноль).
             ui.horizontal(|ui| {
                 ui.label("Шаг");
-                changed |= ui.add(egui::DragValue::new(&mut lb.spacing).speed(0.5)).changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut lb.spacing).speed(0.5))
+                    .changed();
             });
         }
         graphon_ui::Component::Tooltip(t) => {
@@ -4589,7 +6539,20 @@ fn component_editor(
             });
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_tooltip_font", ci), &mut t.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             for (label, c) in [("Фон", &mut t.bg), ("Текст", &mut t.text_color)] {
                 ui.horizontal(|ui| {
@@ -4613,16 +6576,30 @@ fn component_editor(
         graphon_ui::Component::ScrollBar(sb) => {
             ui.horizontal(|ui| {
                 ui.label("Значение");
-                changed |= ui.add(egui::Slider::new(&mut sb.value, 0.0..=1.0)).changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut sb.value, 0.0..=1.0))
+                    .changed();
             });
             ui.horizontal(|ui| {
                 changed |= ui.checkbox(&mut sb.vertical, "Вертикальная").changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Толщина");
-                changed |= ui.add(egui::DragValue::new(&mut sb.thickness).speed(0.2).range(2.0..=64.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut sb.thickness)
+                            .speed(0.2)
+                            .range(2.0..=64.0),
+                    )
+                    .changed();
                 ui.label("Шаг колеса");
-                changed |= ui.add(egui::DragValue::new(&mut sb.wheel_step).speed(0.01).range(0.01..=0.5)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut sb.wheel_step)
+                            .speed(0.01)
+                            .range(0.01..=0.5),
+                    )
+                    .changed();
             });
             for (label, c) in [("Трек", &mut sb.track), ("Ручка", &mut sb.handle)] {
                 ui.horizontal(|ui| {
@@ -4663,7 +6640,20 @@ fn component_editor(
             }
             ui.horizontal(|ui| {
                 ui.label("Кегль");
-                changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.5).range(4.0..=200.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut t.size)
+                            .speed(0.5)
+                            .range(4.0..=200.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Шрифт");
+                if assets::font_edit(ui, ("ui_rich_font", ci), &mut t.font, font_options) {
+                    *resources_dirty = true;
+                    changed = true;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Выравнивание");
@@ -4675,7 +6665,10 @@ fn component_editor(
                             graphon_ui::TextAlign::Center,
                             graphon_ui::TextAlign::Right,
                         ] {
-                            if ui.selectable_value(&mut t.align, a, format!("{a:?}")).changed() {
+                            if ui
+                                .selectable_value(&mut t.align, a, format!("{a:?}"))
+                                .changed()
+                            {
                                 changed = true;
                             }
                         }
@@ -4691,9 +6684,12 @@ fn component_editor(
             // переопределения экземпляра).
             ui.horizontal(|ui| {
                 ui.label("Фрагмент");
-                changed |= ui
-                    .add(egui::TextEdit::singleline(&mut f.path).desired_width(180.0))
-                    .changed();
+                changed |= assets::asset_path_edit(
+                    ui,
+                    ("ui_fragment_path", ci),
+                    &[crate::content_browser::AssetKind::UiDocument],
+                    &mut f.path,
+                );
             });
             ui.weak("путь .gui от assets/: ui/fragments/panel.gui");
             if f.path.is_empty() {
@@ -4707,7 +6703,8 @@ fn component_editor(
                 let loaded = std::fs::read_to_string(&disk)
                     .map_err(|e| format!("{e}"))
                     .and_then(|t| {
-                        serde_yaml_ng::from_str::<graphon_ui::UiDocument>(&t).map_err(|e| format!("{e}"))
+                        serde_yaml_ng::from_str::<graphon_ui::UiDocument>(&t)
+                            .map_err(|e| format!("{e}"))
                     });
                 if let Err(e) = &loaded {
                     ui.weak(format!("не прочитан: {e}"));
@@ -4789,7 +6786,11 @@ fn component_editor(
 }
 
 /// Записать параметр слота: по имени — заменить или добавить.
-fn upsert_ui_param(params: &mut Vec<graphon_ui::UiParam>, name: String, value: graphon_ui::UiValue) {
+fn upsert_ui_param(
+    params: &mut Vec<graphon_ui::UiParam>,
+    name: String,
+    value: graphon_ui::UiValue,
+) {
     match params.iter_mut().find(|o| o.name == name) {
         Some(o) => o.value = value,
         None => params.push(graphon_ui::UiParam { name, value }),
@@ -4875,7 +6876,12 @@ mod tests {
         session.ui_editor_docked = false;
         session.ui_editing = Some(String::new());
         session.ui_panel.ensure_blank();
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Button, None);
+        add_element(
+            &mut session.ui_panel,
+            Some("canvas"),
+            KindTemplate::Button,
+            None,
+        );
         let sel = session.ui_panel.selected.clone();
         assert_eq!(sel, vec!["button".to_string()]);
 
@@ -4986,7 +6992,12 @@ mod tests {
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Text, None);
+            add_element(
+                &mut session.ui_panel,
+                Some("canvas"),
+                KindTemplate::Text,
+                None,
+            );
             session.float_rects.insert(
                 format!("{} — {}", crate::editor::WIN_UI, "новый"),
                 [8.0, 8.0, 1100.0, 1300.0],
@@ -5049,7 +7060,12 @@ mod tests {
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
+            add_element(
+                &mut session.ui_panel,
+                Some("canvas"),
+                KindTemplate::Panel,
+                None,
+            );
 
             let ctx = egui::Context::default();
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
@@ -5103,9 +7119,19 @@ mod tests {
         session.ui_editing = Some(String::new());
         session.ui_panel.ensure_blank();
         // Два элемента для мульти-выделения (секция «Выровнять»).
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
+        add_element(
+            &mut session.ui_panel,
+            Some("canvas"),
+            KindTemplate::Panel,
+            None,
+        );
         let first = session.ui_panel.selected[0].clone();
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
+        add_element(
+            &mut session.ui_panel,
+            Some("canvas"),
+            KindTemplate::Panel,
+            None,
+        );
         let second = session.ui_panel.selected[0].clone();
         // Анимация в документе (секция «Анимации»).
         {
@@ -5119,7 +7145,12 @@ mod tests {
             });
         }
         // Третий элемент — редакторы новых виджетов.
-        add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Scroll, None);
+        add_element(
+            &mut session.ui_panel,
+            Some("canvas"),
+            KindTemplate::Scroll,
+            None,
+        );
         let sv = session.ui_panel.selected[0].clone();
         {
             let rt = session.ui_panel.runtime.as_mut().unwrap();
@@ -5135,10 +7166,10 @@ mod tests {
         // Мульти-выделение — ПОСЛЕ всех добавлений (add_element ставит
         // выделение на новый элемент): секция «Выровнять».
         session.ui_panel.selected = vec![first, second];
-        // Инспектор с шестью компонентами длиннее 1300 — окно и экран выше.
+        // Инспектор с шестью компонентами и шрифтами длиннее 1800 — окно и экран выше.
         session.float_rects.insert(
             format!("{} — {}", crate::editor::WIN_UI, "новый"),
-            [8.0, 8.0, 1100.0, 1800.0],
+            [8.0, 8.0, 1100.0, 2600.0],
         );
 
         let ctx = egui::Context::default();
@@ -5180,13 +7211,19 @@ mod tests {
         // Одиночное выделение — редакторы компонентов новых виджетов
         // (инспектор мульти-выделения показывает только счётчик).
         session.ui_panel.selected = vec![sv];
+        // Первый прогон выше сохранил ужатый экраном rect; для полного
+        // инспектора задаём высокий rect повторно перед новым Context.
+        session.float_rects.insert(
+            format!("{} — {}", crate::editor::WIN_UI, "новый"),
+            [8.0, 8.0, 1100.0, 2600.0],
+        );
         let ctx = egui::Context::default();
         ctx.all_styles_mut(|s| s.animation_time = 0.0);
         let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1600.0, 1900.0),
+                egui::vec2(1600.0, 2700.0),
             ));
             let mut full = ctx.run_ui(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -5205,10 +7242,10 @@ mod tests {
         let _ = run(&mut session, &mut world);
         let texts = run(&mut session, &mut world);
         for needle in [
-            "Шаг колеса",          // редактор ScrollView
-            "Группа",              // редактор RadioButton
-            "Вкладки (по строке)", // редактор Tabs
-            "Плейсхолдер",         // редактор TextInput
+            "Шаг колеса",           // редактор ScrollView
+            "Группа",               // редактор RadioButton
+            "Вкладки (по строке)",  // редактор Tabs
+            "Плейсхолдер",          // редактор TextInput
             "Варианты (по строке)", // редактор Dropdown (хвост инспектора)
         ] {
             assert!(
@@ -5324,8 +7361,8 @@ mod tests {
                 texts = run(&mut session, &mut world);
             }
             for needle in [
-                "hud.gui",      // неактивная вкладка
-                "menu.gui ●",   // активная вкладка с грязной меткой
+                "hud.gui",    // неактивная вкладка
+                "menu.gui ●", // активная вкладка с грязной меткой
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
@@ -5362,7 +7399,10 @@ mod tests {
                             ease: Default::default(),
                         }],
                     }],
-                    events: vec![graphon_ui::AnimKeyEvent { t: 0.5, name: "hit".into() }],
+                    events: vec![graphon_ui::AnimKeyEvent {
+                        t: 0.5,
+                        name: "hit".into(),
+                    }],
                     mode: Default::default(),
                 });
             }
@@ -5398,13 +7438,13 @@ mod tests {
                 texts = run(&mut session, &mut world);
             }
             for needle in [
-                "Таймлайн",  // подпись панели (тулбар)
-                "fade",      // выбранная анимация (комбобокс)
-                "длит",      // длительность (тулбар)
+                "Таймлайн",                   // подпись панели (тулбар)
+                "fade",                       // выбранная анимация (комбобокс)
+                "длит",                       // длительность (тулбар)
                 "canvas.transform.offsets.0", // подпись дорожки
-                "события",   // дорожка событий
-                "＋ трек",   // добавление трека
-                "＋ событие",// добавление события
+                "события",                    // дорожка событий
+                "＋ трек",                    // добавление трека
+                "＋ событие",                 // добавление события
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
@@ -5426,7 +7466,12 @@ mod tests {
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Button, None);
+            add_element(
+                &mut session.ui_panel,
+                Some("canvas"),
+                KindTemplate::Button,
+                None,
+            );
             {
                 let rt = session.ui_panel.runtime.as_mut().unwrap();
                 let sel = session.ui_panel.selected[0].clone();
@@ -5552,17 +7597,22 @@ elements:
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(&mut session.ui_panel, Some("canvas"), KindTemplate::Panel, None);
+            add_element(
+                &mut session.ui_panel,
+                Some("canvas"),
+                KindTemplate::Panel,
+                None,
+            );
             {
                 let rt = session.ui_panel.runtime.as_mut().unwrap();
                 let sel = session.ui_panel.selected[0].clone();
                 let idx = rt.doc().find(&sel).unwrap();
-                rt.doc_mut().elements[idx].components.push(
-                    graphon_ui::Component::Fragment(graphon_ui::Fragment {
+                rt.doc_mut().elements[idx]
+                    .components
+                    .push(graphon_ui::Component::Fragment(graphon_ui::Fragment {
                         path: frag_rel.to_string(),
                         params: Vec::new(),
-                    }),
-                );
+                    }));
                 // Параметр открытого документа — для секции «Параметры фрагмента».
                 rt.doc_mut().params.push(graphon_ui::UiParam {
                     name: "doc_param".into(),
@@ -5638,13 +7688,25 @@ elements:
     fn resize_offsets_edges_and_clamps() {
         let s = [10.0f32, 20.0, 110.0, 80.0];
         // Правый край: offsets[2] += dx.
-        assert_eq!(resize_offsets(s, ResizeHandle::Right, 15.0, 0.0), [10.0, 20.0, 125.0, 80.0]);
+        assert_eq!(
+            resize_offsets(s, ResizeHandle::Right, 15.0, 0.0),
+            [10.0, 20.0, 125.0, 80.0]
+        );
         // Левый: offsets[0] += dx.
-        assert_eq!(resize_offsets(s, ResizeHandle::Left, -5.0, 0.0), [5.0, 20.0, 110.0, 80.0]);
+        assert_eq!(
+            resize_offsets(s, ResizeHandle::Left, -5.0, 0.0),
+            [5.0, 20.0, 110.0, 80.0]
+        );
         // Низ: offsets[3] += dy.
-        assert_eq!(resize_offsets(s, ResizeHandle::Bottom, 0.0, 10.0), [10.0, 20.0, 110.0, 90.0]);
+        assert_eq!(
+            resize_offsets(s, ResizeHandle::Bottom, 0.0, 10.0),
+            [10.0, 20.0, 110.0, 90.0]
+        );
         // Верх: offsets[1] += dy.
-        assert_eq!(resize_offsets(s, ResizeHandle::Top, 0.0, -8.0), [10.0, 12.0, 110.0, 80.0]);
+        assert_eq!(
+            resize_offsets(s, ResizeHandle::Top, 0.0, -8.0),
+            [10.0, 12.0, 110.0, 80.0]
+        );
         // Угол: оба края разом.
         assert_eq!(
             resize_offsets(s, ResizeHandle::BottomRight, 20.0, 5.0),
@@ -5667,11 +7729,26 @@ elements:
     #[test]
     fn handle_hit_zones() {
         let r = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 80.0));
-        assert_eq!(handle_at(r, egui::pos2(100.0, 100.0)), Some(ResizeHandle::TopLeft));
-        assert_eq!(handle_at(r, egui::pos2(300.0, 180.0)), Some(ResizeHandle::BottomRight));
-        assert_eq!(handle_at(r, egui::pos2(300.0, 140.0)), Some(ResizeHandle::Right));
-        assert_eq!(handle_at(r, egui::pos2(200.0, 100.0)), Some(ResizeHandle::Top));
-        assert_eq!(handle_at(r, egui::pos2(100.0, 180.0)), Some(ResizeHandle::BottomLeft));
+        assert_eq!(
+            handle_at(r, egui::pos2(100.0, 100.0)),
+            Some(ResizeHandle::TopLeft)
+        );
+        assert_eq!(
+            handle_at(r, egui::pos2(300.0, 180.0)),
+            Some(ResizeHandle::BottomRight)
+        );
+        assert_eq!(
+            handle_at(r, egui::pos2(300.0, 140.0)),
+            Some(ResizeHandle::Right)
+        );
+        assert_eq!(
+            handle_at(r, egui::pos2(200.0, 100.0)),
+            Some(ResizeHandle::Top)
+        );
+        assert_eq!(
+            handle_at(r, egui::pos2(100.0, 180.0)),
+            Some(ResizeHandle::BottomLeft)
+        );
         // Мимо ручек (внутри rect, но не у края).
         assert_eq!(handle_at(r, egui::pos2(200.0, 140.0)), None);
         assert_eq!(handle_at(r, egui::pos2(400.0, 140.0)), None);

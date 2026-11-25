@@ -19,17 +19,50 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
             count: None,
             array_defaults: Vec::new(),
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
             desc: None,
             sampler: None,
-            }],
+        }],
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: true, mip: Default::default() }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::ParamTexture {
+                    name: "tex".into(),
+                    clamp: true,
+                    mip: Default::default(),
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::Uv),
-            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }),
-            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::BakedTexture {
+                    layer: 2,
+                    clamp: true,
+                    mip: Default::default(),
+                    sampler: None,
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
+            n(
+                4,
+                0.0,
+                0.0,
+                SgNodeKind::BakedTexture {
+                    layer: 1,
+                    clamp: false,
+                    mip: Default::default(),
+                    sampler: None,
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![
@@ -88,7 +121,16 @@ fn sg_sampler_state_preset_selects_preset_sampler() {
                     aniso: SgSmpAniso::None,
                 },
             ),
-            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default(), ty: Default::default(), space: Default::default() }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: SgMipMode::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(3, 0.0, 0.0, SgNodeKind::Uv),
             n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -143,7 +185,19 @@ fn sg_sampler_state_mip_modes_emit_builtins() {
             consts: Vec::new(),
             nodes: vec![
                 n(9, 0.0, 0.0, SgNodeKind::Uv),
-                n(10, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: false, mip , sampler: None, ty: Default::default(), space: Default::default() }),
+                n(
+                    10,
+                    0.0,
+                    0.0,
+                    SgNodeKind::BakedTexture {
+                        layer: 2,
+                        clamp: false,
+                        mip,
+                        sampler: None,
+                        ty: Default::default(),
+                        space: Default::default(),
+                    },
+                ),
                 n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(9, 0, 10, 0), e(10, 0, 11, 0)],
@@ -204,7 +258,16 @@ fn sg_sampler_state_unknown_combo_rejected() {
                     aniso: SgSmpAniso::A4,
                 },
             ),
-            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default(), ty: Default::default(), space: Default::default() }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: SgMipMode::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(3, 0.0, 0.0, SgNodeKind::Uv),
             n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -227,7 +290,10 @@ fn sg_sampler_state_unknown_combo_rejected() {
         matches!(err, SgError::NodeKindForbidden { node: 1, .. }),
         "ожидался NodeKindForbidden, получено: {msg}"
     );
-    assert!(msg.contains("валидные"), "в ошибке нет списка валидных: {msg}");
+    assert!(
+        msg.contains("валидные"),
+        "в ошибке нет списка валидных: {msg}"
+    );
 }
 
 /// SamplerState, подключённый НЕ к порту «sampler» (а в uv) — TypeMismatch
@@ -251,7 +317,16 @@ fn sg_sampler_state_wrong_port_rejected() {
                     aniso: SgSmpAniso::None,
                 },
             ),
-            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default(), ty: Default::default(), space: Default::default() }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: SgMipMode::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         // Ребро в порт uv (0) вместо «sampler» (1).
@@ -294,12 +369,21 @@ fn sg_sampler_state_post_forbidden() {
             range: None,
             exposed: true,
             options: None,
-        desc: None,
+            desc: None,
             sampler: None,
-            }],
+        }],
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: false, mip: Default::default() }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::ParamTexture {
+                    name: "tex".into(),
+                    clamp: false,
+                    mip: Default::default(),
+                },
+            ),
             n(
                 2,
                 0.0,
@@ -347,12 +431,27 @@ fn sampler_state_gsg_roundtrip() {
             aniso: SgSmpAniso::None,
         },
     ));
-    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod, ty: Default::default(), space: Default::default() }));
+    g.nodes.push(n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::SampleTexture {
+            mip: SgMipMode::Lod,
+            ty: Default::default(),
+            space: Default::default(),
+        },
+    ));
     g.edges.push(e(1, 0, 2, 1));
     let s = g.to_gsg_string().unwrap();
-    assert!(s.contains("kind: sampler-state"), "нет тега sampler-state:\n{s}");
+    assert!(
+        s.contains("kind: sampler-state"),
+        "нет тега sampler-state:\n{s}"
+    );
     assert!(s.contains("mip: lod"), "нет mip: lod:\n{s}");
-    assert!(!s.contains("mip: standard"), "standard не должен сериализоваться:\n{s}");
+    assert!(
+        !s.contains("mip: standard"),
+        "standard не должен сериализоваться:\n{s}"
+    );
     let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
     assert_eq!(g.structure_key(), g2.structure_key());
 }
@@ -422,12 +521,13 @@ fn sg26f_sample_cubemap_codegen_validates() {
         },
     );
     let mut baked = raw.clone();
-    let missing = super::bake_textures(
-        &mut baked,
-        &mut |_| None,
-        &mut |_| None,
-        &mut |p| if p == "a.exr" { Some(3) } else { None },
-    );
+    let missing = super::bake_textures(&mut baked, &mut |_| None, &mut |_| None, &mut |p| {
+        if p == "a.exr" {
+            Some(3)
+        } else {
+            None
+        }
+    });
     assert!(missing.is_empty());
     assert!(matches!(
         baked.nodes[0].kind,
@@ -466,4 +566,3 @@ fn sg26f_sample_cubemap_codegen_validates() {
         SgError::NodeKindForbidden { node: 1, .. }
     ));
 }
-

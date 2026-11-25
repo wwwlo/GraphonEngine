@@ -1,7 +1,7 @@
 //! FreeLower: WGSL->граф (лоуеринг выражений, операторов, циклов) (этап R3: механический вынос из shader_graph_universal.rs без изменения логики).
-use super::*;
-use super::entry::{fn_ret_pins, path_from_segments};
 use super::emit::{strip_emits, switch_value_wgsl, swizzle_component_index};
+use super::entry::{fn_ret_pins, path_from_segments};
+use super::*;
 
 // ─── Лоузер entry-тела ───────────────────────────────────────────────────
 
@@ -218,7 +218,11 @@ impl<'a> FreeLower<'a> {
         id
     }
 
-    pub(crate) fn literal(&self, lit: &naga::Literal, span: naga::Span) -> Result<Val, Unsupported> {
+    pub(crate) fn literal(
+        &self,
+        lit: &naga::Literal,
+        span: naga::Span,
+    ) -> Result<Val, Unsupported> {
         Ok(match lit {
             naga::Literal::F32(v) => Val::Expr(fmt_f32_public(*v)),
             naga::Literal::Bool(b) => Val::Expr(b.to_string()),
@@ -1307,7 +1311,10 @@ impl<'a> FreeLower<'a> {
     /// Цель записи (SG21d): путь с дырками {k} + значения дырок по порядку.
     /// Корень обязан быть ресурсом/глобалом (flatten_access иначе не
     /// распознаёт цепочку).
-    pub(crate) fn access_target(&mut self, h: naga::Handle<Expression>) -> Option<(String, Vec<Val>)> {
+    pub(crate) fn access_target(
+        &mut self,
+        h: naga::Handle<Expression>,
+    ) -> Option<(String, Vec<Val>)> {
         let mut segs: Vec<String> = Vec::new();
         let mut args: Vec<Val> = Vec::new();
         self.flatten_access(h, &mut segs, &mut args)?;
@@ -2669,4 +2676,3 @@ impl<'a> FreeLower<'a> {
         Ok(acc)
     }
 }
-

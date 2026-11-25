@@ -67,8 +67,7 @@ pub(crate) fn blue_noise_tile() -> Vec<u8> {
             for dx in -R..=R {
                 let x = (bx + dx).rem_euclid(N as i32) as usize;
                 let y = (by + dy).rem_euclid(N as i32) as usize;
-                energy[y * N + x] +=
-                    kernel[((dy + R) * (2 * R + 1) + (dx + R)) as usize];
+                energy[y * N + x] += kernel[((dy + R) * (2 * R + 1) + (dx + R)) as usize];
             }
         }
     }
@@ -103,8 +102,14 @@ mod tests {
             sum += v as u64;
         }
         let distinct = seen.iter().filter(|&&s| s).count();
-        assert!(distinct > 200, "ранговое распределение деградировало: {distinct} значений");
+        assert!(
+            distinct > 200,
+            "ранговое распределение деградировало: {distinct} значений"
+        );
         let mean = sum as f32 / t.len() as f32 / 255.0;
-        assert!((0.48..=0.52).contains(&mean), "среднее {mean} вне 0.48..0.52");
+        assert!(
+            (0.48..=0.52).contains(&mean),
+            "среднее {mean} вне 0.48..0.52"
+        );
     }
 }

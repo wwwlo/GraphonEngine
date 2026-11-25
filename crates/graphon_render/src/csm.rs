@@ -206,8 +206,11 @@ pub fn fit_cascades(
         // сверху (их pancake_size). Фиксированный пэд раздувал объём
         // каскада до ручки: тайл каскада 0 захватывал рельеф за десятки
         // метров от среза (test_terrain при низком солнце).
-        let slice_center =
-            vec3(0.5 * (min.x + max.x), 0.5 * (min.y + max.y), 0.5 * (min.z + max.z));
+        let slice_center = vec3(
+            0.5 * (min.x + max.x),
+            0.5 * (min.y + max.y),
+            0.5 * (min.z + max.z),
+        );
         let slice_radius = corners
             .iter()
             .map(|c| rot.transform_point3(*c).distance(slice_center))
@@ -302,7 +305,6 @@ mod tests {
         );
     }
 
-
     /// Сплиты АБСОЛЮТНЫ: не масштабируются ни far камеры, ни max_distance
     /// сцены (регресс 11-09: ручные 7 м давали 2.24 м при max 250 и
     /// 6.59 м при max 85 — каскады «зависели от размера сцены»). Даль-
@@ -314,12 +316,7 @@ mod tests {
         // Дефолт [4, 8.6, 18.4] под far 80: сплиты без изменений.
         let d = sh.split_distances_for(80.0);
         assert_eq!(d.len(), 4);
-        for (a, b) in [
-            (d[0], 4.0),
-            (d[1], 8.6),
-            (d[2], 18.4),
-            (d[3], 80.0),
-        ] {
+        for (a, b) in [(d[0], 4.0), (d[1], 8.6), (d[2], 18.4), (d[3], 80.0)] {
             assert!((a - b).abs() < 1e-3, "граница {a} != {b}: {d:?}");
         }
         // Та же сцена при max 250: каскад 0 ТОТ ЖЕ (отвязка от сцены).
@@ -378,7 +375,10 @@ mod tests {
         }
         // Ближний каскад (2.6 м) — тексель миллиметры, не сантиметры.
         let texel0 = 2.0 * cascades[0].radius / sh.tile_size() as f32;
-        assert!(texel0 < 0.005, "тексель ближнего каскада {texel0} м — каскад раздут");
+        assert!(
+            texel0 < 0.005,
+            "тексель ближнего каскада {texel0} м — каскад раздут"
+        );
     }
 
     /// Сплиты прежней λ=0.8-кривой (авто-разрезка удалена из продакшена;
@@ -440,14 +440,25 @@ mod tests {
                 assert!(c.split_far > far, "count = {count}: сплиты не растут");
                 far = c.split_far;
             }
-            assert!((far - 60.0).abs() < 1e-4, "count = {count}: far не накрывает");
+            assert!(
+                (far - 60.0).abs() < 1e-4,
+                "count = {count}: far не накрывает"
+            );
         }
     }
 
     #[test]
     fn cascades_cover_frustum() {
         let (_, inv_vp) = test_camera();
-        let cascades = fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0, &lambda_splits(0.1, 60.0, SHADOW_CASCADES), 2.0, 2048);
+        let cascades = fit_cascades(
+            inv_vp,
+            vec3(0.4, 0.8, 0.45).normalize(),
+            0.1,
+            60.0,
+            &lambda_splits(0.1, 60.0, SHADOW_CASCADES),
+            2.0,
+            2048,
+        );
         assert_eq!(cascades.len(), SHADOW_CASCADES);
 
         for (i, cascade) in cascades.iter().enumerate() {
@@ -479,7 +490,15 @@ mod tests {
     fn near_vertical_sun_uses_x_up() {
         let (_, inv_vp) = test_camera();
         // Раньше это давало вырожденный look_at (dir ∥ up).
-        let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0, &lambda_splits(0.1, 60.0, SHADOW_CASCADES), 2.0, 2048);
+        let cascades = fit_cascades(
+            inv_vp,
+            vec3(0.0, 1.0, 0.0),
+            0.1,
+            60.0,
+            &lambda_splits(0.1, 60.0, SHADOW_CASCADES),
+            2.0,
+            2048,
+        );
         assert!(cascades
             .iter()
             .all(|c| c.radius.is_finite() && c.radius > 0.0));
@@ -494,7 +513,15 @@ mod tests {
         let (_, inv_vp) = test_camera();
         let sun = vec3(0.0, 1.0, 0.0);
         let extent = 25.0;
-        let cascades = fit_cascades(inv_vp, sun, 0.1, 60.0, &lambda_splits(0.1, 60.0, SHADOW_CASCADES), extent, 2048);
+        let cascades = fit_cascades(
+            inv_vp,
+            sun,
+            0.1,
+            60.0,
+            &lambda_splits(0.1, 60.0, SHADOW_CASCADES),
+            extent,
+            2048,
+        );
         // Дальний угол дальней границы слайса 0 + смещение к солнцу.
         let far0 = lambda_splits(0.1, 60.0, SHADOW_CASCADES)[0];
         let corner = depth_corners(inv_vp, 0.1, 60.0, far0)[0];
@@ -560,8 +587,24 @@ mod tests {
         // жёстко, диаметры равны — сдвиг в light-space обязан быть целотексельным.
         let delta = vec3(2.3, 4.1, 12.7);
         let (_vp2, inv2) = make_cam(vec3(0.0, 5.0, 10.0) + delta, Vec3::ZERO + delta);
-        let a = &fit_cascades(inv1, sun, 0.1, 80.0, &lambda_splits(0.1, 80.0, SHADOW_CASCADES), 2.0, 2048)[1];
-        let b = &fit_cascades(inv2, sun, 0.1, 80.0, &lambda_splits(0.1, 80.0, SHADOW_CASCADES), 2.0, 2048)[1];
+        let a = &fit_cascades(
+            inv1,
+            sun,
+            0.1,
+            80.0,
+            &lambda_splits(0.1, 80.0, SHADOW_CASCADES),
+            2.0,
+            2048,
+        )[1];
+        let b = &fit_cascades(
+            inv2,
+            sun,
+            0.1,
+            80.0,
+            &lambda_splits(0.1, 80.0, SHADOW_CASCADES),
+            2.0,
+            2048,
+        )[1];
 
         // (1) Центры обоих каскадов стоят на сетке текселей — фаза сетки
         // привязана к миру, «плыть» некуда.

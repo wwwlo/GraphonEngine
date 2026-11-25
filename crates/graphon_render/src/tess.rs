@@ -195,7 +195,11 @@ pub fn subtriangle_corners(c: u32, n: u32) -> [[u32; 3]; 3] {
         let prefix = j * (2 * rows + 1 - j) / 2;
         let i = c2 - prefix;
         let w0 = n - i - j; // ≥ 2
-        [[i + 1, j, w0 - 1], [i + 1, j + 1, w0 - 2], [i, j + 1, w0 - 1]]
+        [
+            [i + 1, j, w0 - 1],
+            [i + 1, j + 1, w0 - 2],
+            [i, j + 1, w0 - 1],
+        ]
     }
 }
 
@@ -217,7 +221,11 @@ fn row_of(c: u32, width: u32, _inv: bool) -> u32 {
 /// Барицентрические веса (в долях от 1, сумма = 1) из целой тройки.
 pub fn bary_weights(corner: [u32; 3], n: u32) -> [f32; 3] {
     let n = n as f32;
-    [corner[0] as f32 / n, corner[1] as f32 / n, corner[2] as f32 / n]
+    [
+        corner[0] as f32 / n,
+        corner[1] as f32 / n,
+        corner[2] as f32 / n,
+    ]
 }
 
 /// Барицентрическая интерполяция трёх скаляров.
@@ -243,13 +251,7 @@ pub fn central_diff(h_plus: f32, h_minus: f32, eps_uv: f32) -> f32 {
 /// где T/B — касательный базис (единичные), dhdU/V — мировой наклон
 /// на единицу UV (dH_world/dUV = height_scale · dh01/dUV — масштаб уже
 /// внесён вызывающим через аргументы).
-pub fn perturbed_normal(
-    n: [f32; 3],
-    t: [f32; 3],
-    b: [f32; 3],
-    dhd_u: f32,
-    dhd_v: f32,
-) -> [f32; 3] {
+pub fn perturbed_normal(n: [f32; 3], t: [f32; 3], b: [f32; 3], dhd_u: f32, dhd_v: f32) -> [f32; 3] {
     let x = n[0] - dhd_u * t[0] - dhd_v * b[0];
     let y = n[1] - dhd_u * t[1] - dhd_v * b[1];
     let z = n[2] - dhd_u * t[2] - dhd_v * b[2];
@@ -280,13 +282,12 @@ pub fn tangent_frame(n: [f32; 3], t: [f32; 3], handedness: f32) -> ([f32; 3], [f
         };
         tv = cross(n, v);
     }
-    let tl = (tv[0] * tv[0] + tv[1] * tv[1] + tv[2] * tv[2]).sqrt().max(1e-8);
+    let tl = (tv[0] * tv[0] + tv[1] * tv[1] + tv[2] * tv[2])
+        .sqrt()
+        .max(1e-8);
     let t = [tv[0] / tl, tv[1] / tl, tv[2] / tl];
     let b = cross(n, t);
-    (
-        t,
-        [handedness * b[0], handedness * b[1], handedness * b[2]],
-    )
+    (t, [handedness * b[0], handedness * b[1], handedness * b[2]])
 }
 
 /// Векторное произведение.
@@ -368,12 +369,37 @@ pub fn tessellate_cpu_stage(
             let base = out.vertices.len() as u32;
             for corner in subtriangle_corners(c, n) {
                 let w = bary_weights(corner, n);
-                let pos = bary3([v[0][0], v[0][1], v[0][2]], [v[1][0], v[1][1], v[1][2]], [v[2][0], v[2][1], v[2][2]], w);
-                let nrm = bary3([v[0][3], v[0][4], v[0][5]], [v[1][3], v[1][4], v[1][5]], [v[2][3], v[2][4], v[2][5]], w);
-                let uv = bary3([v[0][6], v[0][7], 0.0], [v[1][6], v[1][7], 0.0], [v[2][6], v[2][7], 0.0], w);
-                let tan = bary3([v[0][8], v[0][9], v[0][10]], [v[1][8], v[1][9], v[1][10]], [v[2][8], v[2][9], v[2][10]], w);
+                let pos = bary3(
+                    [v[0][0], v[0][1], v[0][2]],
+                    [v[1][0], v[1][1], v[1][2]],
+                    [v[2][0], v[2][1], v[2][2]],
+                    w,
+                );
+                let nrm = bary3(
+                    [v[0][3], v[0][4], v[0][5]],
+                    [v[1][3], v[1][4], v[1][5]],
+                    [v[2][3], v[2][4], v[2][5]],
+                    w,
+                );
+                let uv = bary3(
+                    [v[0][6], v[0][7], 0.0],
+                    [v[1][6], v[1][7], 0.0],
+                    [v[2][6], v[2][7], 0.0],
+                    w,
+                );
+                let tan = bary3(
+                    [v[0][8], v[0][9], v[0][10]],
+                    [v[1][8], v[1][9], v[1][10]],
+                    [v[2][8], v[2][9], v[2][10]],
+                    w,
+                );
                 let tan_w = v[0][11] * w[0] + v[1][11] * w[1] + v[2][11] * w[2];
-                let col = bary3([v[0][12], v[0][13], v[0][14]], [v[1][12], v[1][13], v[1][14]], [v[2][12], v[2][13], v[2][14]], w);
+                let col = bary3(
+                    [v[0][12], v[0][13], v[0][14]],
+                    [v[1][12], v[1][13], v[1][14]],
+                    [v[2][12], v[2][13], v[2][14]],
+                    w,
+                );
                 let (tu, tv) = wrap(uv[0] * uv_tiling, uv[1] * uv_tiling);
                 let h01 = height(tu, tv);
                 let (hu_p, hu_m) = {
@@ -386,7 +412,9 @@ pub fn tessellate_cpu_stage(
                     let (_, b) = wrap(uv[0] * uv_tiling, (uv[1] - eps) * uv_tiling);
                     (height(tu, a), height(tu, b))
                 };
-                let nlen = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt().max(1e-8);
+                let nlen = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2])
+                    .sqrt()
+                    .max(1e-8);
                 let nrm = [nrm[0] / nlen, nrm[1] / nlen, nrm[2] / nlen];
                 let (t, b) = tangent_frame(nrm, tan, tan_w);
                 let dhd_u = central_diff(hu_p, hu_m, eps) * height_scale;
@@ -397,10 +425,19 @@ pub fn tessellate_cpu_stage(
                     pos[0] + nrm[0] * hw,
                     pos[1] + nrm[1] * hw,
                     pos[2] + nrm[2] * hw,
-                    n2[0], n2[1], n2[2],
-                    uv[0], uv[1],
-                    t[0], t[1], t[2], tan_w,
-                    col[0], col[1], col[2], v[0][15] * w[0] + v[1][15] * w[1] + v[2][15] * w[2],
+                    n2[0],
+                    n2[1],
+                    n2[2],
+                    uv[0],
+                    uv[1],
+                    t[0],
+                    t[1],
+                    t[2],
+                    tan_w,
+                    col[0],
+                    col[1],
+                    col[2],
+                    v[0][15] * w[0] + v[1][15] * w[1] + v[2][15] * w[2],
                 ]);
             }
             out.indices.extend_from_slice(&[base, base + 1, base + 2]);
@@ -510,7 +547,9 @@ mod tests {
         let (t2, b2) = tangent_frame([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], -1.0);
         let c = cross([0.0, 1.0, 0.0], t2);
         assert!(
-            (b2[0] + c[0]).abs() < 1e-6 && (b2[1] + c[1]).abs() < 1e-6 && (b2[2] + c[2]).abs() < 1e-6,
+            (b2[0] + c[0]).abs() < 1e-6
+                && (b2[1] + c[1]).abs() < 1e-6
+                && (b2[2] + c[2]).abs() < 1e-6,
             "w = −1: B = −cross(n, T)"
         );
         let _ = b;
@@ -523,14 +562,26 @@ mod tests {
         // счётчики сходятся, нормали остались +Y.
         let src = crate::mesh::CpuMesh {
             vertices: vec![
-                [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-                [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-                [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-                [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                [
+                    -0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                    1.0,
+                ],
+                [
+                    0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                ],
+                [
+                    0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                ],
+                [
+                    -0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                ],
             ],
             indices: vec![0, 2, 1, 0, 3, 2],
         };
-        let s = TessSettings { factor: 4, ..Default::default() };
+        let s = TessSettings {
+            factor: 4,
+            ..Default::default()
+        };
         let out = tessellate_cpu(&src, &s, &|_, _| 1.0, 256);
         assert_eq!(out.indices.len() as u64, index_count(2, 4));
         assert_eq!(out.vertices.len() as u64, vertex_count(2, 4));
@@ -552,7 +603,10 @@ mod tests {
         // Кламп стадии 2 под кап: при n=8 и m=8 итог 2M+ вершин клампится.
         let s = TessSettings {
             factor: 8,
-            stage2: Some(TessStage2 { factor: 8, ..Default::default() }),
+            stage2: Some(TessStage2 {
+                factor: 8,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let n = s.clamped_factor(1000);
@@ -566,10 +620,19 @@ mod tests {
         // нормали +Y, счётчики — цепные.
         let src = crate::mesh::CpuMesh {
             vertices: vec![
-                [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-                [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-                [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-                [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                [
+                    -0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                    1.0,
+                ],
+                [
+                    0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                ],
+                [
+                    0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                ],
+                [
+                    -0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                ],
             ],
             indices: vec![0, 2, 1, 0, 3, 2],
         };

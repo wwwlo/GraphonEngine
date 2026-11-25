@@ -13,7 +13,16 @@ fn sg_texture_lod_allowed_in_vertex() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod, ty: Default::default(), space: Default::default() }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: SgMipMode::Lod,
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -35,8 +44,13 @@ fn sg_texture_lod_allowed_in_vertex() {
     // Блок вставлен в ОБЕ vs-функции (vs_mesh и vs_mesh_skinned); в каждой —
     // по выборке на выходной пин ноды (SG46c: шесть пинов rgb/a/rgba/r/g/b):
     // 6 × 2 = 12.
-    let want = "textureSampleLevel(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5), 0.0)";
-    assert_eq!(src.matches(want).count(), 12, "LOD-выборка должна быть в обеих vs-функциях (по разу на выходной пин)");
+    let want =
+        "textureSampleLevel(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5), 0.0)";
+    assert_eq!(
+        src.matches(want).count(),
+        12,
+        "LOD-выборка должна быть в обеих vs-функциях (по разу на выходной пин)"
+    );
 }
 
 /// Волна по вершинам: блок генерируется в ОБЕ vs-функции (vs_pos/
@@ -104,7 +118,16 @@ fn texture_in_vertex_chain_rejected() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: Default::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -325,11 +348,16 @@ fn sg46e_normal_in_vertex_rejected() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture {
-                mip: SgMipMode::Lod,
-                ty: SgTexType::Normal,
-                space: SgNormalSpace::Tangent,
-            }),
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SampleTexture {
+                    mip: SgMipMode::Lod,
+                    ty: SgTexType::Normal,
+                    space: SgNormalSpace::Tangent,
+                },
+            ),
             n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -351,4 +379,3 @@ fn sg46e_normal_in_vertex_rejected() {
         SgError::NodeKindForbidden { node: 1, .. }
     ));
 }
-

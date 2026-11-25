@@ -440,7 +440,7 @@ pub struct SceneMaterial {
     /// Зеркало MaterialSnapshot.alpha_hashed.
     pub alpha_hashed: bool,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
-    /// ассета — материал-«инстанс» в духе Unigine .mat / UE MaterialInstance.
+    /// ассета (аналог MaterialPropertyBlock у Unity).
     pub sg_params: BTreeMap<String, SgParamValue>,
     /// Значения кастомных параметров материального набора (42d): только
     /// отличия от дефолтов layout'а «Мира»; в файле — ключ `custom_params`

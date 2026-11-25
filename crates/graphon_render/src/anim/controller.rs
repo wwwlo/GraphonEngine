@@ -550,7 +550,13 @@ impl AnimationController {
         }
     }
 
-    pub(crate) fn start_fade_space(s: &mut ActiveSpace, from: f32, to: f32, dur: f32, ease: BlendCurve) {
+    pub(crate) fn start_fade_space(
+        s: &mut ActiveSpace,
+        from: f32,
+        to: f32,
+        dur: f32,
+        ease: BlendCurve,
+    ) {
         s.ease = ease;
         if dur <= 0.0 {
             s.weight = to;

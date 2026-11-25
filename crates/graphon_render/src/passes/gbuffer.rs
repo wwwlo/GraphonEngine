@@ -34,7 +34,9 @@ pub fn init_light_buffer_format(format: TextureFormat) {
 
 /// Формат HDR-цепочки сцены (см. static выше). До init — RGBA16F.
 pub fn light_buffer_format() -> TextureFormat {
-    *LIGHT_BUFFER_FORMAT.get().unwrap_or(&TextureFormat::Rgba16Float)
+    *LIGHT_BUFFER_FORMAT
+        .get()
+        .unwrap_or(&TextureFormat::Rgba16Float)
 }
 /// Глубина основного прохода.
 pub const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
@@ -216,8 +218,12 @@ fn set_mesh_buffers<'a>(
             // Effective-буферы активной стадии (2 — цепная).
             let (vb, ib) = if st.stage2_active {
                 (
-                    st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                    st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                    st.vertex_buffer2
+                        .as_ref()
+                        .expect("stage2_active — буферы есть"),
+                    st.index_buffer2
+                        .as_ref()
+                        .expect("stage2_active — буферы есть"),
                 )
             } else {
                 (&st.vertex_buffer, &st.index_buffer)
@@ -411,7 +417,8 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_bind_group(1, geometry, &[ctx.resources.forward_geometry_offset(m, l)]);
                 pass.draw_indexed_indirect(
                     ctx.resources.cull_buffer(),
-                    ctx.resources.indirect_args_offset(m, l, CullRegion::Forward),
+                    ctx.resources
+                        .indirect_args_offset(m, l, CullRegion::Forward),
                 );
             }
         }
@@ -464,8 +471,12 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_pipeline(pipeline);
                 let (vb, ib) = if st.stage2_active {
                     (
-                        st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                        st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                        st.vertex_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                        st.index_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
                     )
                 } else {
                     (&st.vertex_buffer, &st.index_buffer)
@@ -548,7 +559,9 @@ pub fn run(ctx: &mut FrameContext) {
                     },
                 }
             };
-        let tess = tess0.then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh))).flatten();
+        let tess = tess0
+            .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+            .flatten();
         match (&gpu.skin_buffer, tess) {
             (Some(skin), _) => {
                 pass.set_pipeline(pipeline_skinned);
@@ -560,8 +573,12 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_pipeline(pipeline);
                 let (vb, ib) = if st.stage2_active {
                     (
-                        st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                        st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                        st.vertex_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                        st.index_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
                     )
                 } else {
                     (&st.vertex_buffer, &st.index_buffer)

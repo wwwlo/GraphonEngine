@@ -142,7 +142,16 @@ fn demo_graph_codegen_validates() {
         consts: Vec::new(),
         nodes: vec![
             n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
-            n(2, 40.0, 160.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
+            n(
+                2,
+                40.0,
+                160.0,
+                SgNodeKind::SampleTexture {
+                    mip: Default::default(),
+                    ty: Default::default(),
+                    space: Default::default(),
+                },
+            ),
             n(3, 260.0, 90.0, SgNodeKind::Multiply),
             n(4, 40.0, 300.0, SgNodeKind::Uv),
             n(13, 200.0, 300.0, SgNodeKind::SplitVec2),
@@ -614,7 +623,11 @@ fn constant_texture_bakes_to_layer_constant() {
     assert!(missing.is_empty());
     assert!(matches!(
         g.nodes[0].kind,
-        SgNodeKind::BakedTexture { layer: 3, clamp: false, ..}
+        SgNodeKind::BakedTexture {
+            layer: 3,
+            clamp: false,
+            ..
+        }
     ));
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -784,4 +797,3 @@ fn node_collapse_flags_yaml_roundtrip() {
 // ─── Sky-графы: бейк неба ────────────────────────────────────────────────
 
 const SKY_WGSL: &str = include_str!("../../../../../shaders/sky_graph.wgsl");
-

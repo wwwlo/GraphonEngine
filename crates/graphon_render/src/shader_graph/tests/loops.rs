@@ -306,11 +306,17 @@ fn nested_loop_codegen() {
     assert!(src.contains("        for (var sg3_i = 0u;"));
     let outer_for = src.find("for (var sg2_i").unwrap();
     let inner_for = src.find("for (var sg3_i").unwrap();
-    assert!(outer_for < inner_for, "внутренний for внутри внешнего:\n{src}");
+    assert!(
+        outer_for < inner_for,
+        "внутренний for внутри внешнего:\n{src}"
+    );
     // Свёртка внешнего цикла читает out внутреннего — после его блока.
     let fold = "        sg2_acc = (sg2_acc + sg3_0);";
     let fold_pos = src.find(fold).unwrap();
-    assert!(inner_for < fold_pos, "свёртка после внутреннего блока:\n{src}");
+    assert!(
+        inner_for < fold_pos,
+        "свёртка после внутреннего блока:\n{src}"
+    );
     assert!(src.contains("    let sg2_0 = sg2_acc;"));
 }
 
@@ -447,7 +453,10 @@ fn nested_loop_outer_out_in_inner_body() {
     };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
-        SgError::LoopOutLeak { node: 5, loop_node: 2 }
+        SgError::LoopOutLeak {
+            node: 5,
+            loop_node: 2
+        }
     );
 }
 
@@ -515,7 +524,10 @@ fn nested_loop_inner_body_node_consumed_in_outer_scope() {
     };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
-        SgError::LoopBodyLeak { node: 5, loop_node: 3 }
+        SgError::LoopBodyLeak {
+            node: 5,
+            loop_node: 3
+        }
     );
 }
 
@@ -596,7 +608,10 @@ fn nested_loop_siblings_shared_node() {
     };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
-        SgError::LoopBodyLeak { node: 5, loop_node: 3 }
+        SgError::LoopBodyLeak {
+            node: 5,
+            loop_node: 3
+        }
     );
 }
 
@@ -733,7 +748,10 @@ fn nested_loop_count_from_inner_body_is_leak() {
     };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
-        SgError::LoopBodyLeak { node: 5, loop_node: 3 }
+        SgError::LoopBodyLeak {
+            node: 5,
+            loop_node: 3
+        }
     );
 }
 
@@ -1215,7 +1233,10 @@ fn loop_node_in_post_graph_codegen_validates() {
     let for_pos = src.find("for (var sg2_i").unwrap();
     let body = "let sg4_0 = textureSampleLevel(scene_color, linear_sampler, in.uv, 0.0).rgb;";
     let body_pos = src.find(body).unwrap();
-    assert!(for_pos < body_pos, "тело обязано эмититься внутри for-блока:\n{src}");
+    assert!(
+        for_pos < body_pos,
+        "тело обязано эмититься внутри for-блока:\n{src}"
+    );
     assert!(src.contains("sg2_acc = (sg2_acc + sg4_0);"));
     assert!(src.contains("let sg2_0 = sg2_acc;"));
     assert!(src.contains("let sg_color = sg2_0;"));
@@ -1295,11 +1316,19 @@ fn loop_node_in_compute_graph_breakable_prev() {
         .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[32].x, 0.0)); sg2_i++) {"));
     // prev-let — только канала 1 (канал 0 prev не читает).
     assert!(src.contains("let sg2_prev1 = sg2_acc1;"));
-    assert!(!src.contains("sg2_prev0"), "prev0 не читается — let не нужен:\n{src}");
+    assert!(
+        !src.contains("sg2_prev0"),
+        "prev0 не читается — let не нужен:\n{src}"
+    );
     // Тело из compute-нод — внутри for-блока.
     let for_pos = src.find("for (var sg2_i").unwrap();
-    let body_pos = src.find("let sg6_0 = textureLoad(g_depth, vec2i(sg5_0), 0);").unwrap();
-    assert!(for_pos < body_pos, "тело обязано эмититься внутри for-блока:\n{src}");
+    let body_pos = src
+        .find("let sg6_0 = textureLoad(g_depth, vec2i(sg5_0), 0);")
+        .unwrap();
+    assert!(
+        for_pos < body_pos,
+        "тело обязано эмититься внутри for-блока:\n{src}"
+    );
     assert!(src.contains("let sg5_0 = vec2f(gid.xy);"));
     assert!(src.contains("let sg7_0 = (1.0 - sg6_0);"));
     assert!(src.contains("let sg9_0 = (sg2_prev1 < sg_params.data[35].x);"));
@@ -1406,7 +1435,8 @@ fn sg25_loop_count_source_hoisted_from_region() {
         [240.0, 200.0],
         SgNodeKind::ConstantScalar { value: 0.0 },
     ));
-    f.nodes.push(SgNode::new(4, [440.0, 40.0], SgNodeKind::Multiply));
+    f.nodes
+        .push(SgNode::new(4, [440.0, 40.0], SgNodeKind::Multiply));
     f.nodes.push(SgNode::new(
         5,
         [440.0, 200.0],
@@ -1467,15 +1497,18 @@ fn sg25_loop_count_source_hoisted_from_region() {
     let pos_for = src
         .find("for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {")
         .expect("for со счётчиком из аргумента");
-    let pos_fold = src.find("sg2_acc = (sg2_acc + sg4_0);").expect("свёртка тела");
+    let pos_fold = src
+        .find("sg2_acc = (sg2_acc + sg4_0);")
+        .expect("свёртка тела");
     let pos_mul = src
         .find("let sg4_0 = (sg1_0 * f32(sg2_i));")
         .expect("тело читает поднятый аргумент по скоупу");
-    let pos_fold = src.find("sg2_acc = (sg2_acc + sg4_0);").expect("свёртка тела");
+    let pos_fold = src
+        .find("sg2_acc = (sg2_acc + sg4_0);")
+        .expect("свёртка тела");
     assert!(
         pos_let < pos_for && pos_for < pos_mul && pos_mul < pos_fold,
         "порядок: {src}"
     );
     validate_wgsl(&src).unwrap();
 }
-

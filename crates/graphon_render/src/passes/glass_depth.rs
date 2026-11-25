@@ -170,6 +170,10 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             pass.set_bind_group(1, ctx.resources.glass_group(), &[gd.byte_offset]);
         }
-        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+        pass.draw_indexed(
+            gd.first_index..gd.first_index + gd.index_count,
+            0,
+            0..gd.count,
+        );
     }
 }

@@ -45,8 +45,7 @@ impl App {
     /// первое edge-действие реестра, чей эффективный аккорд совпал.
     /// true — действие найдено и обработано (воронка may return).
     pub(super) fn dispatch_editor_chord(&mut self, chord: Chord) -> bool {
-        let Some(action) =
-            crate::editor_hotkeys::match_action(chord, self.hotkey_rebinds(), false)
+        let Some(action) = crate::editor_hotkeys::match_action(chord, self.hotkey_rebinds(), false)
         else {
             return false;
         };
@@ -134,9 +133,11 @@ impl App {
         }
         if let (Some(editor), PhysicalKey::Code(code)) = (&mut self.editor, physical_key) {
             if editor.session.input_capture.is_some() {
-                let target = editor.session.input_capture.take().unwrap_or_else(|| {
-                    crate::input_window::CaptureTarget::cancel()
-                });
+                let target = editor
+                    .session
+                    .input_capture
+                    .take()
+                    .unwrap_or_else(|| crate::input_window::CaptureTarget::cancel());
                 crate::input_window::apply_capture(
                     &mut self.input,
                     &mut editor.session,
@@ -144,9 +145,11 @@ impl App {
                     crate::input::Binding::Key(code),
                 );
             } else {
-                let target = editor.session.hotkey_capture.take().unwrap_or_else(|| {
-                    crate::editor_hotkeys::HotkeyCaptureTarget::cancel()
-                });
+                let target = editor
+                    .session
+                    .hotkey_capture
+                    .take()
+                    .unwrap_or_else(|| crate::editor_hotkeys::HotkeyCaptureTarget::cancel());
                 crate::editor_hotkeys::apply_binding_capture(
                     &mut editor.session,
                     target,
@@ -174,9 +177,11 @@ impl App {
         }
         if let Some(editor) = &mut self.editor {
             if editor.session.input_capture.is_some() {
-                let target = editor.session.input_capture.take().unwrap_or_else(|| {
-                    crate::input_window::CaptureTarget::cancel()
-                });
+                let target = editor
+                    .session
+                    .input_capture
+                    .take()
+                    .unwrap_or_else(|| crate::input_window::CaptureTarget::cancel());
                 crate::input_window::apply_capture(
                     &mut self.input,
                     &mut editor.session,
@@ -184,9 +189,11 @@ impl App {
                     crate::input::Binding::Mouse(button),
                 );
             } else {
-                let target = editor.session.hotkey_capture.take().unwrap_or_else(|| {
-                    crate::editor_hotkeys::HotkeyCaptureTarget::cancel()
-                });
+                let target = editor
+                    .session
+                    .hotkey_capture
+                    .take()
+                    .unwrap_or_else(|| crate::editor_hotkeys::HotkeyCaptureTarget::cancel());
                 crate::editor_hotkeys::apply_binding_capture(
                     &mut editor.session,
                     target,
@@ -215,9 +222,11 @@ impl App {
                 crate::input::Binding::WheelDown
             };
             if editor.session.input_capture.is_some() {
-                let target = editor.session.input_capture.take().unwrap_or_else(|| {
-                    crate::input_window::CaptureTarget::cancel()
-                });
+                let target = editor
+                    .session
+                    .input_capture
+                    .take()
+                    .unwrap_or_else(|| crate::input_window::CaptureTarget::cancel());
                 crate::input_window::apply_capture(
                     &mut self.input,
                     &mut editor.session,
@@ -225,9 +234,11 @@ impl App {
                     binding,
                 );
             } else {
-                let target = editor.session.hotkey_capture.take().unwrap_or_else(|| {
-                    crate::editor_hotkeys::HotkeyCaptureTarget::cancel()
-                });
+                let target = editor
+                    .session
+                    .hotkey_capture
+                    .take()
+                    .unwrap_or_else(|| crate::editor_hotkeys::HotkeyCaptureTarget::cancel());
                 crate::editor_hotkeys::apply_binding_capture(
                     &mut editor.session,
                     target,
@@ -268,6 +279,19 @@ impl App {
         }
     }
 
+    /// true, когда клавиатурная команда принадлежит канвасу `.gui`:
+    /// глобальная сцена такое событие не дублирует.
+    fn ui_canvas_has_keyboard(&self) -> bool {
+        self.editor.as_ref().is_some_and(|editor| {
+            let session = &editor.session;
+            if !session.ui_editor_open || !session.visible {
+                return false;
+            }
+            let pointer = editor.ctx.input(|i| i.pointer.latest_pos());
+            pointer.is_some_and(|pos| session.ui_panel.canvas_accepts_edit_input(pos))
+        })
+    }
+
     /// Обработчик действия карты хоткеев: тела бывших match-рук
     /// editor_ctrl_key/viewport_key/app.rs, перенесённые без изменения
     /// логики (гейты SG-панели, grab, pointer-over-egui — на местах).
@@ -281,10 +305,20 @@ impl App {
                     // SG24a: панель шейдер-графа перехватывает Ctrl+S —
                     // кнопка в ней подписана «Сохранить (Ctrl+S)», а
                     // сохранение сцены затирало бы .gsg смысл хоткея.
-                    // Режим .gsm и «новый несохранённый» не перехватывают.
-                    if s.shader_editor_open
+                    // «Новый несохранённый» не перехватывает.
+                    if s.ui_editor_open && s.ui_editing.is_some() && s.ui_panel.dirty {
+                        match s.save_active_ui(&mut self.world) {
+                            Ok(rel) => s.add_toast(
+                                crate::toast::Kind::Success,
+                                format!("Интерфейс сохранён: {rel}"),
+                            ),
+                            Err(e) => s.add_toast(
+                                crate::toast::Kind::Error,
+                                format!("Сохранение интерфейса не удалось: {e}"),
+                            ),
+                        }
+                    } else if s.shader_editor_open
                         && s.shader_editing.is_some()
-                        && s.shader_panel.instance_loaded.is_none()
                         && s.shader_panel
                             .loaded
                             .as_deref()
@@ -330,6 +364,9 @@ impl App {
                 }
             }
             EditorAction::Copy => {
+                if self.ui_canvas_has_keyboard() {
+                    return true;
+                }
                 // SG-панель перехватывает, когда открыта и правит граф:
                 // ввод уходит в egui-холст (копипаст нод), сцена не
                 // трогается — как в бывшем editor_ctrl_key.
@@ -343,6 +380,9 @@ impl App {
                 }
             }
             EditorAction::Paste => {
+                if self.ui_canvas_has_keyboard() {
+                    return true;
+                }
                 if self.editor.as_ref().is_some_and(|e| {
                     e.session.shader_editor_open && e.session.shader_editing.is_some()
                 }) {
@@ -353,6 +393,9 @@ impl App {
                 }
             }
             EditorAction::Duplicate => {
+                if self.ui_canvas_has_keyboard() {
+                    return true;
+                }
                 if self.editor.as_ref().is_some_and(|e| {
                     e.session.shader_editor_open && e.session.shader_editing.is_some()
                 }) {
@@ -363,6 +406,9 @@ impl App {
                 }
             }
             EditorAction::DeleteSelected => {
+                if self.ui_canvas_has_keyboard() {
+                    return true;
+                }
                 // Открытая SG-панель перехватывает (удаление нод в её
                 // холсте). Курсор над панелью (ui_rects) или окном egui
                 // (плавающий браузер, модальные диалоги) — Delete принадлежит
@@ -388,7 +434,11 @@ impl App {
                     editor.session.visible = !editor.session.visible;
                     log::info!(
                         "панель редактора: {}",
-                        if editor.session.visible { "вкл" } else { "выкл" }
+                        if editor.session.visible {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -422,7 +472,11 @@ impl App {
                     editor.session.console_open = !editor.session.console_open;
                     log::info!(
                         "консоль: {}",
-                        if editor.session.console_open { "вкл" } else { "выкл" }
+                        if editor.session.console_open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -431,7 +485,11 @@ impl App {
                     editor.session.browser.open = !editor.session.browser.open;
                     log::info!(
                         "content browser: {}",
-                        if editor.session.browser.open { "вкл" } else { "выкл" }
+                        if editor.session.browser.open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -440,7 +498,11 @@ impl App {
                     editor.session.outliner.open = !editor.session.outliner.open;
                     log::info!(
                         "иерархия: {}",
-                        if editor.session.outliner.open { "вкл" } else { "выкл" }
+                        if editor.session.outliner.open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -449,7 +511,11 @@ impl App {
                     editor.session.details.open = !editor.session.details.open;
                     log::info!(
                         "параметры: {}",
-                        if editor.session.details.open { "вкл" } else { "выкл" }
+                        if editor.session.details.open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -458,7 +524,11 @@ impl App {
                     editor.session.particles_open = !editor.session.particles_open;
                     log::info!(
                         "частицы: {}",
-                        if editor.session.particles_open { "вкл" } else { "выкл" }
+                        if editor.session.particles_open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -467,7 +537,11 @@ impl App {
                     editor.session.render_graph_open = !editor.session.render_graph_open;
                     log::info!(
                         "конвейер: {}",
-                        if editor.session.render_graph_open { "вкл" } else { "выкл" }
+                        if editor.session.render_graph_open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -479,7 +553,11 @@ impl App {
                     s.toggle_shader_panel();
                     log::info!(
                         "шейдер-граф: {}",
-                        if s.shader_editor_open { "вкл" } else { "выкл" }
+                        if s.shader_editor_open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -490,7 +568,11 @@ impl App {
                     s.audio_mixer_open = !s.audio_mixer_open;
                     log::info!(
                         "микшер: {}",
-                        if s.audio_mixer_open { "вкл" } else { "выкл" }
+                        if s.audio_mixer_open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
                     );
                 }
             }
@@ -569,7 +651,11 @@ impl App {
                 // G — расселение/выбор (Э1+Э7): кисть слоёв расселения.
                 if let Some(editor) = &mut self.editor {
                     let turned_on = editor.session.tool != Tool::Scatter;
-                    editor.session.tool = if turned_on { Tool::Scatter } else { Tool::Select };
+                    editor.session.tool = if turned_on {
+                        Tool::Scatter
+                    } else {
+                        Tool::Select
+                    };
                     if turned_on {
                         // Окно инструмента переоткрывается с инструментом.
                         editor.session.scatter_window_open = true;
@@ -590,10 +676,17 @@ impl App {
                 self.world.paused = !self.world.paused;
                 log::info!(
                     "пауза анимаций: {}",
-                    if self.world.paused { "вкл" } else { "выкл" }
+                    if self.world.paused {
+                        "вкл"
+                    } else {
+                        "выкл"
+                    }
                 );
             }
             EditorAction::FocusSelection => {
+                if self.ui_canvas_has_keyboard() {
+                    return true;
+                }
                 // F — фокус камеры на выделенном: любые типы + мультиселект
                 // (объединённая сфера), дистанция по FOV. Просмотр через
                 // камеру-сущность сбрасываем, иначе картинка останется её,
