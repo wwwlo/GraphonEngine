@@ -628,6 +628,7 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_fade,
             bgl_surface_flash,
             bgl_outline_edge,
             bgl_tessellate,
@@ -1024,6 +1025,7 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_fade,
             bgl_tessellate,
             shadow_pipeline,
             shadow_skinned_pipeline,
@@ -1655,6 +1657,13 @@ impl FrameResources {
             entries: &bgl_particles_entries(),
         });
 
+        // Mesh blend (depth fade): копия prepass-глубины без fade-инстансов —
+        // единственный вход, группа одна на кадр (пересборка при ресайзе).
+        let bgl_fade = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl fade"),
+            entries: &bgl_fade_entries(),
+        });
+
         // Вспышка поверхности (клик в «Поверхностях»): uniform mat4 модели
         // + vec4 цвета на кадр.
         let bgl_surface_flash = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -1740,6 +1749,7 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_fade,
             bgl_surface_flash,
             bgl_outline_edge,
             bgl_tessellate,

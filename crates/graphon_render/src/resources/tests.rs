@@ -293,8 +293,8 @@ fn mesh_gbuffer_alpha_cut_is_hashed() {
         "mesh.wgsl: гейт hashed-режима среза по params6.y (alpha_mode)"
     );
     let call = src
-        .find("alpha_cut(object, sg_alpha, in.world)")
-        .expect("вызов среза в fs_gbuffer");
+        .find("alpha_cut(object, sg_alpha * mesh_blend_fade(object, in.pos), in.world)")
+        .expect("вызов среза в fs_gbuffer (с mesh blend фейдом)");
     let end = src.find("%SG_END%").expect("маркер эпилога есть");
     assert!(
         call > end,

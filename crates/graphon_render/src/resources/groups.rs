@@ -80,6 +80,7 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_fade,
             bgl_decal,
             bgl_cull_compute,
             bgl_shadow_sg_geom,
@@ -305,6 +306,7 @@ impl FrameResources {
                 indirect_apply: &bgl_indirect_apply,
                 glass: &bgl_glass,
                 particles: &bgl_particles,
+                fade: &bgl_fade,
                 bloom: &bgl_bloom,
                 exposure: &bgl_exposure,
                 dof: &bgl_dof,
@@ -578,6 +580,7 @@ impl FrameResources {
             indirect_apply,
             glass,
             particles: particles_bgl,
+            fade: fade_bgl,
             bloom,
             exposure,
             dof,
@@ -1929,6 +1932,16 @@ impl FrameResources {
             particle_params,
             rt,
         );
+        // Mesh blend: единственный вход — копия prepass-глубины без
+        // fade-инстансов; пересобирается здесь же при ресайзе (rt-зависимая).
+        let fade = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("fade group"),
+            layout: fade_bgl,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(&rt.depth_fade),
+            }],
+        });
         RtGroups {
             light_a,
             light_b,
@@ -1976,6 +1989,7 @@ impl FrameResources {
             scene_color_mips,
             gi_applied_mips,
             particles,
+            fade,
             bloom_down: bloom_down_groups,
             bloom_up: bloom_up_groups,
             exposure: exposure_groups,

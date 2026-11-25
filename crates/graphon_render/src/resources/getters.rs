@@ -163,6 +163,12 @@ impl FrameResources {
         &self.groups.particles
     }
 
+    /// Группа mesh blend (depth fade): копия prepass-глубины без
+    /// fade-инстансов — биндится gbuffer/forward-lit пассами (группа 2/3).
+    pub fn fade_group(&self) -> &BindGroup {
+        &self.groups.fade
+    }
+
     /// Квад частиц (статичный вершинный буфер).
     pub fn particle_quad(&self) -> &Buffer {
         &self.particle_vertex_buffer

@@ -202,6 +202,13 @@ pub fn default_stages() -> Vec<Stage> {
             name: "depth_prepass",
             run: crate::passes::gbuffer::run_depth_prepass,
         },
+        // Mesh blend: копия prepass-глубины (БЕЗ fade-инстансов — fs_prepass
+        // их discard'ит) в rt.depth_fade — источник scene-z для depth-fade
+        // в gbuffer/forward. До gbuffer: дальше глубина уже с fade-мешами.
+        Stage {
+            name: "fade_depth_copy",
+            run: crate::passes::fade_depth_copy::run,
+        },
         Stage {
             name: "gbuffer",
             run: crate::passes::gbuffer::run,
@@ -1299,8 +1306,10 @@ pub(crate) fn build_instance_record(
     // инстанс компактится cs_cull в третий регион списков; gbuffer рисует
     // его masked-заливкой depth/velocity/mask, shading — пасс forward_lit
     // поверх gi_applied). y — alpha_mode (0 = cutoff по params3.w, 1 = hashed
-    // alpha test, Wyman'17). Источник значений — узел материала объекта
-    // (дефолт 0/0 = прежнее поведение).
+    // alpha test, Wyman'17). z — fade_distance mesh blend в метрах (0 = выкл;
+    // fade-инстанс исключается из prepass — fs_prepass discard, gbuffer
+    // сэмплирует копию prepass-глубины fade_depth). Источник значений — узел
+    // материала объекта (дефолт 0/0/0 = прежнее поведение).
     u.extend_from_slice(&[
         if instance.material.forward { 1.0 } else { 0.0 },
         if instance.material.alpha_hashed {
@@ -1308,7 +1317,7 @@ pub(crate) fn build_instance_record(
         } else {
             0.0
         },
-        0.0,
+        instance.material.fade_distance,
         0.0,
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);

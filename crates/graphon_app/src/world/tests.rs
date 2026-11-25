@@ -771,6 +771,7 @@ fn scene_with_physics() -> SceneData {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             albedo: [0.8, 0.4, 0.2],
             roughness: 0.5,
             metalness: 0.0,
@@ -926,6 +927,7 @@ fn play_kinematic_walks_and_is_not_clobbered() {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             albedo: [0.95, 0.85, 0.3],
             roughness: 0.5,
             metalness: 0.0,
@@ -1072,6 +1074,7 @@ fn play_move_character_faces_movement() {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             albedo: [0.95, 0.85, 0.3],
             roughness: 0.5,
             metalness: 0.0,
@@ -1170,6 +1173,7 @@ fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             albedo: [0.95, 0.85, 0.3],
             roughness: 0.5,
             metalness: 0.0,
@@ -4019,6 +4023,7 @@ fn play_bg_move_to_reaches_target() {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             albedo: [0.2, 0.8, 0.4],
             roughness: 0.5,
             metalness: 0.0,
@@ -4178,6 +4183,7 @@ fn group_hierarchy_attach_and_round_trip() {
         alpha_cutoff: 0.0,
         forward: false,
         alpha_hashed: false,
+        fade_distance: 0.0,
         albedo: [0.5; 3],
         roughness: 1.0,
         metalness: 0.0,
@@ -5122,11 +5128,8 @@ fn stop_after_start_scene_play_restores_editor_ui_state() {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let assets = AssetRegistry::scan(&repo.join("assets"));
     let scenes = repo.join("assets/scenes");
-    let terrain = SceneData::load(
-        &scenes.join("test_terrain.ges").to_string_lossy(),
-        &assets,
-    )
-    .expect("test_terrain парсится");
+    let terrain = SceneData::load(&scenes.join("test_terrain.ges").to_string_lossy(), &assets)
+        .expect("test_terrain парсится");
     let menu = SceneData::load(&scenes.join("main_menu.ges").to_string_lossy(), &assets)
         .expect("main_menu парсится");
 

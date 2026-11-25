@@ -168,10 +168,7 @@ mod tests {
             .unwrap()
             .to_path_buf();
         std::env::set_current_dir(&root).unwrap();
-        CwdGuard {
-            _lock: lock,
-            prev,
-        }
+        CwdGuard { _lock: lock, prev }
     }
 
     /// Загрузка .genla даёт стабильный uid; повторная — обновляет по тому же.

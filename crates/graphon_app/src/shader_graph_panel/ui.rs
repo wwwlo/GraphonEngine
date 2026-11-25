@@ -832,6 +832,7 @@ pub(crate) fn material_body_ui(
         ui,
         &mut mat.forward,
         &mut mat.alpha_hashed,
+        &mut mat.fade_distance,
         mat.alpha_cutoff > 0.0,
     );
     if has_shader {

@@ -72,16 +72,19 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                     } else {
                         let mut sel = session.window_prefs.video_mode;
                         let text = sel
-                            .map(|v| format!("{}×{} @ {:.0} Гц", v.width, v.height, v.refresh_mhz as f32 / 1000.0))
+                            .map(|v| {
+                                format!(
+                                    "{}×{} @ {:.0} Гц",
+                                    v.width,
+                                    v.height,
+                                    v.refresh_mhz as f32 / 1000.0
+                                )
+                            })
                             .unwrap_or_else(|| "Нативное (макс. частота)".to_string());
                         egui::ComboBox::from_id_salt("exclusive_video_mode")
                             .selected_text(text)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut sel,
-                                    None,
-                                    "Нативное (макс. частота)",
-                                );
+                                ui.selectable_value(&mut sel, None, "Нативное (макс. частота)");
                                 for v in modes {
                                     ui.selectable_value(
                                         &mut sel,
@@ -384,7 +387,9 @@ mod tests {
         }
         let f = run(&ctx, &mut world, &mut session, vec![]);
         assert!(
-            f.places.iter().any(|(t, _)| t.contains("видеорежим монитора")),
+            f.places
+                .iter()
+                .any(|(t, _)| t.contains("видеорежим монитора")),
             "после выбора Exclusive виден редактор видеорежима: {:?}",
             f.places.iter().map(|(t, _)| t).collect::<Vec<_>>()
         );
@@ -454,7 +459,8 @@ mod tests {
         }
         let f = run(&ctx, &mut world, &mut session, vec![]);
         let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
-        for needle in ["Поиск действия", "Сохранить сцену", "Камера"] {
+        for needle in ["Поиск действия", "Сохранить сцену", "Камера"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "«{needle}» пропал из кадра: {texts:?}"
@@ -473,7 +479,12 @@ mod tests {
         let mut world = World::new();
         run(&ctx, &mut world, &mut session, vec![]);
         let f = run(&ctx, &mut world, &mut session, vec![]);
-        run(&ctx, &mut world, &mut session, click_at(&f.places, "Горячие клавиши"));
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_at(&f.places, "Горячие клавиши"),
+        );
         for _ in 0..8 {
             run(&ctx, &mut world, &mut session, vec![]);
         }
@@ -487,7 +498,12 @@ mod tests {
         );
         let mut type_events = vec![egui::Event::Text("шаг".to_string())];
         // Кадр на ввод, затем проба.
-        let f = run(&ctx, &mut world, &mut session, std::mem::take(&mut type_events));
+        let f = run(
+            &ctx,
+            &mut world,
+            &mut session,
+            std::mem::take(&mut type_events),
+        );
         let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
         assert!(
             texts.iter().any(|t| t.contains("Шаг кадра")),

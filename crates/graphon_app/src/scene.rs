@@ -2860,6 +2860,7 @@ nodes:
                     alpha_cutoff: 0.0,
                     forward: false,
                     alpha_hashed: false,
+                    fade_distance: 0.0,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -3140,6 +3141,7 @@ nodes:
         scene.objects[0].material.alpha_cutoff = 0.5;
         scene.objects[0].material.forward = false;
         scene.objects[0].material.alpha_hashed = true;
+        scene.objects[0].material.fade_distance = 0.4;
 
         let textures = TextureLibrary::with_white_layer();
         let textures_data = TextureLibrary::with_white_layer();
@@ -3151,6 +3153,10 @@ nodes:
         assert!(
             mat.alpha_hashed,
             "hashed-режим переживает инстанцирование (to_material)"
+        );
+        assert_eq!(
+            mat.fade_distance, 0.4,
+            "mesh blend (fade_distance) переживает инстанцирование (to_material)"
         );
     }
 
@@ -3448,6 +3454,7 @@ color_over_lifetime:
                     alpha_cutoff: 0.0,
                     forward: false,
                     alpha_hashed: false,
+                    fade_distance: 0.0,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,

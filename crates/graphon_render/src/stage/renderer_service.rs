@@ -719,6 +719,7 @@ impl Renderer {
             glass_depth_enabled: false,
             z_prepass_enabled: false,
             has_opaque: false,
+            has_fade: false,
             pt_temporal_enabled: false,
             pt_denoise_enabled: false,
             pt_accum_enabled: false,

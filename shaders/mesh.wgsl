@@ -29,6 +29,14 @@
 // (shader_graph::SG_SHADOW_DECLS).
 @group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
 
+// Mesh blend (depth fade): копия prepass-глубины БЕЗ fade-инстансов
+// (стадия fade_depth_copy; fade-меши в prepass discard'ятся — см.
+// fs_prepass) — источник scene-z для mesh_blend_fade. Отдельная группа
+// (bgl_fade), а не +1 в bgl_frame/bgl_geometry: лимит sampled textures
+// считается по лейауту, а geometry-групп сотни. Использует только
+// fs_gbuffer — prepass-пайплайн (fs_prepass) биндинг не требует.
+@group(2) @binding(0) var fade_depth: texture_depth_2d;
+
 // Смещение на регион меша своего дро задаёт динамический offset биндинга.
 
 struct VsIn {
@@ -175,14 +183,36 @@ fn alpha_lod_floor(object: Object, uv: vec2f, tex_alpha: f32) -> f32 {
     return tex_alpha;
 }
 
+// Mesh blend (depth fade): затухание покрытия у пересечения с чужой
+// геометрией — линейная рампа по разнице view-глубин (как мягкие частицы,
+// particles.wgsl), домножается на альфу ДО хэш-отсечения: hashed-режим
+// даёт растворение, добираемое TAA; cutoff-режим — ползущую жёсткую
+// кромку (задокументировано). Ранний выход по params6.z — uniform-ветка,
+// textureLoad производных не имеет (правило divergent flow не нарушено).
+// Небо под пикселем (d >= 1) — не фейдим. При fd = 0 возврат ровно 1.0 —
+// умножение бит-точно, сцены без fade-материалов не меняются.
+fn mesh_blend_fade(object: Object, frag_pos: vec4f) -> f32 {
+    let fd = object.params6.z;
+    if (fd <= 0.0) {
+        return 1.0;
+    }
+    let d = textureLoad(fade_depth, vec2i(frag_pos.xy), 0);
+    if (d >= 1.0) {
+        return 1.0;
+    }
+    return clamp((linear_depth(d) - linear_depth(frag_pos.z)) / fd, 0.0, 1.0);
+}
+
 // Срез альфы (листва): фрагмент выбрасывается ДО записи GBuffer/глубины —
 // потребители наследуют контур автоматически. Режимы (params6.y):
 // 0 — жёсткий порог params3.w; 1 — hashed alpha test (Wyman'17 scaled:
 // хэш-порог на мировой сетке, покрытие сохраняется на дистанции; шум
 // добирает TAA). Общий код fs_gbuffer и fs_prepass; вызывать после
 // эпилога: dpdx обязаны быть в uniform control flow (до discard).
+// Mesh blend: гейт взводится и по params6.z — fade-only материал
+// (cutoff = 0, hashed) тоже срезается.
 fn alpha_cut(object: Object, sg_alpha: f32, world: vec3f) {
-    if (object.params3.w > 0.0) {
+    if (object.params3.w > 0.0 || object.params6.z > 0.0) {
         if (object.params6.y > 0.5) {
             if (!hashed_alpha_keep(sg_alpha, world)) {
                 discard;
@@ -304,8 +334,9 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
 
     // Срез альфы (листва) — общий хелпер alpha_cut. Паритет с forward
     // (mesh_forward.wgsl) и тенями (shadow.wgsl/sg_shadow.wgsl) — общий
-    // alpha_hash.wgsl.
-    alpha_cut(object, sg_alpha, in.world);
+    // alpha_hash.wgsl. Mesh blend: покрытие домножается на depth-fade
+    // (при fade_distance = 0 множитель ровно 1.0 — бит-паритет).
+    alpha_cut(object, sg_alpha * mesh_blend_fade(object, in.pos), in.world);
 
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
     let ndc_now = in.clip_now.xy / in.clip_now.w;
@@ -344,7 +375,9 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     // валидация истории и edge-stop денойза по id (чужая поверхность =
     // разрыв, silhouette-ghost).
     var mask_val = bitcast<u32>(object.params4.w) << 1u;
-    if (object.params3.w > 0.0 && object.params6.y > 0.5) {
+    // Бит 30 — hashed-срез (включая mesh blend: та же стохастика покрытия,
+    // TAA обязан релаксить валидацию истории и на fade-зоне).
+    if ((object.params3.w > 0.0 || object.params6.z > 0.0) && object.params6.y > 0.5) {
         mask_val |= MASK_BIT_ALPHA_HASH;
     }
     out.mask = vec4u(mask_val);
@@ -369,5 +402,14 @@ fn fs_prepass(in: VsOutGBuffer) {
         alpha = alpha_lod_floor(object, in.uv, tex.a);
     }
     alpha = alpha * in.color.a;
+    // Mesh blend: fade-инстансы в prepass-глубину НЕ пишут — копия этой
+    // глубины (стадия fade_depth_copy) есть scene-z для их собственного
+    // фейда в gbuffer; self-hit дал бы fade = 0 на всём меше. Осознанное
+    // расхождение силуэта prepass↔gbuffer: паритет не требуется, gbuffer
+    // рисует их по чужой глубине (LessEqual). Discard — после сэмплов
+    // (uniform control flow для производных, как у alpha_cut).
+    if (object.params6.z > 0.0) {
+        discard;
+    }
     alpha_cut(object, alpha, in.world);
 }

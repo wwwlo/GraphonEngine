@@ -710,12 +710,7 @@ fn snap_translate_to_vertex(
     pointer_px: egui::Pos2,
 ) -> Mat4 {
     let (fov, near, far) = world.view_params();
-    let (_, view, proj) = world.camera(
-        win.0 as f32 / win.1.max(1) as f32,
-        fov,
-        near,
-        far,
-    );
+    let (_, view, proj) = world.camera(win.0 as f32 / win.1.max(1) as f32, fov, near, far);
     let view_proj = proj * view;
     // Точка привязки — вершина перетаскиваемого под кандидатным
     // трансформом, ближайшая к курсору (у безмешевых сущностей — пивот).
@@ -1664,23 +1659,25 @@ fn gizmo_prep(
     // масштабе пачки оно само не едет: центроид инвариантен повороту
     // вокруг себя и разводке от пивота — кольца стоят под курсором.
     // Мультигизмо (Q) — исключение: у КАЖДОГО своё гизмо на своём объекте.
-    let gizmo_origin =
-        if session.gizmo_mode == GizmoMode::Multi || session.extra_selected.is_empty() {
-            origin
-        } else {
-            match world.get_entity(node.slot()) {
-                Some(before) => {
-                    let peers = multi_drag_peers(world, before.id(), &session.extra_selected, &session.locked);
-                    if peers.is_empty() {
-                        origin
-                    } else {
-                        let sum: Vec3 = peers.iter().map(|p| p.origin0).sum();
-                        (origin + sum) / (peers.len() + 1) as f32
-                    }
+    let gizmo_origin = if session.gizmo_mode == GizmoMode::Multi
+        || session.extra_selected.is_empty()
+    {
+        origin
+    } else {
+        match world.get_entity(node.slot()) {
+            Some(before) => {
+                let peers =
+                    multi_drag_peers(world, before.id(), &session.extra_selected, &session.locked);
+                if peers.is_empty() {
+                    origin
+                } else {
+                    let sum: Vec3 = peers.iter().map(|p| p.origin0).sum();
+                    (origin + sum) / (peers.len() + 1) as f32
                 }
-                None => origin,
             }
-        };
+            None => origin,
+        }
+    };
 
     // 40a: константный экранный размер (масштаб ручек по дистанции) и
     // фейд осей, выродившихся в точку (взгляд вдоль оси). Дистанция — до
@@ -1948,7 +1945,14 @@ pub(crate) fn gizmo_interact_ui(
                             && session.snap_mode == SnapMode::Points
                             && d.handle.is_translate()
                         {
-                            snap_translate_to_vertex(world, d, m, &mut peer_ms, (w as u32, h as u32), p)
+                            snap_translate_to_vertex(
+                                world,
+                                d,
+                                m,
+                                &mut peer_ms,
+                                (w as u32, h as u32),
+                                p,
+                            )
                         } else {
                             m
                         };
@@ -2346,7 +2350,10 @@ mod tests {
         let pivot = vec3(11.99, 0.01, 11.99);
         let v = snap_nearest_vertex(&world, &[], pivot, vp, win, 0.15, SNAP_VERTEX_PX)
             .expect("угол земли в пределах порога");
-        assert!(v.abs_diff_eq(vec3(12.0, 0.0, 12.0), 1e-3), "угол земли: {v:?}");
+        assert!(
+            v.abs_diff_eq(vec3(12.0, 0.0, 12.0), 1e-3),
+            "угол земли: {v:?}"
+        );
         // Исключённый инстанс (сам перетаскиваемый) вершин не отдаёт.
         assert!(
             snap_nearest_vertex(&world, &[ground], pivot, vp, win, 0.15, SNAP_VERTEX_PX).is_none(),

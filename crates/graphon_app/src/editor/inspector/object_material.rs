@@ -751,6 +751,7 @@ pub(crate) fn material_section(
                         ui,
                         &mut working.forward,
                         &mut working.alpha_hashed,
+                        &mut working.fade_distance,
                         working.alpha_cutoff > 0.0,
                     );
                     if asset_shader != 0 {
@@ -772,6 +773,7 @@ pub(crate) fn material_section(
                         ui,
                         &mut sm.material.forward,
                         &mut sm.material.alpha_hashed,
+                        &mut sm.material.fade_distance,
                         sm.material.alpha_cutoff > 0.0,
                     );
                     if sm.material.shader != 0 {

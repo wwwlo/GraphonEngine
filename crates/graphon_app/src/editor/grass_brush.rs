@@ -177,7 +177,12 @@ fn target_type(world: &World, idx: usize, target: BrushTarget) -> crate::world::
             .instances
             .get(idx)
             .and_then(|o| o.scatter.as_ref())
-            .and_then(|h| h.layers.get(k).and_then(|l| h.types.get(l.type_index)).cloned())
+            .and_then(|h| {
+                h.layers
+                    .get(k)
+                    .and_then(|l| h.types.get(l.type_index))
+                    .cloned()
+            })
             .unwrap_or_default(),
     }
 }
@@ -271,7 +276,11 @@ fn localize(
 ) -> GesGrassPoint {
     let pos = field_inv.transform_point3(world);
     let n = field_inv.transform_vector3(normal);
-    let n = if n.length_squared() > 1e-8 { n.normalize() } else { Vec3::Y };
+    let n = if n.length_squared() > 1e-8 {
+        n.normalize()
+    } else {
+        Vec3::Y
+    };
     GesGrassPoint {
         pos: trim_zero3(pos.to_array()),
         normal: trim_zero3(n.to_array()),
@@ -301,7 +310,11 @@ fn paint_dab(
     let field = world.instances[drag.field_index].instance.transform;
     let field_inv = field.inverse();
     let n = drag.last_normal;
-    let n = if n.length_squared() > 1e-8 { n.normalize() } else { Vec3::Y };
+    let n = if n.length_squared() > 1e-8 {
+        n.normalize()
+    } else {
+        Vec3::Y
+    };
     let tangent = n.any_orthonormal_vector();
     let bitangent = n.cross(tangent);
     let spacing = ty.spacing.max(0.02);
@@ -317,10 +330,16 @@ fn paint_dab(
     let r2 = radius * radius;
     let in_brush = |pts: &[GesGrassPoint]| {
         pts.iter()
-            .filter(|q| field.transform_point3(Vec3::from_array(q.pos)).distance_squared(center) < r2)
+            .filter(|q| {
+                field
+                    .transform_point3(Vec3::from_array(q.pos))
+                    .distance_squared(center)
+                    < r2
+            })
             .count()
     };
-    let existing = in_brush(target_points(world, drag.field_index, drag.target)) + in_brush(&drag.points);
+    let existing =
+        in_brush(target_points(world, drag.field_index, drag.target)) + in_brush(&drag.points);
     let deficit = (target_f.round() as usize).saturating_sub(existing);
     if deficit == 0 {
         return;
@@ -359,7 +378,9 @@ fn paint_dab(
         let crowded = {
             let near = |pts: &[GesGrassPoint]| {
                 pts.iter().any(|q| {
-                    field.transform_point3(Vec3::from_array(q.pos)).distance_squared(hit)
+                    field
+                        .transform_point3(Vec3::from_array(q.pos))
+                        .distance_squared(hit)
                         < spacing * spacing
                 })
             };
@@ -409,7 +430,10 @@ fn erase_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, c
         .iter()
         .enumerate()
         .filter(|(_, q)| {
-            field.transform_point3(Vec3::from_array(q.pos)).distance_squared(center) < r2
+            field
+                .transform_point3(Vec3::from_array(q.pos))
+                .distance_squared(center)
+                < r2
         })
         .map(|(i, _)| i)
         .collect();
@@ -421,11 +445,18 @@ fn erase_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, c
         ((in_brush.len() as f32) * (1.0 - settings.erase.clamp(0.0, 1.0))).round() as usize;
     let mut order: Vec<(u64, usize)> = in_brush
         .iter()
-        .map(|&i| (point_hash(&target_points(world, drag.field_index, drag.target)[i]), i))
+        .map(|&i| {
+            (
+                point_hash(&target_points(world, drag.field_index, drag.target)[i]),
+                i,
+            )
+        })
         .collect();
     order.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
-    let victims: std::collections::HashSet<usize> =
-        order[survivors.min(order.len())..].iter().map(|&(_, i)| i).collect();
+    let victims: std::collections::HashSet<usize> = order[survivors.min(order.len())..]
+        .iter()
+        .map(|&(_, i)| i)
+        .collect();
     if victims.is_empty() {
         return;
     }
@@ -478,7 +509,13 @@ fn record_mod(drag: &mut GrassDrag, index: usize, orig: GesGrassPoint, current: 
 /// Базовый масштаб точки: запечённый или легаси-хэш диапазона типа
 /// (тот же хэш, что в extract — [`crate::world::extract`] — правки Scale
 /// видят ту же опору, что рендер).
-fn point_base_scale(object_id: u64, layer: usize, index: usize, p: &GesGrassPoint, ty: &crate::world::ScatterType) -> f32 {
+fn point_base_scale(
+    object_id: u64,
+    layer: usize,
+    index: usize,
+    p: &GesGrassPoint,
+    ty: &crate::world::ScatterType,
+) -> f32 {
     if p.scale > 0.0 {
         return p.scale;
     }
@@ -570,7 +607,11 @@ fn attract_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings,
             let new_world = Vec3::new(w.x, hit_y, w.z);
             let local = field_inv.transform_point3(new_world);
             let ln = field_inv.transform_vector3(hit_n);
-            let ln = if ln.length_squared() > 1e-8 { ln.normalize() } else { Vec3::Y };
+            let ln = if ln.length_squared() > 1e-8 {
+                ln.normalize()
+            } else {
+                Vec3::Y
+            };
             let mut current = *p;
             current.pos = trim_zero3(local.to_array());
             current.normal = trim_zero3(ln.to_array());
@@ -620,7 +661,12 @@ fn dab(
 /// Сид детерминирован (id объекта, слой) — повтор заливки даёт те же
 /// точки; точки слоя ЗАМЕНЯЮТСЯ. true — слой изменён (undo-команда
 /// [`Command::ScatterFill`] уже запушена).
-pub(crate) fn fill_layer(session: &mut EditorSession, world: &mut World, idx: usize, layer: usize) -> bool {
+pub(crate) fn fill_layer(
+    session: &mut EditorSession,
+    world: &mut World,
+    idx: usize,
+    layer: usize,
+) -> bool {
     let ty = target_type(world, idx, BrushTarget::Layer(layer));
     let Some(o) = world.instances.get(idx) else {
         return false;
@@ -741,7 +787,12 @@ const FILL_MAX_POINTS: usize = 12_000;
 /// на экране, миру растёт с дистанцией попадания.
 fn dab_radius(world: &World, settings: GrassSettings, center: Vec3) -> f32 {
     let (fov, _, _) = world.view_params();
-    brush_world_radius(settings.radius_px, world.camera_position().distance(center), fov, VIEWPORT_H)
+    brush_world_radius(
+        settings.radius_px,
+        world.camera_position().distance(center),
+        fov,
+        VIEWPORT_H,
+    )
 }
 
 /// Высота вьюпорта в px для мирового радиуса (значение как у панелей,
@@ -781,8 +832,7 @@ impl EditorSession {
         // легаси-поле и отсутствующий хост не создаём (нечего править).
         if matches!(settings.mode, GrassMode::Scale | GrassMode::Attract) {
             targets.retain(|t| {
-                matches!(t, BrushTarget::Layer(_))
-                    && world.instances[field_index].scatter.is_some()
+                matches!(t, BrushTarget::Layer(_)) && world.instances[field_index].scatter.is_some()
             });
             if targets.is_empty() {
                 return;
@@ -901,9 +951,7 @@ impl EditorSession {
                 if drag.created_component {
                     match drag.target {
                         BrushTarget::Grass => world.instances[drag.field_index].grass = None,
-                        BrushTarget::Layer(_) => {
-                            world.instances[drag.field_index].scatter = None
-                        }
+                        BrushTarget::Layer(_) => world.instances[drag.field_index].scatter = None,
                     }
                 }
                 continue;
@@ -967,8 +1015,8 @@ impl EditorSession {
         if let Some(hit) = self.scatter_noise_cache.get(&path) {
             return hit.clone();
         }
-        let loaded =
-            crate::scatter_noise::load_noise_mask(std::path::Path::new(&path)).map(std::sync::Arc::new);
+        let loaded = crate::scatter_noise::load_noise_mask(std::path::Path::new(&path))
+            .map(std::sync::Arc::new);
         if let Err(e) = &loaded {
             log::warn!("маска шума расселения «{path}»: {e}");
         }
@@ -1130,7 +1178,10 @@ mod tests {
             .as_ref()
             .map(|g| g.points.len())
             .unwrap_or(0);
-        assert!(after_erase < before, "Erase проредил: {before} → {after_erase}");
+        assert!(
+            after_erase < before,
+            "Erase проредил: {before} → {after_erase}"
+        );
         assert_eq!(session.undo.len(), 2, "второй жест — вторая команда");
         let cmd = session.undo[1].clone();
         crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo вырывания");
@@ -1153,7 +1204,11 @@ mod tests {
         session.grass_press(&mut world, CENTER, SIZE);
         session.grass_move(&mut world, (CENTER.0 + 40.0, CENTER.1), SIZE);
         session.grass_release(&mut world);
-        assert_eq!(session.undo.len(), 1, "два даба одного жеста — одна команда");
+        assert_eq!(
+            session.undo.len(),
+            1,
+            "два даба одного жеста — одна команда"
+        );
         if let Command::GrassStroke { points, .. } = &session.undo[0] {
             assert!(
                 points.len() > 1,
@@ -1226,7 +1281,9 @@ mod tests {
         session.grass_press(&mut world, CENTER, SIZE);
         session.grass_release(&mut world);
         assert_eq!(
-            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            world.instances[0].scatter.as_ref().unwrap().layers[0]
+                .points
+                .len(),
             0,
             "порог ниже угла нормали — посадки нет"
         );
@@ -1238,7 +1295,10 @@ mod tests {
         session.grass_press(&mut world, CENTER, SIZE);
         session.grass_release(&mut world);
         assert!(
-            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len() > 0,
+            world.instances[0].scatter.as_ref().unwrap().layers[0]
+                .points
+                .len()
+                > 0,
             "порог выше угла нормали — сажает"
         );
     }
@@ -1289,10 +1349,7 @@ mod tests {
             crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo стирания");
         }
         assert_eq!(
-            world.instances[0]
-                .grass
-                .as_ref()
-                .map(|g| g.points.len()),
+            world.instances[0].grass.as_ref().map(|g| g.points.len()),
             Some(full),
             "undo вернул точки обоих стираний"
         );
@@ -1315,13 +1372,17 @@ mod tests {
             fill_layer(&mut session, &mut world, 0, 0),
             "заливка плоскости что-то насадила"
         );
-        let first = world.instances[0].scatter.as_ref().unwrap().layers[0].points.clone();
+        let first = world.instances[0].scatter.as_ref().unwrap().layers[0]
+            .points
+            .clone();
         assert!(!first.is_empty(), "заливка дала точки");
         // Undo — пустой слой; redo — состав вернулся.
         let cmd = session.undo.last().cloned().expect("undo заливки");
         crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo заливки");
         assert!(
-            world.instances[0].scatter.as_ref().unwrap().layers[0].points.is_empty(),
+            world.instances[0].scatter.as_ref().unwrap().layers[0]
+                .points
+                .is_empty(),
             "undo заливки опустошил слой"
         );
         crate::editor::undo::apply_command(&mut world, &cmd, false).expect("redo заливки");
@@ -1332,7 +1393,9 @@ mod tests {
         );
         // Повтор — те же точки (детерминированный сид).
         assert!(fill_layer(&mut session, &mut world, 0, 0));
-        let second = world.instances[0].scatter.as_ref().unwrap().layers[0].points.clone();
+        let second = world.instances[0].scatter.as_ref().unwrap().layers[0]
+            .points
+            .clone();
         assert_eq!(first, second, "повторная заливка — те же точки");
     }
 
@@ -1355,7 +1418,9 @@ mod tests {
             world.instances[0].grass.is_none(),
             "легаси-поле не тронуто — мазок шёл в слой"
         );
-        let planted = world.instances[0].scatter.as_ref().unwrap().layers[0].points.len();
+        let planted = world.instances[0].scatter.as_ref().unwrap().layers[0]
+            .points
+            .len();
         assert!(planted > 0, "слой получил точки: {planted}");
         assert!(
             matches!(session.undo[0], Command::ScatterStroke { .. }),
@@ -1364,13 +1429,17 @@ mod tests {
         let cmd = session.undo[0].clone();
         crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo слоя");
         assert_eq!(
-            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            world.instances[0].scatter.as_ref().unwrap().layers[0]
+                .points
+                .len(),
             0,
             "undo выкинул точки слоя"
         );
         crate::editor::undo::apply_command(&mut world, &cmd, false).expect("redo слоя");
         assert_eq!(
-            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            world.instances[0].scatter.as_ref().unwrap().layers[0]
+                .points
+                .len(),
             planted,
             "redo вернул точки слоя"
         );
@@ -1405,10 +1474,7 @@ mod tests {
         let points = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
         assert!(points.len() >= 8, "даб посадил пачку: {}", points.len());
         for p in points {
-            assert!(
-                p.scale > 0.0,
-                "масштаб запечён в точку"
-            );
+            assert!(p.scale > 0.0, "масштаб запечён в точку");
             assert!(
                 (0.5 * 0.75 - 1e-3..=2.0 * 1.25 + 1e-3).contains(&p.scale),
                 "масштаб в пределах фоллофф×диапазон: {}",
@@ -1445,7 +1511,9 @@ mod tests {
         session.grass_press(&mut world, CENTER, SIZE);
         session.grass_release(&mut world);
         assert_eq!(
-            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            world.instances[0].scatter.as_ref().unwrap().layers[0]
+                .points
+                .len(),
             0,
             "мин.наклон 45° отсёк плоскую землю"
         );
@@ -1456,7 +1524,10 @@ mod tests {
         session.grass_press(&mut world, CENTER, SIZE);
         session.grass_release(&mut world);
         assert!(
-            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len() > 0,
+            world.instances[0].scatter.as_ref().unwrap().layers[0]
+                .points
+                .len()
+                > 0,
             "мин.наклон 0° — сажает"
         );
     }
@@ -1470,8 +1541,8 @@ mod tests {
         let mut ty = crate::world::default_grass_type();
         ty.scale_min = 1.0;
         ty.scale_max = 1.0; // легаси-база ровно 1.0
-        // Демо-плоскость имеет скейл [24,1,24]: мир (0, 0.85, 2.05) —
-        // это локаль (0, 0.85, ~0.085), рядом с гранью куба (z≈2.05).
+                            // Демо-плоскость имеет скейл [24,1,24]: мир (0, 0.85, 2.05) —
+                            // это локаль (0, 0.85, ~0.085), рядом с гранью куба (z≈2.05).
         let mut layer = crate::scene::GesScatterLayer::default();
         layer.points = vec![
             crate::scene::GesGrassPoint {

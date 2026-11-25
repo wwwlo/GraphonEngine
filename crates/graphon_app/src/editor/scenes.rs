@@ -43,11 +43,15 @@ impl EditorSession {
     /// если реестр пуст (инвариант редактора: засеян загрузкой сцены до
     /// любой команды; см. app.rs).
     pub fn active_scene_ref(&self) -> &LoadedScene {
-        &self.scenes[self.scene_index(self.active_scene).expect("активная сцена в реестре")]
+        &self.scenes[self
+            .scene_index(self.active_scene)
+            .expect("активная сцена в реестре")]
     }
 
     pub fn active_scene_mut(&mut self) -> &mut LoadedScene {
-        let idx = self.scene_index(self.active_scene).expect("активная сцена в реестре");
+        let idx = self
+            .scene_index(self.active_scene)
+            .expect("активная сцена в реестре");
         &mut self.scenes[idx]
     }
 
@@ -255,9 +259,13 @@ mod tests {
         let world = demo_world();
         let mut session = test_session();
         session.reset_scenes("a.ges".into(), &crate::scene::SceneData::demo(), &world);
-        let handle_b = session.push_scene("b.ges".into(), crate::scene::SceneData::demo(), vec![42]);
+        let handle_b =
+            session.push_scene("b.ges".into(), crate::scene::SceneData::demo(), vec![42]);
         let some_id = world.instances[0].id;
-        assert_eq!(session.scene_of_entity(some_id), Some(session.scenes[0].handle));
+        assert_eq!(
+            session.scene_of_entity(some_id),
+            Some(session.scenes[0].handle)
+        );
         assert_eq!(session.scene_of_entity(42), Some(handle_b));
         assert_eq!(session.scene_of_entity(999_999), None);
     }

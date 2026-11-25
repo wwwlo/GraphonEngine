@@ -118,8 +118,7 @@ pub fn navmesh_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSe
                     color,
                 });
             }
-            fill.indices
-                .extend_from_slice(&[base, base + 1, base + 2]);
+            fill.indices.extend_from_slice(&[base, base + 1, base + 2]);
         }
         for i in 0..pts.len() {
             push_edge(&mut lines, pts[i], pts[(i + 1) % pts.len()]);

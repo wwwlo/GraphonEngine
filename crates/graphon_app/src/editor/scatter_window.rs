@@ -111,13 +111,12 @@ fn type_label(world: &World, mesh: graphon_render::mesh::MeshId) -> String {
 fn source_material_of_mesh(
     world: &mut World,
     mesh: graphon_render::mesh::MeshId,
-) -> Option<(
-    graphon_render::snapshot::MaterialSnapshot,
-    u64,
-)> {
+) -> Option<(graphon_render::snapshot::MaterialSnapshot, u64)> {
     let key = world.meshes.name_of(mesh).to_string();
     if let Some(mi) = crate::editor::spawn::source_material_of_ref(&key) {
-        return Some(crate::editor::spawn::scatter_material_of_info(world, &key, &mi));
+        return Some(crate::editor::spawn::scatter_material_of_info(
+            world, &key, &mi,
+        ));
     }
     crate::editor::spawn::gem_scatter_material_of_ref(world, &key)
 }
@@ -196,7 +195,9 @@ fn add_layer_from_pick(world: &mut World, session: &mut EditorSession, sel: usiz
     let (material, material_asset) = source_material_of_mesh(world, mesh_id)
         .map(|(s, uid)| (Some(s), uid))
         .unwrap_or((None, 0));
-    let host = world.instances[sel].scatter.get_or_insert_with(Default::default);
+    let host = world.instances[sel]
+        .scatter
+        .get_or_insert_with(Default::default);
     let idx = host.types.len();
     host.types.push(crate::world::ScatterType {
         variants: vec![crate::world::ScatterVariant {
@@ -261,7 +262,8 @@ fn scatter_tile(
             egui::Color32::from_rgb(0x24, 0x26, 0x2a)
         },
     );
-    let img_rect = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(72.0, 62.0));
+    let img_rect =
+        egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(72.0, 62.0));
     // Превью — только файловые меши (тот же конвейер, что в браузере);
     // встроенные (BLADE/куб/плоскость) — глиф-плейсхолдер.
     let key = world.meshes.name_of(e.mesh).to_string();
@@ -362,8 +364,7 @@ pub fn panel_body(
     if session.grass.mode == GrassMode::Scale {
         // Слайдер на своей строке (ловушка узкого дока).
         ui.add(
-            egui::Slider::new(&mut session.grass.scale_mul, 0.5..=2.0)
-                .text("Множитель масштаба"),
+            egui::Slider::new(&mut session.grass.scale_mul, 0.5..=2.0).text("Множитель масштаба"),
         );
     }
     if session.grass.mode == GrassMode::Attract {
@@ -433,7 +434,11 @@ pub fn panel_body(
         return;
     };
     if !world.instances.get(sel).map(|o| o.enabled).unwrap_or(false) {
-        ui.label(egui::RichText::new("Объект выключен — расселение недоступно").weak().small());
+        ui.label(
+            egui::RichText::new("Объект выключен — расселение недоступно")
+                .weak()
+                .small(),
+        );
         return;
     }
     // Scale/Attract — только слои хоста: подсказка не блокирует (секции
@@ -479,7 +484,11 @@ pub fn panel_body(
                 add_layer_from_pick(world, session, sel, &rel);
             }
             if total == 0 {
-                ui.label(egui::RichText::new("Слоёв нет — добавьте первый").weak().small());
+                ui.label(
+                    egui::RichText::new("Слоёв нет — добавьте первый")
+                        .weak()
+                        .small(),
+                );
             } else {
                 let filter = session.scatter_search.trim().to_lowercase();
                 ui.horizontal_wrapped(|ui| {
@@ -586,10 +595,7 @@ pub fn panel_body(
             );
             if let crate::editor::inspector::PickChange::Assign(rel) = pick {
                 let key = format!("file:assets/{rel}");
-                crate::world::ensure_file_mesh(
-                    std::sync::Arc::make_mut(&mut world.meshes),
-                    &key,
-                );
+                crate::world::ensure_file_mesh(std::sync::Arc::make_mut(&mut world.meshes), &key);
                 let mesh_id = crate::scene::resolve_mesh(&world.meshes, &key);
                 let (material, material_asset) = source_material_of_mesh(world, mesh_id)
                     .map(|(s, uid)| (Some(s), uid))
@@ -670,7 +676,9 @@ pub fn panel_body(
                 }
                 let remaining = total - 1;
                 if session.scatter_selected.is_empty() && remaining > 0 {
-                    session.scatter_selected.push(vk.saturating_sub(1).min(remaining - 1));
+                    session
+                        .scatter_selected
+                        .push(vk.saturating_sub(1).min(remaining - 1));
                 }
                 world.touch();
             }
@@ -690,9 +698,7 @@ pub fn panel_body(
             }) else {
                 return;
             };
-            ui.add(
-                egui::Slider::new(&mut ty.density, 0.0..=500.0).text("Плотность, шт/м²"),
-            );
+            ui.add(egui::Slider::new(&mut ty.density, 0.0..=500.0).text("Плотность, шт/м²"));
             ui.add(egui::Slider::new(&mut ty.spacing, 0.02..=3.0).text("Шаг, м"));
             ui.horizontal(|ui| {
                 ui.add(egui::Slider::new(&mut ty.scale_min, 0.1..=5.0).text("Масштаб от"));
@@ -713,8 +719,7 @@ pub fn panel_body(
                             .text("Масштаб на краю"),
                     );
                     ui.add(
-                        egui::Slider::new(&mut ty.brush_scale_exp, 0.1..=4.0)
-                            .text("Экспонента"),
+                        egui::Slider::new(&mut ty.brush_scale_exp, 0.1..=4.0).text("Экспонента"),
                     );
                     ui.add(
                         egui::Slider::new(&mut ty.rand_scale_offset, 0.0..=1.0)
@@ -753,14 +758,8 @@ pub fn panel_body(
                 );
             });
             ui.checkbox(&mut ty.align_to_normal, "Ориентировать по нормали");
-            ui.add(
-                egui::Slider::new(&mut ty.slope_max_deg, 0.0..=90.0)
-                    .text("Макс. наклон, °"),
-            );
-            ui.add(
-                egui::Slider::new(&mut ty.slope_min_deg, 0.0..=90.0)
-                    .text("Мин. наклон, °"),
-            );
+            ui.add(egui::Slider::new(&mut ty.slope_max_deg, 0.0..=90.0).text("Макс. наклон, °"));
+            ui.add(egui::Slider::new(&mut ty.slope_min_deg, 0.0..=90.0).text("Мин. наклон, °"));
 
             // ── Поворот (порт initialRotation/randomRotation) ──
             egui::CollapsingHeader::new("Поворот")
@@ -799,8 +798,11 @@ pub fn panel_body(
                 let mut path = ty.noise_texture.clone().unwrap_or_default();
                 if ui.text_edit_singleline(&mut path).changed() {
                     let trimmed = path.trim().to_string();
-                    ty.noise_texture =
-                        if trimmed.is_empty() { None } else { Some(trimmed) };
+                    ty.noise_texture = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    };
                     // Путь сменился — кэш декода больше не тот.
                     session.scatter_noise_cache.clear();
                 }
@@ -809,18 +811,9 @@ pub fn panel_body(
                 }
             });
             if ty.noise_texture.is_some() {
-                ui.add(
-                    egui::Slider::new(&mut ty.noise_tile, 1.0..=100.0)
-                        .text("Тайл, м"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut ty.noise_min, 0.1..=3.0)
-                        .text("Масштаб от"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut ty.noise_max, 0.1..=3.0)
-                        .text("до"),
-                );
+                ui.add(egui::Slider::new(&mut ty.noise_tile, 1.0..=100.0).text("Тайл, м"));
+                ui.add(egui::Slider::new(&mut ty.noise_min, 0.1..=3.0).text("Масштаб от"));
+                ui.add(egui::Slider::new(&mut ty.noise_max, 0.1..=3.0).text("до"));
             } else {
                 ui.label(
                     egui::RichText::new("Путь пуст — маска выключена")
@@ -872,9 +865,11 @@ pub fn panel_body(
     );
     ui.add_space(4.0);
     ui.label(
-        egui::RichText::new("ЛКМ — мазок кисти; Ctrl+клик в сетке — мультивыбор; undo/redo — Ctrl+Z / Ctrl+Y")
-            .weak()
-            .small(),
+        egui::RichText::new(
+            "ЛКМ — мазок кисти; Ctrl+клик в сетке — мультивыбор; undo/redo — Ctrl+Z / Ctrl+Y",
+        )
+        .weak()
+        .small(),
     );
 }
 
@@ -988,8 +983,14 @@ mod tests {
     #[test]
     fn type_label_is_short() {
         let world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
-        assert_eq!(type_label(&world, graphon_render::mesh::MeshId::BLADE), "Трава");
+        assert_eq!(
+            type_label(&world, graphon_render::mesh::MeshId::BLADE),
+            "Трава"
+        );
         // Процедурный куб: ключ «cube» — имя как есть.
-        assert_eq!(type_label(&world, graphon_render::mesh::MeshId::CUBE), "cube");
+        assert_eq!(
+            type_label(&world, graphon_render::mesh::MeshId::CUBE),
+            "cube"
+        );
     }
 }

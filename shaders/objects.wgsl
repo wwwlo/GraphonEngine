@@ -38,5 +38,8 @@ struct Object {
                         // alpha test Wyman'17 scaled — хэш-порог из
                         // alpha_hash.wgsl; действует на обоих путях, deferred
                         // и forward, тени честат тот же флаг).
-                        // zw — резерв.
+                        // z = fade_distance mesh blend в метрах (0 = выкл):
+                        // depth-fade покрытия у пересечения с чужой геометрией;
+                        // fade-инстанс discard'ится в fs_prepass (копия
+                        // prepass-глубины — его scene-z). w — резерв.
 };

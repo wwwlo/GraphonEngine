@@ -86,11 +86,7 @@ impl World {
 
     /// Мировая матрица родителя сущности любого типа (v2): parent — Option<u64>,
     /// self_id — id самой сущности (сам-себе-родитель трактуется как корень).
-    pub(crate) fn entity_parent_world_of(
-        &self,
-        parent: Option<u64>,
-        self_id: u64,
-    ) -> Option<Mat4> {
+    pub(crate) fn entity_parent_world_of(&self, parent: Option<u64>, self_id: u64) -> Option<Mat4> {
         let p = parent?;
         (p != self_id)
             .then(|| ())
@@ -193,11 +189,8 @@ impl World {
         let total = nodes.len();
         // by_id: id → позиция в плоском списке (v2 — все 9 пулов: любой тип
         // может быть родителем).
-        let by_id: std::collections::HashMap<u64, usize> = nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.id, i))
-            .collect();
+        let by_id: std::collections::HashMap<u64, usize> =
+            nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
         let mut resolved = vec![false; total];
         let mut worlds = vec![Mat4::IDENTITY; total];
         let mut prevs = vec![Mat4::IDENTITY; total];
@@ -806,7 +799,9 @@ mod tests {
 
         // v2: объект под светом (свет уже корень) — легально, мир сохраняется.
         let obj_before = world.instances[0].instance.transform.w_axis.truncate();
-        world.set_parent(0, Some(701)).expect("объект под светом (v2)");
+        world
+            .set_parent(0, Some(701))
+            .expect("объект под светом (v2)");
         assert!(
             world.instances[0]
                 .instance
@@ -876,13 +871,18 @@ mod tests {
         world.recompute_hierarchy();
         let light_id = world.lights[light_idx].id;
 
-        world.set_parent(0, Some(light_id)).expect("объект под светом");
+        world
+            .set_parent(0, Some(light_id))
+            .expect("объект под светом");
         // Свет уезжает — объект едет с ним (композит сквозь лист-родителя).
         world.lights[light_idx].local = Mat4::from_translation(vec3(5.0, 0.0, 0.0));
         world.recompute_hierarchy();
         let expected = world.lights[light_idx].transform * world.instances[0].local;
         assert!(
-            world.instances[0].instance.transform.abs_diff_eq(expected, 1e-4),
+            world.instances[0]
+                .instance
+                .transform
+                .abs_diff_eq(expected, 1e-4),
             "объект следует за светом-родителем"
         );
 

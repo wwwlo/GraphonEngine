@@ -53,6 +53,7 @@ impl GeometryPipelines {
             bgl_forward_light,
             bgl_glass,
             bgl_particles,
+            bgl_fade,
             ..
         } = layouts.clone();
         let FrameShaders {
@@ -69,9 +70,11 @@ impl GeometryPipelines {
 
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),
+            // Третья группа — bgl_fade (mesh blend): копия prepass-глубины
+            // для depth-fade в fs_gbuffer; пасс биндит fade_group один раз.
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
+                &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
             )),
             vertex: VertexState {
                 module: &mesh_shader,
@@ -102,12 +105,12 @@ impl GeometryPipelines {
             cache: None,
         });
 
-        // Скин-вариант gbuffer (этап 13c): vs_mesh_skinned с JOINTS/WEIGHTS.
+        // Скин-варианты (этап 13c): vs_mesh_skinned с JOINTS/WEIGHTS.
         let gbuffer_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer skinned"),
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
+                &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
             )),
             vertex: VertexState {
                 module: &mesh_shader,
@@ -215,9 +218,12 @@ impl GeometryPipelines {
         };
         let gbuffer_fill_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer fill (forward)"),
+            // Fill рисует fs_gbuffer (mesh.wgsl) — ему нужна группа fade
+            // (mesh blend): заливка depth/velocity/mask обязана повторять
+            // fade-срез lit-прохода, иначе контур разойдётся с цветом.
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
+                &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
             )),
             vertex: VertexState {
                 module: &mesh_shader,
@@ -242,7 +248,7 @@ impl GeometryPipelines {
                 label: Some("gbuffer fill (forward) skinned"),
                 layout: Some(&pipeline_layout(
                     device,
-                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                    &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
                 )),
                 vertex: VertexState {
                     module: &mesh_shader,
@@ -280,12 +286,15 @@ impl GeometryPipelines {
         };
         let forward_lit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("forward lit"),
+            // Четвёртая группа — bgl_fade (mesh blend): fs_forward сэмплирует
+            // копию prepass-глубины; пасс биндит fade_group один раз.
             layout: Some(&pipeline_layout(
                 device,
                 &[
                     Some(&bgl_frame),
                     Some(&bgl_forward_light),
                     Some(&bgl_geometry),
+                    Some(&bgl_fade),
                 ],
             )),
             vertex: VertexState {
@@ -315,6 +324,7 @@ impl GeometryPipelines {
                         Some(&bgl_frame),
                         Some(&bgl_forward_light),
                         Some(&bgl_geometry),
+                        Some(&bgl_fade),
                     ],
                 )),
                 vertex: VertexState {
@@ -374,7 +384,9 @@ impl GeometryPipelines {
             },
             fragment: Some(FragmentState {
                 module: &mesh_forward_shader,
-                entry_point: Some("fs_forward"),
+                // Без mesh blend: fade_depth снята с главной камеры — в
+                // зеркале она дала бы мусорный fade (см. mesh_forward.wgsl).
+                entry_point: Some("fs_forward_planar"),
                 targets: planar_targets,
                 compilation_options: Default::default(),
             }),
@@ -403,7 +415,7 @@ impl GeometryPipelines {
                 },
                 fragment: Some(FragmentState {
                     module: &mesh_forward_shader,
-                    entry_point: Some("fs_forward"),
+                    entry_point: Some("fs_forward_planar"),
                     targets: planar_targets,
                     compilation_options: Default::default(),
                 }),

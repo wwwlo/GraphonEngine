@@ -1183,8 +1183,9 @@ impl World {
                     entity: p.entity,
                     node: p.rt.suspend.as_ref().map(|s| s.resume.node()).unwrap_or(0),
                 }];
-                if let Some(crate::behavior_graph::BgResume::CallSub { path, name, node, .. }) =
-                    p.rt.suspend.as_ref().map(|s| s.resume.clone())
+                if let Some(crate::behavior_graph::BgResume::CallSub {
+                    path, name, node, ..
+                }) = p.rt.suspend.as_ref().map(|s| s.resume.clone())
                 {
                     stack.push(crate::behavior_graph::BgStackFrame {
                         rel: path,
@@ -1261,7 +1262,10 @@ impl World {
             entity,
             node: bp.node,
         }];
-        if let crate::behavior_graph::BgResume::CallSub { path, name, node, .. } = &susp.resume {
+        if let crate::behavior_graph::BgResume::CallSub {
+            path, name, node, ..
+        } = &susp.resume
+        {
             stack.push(crate::behavior_graph::BgStackFrame {
                 rel: path.clone(),
                 name: name.clone(),
@@ -1760,9 +1764,7 @@ impl World {
                     graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
                     graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
                     // Событие оси анимации (Этап 4.6): path — имя события.
-                    graphon_ui::UiEventKind::AnimEvent => {
-                        graphon_behavior::EV_UI_ANIM_EVENT
-                    }
+                    graphon_ui::UiEventKind::AnimEvent => graphon_behavior::EV_UI_ANIM_EVENT,
                     // CheckBox/Slider (волна 4.12): значение в data.value.
                     graphon_ui::UiEventKind::Change => graphon_behavior::EV_UI_CHANGE,
                 };
@@ -1773,14 +1775,20 @@ impl World {
                 // одноимённым plain-элементом.
                 let (target, path) = ui_event_target(&ev.path);
                 let mut data = std::collections::BTreeMap::new();
-                data.insert("path".to_string(), crate::behavior_graph::BgValue::Str(path));
+                data.insert(
+                    "path".to_string(),
+                    crate::behavior_graph::BgValue::Str(path),
+                );
                 if let Some(v) = ev.value {
                     data.insert("value".to_string(), crate::behavior_graph::BgValue::Str(v));
                 }
                 // Dropdown: индекс выбранного пункта (меню LOAD — обратный
                 // маппинг в «Перечислить сейвы» → «Загрузить игру»).
                 if let Some(i) = ev.index {
-                    data.insert("index".to_string(), crate::behavior_graph::BgValue::F32(i as f32));
+                    data.insert(
+                        "index".to_string(),
+                        crate::behavior_graph::BgValue::F32(i as f32),
+                    );
                 }
                 bg_events.push(crate::behavior_graph::BgEvent {
                     name: name.to_string(),
@@ -1920,8 +1928,11 @@ impl World {
         } else if self.scene_fade.is_none() {
             // Финал фейда: квад погашен — синтетический рантайм убрать
             // (иначе пустой UI повиснет над сценой без интерфейса).
-            let synthetic =
-                self.ui.borrow().as_ref().is_some_and(|rt| rt.doc().elements.is_empty());
+            let synthetic = self
+                .ui
+                .borrow()
+                .as_ref()
+                .is_some_and(|rt| rt.doc().elements.is_empty());
             if synthetic {
                 *self.ui.borrow_mut() = None;
             } else if let Some(rt) = self.ui.borrow_mut().as_mut() {
@@ -3222,7 +3233,6 @@ fn capture_nla_pins(
     }
 }
 
-
 /// Маршрут UI-события (путь элемента → target сущность + путь в data).
 /// «#<id>/путь» с числовым id — канвас сущности (паритет Этапа 3); любое
 /// другое '#'-имя (раскрытый слот фрагмента «#slot/внутренность») —
@@ -3237,7 +3247,6 @@ fn ui_event_target(path: &str) -> (u64, String) {
 }
 
 // ─── Тесты: маршрут UI-событий ─────────────────────────────────────────────
-
 
 #[cfg(test)]
 mod ui_event_route_tests {

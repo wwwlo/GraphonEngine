@@ -131,16 +131,15 @@ pub(crate) fn inspect_group(
     session.push_entity_edit(world, slot, before_v, EntityValue::Group(after));
 }
 
-
 // === этап R10: механический вынос из inspector.rs без изменения логики ===
-mod script_section;
-mod inspect_world;
 mod inspect_camera;
-mod widgets;
+mod inspect_world;
 mod object;
 mod object_material;
+mod script_section;
 #[cfg(test)]
 mod tests;
+mod widgets;
 
 pub(crate) use inspect_camera::*;
 pub(crate) use inspect_world::*;
@@ -288,7 +287,9 @@ pub(crate) fn inspect_emitter(
                 .show_ui(ui, |ui| {
                     // changed() кнопки комбобокса при выборе пункта не
                     // выставляется — ловим на selectable_value.
-                    bus_picked |= ui.selectable_value(&mut bus, String::new(), "Мастер").changed();
+                    bus_picked |= ui
+                        .selectable_value(&mut bus, String::new(), "Мастер")
+                        .changed();
                     for b in &world.project.audio.buses {
                         bus_picked |= ui
                             .selectable_value(&mut bus, b.name.clone(), &b.name)
@@ -565,4 +566,3 @@ pub(crate) fn inspect_decal(
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Decal(after));
 }
-

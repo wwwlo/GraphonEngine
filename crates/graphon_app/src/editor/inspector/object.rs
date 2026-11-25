@@ -922,11 +922,15 @@ pub(crate) fn alpha_clip_rows_ui(ui: &mut egui::Ui, alpha_cutoff: &mut f32) -> b
 /// (Wyman'17: хэш-порог сохраняет покрытие на дистанции, шум добирает TAA;
 /// действует на ОБОИХ путях: deferred — mesh.wgsl, forward — mesh_forward).
 /// clip_on — срез включён (порог > 0): hashed живёт только в связке с ним.
+/// Ниже — «Mesh blend» (depth fade, fade_distance в метрах): затухание
+/// покрытия у пересечения с чужой геометрией; мягкое растворение — в связке
+/// с hashed (fade-only материалу достаточно hashed без порога).
 /// true — что-то изменено.
 pub(crate) fn render_path_rows_ui(
     ui: &mut egui::Ui,
     forward: &mut bool,
     alpha_hashed: &mut bool,
+    fade_distance: &mut f32,
     clip_on: bool,
 ) -> bool {
     let mut dirty = false;
@@ -953,6 +957,19 @@ pub(crate) fn render_path_rows_ui(
             .on_hover_text("hashed alpha test (Wyman'17, scaled): порог среза = пространственный хэш — дальняя листва не взрывается в точки; остаточный шум добирает TAA. Работает и в отложенном пути")
             .changed();
     }
+    ui.horizontal(|ui| {
+        ui.label("Mesh blend, м").on_hover_text(
+            "depth fade: покрытие гасится у пересечения с чужой геометрией (объект «врастает» в землю/стену); 0 — выкл. Мягкое растворение — с «Hashed-альфа» (без неё — ползущая жёсткая кромка); тени и SG-поверхности не фейдятся",
+        );
+        dirty |= ui
+            .add(
+                egui::DragValue::new(fade_distance)
+                    .speed(0.01)
+                    .min_decimals(2)
+                    .range(0.0..=10.0),
+            )
+            .changed();
+    });
     dirty
 }
 
@@ -1078,6 +1095,7 @@ pub(crate) fn gmat_surface_options_ui(
         ui,
         &mut m.forward,
         &mut m.alpha_hashed,
+        &mut m.fade_distance,
         m.alpha_cutoff > 0.0,
     );
     dirty |= tess_rows_ui(ui, &mut m.tess);

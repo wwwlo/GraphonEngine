@@ -229,6 +229,58 @@ fn screen_probe_node_emits_and_gated() {
     ));
 }
 
+/// DepthFade: эмиссия — smoothstep по разнице линейных глубин (сцена в
+/// пикселе vs фрагмент), безусловный textureLoad мипа 0 по in.pos;
+/// дистанция ребром подменяет дефолт; в surface-графе нода запрещена
+/// (glass_only).
+#[test]
+fn depth_fade_node_emits_and_gated() {
+    let g = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::DepthFade),
+            n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        // fade → альфа стекла (порт 1).
+        vec![e(1, 0, 2, 1)],
+        None,
+    );
+    let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains(
+        "let sg1_0 = smoothstep(0.0, max(0.5, 1e-5), linear_depth(textureLoad(g_depth, vec2i(in.pos.xy), 0)) - linear_depth(in.pos.z));"
+    ));
+    assert!(src.contains("let sg_glass_alpha = sg1_0;"));
+    // Дистанция ребром — константа инлайнится в max вместо дефолта.
+    let g2 = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(2, 0.0, 0.0, SgNodeKind::DepthFade),
+            n(3, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        vec![e(1, 0, 2, 0), e(2, 0, 3, 1)],
+        None,
+    );
+    let src2 = fragment_source(GLASS_WGSL, Some(&g2)).unwrap();
+    validate_wgsl(&src2).unwrap();
+    // Константа едет страницей sg_params (не литералом и не дефолтом 0.5).
+    assert!(src2.contains("smoothstep(0.0, max(sg_params.data["));
+    assert!(!src2.contains("max(0.5, 1e-5)"));
+    // Surface-граф: glass_only-гейт.
+    let mut g3 = glass_graph_for(
+        vec![
+            n(1, 0.0, 0.0, SgNodeKind::DepthFade),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        vec![e(1, 0, 2, 0)],
+        None,
+    );
+    g3.kind = SgKind::Surface;
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&g3)).unwrap_err(),
+        SgError::NodeKindForbidden { .. }
+    ));
+}
+
 /// Хвост «размытие проб по roughness»: подключённый roughness-вход (порт 2)
 /// меняет LOD сэмпла на clamp(rough,0,1)·(mips−1) — scene_color/gi_applied
 /// несут мип-цепочку (пасс mip_blit перед стеклом), textureNumLevels вместо

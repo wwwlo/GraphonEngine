@@ -181,6 +181,7 @@ pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> Ge
         alpha_cutoff: m.alpha_cutoff,
         forward: m.forward,
         alpha_hashed: m.alpha_hashed,
+        fade_distance: m.fade_distance,
         sg_params: m.sg_params.clone(),
         custom_params: m.params.clone(),
     }
@@ -207,6 +208,7 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
         alpha_cutoff: g.alpha_cutoff,
         forward: g.forward,
         alpha_hashed: g.alpha_hashed,
+        fade_distance: g.fade_distance,
         sg_params: g.sg_params.clone(),
         params: g.custom_params.clone(),
     }

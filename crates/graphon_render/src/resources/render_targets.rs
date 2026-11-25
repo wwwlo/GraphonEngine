@@ -76,6 +76,13 @@ pub struct RenderTargets {
     pub depth_merged: TextureView,
     /// Текстура merged-глубины (приёмник копии rt.depth → rt.depth_merged).
     pub depth_merged_tex: Texture,
+    /// Глубина prepass БЕЗ mesh-blend инстансов (fade_depth_copy): источник
+    /// scene-z для depth-fade в gbuffer (mesh.wgsl) и forward (mesh_forward*.
+    /// wgsl). Копия rt.depth между depth_prepass и gbuffer — fade-меши в
+    /// prepass не пишут (fs_prepass discard), поэтому self-hit нет.
+    pub depth_fade: TextureView,
+    /// Текстура fade-глубины (приёмник копии rt.depth → rt.depth_fade).
+    pub depth_fade_tex: Texture,
     /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
     /// gtao (storage), читается deferred_light/композитом/gi_apply.
     pub ssao: TextureView,
@@ -407,6 +414,16 @@ impl RenderTargets {
             gbuffer_spec::DEPTH_FORMAT,
             internal,
         ));
+        // Глубина для mesh blend (depth fade): копия prepass-глубины без
+        // fade-инстансов — сэмплится gbuffer/forward-шейдерами; рендер-
+        // attachment'ом не бывает (только приёмник копии + TEXTURE_BINDING).
+        let (depth_fade_tex, depth_fade) = rt_texture(
+            device,
+            "depth fade",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_DST,
+        );
         // SSAO/GTAO: storage-запись compute-пассом gtao (R8 не бывает
         // storage-форматом), чтение потребителями — всегда канал .r.
         // Текстуры копятся в defer_keep: замыкание make_at держит mutable
@@ -716,6 +733,8 @@ impl RenderTargets {
             depth_tex,
             depth_merged,
             depth_merged_tex,
+            depth_fade,
+            depth_fade_tex,
             ssao,
             sao_a,
             sao_b,

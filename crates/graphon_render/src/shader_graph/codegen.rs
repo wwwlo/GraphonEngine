@@ -2567,10 +2567,10 @@ impl<'g> Codegen<'g> {
                 // %SG_VSOUT_*%); glass/post/compute шаблоны не трогаем.
                 Some("кастомные интерполяторы доступны только surface-графам".to_string())
             } else if kind.glass_only() && graph.kind != SgKind::Glass {
-                // SG52: эмиссия пробы ссылается на скоуп fs_glass
-                // (screen_probe/scene_color/прелюда) — прочим шаблонам
-                // нечего ей дать.
-                Some("проба экрана доступна только glass-графам".to_string())
+                // SG52 + DepthFade: эмиссия ссылается на скоуп fs_glass
+                // (screen_probe/scene_color/прелюда/in.pos) — прочим
+                // шаблонам нечего ей дать.
+                Some("нода доступна только glass-графам (скоуп fs_glass)".to_string())
             } else if matches!(kind, SgNodeKind::PlanarReflection)
                 && !matches!(graph.kind, SgKind::Surface | SgKind::Glass)
             {

@@ -374,6 +374,8 @@ impl SgNodeKind {
             SgNodeKind::ScreenProbe {
                 mode: SgProbeMode::Reflect,
             } => "Проба экрана (отражение)",
+            // Затухание по глубине: мягкий стык прозрачного с геометрией.
+            SgNodeKind::DepthFade => "Затухание по глубине (fade)",
             // Планарное отражение (Этап 5 плана отражений): зеркальный кадр
             // воды — цвет таргета planar-отражения в точке поверхности.
             SgNodeKind::PlanarReflection => "Планарное отражение (вода)",
@@ -540,6 +542,12 @@ impl SgNodeKind {
                 "Проба экрана со своей нормалью (волны): марш по глубине до попадания; \
                  color — сэмпл кадра (промах — небо/глубина), uv — точка попадания \
                  (для поглощения через «Глубина (линейная)»). Только glass-графы."
+            }
+            SgNodeKind::DepthFade => {
+                "Мягкий стык прозрачной поверхности с геометрией сцены (depth fade): \
+                 0 в точке контакта → 1 на дистанции «distance» по разнице линейных \
+                 глубин (глубина сцены в пикселе vs глубина фрагмента). Подавать на \
+                 альфу «Стекло (выход)». Только glass-графы."
             }
             SgNodeKind::Gradient { .. } => {
                 "Цветовой градиент по t: кусочно-линейная интерполяция ключей (до 4)."
@@ -1219,6 +1227,13 @@ impl SgNodeKind {
                     default: "0.0",
                 },
             ],
+            // Затухание по глубине: дистанция спада в метрах (view-юнитах).
+            // Дефолт 0.5 — рабочее значение мягкого стыка вода/земля.
+            SgNodeKind::DepthFade => &[SgPort {
+                name: "distance",
+                ty: SgType::Scalar,
+                default: "0.5",
+            }],
             // Планарное отражение (Этап 9 доработки): смещение uv —
             // искажение волнами (по образцу one-tap SceneColor: wave-normal.xy
             // × сила). Неподключён — нет искажения (старые графы валидны).
@@ -2402,6 +2417,8 @@ impl SgNodeKind {
             // Линейная глубина — скаляр (полиморфная арифметика с ней
             // доминируется правильно, без «везения» vec*scalar).
             SgNodeKind::SceneDepth => &[SgType::Scalar],
+            // Затухание по глубине — множитель 0..1 (на альфу стекла).
+            SgNodeKind::DepthFade => &[SgType::Scalar],
             SgNodeKind::SampleTextureLevel => &[SgType::Vec3],
             SgNodeKind::TextureLoad => &[SgType::Scalar],
             SgNodeKind::TextureDimensions => &[SgType::Vec2],
@@ -2568,6 +2585,9 @@ impl SgNodeKind {
                 // Проба экрана (SG52): скоуп fs_glass (screen_probe,
                 // scene_color) — только фрагмент.
                 | SgNodeKind::ScreenProbe { .. }
+                // Затухание по глубине: читает g_depth и in.pos — скоуп
+                // fs_glass, только фрагмент.
+                | SgNodeKind::DepthFade
                 // Планарное отражение (Этап 5; Этап 9 — ещё и glass): читает
                 // in.world и сэмплит текстуру — только фрагмент; классовый
                 // гейт — в кодогене (PlanarParams биндят группы surface/glass).
@@ -2666,10 +2686,10 @@ impl SgNodeKind {
     }
 
     /// Нода только класса Glass (SG52): эмиссия ссылается на скоуп fs_glass
-    /// (screen_probe/scene_color/прелюда) — прочим шаблонам не показывается
-    /// и запрещена кодогеном.
+    /// (screen_probe/scene_color/прелюда/in.pos) — прочим шаблонам не
+    /// показывается и запрещена кодогеном.
     pub fn glass_only(&self) -> bool {
-        matches!(self, SgNodeKind::ScreenProbe { .. })
+        matches!(self, SgNodeKind::ScreenProbe { .. } | SgNodeKind::DepthFade)
     }
 
     /// Нода кастомных интерполяторов (SG27g): varying'и объявляет только
@@ -3119,6 +3139,16 @@ impl SgNodeKind {
             ),
             SgNodeKind::SceneDepth => format!(
                 "linear_depth(textureLoad(g_depth, vec2i({} * vec2f(textureDimensions(g_depth))), 0))",
+                ins[0]
+            ),
+            // Затухание по глубине: разница линейных глубин сцены и
+            // фрагмента (view z вперёд отрицателен — linear_depth даёт
+            // положительную дальность). Безусловный textureLoad пикселя
+            // (in.pos — @builtin(position) фрагмента), мип 0 — правило
+            // divergent flow; небо (d = 1) → far → fade 1. Контакт
+            // (diff ≤ 0) → 0, полная непрозрачность — с «distance».
+            SgNodeKind::DepthFade => format!(
+                "smoothstep(0.0, max({}, 1e-5), linear_depth(textureLoad(g_depth, vec2i(in.pos.xy), 0)) - linear_depth(in.pos.z))",
                 ins[0]
             ),
             _ => return None,
@@ -3703,6 +3733,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::SceneColor,
             || SgNodeKind::SampleTextureLevel,
             || SgNodeKind::SceneDepth,
+            // Затухание по глубине — только glass-графы (фильтр glass_only).
+            || SgNodeKind::DepthFade,
             || SgNodeKind::TextureLoad,
             || SgNodeKind::TextureDimensions,
             || SgNodeKind::LinearDepth,

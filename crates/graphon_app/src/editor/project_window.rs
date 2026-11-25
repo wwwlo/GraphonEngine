@@ -776,7 +776,14 @@ fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
                     let modes = crate::window_mode::monitor_video_modes(window);
                     if !modes.is_empty() {
                         let text = sel
-                            .map(|v| format!("{}×{} @ {:.0} Гц", v.width, v.height, v.refresh_mhz as f32 / 1000.0))
+                            .map(|v| {
+                                format!(
+                                    "{}×{} @ {:.0} Гц",
+                                    v.width,
+                                    v.height,
+                                    v.refresh_mhz as f32 / 1000.0
+                                )
+                            })
                             .unwrap_or_else(|| "Нативное (макс. частота)".to_string());
                         egui::ComboBox::from_id_salt("player_video_mode")
                             .selected_text(text)
@@ -826,7 +833,10 @@ fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
                 .checkbox(&mut p.autosave_on_exit, "Автосейв при выходе")
                 .changed();
             edited |= ui
-                .checkbox(&mut p.continue_last_save, "Продолжать с последнего сохранения")
+                .checkbox(
+                    &mut p.continue_last_save,
+                    "Продолжать с последнего сохранения",
+                )
                 .changed();
             if edited {
                 world.project.build.player = p;
@@ -966,18 +976,12 @@ fn saves_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
                             ),
                             Err(e) => {
                                 log::warn!("сейв «{slot}»: {e}");
-                                session.add_toast(
-                                    crate::toast::Kind::Error,
-                                    format!("загрузка: {e}"),
-                                );
+                                session
+                                    .add_toast(crate::toast::Kind::Error, format!("загрузка: {e}"));
                             }
                         }
                     }
-                    if ui
-                        .button("×")
-                        .on_hover_text("Удалить сейв")
-                        .clicked()
-                    {
+                    if ui.button("×").on_hover_text("Удалить сейв").clicked() {
                         match World::delete_save_slot(slot) {
                             Ok(()) => session.add_toast(
                                 crate::toast::Kind::Success,
@@ -985,10 +989,8 @@ fn saves_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
                             ),
                             Err(e) => {
                                 log::warn!("сейв «{slot}»: {e}");
-                                session.add_toast(
-                                    crate::toast::Kind::Error,
-                                    format!("удаление: {e}"),
-                                );
+                                session
+                                    .add_toast(crate::toast::Kind::Error, format!("удаление: {e}"));
                             }
                         }
                     }

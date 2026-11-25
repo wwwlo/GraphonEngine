@@ -31,6 +31,7 @@ pub mod passes {
     pub mod dof;
     pub mod env_spec;
     pub mod exposure;
+    pub mod fade_depth_copy;
     pub mod flares;
     pub mod forward;
     pub mod forward_lit;
@@ -131,6 +132,7 @@ mod tests {
                 "planar_reflection",
                 "planar_mips",
                 "depth_prepass",
+                "fade_depth_copy",
                 "gbuffer",
                 "decals",
                 "glass_depth",

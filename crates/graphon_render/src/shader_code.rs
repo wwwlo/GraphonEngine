@@ -254,6 +254,10 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 7, Slot::Sampler),
             // Атлас теней точечных (38d) — нода point-shadow-atten.
             (1, 24, Slot::TexDepth),
+            // Mesh blend (depth fade): копия prepass-глубины — группа 2
+            // (bgl_fade) у surface gbuffer-пайплайнов; шаблон mesh.wgsl
+            // объявляет её всегда (fs_gbuffer сэмплирует).
+            (2, 0, Slot::TexDepth),
         ],
         // bgl_glass_sg (gi_applied на b6 общий с bgl_glass — Этап 4
         // плана отражений: отражённая проба шаблона читает его всегда;

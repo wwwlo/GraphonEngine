@@ -123,10 +123,21 @@ pub fn gbuffer_formats(mode: NormalsMode) -> [TextureFormat; 3] {
 /// режиме material-override (там весь пасс — debug-пайплайн, глубина
 /// чистится как раньше). Единственная точка решения для обоих пассов:
 /// prepass положил глубину ⇔ gbuffer ниже берёт Load вместо Clear.
-fn prepass_active(ctx: &FrameContext) -> bool {
-    ctx.snapshot.z_prepass_enabled
+/// Mesh blend: сцена с fade-материалами (has_fade) ФОРСИРУЕТ prepass
+/// независимо от тоггла — копия его глубины (стадия fade_depth_copy) есть
+/// источник scene-z для fade; без prepass глубины до gbuffer нет вовсе.
+pub(crate) fn prepass_active(ctx: &FrameContext) -> bool {
+    (ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade)
         && ctx.snapshot.has_opaque
         && !override_mode(ctx.snapshot.debug_view.mode())
+}
+
+/// Стадия fade_depth_copy рисуется в этом кадре: есть fade-материалы и
+/// prepass реально отработал (material-override/пустой пул — копии нет,
+/// fade-шейдер сэмплировал бы протухшую текстуру; в override-режиме
+/// gbuffer всё равно debug-пайплайн без fade-кода).
+pub(crate) fn fade_copy_active(ctx: &FrameContext) -> bool {
+    ctx.snapshot.has_fade && prepass_active(ctx)
 }
 
 /// Z-prepass: depth-only проход по списку `Opaque` — силуэт gbuffer без
@@ -191,6 +202,66 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
             pass.draw_indexed_indirect(
                 ctx.resources.cull_buffer(),
                 ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
+            );
+        }
+    }
+
+    // Mesh blend: копия prepass-глубины (стадия fade_depth_copy) — источник
+    // scene-z для fade, и она обязана содержать ВСЮ не-fade геометрию. Но
+    // секционированные объекты (materialize_surface_materials при загрузке
+    // сцены — фактически всё содержимое .ges) в GPU-регион Opaque не
+    // попадают (params2.z, cull.wgsl) и рисуются gbuffer'ом по CPU-бакетам
+    // — без них копия пуста. Дорисовываем бакеты дефолтных секций тем же
+    // fs_prepass: fade-инстансы сами discard'ятся по params6.z (см. выше),
+    // SG-варианты с кастомным vertex не prepass'ятся (их глубины в копии
+    // нет — принятое ограничение, SG вне скоупа фичи). Гейт has_fade: без
+    // fade-материалов копия не снимается и полный проход не нужен (prepass
+    // остаётся дешёвым GPU-region-only).
+    if ctx.snapshot.has_fade {
+        for gd in ctx.resources.graph_draws() {
+            if gd.variant != resources::DEFAULT_PIPELINE_VARIANT {
+                continue;
+            }
+            let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+            let (geometry, _) = ctx.resources.geometry(0, 0);
+            let tess = (gd.lod == 0)
+                .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+                .flatten();
+            match (&gpu.skin_buffer, tess) {
+                (Some(skin), _) => {
+                    pass.set_pipeline(&ctx.resources.prepass_skinned_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                (None, Some(st)) => {
+                    pass.set_pipeline(&ctx.resources.prepass_pipeline);
+                    let (vb, ib) = if st.stage2_active {
+                        (
+                            st.vertex_buffer2
+                                .as_ref()
+                                .expect("stage2_active — буферы есть"),
+                            st.index_buffer2
+                                .as_ref()
+                                .expect("stage2_active — буферы есть"),
+                        )
+                    } else {
+                        (&st.vertex_buffer, &st.index_buffer)
+                    };
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                (None, None) => {
+                    pass.set_pipeline(&ctx.resources.prepass_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                }
+            }
+            pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            pass.draw_indexed(
+                gd.first_index..gd.first_index + gd.index_count,
+                0,
+                0..gd.count,
             );
         }
     }
@@ -323,6 +394,10 @@ pub fn run(ctx: &mut FrameContext) {
 
     pass.set_pipeline(&ctx.resources.gbuffer_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    // Mesh blend: копия prepass-глубины (группа 2 gbuffer-пайплайнов) —
+    // scene-z для depth-fade в fs_gbuffer. Лишняя привязанная группа для
+    // 2-групповых пайплайнов (debug override, fill) легальна.
+    pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
     // GPU-driven (фаза 5): один indirect-дро на меш; instanceCount и список
     // видимых подготовила стадия gpu_cull. Динамический offset ведёт биндинг
     // на регион списка своего меша. Число мешей — из библиотеки, капа нет.
@@ -503,6 +578,11 @@ pub fn run(ctx: &mut FrameContext) {
             );
         } else {
             pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            // Дефолтный fill собран на [frame, geometry, fade] (fs_gbuffer
+            // сэмплирует fade_depth): группу 2 биндим КАЖДУЮ дефолтную
+            // итерацию — live_sg выше оставляет на группе 2 geometry_sg
+            // (несовместимый лейаут, та же ловушка, что у группы 1).
+            pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         }
         pass.draw_indexed(
             gd.first_index..gd.first_index + gd.index_count,
@@ -607,8 +687,15 @@ pub fn run(ctx: &mut FrameContext) {
                 ctx.resources.geometry_sg(),
                 &[gd.byte_offset, gd.params_offset],
             );
+            // SG gbuffer-пайплайн собран на [frame, geometry_sg, fade]:
+            // шаблон mesh.wgsl сэмплирует fade_depth (mesh blend).
+            pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         } else {
             pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            // Группа 2 (fade) — дефолтный gbuffer-пайплайн собран на
+            // [frame, geometry, fade]; после live_sg forward-цикла выше на
+            // группе 2 могла остаться geometry_sg — перебиваем каждый раз.
+            pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         }
         // Диапазон (секция, уровень) посчитан в GraphDraw (49e) —
         // абсолютный по объединённому буферу уровней.

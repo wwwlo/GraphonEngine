@@ -1022,7 +1022,12 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
         // Z-prepass: depth-only проход перед gbuffer (ранний z-reject
         // по overdraw gbuffer) — гейт кадра snapshot.z_prepass_enabled.
+        // Сцена с mesh-blend материалами форсирует prepass независимо от
+        // тоггла (копия его глубины — источник fade).
         "depth_prepass" => flag(ui, &mut world.z_prepass_enabled, "Z-prepass"),
+        // Mesh blend (depth fade у opaque): мастер-выключатель — выкл
+        // зануляет fade_distance материалов в extract (бит-в-бит как раньше).
+        "fade_depth_copy" => flag(ui, &mut world.mesh_blend_enabled, "Mesh blend"),
         // Glass-depth: копия depth → merged + стекло пишет глубину —
         // тоггл на стадии, чекбокс «Стекло» живёт у forward_transparent.
         "glass_depth" => flag(ui, &mut world.glass_depth_enabled, "Стекло в глубине"),

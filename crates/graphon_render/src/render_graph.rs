@@ -180,6 +180,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "planar_mips" => ("Мипы зеркала (даунсэмпл)", PassCategory::Reflection),
         "point_shadow" => ("Тени точечных (атлас)", PassCategory::Shadows),
         "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
+        "fade_depth_copy" => ("Копия глубины (mesh blend)", PassCategory::Geometry),
         "tessellate" => ("Тесселяция", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
         "decals" => ("Декали", PassCategory::Geometry),
@@ -338,6 +339,13 @@ fn build_topology() -> Topology {
         ResourceNode {
             id: "depth_merged",
             title: "Глубина (со стеклом)",
+            format: "D32F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "depth_fade",
+            title: "Глубина (mesh blend)",
             format: "D32F",
             size_hint: "внутр",
             internal: true,
@@ -740,6 +748,11 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "depth_prepass", "depth");
+    // Mesh blend: копия prepass-глубины (без fade-инстансов) → depth_fade;
+    // gbuffer сэмплирует её как scene-z для depth-fade (см. fade_depth_copy).
+    r(&mut topo, "fade_depth_copy", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "fade_depth_copy", "depth_fade");
+    r(&mut topo, "gbuffer", "depth_fade", EdgeKind::SameFrame);
     r(&mut topo, "gbuffer", "depth", EdgeKind::SameFrame);
     // Декали: alpha-blend поверх (Load) + depth-тест.
     for res in [

@@ -29,12 +29,12 @@ impl ColliderHandle {
     fn label(self, collider: ColliderKind) -> &'static str {
         match (collider, self.0) {
             (ColliderKind::Sphere, _) => "радиус",
-            (ColliderKind::Capsule, 0)
-            | (ColliderKind::Cylinder, 0)
-            | (ColliderKind::Cone, 0) => "радиус",
-            (ColliderKind::Capsule, _)
-            | (ColliderKind::Cylinder, _)
-            | (ColliderKind::Cone, _) => "полувысота",
+            (ColliderKind::Capsule, 0) | (ColliderKind::Cylinder, 0) | (ColliderKind::Cone, 0) => {
+                "радиус"
+            }
+            (ColliderKind::Capsule, _) | (ColliderKind::Cylinder, _) | (ColliderKind::Cone, _) => {
+                "полувысота"
+            }
             (_, 0) => "полуразмер X",
             (_, 1) => "полуразмер Y",
             (_, 2) => "полуразмер Z",
@@ -171,10 +171,7 @@ fn form_polylines(collider: ColliderKind, form: &ColliderForm) -> Vec<Vec<Vec3>>
                 corner(-1.0, 1.0, 1.0),
             ];
             // Рёбра куба: нижняя грань, верхняя грань, четыре стойки.
-            for face in [
-                [0usize, 1, 2, 3],
-                [4, 5, 6, 7],
-            ] {
+            for face in [[0usize, 1, 2, 3], [4, 5, 6, 7]] {
                 for k in 0..4 {
                     out.push(vec![c[face[k]], c[face[(k + 1) % 4]]]);
                 }
@@ -285,9 +282,7 @@ fn collider_hit(screen: &ColliderScreen, p: egui::Pos2) -> Option<ColliderHandle
     let mut best: Option<(f32, ColliderHandle)> = None;
     for (handle, pos) in &screen.handles {
         let d = p.distance(*pos);
-        if d <= GIZMO_HIT_PX + GIZMO_SCALE_TIP_PX
-            && best.is_none_or(|(bd, _)| d < bd)
-        {
+        if d <= GIZMO_HIT_PX + GIZMO_SCALE_TIP_PX && best.is_none_or(|(bd, _)| d < bd) {
             best = Some((d, *handle));
         }
     }
@@ -331,17 +326,12 @@ fn collider_prep(
     let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
     let geometry = collider_screen(collider, &form, vp, w, h);
-    let pointer = ctx
-        .input(|i| i.pointer.hover_pos())
-        .map(|p| p * ppp);
+    let pointer = ctx.input(|i| i.pointer.hover_pos()).map(|p| p * ppp);
     let ctrl = ctx.input(|i| i.modifiers.ctrl);
     // Чужая интерактивная Area над курсором гасит свежий ховер; начатый
     // драг не рвём (его держит собственная ловушка). Своя ловушка
     // исключается — иначе гасила бы ховер сама.
-    let dragging = session
-        .collider_drag
-        .as_ref()
-        .is_some_and(|d| d.idx == idx);
+    let dragging = session.collider_drag.as_ref().is_some_and(|d| d.idx == idx);
     let hovered = if dragging {
         session.collider_drag.as_ref().map(|d| d.handle)
     } else {
@@ -409,10 +399,7 @@ fn colliders_color(params: &BodyParams) -> egui::Color32 {
 /// запекает в геометрию формы, pose тела — rot/trans (insert,
 /// jolt_world.rs:145); полная TRS-матрица инстанса даёт то же самое.
 /// Битые индексы и вершины вне диапазона пропускаем — кадр не роняем.
-fn mesh_wire_polylines(
-    cpu: &graphon_render::mesh::CpuMesh,
-    transform: Mat4,
-) -> Vec<Vec<Vec3>> {
+fn mesh_wire_polylines(cpu: &graphon_render::mesh::CpuMesh, transform: Mat4) -> Vec<Vec<Vec3>> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let point = |i: u32| {
@@ -488,11 +475,7 @@ fn basis_of(m: Mat4) -> [Vec3; 3] {
 /// точные полилинии form_polylines; hull/mesh — каркас грубейшего LOD
 /// (hull ядро строит из его вершин; у mesh с COLS каркас запечённых форм —
 /// он и есть compound в физике).
-pub(crate) fn colliders_overlay_ui(
-    ctx: &egui::Context,
-    world: &World,
-    session: &EditorSession,
-) {
+pub(crate) fn colliders_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
     if world.playing || !session.show_colliders {
         return;
     }
@@ -521,14 +504,25 @@ pub(crate) fn colliders_overlay_ui(
                     continue;
                 };
                 if params.collider == ColliderKind::Mesh && !asset.cols.is_empty() {
-                    draw_cols_shapes(&painter, asset, obj.instance.transform, vp, w, h, ppp, stroke);
+                    draw_cols_shapes(
+                        &painter,
+                        asset,
+                        obj.instance.transform,
+                        vp,
+                        w,
+                        h,
+                        ppp,
+                        stroke,
+                    );
                 } else {
                     let lines = mesh_wire_polylines(coarsest_lod(asset), obj.instance.transform);
                     draw_world_polylines(&painter, &lines, vp, w, h, ppp, stroke);
                 }
             }
             _ => {
-                let Some((kind, form)) = collider_form(world, idx) else { continue };
+                let Some((kind, form)) = collider_form(world, idx) else {
+                    continue;
+                };
                 let lines = form_polylines(kind, &form);
                 draw_world_polylines(&painter, &lines, vp, w, h, ppp, stroke);
             }
@@ -563,11 +557,7 @@ fn draw_cols_shapes(
                 let form = ColliderForm {
                     center: m.transform_point3(Vec3::from(*center)),
                     basis,
-                    size: [
-                        half[0] * scale[0],
-                        half[1] * scale[1],
-                        half[2] * scale[2],
-                    ],
+                    size: [half[0] * scale[0], half[1] * scale[1], half[2] * scale[2]],
                 };
                 let lines = form_polylines(ColliderKind::Box, &form);
                 draw_world_polylines(painter, &lines, vp, w, h, ppp, stroke);
@@ -582,8 +572,7 @@ fn draw_cols_shapes(
             }
             graphon_render::gem::CollisionShape::Hull(points) => {
                 for p in points {
-                    let Some(s) = to_screen(vp, w, h, m.transform_point3(Vec3::from(*p)))
-                    else {
+                    let Some(s) = to_screen(vp, w, h, m.transform_point3(Vec3::from(*p))) else {
                         continue;
                     };
                     let s = s / ppp;
@@ -600,11 +589,7 @@ fn draw_cols_shapes(
 /// ленты и док-блока) — панели накрывают, окна накрывают панели (тот же
 /// контракт, что у gizmo_overlay_ui; Area не годится — см. ловушку 8
 /// egui-layout-guard).
-pub(crate) fn collider_overlay_ui(
-    ctx: &egui::Context,
-    world: &World,
-    session: &EditorSession,
-) {
+pub(crate) fn collider_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
     let Some(prep) = collider_prep(ctx, world, session) else {
         return;
     };
@@ -676,7 +661,8 @@ pub(crate) fn collider_interact_ui(
             if resp.dragged() {
                 if let (Some(d), Some(p)) = (session.collider_drag.as_mut(), pointer) {
                     let (fov, near, far) = world.view_params();
-                    let (ro, rd) = world.screen_ray((p.x, p.y), (w as u32, h as u32), fov, near, far);
+                    let (ro, rd) =
+                        world.screen_ray((p.x, p.y), (w as u32, h as u32), fov, near, far);
                     collider_drag_apply(d, ro, rd, ctrl, world);
                 }
             }
@@ -710,7 +696,11 @@ fn collider_start_drag(
 ) {
     // Копии полей (BodyParams — Copy): заём instances не держим через
     // мутацию ниже.
-    let (id, params) = match world.instances.get(idx).and_then(|o| o.physics.map(|p| (o.id, p))) {
+    let (id, params) = match world
+        .instances
+        .get(idx)
+        .and_then(|o| o.physics.map(|p| (o.id, p)))
+    {
         Some(v) => v,
         None => return,
     };
@@ -720,7 +710,15 @@ fn collider_start_drag(
     let axis = form.basis[handle.0];
     let (fov, near, far) = world.view_params();
     let hit0_axis = pointer
-        .map(|p| world.screen_ray((p.x, p.y), (screen.0 as u32, screen.1 as u32), fov, near, far))
+        .map(|p| {
+            world.screen_ray(
+                (p.x, p.y),
+                (screen.0 as u32, screen.1 as u32),
+                fov,
+                near,
+                far,
+            )
+        })
         .and_then(|(ro, rd)| axis_delta(ro, rd, form.center, axis))
         .unwrap_or(0.0);
     // Первая правка оверрайдом: None → текущий выведенный размер.
@@ -729,7 +727,10 @@ fn collider_start_drag(
         p.size = Some(form.size);
         world.instances[idx].physics = Some(p);
     }
-    log::info!("коллайдер: драг {} объекта #{id}", handle.label(params.collider));
+    log::info!(
+        "коллайдер: драг {} объекта #{id}",
+        handle.label(params.collider)
+    );
     session.collider_drag = Some(ColliderDrag {
         idx,
         handle,
@@ -857,7 +858,10 @@ mod tests {
         }
         for line in &cyl_lines[2..] {
             let dir = (line[1] - line[0]).normalize();
-            assert!(dir.abs_diff_eq(Vec3::Y, 1e-4), "образующая цилиндра вдоль Y");
+            assert!(
+                dir.abs_diff_eq(Vec3::Y, 1e-4),
+                "образующая цилиндра вдоль Y"
+            );
         }
         // Конус: базовое кольцо на −hh + 4 ребра к apex на +hh.
         let cone_lines = form_polylines(ColliderKind::Cone, &form);
@@ -873,10 +877,7 @@ mod tests {
         assert!(form_polylines(ColliderKind::Hull, &form).is_empty());
         assert!(ColliderHandle::handles_for(ColliderKind::Hull).is_empty());
         assert!(ColliderHandle::handles_for(ColliderKind::Cylinder).len() == 2);
-        assert_eq!(
-            ColliderHandle(1).label(ColliderKind::Cone),
-            "полувысота"
-        );
+        assert_eq!(ColliderHandle(1).label(ColliderKind::Cone), "полувысота");
     }
 
     /// Хит-тест ручек: ближайшая в пределах порога, мимо — None.
@@ -957,7 +958,11 @@ mod tests {
         params.kind = graphon_physics::BodyKind::Static;
         assert_eq!(colliders_color(&params).a(), 190, "статика — непрозрачная");
         params.kind = graphon_physics::BodyKind::Kinematic;
-        assert_eq!(colliders_color(&params).a(), 190, "кинематика — непрозрачная");
+        assert_eq!(
+            colliders_color(&params).a(),
+            190,
+            "кинематика — непрозрачная"
+        );
         params.kind = graphon_physics::BodyKind::Dynamic;
         assert_eq!(
             colliders_color(&params),

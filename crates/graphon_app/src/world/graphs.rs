@@ -899,6 +899,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             alpha_cutoff: mat.alpha_cutoff,
             forward: mat.forward,
             alpha_hashed: mat.alpha_hashed,
+            fade_distance: mat.fade_distance,
             shader: shader_uid.unwrap_or(0),
             sg_params,
             material_params,

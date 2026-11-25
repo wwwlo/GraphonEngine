@@ -235,6 +235,7 @@ fn run() -> Result<String, String> {
         alpha_cutoff: 0.0,
         forward: false,
         alpha_hashed: false,
+        fade_distance: 0.0,
         albedo: [0.42, 0.40, 0.34],
         roughness: 0.95,
         metalness: 0.0,

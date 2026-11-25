@@ -168,10 +168,7 @@ pub(crate) fn paint_console_icon(p: &egui::Painter, rect: egui::Rect, active: bo
     let y_mid = body.top() + body.height() * 0.42;
     let stroke = egui::Stroke::new(1.4, color);
     p.add(egui::Shape::line_segment(
-        [
-            egui::pos2(x, body.top() + 3.0),
-            egui::pos2(x + 3.0, y_mid),
-        ],
+        [egui::pos2(x, body.top() + 3.0), egui::pos2(x + 3.0, y_mid)],
         stroke,
     ));
     p.add(egui::Shape::line_segment(

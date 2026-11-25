@@ -4930,7 +4930,8 @@ mod mat_hashed_guard {
         };
         // Док-панель.
         let texts = run(&mut world, &mut session, true, egui::vec2(1600.0, 1400.0));
-        for needle in ["Срез альфы", "Рендер-путь", "Hashed-альфа"] {
+        for needle in ["Срез альфы", "Рендер-путь", "Hashed-альфа", "Mesh blend"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док: «{needle}» пропал в окне материала: {texts:?}"
@@ -4938,10 +4939,12 @@ mod mat_hashed_guard {
         }
         // Плавающее окно.
         let texts = run(&mut world, &mut session, false, egui::vec2(1600.0, 3000.0));
-        assert!(
-            texts.iter().any(|t| t.contains("Hashed-альфа")),
-            "плавающее окно: «Hashed-альфа» пропал в окне материала: {texts:?}"
-        );
+        for needle in ["Hashed-альфа", "Mesh blend"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал в окне материала: {texts:?}"
+            );
+        }
     }
 
     /// Keywords в окне материала (аналог [Toggle] у Unity): секция списка

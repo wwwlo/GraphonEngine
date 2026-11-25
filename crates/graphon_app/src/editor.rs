@@ -2459,6 +2459,7 @@ mod tests {
                 alpha_cutoff: 0.0,
                 forward: false,
                 alpha_hashed: false,
+                fade_distance: 0.0,
                 albedo: [0.8, 0.8, 0.8],
                 roughness: 0.8,
                 metalness: 0.0,

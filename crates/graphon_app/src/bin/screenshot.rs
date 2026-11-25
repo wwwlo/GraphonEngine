@@ -400,6 +400,11 @@ fn main() {
         if std::env::var("GRAPHON_Z_PREPASS").as_deref() == Ok("0") {
             world.z_prepass_enabled = false;
         }
+        // GRAPHON_MESH_BLEND=0 — mesh blend (depth fade) выкл (A/B бит-в-бит:
+        // сцены без fade-материалов обязаны совпасть с выключенным).
+        if std::env::var("GRAPHON_MESH_BLEND").as_deref() == Ok("0") {
+            world.mesh_blend_enabled = false;
+        }
         // GRAPHON_PT_TEMPORAL=0 — temporal-накопление трассировщика выкл
         // (возврат к сбросу истории при движении камеры) — A/B шума.
         if std::env::var("GRAPHON_PT_TEMPORAL").as_deref() == Ok("0") {

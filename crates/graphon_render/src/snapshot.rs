@@ -68,6 +68,14 @@ pub struct MaterialSnapshot {
     /// (mesh.wgsl) и forward (mesh_forward.wgsl); тени честат тот же флаг
     /// (shadow.wgsl/sg_shadow.wgsl) — силуэт совпадает бит-в-бит.
     pub alpha_hashed: bool,
+    /// Mesh blend (depth fade): дистанция в метрах, на которой покрытие
+    /// альфы гасится у пересечения с чужой геометрией (растворение через
+    /// hashed-альфу; рекомендован режим alpha_hashed). 0 — выключен.
+    /// Едет в Object.params6.z. Deferred-путь: инстанс исключается из
+    /// Z-prepass (fs_prepass discard), gbuffer сэмплирует копию
+    /// prepass-глубины (стадия fade_depth_copy). Тени фейд НЕ повторяют
+    /// (силуэт тени полный) — принятое ограничение.
+    pub fade_distance: f32,
     /// Шейдер-граф поверхности (этап SG2): uid ассета .gsg, 0 — дефолтный
     /// PBR-путь. CPU-поле: вариант пайплайна выбирает draw-группировка,
     /// GPU-запись Object не меняется (флаг в params2.z ставит stage).
@@ -106,6 +114,7 @@ impl Default for MaterialSnapshot {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             shader: 0,
             sg_params_key: 0,
             sg_statics_key: 0,
@@ -857,6 +866,10 @@ pub struct RenderSnapshot {
     /// Сцена содержит не-forward инстансы: гейт стадии depth_prepass —
     /// без opaque-пула пасс не тратим (gbuffer чистит глубину как раньше).
     pub has_opaque: bool,
+    /// Сцена содержит deferred-инстансы с mesh blend (fade_distance > 0):
+    /// гейт стадии fade_depth_copy и форс Z-prepass (источник глубины fade
+    /// — копия prepass-глубины; см. MaterialSnapshot.fade_distance).
+    pub has_fade: bool,
     /// Z-prepass (depth_prepass): depth-only проход по Opaque-региону
     /// перед gbuffer (ранний z-reject по overdraw gbuffer). Выключено →
     /// gbuffer чистит глубину, рендер бит-в-бит прежний.

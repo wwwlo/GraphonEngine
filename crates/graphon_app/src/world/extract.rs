@@ -702,12 +702,25 @@ impl World {
         }
 
         let has_forward = instance_snaps.iter().any(|i| i.material.forward);
+        // Mesh blend: мастер-выключатель зануляет fade_distance ДО подсчёта
+        // has_fade и пакинга — выкл ≡ фичи нет (бит-в-бит), кэши резолва
+        // материалов не трогаем (флаг живёт только здесь).
+        if !self.mesh_blend_enabled {
+            for i in &mut instance_snaps {
+                i.material.fade_distance = 0.0;
+            }
+        }
         // Z-prepass: гейт «в сцене есть deferred-opaque» (пустой пул — пасс
         // не тратим). Прозрачные с forward=false дают ложный positives —
         // безвредно: в Opaque-списки они не компактятся (cull.wgsl), пасс
         // просто отработает по пустым спискам. SG-инстансы из стандартных
         // списков исключены — гейт по кастомной поверхности не нужен.
         let has_opaque = instance_snaps.iter().any(|i| !i.material.forward);
+        // Mesh blend: есть fade-материалы — рендер обязан снять копию
+        // prepass-глубины (fade_depth_copy) и форсировать сам prepass.
+        let has_fade = instance_snaps
+            .iter()
+            .any(|i| !i.material.forward && i.material.fade_distance > 0.0);
         RenderSnapshot {
             time_s: self.time_s,
             reset_history,
@@ -812,6 +825,7 @@ impl World {
             debug_view: self.debug_view,
             has_forward,
             has_opaque,
+            has_fade,
             forward_mask_debug: self.forward_mask_debug,
             shadow_debug: self.shadow_debug,
             shadow_debug_level: self.shadow_debug_level,

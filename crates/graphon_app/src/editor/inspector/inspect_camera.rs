@@ -44,10 +44,7 @@ fn parent_candidates_ui(
                     continue;
                 }
                 let label = format!("Декаль {}", x.id);
-                if ui
-                    .selectable_label(current == Some(x.id), &label)
-                    .clicked()
-                {
+                if ui.selectable_label(current == Some(x.id), &label).clicked() {
                     *new_parent = Some(x.id);
                 }
             }

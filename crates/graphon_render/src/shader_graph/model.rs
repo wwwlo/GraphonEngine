@@ -1889,6 +1889,15 @@ pub enum SgNodeKind {
     ScreenProbe {
         mode: SgProbeMode,
     },
+    /// Затухание по глубине (depth fade / soft particles): мягкий стык
+    /// прозрачной поверхности с геометрией сцены. Выход 0..1 —
+    /// smoothstep(0, distance, scene_z − frag_z) по линейным глубинам:
+    /// scene_z — textureLoad копии глубины g_depth в пикселе фрагмента
+    /// (безусловный, мип 0), frag_z — linear_depth(in.pos.z). 0 в точке
+    /// контакта, 1 на дистанции «distance». Эмиссия ссылается на in.pos —
+    /// скоуп fs_glass, как у ScreenProbe; g_depth биндят обе glass-группы
+    /// (bgl_glass/bgl_glass_sg, g1b3).
+    DepthFade,
 
     // ── Planar reflections (Etaz 5 plana otrazheniy) ──
     /// Plavnoe otrazhenie: cvet zerkalnogo kadra vody v tochke poverhnosti.

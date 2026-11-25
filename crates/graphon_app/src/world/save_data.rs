@@ -45,7 +45,10 @@ pub struct RuntimeSave {
     pub play_cam: Option<PlayCameraSave>,
     /// Глобальный темп кроссфейдов .geam (нода «Машина: темп фейдов»);
     /// replace_with_scene сбрасывает его в 1.0.
-    #[serde(default = "default_fade_scale", skip_serializing_if = "fade_is_default")]
+    #[serde(
+        default = "default_fade_scale",
+        skip_serializing_if = "fade_is_default"
+    )]
     pub machine_fade_scale: f32,
     /// Рантаймы визуальных скриптов Play (переменные, Delay, локальные
     /// состояния нод). Пусто вне Play.
@@ -209,8 +212,7 @@ pub struct NlaSave {
 pub struct MachineSave {
     pub asset: u64,
     pub current: Option<String>,
-    pub params:
-        std::collections::BTreeMap<String, crate::anim_machine::MachineParamValue>,
+    pub params: std::collections::BTreeMap<String, crate::anim_machine::MachineParamValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_fired: Vec<usize>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -237,8 +239,7 @@ impl SaveFile {
 
     /// Разбор YAML с проверкой версии.
     pub fn from_yaml(src: &str) -> Result<Self, String> {
-        let f: Self =
-            serde_yaml_ng::from_str(src).map_err(|e| format!("разбор сейва: {e}"))?;
+        let f: Self = serde_yaml_ng::from_str(src).map_err(|e| format!("разбор сейва: {e}"))?;
         if f.version > GESAVE_VERSION {
             return Err(format!(
                 "сейв версии {} — редактор понимает до {GESAVE_VERSION}",
@@ -253,8 +254,7 @@ impl SaveFile {
         let body = self.to_yaml()?;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("создание {parent:?}: {e}"))?;
+                std::fs::create_dir_all(parent).map_err(|e| format!("создание {parent:?}: {e}"))?;
             }
         }
         std::fs::write(path, body).map_err(|e| format!("запись {path:?}: {e}"))
@@ -262,8 +262,7 @@ impl SaveFile {
 
     /// Чтение из файла.
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
-        let src =
-            std::fs::read_to_string(path).map_err(|e| format!("чтение {path:?}: {e}"))?;
+        let src = std::fs::read_to_string(path).map_err(|e| format!("чтение {path:?}: {e}"))?;
         Self::from_yaml(&src).map_err(|e| format!("{path:?}: {e}"))
     }
 }
@@ -282,12 +281,7 @@ impl World {
             .map(|p| BgInstanceSave {
                 entity: p.entity,
                 graph_uid: p.graph_uid,
-                rt: crate::behavior_graph::save_runtime(
-                    &p.rt,
-                    &p.plan.graph,
-                    &reg,
-                    name,
-                ),
+                rt: crate::behavior_graph::save_runtime(&p.rt, &p.plan.graph, &reg, name),
             })
             .collect();
         Ok(SaveFile {
@@ -478,7 +472,10 @@ impl World {
     /// Список слотов сейва: имя файла без «.gesave», свежайший первым.
     /// Нет каталога saves/ — пусто.
     pub fn list_save_slots() -> Vec<String> {
-        Self::list_save_infos().into_iter().map(|i| i.slot).collect()
+        Self::list_save_infos()
+            .into_iter()
+            .map(|i| i.slot)
+            .collect()
     }
 
     /// Свежайший сейв (по mtime) — «Продолжить» плеера.
@@ -705,11 +702,7 @@ impl World {
             let Some(idx) = self.instances.iter().position(|o| o.id == a.entity) else {
                 continue;
             };
-            let Some(an) = self
-                .animators
-                .iter_mut()
-                .find(|an| an.instance == idx)
-            else {
+            let Some(an) = self.animators.iter_mut().find(|an| an.instance == idx) else {
                 log::warn!(
                     "сейв «{}»: аниматор сущности {} не восстановлен — аниматора нет",
                     save.name,
@@ -738,20 +731,19 @@ impl World {
                 pb.time = n.time;
                 pb.playing = n.playing;
                 pb.speed = n.speed;
-                pb.ik_overrides = n
-                    .ik
-                    .iter()
-                    .map(|o| {
-                        (
-                            o.strip.clone(),
-                            graphon_render::nla::NlaIkOverride {
-                                target: o.target.clone(),
-                                weight: o.weight,
-                                active: o.active,
-                            },
-                        )
-                    })
-                    .collect();
+                pb.ik_overrides =
+                    n.ik.iter()
+                        .map(|o| {
+                            (
+                                o.strip.clone(),
+                                graphon_render::nla::NlaIkOverride {
+                                    target: o.target.clone(),
+                                    weight: o.weight,
+                                    active: o.active,
+                                },
+                            )
+                        })
+                        .collect();
                 pb.pins = n
                     .pins
                     .iter()
@@ -844,9 +836,16 @@ mod tests {
         let a = w2.instances.iter().find(|o| o.id == 999_001).unwrap();
         assert_eq!(a.name, "Спавн-плей");
         // Позиция: local round-trip через .ges (сдвиг на [5, 2, −3]).
-        let moved = w2.instances.iter().find(|o| o.id == w1.instances[0].id).unwrap();
+        let moved = w2
+            .instances
+            .iter()
+            .find(|o| o.id == w1.instances[0].id)
+            .unwrap();
         let p = moved.local.to_scale_rotation_translation().2;
-        assert!((p - vec3(5.0, 2.0, -3.0)).length() < 1e-4, "позиция из сейва: {p:?}");
+        assert!(
+            (p - vec3(5.0, 2.0, -3.0)).length() < 1e-4,
+            "позиция из сейва: {p:?}"
+        );
         assert_eq!(w2.instances[0].tags, w1.instances[0].tags);
         // Рантайм.
         assert_eq!(w2.play_time_s, 42.5);
@@ -933,10 +932,7 @@ mod tests {
             kind: "chase".into(),
             params: cparams,
         });
-        let plan = std::sync::Arc::new(
-            g.compile(&crate::behavior_graph::bg_registry())
-                .unwrap(),
-        );
+        let plan = std::sync::Arc::new(g.compile(&crate::behavior_graph::bg_registry()).unwrap());
         let graph_uid = 777u64;
 
         let base = crate::scene::SceneData::demo();
@@ -991,7 +987,12 @@ mod tests {
         assert_eq!(p.rt.vars, vec![BgValue::F32(42.0)]);
         assert_eq!(p.rt.pending, vec![(3.5, 10)]);
         assert!(p.rt.started);
-        let w = p.rt.local.get(&10).unwrap().downcast_ref::<WeaponState>().unwrap();
+        let w =
+            p.rt.local
+                .get(&10)
+                .unwrap()
+                .downcast_ref::<WeaponState>()
+                .unwrap();
         assert_eq!(w.in_mag, 3.0);
         assert_eq!(w.reserve, 10.0);
         assert_eq!(w.last_shot, 1.25);
@@ -1042,11 +1043,15 @@ mod tests {
             ges: "{}".into(),
             runtime: RuntimeSave::default(),
         };
-        mk("старый").save_to_file(&World::save_slot_path("старый")).unwrap();
+        mk("старый")
+            .save_to_file(&World::save_slot_path("старый"))
+            .unwrap();
         // mtime различить: разрешение записи на Windows высоко, но две
         // записи подряд могут попасть в один тик.
         std::thread::sleep(std::time::Duration::from_millis(30));
-        mk("новый").save_to_file(&World::save_slot_path("новый")).unwrap();
+        mk("новый")
+            .save_to_file(&World::save_slot_path("новый"))
+            .unwrap();
 
         let slots = World::list_save_slots();
         assert_eq!(slots, vec!["новый".to_string(), "старый".to_string()]);
@@ -1122,14 +1127,9 @@ mod tests {
         let tex = graphon_render::textures::TextureLibrary::with_white_layer();
         let curves: std::collections::HashMap<u64, crate::curve::CurveAsset> =
             std::collections::HashMap::new();
-        let _ = w1.particle_sim.update(
-            &w1.particles,
-            &[Mat4::IDENTITY],
-            view,
-            &tex,
-            &curves,
-            0.5,
-        );
+        let _ = w1
+            .particle_sim
+            .update(&w1.particles, &[Mat4::IDENTITY], view, &tex, &curves, 0.5);
         let before = w1
             .particle_sim
             .save_states()
@@ -1188,7 +1188,11 @@ mod tests {
         let a = &w2.animators[0];
         let clip = a.controller.layers()[0].controller.active_clips()[0].clone();
         assert_eq!(clip.clip, 0);
-        assert!((clip.time - 3.25).abs() < 1e-5, "время клипа: {}", clip.time);
+        assert!(
+            (clip.time - 3.25).abs() < 1e-5,
+            "время клипа: {}",
+            clip.time
+        );
         assert!((clip.speed - 1.5).abs() < 1e-5);
         let nla = a.nla.as_ref().unwrap();
         assert_eq!(nla.asset, 555);
@@ -1284,7 +1288,12 @@ mod tests {
         // UI-рантайм нужен для проверки альфы: пустой, если у сцены нет UI.
         if w.ui.borrow().is_none() {
             *w.ui.borrow_mut() = Some(graphon_ui::UiRuntime::new(
-                graphon_ui::UiDocument { version: 1, params: Vec::new(), elements: Vec::new(), animations: Vec::new() },
+                graphon_ui::UiDocument {
+                    version: 1,
+                    params: Vec::new(),
+                    elements: Vec::new(),
+                    animations: Vec::new(),
+                },
                 graphon_ui::CosmicFonts::new(),
             ));
         }
@@ -1294,7 +1303,9 @@ mod tests {
             "graphon_load_scene_fade_{}.ges",
             std::process::id()
         ));
-        SceneData::empty().save_ges(tmp.to_str().unwrap(), None).unwrap();
+        SceneData::empty()
+            .save_ges(tmp.to_str().unwrap(), None)
+            .unwrap();
 
         w.load_scene_request(tmp.to_str().unwrap(), 0.5);
         assert!(w.scene_fade.is_some(), "фейд заведён");

@@ -59,6 +59,10 @@ pub fn run(ctx: &mut FrameContext) {
 
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
+    // Mesh blend: копия prepass-глубины (группа 3 дефолтных forward_lit-
+    // пайплайнов, fs_forward сэмплирует её для depth-fade). SG-варианты
+    // собраны 3-групповыми (без fade) — лишняя привязанная группа легальна.
+    pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
     // GPU-driven: тот же цикл (меш, LOD), что у gbuffer, но регион Forward и
     // пайплайны forward-шейдинга. Пустые списки — дешёвые пустые дро.
     for m in 0..ctx.snapshot.meshes.len() {

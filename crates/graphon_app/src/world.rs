@@ -289,6 +289,9 @@ pub struct ResolvedMaterialAsset {
     pub forward: bool,
     /// Режим среза альфы в forward-пути (hashed alpha test, Wyman'17).
     pub alpha_hashed: bool,
+    /// Mesh blend (depth fade): дистанция затухания покрытия у пересечения
+    /// с чужой геометрией, метры; 0 — выключен.
+    pub fade_distance: f32,
     /// Сырой uid шейдера ассета (.gsg / .wgsl); 0 — дефолтная
     /// PBR-поверхность.
     pub shader: u64,
@@ -318,6 +321,7 @@ impl ResolvedMaterialAsset {
             alpha_cutoff: self.alpha_cutoff,
             forward: self.forward,
             alpha_hashed: self.alpha_hashed,
+            fade_distance: self.fade_distance,
             shader: self.shader,
             sg_params_key: 0,
             sg_statics_key: 0,
@@ -1678,7 +1682,13 @@ pub struct World {
     /// Z-prepass (depth_prepass): depth-only проход перед gbuffer по
     /// Opaque-региону — ранний z-reject по overdraw gbuffer. Default —
     /// вкл; выключение ≡ прежнее поведение (gbuffer чистит глубину).
+    /// Сцена с mesh-blend материалами форсирует prepass независимо от
+    /// флага (копия его глубины — источник fade; см. has_fade).
     pub z_prepass_enabled: bool,
+    /// Mesh blend (depth fade у opaque через hashed-альфу): мастер-выключатель
+    /// фичи. Выкл — extract зануляет fade_distance материалов (сцены без
+    /// fade-материалов рендерятся бит-в-бит как раньше). Default — вкл.
+    pub mesh_blend_enabled: bool,
     /// Temporal-накопление webray (репроекция истории вместо сброса при
     /// движении камеры), KeyY. Default — вкл (как temporal-фильтры Unigine).
     pub pt_temporal_enabled: bool,

@@ -97,6 +97,13 @@ pub struct GraphonMaterial {
     /// мипах, остаточный шум добирает TAA). Дефолт не пишется.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alpha_hashed: bool,
+    /// Mesh blend (depth fade): дистанция в метрах, на которой покрытие
+    /// альфы гасится у пересечения с чужой геометрией (hashed-растворение
+    /// под TAA). 0 — выключен. Требует hashed-режим (иначе ползущая
+    /// жёсткая кромка) и Z-prepass (источник глубины сцены без fade-мешей).
+    /// Дефолт не пишется.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_distance: f32,
     /// Оверрайды параметров графа; пустая карта не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -165,6 +172,7 @@ impl Default for GraphonMaterial {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
             keywords: std::collections::BTreeSet::new(),
@@ -345,10 +353,21 @@ mod tests {
             "дефолтная сила просвета не пишется"
         );
         assert!(!text.contains("transparent"), "false не пишется");
+        assert!(
+            !text.contains("fade_distance"),
+            "нулевой mesh blend не пишется"
+        );
         assert!(!text.contains("uid: 0"), "uid 0 не пишется");
         let back = GraphonMaterial::from_gmat_str(&text).unwrap();
         assert_eq!(back, mat);
         assert_eq!(back.to_gmat_string().unwrap(), text, "байт-стабильность");
+
+        // Mesh blend: заданное значение пишется и переживает round-trip.
+        let mut blended = GraphonMaterial::new("камень");
+        blended.fade_distance = 0.4;
+        let text = blended.to_gmat_string().unwrap();
+        assert!(text.contains("fade_distance: 0.4"));
+        assert_eq!(GraphonMaterial::from_gmat_str(&text).unwrap(), blended);
 
         // Голый материал — только версия/имя.
         let plain = GraphonMaterial::new("пустой").to_gmat_string().unwrap();

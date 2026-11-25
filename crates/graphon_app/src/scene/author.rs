@@ -1254,6 +1254,7 @@ fn scene_material_of_snapshot(
         alpha_cutoff: trim_zero(m.alpha_cutoff),
         forward: m.forward,
         alpha_hashed: m.alpha_hashed,
+        fade_distance: trim_zero(m.fade_distance),
         sg_params: Default::default(),
         params: Default::default(),
     }
@@ -1360,6 +1361,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         alpha_cutoff: trim_zero(mm.alpha_cutoff),
                         forward: mm.forward,
                         alpha_hashed: mm.alpha_hashed,
+                        fade_distance: trim_zero(mm.fade_distance),
                         sg_params,
                         params: sm.map(|s| s.material_params.clone()).unwrap_or_default(),
                     }
@@ -1434,6 +1436,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 alpha_cutoff: trim_zero(m.alpha_cutoff),
                 forward: m.forward,
                 alpha_hashed: m.alpha_hashed,
+                fade_distance: trim_zero(m.fade_distance),
                 sg_params: o.instance.sg_params.clone(),
                 params: o.instance.material_params.clone(),
             }
@@ -1836,6 +1839,7 @@ impl SceneMaterial {
             alpha_cutoff: self.alpha_cutoff,
             forward: self.forward,
             alpha_hashed: self.alpha_hashed,
+            fade_distance: self.fade_distance,
             // Шейдер-граф (SG5): в снимке всегда 0 — uid досматривает
             // сборщик мира (load.rs) и спавн префабов по пути из файла.
             shader: 0,

@@ -29,6 +29,29 @@
 @group(0) @binding(7) var material_sampler_clamp: sampler;
 @group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
+// Mesh blend (depth fade): копия prepass-глубины без fade-инстансов
+// (стадия fade_depth_copy) — scene-z для mesh_blend_fade. Группа 3 (после
+// geometry на 2): только у forward_lit-пайплайнов; planar-зеркало идёт
+// entry fs_forward_planar без этого биндинга (его 3-групповой layout
+// fade_depth не объявляет — неиспользуемый биндинг не требуется).
+@group(3) @binding(0) var fade_depth: texture_depth_2d;
+
+// Mesh blend (depth fade): линейная рампа покрытия по разнице view-глубин
+// (паритет с mesh.wgsl — тот же хелпер, та же копия глубины). Fade-инстансы
+// forward-пути в prepass не попадают вовсе (регион Forward), self-hit нет.
+// textureLoad — без производных, ветка по params6.z легальна.
+fn mesh_blend_fade(object: Object, frag_pos: vec4f) -> f32 {
+    let fd = object.params6.z;
+    if (fd <= 0.0) {
+        return 1.0;
+    }
+    let d = textureLoad(fade_depth, vec2i(frag_pos.xy), 0);
+    if (d >= 1.0) {
+        return 1.0;
+    }
+    return clamp((linear_depth(d) - linear_depth(frag_pos.z)) / fd, 0.0, 1.0);
+}
+
 struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
@@ -130,6 +153,24 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutForwa
 
 @fragment
 fn fs_forward(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+    // Mesh blend: fade-фактор считается ЗДЕСЬ (а не в impl) — entry
+    // fs_forward_planar не ссылается на fade_depth, и его 3-групповой
+    // layout (planar-зеркало, SG forward-варианты) остаётся валидным.
+    let object = instances[in.obj];
+    let fade = mesh_blend_fade(object, in.pos);
+    return fs_forward_impl(in, ff, fade);
+}
+
+// Planar-зеркало и SG forward-варианты: тот же шейдинг без mesh blend
+// (fade_depth снята с главной камеры — чужие пиксельные координаты зеркала
+// дали бы мусорный fade; fade-меши в отражении целые — принятое
+// ограничение). fade = 1.0 — умножение бит-точно, поведение прежнее.
+@fragment
+fn fs_forward_planar(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+    return fs_forward_impl(in, ff, 1.0);
+}
+
+fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     let object = instances[in.obj];
     // Двусторонность — как в mesh.wgsl (UE Two Sided Foliage): бэкфейс
     // разворачивает нормаль к зрителю.
@@ -219,12 +260,14 @@ fn fs_forward(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0)
     // мировой сетке, покрытие сохраняется на дистанции — дальняя листва не
     // «взрывается» в точки; остаточный шум добирает TAA). Паритет с
     // deferred (mesh.wgsl) и тенями — общий alpha_hash.wgsl.
-    if (object.params3.w > 0.0) {
+    // Mesh blend: покрытие домножается на fade (при fade_distance = 0
+    // множитель ровно 1.0 — бит-паритет); гейт взводится и по params6.z.
+    if (object.params3.w > 0.0 || object.params6.z > 0.0) {
         if (object.params6.y > 0.5) {
-            if (!hashed_alpha_keep(sg_alpha, in.world)) {
+            if (!hashed_alpha_keep(sg_alpha * fade, in.world)) {
                 discard;
             }
-        } else if (sg_alpha < object.params3.w) {
+        } else if (sg_alpha * fade < object.params3.w) {
             discard;
         }
     }

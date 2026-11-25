@@ -258,6 +258,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::SkyDir
         | SgNodeKind::SceneColor
         | SgNodeKind::SceneDepth
+        | SgNodeKind::DepthFade
         | SgNodeKind::SunDirection
         | SgNodeKind::SunColor
         | SgNodeKind::AmbientSky

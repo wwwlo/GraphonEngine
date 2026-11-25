@@ -547,6 +547,7 @@ impl World {
             glass_enabled: true,
             glass_depth_enabled: true,
             z_prepass_enabled: true,
+            mesh_blend_enabled: true,
             pt_temporal_enabled: true,
             pt_denoise_enabled: true,
             pt_accum_enabled: true,

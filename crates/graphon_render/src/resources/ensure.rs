@@ -1070,6 +1070,7 @@ impl FrameResources {
                 indirect_apply: &self.bgl_indirect_apply,
                 glass: &self.bgl_glass,
                 particles: &self.bgl_particles,
+                fade: &self.bgl_fade,
                 bloom: &self.bgl_bloom,
                 exposure: &self.bgl_exposure,
                 dof: &self.bgl_dof,
@@ -2698,7 +2699,10 @@ impl FrameResources {
     }
 
     /// Surface: gbuffer-пайплайны (статичный + скин), лейаут
-    /// [bgl_frame, bgl_geometry_sg].
+    /// [bgl_frame, bgl_geometry_sg, bgl_fade] — третья группа обязательна:
+    /// шаблон mesh.wgsl (fs_gbuffer) сэмплирует fade_depth (mesh blend);
+    /// SG-поверхности в prepass не попадают (CPU-бакеты), self-hit нет —
+    /// fade для них работает как у deferred.
     pub(crate) fn build_surface_pipelines(
         &self,
         device: &Device,
@@ -2708,7 +2712,11 @@ impl FrameResources {
     ) -> (RenderPipeline, RenderPipeline) {
         let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
+            bind_group_layouts: &[
+                Some(&self.bgl_frame),
+                Some(&self.bgl_geometry_sg),
+                Some(&self.bgl_fade),
+            ],
             immediate_size: 0,
         });
         let targets = gbuffer_target_states(self.normals_mode);
@@ -2877,7 +2885,10 @@ impl FrameResources {
                 lit_module,
                 &lit_layout,
                 "vs_mesh",
-                "fs_forward",
+                // SG forward — без mesh blend (fade_depth живёт на группе 3,
+                // которой нет в 3-групповом layout варианта): entry без
+                // fade, см. mesh_forward.wgsl::fs_forward_planar.
+                "fs_forward_planar",
                 &lit_targets,
                 lit_depth.clone(),
                 false,
@@ -2886,7 +2897,7 @@ impl FrameResources {
                 lit_module,
                 &lit_layout,
                 "vs_mesh_skinned",
-                "fs_forward",
+                "fs_forward_planar",
                 &lit_targets,
                 lit_depth,
                 true,
@@ -3098,7 +3109,8 @@ impl FrameResources {
                 },
                 fragment: Some(FragmentState {
                     module: lit_module,
-                    entry_point: Some("fs_forward"),
+                    // Зеркало — без mesh blend (см. mesh_forward.wgsl).
+                    entry_point: Some("fs_forward_planar"),
                     targets: &targets,
                     compilation_options: Default::default(),
                 }),

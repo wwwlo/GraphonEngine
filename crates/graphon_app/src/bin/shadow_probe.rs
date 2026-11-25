@@ -179,6 +179,7 @@ fn main() {
                             alpha_cutoff: 0.0,
                             forward: false,
                             alpha_hashed: false,
+                            fade_distance: 0.0,
                             shader: 0,
                             sg_params_key: 0,
                             sg_statics_key: 0,

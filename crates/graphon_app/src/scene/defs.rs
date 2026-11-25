@@ -439,6 +439,10 @@ pub struct SceneMaterial {
     /// Режим среза альфы в forward-пути (hashed alpha test, Wyman'17).
     /// Зеркало MaterialSnapshot.alpha_hashed.
     pub alpha_hashed: bool,
+    /// Mesh blend (depth fade): дистанция в метрах, на которой покрытие
+    /// альфы гасится у пересечения с чужой геометрией. 0 — выключен.
+    /// Зеркало MaterialSnapshot.fade_distance.
+    pub fade_distance: f32,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
     /// ассета (аналог MaterialPropertyBlock у Unity).
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -471,6 +475,7 @@ impl Default for SceneMaterial {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
         }
@@ -1930,6 +1935,10 @@ pub struct GesMaterial {
     /// Hashed alpha test в forward-пути (Wyman'17); дефолт false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alpha_hashed: bool,
+    /// Mesh blend (depth fade): дистанция затухания покрытия у пересечения
+    /// с геометрией, метры; 0 — выключен, не пишется.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub fade_distance: f32,
     /// Оверрайды параметров графа (SG9); пустая — не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -2573,6 +2582,7 @@ impl Default for GesMaterial {
             alpha_cutoff: 0.0,
             forward: false,
             alpha_hashed: false,
+            fade_distance: 0.0,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
         }

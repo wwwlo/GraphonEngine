@@ -87,6 +87,8 @@ pub(crate) struct RtGroups {
     pub(crate) gi_applied_mips: Vec<BindGroup>,
     /// Частицы (этап 17): буфер записей + uniform системы + глубина.
     pub(crate) particles: BindGroup,
+    /// Mesh blend: копия prepass-глубины без fade-инстансов (bgl_fade).
+    pub(crate) fade: BindGroup,
     /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы
     /// d0..d(BLOOM_DOWN_LEVELS−2); up — (узкий слой, слой своего размера).
     pub(crate) bloom_down: [BindGroup; BLOOM_DOWN_GROUPS],
@@ -137,6 +139,7 @@ pub(crate) struct RtLayouts<'a> {
     pub(crate) indirect_apply: &'a BindGroupLayout,
     pub(crate) glass: &'a BindGroupLayout,
     pub(crate) particles: &'a BindGroupLayout,
+    pub(crate) fade: &'a BindGroupLayout,
     pub(crate) bloom: &'a BindGroupLayout,
     pub(crate) exposure: &'a BindGroupLayout,
     pub(crate) dof: &'a BindGroupLayout,
@@ -412,6 +415,8 @@ pub struct FrameResources {
     pub(crate) bgl_glass_sg: BindGroupLayout,
     #[allow(dead_code)]
     pub(crate) bgl_particles: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_fade: BindGroupLayout,
     pub(crate) bgl_tessellate: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
@@ -1079,6 +1084,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_glass: BindGroupLayout,
     pub(crate) bgl_glass_sg: BindGroupLayout,
     pub(crate) bgl_particles: BindGroupLayout,
+    pub(crate) bgl_fade: BindGroupLayout,
     pub(crate) bgl_surface_flash: BindGroupLayout,
     pub(crate) bgl_outline_edge: BindGroupLayout,
     pub(crate) bgl_tessellate: BindGroupLayout,

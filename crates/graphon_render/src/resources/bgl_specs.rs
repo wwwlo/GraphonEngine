@@ -2340,6 +2340,16 @@ pub(super) fn bgl_particles_entries() -> Vec<BindGroupLayoutEntry> {
     ]
 }
 
+/// `bgl fade` — глубина prepass без mesh-blend инстансов (стадия
+/// fade_depth_copy): единственный вход — depth-текстура копии; сэмплится
+/// gbuffer/forward-шейдерами (mesh.wgsl g2b0, mesh_forward*.wgsl).
+/// Отдельный лейаут, а не +1 в bgl_frame/bgl_geometry: лимит sampled
+/// textures считается по лейауту (см. NB у bgl_frame), а geometry-групп
+/// сотни (пересборка при ресайзе) — здесь одна группа на кадр.
+pub(super) fn bgl_fade_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![depth_tex_entry(0)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2401,6 +2411,7 @@ mod tests {
             "bgl_glass" => bgl_glass_entries(),
             "bgl_glass_sg" => bgl_glass_sg_entries(),
             "bgl_particles" => bgl_particles_entries(),
+            "bgl_fade" => bgl_fade_entries(),
             _ => panic!("неизвестный лейаут {name}"),
         }
     }
@@ -2471,6 +2482,7 @@ mod tests {
         ("bgl_glass", 8),
         ("bgl_glass_sg", 9),
         ("bgl_particles", 3),
+        ("bgl_fade", 1),
     ];
 
     #[test]
