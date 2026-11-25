@@ -1318,20 +1318,25 @@ pub(crate) fn build_instance_record(
             0.0
         },
         instance.material.fade_distance,
-        0.0,
+        // w — код reflection-пробы (этап Г): mesh.wgsl/mesh_forward_fill
+        // пишут его в mask биты 25..29 (0 Blend / 1 Off / 2+n Simple).
+        f32::from_bits(instance.refl_probe as u32),
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }
 
 /// u32-хэш стабильного id объекта (splitmix64-финализация): ужимает u64 в
-/// слово маски G-буфера. Нулевой результат запрещён (0/1 в mask — «нет
-/// объекта/декаль», биты 1..31 — id, см. mesh.wgsl), поэтому 0 → 1.
+/// слово маски G-буфера. Этап Г («отражения объектами сцены»): биты 25..29
+/// маски заняты кодом reflection-пробы — хэш урезан до 24 бит (в маске
+/// лежит в битах 1..24; потребители сравнивают на равенство через >> 1 —
+/// консистентность сохраняется, производитель один). Нулевой результат
+/// запрещён (0/1 в mask — «нет объекта/декаль»), поэтому 0 → 1.
 pub(crate) fn object_id_hash(id: u64) -> u32 {
     let mut z = id.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    let h = (z ^ (z >> 31)) as u32;
+    let h = (z ^ (z >> 31)) as u32 & 0x00FF_FFFF;
     if h == 0 {
         1
     } else {

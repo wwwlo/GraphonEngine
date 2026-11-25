@@ -537,6 +537,17 @@ const MASK_BIT_FORWARD: u32 = 0x80000000u;
 // со сравнением. id обязаны влезать в биты 1..29.
 const MASK_BIT_ALPHA_HASH: u32 = 0x40000000u;
 
+// Биты 25..29 gbuffer-mask: код reflection-пробы объекта (этап Г плана
+// «отражения объектами сцены»; Unity ReflectionProbeUsage у MeshRenderer):
+// 0 — Blend (авто: gi_apply перебирает пробы по весу объёма), 1 — Off
+// (пробы на объекте выключены; ssr_fallback не гасит небо), 2+n —
+// Simple (только слот n активного списка кадра). Пишут mesh.wgsl и
+// mesh_forward_fill.wgsl из object.params6.w; читают gi_apply.wgsl и
+// ssr_fallback.wgsl. id объекта после этого урезан до 24 бит (биты 1..24;
+// читатели сравнивают равенство через >> 1u — консистентно).
+const MASK_PROBE_SHIFT: u32 = 25u;
+const MASK_PROBE_MASK: u32 = 0x1Fu;
+
 // hash12 Дэйва Хоскинса: float-хэш без sin — стабилен на этих диапазонах
 // координат (для per-frame дизеринга/вращения шума).
 fn hash12(p: vec2f) -> f32 {

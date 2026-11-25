@@ -437,6 +437,8 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     // валидация истории и edge-stop денойза по id (чужая поверхность =
     // разрыв, silhouette-ghost).
     var mask_val = bitcast<u32>(object.params4.w) << 1u;
+    // Биты 25..29 — код reflection-пробы объекта (common.wgsl, этап Г).
+    mask_val |= (bitcast<u32>(object.params6.w) & MASK_PROBE_MASK) << MASK_PROBE_SHIFT;
     // Бит 30 — hashed-срез (включая mesh blend: та же стохастика покрытия,
     // TAA обязан релаксить валидацию истории и на fade-зоне).
     if ((object.params3.w > 0.0 || object.params6.z > 0.0) && object.params6.y > 0.5) {

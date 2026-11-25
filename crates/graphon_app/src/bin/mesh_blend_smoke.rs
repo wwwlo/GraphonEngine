@@ -164,6 +164,8 @@ fn main() {
     scene.instances.clear();
     scene.objects.retain(|o| o.name == "Пол");
     scene.objects.push(SceneObject {
+        refl_probes: String::new(),
+        refl_probe_anchor: None,
         grass: None,
         scatter: None,
         id: new_scene_id(),

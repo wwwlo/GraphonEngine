@@ -177,6 +177,8 @@ impl SceneData {
                    material: &SceneMaterial,
                    transparent: bool| {
             SceneObject {
+                refl_probes: String::new(),
+                refl_probe_anchor: None,
                 grass: None,
                 scatter: None,
                 // id проставляются ниже сквозной нумерацией: объекты 1..9

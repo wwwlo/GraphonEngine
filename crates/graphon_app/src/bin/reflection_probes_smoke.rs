@@ -10,6 +10,8 @@
 //!           слот захвата −1, параметры нулевые — gi_apply добавляет
 //!           вектор-ноль, фолбэк домножает небо на 1.0);
 //!   on    — включены, проба GRAPHON_PROBE=x,y,z,radius,blend,intensity
+//!           (этап Г: GRAPHON_PROBE_OBJMODE=off|simple гасит/якорит пробы
+//!           на первом инстансе сцены)
 //!           (дефолт 0,1.5,2,25): небо-фолбэк в объёме пробы гасится,
 //!           gi_apply добавляет радианс захваченной пробы — средняя
 //!           разница люмы полосы пола против off.raw печатается и
@@ -227,6 +229,24 @@ fn main() {
                     v.box_projection = proj;
                 }
                 world.recompute_hierarchy();
+            }
+        }
+    }
+    // Этап Г: per-object режим на первом инстансе сцены.
+    if let Ok(m) = std::env::var("GRAPHON_PROBE_OBJMODE") {
+        let o = &mut world.instances[0];
+        match m.as_str() {
+            "off" => {
+                o.instance.reflection_probes = graphon_app::world::ReflectionProbeUsage::Off
+            }
+            // Simple без якоря = Blend (якорь вне активного списка).
+            "simple" => {
+                o.instance.reflection_probes =
+                    graphon_app::world::ReflectionProbeUsage::Simple
+            }
+            other => {
+                eprintln!("GRAPHON_PROBE_OBJMODE: off|simple, got {other}");
+                std::process::exit(2);
             }
         }
     }

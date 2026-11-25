@@ -1898,6 +1898,18 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
         // проб (позиция/радиус/кромка/интенсивность) — ветка полного промаха
         // гасит небо-фолбэк в объёме проб (проба покроет пиксель в gi_apply).
         uniform_ro_compute_entry(11),
+        // Маска GBuffer (R32U): код reflection-пробы (биты 25..29, этап Г) —
+        // Off-пиксель небо не гасим, Simple — только якорная проба.
+        BindGroupLayoutEntry {
+            binding: 12,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Uint,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 /// Uniform-буфер на compute-стадии (параметры reflection-проб и др.).
@@ -1938,6 +1950,10 @@ pub(super) fn bgl_gi_apply_entries() -> Vec<BindGroupLayoutEntry> {
         uniform_ro_entry(9), // reflection probe params (16 × 2 vec4)
         float_tex_entry(10, TextureViewDimension::D2), // brdf lut
         color_tex_entry(11, true), // ssr_miss (R8Unorm — filterable float)
+        // Маска GBuffer (R32U): код reflection-пробы объекта в битах
+        // 25..29 (этап Г плана «отражения объектами сцены» — per-object
+        // Blend/Off/Simple).
+        uint_tex_entry(12),
     ]
 }
 /// `bgl probe prefilter` — входы лейаута конволюции проб (владелец:
@@ -2469,8 +2485,8 @@ mod tests {
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
         ("bgl_gi_trace", 8),
-        ("bgl_ssr_fallback", 12),
-        ("bgl_gi_apply", 12),
+        ("bgl_ssr_fallback", 13),
+        ("bgl_gi_apply", 13),
         (
             "bgl_probe_prefilter",
             2 + (crate::resources::PROBE_CUBE_MIPS - 1) as usize,

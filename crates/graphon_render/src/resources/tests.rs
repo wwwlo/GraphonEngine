@@ -480,6 +480,57 @@ fn alpha_hash_mask_bit_plumbed() {
     }
 }
 
+/// Код reflection-пробы объекта в mask (биты 25..29, этап Г плана
+/// «отражения объектами сцены»): константы в common.wgsl, запись в обоих
+/// писателях маски (gbuffer + masked-заливка forward), чтение в gi_apply
+/// (вклад) и ssr_fallback (гашение неба). Регресс-ловушки: потеря бита на
+/// forward-заливке (объект вдруг Blend), рассинхрон сдвига читатель/писатель.
+#[test]
+fn probe_code_mask_bits_plumbed() {
+    let common = include_str!("../../../../shaders/common.wgsl");
+    for c in ["MASK_PROBE_SHIFT", "MASK_PROBE_MASK"] {
+        assert!(common.contains(c), "константа {c} — в common.wgsl");
+    }
+    for (path, src) in [
+        ("mesh.wgsl", crate::shader_graph::MESH_WGSL),
+        (
+            "mesh_forward_fill.wgsl",
+            crate::shader_graph::MESH_FORWARD_FILL_WGSL,
+        ),
+    ] {
+        assert!(
+            src.contains("MASK_PROBE_SHIFT"),
+            "{path}: код пробы обязан писаться в mask"
+        );
+        assert!(
+            src.contains("<< 1u"),
+            "{path}: id объекта обязан оставаться сдвинутым (биты 1..24, потребители делают >> 1u)"
+        );
+    }
+    for (path, src) in [
+        (
+            "gi_apply.wgsl",
+            include_str!("../../../../shaders/gi_apply.wgsl"),
+        ),
+        (
+            "ssr_fallback.wgsl",
+            include_str!("../../../../shaders/ssr_fallback.wgsl"),
+        ),
+    ] {
+        assert!(
+            src.contains("MASK_PROBE_SHIFT"),
+            "{path}: код пробы обязан читаться из mask"
+        );
+    }
+    // Писатель params6.w — упаковка инстанса (frame_data), хэш id урезан
+    // до 24 бит (биты 25..29 заняты кодом пробы).
+    let frame_data = include_str!("../stage/frame_data.rs");
+    assert!(
+        frame_data.contains("0x00FF_FFFF"),
+        "object_id_hash обязан урезать хэш до 24 бит"
+    );
+}
+
 /// TAA × hashed alpha: дисокклюзионная валидация истории (глубина/нормаль/id
 /// против снимков прошлого кадра) релаксится на пикселях с битом
 /// MASK_BIT_ALPHA_HASH — текущем ИЛИ прошлом кадре. Механика: мировой хэш

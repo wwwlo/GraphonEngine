@@ -247,6 +247,8 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     // Паритет с mesh.wgsl fs_gbuffer: бит 30 — hashed alpha (релаксация
     // TAA-валидации), бит 31 — forward-проход, id — биты 1..29 (>> 1u).
     var mask_val = (bitcast<u32>(object.params4.w) << 1u) | MASK_BIT_FORWARD;
+    // Биты 25..29 — код reflection-пробы объекта (паритет mesh.wgsl).
+    mask_val |= (bitcast<u32>(object.params6.w) & MASK_PROBE_MASK) << MASK_PROBE_SHIFT;
     if (object.params3.w > 0.0 && object.params6.y > 0.5) {
         mask_val |= MASK_BIT_ALPHA_HASH;
     }

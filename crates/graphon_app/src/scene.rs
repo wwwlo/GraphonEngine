@@ -759,6 +759,34 @@ scatter:
         assert!(!plain.contains("lod_override"), "None не пишется: {plain}");
     }
 
+    /// Per-object назначение reflection-проб (этап Г плана «отражения
+    /// объектами сцены»): refl_probes/refl_probe_anchor в .ges — round-trip
+    /// бит-в-бит; дефолт (blend, без якоря) ключей не создаёт.
+    #[test]
+    fn refl_probes_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        scene.objects[0].refl_probes = "simple".into();
+        scene.objects[0].refl_probe_anchor = Some(4242);
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(
+            text.contains("refl_probes: simple"),
+            "режим записан: {text}"
+        );
+        assert!(text.contains("refl_probe_anchor: 4242"), "якорь записан");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].refl_probes, "simple");
+        assert_eq!(back.objects[0].refl_probe_anchor, Some(4242));
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+
+        // Blend без якоря — ключей нет.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("refl_probes"), "дефолт не пишется: {plain}");
+    }
+
     /// 43: ссылка на материал-ассет в .ges — round-trip бит-в-бит (ключ —
     /// «assets/…», как у texture/shader); у объектов без материала
     /// вложенного ключа material в файле нет.
@@ -1236,6 +1264,8 @@ nodes: []
             transparent: false,
             cast_shadows: true,
             lod_override: None,
+            refl_probes: String::new(),
+            refl_probe_anchor: None,
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
@@ -1386,6 +1416,8 @@ nodes:
             transparent: false,
             cast_shadows: true,
             lod_override: None,
+            refl_probes: String::new(),
+            refl_probe_anchor: None,
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
@@ -1451,6 +1483,8 @@ nodes:
             transparent: false,
             cast_shadows: false,
             lod_override: None,
+            refl_probes: String::new(),
+            refl_probe_anchor: None,
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
@@ -2911,6 +2945,8 @@ nodes:
                 grass: None,
                 scatter: None,
                 lod_override: None,
+                refl_probes: String::new(),
+                refl_probe_anchor: None,
                 id: 1000 + i as u64,
                 name: format!("Камень {i}"),
                 mesh: "cube".to_string(),
@@ -3505,6 +3541,8 @@ color_over_lifetime:
                 grass: None,
                 scatter: None,
                 lod_override: None,
+                refl_probes: String::new(),
+                refl_probe_anchor: None,
                 id: 1,
                 name: "Столб".into(),
                 mesh: "cube".into(),

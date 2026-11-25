@@ -1131,6 +1131,8 @@ fn world_with_object() -> (World, u64) {
             surface_mats: std::collections::BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -2028,6 +2030,8 @@ fn world_with_floor_and_character() -> (World, u64) {
             surface_mats: std::collections::BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -2061,6 +2065,8 @@ fn world_with_floor_and_character() -> (World, u64) {
             surface_mats: std::collections::BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -2653,6 +2659,8 @@ fn collision_destroys_other() {
             surface_mats: std::collections::BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -3653,6 +3661,8 @@ fn raycast_node_hits_physics_floor() {
             surface_mats: BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -4146,6 +4156,8 @@ fn physics_floor(id: u64) -> crate::world::WorldObject {
             surface_mats: BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -4182,6 +4194,8 @@ fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
             surface_mats: BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -4387,6 +4401,8 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
             surface_mats: BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -5479,6 +5495,8 @@ fn mesh_collider_hits_exact_geometry() {
             surface_mats: BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -5543,6 +5561,8 @@ fn move_character_pins_change_capsule() {
             surface_mats: BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,
@@ -5629,6 +5649,8 @@ fn weapon_leaves_hit_decal() {
             surface_mats: BTreeMap::new(),
             surface_params: std::collections::BTreeMap::new(),
             morph_weights: Vec::new(),
+            reflection_probes: Default::default(),
+            reflection_probe_anchor: 0,
         },
 
         canvas: None,

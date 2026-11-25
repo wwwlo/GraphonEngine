@@ -234,6 +234,8 @@ impl World {
                         .map(|s| (s.index, s.params.clone()))
                         .collect(),
                     morph_weights: Vec::new(),
+                    reflection_probes: Default::default(),
+                    reflection_probe_anchor: 0,
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behavior_graph,
@@ -905,6 +907,8 @@ impl World {
                     surface_mats: std::collections::BTreeMap::new(),
                     surface_params: std::collections::BTreeMap::new(),
                     morph_weights: Vec::new(),
+                    reflection_probes: Default::default(),
+                    reflection_probe_anchor: 0,
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
                 behavior_graph: t

@@ -66,6 +66,7 @@ mod pt_scene_tests {
                 object_id: 0,
                 lod_override: None,
                 morph_weights: Vec::new(),
+                refl_probe: 0,
             }],
             skin_palette: vec![],
             particles: Default::default(),
@@ -1102,6 +1103,7 @@ mod tests_41c {
             object_id: 0,
             lod_override: None,
             morph_weights: Vec::new(),
+            refl_probe: 0,
         };
         let mut second = plain();
         second.section = 2;
@@ -1179,6 +1181,7 @@ mod tests_41c {
             object_id: 0,
             lod_override: None,
             morph_weights: Vec::new(),
+            refl_probe: 0,
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
         let read_params5_w = |r: &[f32]| r[48 + 4 * 7 + 3]; // … + params2/bounds/info/3..5 → w
@@ -1217,6 +1220,7 @@ mod tests_41c {
             object_id: 0,
             lod_override: None,
             morph_weights: Vec::new(),
+            refl_probe: 0,
         };
         let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
         let build = |i: crate::snapshot::InstanceSnapshot| {

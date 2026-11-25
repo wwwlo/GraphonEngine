@@ -364,6 +364,8 @@ fn main() {
         enabled: true,
         cast_shadows: true,
         lod_override: None,
+        refl_probes: String::new(),
+        refl_probe_anchor: None,
         animation: None,
         animation_nla: None,
         animation_machine: None,

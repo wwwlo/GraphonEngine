@@ -489,6 +489,8 @@ fn main() {
             layer: 0,
             local: glam::Mat4::IDENTITY,
             instance: graphon_app::world::MeshInstance {
+                reflection_probes: Default::default(),
+                reflection_probe_anchor: 0,
                 lod_override: None,
                 mesh: mesh_id,
                 transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.02, 0.0)),

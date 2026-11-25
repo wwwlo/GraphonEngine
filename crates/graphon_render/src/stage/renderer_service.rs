@@ -775,6 +775,7 @@ impl Renderer {
             // «Головной» направленный свет: сфера освещена, материалы
             // (альбедо/rough/metal/emissive графа) читаются на шаре.
             instances: vec![InstanceSnapshot {
+                refl_probe: 0,
                 mesh: crate::mesh::MeshId::SPHERE,
                 model: Mat4::IDENTITY,
                 prev_model: Mat4::IDENTITY,

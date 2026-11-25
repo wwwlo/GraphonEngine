@@ -1449,6 +1449,8 @@ pub(crate) fn tree_node(
                         })
                         .collect(),
                     lod_override: o.lod_override,
+                    refl_probes: o.refl_probes.clone(),
+                    refl_probe_anchor: o.refl_probe_anchor,
                     grass: o.grass.clone(),
                     scatter: o.scatter.as_ref().map(|h| ges_scatter_host(h, assets)),
                 }),
@@ -1724,6 +1726,8 @@ pub(crate) fn walk_nodes(
                     transparent: mesh.transparent,
                     cast_shadows: mesh.cast_shadows,
                     lod_override: mesh.lod_override,
+                    refl_probes: mesh.refl_probes.clone(),
+                    refl_probe_anchor: mesh.refl_probe_anchor,
                     grass: mesh.grass.clone(),
                     scatter: mesh
                         .scatter

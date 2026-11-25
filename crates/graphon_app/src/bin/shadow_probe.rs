@@ -157,6 +157,8 @@ fn main() {
                     behavior_graph: Vec::new(),
                     enabled: true,
                     instance: graphon_app::world::MeshInstance {
+                        reflection_probes: Default::default(),
+                        reflection_probe_anchor: 0,
                         lod_override: None,
                         mesh: MeshId::CUBE,
                         transform: m,

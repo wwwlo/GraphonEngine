@@ -282,6 +282,8 @@ fn run() -> Result<String, String> {
             // Ссылка из сцены — относительно assets/ (как у test_foliage).
             let rel = format!("{rel_dir}/{file}");
             scene.objects.push(SceneObject {
+                refl_probes: String::new(),
+                refl_probe_anchor: None,
                 grass: None,
                 scatter: None,
                 id: new_scene_id(),

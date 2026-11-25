@@ -824,6 +824,8 @@ mod surface_remap_tests {
                     .map(|(i, name)| (*i, BTreeMap::from([("k".into(), name.len() as f32)])))
                     .collect(),
                 morph_weights: Vec::new(),
+                reflection_probes: Default::default(),
+                reflection_probe_anchor: 0,
             },
             physics: None,
             ragdoll: false,

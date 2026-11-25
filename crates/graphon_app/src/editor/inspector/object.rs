@@ -37,6 +37,11 @@ pub(crate) struct ObjectEdits {
     /// Принудительный LOD-уровень (49c): None — авто.
     pub(crate) lod_override: Option<u8>,
     pub(crate) dirty_lod: bool,
+    /// Режим reflection-проб объекта (этап Г; Unity ReflectionProbeUsage):
+    /// blend (дефолт) / off / simple + якорная проба (id ноды, 0 — нет).
+    pub(crate) refl_probes: crate::world::ReflectionProbeUsage,
+    pub(crate) refl_probe_anchor: u64,
+    pub(crate) dirty_refl_probes: bool,
     /// Слой объекта (ПР2): индекс в слоях проекта (0 — «default»).
     pub(crate) layer: u8,
     pub(crate) dirty_layer: bool,
@@ -97,6 +102,9 @@ impl ObjectEdits {
             dirty_tags: false,
             lod_override: obj.instance.lod_override,
             dirty_lod: false,
+            refl_probes: obj.instance.reflection_probes,
+            refl_probe_anchor: obj.instance.reflection_probe_anchor,
+            dirty_refl_probes: false,
             layer: obj.layer,
             dirty_layer: false,
             ragdoll: obj.ragdoll,
@@ -164,6 +172,10 @@ impl ObjectEdits {
             }
             if self.dirty_lod {
                 obj.instance.lod_override = self.lod_override;
+            }
+            if self.dirty_refl_probes {
+                obj.instance.reflection_probes = self.refl_probes;
+                obj.instance.reflection_probe_anchor = self.refl_probe_anchor;
             }
             if self.dirty_physics {
                 obj.physics = self.physics;
@@ -441,6 +453,17 @@ pub(crate) fn inspect_object(
     // проекта (GameplayTags-модель): свободного ввода нет, новые теги
     // заводятся в окне «Проект»; теги вне словаря (чужая/старая сцена)
     // рисуются с «?» и предупреждаются при загрузке.
+    // Reflection-пробы (этап Г плана «отражения объектами сцены»): режим
+    // использования проб объектом (Unity ReflectionProbeUsage у
+    // MeshRenderer) + якорная проба для Simple.
+    section_ui(
+        ui,
+        "obj_refl_probes",
+        "Пробы отражений",
+        |ui| {
+            refl_probes_rows_ui(ui, world, &mut edits);
+        },
+    );
     section_ui(ui, "obj_tags", "Теги", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("теги");
@@ -760,6 +783,69 @@ pub(crate) fn lod_rows_ui(ui: &mut egui::Ui, world: &World, idx: usize, edits: &
     });
     if count <= 1 {
         ui.label(egui::RichText::new("у ассета нет уровней детализации").weak());
+    }
+}
+
+/// Режим reflection-проб объекта (этап Г): Blend (авто, пробы по весу
+/// объёма) / Off (выключены — остаётся SSR/небо) / Simple (только якорная
+/// проба, пикер по нодам мира).
+pub(crate) fn refl_probes_rows_ui(ui: &mut egui::Ui, world: &World, edits: &mut ObjectEdits) {
+    ui.horizontal(|ui| {
+        ui.label("Режим");
+        let current = edits.refl_probes;
+        let idx_of = |u: crate::world::ReflectionProbeUsage| match u {
+            crate::world::ReflectionProbeUsage::Blend => 0usize,
+            crate::world::ReflectionProbeUsage::Off => 1,
+            crate::world::ReflectionProbeUsage::Simple => 2,
+        };
+        let labels = ["Blend (по объёму)", "Off", "Simple (якорь)"];
+        egui::ComboBox::from_id_salt("obj_refl_probes_mode")
+            .selected_text(labels[idx_of(current)])
+            .show_ui(ui, |ui| {
+                let mut chosen = idx_of(current);
+                for (i, l) in labels.iter().enumerate() {
+                    ui.selectable_value(&mut chosen, i, *l);
+                }
+                if chosen != idx_of(current) {
+                    edits.refl_probes = match chosen {
+                        1 => crate::world::ReflectionProbeUsage::Off,
+                        2 => crate::world::ReflectionProbeUsage::Simple,
+                        _ => crate::world::ReflectionProbeUsage::Blend,
+                    };
+                    edits.dirty_refl_probes = true;
+                }
+            });
+    });
+    if edits.refl_probes == crate::world::ReflectionProbeUsage::Simple {
+        ui.horizontal(|ui| {
+            ui.label("Якорь");
+            let cur_name = world
+                .reflection_probe_nodes
+                .iter()
+                .find(|v| v.id == edits.refl_probe_anchor)
+                .map(|v| v.name.clone())
+                .unwrap_or_else(|| "— не выбрана —".to_string());
+            egui::ComboBox::from_id_salt("obj_refl_probe_anchor")
+                .selected_text(cur_name)
+                .show_ui(ui, |ui| {
+                    let mut chosen = edits.refl_probe_anchor;
+                    if ui.selectable_label(chosen == 0, "— нет —").clicked() {
+                        chosen = 0;
+                    }
+                    for v in &world.reflection_probe_nodes {
+                        if ui.selectable_label(chosen == v.id, &v.name).clicked() {
+                            chosen = v.id;
+                        }
+                    }
+                    if chosen != edits.refl_probe_anchor {
+                        edits.refl_probe_anchor = chosen;
+                        edits.dirty_refl_probes = true;
+                    }
+                });
+        });
+        if world.reflection_probe_nodes.is_empty() {
+            ui.label(egui::RichText::new("в сцене нет проб отражений").weak());
+        }
     }
 }
 

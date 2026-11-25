@@ -1171,7 +1171,7 @@ impl FrameResources {
             probe_cubes: &'a TextureView,
             probe_params: &'a Buffer,
             brdf_lut: &'a TextureView,
-        ) -> [BindGroupEntry<'a>; 12] {
+        ) -> [BindGroupEntry<'a>; 13] {
             [
                 BindGroupEntry {
                     binding: 0,
@@ -1221,6 +1221,11 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 11,
                     resource: tex(&rt.ssr_miss),
+                },
+                BindGroupEntry {
+                    // Код reflection-пробы объекта (этап Г) — биты 25..29.
+                    binding: 12,
+                    resource: tex(&rt.mask),
                 },
             ]
         }
@@ -1790,6 +1795,12 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 11,
                     resource: probe_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    // Код reflection-пробы объекта (этап Г): Off не гасит
+                    // небо, Simple гасит только якорной пробой.
+                    binding: 12,
+                    resource: tex(&rt.mask),
                 },
             ],
         });

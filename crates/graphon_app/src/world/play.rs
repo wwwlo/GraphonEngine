@@ -771,6 +771,8 @@ impl World {
                 surface_mats: std::collections::BTreeMap::new(),
                 surface_params: std::collections::BTreeMap::new(),
                 morph_weights: Vec::new(),
+                reflection_probes: Default::default(),
+                reflection_probe_anchor: 0,
             },
 
             canvas: None,
@@ -2886,6 +2888,8 @@ mod physics_children {
                 surface_mats: BTreeMap::new(),
                 surface_params: BTreeMap::new(),
                 morph_weights: Vec::new(),
+                reflection_probes: Default::default(),
+                reflection_probe_anchor: 0,
             },
 
             canvas: None,

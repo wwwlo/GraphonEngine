@@ -386,6 +386,28 @@ impl World {
         // обновлять и фильтр дребезжит (объект мигает раз в лаг readback).
         // skin_bases параллелен исходному instances — индекс i честный до
         // фильтра.
+        // Активные пробы кадра (этап Г): видимые ноды, по убыванию важности —
+        // тот же список, что уйдёт в RenderSnapshot (поле ниже); нужен
+        // заранее для резолва якорей Simple-объектов (id ноды → слот).
+        let active_probes: Vec<(u64, graphon_render::snapshot::ReflectionProbeSnapshot)> =
+            if self.reflection_probes_enabled {
+                let mut v: Vec<_> = self
+                    .reflection_probe_nodes
+                    .iter()
+                    .filter(|v| self.visible_in_editor(v.id))
+                    .map(|v| {
+                        let mut snap = v.snapshot();
+                        if v.mode != ProbeMode::Realtime {
+                            snap.baked = self.reflection_probe_baked.get(&v.id).cloned();
+                        }
+                        (v.id, snap)
+                    })
+                    .collect();
+                v.sort_by_key(|(_, p)| std::cmp::Reverse(p.importance));
+                v
+            } else {
+                Vec::new()
+            };
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
         // Значения кастомных параметров (42c поверхностного набора, 42d
         // материального) по снапшотам: дефолты layout'а + оверрайды
@@ -441,6 +463,16 @@ impl World {
             // у одно-секционного меша правка «Материала» инспектора
             // материализует оверрайд, и секция обязана его прочитать.
             let sectioned = !o.instance.surface_mats.is_empty();
+            // Код reflection-пробы объекта (этап Г): 0 Blend / 1 Off /
+            // 2+слот Simple (якорь вне активного списка — Blend).
+            let refl_probe = match o.instance.reflection_probes {
+                crate::world::ReflectionProbeUsage::Blend => 0u8,
+                crate::world::ReflectionProbeUsage::Off => 1u8,
+                crate::world::ReflectionProbeUsage::Simple => active_probes
+                    .iter()
+                    .position(|(id, _)| *id == o.instance.reflection_probe_anchor)
+                    .map_or(0u8, |slot| (slot + 2) as u8),
+            };
             let mut push = |material,
                             transparent,
                             cast_shadows,
@@ -460,6 +492,7 @@ impl World {
                     object_id: o.id,
                     lod_override: o.instance.lod_override,
                     morph_weights: o.instance.morph_weights.clone(),
+                    refl_probe,
                 });
                 let overrides = o.instance.surface_params.get(&section);
                 for (w, p) in custom_frame.layout.surface.iter().enumerate() {
@@ -582,6 +615,7 @@ impl World {
                         object_id: crate::scene::derived_id(o.id, pi as u64 + 1),
                         lod_override: None,
                         morph_weights: Vec::new(),
+                        refl_probe: 0,
                     });
                     for (w, par) in custom_frame.layout.surface.iter().enumerate() {
                         surface_values.push(
@@ -679,6 +713,7 @@ impl World {
                             ),
                             lod_override: None,
                             morph_weights: Vec::new(),
+                            refl_probe: 0,
                         });
                         for (w, par) in custom_frame.layout.surface.iter().enumerate() {
                             surface_values.push(
@@ -838,32 +873,10 @@ impl World {
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,
             ssr_temporal_enabled: self.ssr_temporal_enabled,
-            reflection_probes: if self.reflection_probes_enabled {
-                // Ноды иерархии: позиция — мировой трансформ (после
-                // recompute_hierarchy), скрытые глазом аутлайнера
-                // пробы в кадр не идут (как туманные объёмы).
-                // Сортировка по важности (Unity Importance, стабильная —
-                // равные держат порядок сцены): при переполнении бюджета
-                // MAX_REFLECTION_PROBES рендер режет хвост (менее важные).
-                let mut probes: Vec<_> = self
-                    .reflection_probe_nodes
-                    .iter()
-                    .filter(|v| self.visible_in_editor(v.id))
-                    .map(|v| {
-                        let mut snap = v.snapshot();
-                        // Этап В: baked/custom — слой из ассета, realtime —
-                        // rolling-захват (prepare делит rolling-множество).
-                        if v.mode != ProbeMode::Realtime {
-                            snap.baked = self.reflection_probe_baked.get(&v.id).cloned();
-                        }
-                        snap
-                    })
-                    .collect();
-                probes.sort_by_key(|p| std::cmp::Reverse(p.importance));
-                probes
-            } else {
-                Vec::new()
-            },
+            // Ноды иерархии, видимые + по важности (Unity Importance;
+            // при переполнении бюджета MAX_REFLECTION_PROBES рендер режет
+            // хвост). Список посчитан выше — его же читает резолв якорей.
+            reflection_probes: active_probes.iter().map(|(_, snap)| snap.clone()).collect(),
             reflection_probes_enabled: self.reflection_probes_enabled,
             env_spec_enabled: self.env_spec_enabled,
             planar: graphon_render::snapshot::PlanarSnapshot {

@@ -35,6 +35,9 @@
 // в объёме пробы покрывает gi_apply — небо-фолбэк там гасим. Декларация
 // и вес — здесь (номера биндингов свои у gi_apply/ssr_fallback).
 @group(1) @binding(11) var<uniform> probe_params_fb: array<ProbeParamsFb, 16>;
+// Маска GBuffer (R32U): код reflection-пробы объекта (биты 25..29, этап Г):
+// Off — небо не гасим, Simple — гасим только якорной пробой.
+@group(1) @binding(12) var g_mask: texture_2d<u32>;
 
 // Зеркало ProbeParams из gi_apply.wgsl (7 vec4 на пробу; раскладка
 // упаковки — renderer_prepare.rs).
@@ -50,9 +53,16 @@ struct ProbeParamsFb {
 
 // Вес влияния проб в точке (0..1, максимум по объёмам). Сфера — как в v1;
 // бокс — SDF с фейдом от граней (зеркало probe_weight в gi_apply.wgsl).
-fn probe_influence_fb(world: vec3f) -> f32 {
+// pcode — код пробы объекта (этап Г): 1 → 0 (Off), 2+n → только слот n.
+fn probe_influence_fb(world: vec3f, pcode: u32) -> f32 {
+    if (pcode == 1u) {
+        return 0.0;
+    }
     var w = 0.0;
     for (var i = 0u; i < 16u; i++) {
+        if (pcode >= 2u && i != pcode - 2u) {
+            continue; // Simple: только якорная проба
+        }
         let p = probe_params_fb[i];
         if (p.pos_radius.w <= 0.0) {
             continue;
@@ -148,7 +158,9 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     let sky_procedural = sky_radiance(r, frame.sun_dir.w * 0.2) * 0.6;
     // В объёме reflection-проб небо-фолбэк не пишем — пиксель покроет
     // gi_apply пробой (иначе двойной радианс: небо + проба).
-    let probe_w = probe_influence_fb(world);
+    let pcode = (textureLoad(g_mask, vec2i(pix), 0).x
+        >> MASK_PROBE_SHIFT) & MASK_PROBE_MASK;
+    let probe_w = probe_influence_fb(world, pcode);
     let sky_refl = select(sky_procedural, sky_prefilter, frame.sky.w > 0.5)
         * (1.0 - probe_w);
 

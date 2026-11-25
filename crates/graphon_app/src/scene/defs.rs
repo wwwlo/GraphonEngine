@@ -241,6 +241,11 @@ pub struct SceneObject {
     /// Принудительный LOD-уровень (49g): Some(0..3) фиксация; None — пин
     /// из суффикса ссылки (49b), иначе авто.
     pub lod_override: Option<u8>,
+    /// Режим reflection-проб объекта (этап Г; Unity ReflectionProbeUsage):
+    /// «blend» (дефолт) | «off» | «simple» (только якорная проба).
+    pub refl_probes: String,
+    /// Якорная проба для «simple»: id ноды reflection_probe (0/None — нет).
+    pub refl_probe_anchor: Option<u64>,
     /// Стартовые слои анимации (этап 31c); None — автоплей первого клипа.
     pub animation: Option<GesAnim>,
     /// NLA-композиция (.genla): монтаж поверх клипов скина — назначается
@@ -1953,6 +1958,14 @@ pub struct GesMesh {
     /// поэтому пин ссылки после первого сохранения живёт здесь явно.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lod_override: Option<u8>,
+    /// Режим reflection-проб (этап Г): «off»/«simple» пишутся, дефолт
+    /// «blend» — нет.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refl_probes: String,
+    /// Якорная проба для «simple» (id ноды reflection_probe). None не
+    /// пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refl_probe_anchor: Option<u64>,
     /// Поле расселения травы (Э1): точки в локальном пространстве ноды.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grass: Option<GesGrassField>,
@@ -2656,6 +2669,8 @@ impl Default for GesMesh {
             material: GesMaterial::default(),
             surfaces: Vec::new(),
             lod_override: None,
+            refl_probes: String::new(),
+            refl_probe_anchor: None,
         }
     }
 }

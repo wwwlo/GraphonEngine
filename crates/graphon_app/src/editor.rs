@@ -2437,6 +2437,8 @@ mod tests {
             grass: None,
             scatter: None,
             lod_override: None,
+            refl_probes: String::new(),
+            refl_probe_anchor: None,
             id: 101,
             name: "Корень".into(),
             mesh: "cube".into(),
@@ -2491,6 +2493,8 @@ mod tests {
             grass: None,
             scatter: None,
             lod_override: None,
+            refl_probes: String::new(),
+            refl_probe_anchor: None,
             id: 102,
             name: "Голова".into(),
             mesh: "sphere".into(),
@@ -2653,6 +2657,8 @@ mod tests {
                 transparent: false,
                 cast_shadows: true,
                 lod_override: None,
+                refl_probes: String::new(),
+                refl_probe_anchor: None,
                 material: crate::scene::GesMaterial {
                     albedo: [0.2, 0.4, 0.6],
                     ..Default::default()

@@ -562,6 +562,8 @@ impl EditorSession {
                 surface_mats,
                 surface_params: std::collections::BTreeMap::new(),
                 morph_weights: Vec::new(),
+                reflection_probes: Default::default(),
+                reflection_probe_anchor: 0,
             },
             // Спавн без физики: включается в «Параметрах».
             physics: None,

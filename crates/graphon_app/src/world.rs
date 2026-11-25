@@ -335,6 +335,19 @@ impl ResolvedMaterialAsset {
     }
 }
 
+/// Назначение reflection-проб объекту (этап Г плана «отражения
+/// объектами сцены»; аналог ReflectionProbeUsage у MeshRenderer в Unity).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ReflectionProbeUsage {
+    /// Blend (дефолт): пробы по позиции фрагмента + небо-фолбэк.
+    #[default]
+    Blend,
+    /// Off: пробы на объекте выключены (остаётся SSR/небо).
+    Off,
+    /// Simple: только якорная проба (`reflection_probe_anchor`).
+    Simple,
+}
+
 #[derive(Clone, Debug)]
 pub struct MeshInstance {
     pub mesh: MeshId,
@@ -377,6 +390,11 @@ pub struct MeshInstance {
     /// Морф-веса инстанса (51d): слитые аниматором веса по списку морфов
     /// меша, нормированы в [0..1]; пусто — нет морфов/не анимируется.
     pub morph_weights: Vec<f32>,
+    /// Режим reflection-проб объекта (этап Г; Unity ReflectionProbeUsage).
+    pub reflection_probes: ReflectionProbeUsage,
+    /// Якорная проба для Simple: id ноды `reflection_probe` (0 — нет;
+    /// без якоря Simple ведёт себя как Blend).
+    pub reflection_probe_anchor: u64,
 }
 
 /// Вариант меша типа (runtime, мультимеш): кисть тянет вариант на точку,

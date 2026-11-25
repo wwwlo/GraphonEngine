@@ -45,6 +45,12 @@ impl SceneData {
                     MeshInstance {
                         // LOD (49b/49g): явный оверрайд сцены сильнее пина
                         // из суффикса ссылки `#base_LODk`.
+                        reflection_probes: match o.refl_probes.as_str() {
+                            "off" => crate::world::ReflectionProbeUsage::Off,
+                            "simple" => crate::world::ReflectionProbeUsage::Simple,
+                            _ => crate::world::ReflectionProbeUsage::Blend,
+                        },
+                        reflection_probe_anchor: o.refl_probe_anchor.unwrap_or(0),
                         lod_override: o
                             .lod_override
                             .or_else(|| crate::world::lod_pin_of_ref(&o.mesh)),
@@ -1517,6 +1523,13 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         // LOD (49g): фиксированный уровень — как есть; None не пишется.
         // Пин ссылки `#base_LODk` нормализуется при сохранении: библиотека
         // хранит base-ключ группы, поэтому уровень уходит сюда явно.
+        refl_probes: match o.instance.reflection_probes {
+            crate::world::ReflectionProbeUsage::Off => "off".to_string(),
+            crate::world::ReflectionProbeUsage::Simple => "simple".to_string(),
+            crate::world::ReflectionProbeUsage::Blend => String::new(),
+        },
+        refl_probe_anchor: (o.instance.reflection_probe_anchor != 0)
+            .then_some(o.instance.reflection_probe_anchor),
         lod_override: o.instance.lod_override,
         grass: o.grass.clone(),
         // Хост расселения (Э7): runtime → авторский вид. Встроенная трава

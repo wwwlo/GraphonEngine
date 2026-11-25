@@ -32,6 +32,9 @@
 @group(1) @binding(9) var<uniform> probe_params: array<ProbeParams, 16>;
 @group(1) @binding(10) var brdf_lut: texture_2d<f32>;
 @group(1) @binding(11) var ssr_miss_tex: texture_2d<f32>; // R8: 1 = промах
+// Маска GBuffer (R32U): код reflection-пробы объекта в битах 25..29
+// (этап Г плана «отражения объектами сцены»: 0 Blend / 1 Off / 2+n Simple).
+@group(1) @binding(12) var g_mask: texture_2d<u32>;
 
 struct ProbeParams {
     pos_radius: vec4f, // xyz = точка захвата, w = радиус сферы (0 — слот пуст; у бокса 1.0 — маркер занятости)
@@ -138,11 +141,42 @@ fn probe_reflection(
     if (miss < 0.01) {
         return vec3f(0.0);
     }
+    // Код пробы объекта (этап Г): Off — без проб (SSR/небо остаются),
+    // Simple — только якорный слот, Blend — перебор по весу (ниже).
+    let mask_dims = textureDimensions(g_mask);
+    let pcode = (textureLoad(g_mask, vec2i(uv * vec2f(mask_dims)), 0).x
+        >> MASK_PROBE_SHIFT) & MASK_PROBE_MASK;
+    if (pcode == 1u) {
+        return vec3f(0.0);
+    }
     let r_base = reflect(-v, n);
     let lod = rough * (PROBE_MIPS - 1.0);
     var acc = vec3f(0.0);
     var w_acc = 0.0;
+    // Simple (этап Г): единственный якорный слот; слот пуст/вне влияния —
+    // вклада нет (небо-фолбэк гасит ssr_fallback по тому же коду).
+    if (pcode >= 2u) {
+        let slot = pcode - 2u;
+        let p = probe_params[slot];
+        if (p.pos_radius.w > 0.0) {
+            let w = probe_weight(p, world);
+            if (w > 0.0) {
+                var r = r_base;
+                if (p.blend_int.z > 0.5 && p.blend_int.w > 0.5) {
+                    r = probe_project_dir(p, world, r_base);
+                }
+                let radiance = textureSampleLevel(
+                    probe_cubes, linear_sampler, r, i32(slot), lod,
+                ).rgb;
+                acc = radiance * (w * p.blend_int.y * miss);
+                w_acc = w;
+            }
+        }
+    }
     for (var i = 0u; i < 16u; i++) {
+        if (pcode >= 2u) {
+            break; // Simple обработан выше
+        }
         let p = probe_params[i];
         if (p.pos_radius.w <= 0.0 || w_acc >= 1.0) {
             continue;
