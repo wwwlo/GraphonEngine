@@ -338,95 +338,9 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_occlusion(before, world.occlusion);
         }
     });
-    // Reflection-пробы отражений (Этап 4 плана «аналог HDRP»): список
-    // сфер влияния; захват кубмапы — realtime (rolling, одна проба за
-    // кадр), вклад — остаток веса после SSR. Кнопка добавляет пробу в
-    // позиции камеры орбиты. Правки списка — undo одной командой
-    // (снимки целиком, как APV-вольюмы).
-    section_ui(
-        ui,
-        "world_reflection_probes",
-        "Пробы отражений",
-        |ui| {
-            let before = world.reflection_probes.clone();
-            let mut dirty = false;
-            ui.checkbox(&mut world.reflection_probes_enabled, "Включено");
-            let (_orbit_radius, _height, target) = world.orbit_camera();
-            if ui
-                .button("＋ Добавить пробу")
-                .on_hover_text("Проба в позиции камеры орбиты (дефолт: радиус 10 м)")
-                .clicked()
-            {
-                world
-                    .reflection_probes
-                    .push(graphon_render::snapshot::ReflectionProbeSnapshot {
-                        position: target,
-                        radius: 10.0,
-                        blend_distance: 1.0,
-                        intensity: 1.0,
-                    });
-                dirty = true;
-            }
-            let mut remove = None;
-            for (i, probe) in world.reflection_probes.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("Проба {}", i + 1));
-                    if ui.button("✕").on_hover_text("Удалить пробу").clicked() {
-                        remove = Some(i);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Позиция");
-                    for c in [
-                        &mut probe.position.x,
-                        &mut probe.position.y,
-                        &mut probe.position.z,
-                    ] {
-                        if ui.add(egui::DragValue::new(c).speed(0.1)).changed() {
-                            dirty = true;
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Радиус, м");
-                    if ui
-                        .add(egui::Slider::new(&mut probe.radius, 0.5..=200.0).logarithmic(true))
-                        .changed()
-                    {
-                        dirty = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Кромка, м");
-                    if ui
-                        .add(egui::Slider::new(&mut probe.blend_distance, 0.0..=20.0))
-                        .changed()
-                    {
-                        dirty = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Интенсивность");
-                    if ui
-                        .add(egui::Slider::new(&mut probe.intensity, 0.0..=4.0))
-                        .changed()
-                    {
-                        dirty = true;
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                if i < world.reflection_probes.len() {
-                    world.reflection_probes.remove(i);
-                    dirty = true;
-                }
-            }
-            if dirty {
-                world.touch();
-                session.push_reflection_probes(before, world.reflection_probes.clone());
-            }
-        },
-    );
+    // Reflection-пробы — ноды иерархии (план «отражения объектами сцены»):
+    // секция списка в узле «Мир» удалена; добавление — меню вьюпорта/лента,
+    // правка — инспектор ноды, глобальный тоггл — панель «Конвейер».
     // Тени солнца (аналог секции Shadows Unity / Shadow Quality Survarium):
     // дальность/каскады/сплиты/разрешение атласа/bias/мягкость/blur.
     // Каждый слайдер на своей строке — в узком доке хвост ряда срезается
@@ -789,13 +703,13 @@ mod tests {
         }
     }
 
-    /// Секция «Пробы отражений» (Этап 4 плана «аналог HDRP»): заголовок
-    /// обязан быть в кадре под скроллом в обоих вариантах окна
-    /// (egui-layout-guard; содержимое — по развёртке, заголовок —
-    /// стабильная опора). Опоры снизу сгиба: «Пробы отражений» (сама
-    /// секция — хвост списка) + «Полномочия» (самый низ панели).
+    /// Инспектор reflection-пробы (план «отражения объектами сцены» —
+    /// пробы стали нодами иерархии, секция в узле «Мир» удалена):
+    /// опорные подписи инспектора пробы обязаны быть в кадре в обоих
+    /// вариантах окна (egui-layout-guard). Опоры: «Проба отражений»
+    /// (строка типа) + «Сфера влияния» (секция параметров).
     #[test]
-    fn reflection_probes_section_visible_headless_both_variants() {
+    fn reflection_probe_inspector_visible_headless_both_variants() {
         fn probe(full: &mut egui::FullOutput) -> Vec<String> {
             full.textures_delta.clear();
             full.shapes
@@ -808,8 +722,16 @@ mod tests {
         }
         let mut session = crate::editor::test_session();
         session.main_open = true;
-        session.selected_world = true;
         let mut world = crate::world::World::new();
+        world
+            .reflection_probe_nodes
+            .push(crate::world::ReflectionProbeNode {
+                id: 42,
+                name: "Проба стража".into(),
+                ..Default::default()
+            });
+        world.recompute_hierarchy();
+        session.select_entity_slot(&world, crate::world::EntitySlot::ReflectionProbe(0));
 
         session.main_docked = true;
         let ctx = egui::Context::default();
@@ -829,7 +751,7 @@ mod tests {
             probe(&mut full)
         };
         let texts = run(&mut world, &mut session);
-        for needle in ["Пробы отражений", "Полномочия"] {
+        for needle in ["Проба отражений", "Сфера влияния"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док: «{needle}» пропала: {texts:?}"
@@ -860,7 +782,7 @@ mod tests {
         };
         let _warmup = run(&mut world, &mut session);
         let texts = run(&mut world, &mut session);
-        for needle in ["Пробы отражений", "Полномочия"] {
+        for needle in ["Проба отражений", "Сфера влияния"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"

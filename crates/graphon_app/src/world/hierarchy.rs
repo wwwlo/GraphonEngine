@@ -78,7 +78,10 @@ impl World {
         if let Some(v) = self.post_volumes.iter().find(|v| v.id == id) {
             return Some(v.transform);
         }
-        self.fog_volume_nodes
+        if let Some(v) = self.fog_volume_nodes.iter().find(|v| v.id == id) {
+            return Some(v.transform);
+        }
+        self.reflection_probe_nodes
             .iter()
             .find(|v| v.id == id)
             .map(|v| v.transform)
@@ -186,6 +189,18 @@ impl World {
                     name_log: v.name.clone(),
                 }),
         );
+        // Reflection-пробы: листья, позиция захвата = мировой pos.
+        nodes.extend(
+            self.reflection_probe_nodes
+                .iter()
+                .enumerate()
+                .map(|(_i, v)| Node {
+                    id: v.id,
+                    parent: v.parent,
+                    local: v.local,
+                    name_log: v.name.clone(),
+                }),
+        );
         let total = nodes.len();
         // by_id: id → позиция в плоском списке (v2 — все 9 пулов: любой тип
         // может быть родителем).
@@ -282,6 +297,10 @@ impl World {
         }
         base += self.post_volumes.len();
         for (i, v) in self.fog_volume_nodes.iter_mut().enumerate() {
+            v.transform = worlds[base + i];
+        }
+        base += self.fog_volume_nodes.len();
+        for (i, v) in self.reflection_probe_nodes.iter_mut().enumerate() {
             v.transform = worlds[base + i];
         }
     }
@@ -465,6 +484,19 @@ impl World {
                         v.local = local;
                     }
                 }
+                EntitySlot::ReflectionProbe(i) => {
+                    let (parent, id) = match self.reflection_probe_nodes.get(i) {
+                        Some(v) => (v.parent, v.id),
+                        None => continue,
+                    };
+                    let local = match self.entity_parent_world_of(parent, id) {
+                        Some(pw) => pw.inverse() * *m,
+                        None => *m,
+                    };
+                    if let Some(v) = self.reflection_probe_nodes.get_mut(i) {
+                        v.local = local;
+                    }
+                }
             }
         }
         self.recompute_hierarchy();
@@ -524,6 +556,12 @@ impl World {
             }
         }
         for v in &mut self.fog_volume_nodes {
+            if v.parent == Some(id) {
+                v.local = v.transform;
+                v.parent = None;
+            }
+        }
+        for v in &mut self.reflection_probe_nodes {
             if v.parent == Some(id) {
                 v.local = v.transform;
                 v.parent = None;
@@ -611,6 +649,19 @@ impl World {
         self.reparent(v.id, parent)
     }
 
+    /// То же для reflection-пробы: родитель — объект/пустышка, мировой
+    /// трансформ сохраняется.
+    pub fn set_parent_reflection_probe(
+        &mut self,
+        idx: usize,
+        parent: Option<u64>,
+    ) -> Result<(), String> {
+        let Some(v) = self.reflection_probe_nodes.get(idx) else {
+            return Err("индекс вне сцены".into());
+        };
+        self.reparent(v.id, parent)
+    }
+
     /// Единый reparent по стабильному id: источник — любая сущность; v2 —
     /// родителем может быть сущность ЛЮБОГО типа (свет/камера/лист ведут
     /// своих детей). Отказы: сам себе родитель, несуществующий родитель,
@@ -635,6 +686,8 @@ impl World {
         } else if let Some(v) = self.post_volumes.iter().find(|v| v.id == id) {
             (v.name.clone(), v.transform)
         } else if let Some(v) = self.fog_volume_nodes.iter().find(|v| v.id == id) {
+            (v.name.clone(), v.transform)
+        } else if let Some(v) = self.reflection_probe_nodes.iter().find(|v| v.id == id) {
             (v.name.clone(), v.transform)
         } else {
             return Err("индекс вне сцены".into());
@@ -699,6 +752,7 @@ impl World {
         put!(decals);
         put!(post_volumes);
         put!(fog_volume_nodes);
+        put!(reflection_probe_nodes);
         self.recompute_hierarchy();
         self.touch();
         Ok(())

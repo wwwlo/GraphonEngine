@@ -189,6 +189,39 @@ impl EditorSession {
         );
     }
 
+    /// Reflection-проба (сфера-лист, Unity Reflection Probe): в точке
+    /// клика, на метр над землёй (как туманный объём выше). Дефолты —
+    /// радиус 10 м, кромка 1 м, интенсивность 1.
+    pub fn add_reflection_probe(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let pos = Self::ground_target(world, at_px, self.browser.win_px) + Vec3::Y * 1.0;
+        self.spawned += 1;
+        let local = trs(pos, Vec3::ZERO, Vec3::ONE);
+        let mut node = crate::world::ReflectionProbeNode {
+            id: crate::scene::new_scene_id(),
+            name: format!("Проба отражений {}", self.spawned),
+            ..Default::default()
+        };
+        node.local = local;
+        node.transform = local;
+        let idx = world.reflection_probe_nodes.len();
+        world.reflection_probe_nodes.push(node.clone());
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::ReflectionProbeAdd { idx, node });
+        self.select_entity_slot(world, EntitySlot::ReflectionProbe(idx));
+        log::info!(
+            "проба отражений «{}» создана",
+            world.reflection_probe_nodes[idx].name
+        );
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!(
+                "Проба отражений «{}» создана",
+                world.reflection_probe_nodes[idx].name
+            ),
+        );
+    }
+
     /// Точка дропа под прицелом `at_px`: (точка, мировая нормаль
     /// поверхности). Приоритет: ближайший хит луча по геометрии инстансов
     /// (объект садится на то, что под курсором) → пересечение с плоскостью

@@ -72,7 +72,8 @@ impl World {
             particles,
             decals,
             post_volumes,
-            fog_volume_nodes
+            fog_volume_nodes,
+            reflection_probe_nodes
         );
         None
     }
@@ -95,7 +96,8 @@ impl World {
             particles,
             decals,
             post_volumes,
-            fog_volume_nodes
+            fog_volume_nodes,
+            reflection_probe_nodes
         );
         false
     }
@@ -111,6 +113,7 @@ impl World {
             + self.decals.len()
             + self.post_volumes.len()
             + self.fog_volume_nodes.len()
+            + self.reflection_probe_nodes.len()
     }
 
     /// Явный порядок детей родителя (None — корни) с фильтром (v2): записи
@@ -136,7 +139,8 @@ impl World {
             particles,
             decals,
             post_volumes,
-            fog_volume_nodes
+            fog_volume_nodes,
+            reflection_probe_nodes
         );
         let explicit: &[u64] = match parent {
             Some(p) => self
@@ -188,7 +192,8 @@ impl World {
                 particles,
                 decals,
                 post_volumes,
-                fog_volume_nodes
+                fog_volume_nodes,
+                reflection_probe_nodes
             );
         }
         out

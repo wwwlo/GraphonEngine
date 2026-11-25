@@ -42,6 +42,8 @@ pub enum IconKind {
     PostVolume,
     /// Туманный объём: сфера с цветным свечением.
     FogVolume,
+    /// Reflection-проба: сфера влияния захвата кубмапы.
+    ReflectionProbe,
     /// Бейдж визуального скрипта на меш-ноде; клик выделяет меш.
     Script,
 }
@@ -59,6 +61,7 @@ impl IconKind {
             IconKind::Decal => "Декаль",
             IconKind::PostVolume => "Пост-вольюм",
             IconKind::FogVolume => "Туманный объём",
+            IconKind::ReflectionProbe => "Проба отражений",
             IconKind::Script => "Визуальный скрипт",
         }
     }
@@ -76,6 +79,7 @@ impl IconKind {
             IconKind::Decal => crate::theme::ICON_DECAL,
             IconKind::PostVolume => crate::theme::ICON_POSTVOL,
             IconKind::FogVolume => crate::theme::ICON_FOGVOL,
+            IconKind::ReflectionProbe => crate::theme::ICON_REFLPROBE,
             IconKind::Script => crate::theme::ICON_SCRIPT,
         }
     }
@@ -181,6 +185,17 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         out.push(IconDraw {
             kind: IconKind::FogVolume,
             slot: EntitySlot::FogVolume(i),
+            pos: v.transform.w_axis.truncate(),
+            name: v.name.clone(),
+        });
+    }
+    for (i, v) in world.reflection_probe_nodes.iter().enumerate() {
+        if !world.visible_in_editor(v.id) {
+            continue;
+        }
+        out.push(IconDraw {
+            kind: IconKind::ReflectionProbe,
+            slot: EntitySlot::ReflectionProbe(i),
             pos: v.transform.w_axis.truncate(),
             name: v.name.clone(),
         });
@@ -492,6 +507,17 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
             // диском — намёк на объём).
             p.circle_filled(c, 4.5, color.gamma_multiply(0.3));
             p.circle_stroke(c, 4.5, line);
+        }
+        IconKind::ReflectionProbe => {
+            // Зеркальная сфера: ободок с бликом-диагональю.
+            p.circle_stroke(c, 4.5, line);
+            p.line_segment(
+                [
+                    egui::pos2(c.x - 2.5, c.y + 2.5),
+                    egui::pos2(c.x + 2.5, c.y - 2.5),
+                ],
+                line,
+            );
         }
         IconKind::Script => {
             // Блок-схема: рамка исполнения со стрелкой в узел.
@@ -846,6 +872,69 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
                     ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
                     Stroke::new(stroke_w, far_c),
                 ));
+            }
+        }
+    }
+}
+
+/// Гизмо reflection-проб — как сфера Reflection Probe в Unity Scene view:
+/// кольцо радиуса влияния (яркое) и кольцо начала кромки бленда
+/// (radius − blend_distance, приглушённое; не рисуется при blend ≤ 0).
+/// Слой сквозной, только Edit; выделенная — белая (как гизмо огней 36d).
+pub fn probe_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
+    if world.playing || world.reflection_probe_nodes.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
+    let w = screen.width() * ppp;
+    let h = screen.height() * ppp;
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let vp = proj * view;
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    let painter = &painter;
+    for (i, v) in world.reflection_probe_nodes.iter().enumerate() {
+        if !world.visible_in_editor(v.id) {
+            continue;
+        }
+        let selected = session.selected_reflection_probe == Some(i);
+        let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
+        let (ring_c, blend_c) = if selected {
+            (
+                Color32::from_rgba_unmultiplied(255, 255, 255, 230),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(0x8e, 0xd8, 0xd2, 130),
+                Color32::from_rgba_unmultiplied(0x8e, 0xd8, 0xd2, 55),
+            )
+        };
+        let pos = v.transform.w_axis.truncate();
+        // Два кольца радиуса в горизонтали и вертикали — объём читается
+        // (как два кольца точечного света).
+        for (u, axis_v) in [
+            (glam::Vec3::X, glam::Vec3::Z),
+            (glam::Vec3::X, glam::Vec3::Y),
+        ] {
+            if let Some(ring) = wire_circle(pos, u, axis_v, v.radius, vp, w, h) {
+                painter.add(egui::Shape::line(
+                    ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
+                    Stroke::new(stroke_w, ring_c),
+                ));
+            }
+            let inner = v.radius - v.blend_distance;
+            if v.blend_distance > 0.0 && inner > 0.05 {
+                if let Some(ring) = wire_circle(pos, u, axis_v, inner, vp, w, h) {
+                    painter.add(egui::Shape::line(
+                        ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
+                        Stroke::new(stroke_w, blend_c),
+                    ));
+                }
             }
         }
     }

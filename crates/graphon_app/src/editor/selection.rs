@@ -298,6 +298,28 @@ impl EditorSession {
             self.select_entity_slot(world, EntitySlot::FogVolume(new_idx));
             return;
         }
+        // Reflection-проба: копия сферы со сдвигом (как туманный объём).
+        if let Some(vi) = self
+            .selected_reflection_probe
+            .filter(|i| *i < world.reflection_probe_nodes.len())
+        {
+            let v = &world.reflection_probe_nodes[vi];
+            let (pos, rot, _) = decompose_trs(v.transform);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            let mut node = v.clone();
+            node.id = crate::scene::new_scene_id();
+            node.name = format!("{} (копия)", v.name);
+            node.parent = None;
+            node.local = local;
+            node.transform = local;
+            let new_idx = world.reflection_probe_nodes.len();
+            world.reflection_probe_nodes.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::ReflectionProbeAdd { idx: new_idx, node });
+            self.select_entity_slot(world, EntitySlot::ReflectionProbe(new_idx));
+            return;
+        }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("дублировать нечего — нет выделения");
             return;
@@ -370,6 +392,11 @@ impl EditorSession {
                 EntitySlot::FogVolume(i) => {
                     if let Some(v) = crate::scene::author_fog_volume(world, i) {
                         buf.push(CopiedEntity::FogVolume(v));
+                    }
+                }
+                EntitySlot::ReflectionProbe(i) => {
+                    if let Some(v) = crate::scene::author_reflection_probe(world, i) {
+                        buf.push(CopiedEntity::ReflectionProbe(v));
                     }
                 }
                 _ => {}
@@ -577,6 +604,27 @@ impl EditorSession {
                     cmds.push(Command::FogVolumeAdd { idx, node });
                     last_slot = Some(EntitySlot::FogVolume(idx));
                 }
+                CopiedEntity::ReflectionProbe(v) => {
+                    let local = trs(
+                        vec3(v.pos[0] + 0.6, v.pos[1], v.pos[2] + 0.6),
+                        vec3(v.rot_x, v.rot_y, v.rot_z),
+                        Vec3::ONE,
+                    );
+                    let mut node = crate::world::ReflectionProbeNode {
+                        id: crate::scene::new_scene_id(),
+                        name: format!("{} (копия)", v.name),
+                        ..Default::default()
+                    };
+                    node.local = local;
+                    node.transform = local;
+                    node.radius = v.radius;
+                    node.blend_distance = v.blend_distance;
+                    node.intensity = v.intensity;
+                    let idx = world.reflection_probe_nodes.len();
+                    world.reflection_probe_nodes.push(node.clone());
+                    cmds.push(Command::ReflectionProbeAdd { idx, node });
+                    last_slot = Some(EntitySlot::ReflectionProbe(idx));
+                }
             }
         }
         // Якорь — последняя вставленная сущность (этап 26: любые типы).
@@ -690,6 +738,12 @@ impl EditorSession {
                     _ => None,
                 }
             }
+            fn reflprobe_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::ReflectionProbe(i) => Some(i),
+                    _ => None,
+                }
+            }
             // Объекты: дети (любого типа, v2) отвязываются с запеканием
             // мирового трансформа — не прыгают.
             for i in pool(&slots, obj_of).into_iter().rev() {
@@ -756,6 +810,11 @@ impl EditorSession {
                 world.detach_children_of(world.fog_volume_nodes[vi].id);
                 let node = world.fog_volume_nodes.remove(vi);
                 cmds.push(Command::FogVolumeDelete { idx: vi, node });
+            }
+            for vi in pool(&slots, reflprobe_of).into_iter().rev() {
+                world.detach_children_of(world.reflection_probe_nodes[vi].id);
+                let node = world.reflection_probe_nodes.remove(vi);
+                cmds.push(Command::ReflectionProbeDelete { idx: vi, node });
             }
             if cmds.is_empty() {
                 return;
@@ -893,6 +952,24 @@ impl EditorSession {
             self.selected_fog_volume = None;
             self.gizmo_drag = None;
             log::info!("туманный объём «{name}» удалён");
+            return;
+        }
+        // Reflection-проба: дети отвязываются с запеканием мира.
+        if let Some(vi) = self
+            .selected_reflection_probe
+            .filter(|i| *i < world.reflection_probe_nodes.len())
+        {
+            let Some(node) = world.reflection_probe_nodes.get(vi).cloned() else {
+                return;
+            };
+            let name = node.name.clone();
+            world.detach_children_of(node.id);
+            world.reflection_probe_nodes.remove(vi);
+            world.touch();
+            self.push(Command::ReflectionProbeDelete { idx: vi, node });
+            self.selected_reflection_probe = None;
+            self.gizmo_drag = None;
+            log::info!("проба отражений «{name}» удалена");
             return;
         }
         // Пустышка: дети (объекты/пустышки) отвязываются в корень — репарент

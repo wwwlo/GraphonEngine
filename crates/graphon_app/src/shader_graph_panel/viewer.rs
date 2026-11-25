@@ -519,8 +519,9 @@ pub(crate) struct GraphViewer<'a> {
     /// ячейки пина. Концы проводов snarl — центры тех же ячеек (ui.rs:
     /// PinResponse.pos = r.rect.center()) — хит-тест даблклика по проводу.
     pub(crate) pin_pos: HashMap<(bool, u64, u32), egui::Pos2>,
-    /// Итоговые rect'ы нод кадра (final_node_rect) — отсечка даблклика по
-    /// ноде от даблклика по проводу под ней.
+    /// Итоговые rect'ы нод кадра (final_node_rect, переведены в ЭКРАНные) —
+    /// отсечка даблклика по ноде от даблклика по проводу под ней, гейт
+    /// открытия меню холста, точки минимапы.
     pub(crate) node_rects: HashMap<u64, egui::Rect>,
 }
 
@@ -1008,6 +1009,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     }
 
     /// Прямоугольники нод кадра — отсечка даблклика по проводу под нодой.
+    /// final_node_rect отдаёт rect в координатах ГРАФА (transform-слой
+    /// snarl): переводим в экранные — все потребители (has_graph_menu,
+    /// даблклики, минимапа) сравнивают с экранным interact_pos.
     fn final_node_rect(
         &mut self,
         node: egui_snarl::NodeId,
@@ -1016,7 +1020,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         snarl: &mut Snarl<SgNode>,
     ) {
         if let Some(n) = snarl.get_node(node) {
-            self.node_rects.insert(n.id, rect);
+            self.node_rects.insert(n.id, self.transform * rect);
         }
     }
 
@@ -1447,6 +1451,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     /// ПКМ по фону холста включает меню добавления (show_graph_menu ниже):
     /// без этого хука egui-snarl меню не открывает. Над нодой не
     /// перехватываем — там своё меню (has_node_menu), иначе всплывут оба.
+    /// Хук решает только ОТКРЫТИЕ: рендер уже открытого меню от позиции
+    /// курсора не зависит (GE-патч vendor/egui-snarl, иначе курсор над
+    /// нодой под попапом «гасил» меню на кадр и оно пропадало).
     /// pos здесь экранный (raw interact_pos), как и rect'ы нод из
     /// final_node_rect — сравниваем напрямую.
     fn has_graph_menu(&mut self, pos: egui::Pos2, _snarl: &mut Snarl<SgNode>) -> bool {

@@ -5310,4 +5310,171 @@ mod palette_guard {
             "фильтр сброшен — все категории: {texts:?}"
         );
     }
+
+    /// Страж GE-патча vendor/egui-snarl и экранных node_rects: открытое меню
+    /// добавления НЕ пропадает, когда курсор оказывается над нодой (попап
+    /// рисуется поверх холста; апстрим гейтил рендер за has_graph_menu(pos)
+    /// каждый кадр — меню «мигало» и закрывалось кликом в ноду). Заодно:
+    /// пропуск кадра не срабатывает как «свежее открытие» — поиск живёт.
+    /// И обратная сторона: ПКМ по пустому холсту открывает меню даже там,
+    /// где экранная точка численно попадает в ГРАФОВЫЙ rect ноды (rect'ы
+    /// final_node_rect — графовые, без перевода в экранные гейт срабатывал
+    /// в зависимости от pan/zoom — меню «иногда» не открывалось/пропадало).
+    #[test]
+    fn spawn_menu_stays_open_when_pointer_over_node() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.details_open = false;
+        session.shader_panel.blackboard_open = false;
+        session.shader_panel.palette_open = false;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+
+        let frame = |session: &mut crate::editor::EditorSession,
+                     world: &mut crate::world::World,
+                     events: Vec<egui::Event>|
+         -> Vec<(String, egui::Rect)> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.events = events;
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Прогрев: реестр виджетов — со второго кадра.
+        frame(&mut session, &mut world, vec![]);
+        frame(&mut session, &mut world, vec![]);
+
+        let rmb = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        // ПКМ по фону — меню открыто; печать фильтрует список.
+        let bg = egui::pos2(1200.0, 700.0);
+        frame(
+            &mut session,
+            &mut world,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::default()),
+                rmb(bg, true),
+            ],
+        );
+        frame(&mut session, &mut world, vec![rmb(bg, false)]);
+        frame(
+            &mut session,
+            &mut world,
+            vec![egui::Event::Text("умно".into())],
+        );
+        let texts = frame(&mut session, &mut world, vec![]);
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Умножить")),
+            "поиск отфильтровал «Умножить»: {texts:?}"
+        );
+
+        // Курсор — на ноду выхода (её заголовок виден в кадре): меню обязано
+        // остаться (патч), поиск — не сброситься (нет пропущенных кадров).
+        let Some((_, node_title)) = texts.iter().find(|(t, _)| t.contains("Поверхность"))
+        else {
+            panic!("нода выхода в кадре: {texts:?}");
+        };
+        let over_node = node_title.center();
+        let texts = frame(
+            &mut session,
+            &mut world,
+            vec![egui::Event::PointerMoved(over_node)],
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Добавить ноду")),
+            "меню не пропало с курсором над нодой: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Умножить")),
+            "поиск не сброшен при курсоре над нодой: {texts:?}"
+        );
+
+        // Курсор обратно на фон — меню по-прежнему открыто с тем же поиском.
+        let texts = frame(
+            &mut session,
+            &mut world,
+            vec![egui::Event::PointerMoved(bg)],
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Умножить")),
+            "меню живо после возврата курсора на фон: {texts:?}"
+        );
+
+        // Escape закрывает меню (попап рендерится каждый кадр — закрытие
+        // по клавише работает).
+        frame(
+            &mut session,
+            &mut world,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        let texts = frame(&mut session, &mut world, vec![]);
+        assert!(
+            !texts.iter().any(|(t, _)| t.contains("Добавить ноду")),
+            "Escape закрыл меню: {texts:?}"
+        );
+
+        // ПКМ по пустому холсту в точке (441,220): экранный rect ноды —
+        // ~[[798 459]-[1126 705]] (transform scaling=2, translation=(80,141)),
+        // так что точка — фон. Но численно она внутри ГРАФОВОГО rect'а ноды
+        // [[359 159]-[523 282]]: без перевода rect'ов в экранные гейт
+        // has_graph_menu считал бы, что курсор «над нодой», и меню не
+        // открылось.
+        let trap = egui::pos2(441.0, 220.0);
+        frame(
+            &mut session,
+            &mut world,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::default()),
+                rmb(trap, true),
+            ],
+        );
+        frame(&mut session, &mut world, vec![rmb(trap, false)]);
+        let texts = frame(&mut session, &mut world, vec![]);
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Добавить ноду")),
+            "ПКМ по пустому холсту внутри графового rect'а ноды открыла меню: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("поиск…")),
+            "свежее открытие — поиск пуст: {texts:?}"
+        );
+    }
 }

@@ -152,6 +152,8 @@ pub const ICON_CAMERA: Color32 = Color32::from_rgb(0xb0, 0x7c, 0xff);
 pub const ICON_DECAL: Color32 = Color32::from_rgb(0x7c, 0xe0, 0x8c);
 pub const ICON_POSTVOL: Color32 = Color32::from_rgb(0xe0, 0x7c, 0xc8);
 pub const ICON_FOGVOL: Color32 = Color32::from_rgb(0x9e, 0xc4, 0xe8);
+/// Reflection-проба (зеркальная сфера): бирюзовый.
+pub const ICON_REFLPROBE: Color32 = Color32::from_rgb(0x8e, 0xd8, 0xd2);
 pub const ICON_SCRIPT: Color32 = Color32::from_rgb(0x8f, 0xb8, 0xff);
 /// Узел «Мир» в «Иерархии».
 pub const ICON_WORLD: Color32 = Color32::from_rgb(0x7e, 0xb8, 0xe8);

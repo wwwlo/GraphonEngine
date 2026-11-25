@@ -97,6 +97,10 @@ pub(crate) fn entity_menu(
         EntitySlot::Decal(i) => world.decals.get(i).map(|d| (d.id, d.parent)),
         EntitySlot::PostVolume(i) => world.post_volumes.get(i).map(|v| (v.id, v.parent)),
         EntitySlot::FogVolume(i) => world.fog_volume_nodes.get(i).map(|v| (v.id, v.parent)),
+        EntitySlot::ReflectionProbe(i) => world
+            .reflection_probe_nodes
+            .get(i)
+            .map(|v| (v.id, v.parent)),
     };
     if let Some((id, parent)) = node {
         let anchor = session.anchor_id(world).filter(|a| *a != id);
@@ -117,6 +121,7 @@ pub(crate) fn entity_menu(
                 EntitySlot::Decal(i) => world.set_parent_decal(i, anchor),
                 EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, anchor),
                 EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, anchor),
+                EntitySlot::ReflectionProbe(i) => world.set_parent_reflection_probe(i, anchor),
             };
             if let Err(e) = &res {
                 log::warn!("{e}");
@@ -141,6 +146,7 @@ pub(crate) fn entity_menu(
                 EntitySlot::Decal(i) => world.set_parent_decal(i, None),
                 EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, None),
                 EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, None),
+                EntitySlot::ReflectionProbe(i) => world.set_parent_reflection_probe(i, None),
             };
             if let Err(e) = &res {
                 log::warn!("{e}");
@@ -248,6 +254,14 @@ pub(crate) fn empty_menu(
         .clicked()
     {
         session.add_fog_volume(world, at_px);
+        *chosen = true;
+    }
+    if ui
+        .button("Проба отражений")
+        .on_hover_text("Reflection Probe (как в Unity): сфера захвата кубмапы окружения")
+        .clicked()
+    {
+        session.add_reflection_probe(world, at_px);
         *chosen = true;
     }
     if ui.button("Частицы").clicked() {

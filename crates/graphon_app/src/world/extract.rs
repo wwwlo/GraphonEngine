@@ -839,7 +839,14 @@ impl World {
             ssr_enabled: self.ssr_enabled,
             ssr_temporal_enabled: self.ssr_temporal_enabled,
             reflection_probes: if self.reflection_probes_enabled {
-                self.reflection_probes.clone()
+                // Ноды иерархии: позиция — мировой трансформ (после
+                // recompute_hierarchy), скрытые глазом аутлайнера
+                // пробы в кадр не идут (как туманные объёмы).
+                self.reflection_probe_nodes
+                    .iter()
+                    .filter(|v| self.visible_in_editor(v.id))
+                    .map(ReflectionProbeNode::snapshot)
+                    .collect()
             } else {
                 Vec::new()
             },

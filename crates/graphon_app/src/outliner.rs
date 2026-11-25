@@ -142,6 +142,7 @@ pub(crate) enum OutNode {
     Decal(usize),
     PostVolume(usize),
     FogVolume(usize),
+    ReflectionProbe(usize),
 }
 
 impl OutNode {
@@ -157,9 +158,9 @@ impl OutNode {
             OutNode::Decal(i) => EntitySlot::Decal(i),
             OutNode::PostVolume(i) => EntitySlot::PostVolume(i),
             OutNode::FogVolume(i) => EntitySlot::FogVolume(i),
+            OutNode::ReflectionProbe(i) => EntitySlot::ReflectionProbe(i),
         }
     }
-
 }
 
 /// Плоский список узлов дерева (объекты, затем пустышки).
@@ -277,6 +278,9 @@ fn build_name_map(world: &World) -> HashMap<u64, String> {
         m.insert(v.id, v.name.clone());
     }
     for v in &world.fog_volume_nodes {
+        m.insert(v.id, v.name.clone());
+    }
+    for v in &world.reflection_probe_nodes {
         m.insert(v.id, v.name.clone());
     }
     m
@@ -605,6 +609,13 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             parent: v.parent,
         });
     }
+    for (i, v) in world.reflection_probe_nodes.iter().enumerate() {
+        flat.push(FlatNode {
+            node: OutNode::ReflectionProbe(i),
+            id: v.id,
+            parent: v.parent,
+        });
+    }
     let (roots, children) = build_tree(&flat, &world.child_order);
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
@@ -766,6 +777,7 @@ fn commit_rename(world: &mut World, session: &mut EditorSession, id: u64) {
         EntityValue::Particles(v) => v.name = name.clone(),
         EntityValue::PostVolume(v) => v.name = name.clone(),
         EntityValue::FogVolume(v) => v.name = name.clone(),
+        EntityValue::ReflectionProbe(v) => v.name = name.clone(),
         EntityValue::Decal(_) => return,
     }
     let before = world.get_entity(slot).expect("сущность жива");
@@ -886,6 +898,14 @@ fn draw_node(
                 session.selected_fog_volume == Some(vi) || session.extra_selected.contains(&v.id),
             )
         }
+        OutNode::ReflectionProbe(vi) => {
+            let v = &world.reflection_probe_nodes[vi];
+            (
+                None,
+                session.selected_reflection_probe == Some(vi)
+                    || session.extra_selected.contains(&v.id),
+            )
+        }
     };
     let has_children = !children[fi].is_empty();
     let expanded = searching || session.outliner.expanded.contains(&id);
@@ -941,6 +961,16 @@ fn draw_node(
                 let col = egui::Color32::from_rgb(0x9e, 0xc4, 0xe8);
                 ui.painter().circle_filled(c, 4.5, col.gamma_multiply(0.35));
                 ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, col));
+            }
+            OutNode::ReflectionProbe(_) => {
+                // Проба отражений: круг-зеркало с бликом-диагональю.
+                let c = ic.center();
+                let col = egui::Color32::from_rgb(0x8e, 0xd8, 0xd2);
+                ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, col));
+                ui.painter().line_segment(
+                    [c + vec2(-2.5, 2.5), c + vec2(2.5, -2.5)],
+                    Stroke::new(1.5, col),
+                );
             }
             // Канвас (носитель SceneCanvas): рамка с линией титула —
             // читается как свой тип, а не безликая пустышка.
@@ -1215,6 +1245,7 @@ fn row_drag_and_menu(
                     OutNode::Decal(_) => crate::world::EntityId::Decal(id),
                     OutNode::PostVolume(_) => crate::world::EntityId::PostVolume(id),
                     OutNode::FogVolume(_) => crate::world::EntityId::FogVolume(id),
+                    OutNode::ReflectionProbe(_) => crate::world::EntityId::ReflectionProbe(id),
                 });
                 if let Some(slot) = slot {
                     session.revert_entity(world, slot);
@@ -1303,6 +1334,7 @@ fn row_drag_and_menu(
             OutNode::Decal(i) => world.decals[i].parent,
             OutNode::PostVolume(i) => world.post_volumes[i].parent,
             OutNode::FogVolume(i) => world.fog_volume_nodes[i].parent,
+            OutNode::ReflectionProbe(i) => world.reflection_probe_nodes[i].parent,
         };
         if ui
             .add_enabled(
@@ -1340,6 +1372,7 @@ fn reparent_slot(world: &mut World, slot: EntitySlot, parent: Option<u64>) -> bo
         EntitySlot::Decal(i) => world.set_parent_decal(i, parent),
         EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, parent),
         EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, parent),
+        EntitySlot::ReflectionProbe(i) => world.set_parent_reflection_probe(i, parent),
     };
     if let Err(e) = res {
         log::warn!("{e}");
@@ -2243,6 +2276,40 @@ mod tests {
         );
         session.undo(&mut world);
         assert_eq!(world.groups.len(), n, "undo убрал canvas-группу");
+    }
+
+    /// Спавн reflection-пробы (план «отражения объектами сцены»): нода
+    /// добавляется, выделяется, undo/redo снимает/возвращает.
+    #[test]
+    fn add_reflection_probe_spawns_node() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        let n = world.reflection_probe_nodes.len();
+        let hist = session.undo.len();
+
+        session.add_reflection_probe(&mut world, (10.0, 10.0));
+
+        assert_eq!(
+            world.reflection_probe_nodes.len(),
+            n + 1,
+            "проба добавлена"
+        );
+        let v = world.reflection_probe_nodes.last().unwrap();
+        assert!(v.name.starts_with("Проба отражений"), "имя: {:?}", v.name);
+        assert_eq!(session.undo.len(), hist + 1, "одна undo-запись");
+        assert_eq!(
+            session.selected_reflection_probe,
+            Some(world.reflection_probe_nodes.len() - 1),
+            "свежая проба выделена"
+        );
+        session.undo(&mut world);
+        assert_eq!(world.reflection_probe_nodes.len(), n, "undo убрал пробу");
+        session.redo(&mut world);
+        assert_eq!(
+            world.reflection_probe_nodes.len(),
+            n + 1,
+            "redo вернул пробу"
+        );
     }
 
     /// Редакторская видимость: скрытый огонь невидим, скрытая пустышка

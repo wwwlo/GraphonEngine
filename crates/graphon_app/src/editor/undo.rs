@@ -4,7 +4,7 @@
 use super::brush::StrokeVertex;
 use super::*;
 use crate::scene::GesGrassPoint;
-use crate::world::SurfaceMat;
+use crate::world::{ReflectionProbeNode, SurfaceMat};
 use graphon_render::mesh::MeshId;
 use graphon_render::snapshot::{OcclusionSettings, SaoSettings, ShadowSettings, SsaoSettings};
 
@@ -176,6 +176,22 @@ pub(crate) enum Command {
     FogVolumeAdd { idx: usize, node: FogVolumeNode },
     /// Удаление туманного объёма.
     FogVolumeDelete { idx: usize, node: FogVolumeNode },
+    /// Правка reflection-пробы (сфера-лист): было → стало.
+    ReflectionProbe {
+        idx: usize,
+        before: ReflectionProbeNode,
+        after: ReflectionProbeNode,
+    },
+    /// Спавн reflection-пробы.
+    ReflectionProbeAdd {
+        idx: usize,
+        node: ReflectionProbeNode,
+    },
+    /// Удаление reflection-пробы.
+    ReflectionProbeDelete {
+        idx: usize,
+        node: ReflectionProbeNode,
+    },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings {
         before: AudioSettings,
@@ -212,13 +228,6 @@ pub(crate) enum Command {
     ProbeVolume {
         before: Vec<crate::scene::SceneProbeVolumeEntry>,
         after: Vec<crate::scene::SceneProbeVolumeEntry>,
-    },
-    /// Правка списка reflection-проб узла «Мир» (Этап 4 плана «аналог
-    /// HDRP»): снимки всего списка до/после (как ProbeVolume — add/delete
-    /// не ломают индексацию).
-    ReflectionProbes {
-        before: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
-        after: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
     },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
@@ -372,6 +381,7 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
         Command::CameraAdd { node, .. } => vec![node.id],
         Command::PostVolumeAdd { node, .. } => vec![node.id],
         Command::FogVolumeAdd { node, .. } => vec![node.id],
+        Command::ReflectionProbeAdd { node, .. } => vec![node.id],
         Command::PrefabStructural { inserts, .. } => inserts.iter().map(|(_, v)| v.id()).collect(),
         Command::Batch { cmds } => cmds.iter().flat_map(spawned_ids).collect(),
         _ => Vec::new(),
@@ -511,6 +521,8 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
             | Command::PostVolumeDelete { .. }
             | Command::FogVolumeAdd { .. }
             | Command::FogVolumeDelete { .. }
+            | Command::ReflectionProbeAdd { .. }
+            | Command::ReflectionProbeDelete { .. }
     );
     if !is_structural {
         return None;
@@ -663,6 +675,38 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                     )?;
                 } else {
                     remove_at(&mut world.fog_volume_nodes, idx, "индекс туманного объёма")?;
+                }
+            }
+            Command::ReflectionProbeAdd { idx, ref node } => {
+                if undo {
+                    remove_at(
+                        &mut world.reflection_probe_nodes,
+                        idx,
+                        "индекс reflection-пробы",
+                    )?;
+                } else {
+                    insert_at(
+                        &mut world.reflection_probe_nodes,
+                        idx,
+                        node,
+                        "индекс reflection-пробы",
+                    )?;
+                }
+            }
+            Command::ReflectionProbeDelete { idx, ref node } => {
+                if undo {
+                    insert_at(
+                        &mut world.reflection_probe_nodes,
+                        idx,
+                        node,
+                        "индекс reflection-пробы",
+                    )?;
+                } else {
+                    remove_at(
+                        &mut world.reflection_probe_nodes,
+                        idx,
+                        "индекс reflection-пробы",
+                    )?;
                 }
             }
             _ => unreachable!("is_structural отсёк чужие варианты"),
@@ -859,6 +903,18 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             "туманный объём",
             undo,
         )?,
+        Command::ReflectionProbe {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(
+            &mut world.reflection_probe_nodes,
+            idx,
+            before,
+            after,
+            "reflection-проба",
+            undo,
+        )?,
         Command::Sun {
             ref before,
             ref after,
@@ -910,13 +966,6 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         } => {
             let entries = if undo { before } else { after };
             world.apply_probe_volume_entries(entries.clone());
-        }
-        Command::ReflectionProbes {
-            ref before,
-            ref after,
-        } => {
-            world.reflection_probes = if undo { before.clone() } else { after.clone() };
-            world.touch();
         }
         Command::CustomParams {
             ref before,
@@ -1656,6 +1705,32 @@ impl EditorSession {
         );
     }
 
+    /// Правка reflection-пробы с поглощением непрерывной цепочки (как
+    /// туманный объём).
+    pub(crate) fn push_reflection_probe(
+        &mut self,
+        idx: usize,
+        before: ReflectionProbeNode,
+        after: ReflectionProbeNode,
+    ) {
+        self.merge_push(
+            |c| matches!(c, Command::ReflectionProbe { idx: last_idx, .. } if *last_idx == idx),
+            |c| {
+                if let Command::ReflectionProbe {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::ReflectionProbe {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
     /// Правка солнца с поглощением непрерывной цепочки.
     pub(crate) fn push_sun(&mut self, before: DirectionalSnapshot, after: DirectionalSnapshot) {
         self.merge_push(
@@ -2248,25 +2323,6 @@ impl EditorSession {
         );
     }
 
-    /// Правка списка reflection-проб узла «Мир» (Этап 4 плана «аналог
-    /// HDRP»): как push_probe_volume — снимки списка целиком.
-    pub(crate) fn push_reflection_probes(
-        &mut self,
-        before: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
-        after: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
-    ) {
-        let after_merge = after.clone();
-        self.merge_push(
-            |c| matches!(c, Command::ReflectionProbes { .. }),
-            |c| {
-                if let Command::ReflectionProbes { after: last, .. } = c {
-                    *last = after_merge.clone();
-                }
-            },
-            || Command::ReflectionProbes { before, after },
-        );
-    }
-
     /// Оверрайды параметров пост-графа (SG9): непрерывные правки
     /// схлопываются в один шаг.
     pub fn push_post_params(
@@ -2455,6 +2511,13 @@ impl EditorSession {
                     EntityValue::FogVolume(a),
                 ) => {
                     self.push_fog_volume(i, b, a);
+                }
+                (
+                    EntitySlot::ReflectionProbe(i),
+                    EntityValue::ReflectionProbe(b),
+                    EntityValue::ReflectionProbe(a),
+                ) => {
+                    self.push_reflection_probe(i, b, a);
                 }
                 _ => log::warn!("push_entity_edit: слот и значение разных типов"),
             }
@@ -2709,12 +2772,14 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         FogVolume { .. } => "Правка туманного объёма".into(),
         FogVolumeAdd { .. } => "Спавн туманного объёма".into(),
         FogVolumeDelete { .. } => "Удаление туманного объёма".into(),
+        ReflectionProbe { .. } => "Правка reflection-пробы".into(),
+        ReflectionProbeAdd { .. } => "Спавн reflection-пробы".into(),
+        ReflectionProbeDelete { .. } => "Удаление reflection-пробы".into(),
         AudioSettings { .. } => "Звук: глобальные настройки".into(),
         Ssao { .. } => "Правка SSAO".into(),
         Shadows { .. } => "Правка теней".into(),
         Sao { .. } => "Правка SAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
-        ReflectionProbes { .. } => "Правка reflection-проб".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         PostStack { .. } => "Пост-цепочка".into(),

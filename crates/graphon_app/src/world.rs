@@ -42,6 +42,7 @@ mod post_volume;
 mod prefabs;
 pub mod probe_volume;
 pub(crate) mod ragdoll;
+mod reflection_probe;
 mod render_prefs;
 mod save_data;
 pub(crate) mod ui;
@@ -59,11 +60,12 @@ pub(crate) use machine::{
 };
 pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
+pub use reflection_probe::ReflectionProbeNode;
 pub use save_data::{SaveFile, GESAVE_VERSION};
 pub use ui::msdf_font_from_gtex;
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
-/// пустышка/камера/пост-вольюм/туманный объём).
+/// пустышка/камера/пост-вольюм/туманный объём/reflection-проба).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityId {
     Object(u64),
@@ -75,6 +77,7 @@ pub enum EntityId {
     Camera(u64),
     PostVolume(u64),
     FogVolume(u64),
+    ReflectionProbe(u64),
 }
 
 /// Сущность мира по индексу вектора (для undo-команд префабов).
@@ -89,6 +92,7 @@ pub enum EntitySlot {
     Camera(usize),
     PostVolume(usize),
     FogVolume(usize),
+    ReflectionProbe(usize),
 }
 
 /// Снимок значения сущности (undo-команды префабов; всё Clone).
@@ -103,6 +107,7 @@ pub enum EntityValue {
     Camera(CameraNode),
     PostVolume(PostVolumeNode),
     FogVolume(FogVolumeNode),
+    ReflectionProbe(ReflectionProbeNode),
 }
 
 impl EntityValue {
@@ -118,6 +123,7 @@ impl EntityValue {
             EntityValue::Camera(v) => v.id,
             EntityValue::PostVolume(v) => v.id,
             EntityValue::FogVolume(v) => v.id,
+            EntityValue::ReflectionProbe(v) => v.id,
         }
     }
 }
@@ -1583,10 +1589,6 @@ pub struct World {
     pub ssr_enabled: bool,
     /// Темпоральный накопитель SSR (план «аналог HDRP», Этап 3).
     pub ssr_temporal_enabled: bool,
-    /// Reflection-пробы (план «аналог HDRP», Этап 4): список в настройках
-    /// сцены (секция «Пробы отражений» узла «Мир»), realtime-захват
-    /// (rolling, одна проба за кадр) в слоты cube-array кэша.
-    pub reflection_probes: Vec<graphon_render::snapshot::ReflectionProbeSnapshot>,
     /// Reflection-пробы включены (тоггл панели «Конвейер»; дефолт ВЫКЛ).
     pub reflection_probes_enabled: bool,
     /// Спекулярный IBL окружения (план отражений, Этап 1): префильтр
@@ -1772,6 +1774,10 @@ pub struct World {
     pub post_volumes: Vec<PostVolumeNode>,
     /// Локальные туманные объёмы (сферы) — узлы иерархии.
     pub fog_volume_nodes: Vec<FogVolumeNode>,
+    /// Reflection-пробы (Unity-style, план «отражения объектами сцены»):
+    /// узлы иерархии, realtime-захват (rolling, одна проба за кадр)
+    /// в слоты cube-array кэша.
+    pub reflection_probe_nodes: Vec<ReflectionProbeNode>,
     /// Живые инстансы префабов (этап 14b).
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).
@@ -2598,6 +2604,8 @@ pub struct WorldSnapshot {
     /// Туманные объёмы: Play мутирует их (скриптовые плотности/цвета) —
     /// без этого поля Stop оставлял бы правки сессии в мире.
     pub fog_volume_nodes: Vec<FogVolumeNode>,
+    /// Reflection-пробы — та же причина, что у туманных объёмов.
+    pub reflection_probe_nodes: Vec<ReflectionProbeNode>,
     pub time_s: f32,
     /// UI-состояние мира: подмены контента в Play («Играть из стартовой»,
     /// нода «Загрузить сцену») меняют ui_doc/ui_src вместе с миром — без

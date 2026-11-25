@@ -59,6 +59,7 @@ fn parent_candidates_ui(
     cand!(decals, decal);
     cand!(post_volumes);
     cand!(fog_volume_nodes);
+    cand!(reflection_probe_nodes);
 }
 
 pub(crate) fn inspect_camera(
@@ -689,4 +690,139 @@ pub(crate) fn inspect_fog_volume(
     world.set_entity(slot, EntityValue::FogVolume(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::FogVolume(after));
+}
+
+/// Инспектор reflection-пробы (сфера-лист, Unity Reflection Probe): имя,
+/// трансформ (центр = позиция ноды), сфера влияния (радиус/кромка бленда/
+/// интенсивность), теги. Запись — через общий push_entity_edit (как
+/// туманный объём выше).
+pub(crate) fn inspect_reflection_probe(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    vi: usize,
+    session: &mut EditorSession,
+) {
+    let Some(v) = world.reflection_probe_nodes.get(vi) else {
+        return;
+    };
+    let before = v.clone();
+    let name = before.name.clone();
+    let (mut pos, rot, _scale) = decompose_trs(before.local);
+    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
+    let mut radius = before.radius;
+    let mut blend = before.blend_distance;
+    let mut intensity = before.intensity;
+
+    let mut dirty_name = false;
+    let mut dirty_transform = false;
+    let mut dirty_probe = false;
+
+    let mut name_edit = name.clone();
+    dirty_name |= name_edit_ui(ui, &mut name_edit);
+    type_id_rows_ui(
+        ui,
+        type_label_of(EntitySlot::ReflectionProbe(vi)),
+        before.id,
+    );
+    ui.add_space(4.0);
+
+    // Родитель (v2 — любой тип): «Без родителя» или сущность; мировая
+    // поза сохраняется.
+    let parent_combo = egui::ComboBox::from_id_salt("reflprobe_parent")
+        .width(ui.available_width() - 74.0)
+        .selected_text(match before.parent {
+            None => "Без родителя".to_string(),
+            Some(p) => parent_name_of(world, p),
+        });
+    let mut new_parent = before.parent;
+    parent_combo.show_ui(ui, |ui| {
+        parent_candidates_ui(ui, world, before.id, before.parent, &mut new_parent);
+    });
+    if new_parent != before.parent {
+        let _ = world.set_parent_reflection_probe(vi, new_parent);
+        return; // кадр с новой структурой — следующая перерисует поля
+    }
+
+    let mut paste = false;
+    section_ui(
+        ui,
+        "reflprobe_transform",
+        "Трансформ (точка захвата)",
+        |ui| {
+            paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, None);
+            dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+            dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+        },
+    );
+    if paste {
+        if let Some(cb) = session.transform_clipboard {
+            cb.paste_into(&mut pos, &mut rot_deg, None);
+            dirty_transform = true;
+        }
+    }
+
+    section_ui(ui, "reflprobe_sphere", "Сфера влияния", |ui| {
+        dirty_probe |= ui
+            .add(
+                egui::DragValue::new(&mut radius)
+                    .speed(0.05)
+                    .range(0.1..=200.0)
+                    .prefix("Радиус, м "),
+            )
+            .changed();
+        dirty_probe |= ui
+            .add(
+                egui::DragValue::new(&mut blend)
+                    .speed(0.02)
+                    .range(0.0..=20.0)
+                    .prefix("Кромка бленда, м "),
+            )
+            .changed();
+        dirty_probe |= ui
+            .add(
+                egui::DragValue::new(&mut intensity)
+                    .speed(0.01)
+                    .range(0.0..=4.0)
+                    .prefix("Интенсивность "),
+            )
+            .changed();
+    });
+
+    let mut tags = before.tags.clone();
+    let tags_dirty = tags_edit_section(ui, world, &mut tags);
+    if !dirty_name && !dirty_transform && !dirty_probe && !tags_dirty {
+        return;
+    }
+    let mut after = before.clone();
+    after.tags = tags;
+    if dirty_name {
+        after.name = name_edit;
+    }
+    if dirty_transform {
+        let rot_rad = vec3(
+            rot_deg.x.to_radians(),
+            rot_deg.y.to_radians(),
+            rot_deg.z.to_radians(),
+        );
+        let local = trs(pos, rot_rad, Vec3::ONE);
+        after.local = local;
+        after.transform = world
+            .entity_parent_world_of(after.parent, after.id)
+            .map_or(local, |pw| pw * local);
+    }
+    if dirty_probe {
+        after.radius = radius;
+        after.blend_distance = blend;
+        after.intensity = intensity;
+    }
+    let slot = EntitySlot::ReflectionProbe(vi);
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
+    if tags_dirty {
+        world.tag_version += 1;
+    }
+    world.set_entity(slot, EntityValue::ReflectionProbe(after.clone()));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::ReflectionProbe(after));
 }

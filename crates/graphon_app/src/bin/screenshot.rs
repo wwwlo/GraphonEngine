@@ -221,14 +221,22 @@ fn main() {
                     .filter_map(|s| s.trim().parse::<f32>().ok())
                     .collect();
                 if nums.len() >= 3 {
-                    world.reflection_probes.push(
-                        graphon_render::snapshot::ReflectionProbeSnapshot {
-                            position: glam::vec3(nums[0], nums[1], nums[2]),
+                    // Пробы — ноды иерархии (план «отражения объектами
+                    // сцены»): A/B-спек заводится корневой нодой.
+                    let local = glam::Mat4::from_translation(glam::vec3(nums[0], nums[1], nums[2]));
+                    world
+                        .reflection_probe_nodes
+                        .push(graphon_app::world::ReflectionProbeNode {
+                            id: 9_000_000 + world.reflection_probe_nodes.len() as u64,
+                            name: "Проба A/B".into(),
+                            local,
+                            transform: local,
                             radius: nums.get(3).copied().unwrap_or(10.0),
                             blend_distance: nums.get(4).copied().unwrap_or(1.0),
                             intensity: nums.get(5).copied().unwrap_or(1.0),
-                        },
-                    );
+                            ..Default::default()
+                        });
+                    world.recompute_hierarchy();
                 }
             }
         }

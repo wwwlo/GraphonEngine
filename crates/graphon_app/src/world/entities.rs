@@ -22,7 +22,8 @@ impl World {
             | EntityId::Group(v)
             | EntityId::Camera(v)
             | EntityId::PostVolume(v)
-            | EntityId::FogVolume(v) => v,
+            | EntityId::FogVolume(v)
+            | EntityId::ReflectionProbe(v) => v,
         };
         self.prefab_links.contains_key(&raw)
     }
@@ -82,6 +83,11 @@ impl World {
                 .iter()
                 .position(|vol| vol.id == v)
                 .map(EntitySlot::FogVolume),
+            EntityId::ReflectionProbe(v) => self
+                .reflection_probe_nodes
+                .iter()
+                .position(|p| p.id == v)
+                .map(EntitySlot::ReflectionProbe),
         }
     }
 
@@ -94,6 +100,7 @@ impl World {
             EntityId::Camera(id),
             EntityId::PostVolume(id),
             EntityId::FogVolume(id),
+            EntityId::ReflectionProbe(id),
             EntityId::Light(id),
             EntityId::Decal(id),
             EntityId::Emitter(id),
@@ -123,7 +130,8 @@ impl World {
             particles,
             decals,
             post_volumes,
-            fog_volume_nodes
+            fog_volume_nodes,
+            reflection_probe_nodes
         );
         let _ = id;
         None
@@ -147,7 +155,8 @@ impl World {
             particles,
             decals,
             post_volumes,
-            fog_volume_nodes
+            fog_volume_nodes,
+            reflection_probe_nodes
         );
         let _ = id;
         None
@@ -193,6 +202,10 @@ impl World {
                 .fog_volume_nodes
                 .get(i)
                 .map_or_else(|| "туманный объём".into(), |v| v.name.clone()),
+            EntitySlot::ReflectionProbe(i) => self
+                .reflection_probe_nodes
+                .get(i)
+                .map_or_else(|| "проба отражений".into(), |v| v.name.clone()),
         }
     }
 
@@ -209,6 +222,9 @@ impl World {
             EntitySlot::PostVolume(i) => EntityValue::PostVolume(self.post_volumes.get(i)?.clone()),
             EntitySlot::FogVolume(i) => {
                 EntityValue::FogVolume(self.fog_volume_nodes.get(i)?.clone())
+            }
+            EntitySlot::ReflectionProbe(i) => {
+                EntityValue::ReflectionProbe(self.reflection_probe_nodes.get(i)?.clone())
             }
         })
     }
@@ -258,6 +274,11 @@ impl World {
             }
             (EntitySlot::FogVolume(i), EntityValue::FogVolume(v)) => {
                 if let Some(s) = self.fog_volume_nodes.get_mut(i) {
+                    *s = v;
+                }
+            }
+            (EntitySlot::ReflectionProbe(i), EntityValue::ReflectionProbe(v)) => {
+                if let Some(s) = self.reflection_probe_nodes.get_mut(i) {
                     *s = v;
                 }
             }
@@ -333,6 +354,10 @@ impl World {
                 let i = i.min(self.fog_volume_nodes.len());
                 self.fog_volume_nodes.insert(i, v);
             }
+            (EntitySlot::ReflectionProbe(i), EntityValue::ReflectionProbe(v)) => {
+                let i = i.min(self.reflection_probe_nodes.len());
+                self.reflection_probe_nodes.insert(i, v);
+            }
             _ => log::warn!("insert_entity: слот и значение разных типов"),
         }
     }
@@ -401,6 +426,15 @@ impl World {
             EntitySlot::FogVolume(i) => {
                 if i < self.fog_volume_nodes.len() {
                     Some(EntityValue::FogVolume(self.fog_volume_nodes.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::ReflectionProbe(i) => {
+                if i < self.reflection_probe_nodes.len() {
+                    Some(EntityValue::ReflectionProbe(
+                        self.reflection_probe_nodes.remove(i),
+                    ))
                 } else {
                     None
                 }

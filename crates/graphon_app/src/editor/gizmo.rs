@@ -368,6 +368,9 @@ pub(crate) fn multi_drag_peers(
             EntitySlot::Camera(i) => world.cameras.get(i).map(|c| c.transform),
             EntitySlot::PostVolume(i) => world.post_volumes.get(i).map(|v| v.transform),
             EntitySlot::FogVolume(i) => world.fog_volume_nodes.get(i).map(|v| v.transform),
+            EntitySlot::ReflectionProbe(i) => {
+                world.reflection_probe_nodes.get(i).map(|v| v.transform)
+            }
             _ => None,
         };
         let Some(world0) = transform else { continue };
@@ -796,6 +799,9 @@ pub(crate) enum GizmoNode {
     /// Туманный объём: перенос/поворот центра сферы (масштаба нет —
     /// радиус своим полем).
     FogVolume(usize),
+    /// Reflection-проба: перенос/поворот точки захвата (масштаба нет —
+    /// радиус своим полем).
+    ReflectionProbe(usize),
 }
 
 impl GizmoNode {
@@ -812,6 +818,9 @@ impl GizmoNode {
             GizmoNode::Decal(i) => world.decals.get(i).map(|d| d.snapshot.model),
             GizmoNode::PostVolume(i) => world.post_volumes.get(i).map(|v| v.transform),
             GizmoNode::FogVolume(i) => world.fog_volume_nodes.get(i).map(|v| v.transform),
+            GizmoNode::ReflectionProbe(i) => {
+                world.reflection_probe_nodes.get(i).map(|v| v.transform)
+            }
         }
     }
 
@@ -826,6 +835,7 @@ impl GizmoNode {
             GizmoNode::Decal(i) => EntitySlot::Decal(i),
             GizmoNode::PostVolume(i) => EntitySlot::PostVolume(i),
             GizmoNode::FogVolume(i) => EntitySlot::FogVolume(i),
+            GizmoNode::ReflectionProbe(i) => EntitySlot::ReflectionProbe(i),
         }
     }
 
@@ -841,6 +851,7 @@ impl GizmoNode {
             EntitySlot::Decal(i) => Some(GizmoNode::Decal(i)),
             EntitySlot::PostVolume(i) => Some(GizmoNode::PostVolume(i)),
             EntitySlot::FogVolume(i) => Some(GizmoNode::FogVolume(i)),
+            EntitySlot::ReflectionProbe(i) => Some(GizmoNode::ReflectionProbe(i)),
         }
     }
 
@@ -863,7 +874,10 @@ impl GizmoNode {
     pub(crate) fn rot_allowed(&self, world: &World) -> bool {
         match *self {
             GizmoNode::Object(_) | GizmoNode::Group(_) | GizmoNode::Camera(_) => true,
-            GizmoNode::Decal(_) | GizmoNode::PostVolume(_) | GizmoNode::FogVolume(_) => true,
+            GizmoNode::Decal(_)
+            | GizmoNode::PostVolume(_)
+            | GizmoNode::FogVolume(_)
+            | GizmoNode::ReflectionProbe(_) => true,
             GizmoNode::Light(i) => world.lights.get(i).is_some_and(|l| l.spot.is_some()),
             GizmoNode::Emitter(_) | GizmoNode::Particles(_) => false,
         }

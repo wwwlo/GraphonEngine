@@ -450,6 +450,7 @@ impl SceneData {
         ids.extend(self.particles.iter().map(|p| p.id));
         ids.extend(self.post_volumes.iter().map(|v| v.id));
         ids.extend(self.fog_volumes.iter().map(|v| v.id));
+        ids.extend(self.reflection_probes.iter().map(|v| v.id));
         for o in &self.objects {
             if let Some(p) = o.parent {
                 if !ids.contains(&p) {
@@ -657,6 +658,7 @@ impl SceneData {
                 }),
                 post_volume: None,
                 fog_volume: None,
+                reflection_probe: None,
                 instance: None,
                 children: Vec::new(),
 
@@ -747,6 +749,43 @@ impl SceneData {
                     Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
                     None => log::warn!(
                         "сцена: туманный объём «{}» — родитель id {pid} не найден, нода уйдёт в корень",
+                        v.name
+                    ),
+                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
+        }
+        // Reflection-пробы (Unity-style): корневые ноды
+        // kind: reflection_probe, с родителем — вкладываются в меш-ноду/
+        // пустышку (лист иерархии, как туманные объёмы выше). Центр сферы
+        // влияния — pos ноды, параметры — раздел reflection_probe.
+        for v in &self.reflection_probes {
+            let mut node = GesNode::bare(
+                v.id,
+                &v.name,
+                GesKind::ReflectionProbe,
+                GesTransform {
+                    pos: trim_zero3(v.pos),
+                    rot_x: trim_zero(v.rot_x),
+                    rot_y: trim_zero(v.rot_y),
+                    rot_z: trim_zero(v.rot_z),
+                    scale: [1.0; 3],
+                },
+            );
+            node.tags = v.tags.clone();
+            node.reflection_probe = Some(GesReflectionProbe {
+                radius: v.radius,
+                blend_distance: v.blend_distance,
+                intensity: v.intensity,
+            });
+            let mut node = Some(node);
+            if let Some(pid) = v.parent.filter(|p| *p != v.id) {
+                match find_attach_host_mut(&mut nodes, pid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: проба отражений «{}» — родитель id {pid} не найден, нода уйдёт в корень",
                         v.name
                     ),
                 }
@@ -889,6 +928,7 @@ impl SceneData {
                 instance: None,
                 camera: None,
                 fog_volume: None,
+                reflection_probe: None,
                 post_volume: None,
                 physics: None,
                 ragdoll: false,
@@ -960,7 +1000,9 @@ impl SceneData {
                 probe_volume_rel: None,
                 probe_bake: Default::default(),
                 probe_volumes: self.probe_volumes.clone(),
-                reflection_probes: self.reflection_probes.clone(),
+                // Легаси-список не пишется: пробы живут нодами
+                // kind: reflection_probe (ветка to_ges выше).
+                reflection_probes: Vec::new(),
                 exposure: self.exposure,
                 post_graphs: self
                     .post_graphs
@@ -1074,7 +1116,27 @@ impl SceneData {
                 }
                 volumes
             },
-            reflection_probes: doc.settings.reflection_probes.clone(),
+            // Легаси-формат (до переезда в ноды kind: reflection_probe):
+            // каждая запись settings.reflection_probes становится корневой
+            // нодой. Ноды из файла walk_nodes допишет следом.
+            reflection_probes: doc
+                .settings
+                .reflection_probes
+                .iter()
+                .map(|v| SceneReflectionProbeNode {
+                    id: new_scene_id(),
+                    name: "Проба отражений".to_string(),
+                    tags: Vec::new(),
+                    parent: None,
+                    pos: v.pos,
+                    rot_x: 0.0,
+                    rot_y: 0.0,
+                    rot_z: 0.0,
+                    radius: v.radius,
+                    blend_distance: v.blend_distance,
+                    intensity: v.intensity,
+                })
+                .collect(),
             // Легаси-формат (до переезда в ноды kind: fog_volume): каждая
             // запись settings.fog_volumes становится корневой нодой.
             fog_volumes: doc
@@ -1225,6 +1287,7 @@ pub(crate) fn hierarchy_order_of_nodes(
             GesKind::Camera => 2,
             GesKind::PostVolume => 3,
             GesKind::FogVolume => 4,
+            GesKind::ReflectionProbe => 10,
             GesKind::Light => 5,
             GesKind::Decal => 6,
             GesKind::Audio => 7,
@@ -1381,6 +1444,7 @@ pub(crate) fn tree_node(
                 particles: None,
                 camera: None,
                 fog_volume: None,
+                reflection_probe: None,
                 post_volume: None,
                 tags: o.tags.clone(),
                 layer: o.layer,
@@ -1436,6 +1500,7 @@ pub(crate) fn tree_node(
                 particles: None,
                 camera: None,
                 fog_volume: None,
+                reflection_probe: None,
                 post_volume: None,
                 physics: None,
                 ragdoll: false,
@@ -1871,6 +1936,34 @@ pub(crate) fn walk_nodes(
                     radius: g.radius,
                     tint: g.tint,
                     density: g.density,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
+            }
+            GesKind::ReflectionProbe => {
+                // Reflection-проба (Unity-style): поза — сырой локальный
+                // TRS ноды (round-trip бит-в-бит, как у туманных объёмов
+                // выше); радиус/кромка/интенсивность — раздел
+                // reflection_probe. Вложенность — parent-id (лист).
+                let g = n.reflection_probe.clone().unwrap_or_else(|| {
+                    let message = format!(
+                        "сцена: проба отражений «{name}» без раздела reflection_probe — дефолты"
+                    );
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesReflectionProbe::default()
+                });
+                out.reflection_probes.push(SceneReflectionProbeNode {
+                    id,
+                    name,
+                    tags: n.tags.clone(),
+                    parent: parent_obj.filter(|p| *p != id),
+                    pos: t.pos,
+                    rot_x: t.rot_x,
+                    rot_y: t.rot_y,
+                    rot_z: t.rot_z,
+                    radius: g.radius,
+                    blend_distance: g.blend_distance,
+                    intensity: g.intensity,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }

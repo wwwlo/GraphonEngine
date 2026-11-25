@@ -255,6 +255,7 @@ impl World {
         let decals = scene.to_decals();
         let post_volumes = scene.to_post_volumes();
         let fog_volume_nodes = scene.to_fog_volumes();
+        let reflection_probe_nodes = scene.to_reflection_probes();
         let mut world = Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
@@ -388,6 +389,10 @@ impl World {
             // центр = pos ноды, радиус — поле. Кап MAX_FOG_VOLUMES = 16
             // рендер применяет при сборке кадрового снапшота (extract).
             fog_volume_nodes,
+            // Reflection-пробы — ноды иерархии (kind: reflection_probe;
+            // легаси-список settings.reflection_probes мигрирован в ноды
+            // конвертером сцены). Кап MAX_REFLECTION_PROBES — в extract.
+            reflection_probe_nodes,
             play_physics: None,
             ragdolls: Default::default(),
             ragdoll_poses: Default::default(),
@@ -515,11 +520,6 @@ impl World {
             fog_enabled: true,
             ssr_enabled: true,
             ssr_temporal_enabled: true,
-            reflection_probes: scene
-                .reflection_probes
-                .iter()
-                .map(crate::scene::SceneReflectionProbe::to_snapshot)
-                .collect(),
             reflection_probes_enabled: false,
             env_spec_enabled: true,
             planar_reflections_enabled: false,

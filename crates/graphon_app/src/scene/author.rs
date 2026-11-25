@@ -626,6 +626,33 @@ impl SceneData {
             .collect()
     }
 
+    /// Reflection-пробы сцены: ноды-листья; центр сферы = pos, радиус —
+    /// поле (масштаб единичный, сфера им не управляется).
+    pub fn to_reflection_probes(&self) -> Vec<crate::world::ReflectionProbeNode> {
+        self.reflection_probes
+            .iter()
+            .map(|v| crate::world::ReflectionProbeNode {
+                id: v.id,
+                name: v.name.clone(),
+                tags: v.tags.clone(),
+                parent: v.parent.filter(|p| *p != v.id),
+                local: trs(
+                    vec3(v.pos[0], v.pos[1], v.pos[2]),
+                    vec3(v.rot_x, v.rot_y, v.rot_z),
+                    Vec3::ONE,
+                ),
+                transform: trs(
+                    vec3(v.pos[0], v.pos[1], v.pos[2]),
+                    vec3(v.rot_x, v.rot_y, v.rot_z),
+                    Vec3::ONE,
+                ),
+                radius: v.radius,
+                blend_distance: v.blend_distance,
+                intensity: v.intensity,
+            })
+            .collect()
+    }
+
     /// Солнце: нормализация направления — на сборке мира, как и раньше.
     pub fn to_sun(&self) -> DirectionalSnapshot {
         DirectionalSnapshot {
@@ -741,6 +768,7 @@ impl SceneData {
             .chain(s.particles.iter().map(|p| p.id))
             .chain(s.post_volumes.iter().map(|v| v.id))
             .chain(s.fog_volumes.iter().map(|v| v.id))
+            .chain(s.reflection_probes.iter().map(|v| v.id))
             .collect();
         let fix = |parent: &mut Option<u64>| {
             if let Some(p) = parent {
@@ -989,9 +1017,24 @@ impl SceneData {
                 })
                 .collect(),
             reflection_probes: world
-                .reflection_probes
+                .reflection_probe_nodes
                 .iter()
-                .map(crate::scene::SceneReflectionProbe::from_snapshot)
+                .map(|v| {
+                    let (pos, rot, _scale) = decompose_trs(v.local);
+                    SceneReflectionProbeNode {
+                        id: v.id,
+                        name: v.name.clone(),
+                        tags: v.tags.clone(),
+                        parent: v.parent.filter(|p| *p != v.id),
+                        pos: pos.to_array(),
+                        rot_x: rot.x,
+                        rot_y: rot.y,
+                        rot_z: rot.z,
+                        radius: v.radius,
+                        blend_distance: v.blend_distance,
+                        intensity: v.intensity,
+                    }
+                })
                 .collect(),
             fog_volumes: world
                 .fog_volume_nodes
@@ -1802,6 +1845,29 @@ pub(crate) fn author_fog_volume(world: &World, idx: usize) -> Option<SceneFogVol
         radius: v.radius,
         tint: v.tint,
         density: v.density,
+    })
+}
+
+/// Авторская запись reflection-пробы: local разбирается в TRS, масштаб
+/// не используется (сфера).
+pub(crate) fn author_reflection_probe(
+    world: &World,
+    idx: usize,
+) -> Option<SceneReflectionProbeNode> {
+    let v = world.reflection_probe_nodes.get(idx)?;
+    let (pos, rot, _scale) = decompose_trs(v.local);
+    Some(SceneReflectionProbeNode {
+        id: v.id,
+        name: v.name.clone(),
+        tags: v.tags.clone(),
+        parent: v.parent.filter(|p| *p != v.id),
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        radius: v.radius,
+        blend_distance: v.blend_distance,
+        intensity: v.intensity,
     })
 }
 

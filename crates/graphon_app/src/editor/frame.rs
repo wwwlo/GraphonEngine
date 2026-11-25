@@ -74,6 +74,7 @@ impl EditorUi {
             rt_preview,
             custom_chrome,
             session: EditorSession {
+                selected_reflection_probe: None,
                 visible: true,
                 selected: None,
                 selected_surface: Some(0),
@@ -515,6 +516,11 @@ impl EditorUi {
                 .filter(|i| *i < world.fog_volume_nodes.len())
             {
                 Some(GizmoNode::FogVolume(i))
+            } else if let Some(i) = session
+                .selected_reflection_probe
+                .filter(|i| *i < world.reflection_probe_nodes.len())
+            {
+                Some(GizmoNode::ReflectionProbe(i))
             } else {
                 session
                     .selected_camera
@@ -569,6 +575,7 @@ impl EditorUi {
             crate::icons::light_gizmos_ui(ctx, world, session);
             crate::icons::joint_gizmos_ui(ctx, world, session);
             crate::icons::emitter_gizmos_ui(ctx, world, session);
+            crate::icons::probe_gizmos_ui(ctx, world, session);
             // Скелет выделенного скин-объекта (54a): кости/суставы, тогл —
             // лента «Вид» → «Оверлеи» («кости»).
             crate::icons::skeleton_gizmos_ui(ctx, world, session);

@@ -6,7 +6,7 @@
 //!
 //! Режимы (GRAPHON_RP_MODE):
 //!   off   — пробы выключены (дефолт мира);
-//!   empty — включены, список пуст (паритет с off обязан быть бит-в-бит:
+//!   empty — включены, нод проб нет (паритет с off обязан быть бит-в-бит:
 //!           слот захвата −1, параметры нулевые — gi_apply добавляет
 //!           вектор-ноль, фолбэк домножает небо на 1.0);
 //!   on    — включены, проба GRAPHON_PROBE=x,y,z,radius,blend,intensity
@@ -138,18 +138,35 @@ fn main() {
     world.set_free_camera(glam::Vec3::from(EYE), glam::Vec3::from(LOOK));
     world.ssr_enabled = true;
     world.env_spec_enabled = true;
+    // Пробы — ноды иерархии (план «отражения объектами сцены»): сцена
+    // могла принести свои (и мигрированные легаси) — смок управляет
+    // списком сам.
+    world.reflection_probe_nodes.clear();
+    let mut push_probe = |world: &mut World, x: f32, y: f32, z: f32, r: f32, b: f32, i: f32| {
+        let local = glam::Mat4::from_translation(glam::vec3(x, y, z));
+        world
+            .reflection_probe_nodes
+            .push(graphon_app::world::ReflectionProbeNode {
+                id: 9_000_000 + world.reflection_probe_nodes.len() as u64,
+                name: "Проба смока".into(),
+                local,
+                transform: local,
+                radius: r,
+                blend_distance: b,
+                intensity: i,
+                ..Default::default()
+            });
+        world.recompute_hierarchy();
+    };
     match mode.as_str() {
         "off" => {
             world.reflection_probes_enabled = false;
-            world.reflection_probes.clear();
         }
         "empty" => {
             world.reflection_probes_enabled = true;
-            world.reflection_probes.clear();
         }
         _ => {
             world.reflection_probes_enabled = true;
-            world.reflection_probes.clear();
             let mut parsed = false;
             if let Ok(v) = std::env::var("GRAPHON_PROBE") {
                 for spec in v.split(';') {
@@ -158,27 +175,21 @@ fn main() {
                         .filter_map(|s| s.trim().parse::<f32>().ok())
                         .collect();
                     if nums.len() >= 3 {
-                        world.reflection_probes.push(
-                            graphon_render::snapshot::ReflectionProbeSnapshot {
-                                position: glam::vec3(nums[0], nums[1], nums[2]),
-                                radius: nums.get(3).copied().unwrap_or(25.0),
-                                blend_distance: nums.get(4).copied().unwrap_or(2.0),
-                                intensity: nums.get(5).copied().unwrap_or(1.0),
-                            },
+                        push_probe(
+                            &mut world,
+                            nums[0],
+                            nums[1],
+                            nums[2],
+                            nums.get(3).copied().unwrap_or(25.0),
+                            nums.get(4).copied().unwrap_or(2.0),
+                            nums.get(5).copied().unwrap_or(1.0),
                         );
                         parsed = true;
                     }
                 }
             }
             if !parsed {
-                world
-                    .reflection_probes
-                    .push(graphon_render::snapshot::ReflectionProbeSnapshot {
-                        position: glam::vec3(0.0, 1.5, 2.0),
-                        radius: 25.0,
-                        blend_distance: 2.0,
-                        intensity: 1.0,
-                    });
+                push_probe(&mut world, 0.0, 1.5, 2.0, 25.0, 2.0, 1.0);
             }
         }
     }

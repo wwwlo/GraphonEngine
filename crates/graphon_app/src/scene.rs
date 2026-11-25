@@ -165,35 +165,46 @@ pub(crate) mod tests {
         assert!(plain_back.custom_params.surface.is_empty());
     }
 
-    /// Reflection-пробы (Этап 4 плана «аналог HDRP»): список пишется в
-    /// settings, round-trip бит-в-бит; дефолтные поля (radius/blend/
-    /// intensity) ключей не создают; пустой список не пишется — старые
-    /// .ges без секции грузятся без проб.
+    /// Reflection-пробы — ноды иерархии (план «отражения объектами
+    /// сцены»): kind: reflection_probe, round-trip бит-в-бит; дефолтные
+    /// поля (radius/blend/intensity) ключей не создают; пустой список
+    /// нод не пишется — сцены без проб остаются без новых ключей.
     #[test]
     fn reflection_probes_round_trip_and_skip() {
         let mut scene = scene_with_camera();
         scene.reflection_probes = vec![
-            crate::scene::SceneReflectionProbe {
+            crate::scene::SceneReflectionProbeNode {
+                id: 910,
+                name: "Проба большая".into(),
+                tags: Vec::new(),
+                parent: None,
                 pos: [1.0, 2.0, 3.0],
+                rot_x: 0.0,
+                rot_y: 0.0,
+                rot_z: 0.0,
                 radius: 25.0,
                 blend_distance: 4.0,
                 intensity: 1.5,
             },
             // Полностью дефолтная кроме позиции — компактная запись.
-            crate::scene::SceneReflectionProbe {
+            crate::scene::SceneReflectionProbeNode {
+                id: 911,
+                name: "Проба".into(),
+                tags: Vec::new(),
+                parent: None,
                 pos: [-2.0, 1.0, 0.0],
-                ..crate::scene::SceneReflectionProbe {
-                    pos: [0.0; 3],
-                    radius: crate::scene::default_reflection_probe_radius(),
-                    blend_distance: crate::scene::default_reflection_probe_blend(),
-                    intensity: 1.0,
-                }
+                rot_x: 0.0,
+                rot_y: 0.0,
+                rot_z: 0.0,
+                radius: crate::scene::default_reflection_probe_radius(),
+                blend_distance: crate::scene::default_reflection_probe_blend(),
+                intensity: 1.0,
             },
         ];
         let text = scene.to_ges_string(None).unwrap();
         assert!(
-            text.contains("reflection_probes:"),
-            "секция записана: {text}"
+            text.contains("kind: reflection_probe"),
+            "нода записана: {text}"
         );
         assert!(text.contains("radius: 25"), "не-дефолт записан: {text}");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
@@ -204,18 +215,44 @@ pub(crate) mod tests {
             "писатель детерминирован"
         );
 
-        // Пустой список — секции нет; старый файл читается пустым.
+        // Пустой список — ключей нет; старый файл читается пустым.
         let plain = scene_with_camera().to_ges_string(None).unwrap();
         assert!(
-            !plain.contains("reflection_probes:"),
+            !plain.contains("reflection_probe"),
             "пустой список не пишется"
         );
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.reflection_probes.is_empty());
-        // Явная пустая секция из будущей версии — тоже пусто.
-        let legacy = plain.replace("settings:", "settings:\n  reflection_probes: []");
-        let legacy_back = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
-        assert!(legacy_back.reflection_probes.is_empty());
+    }
+
+    /// Легаси-миграция (план «отражения объектами сцены»): список
+    /// settings.reflection_probes старого .ges становится корневыми
+    /// нодами kind: reflection_probe; при записи ключ settings не
+    /// возвращается.
+    #[test]
+    fn reflection_probes_legacy_list_migrates_to_nodes() {
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        let legacy = plain.replace(
+            "settings:",
+            "settings:\n  reflection_probes:\n    - pos: [5.0, 1.0, -2.0]\n      radius: 12.0",
+        );
+        assert_ne!(plain, legacy, "инъекция легаси-ключа сработала");
+        let back = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.reflection_probes.len(), 1, "запись стала нодой");
+        let probe = &back.reflection_probes[0];
+        assert_eq!(probe.pos, [5.0, 1.0, -2.0]);
+        assert_eq!(probe.radius, 12.0);
+        assert_eq!(probe.blend_distance, 1.0, "дефолт кромки");
+        assert_eq!(probe.intensity, 1.0, "дефолт интенсивности");
+        let rewritten = back.to_ges_string(None).unwrap();
+        assert!(
+            rewritten.contains("kind: reflection_probe"),
+            "нода записана: {rewritten}"
+        );
+        assert!(
+            !rewritten.contains("reflection_probes:"),
+            "легаси-ключ settings не возвращается: {rewritten}"
+        );
     }
 
     /// Аудио-микшер: шина эмиттера пишется в .GES полем `bus`, round-trip

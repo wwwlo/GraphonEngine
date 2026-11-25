@@ -789,6 +789,22 @@ fn tab_create(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession)
         {
             session.add_fog_volume(world, at);
         }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Ssr,
+            "проба",
+            &tip_for(
+                editable,
+                "Проба отражений (Reflection Probe, как в Unity) под прицелом",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.add_reflection_probe(world, at);
+        }
     });
     rib_group(ui, "Звук и префаб", |ui| {
         let r = rib_item(
@@ -1040,6 +1056,9 @@ fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     crate::world::EntitySlot::Decal(i) => world.set_parent_decal(i, None),
                     crate::world::EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, None),
                     crate::world::EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, None),
+                    crate::world::EntitySlot::ReflectionProbe(i) => {
+                        world.set_parent_reflection_probe(i, None)
+                    }
                 };
                 if let Err(e) = &res {
                     log::warn!("{e}");

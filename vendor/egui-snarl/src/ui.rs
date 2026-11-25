@@ -1328,12 +1328,24 @@ where
                     snarl_state.set_new_wires_menu(new_wires);
                 });
             }
-        } else if viewer.has_graph_menu(interact_pos, snarl) {
-            snarl_resp.context_menu(|ui| {
-                let menu_pos = from_global * ui.cursor().min;
+        } else {
+            // GE: has_graph_menu зависит от позиции курсора (над нодой —
+            // false), поэтому гейтить им рендер УЖЕ открытого меню нельзя:
+            // один кадр с курсором над нодой под попапом — и Popup::show не
+            // вызван, меню визуально «пропадает», а клик уходит в холст/ноду
+            // (и не закрывает попап: was_open_last_frame по ответу Area).
+            // Разрешение спрашиваем только на открытие; открытое — рисуем
+            // всегда. Открытие меню ноды само вытесняет этот попап из
+            // памяти (один попап на viewport), двойного меню не будет.
+            let menu_open =
+                egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&snarl_resp));
+            if menu_open || viewer.has_graph_menu(interact_pos, snarl) {
+                snarl_resp.context_menu(|ui| {
+                    let menu_pos = from_global * ui.cursor().min;
 
-                viewer.show_graph_menu(menu_pos, ui, snarl);
-            });
+                    viewer.show_graph_menu(menu_pos, ui, snarl);
+                });
+            }
         }
     }
 

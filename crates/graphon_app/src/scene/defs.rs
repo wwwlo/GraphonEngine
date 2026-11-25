@@ -119,9 +119,11 @@ pub struct SceneData {
     /// своя сетка, параметры бейка и запечённый .gepv. Пусто — запечённого
     /// GI нет.
     pub probe_volumes: Vec<SceneProbeVolumeEntry>,
-    /// Reflection-пробы отражений (план «аналог HDRP», Этап 4): список
-    /// в settings (не ноды иерархии). Пусто — проб нет.
-    pub reflection_probes: Vec<SceneReflectionProbe>,
+    /// Reflection-пробы отражений (Unity-style, план «отражения объектами
+    /// сцены»): ноды иерархии kind: reflection_probe. Пусто — проб нет.
+    /// Легаси-список settings.reflection_probes читается при загрузке
+    /// и мигрируется сюда (convert.rs), обратно не пишется.
+    pub reflection_probes: Vec<SceneReflectionProbeNode>,
     /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
     pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
@@ -1074,11 +1076,11 @@ pub struct GesFogVolumeLegacy {
     pub density: f32,
 }
 
-/// Reflection-проба (план «аналог HDRP», Этап 4): точка захвата кубмапы
-/// + сфера влияния. Список живёт в settings (как APV probe_volumes) —
-/// не нода иерархии: позиция правится секцией «Пробы отражений» узла
-/// «Мир». Аддитивное расширение формата: старые .ges читаются с пустым
-/// списком.
+/// Легаси-формат reflection-проб в `settings.reflection_probes` (план
+/// «аналог HDRP», Этап 4 — до переезда в ноды иерархии
+/// kind: reflection_probe): читается при загрузке и конвертируется в
+/// корневые ноды; при записи не пишется. Формат полей не менять — это
+/// контракт со старыми .ges.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct SceneReflectionProbe {
     pub pos: [f32; 3],
@@ -1133,6 +1135,32 @@ impl SceneReflectionProbe {
             intensity: s.intensity,
         }
     }
+}
+
+/// Reflection-проба сцены (Unity-style): нода-лист иерархии; центр сферы
+/// влияния = pos, радиус — поле (масштаб трансформа не используется).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneReflectionProbeNode {
+    pub id: u64,
+    pub name: String,
+
+    /// Теги геймплея (как у SceneObject).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень (лист
+    /// иерархии, родителем проба быть не может).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    pub pos: [f32; 3],
+    pub rot_x: f32,
+    pub rot_y: f32,
+    pub rot_z: f32,
+    /// Радиус сферы влияния (м).
+    pub radius: f32,
+    /// Ширина кромки бленда у границы сферы, м (0 — жёсткая граница).
+    pub blend_distance: f32,
+    /// Множитель радианса пробы (яркость отражения; 1.0 — нейтраль).
+    pub intensity: f32,
 }
 
 /// Объём световых проб (запечённый GI): мировой бокс + разрешение
@@ -1263,6 +1291,10 @@ pub struct GesNode {
     /// transform.pos ноды, радиус — поле раздела).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fog_volume: Option<GesFogVolume>,
+    /// Reflection-проба: сфера влияния (центр — transform.pos ноды,
+    /// радиус/кромка/интенсивность — поля раздела).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflection_probe: Option<GesReflectionProbe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
     /// Ragdoll (В2-15): у скин-ноды в Play по скелету строятся капсульные
@@ -1341,6 +1373,7 @@ impl GesNode {
             camera: None,
             post_volume: None,
             fog_volume: None,
+            reflection_probe: None,
             physics: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
@@ -1425,6 +1458,44 @@ pub enum GesKind {
     /// расширение (центр — transform.pos ноды).
     #[serde(rename = "fog_volume")]
     FogVolume,
+    /// Reflection-проба (Unity-style Reflection Probe): сфера влияния,
+    /// realtime-захват кубмапы. Аддитивное расширение (центр —
+    /// transform.pos ноды).
+    #[serde(rename = "reflection_probe")]
+    ReflectionProbe,
+}
+
+/// Reflection-проба в файле: радиус/кромка/интенсивность сферы влияния;
+/// центр — transform.pos ноды. Дефолты не пишутся (канонический дамп
+/// стабилен).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesReflectionProbe {
+    /// Радиус сферы влияния (м). Не пишется дефолт 10.
+    #[serde(
+        default = "default_reflection_probe_radius",
+        skip_serializing_if = "is_default_reflection_probe_radius"
+    )]
+    pub radius: f32,
+    /// Ширина кромки бленда у границы сферы, м (0 — жёсткая граница).
+    /// Не пишется дефолт 1.
+    #[serde(
+        default = "default_reflection_probe_blend",
+        skip_serializing_if = "is_default_reflection_probe_blend"
+    )]
+    pub blend_distance: f32,
+    /// Множитель радианса пробы (0 — проба выключена). 1.0 не пишется.
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub intensity: f32,
+}
+
+impl Default for GesReflectionProbe {
+    fn default() -> Self {
+        Self {
+            radius: default_reflection_probe_radius(),
+            blend_distance: default_reflection_probe_blend(),
+            intensity: default_one_f32(),
+        }
+    }
 }
 
 /// Туманный объём в файле: радиус/цвет/плотность сферы; центр — transform.pos

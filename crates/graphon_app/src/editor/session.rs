@@ -563,6 +563,9 @@ pub struct EditorSession {
     /// Якорь выделения: туманный объём (нода kind: fog_volume, как
     /// пост-вольюм — лист иерархии).
     pub selected_fog_volume: Option<usize>,
+    /// Якорь выделения: reflection-проба (нода kind: reflection_probe,
+    /// лист иерархии).
+    pub selected_reflection_probe: Option<usize>,
     /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
     /// «Правка карты» (ассет через черновик).
     pub input_edit_mode: bool,
@@ -605,6 +608,7 @@ pub(crate) enum CopiedEntity {
     Camera(crate::scene::SceneCameraNode),
     PostVolume(crate::scene::ScenePostVolume),
     FogVolume(crate::scene::SceneFogVolume),
+    ReflectionProbe(crate::scene::SceneReflectionProbeNode),
 }
 
 impl EditorSession {
@@ -674,6 +678,12 @@ impl EditorSession {
         {
             self.selected_fog_volume = None;
         }
+        if self
+            .selected_reflection_probe
+            .is_some_and(|i| i >= world.reflection_probe_nodes.len())
+        {
+            self.selected_reflection_probe = None;
+        }
     }
 
     /// Выделен ли слот любым из полей якоря (подсветка значка).
@@ -688,6 +698,7 @@ impl EditorSession {
             EntitySlot::Decal(i) => self.selected_decal == Some(i),
             EntitySlot::PostVolume(i) => self.selected_post_volume == Some(i),
             EntitySlot::FogVolume(i) => self.selected_fog_volume == Some(i),
+            EntitySlot::ReflectionProbe(i) => self.selected_reflection_probe == Some(i),
         }
     }
 
@@ -730,6 +741,7 @@ impl EditorSession {
             EntitySlot::Decal(i) => self.selected_decal = Some(i),
             EntitySlot::PostVolume(i) => self.selected_post_volume = Some(i),
             EntitySlot::FogVolume(i) => self.selected_fog_volume = Some(i),
+            EntitySlot::ReflectionProbe(i) => self.selected_reflection_probe = Some(i),
         }
     }
 
@@ -744,6 +756,7 @@ impl EditorSession {
         self.selected_decal = None;
         self.selected_post_volume = None;
         self.selected_fog_volume = None;
+        self.selected_reflection_probe = None;
         self.selected_world = false;
     }
 
@@ -844,6 +857,11 @@ impl EditorSession {
                     .filter(|i| *i < world.fog_volume_nodes.len())
                     .map(EntitySlot::FogVolume)
             })
+            .or_else(|| {
+                self.selected_reflection_probe
+                    .filter(|i| *i < world.reflection_probe_nodes.len())
+                    .map(EntitySlot::ReflectionProbe)
+            })
     }
 
     /// Значок под точкой клика (физ. px): верхний — последний нарисованный,
@@ -910,6 +928,13 @@ impl EditorSession {
                     .position(|v| v.id == id)
                     .map(EntitySlot::FogVolume)
             })
+            .or_else(|| {
+                world
+                    .reflection_probe_nodes
+                    .iter()
+                    .position(|v| v.id == id)
+                    .map(EntitySlot::ReflectionProbe)
+            })
     }
 
     /// Замкнута ли сущность по слоту (замок «Иерархии»).
@@ -967,6 +992,13 @@ impl EditorSession {
         {
             let id = world.fog_volume_nodes[i].id;
             add(&mut out, &mut seen, EntitySlot::FogVolume(i), id);
+        }
+        if let Some(i) = self
+            .selected_reflection_probe
+            .filter(|i| *i < world.reflection_probe_nodes.len())
+        {
+            let id = world.reflection_probe_nodes[i].id;
+            add(&mut out, &mut seen, EntitySlot::ReflectionProbe(i), id);
         }
         // Листья (39): свет/эмиттер/частицы/декаль в общих операциях
         // (удаление/дубль мультиселектом).
@@ -1292,6 +1324,7 @@ impl EditorSession {
             EntitySlot::Decal(i) => world.set_parent_decal(i, Some(target_id)),
             EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, Some(target_id)),
             EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, Some(target_id)),
+            EntitySlot::ReflectionProbe(i) => world.set_parent_reflection_probe(i, Some(target_id)),
         };
         match res {
             Ok(()) => {

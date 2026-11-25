@@ -405,6 +405,10 @@ impl World {
             EntitySlot::Decal(i) => self.decals.get(i).map(|d| point(d.snapshot.model)),
             EntitySlot::PostVolume(i) => self.post_volumes.get(i).map(|n| point(n.transform)),
             EntitySlot::FogVolume(i) => self.fog_volume_nodes.get(i).map(|n| point(n.transform)),
+            EntitySlot::ReflectionProbe(i) => self
+                .reflection_probe_nodes
+                .get(i)
+                .map(|n| (n.transform.w_axis.truncate(), n.radius)),
         }
     }
 

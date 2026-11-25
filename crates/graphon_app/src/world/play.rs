@@ -2792,6 +2792,7 @@ impl World {
             post_volumes: self.post_volumes.clone(),
             animators: self.animators.clone(),
             fog_volume_nodes: self.fog_volume_nodes.clone(),
+            reflection_probe_nodes: self.reflection_probe_nodes.clone(),
             time_s: self.time_s,
             ui_doc: self.ui_doc.clone(),
             ui_lang: self.ui_lang.clone(),
@@ -2814,6 +2815,7 @@ impl World {
         self.post_volumes = s.post_volumes;
         self.animators = s.animators;
         self.fog_volume_nodes = s.fog_volume_nodes;
+        self.reflection_probe_nodes = s.reflection_probe_nodes;
         self.time_s = s.time_s;
         // UI-состояние возвращается вместе с контентом: подмены в Play
         // («Играть из стартовой», «Загрузить сцену») меняли ui_doc/ui_src

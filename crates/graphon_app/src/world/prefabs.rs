@@ -843,6 +843,9 @@ impl World {
             // Пост-вольюмы — как камеры: спавном не поднимаются.
             EntityValue::PostVolume(_) => Vec::new(),
             EntityValue::FogVolume(_) => Vec::new(),
+            // Reflection-пробы — как туманные объёмы: в шаблонах не
+            // патчатся.
+            EntityValue::ReflectionProbe(_) => Vec::new(),
         }
     }
 
