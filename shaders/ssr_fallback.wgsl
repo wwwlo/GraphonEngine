@@ -139,7 +139,8 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     let g1 = textureLoad(g_normal_rough, vec2i(pix), 0);
     let g0 = textureLoad(g_albedo_ao, vec2i(pix), 0);
     let g2 = textureLoad(g_metal, vec2i(pix), 0);
-    let n = g1_normal(g1);
+    // BVH, NEE и environment работают в мире — нормаль тоже переводим из view.
+    let n = g1_normal_world(g1);
     let rough = g1_rough(g0, g1);
     let metal = g2.r;
     // F0 металла окрашивается альбедо — паритет с shading.wgsl.

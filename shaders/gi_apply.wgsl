@@ -296,6 +296,7 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let f0 = mix(vec3f(0.04), albedo, g2.r);
     let world = world_pos(in.uv, depth);
     let view_dir = normalize(frame.camera_pos.xyz - world);
-    let probe = probe_reflection(in.uv, world, n_c, view_dir, rough, f0, ao);
+    let n_world = g1_normal_world(g1);
+    let probe = probe_reflection(in.uv, world, n_world, view_dir, rough, f0, ao);
     return vec4f(color + indirect + probe, 1.0);
 }

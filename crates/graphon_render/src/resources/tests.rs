@@ -480,6 +480,32 @@ fn alpha_hash_mask_bit_plumbed() {
     }
 }
 
+/// SSR-промахи трассируются и шейдятся в world-space: и BVH-fallback, и
+/// reflection probes обязаны получать мировую нормаль. View-space нормаль из
+/// GBuffer без inv_view поворачивала отражённый луч вместе с камерой — при
+/// pitch отражения смещались и растягивались. GI-фильтр при этом остаётся во
+/// view-space: он сравнивает нормали соседних тапов того же GBuffer.
+#[test]
+fn ssr_miss_reflections_use_world_normals() {
+    let fallback = include_str!("../../../../shaders/ssr_fallback.wgsl");
+    assert!(
+        fallback.contains("let n = g1_normal_world(g1);"),
+        "ssr_fallback: world-space BVH/env/Fresnel требуют g1_normal_world"
+    );
+
+    let gi_apply = include_str!("../../../../shaders/gi_apply.wgsl");
+    assert!(
+        gi_apply.contains("let n_world = g1_normal_world(g1);")
+            && gi_apply
+                .contains("probe_reflection(in.uv, world, n_world, view_dir, rough, f0, ao)",),
+        "gi_apply: probe_reflection обязан получать мировую нормаль"
+    );
+    assert!(
+        gi_apply.contains("gi_filter(in.uv, depth, n_c, ao, rough)"),
+        "gi_filter обязан сохранить view-space нормаль для сравнения тапов"
+    );
+}
+
 /// Код reflection-пробы объекта в mask (биты 25..29, этап Г плана
 /// «отражения объектами сцены»): константы в common.wgsl, запись в обоих
 /// писателях маски (gbuffer + masked-заливка forward), чтение в gi_apply
