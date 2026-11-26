@@ -23,6 +23,15 @@ use graphon_render::DebugView;
 use crate::asset_ids::AssetRegistry;
 use crate::scene::{new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH};
 
+pub(crate) const PLAY_FIXED_DT: f32 = 1.0 / 60.0;
+
+#[derive(Default)]
+pub(crate) struct PlayRenderCache {
+    serial: u64,
+    previous: HashMap<u64, Mat4>,
+    current: HashMap<u64, Mat4>,
+}
+
 mod anim;
 mod assets;
 mod camera;
@@ -608,10 +617,8 @@ pub struct PhysicsJoint {
 }
 
 /// Камера мира (этап 21a): игровая камера сцены — поза, проекция и
-/// поведение Play. С этапа 35a — лист иерархии как у Unity/Unigine:
-/// parent — объект/пустышка (камера едет вместе с хозяином), ребёнком
-/// камеры никто быть не может. Не рендерится; в файл пишется нодой
-/// kind: camera (scene::SceneCameraNode).
+/// поведение Play. Участвует в общей parent-child иерархии v2.
+/// В файл пишется нодой kind: camera (scene::SceneCameraNode).
 #[derive(Clone, PartialEq, Debug)]
 pub struct CameraNode {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
@@ -620,8 +627,8 @@ pub struct CameraNode {
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
     pub tags: Vec<String>,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень. Камера — лист:
-    /// родителем сама быть не может (reparent-валидация).
+    /// Родитель по id — любой поддерживаемый тип; None — корень.
+    /// Циклы исключены reparent-валидацией.
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой):
     /// взгляд вдоль −Z (look_at-конвенция).
@@ -1362,6 +1369,9 @@ pub struct World {
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
+    /// Горизонтальная/вертикальная скорость последнего kinematic-носителя,
+    /// сохранённая на время полёта после схода или прыжка.
+    bg_air_carrier_velocity: std::collections::HashMap<u64, Vec3>,
     /// Игровое время Play (сек; для нод Time и Delay). Пауза не тикает.
     play_time_s: f32,
     /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
@@ -1405,8 +1415,16 @@ pub struct World {
     pub(crate) skeleton_warned: std::collections::HashMap<usize, u64>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
+    /// Latch ввода до первого fixed-шага: грани нажатий не теряются.
+    play_fixed_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
     pub(crate) play_events: Vec<GameEvent>,
+    /// Граница старых Frame-событий до physics. Хвост после неё создан
+    /// fixed-графами и должен дойти до обычных Frame-графов следующего кадра.
+    play_frame_event_base: usize,
+    /// Копия событий для fixed-графов; независимая очередь исключает потерю
+    /// при очистке покадровой шины и повторную доставку.
+    play_fixed_events: Vec<crate::behavior_graph::BgEvent>,
     /// Теги, о которых предупредили при загрузке сцены (закрытый реестр):
     /// без набора warn-скан спамил бы лог на каждой перезагрузке сцены.
     pub(crate) tag_warned: std::collections::HashSet<String>,
@@ -1428,6 +1446,21 @@ pub struct World {
     pub(crate) play_fx: Vec<(u64, f32)>,
     /// Состояние игровой камеры (валидно при `playing`).
     pub play_cam: PlayCamera,
+    /// Render-мира, видимые camera-графам в LateUpdate. GetPosition цели
+    /// читает ту же интерполированную позу, которая уйдёт в кадр.
+    play_camera_render_models: HashMap<u64, Mat4>,
+    /// Frame + UI события, перенесённые в отложенный camera-проход.
+    play_camera_bg_events: Vec<crate::behavior_graph::BgEvent>,
+    /// Префикс следующего Frame-прохода, уже показанный камере в прошлом
+    /// кадре. Non-camera его получает, повторная camera-доставка исключена.
+    play_camera_skip_events: usize,
+    /// Previous-local матрицы fixed-сущностей. Снимаются на каждом шаге,
+    /// даже если граф не вызвал setter и `prev_transform` не изменился.
+    play_fixed_previous: HashMap<u64, Mat4>,
+    /// Серийник render-кадра и кэш интерполированных model-матриц: предыдущий
+    /// кадр нужен velocity/TAA, повторный extract того же кадра его не двигает.
+    play_render_serial: u64,
+    play_render_cache: std::cell::RefCell<PlayRenderCache>,
     /// Ручной взгляд в Play: после первой дельты мыши скриптовые камеры
     /// (CameraLookAt) отдают только ПОЗИЦИЮ (следование за целью) —
     /// направление остаётся за мышью до выхода из Play, иначе follow-
@@ -2182,13 +2215,17 @@ impl crate::behavior_graph::BgHost for World {
                 entity: ev.entity_of("entity"),
             }
         };
-        self.play_events.push(game);
+        self.queue_play_event(game);
     }
 
     // ─── Мир-операции яровых дефов (trait-путь) ──────────────────────────
 
     fn entity_position(&self, id: u64) -> Option<glam::Vec3> {
         self.bg_self_pos(id)
+    }
+
+    fn entity_parent(&self, id: u64) -> Option<u64> {
+        self.parent_of_id(id)
     }
 
     fn translate(&mut self, id: u64, delta: glam::Vec3) {
@@ -2211,6 +2248,21 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_camera_look_at(eye, at);
     }
 
+    fn camera_fov(&self, id: u64) -> Option<f32> {
+        self.cameras.iter().find(|c| c.id == id).map(|c| c.fov)
+    }
+
+    fn set_camera_fov(&mut self, id: u64, fov: f32) -> bool {
+        let Some(camera) = self.cameras.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        if !fov.is_finite() {
+            return false;
+        }
+        camera.fov = fov.clamp(1.0, 170.0);
+        true
+    }
+
     fn move_character(
         &mut self,
         id: u64,
@@ -2224,6 +2276,44 @@ impl crate::behavior_graph::BgHost for World {
             self.bg_grounded.insert(id, grounded);
         }
         g
+    }
+
+    fn move_character_ex(
+        &mut self,
+        id: u64,
+        delta: glam::Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: crate::behavior_graph::BgCharacterSettings,
+    ) -> Option<crate::behavior_graph::BgCharacterMove> {
+        let was_grounded = self.bg_grounded.get(&id).copied().unwrap_or(false);
+        let settings = graphon_physics::CharacterSettings {
+            max_slope_angle: settings.max_slope_angle,
+            max_step_height: settings.max_step_height,
+            stick_to_floor: settings.stick_to_floor,
+            stick_distance: settings.stick_distance,
+        };
+        let result = self.bg_move_character_ex(id, delta, radius, half_height, dt, &settings)?;
+        self.bg_grounded.insert(id, result.grounded);
+        Some(crate::behavior_graph::BgCharacterMove {
+            delta: result.delta,
+            grounded: result.grounded,
+            landed: !was_grounded && result.grounded,
+            hit_ceiling: result.hit_ceiling,
+            stepped: result.stepped,
+            ground_normal: result.ground_normal,
+        })
+    }
+
+    fn character_can_stand(
+        &self,
+        id: u64,
+        radius: f32,
+        current_half_height: f32,
+        standing_half_height: f32,
+    ) -> Option<bool> {
+        self.bg_character_can_stand(id, radius, current_half_height, standing_half_height)
     }
 
     fn character_grounded(&self, id: u64) -> Option<bool> {

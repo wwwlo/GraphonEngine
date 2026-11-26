@@ -164,7 +164,12 @@ impl PhysicsSystem {
     /// восстанавливает массу/инерцию из формы (density 1.0) с опциональным
     /// переопределением массы; dynamic → kinematic/static обнуляет
     /// массовые свойства и скорости. Тело будится (острова перестроятся).
-    pub fn set_motion_type(&mut self, id: BodyId, motion_type: MotionType, mass_override: Option<f32>) -> bool {
+    pub fn set_motion_type(
+        &mut self,
+        id: BodyId,
+        motion_type: MotionType,
+        mass_override: Option<f32>,
+    ) -> bool {
         let Some(b) = self.body_mut(id) else {
             return false;
         };
@@ -184,9 +189,21 @@ impl PhysicsSystem {
                 };
                 b.inverse_mass = 1.0 / mass.max(1e-3);
                 b.local_inverse_inertia = Vec3::new(
-                    if inertia.x > 1e-6 { 1.0 / inertia.x } else { 0.0 },
-                    if inertia.y > 1e-6 { 1.0 / inertia.y } else { 0.0 },
-                    if inertia.z > 1e-6 { 1.0 / inertia.z } else { 0.0 },
+                    if inertia.x > 1e-6 {
+                        1.0 / inertia.x
+                    } else {
+                        0.0
+                    },
+                    if inertia.y > 1e-6 {
+                        1.0 / inertia.y
+                    } else {
+                        0.0
+                    },
+                    if inertia.z > 1e-6 {
+                        1.0 / inertia.z
+                    } else {
+                        0.0
+                    },
                 );
             }
             MotionType::Static | MotionType::Kinematic => {
@@ -493,6 +510,7 @@ impl PhysicsSystem {
             self.cache.clear();
             for b in self.bodies.iter_mut().filter(|b| b.alive) {
                 b.frame_delta = Vec3::ZERO;
+                b.frame_rotation_delta = Quat::IDENTITY;
             }
             #[cfg(test)]
             {
@@ -502,13 +520,13 @@ impl PhysicsSystem {
             return &self.events;
         }
 
-        // Снимок поз для frame_delta (в конце шага).
+        // Снимок поз для frame_delta/frame_rotation_delta (в конце шага).
         let t0 = stats.as_ref().map(|_| std::time::Instant::now());
-        let snapshot: Vec<(u32, Vec3)> = self
+        let snapshot: Vec<(u32, Vec3, Quat)> = self
             .bodies
             .iter()
             .filter(|b| b.alive)
-            .map(|b| (b.index, b.position))
+            .map(|b| (b.index, b.position, b.rotation))
             .collect();
 
         // 1b. Отложенные kinematic-позы применяем ПОСЛЕ снимка:
@@ -1039,10 +1057,11 @@ impl PhysicsSystem {
                 .map(|p| p.acc_n)
                 .sum();
         }
-        for (i, old_pos) in snapshot {
+        for (i, old_pos, old_rot) in snapshot {
             let body = &mut self.bodies[i as usize];
             if body.alive {
                 body.frame_delta = body.position - old_pos;
+                body.frame_rotation_delta = (body.rotation * old_rot.inverse()).normalize();
             }
         }
         // Кэш warm starting с контактной персистентностью (В2-13): точки
@@ -2089,6 +2108,11 @@ impl PhysicsSystem {
     /// Прирост позы тела за последний шаг (перенос платформами).
     pub fn body_frame_delta(&self, id: BodyId) -> Option<Vec3> {
         self.body(id).map(|b| b.frame_delta)
+    }
+
+    /// Прирост вращения тела за последний шаг (new * old⁻¹).
+    pub fn body_frame_rotation_delta(&self, id: BodyId) -> Option<Quat> {
+        self.body(id).map(|b| b.frame_rotation_delta)
     }
 
     /// Отладка тестов: manifold'ы последнего шага.

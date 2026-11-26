@@ -4,9 +4,9 @@
 
 use crate::compile::{BgError, BgPlan};
 use crate::cx::{eval_out, ExecCx};
-use crate::host::{BgEvent, BgFrame, EV_DAMAGE, EV_DEATH};
+use crate::host::{BgCharacterMove, BgEvent, BgFrame, EV_DAMAGE, EV_DEATH};
 use crate::model::*;
-use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
+use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSchedule};
 use crate::runtime::{tick, BgRayHit, BgRuntime, BG_STEP_LIMIT};
 use crate::testutil::compile_core;
 use crate::testutil::{e, n, out_of, plan_of, tick_fake, FakeHost, FakeInput, IDLE};
@@ -566,11 +566,7 @@ fn trace_writes_journal_and_pins() {
 use crate::runtime::{BgBreakpoint, BgDebugger, BgResumeMode, BgWatchEntry};
 
 /// Фрейм с определениями отладчика (точки остановки/watch).
-fn frame_dbg<'a>(
-    play_time: f32,
-    input: &'a FakeInput,
-    dbg: &'a BgDebugger,
-) -> BgFrame<'a> {
+fn frame_dbg<'a>(play_time: f32, input: &'a FakeInput, dbg: &'a BgDebugger) -> BgFrame<'a> {
     BgFrame {
         dt: 1.0 / 60.0,
         play_time,
@@ -601,13 +597,7 @@ fn breakpoint_halts_before_node_and_resume_continues() {
         }],
         watches: vec![],
     };
-    tick(
-        &mut host,
-        7,
-        &plan,
-        &mut rt,
-        &frame_dbg(0.0, &input, &dbg),
-    );
+    tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert!(rt.suspend.is_some(), "точка остановки не сработала");
     assert_eq!(rt.get_var(&plan, "x"), 0.0, "остановка ДО исполнения");
     // Продолжение: тик исполняет сохранённое продолжение (активация on-start
@@ -644,13 +634,7 @@ fn conditional_breakpoint_waits_for_value() {
         }],
         watches: vec![],
     };
-    tick(
-        &mut host,
-        7,
-        &plan,
-        &mut rt,
-        &frame_dbg(0.0, &input, &dbg),
-    );
+    tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert!(rt.suspend.is_some(), "условная точка (x==0) не сработала");
     // Меняем условие на невыполнимое (x==5) — продолжение не должно
     // остановиться снова на этом тике (suspend снят, обычный проход).
@@ -695,13 +679,7 @@ fn step_over_disables_breakpoint_for_one_tick() {
         watches: vec![],
     };
     // Тик 1: точка ловит set-var до исполнения — halt.
-    tick(
-        &mut host,
-        7,
-        &plan,
-        &mut rt,
-        &frame_dbg(0.0, &input, &dbg),
-    );
+    tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert!(rt.suspend.is_some());
     // «Перешагнуть»: продолжение исполняется одним тиком, точка
     // подавляется на следующем обычном проходе.
@@ -755,13 +733,7 @@ fn watch_def_passes_through_frame() {
         }],
     };
     // Без точек остановки — обычный проход, watch не мешает.
-    tick(
-        &mut host,
-        7,
-        &plan,
-        &mut rt,
-        &frame_dbg(0.0, &input, &dbg),
-    );
+    tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert_eq!(rt.get_var(&plan, "x"), 3.0);
     assert!(rt.suspend.is_none());
 }
@@ -827,13 +799,7 @@ fn breakpoint_on_rungraph_saves_call_sub_resume() {
         }],
         watches: vec![],
     };
-    tick(
-        &mut host,
-        7,
-        &plan,
-        &mut rt,
-        &frame_dbg(0.0, &input, &dbg),
-    );
+    tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert!(rt.suspend.is_some(), "точка на RunGraph не сработала");
     // Продолжение: вызываем подграф — его set-var исполнится, payload
     // сохранится.
@@ -847,7 +813,11 @@ fn breakpoint_on_rungraph_saves_call_sub_resume() {
     assert!(rt.suspend.is_none());
     // Выход run-graph читает переменные payload-подрантайма.
     let v = out_of(&plan, &mut rt, &host, 2, 2);
-    assert_eq!(v, BgValue::F32(42.0), "подграф исполнился после продолжения");
+    assert_eq!(
+        v,
+        BgValue::F32(42.0),
+        "подграф исполнился после продолжения"
+    );
 }
 
 #[test]
@@ -978,13 +948,247 @@ fn on_key_activates_by_input_edge() {
     assert_eq!(rt.get_var(&plan, "x"), 42.0);
 }
 
+#[test]
+fn clamp_vec3_length_preserves_short_and_limits_diagonal() {
+    let plan = plan_of(
+        vec![
+            n(
+                1,
+                "constant-vec3",
+                0.0,
+                0.0,
+                &[("value", BgParamValue::Vec3([0.25, 0.0, 0.0]))],
+            ),
+            n(2, "clamp-vec3-length", 200.0, 0.0, &[]),
+            n(
+                3,
+                "constant-vec3",
+                0.0,
+                200.0,
+                &[("value", BgParamValue::Vec3([1.0, 1.0, 0.0]))],
+            ),
+            n(4, "clamp-vec3-length", 200.0, 200.0, &[]),
+            n(
+                5,
+                "constant-vec3",
+                0.0,
+                400.0,
+                &[("value", BgParamValue::Vec3([0.0; 3]))],
+            ),
+            n(6, "clamp-vec3-length", 200.0, 400.0, &[]),
+        ],
+        vec![e(1, 0, 2, 0), e(3, 0, 4, 0), e(5, 0, 6, 0)],
+    );
+    let host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 0),
+        BgValue::Vec3([0.25, 0.0, 0.0])
+    );
+    let BgValue::Vec3(diagonal) = out_of(&plan, &mut rt, &host, 4, 0) else {
+        panic!("clamp-vec3-length вернул не vec3");
+    };
+    let length = glam::Vec3::from_array(diagonal).length();
+    assert!((length - 1.0).abs() < 1e-6, "длина диагонали: {length}");
+    assert_eq!(out_of(&plan, &mut rt, &host, 6, 0), BgValue::Vec3([0.0; 3]));
+}
+
+#[test]
+fn get_parent_reads_host_and_marks_root() {
+    let plan = plan_of(vec![n(1, "get-parent", 0.0, 0.0, &[])], vec![]);
+    let mut host = FakeHost::default();
+    host.parents.insert(7, 42);
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 0), BgValue::Entity(42));
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 1), BgValue::Bool(true));
+
+    host.parents.remove(&7);
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 0), BgValue::Entity(0));
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 1), BgValue::Bool(false));
+}
+
+#[test]
+fn move_character_ex_forwards_settings_and_exposes_result() {
+    let plan = plan_of(
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(2, "move-character", 200.0, 0.0, &[]),
+            n(
+                3,
+                "constant-scalar",
+                0.0,
+                200.0,
+                &[("value", BgParamValue::F32(35.0))],
+            ),
+            n(
+                4,
+                "constant-scalar",
+                0.0,
+                300.0,
+                &[("value", BgParamValue::F32(0.3))],
+            ),
+            n(
+                5,
+                "constant-bool",
+                0.0,
+                400.0,
+                &[("value", BgParamValue::Bool(true))],
+            ),
+            n(
+                6,
+                "constant-scalar",
+                0.0,
+                500.0,
+                &[("value", BgParamValue::F32(0.45))],
+            ),
+        ],
+        vec![
+            e(1, 0, 2, 0),
+            e(3, 0, 2, 4),
+            e(4, 0, 2, 5),
+            e(5, 0, 2, 6),
+            e(6, 0, 2, 7),
+        ],
+    );
+    let mut host = FakeHost::default();
+    host.character_move = Some(BgCharacterMove {
+        delta: glam::vec3(0.1, 0.2, 0.3),
+        grounded: true,
+        landed: true,
+        hit_ceiling: true,
+        stepped: true,
+        ground_normal: glam::Vec3::NEG_Y,
+    });
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    let settings = host.last_character_settings.expect("настройки дошли");
+    assert!((settings.max_slope_angle.to_degrees() - 35.0).abs() < 1e-4);
+    assert_eq!(settings.max_step_height, 0.3);
+    assert!(settings.stick_to_floor);
+    assert_eq!(settings.stick_distance, 0.45);
+    assert_eq!(out_of(&plan, &mut rt, &host, 2, 1), BgValue::Bool(true));
+    assert_eq!(out_of(&plan, &mut rt, &host, 2, 2), BgValue::Bool(true));
+    assert_eq!(out_of(&plan, &mut rt, &host, 2, 3), BgValue::Bool(true));
+    assert_eq!(out_of(&plan, &mut rt, &host, 2, 4), BgValue::Bool(true));
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 5),
+        BgValue::Vec3([0.0, -1.0, 0.0])
+    );
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 6),
+        BgValue::Vec3([0.1, 0.2, 0.3])
+    );
+}
+
+#[test]
+fn can_stand_uses_host_and_fails_open_without_physics() {
+    let plan = plan_of(vec![n(1, "can-stand", 0.0, 0.0, &[])], vec![]);
+    let mut host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 0), BgValue::Bool(true));
+    host.can_stand = Some(false);
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 0), BgValue::Bool(false));
+    host.can_stand = Some(true);
+    assert_eq!(out_of(&plan, &mut rt, &host, 1, 0), BgValue::Bool(true));
+}
+
+#[test]
+fn move_toward_vec3_limits_step_without_overshoot() {
+    let plan = plan_of(
+        vec![
+            n(
+                1,
+                "constant-vec3",
+                0.0,
+                0.0,
+                &[("value", BgParamValue::Vec3([0.0; 3]))],
+            ),
+            n(
+                2,
+                "constant-vec3",
+                0.0,
+                100.0,
+                &[("value", BgParamValue::Vec3([2.0, 0.0, 0.0]))],
+            ),
+            n(3, "move-toward-vec3", 200.0, 0.0, &[]),
+            n(
+                4,
+                "constant-scalar",
+                0.0,
+                200.0,
+                &[("value", BgParamValue::F32(0.5))],
+            ),
+            n(5, "vec3-length", 200.0, 100.0, &[]),
+        ],
+        vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(4, 0, 3, 2), e(2, 0, 5, 0)],
+    );
+    let host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 3, 0),
+        BgValue::Vec3([0.5, 0.0, 0.0])
+    );
+    assert_eq!(out_of(&plan, &mut rt, &host, 5, 0), BgValue::F32(2.0));
+    // Повторное приближение к уже достигнутой цели не проходит мимо.
+    let near = plan_of(
+        vec![
+            n(
+                1,
+                "constant-vec3",
+                0.0,
+                0.0,
+                &[("value", BgParamValue::Vec3([2.0, 0.0, 0.0]))],
+            ),
+            n(
+                2,
+                "constant-vec3",
+                0.0,
+                100.0,
+                &[("value", BgParamValue::Vec3([2.0, 0.0, 0.0]))],
+            ),
+            n(3, "move-toward-vec3", 200.0, 0.0, &[]),
+            n(
+                4,
+                "constant-scalar",
+                0.0,
+                200.0,
+                &[("value", BgParamValue::F32(0.5))],
+            ),
+        ],
+        vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(4, 0, 3, 2)],
+    );
+    let mut rt = BgRuntime::from_graph(&near.graph);
+    assert_eq!(
+        out_of(&near, &mut rt, &host, 3, 0),
+        BgValue::Vec3([2.0, 0.0, 0.0])
+    );
+}
+
+#[test]
+fn fixed_update_selects_schedule_and_rejects_mixed_updates() {
+    let fixed = plan_of(vec![n(1, "on-fixed-update", 0.0, 0.0, &[])], vec![]);
+    assert_eq!(fixed.schedule, BgSchedule::Fixed);
+    let frame = plan_of(vec![n(1, "on-update", 0.0, 0.0, &[])], vec![]);
+    assert_eq!(frame.schedule, BgSchedule::Frame);
+
+    let mut mixed = BehaviorGraph::new("смешанный");
+    mixed.nodes = vec![
+        n(1, "on-update", 0.0, 0.0, &[]),
+        n(2, "on-fixed-update", 200.0, 0.0, &[]),
+    ];
+    assert!(matches!(
+        compile_core(&mixed),
+        Err(BgError::MixedUpdateSchedule { node: 2 })
+    ));
+}
+
 // ─── Реестр ──────────────────────────────────────────────────────────────
 
 #[test]
 fn registry_exposes_categories() {
     let r = crate::nodes::core_registry();
     let math = r.by_category(BgNodeCategory::Math);
-    assert_eq!(math.len(), 18);
+    assert_eq!(math.len(), 21);
     assert!(math.iter().any(|d| d.kind_id() == "add"));
     // Все яровые виды доступны по kind_id.
     assert!(r.get("on-start").is_some());
@@ -1962,7 +2166,10 @@ fn load_scene_node_records_request() {
 #[test]
 fn quit_app_node_records_request() {
     let plan = plan_of(
-        vec![n(1, "on-start", 0.0, 0.0, &[]), n(2, "quit-app", 20.0, 0.0, &[])],
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(2, "quit-app", 20.0, 0.0, &[]),
+        ],
         vec![e(1, 0, 2, 0)],
     );
     let mut host = FakeHost::default();

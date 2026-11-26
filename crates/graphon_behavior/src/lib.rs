@@ -36,9 +36,10 @@ mod tests;
 pub use compile::{BgError, BgPlan};
 pub use cx::{EvalCx, ExecCx};
 pub use host::{
-    BgEvent, BgFrame, BgHost, BgInput, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE,
-    EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EV_UI_ANIM_EVENT,
-    EV_UI_CHANGE, EV_UI_CLICK, EV_UI_HOVER,
+    BgCharacterMove, BgCharacterSettings, BgEvent, BgFrame, BgHost, BgInput, EV_ANIM,
+    EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
+    EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK,
+    EV_UI_HOVER,
 };
 pub use model::{
     data_in, data_out, exec_port, BehaviorGraph, BgEdge, BgNode, BgParamDefault, BgParamOptions,
@@ -46,7 +47,9 @@ pub use model::{
     GraphSignature, BG_VERSION, EXEC_IN, EXEC_NEXT,
 };
 pub use nodes::core_registry;
-pub use registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSignatureResolver, NoSignatures};
+pub use registry::{
+    BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSchedule, BgSignatureResolver, NoSignatures,
+};
 pub use runtime::{
     format_bg_value, BgBreakpoint, BgDebugSnapshot, BgDebugger, BgFiredInfo, BgHalt,
     BgInstanceSnapshot, BgRayHit, BgResume, BgResumeMode, BgRuntime, BgStackFrame, BgSuspend,

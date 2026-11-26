@@ -19,9 +19,9 @@
   `nav.rs`, мост v1→v2 `migrate.rs`).
 - Типы портов: `exec / f32 / bool / vec3 / entity / str`. Строгая
   типизация (без сплатов), проверка — на компиляции и в коннектах панели.
-- Реестр: `core_registry()` = 102 яровых дефа (события/поток/переменные/
+- Реестр: `core_registry()` = 112 яровых дефов (события/поток/переменные/
   данные/математика, мир-операции и чтения поверх `BgHost`, звук 4,
-  анимация 21, связь графов) + домен app 9 (8 боевых + MoveTo) = 111;
+  анимация 21, связь графов) + домен app 27 = 139;
   состав фиксирует `combat_tests::registry_core_plus_domain_count`.
 - Файл `.geb` — YAML (`serde_yaml_ng`), канонический писатель (узлы по
   id, рёбра по назначению) — byte-stable диффы. v2: узел несёт карту
@@ -67,6 +67,25 @@
   подграфы тикаются. Активации: `on-start` (раз), возобновлённые `delay`,
   `on-update`, `on-key` (грань), `on-collision`, `on-event` (любое имя
   шины), анимационные/машинные события. Порядок — по id нод.
+- **`on-fixed-update`** переводит корневой граф на `BgSchedule::Fixed`:
+  исполнение идёт после каждого `phys.step(1/60)` с соответствующим
+  fixed timestamp. `on-update` и `on-fixed-update` в одном графе —
+  ошибка компиляции. Остальные графы остаются покадровыми; fade, UI binding,
+  save/load/scene requests и Destroy дренируются один раз за render frame.
+- Fixed-ввод использует latch: held-оси обновляются каждый render frame,
+  `pressed` и mouse delta накапливаются до первого fixed-шага и расходуются
+  один раз. При кадре без fixed-шага грань не теряется, при нескольких
+  подшагах не повторяется. Frame- и Fixed-события имеют независимые очереди
+  и доставляются каждому расписанию ровно один раз. Не-camera Frame-графы
+  идут до physics, camera Frame-графы — после него как LateUpdate. Созданные
+  fixed/physics события видны камере сразу, а объектным Frame-графам — один
+  раз на следующем render frame; UI-события доходят до обеих фаз.
+- **FPS-ноды:** `get-parent`, `can-stand`, `clamp-vec3-length`,
+  `vec3-length`, `move-toward-vec3`, `get/set-camera-fov`. `is-grounded`
+  принимает необязательного `who`. `move-character` сохраняет входы 0–3,
+  добавляет уклон/ступень/stick и выдаёт grounded/landed/ceiling/stepped,
+  нормаль и фактический сдвиг через payload ноды. Старые графы без новых
+  связей получают прежние defaults (шаг и stick выключены).
 - Результаты нод кадра — **payload ноды** (`rt.payloads`, «два Raycast/
   Weapon/RunGraph/OnEvent в одном графе не перекрываются»); состояние
   между кадрами — `rt.local` (`WeaponState`, путь MoveTo, `PersistentSub`).

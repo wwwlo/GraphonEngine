@@ -134,6 +134,38 @@ pub trait BgInput {
     }
 }
 
+/// Настройки капсульного движения в терминах behavior-ядра.
+#[derive(Clone, Copy, Debug)]
+pub struct BgCharacterSettings {
+    /// Максимальный проходимый уклон, радианы.
+    pub max_slope_angle: f32,
+    pub max_step_height: f32,
+    pub stick_to_floor: bool,
+    pub stick_distance: f32,
+}
+
+impl Default for BgCharacterSettings {
+    fn default() -> Self {
+        Self {
+            max_slope_angle: 50.0f32.to_radians(),
+            max_step_height: 0.0,
+            stick_to_floor: false,
+            stick_distance: 0.3,
+        }
+    }
+}
+
+/// Результат одного капсульного движения.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BgCharacterMove {
+    pub delta: glam::Vec3,
+    pub grounded: bool,
+    pub landed: bool,
+    pub hit_ceiling: bool,
+    pub stepped: bool,
+    pub ground_normal: glam::Vec3,
+}
+
 /// Результат хитскана хоста: цель, дистанция, точка, нормаль. Точка —
 /// origin + dir·dist (считает деф, хост возвращает дистанцию по лучу).
 #[derive(Clone, Copy, Debug)]
@@ -180,6 +212,10 @@ pub trait BgHost {
 
     /// Позиция сущности в мире (None — не найдена).
     fn entity_position(&self, id: u64) -> Option<glam::Vec3>;
+    /// Родитель сущности; None — корень или сущность не найдена.
+    fn entity_parent(&self, _id: u64) -> Option<u64> {
+        None
+    }
     /// Сдвиг сущности (дельта к позиции).
     fn translate(&mut self, id: u64, delta: glam::Vec3);
     /// Поворот сущности (дельта к Эйлеру YXZ, градусы).
@@ -190,6 +226,14 @@ pub trait BgHost {
     fn set_position(&mut self, id: u64, pos: glam::Vec3);
     /// Поставить игровую камеру «смотреть из точки на цель».
     fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3);
+    /// Вертикальный FOV камеры-сущности в градусах.
+    fn camera_fov(&self, _id: u64) -> Option<f32> {
+        None
+    }
+    /// Изменить вертикальный FOV камеры-сущности.
+    fn set_camera_fov(&mut self, _id: u64, _fov: f32) -> bool {
+        false
+    }
     /// Сдвиг персонажа капсульным контроллером; Some(grounded) — физика
     /// активна, None — нет контроллера.
     fn move_character(
@@ -200,6 +244,35 @@ pub trait BgHost {
         half_height: f32,
         dt: f32,
     ) -> Option<bool>;
+
+    /// Расширенный ход персонажа. Дефолт сохраняет старые хосты и графы.
+    fn move_character_ex(
+        &mut self,
+        id: u64,
+        delta: glam::Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        _settings: BgCharacterSettings,
+    ) -> Option<BgCharacterMove> {
+        self.move_character(id, delta, radius, half_height, dt)
+            .map(|grounded| BgCharacterMove {
+                delta,
+                grounded,
+                ..Default::default()
+            })
+    }
+
+    /// Можно ли увеличить капсулу до стоячей высоты с сохранением ступней.
+    fn character_can_stand(
+        &self,
+        _id: u64,
+        _radius: f32,
+        _current_half_height: f32,
+        _standing_half_height: f32,
+    ) -> Option<bool> {
+        None
+    }
 
     /// Стоит ли персонаж на земле — результат последнего move_character
     /// сущности (None — не персонаж/не ходил). IsGrounded читает; состояние
@@ -386,7 +459,12 @@ pub trait BgHost {
     /// корня assets + хот-спот в пикселях картинки. Пустой path — системный
     /// курсор. Применяется хостом отложенно (создание CustomCursor требует
     /// ActiveEventLoop). Дефолт: UI у хоста нет.
-    fn ui_set_cursor(&mut self, _path: &str, _hotspot_x: u16, _hotspot_y: u16) -> Result<(), String> {
+    fn ui_set_cursor(
+        &mut self,
+        _path: &str,
+        _hotspot_x: u16,
+        _hotspot_y: u16,
+    ) -> Result<(), String> {
         Err("кастомный курсор недоступен".to_string())
     }
 

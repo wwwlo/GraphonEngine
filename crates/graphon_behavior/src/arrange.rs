@@ -1224,10 +1224,12 @@ fn sweep(
             keys.push((slot, bc.unwrap_or(f64::NAN)));
         }
         interpolate_unknowns(&mut keys);
-        // Джиттер ломает равные барицентры детерминированно (seed).
+        // Джиттер ломает равные барицентры детерминированно (seed). Он
+        // предвычисляется по слоту: RNG внутри comparator нарушает total order.
+        let jitter: Vec<f64> = (0..keys.len()).map(|_| rng.f64_unit() * 1e-3).collect();
         keys.sort_by(|a, b| {
-            let ka = a.1 + rng.f64_unit() * 1e-3;
-            let kb = b.1 + rng.f64_unit() * 1e-3;
+            let ka = a.1 + jitter[a.0];
+            let kb = b.1 + jitter[b.0];
             ka.partial_cmp(&kb)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then(a.0.cmp(&b.0))

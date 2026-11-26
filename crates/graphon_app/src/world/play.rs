@@ -22,10 +22,22 @@ impl World {
     /// (с фиксированным dt из app.rs) — пошаговое исполнение отладчика.
     pub fn update(&mut self, dt: f32) {
         if self.paused && self.step_frames == 0 {
+            if self.playing {
+                // Пауза — новый render-кадр при неизменной fixed-паре:
+                // prev_model становится текущим, velocity/TAA замирает без скачка.
+                self.play_render_serial = self.play_render_serial.wrapping_add(1);
+                // Frame-объекты без интерполяции тоже должны замереть для TAA.
+                for o in &mut self.instances {
+                    o.instance.prev_transform = o.instance.transform;
+                }
+            }
             return;
         }
         if self.paused {
             self.step_frames -= 1;
+        }
+        if self.playing {
+            self.play_render_serial = self.play_render_serial.wrapping_add(1);
         }
         self.time_s += dt;
         // UI-анимации (Этап 4.3): часы — как у аниматоров мира (пауза
@@ -78,6 +90,7 @@ impl World {
                 self.skeleton_warned.insert(a.instance, uid);
             }
         }
+        let play_event_base = self.play_events.len();
         let mut frame_anim_events: Vec<AnimEventFired> = Vec::new();
         // Кривые параметров (51g): шина кадра для боевого слоя (треки
         // значений играющих клипов — вес хитбокса удара и т.п.).
@@ -395,6 +408,17 @@ impl World {
                 }
             }
         }
+        if self
+            .play_bg
+            .iter()
+            .any(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+        {
+            let fixed = self.play_events[play_event_base..]
+                .iter()
+                .map(bg_event_of)
+                .collect::<Vec<_>>();
+            self.play_fixed_events.extend(fixed);
+        }
         self.anim_events = frame_anim_events;
         self.anim_curves = frame_anim_curves;
         // Этап D: условные переходы графа состояний — до авто-next Этапа B:
@@ -438,7 +462,7 @@ impl World {
             Default::default()
         };
         // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
-        self.play_bg_tick(dt);
+        self.play_bg_before_physics(dt);
         // Ragdoll: снимок аним-поз костей кадра для переноса импульса при
         // будущей активации (скорость кости = (now − prev)/dt; снимок
         // ПОСЛЕ play_bg_tick — активация в кадре N+1 увидит позу кадра N
@@ -459,6 +483,11 @@ impl World {
         // результат — обратно в трансформы корневых объектов (prev = старый
         // кадр, velocity/TAA честные).
         self.play_physics_step(dt);
+        // Camera LateUpdate читает те же render-позы целей, которые уйдут
+        // в extract: follow не отстаёт от интерполированного персонажа.
+        self.play_camera_render_models = self.play_render_models();
+        self.play_camera_bg_tick_and_finish(dt);
+        self.play_camera_render_models.clear();
 
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
@@ -492,15 +521,35 @@ impl World {
     /// шага (1/60, не больше 4 шагов за кадр — спираль смерти мимо), затем
     /// синк трансформов тел в объекты. Пауза мира замораживает и физику.
     pub(crate) fn play_physics_step(&mut self, dt: f32) {
+        if self.play_physics.is_none() {
+            return;
+        }
+        const FIXED: f32 = PLAY_FIXED_DT;
+        self.physics_accum = (self.physics_accum + dt).min(FIXED * 4.0);
+        while self.physics_accum >= FIXED {
+            let previous: Vec<(u64, Mat4)> = self
+                .play_bg
+                .iter()
+                .filter(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+                .filter_map(|p| {
+                    self.entity_local_parent_of(p.entity)
+                        .map(|(local, _)| (p.entity, local))
+                })
+                .collect();
+            self.play_fixed_previous.extend(previous);
+            if let Some(phys) = self.play_physics.as_mut() {
+                phys.step(FIXED);
+            }
+            self.physics_accum -= FIXED;
+            let fixed_time = self.play_time_s - self.physics_accum;
+            self.play_fixed_bg_tick(FIXED, fixed_time);
+            if self.paused {
+                break;
+            }
+        }
         let Some(phys) = self.play_physics.as_mut() else {
             return;
         };
-        const FIXED: f32 = 1.0 / 60.0;
-        self.physics_accum = (self.physics_accum + dt).min(FIXED * 4.0);
-        while self.physics_accum >= FIXED {
-            phys.step(FIXED);
-            self.physics_accum -= FIXED;
-        }
         // Синхронизируем только Dynamic: поза Static у ядра неизменна,
         // Kinematic — собственность скриптов (move_character — запросный
         // контроллер), синк возвращал бы их на стартовую позу (игрок
@@ -539,15 +588,14 @@ impl World {
         for ev in collisions {
             match ev.kind {
                 graphon_physics::ContactEventKind::Started => {
-                    self.play_events.push(GameEvent::CollisionStart {
+                    self.queue_play_event(GameEvent::CollisionStart {
                         a: ev.a,
                         b: ev.b,
                         impulse: ev.impulse,
                     });
                 }
                 graphon_physics::ContactEventKind::Stopped => {
-                    self.play_events
-                        .push(GameEvent::CollisionStop { a: ev.a, b: ev.b });
+                    self.queue_play_event(GameEvent::CollisionStop { a: ev.a, b: ev.b });
                 }
             }
         }
@@ -711,6 +759,23 @@ impl World {
     /// те же «провода», что у ноды «Отправить событие» — ловит «При событии»
     /// (target 0 — broadcast всем). Живёт шину кадра: до тика кадра, а при
     /// отправке из тика — до конца тика (накопление play_bg_tick).
+    /// Событие попадает в покадровую и fixed-очереди один раз. Каждый
+    /// потребитель дренирует свою копию независимо.
+    pub(crate) fn queue_play_event(&mut self, event: GameEvent) {
+        self.queue_fixed_bg_event(bg_event_of(&event));
+        self.play_events.push(event);
+    }
+
+    fn queue_fixed_bg_event(&mut self, event: crate::behavior_graph::BgEvent) {
+        if self
+            .play_bg
+            .iter()
+            .any(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+        {
+            self.play_fixed_events.push(event);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn post_event(
         &mut self,
@@ -721,7 +786,7 @@ impl World {
         vec3: [f32; 3],
         entity: u64,
     ) {
-        self.play_events.push(GameEvent::Custom {
+        self.queue_play_event(GameEvent::Custom {
             name: name.to_string(),
             sender: 0,
             target,
@@ -1510,6 +1575,11 @@ impl World {
         // тел сущностей (bodies == 0) тоже должна жить в Play.
         self.play_physics = Some(phys);
         self.physics_accum = 0.0;
+        self.play_fixed_input_state.release_all();
+        self.play_fixed_events.clear();
+        self.play_frame_event_base = 0;
+        self.bg_grounded.clear();
+        self.bg_air_carrier_velocity.clear();
         // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
         self.play_bg.clear();
         self.play_time_s = 0.0;
@@ -1646,6 +1716,22 @@ impl World {
                 }
             }
         };
+        self.play_camera_render_models.clear();
+        self.play_camera_bg_events.clear();
+        self.play_camera_skip_events = 0;
+        self.play_fixed_previous = self
+            .play_bg
+            .iter()
+            .filter(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+            .filter_map(|p| {
+                self.instances
+                    .iter()
+                    .find(|o| o.id == p.entity)
+                    .map(|o| (o.id, o.local))
+            })
+            .collect();
+        self.play_render_serial = 0;
+        *self.play_render_cache.get_mut() = PlayRenderCache::default();
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
             [
@@ -1689,10 +1775,21 @@ impl World {
         // делает World::restore из снимка редактора.
         self.play_physics = None;
         self.physics_accum = 0.0;
+        self.play_render_serial = 0;
+        *self.play_render_cache.get_mut() = PlayRenderCache::default();
+        self.play_camera_render_models.clear();
+        self.play_camera_bg_events.clear();
+        self.play_camera_skip_events = 0;
+        self.play_fixed_previous.clear();
         self.ragdolls.clear();
         self.ragdoll_poses.clear();
         self.play_bg.clear();
         self.play_events.clear();
+        self.play_fixed_events.clear();
+        self.play_frame_event_base = 0;
+        self.play_fixed_input_state.release_all();
+        self.bg_grounded.clear();
+        self.bg_air_carrier_velocity.clear();
         // Очередь удаления и FX — рантайм Play.
         self.play_remove.clear();
         self.play_fx.clear();
@@ -1712,11 +1809,150 @@ impl World {
         log::info!("play: стоп (восстановление из снимка — редактор)");
     }
 
+    /// Один fixed-проход behavior-графов. Transient-ввод очищается только
+    /// после фактического исполнения fixed-графа, а не в конце render frame.
+    fn play_fixed_bg_tick(&mut self, dt: f32, play_time: f32) {
+        if !self.playing {
+            return;
+        }
+        let input = self.play_fixed_input_state.clone();
+        let mut events = Vec::new();
+        let mut bg_events = std::mem::take(&mut self.play_fixed_events);
+        let matched = self.play_bg_run_schedule(
+            crate::behavior_graph::BgSchedule::Fixed,
+            None,
+            dt,
+            play_time,
+            &input,
+            &mut events,
+            &mut bg_events,
+        );
+        if matched {
+            self.play_fixed_input_state.end_frame();
+        }
+    }
+
+    /// Общий проход графов одного расписания. Сущности и порядок исполнения
+    /// совпадают со старым покадровым путём; меняются только dt/ввод/шина.
+    fn play_bg_run_schedule(
+        &mut self,
+        schedule: crate::behavior_graph::BgSchedule,
+        camera_filter: Option<bool>,
+        dt: f32,
+        play_time: f32,
+        input: &crate::input::InputState,
+        events: &mut Vec<GameEvent>,
+        bg_events: &mut Vec<crate::behavior_graph::BgEvent>,
+    ) -> bool {
+        let entities: Vec<u64> = self
+            .play_bg
+            .iter()
+            .filter(|p| {
+                p.plan.schedule == schedule
+                    && camera_filter.is_none_or(|wanted| {
+                        self.cameras.iter().any(|c| c.id == p.entity) == wanted
+                    })
+            })
+            .map(|p| p.entity)
+            .collect();
+        let mut matched = false;
+        for entity in entities {
+            let Some(idx) = self
+                .play_bg
+                .iter()
+                .position(|p| p.entity == entity && p.plan.schedule == schedule)
+            else {
+                continue;
+            };
+            // Сущность-скрипт — объект, камера (35b), огонь или пустышка
+            // (анимация света).
+            let is_camera = self.cameras.iter().any(|c| c.id == entity);
+            let is_light = self.lights.iter().any(|l| l.id == entity);
+            let is_group = self.groups.iter().any(|g| g.id == entity);
+            let obj = self.instances.iter().find(|o| o.id == entity);
+            if obj.is_none() && !is_camera && !is_light && !is_group {
+                // Сущность уничтожена чужим скриптом — хвост не нужен.
+                self.play_bg.remove(idx);
+                continue;
+            }
+            if !is_camera && !is_light && !is_group && !obj.is_some_and(|o| o.enabled) {
+                continue;
+            }
+            // borrow: entry вынимается — tick требует &mut World целиком.
+            let mut entry = self.play_bg.remove(idx);
+            matched = true;
+            // Определения отладчика на тик: точки остановки/watch графа
+            // (по uid плана; None — план без uid, тесты/внутренняя компиляция).
+            let dbg_state = &self.behavior_debug;
+            let debug = if entry.plan.plan_uid != 0 {
+                let uid = entry.plan.plan_uid;
+                let bps = dbg_state.breakpoints_of(uid);
+                let watches = dbg_state.watches_of(uid);
+                Some(crate::behavior_graph::BgDebugger {
+                    breakpoints: bps,
+                    watches,
+                })
+            } else {
+                None
+            };
+            let frame = crate::behavior_graph::BgFrame {
+                dt,
+                play_time,
+                input,
+                events: bg_events,
+                trace: self.bg_trace,
+                debug: debug.as_ref(),
+            };
+            crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &frame);
+            // Точка остановки сработала: ядро сохранило продолжение — мир
+            // ставит паузу и строит закладку (снимок переменных + стек).
+            if entry.rt.suspend.is_some() {
+                self.paused = true;
+                self.build_halt(&entry, entity);
+            }
+            match schedule {
+                crate::behavior_graph::BgSchedule::Frame => {
+                    // Свежие события видят следующие frame-сущности; копия
+                    // уже лежит в fixed-очереди благодаря queue_play_event.
+                    if !self.play_events.is_empty() {
+                        let fresh = std::mem::take(&mut self.play_events);
+                        bg_events.extend(fresh.iter().map(bg_event_of));
+                        events.extend(fresh);
+                    }
+                }
+                crate::behavior_graph::BgSchedule::Fixed => {
+                    // fixed-шина дренируется здесь; play_events намеренно
+                    // остаются до следующего frame-тика.
+                    if !self.play_fixed_events.is_empty() {
+                        let fresh = std::mem::take(&mut self.play_fixed_events);
+                        bg_events.extend(fresh);
+                    }
+                }
+            }
+            // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
+            let alive = self.instances.iter().any(|o| o.id == entity)
+                || self.cameras.iter().any(|c| c.id == entity)
+                || self.lights.iter().any(|l| l.id == entity)
+                || self.groups.iter().any(|g| g.id == entity);
+            if alive {
+                self.play_bg.push(entry);
+            }
+        }
+        matched
+    }
+
     /// Тик визуальных скриптов Play (этап 23b): активации событий кадра,
     /// созревшие Delay, exec-проход. Шина коллизий живёт кадр: после тика
     /// чистится — скрипты её единственный потребитель (авторские поведения
     /// Health пассивны, edit-дренажа нет).
     pub(crate) fn play_bg_tick(&mut self, dt: f32) {
+        self.play_bg_before_physics(dt);
+        self.play_camera_render_models = self.play_render_models();
+        self.play_camera_bg_tick_and_finish(dt);
+        self.play_camera_render_models.clear();
+    }
+
+    fn play_bg_before_physics(&mut self, dt: f32) {
         if !self.playing {
             return;
         }
@@ -1739,12 +1975,8 @@ impl World {
                 _ => {}
             }
         }
-        let entities: Vec<u64> = self.play_bg.iter().map(|p| p.entity).collect();
-        // Шина кадра: события (коллизии прошлого кадра) читают все сущности;
-        // опубликованные ВО ВРЕМЯ тика (SendEvent/урон/смерть) добавляются в
-        // неё же — иначе запись `play_events = events` в конце итерации
-        // затирала бы их, и OnDeath/OnDamageTaken жертвы не срабатывали бы в
-        // кадре удара. Для ядра — параллельный набор BgEvent (поле-в-поле).
+        // Шина кадра: каждая мировая публикация также копируется в
+        // fixed-очередь через queue_play_event.
         let mut events: Vec<GameEvent> = std::mem::take(&mut self.play_events);
         let mut bg_events: Vec<crate::behavior_graph::BgEvent> =
             events.iter().map(bg_event_of).collect();
@@ -1792,79 +2024,54 @@ impl World {
                         crate::behavior_graph::BgValue::F32(i as f32),
                     );
                 }
-                bg_events.push(crate::behavior_graph::BgEvent {
+                let event = crate::behavior_graph::BgEvent {
                     name: name.to_string(),
                     sender: 0,
                     target,
                     data,
-                });
+                };
+                bg_events.push(event.clone());
+                self.queue_fixed_bg_event(event);
             }
         }
-        for entity in entities {
-            let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
-                continue;
-            };
-            // Сущность-скрипт — объект, камера (35b), огонь или пустышка
-            // (анимация света).
-            let is_camera = self.cameras.iter().any(|c| c.id == entity);
-            let is_light = self.lights.iter().any(|l| l.id == entity);
-            let is_group = self.groups.iter().any(|g| g.id == entity);
-            let obj = self.instances.iter().find(|o| o.id == entity);
-            if obj.is_none() && !is_camera && !is_light && !is_group {
-                // Сущность уничтожена чужим скриптом — хвост не нужен.
-                self.play_bg.remove(idx);
-                continue;
-            }
-            if !is_camera && !is_light && !is_group && !obj.map_or(false, |o| o.enabled) {
-                continue;
-            }
-            // borrow: entry вынимается — tick требует &mut World целиком.
-            let mut entry = self.play_bg.remove(idx);
-            let input = self.play_input_state.clone();
-            // Определения отладчика на тик: точки остановки/watch графа
-            // (по uid плана; None — план без uid, тесты/внутренняя компиляция).
-            let dbg_state = &self.behavior_debug;
-            let debug = if entry.plan.plan_uid != 0 {
-                let uid = entry.plan.plan_uid;
-                let bps = dbg_state.breakpoints_of(uid);
-                let watches = dbg_state.watches_of(uid);
-                Some(crate::behavior_graph::BgDebugger {
-                    breakpoints: bps,
-                    watches,
-                })
-            } else {
-                None
-            };
-            let frame = crate::behavior_graph::BgFrame {
-                dt,
-                play_time: self.play_time_s,
-                input: &input,
-                events: &bg_events,
-                trace: self.bg_trace,
-                debug: debug.as_ref(),
-            };
-            crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &frame);
-            // Точка остановки сработала: ядро сохранило продолжение — мир
-            // ставит паузу и строит закладку (снимок переменных + стек).
-            if entry.rt.suspend.is_some() {
-                self.paused = true;
-                self.build_halt(&entry, entity);
-            }
-            // События кадра пополнились тиком — следующие сущности их видят.
-            if !self.play_events.is_empty() {
-                let fresh = std::mem::take(&mut self.play_events);
-                bg_events.extend(fresh.iter().map(bg_event_of));
-                events.extend(fresh);
-            }
-            // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
-            let alive = self.instances.iter().any(|o| o.id == entity)
-                || self.cameras.iter().any(|c| c.id == entity)
-                || self.lights.iter().any(|l| l.id == entity)
-                || self.groups.iter().any(|g| g.id == entity);
-            if alive {
-                self.play_bg.push(entry);
-            }
+        let input = self.play_input_state.clone();
+        self.play_bg_run_schedule(
+            crate::behavior_graph::BgSchedule::Frame,
+            Some(false),
+            dt,
+            self.play_time_s,
+            &input,
+            &mut events,
+            &mut bg_events,
+        );
+        let camera_skip = self.play_camera_skip_events.min(bg_events.len());
+        self.play_camera_bg_events = bg_events[camera_skip..].to_vec();
+        self.play_camera_skip_events = 0;
+        self.play_events = events;
+        self.play_frame_event_base = self.play_events.len();
+    }
+
+    fn play_camera_bg_tick_and_finish(&mut self, dt: f32) {
+        if !self.playing {
+            return;
         }
+        let next_frame_events = self
+            .play_events
+            .split_off(self.play_frame_event_base.min(self.play_events.len()));
+        let mut events: Vec<GameEvent> = std::mem::take(&mut self.play_events);
+        let mut bg_events: Vec<crate::behavior_graph::BgEvent> =
+            std::mem::take(&mut self.play_camera_bg_events);
+        bg_events.extend(next_frame_events.iter().map(bg_event_of));
+        let input = self.play_input_state.clone();
+        self.play_bg_run_schedule(
+            crate::behavior_graph::BgSchedule::Frame,
+            Some(true),
+            dt,
+            self.play_time_s,
+            &input,
+            &mut events,
+            &mut bg_events,
+        );
         self.play_events = events;
         // Удаление по Destroy (боевой слой на графах) ПОСЛЕ тиков: OnDeath и
         // хвосты веток целей уже отработали; жив ли сам тикавший — проверка
@@ -1875,7 +2082,11 @@ impl World {
         // Data-binding (Этап 4.2): переменные графов → свойства канвасов —
         // после всех тиков, читаем записанное ими.
         self.sync_ui_bindings();
-        self.play_events.clear();
+        // Fixed/physics события после Frame-фазы живут до следующего кадра;
+        // события самой camera-фазы по-прежнему остаются однокадровыми.
+        self.play_events = next_frame_events;
+        self.play_camera_skip_events = self.play_events.len();
+        self.play_frame_event_base = 0;
         // Сейвы (Э2): запросы «Сохранить/Загрузить игру» дренируются после
         // тика — запись файла и замена мира посреди исполнения графов
         // недопустимы; «Загрузить» применяется последним (перезаписывает
@@ -1958,6 +2169,9 @@ impl World {
 
     /// Позиция сущности (SpawnObject/SpawnLight без входа позиции, GetPosition).
     pub(crate) fn bg_self_pos(&self, id: u64) -> Option<Vec3> {
+        if let Some(model) = self.play_camera_render_models.get(&id) {
+            return Some(model.w_axis.truncate());
+        }
         if let Some(o) = self.instances.iter().find(|o| o.id == id) {
             return Some(o.instance.transform.w_axis.truncate());
         }
@@ -2002,11 +2216,13 @@ impl World {
             g.prev_transform = g.transform;
             g.local = local;
             g.transform = world_m;
+            self.refresh_camera_render_models();
             return true;
         }
         if let Some(l) = self.lights.iter_mut().find(|l| l.id == id) {
             l.local = local;
             l.transform = world_m;
+            self.refresh_camera_render_models();
             return true;
         }
         false
@@ -2038,6 +2254,7 @@ impl World {
                 let c = &mut self.cameras[idx];
                 c.local = local;
                 c.transform = world_m;
+                self.refresh_camera_render_models();
                 return;
             }
             None => {}
@@ -2074,6 +2291,12 @@ impl World {
     /// двигается через set_next_kinematic на следующем step. Без синка
     /// визуальная нода уезжает, а невидимый коллайдер остаётся на спавне
     /// (платформа-маятник, вертушка).
+    fn refresh_camera_render_models(&mut self) {
+        if !self.play_camera_render_models.is_empty() {
+            self.play_camera_render_models = self.play_render_models();
+        }
+    }
+
     pub(crate) fn sync_kinematic_collider(&mut self, id: u64) {
         if let Some(o) = self.instances.iter().find(|o| o.id == id) {
             let m = o.instance.transform;
@@ -2081,6 +2304,7 @@ impl World {
                 phys.set_kinematic_pose(id, m);
             }
         }
+        self.refresh_camera_render_models();
     }
 
     /// Поворот сущности (дельта Эйлера YXZ, ГРАДУСЫ/с × dt — единицы
@@ -2111,6 +2335,7 @@ impl World {
                 let c = &mut self.cameras[idx];
                 c.local = local;
                 c.transform = world_m;
+                self.refresh_camera_render_models();
                 return;
             }
             None => {}
@@ -2181,6 +2406,7 @@ impl World {
                 let c = &mut self.cameras[idx];
                 c.local = local;
                 c.transform = world_m;
+                self.refresh_camera_render_models();
                 return;
             }
             None => {}
@@ -2251,28 +2477,72 @@ impl World {
         half_height: f32,
         dt: f32,
     ) -> Option<bool> {
+        self.bg_move_character_ex(
+            id,
+            desired,
+            radius,
+            half_height,
+            dt,
+            &graphon_physics::CharacterSettings::default(),
+        )
+        .map(|m| m.grounded)
+    }
+
+    /// Расширенный ход капсулы: настройки и полный результат не теряются
+    /// на границе physics → app.
+    pub(crate) fn bg_move_character_ex(
+        &mut self,
+        id: u64,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &graphon_physics::CharacterSettings,
+    ) -> Option<graphon_physics::CharacterMove> {
         let pos = self.bg_self_pos(id)?;
-        let (d, grounded) = {
-            let phys = self.play_physics.as_mut()?;
-            phys.move_character(id, pos, desired, radius, half_height, dt)
-        };
-        // Перенос носителем (платформа-маятник, лифт): персонаж на земле
-        // kinematic-тела получает его прирост позы последнего шага, иначе
-        // платформа выскальзывает из-под ног (контроллер сам не переносит).
-        let d = if grounded {
-            let feet = Vec3::new(pos.x, pos.y - half_height - radius + 0.1, pos.z);
-            match self
-                .play_physics
+        let was_grounded = self.bg_grounded.get(&id).copied().unwrap_or(false);
+        let feet = Vec3::new(pos.x, pos.y - half_height - radius + 0.1, pos.z);
+        // Перенос входит в тот же capsule move, поэтому носитель не может
+        // протолкнуть персонажа сквозь стену после collision resolve.
+        let carrier = if was_grounded {
+            self.play_physics
                 .as_mut()
-                .and_then(|p| p.ground_delta(id, feet))
-            {
-                Some(carry) => d + carry,
-                None => d,
-            }
+                .and_then(|p| p.ground_motion_at(id, feet, pos))
         } else {
-            d
+            None
         };
-        self.bg_translate(id, d);
+        let mut total_desired = desired;
+        if let Some((carry, _linear_delta)) = carrier {
+            total_desired += carry;
+            if dt > 1e-6 {
+                // Наследуем скорость ТОЧКИ ОПОРЫ: у вращающейся платформы
+                // центр может стоять, а персонаж вне центра — двигаться.
+                let current = carry / dt;
+                // OnKey может задать jump после основного OnFixedUpdate.
+                // На первом восходящем тике нулевая дельта уже остановившейся
+                // платформы не должна стирать скорость последнего takeoff.
+                if desired.y <= 0.0 || current.length_squared() > 1e-10 {
+                    self.bg_air_carrier_velocity.insert(id, current);
+                }
+            }
+        } else if !was_grounded {
+            // После схода/прыжка сохраняем последнюю скорость носителя до
+            // посадки. На земле этот путь выключен — двойного carry нет.
+            total_desired += self
+                .bg_air_carrier_velocity
+                .get(&id)
+                .copied()
+                .unwrap_or(Vec3::ZERO)
+                * dt;
+        }
+        let movement = {
+            let phys = self.play_physics.as_mut()?;
+            phys.move_character_ex(id, pos, total_desired, radius, half_height, dt, settings)
+        };
+        if movement.grounded && carrier.is_none() {
+            self.bg_air_carrier_velocity.remove(&id);
+        }
+        self.bg_translate(id, movement.delta);
         // Поворот в сторону движения (third-person): ГОРИЗОНТАЛЬНОЕ ЖЕЛАЕМОЕ
         // направление (desired, до коллизий — слайд о стену и депенетрация
         // не крутят стоящего персонажа) задаёт целевой yaw. Фронт меша —
@@ -2293,13 +2563,32 @@ impl World {
                 }
                 rot.y += diff * (1.0 - (-12.0 * dt).exp());
                 let m = trs(pos, rot, scale);
-                o.instance.prev_transform = o.instance.transform;
+                // bg_translate уже сохранил предыдущую fixed-позу; не затираем
+                // её здесь новой позицией — иначе velocity и интерполяция нулевые.
                 o.local = m;
                 o.instance.transform = m;
             }
         }
         self.sync_kinematic_collider(id);
-        Some(grounded)
+        Some(movement)
+    }
+
+    /// Чистая проверка возможности выпрямить капсулу.
+    pub(crate) fn bg_character_can_stand(
+        &self,
+        id: u64,
+        radius: f32,
+        current_half_height: f32,
+        standing_half_height: f32,
+    ) -> Option<bool> {
+        let pos = self.bg_self_pos(id)?;
+        Some(self.play_physics.as_ref()?.can_stand_character(
+            id,
+            pos,
+            radius,
+            current_half_height,
+            standing_half_height,
+        ))
     }
 
     // ─── API анимации из скриптов (этап 31c): клип — индекс в списке
@@ -2653,6 +2942,8 @@ impl World {
             return false;
         };
         self.instances.remove(idx);
+        self.bg_grounded.remove(&id);
+        self.bg_air_carrier_velocity.remove(&id);
         // Аниматоры индексные: без компенсации слоты едут на чужие
         // сущности/за границу списка (паника в update следующего кадра).
         self.note_instance_removed(idx);
@@ -2722,6 +3013,7 @@ impl World {
         }
         // Снимок ввода кадра — поведениями (FpsController и пр.).
         self.play_input_state = input.clone();
+        self.play_fixed_input_state.latch_fixed_frame(input);
         let (speed_base, sens) = match self.play_source_camera() {
             Some(c) => (c.speed, c.sensitivity * 0.001),
             None => (CAMERA_SPEED, Self::PLAY_CAM_SENS),
@@ -2752,6 +3044,16 @@ impl World {
     /// Чувствительность Play-камеры без сущности (rad/px) — как у
     /// редакторской свободной камеры.
     const PLAY_CAM_SENS: f32 = 0.0022;
+
+    /// Доля междутика для render-интерполяции. Gameplay продолжает читать
+    /// актуальные fixed-состояния; сглаживаются только позы кадра.
+    pub(crate) fn play_render_alpha(&self) -> f32 {
+        if !self.playing || self.play_physics.is_none() {
+            1.0
+        } else {
+            (self.physics_accum / PLAY_FIXED_DT).clamp(0.0, 1.0)
+        }
+    }
 
     /// Поза play_cam → активная камера-сущность (35b, write-through):
     /// мировой базис из yaw/pitch (camera_basis — согласован с decompose

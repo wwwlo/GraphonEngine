@@ -511,12 +511,11 @@ pub struct EditorSession {
     pub navmesh_window_docked: bool,
     /// Окно «Расселение» (Э1+Э7): настройки кисти и слоёв scatter-хоста.
     /// Инструмент-окно: гейтится Tool::Scatter, крестик уводит в Select.
-    /// Session-only (хоткея G переоткрывает).
+    /// Открытость и активный Tool переживают перезапуск через UiPrefs.
     pub scatter_window_open: bool,
     pub scatter_window_docked: bool,
     /// Окно «НЛА» (.genla): открыт ли, прикреплён ли и какой ассет (rel).
-    /// Открывается двойным кликом по тайлу .genla. Персист открытости —
-    /// с этапом окна; пока сессионные.
+    /// Открывается двойным кликом по тайлу .genla, переживает перезапуск.
     pub nla_window_open: bool,
     pub nla_window_docked: bool,
     pub nla_editing: Option<String>,
@@ -530,7 +529,8 @@ pub struct EditorSession {
     /// Состояние редактора: выбор (дорожка/стрип), плейхед, проигрывание.
     pub nla_editor: crate::nla_editor::NlaEditorState,
     /// Окно «Анимационная машина» (.geam): открыт ли, прикреплён ли и какой
-    /// ассет (rel). Открывается двойным кликом по тайлу .geam. Пока сессионные.
+    /// ассет (rel). Открывается двойным кликом по тайлу .geam и переживает
+    /// перезапуск через UiPrefs.
     pub machine_window_open: bool,
     pub machine_window_docked: bool,
     pub machine_editing: Option<String>,
@@ -1137,8 +1137,7 @@ impl EditorSession {
 }
 
 impl EditorSession {
-    /// Снапшот состояния панелей/окон в UiPrefs — дифф-сохранение из кадра
-    /// (сравнили с прошлым разом — отличаются, записали файл).
+    /// Снапшот состояния панелей/окон в UiPrefs для сохранения при выходе.
     pub fn ui_snapshot(&self) -> crate::editor_settings::UiPrefs {
         crate::editor_settings::UiPrefs {
             visible: self.visible,
@@ -1151,22 +1150,37 @@ impl EditorSession {
             outliner_open: self.outliner.open,
             particles_open: self.particles_open,
             shader_editor_open: self.shader_editor_open,
+            shader_editing: self.shader_editing.clone(),
             behavior_editor_open: self.behavior_editor_open,
+            behavior_editing: self.behavior_editing.clone(),
             ui_editor_open: self.ui_editor_open,
             ui_editor_docked: self.ui_editor_docked,
             ui_tabs: self.ui_tabs.clone(),
             ui_editing: self.ui_editing.clone(),
+            render_graph_open: self.render_graph_open,
             profiler_open: self.profiler_open,
             profiler_docked: self.profiler_docked,
             audio_mixer_open: self.audio_mixer_open,
             audio_mixer_docked: self.audio_mixer_docked,
             curve_editor_open: self.curve_editor_open,
+            curve_editing: self.curve_editing.clone(),
             curve_docked: self.curve_docked,
             input_window_open: self.input_window_open,
             input_window_docked: self.input_window_docked,
             navmesh_window_open: self.navmesh_window_open,
             navmesh_window_docked: self.navmesh_window_docked,
+            nla_window_open: self.nla_window_open,
+            nla_window_docked: self.nla_window_docked,
+            nla_editing: self.nla_editing.clone(),
+            machine_window_open: self.machine_window_open,
+            machine_window_docked: self.machine_window_docked,
+            machine_editing: self.machine_editing.clone(),
+            tool: self.tool.key().to_string(),
+            scatter_window_open: self.scatter_window_open,
+            scatter_window_docked: self.scatter_window_docked,
             settings_open: self.settings_open,
+            project_open: self.project_open,
+            project_docked: self.project_docked,
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
             browser_docked: self.browser.docked,
@@ -1225,6 +1239,8 @@ impl EditorSession {
         self.history_open = ui.history_open;
         self.anim_open = ui.anim_open;
         self.settings_open = ui.settings_open;
+        self.project_open = ui.project_open;
+        self.project_docked = ui.project_docked;
         self.details.open = ui.details_open;
         self.outliner.open = ui.outliner_open;
         self.outliner.set_search_str(ui.outliner_search.clone());
@@ -1262,19 +1278,38 @@ impl EditorSession {
             self.console_open = ui.console_open;
             self.console_docked = ui.console_docked;
             self.shader_editor_open = ui.shader_editor_open;
+            // В старых настройках open уже мог быть сохранён без документа:
+            // восстанавливаем новый граф, иначе show_core сразу закроет окно.
+            self.shader_editing = ui
+                .shader_editing
+                .clone()
+                .or_else(|| ui.shader_editor_open.then(String::new));
             self.behavior_editor_open = ui.behavior_editor_open;
+            self.behavior_editing = ui
+                .behavior_editing
+                .clone()
+                .or_else(|| ui.behavior_editor_open.then(String::new));
+            self.render_graph_open = ui.render_graph_open;
             self.profiler_open = ui.profiler_open;
             self.profiler_docked = ui.profiler_docked;
             self.audio_mixer_open = ui.audio_mixer_open;
             self.audio_mixer_docked = ui.audio_mixer_docked;
             self.curve_editor_open = ui.curve_editor_open;
+            self.curve_editing = ui.curve_editing.clone();
             self.curve_docked = ui.curve_docked;
             self.input_window_open = ui.input_window_open;
             self.input_window_docked = ui.input_window_docked;
-            if !panel_env {
-                self.navmesh_window_open = ui.navmesh_window_open;
-                self.navmesh_window_docked = ui.navmesh_window_docked;
-            }
+            self.navmesh_window_open = ui.navmesh_window_open;
+            self.navmesh_window_docked = ui.navmesh_window_docked;
+            self.nla_window_open = ui.nla_window_open;
+            self.nla_window_docked = ui.nla_window_docked;
+            self.nla_editing = ui.nla_editing.clone();
+            self.machine_window_open = ui.machine_window_open;
+            self.machine_window_docked = ui.machine_window_docked;
+            self.machine_editing = ui.machine_editing.clone();
+            self.tool = crate::editor::brush::Tool::from_key(&ui.tool);
+            self.scatter_window_open = ui.scatter_window_open;
+            self.scatter_window_docked = ui.scatter_window_docked;
             self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;

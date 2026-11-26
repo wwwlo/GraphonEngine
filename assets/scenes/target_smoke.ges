@@ -56,7 +56,9 @@ nodes:
           fly: true
           active: true
           sensitivity: 2.2
-        behavior_graph: { path: "behaviors/first_person.geb" }
+        behavior_graph:
+          - path: "behaviors/first_person.geb"
+          - path: "behaviors/fps_camera_polish.geb"
       - id: 4
         name: Ствол
         transform:

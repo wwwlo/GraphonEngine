@@ -1347,6 +1347,475 @@ fn play_platform_carries_character() {
     );
 }
 
+fn fps_platform_world() -> (World, usize) {
+    fps_platform_world_at(0.0)
+}
+
+fn fps_platform_world_at(character_x: f32) -> (World, usize) {
+    use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+    let mut s = scene_with_floor();
+    s.objects.push(walker_object(300, [0.0, 0.75, 0.0]));
+    s.objects.last_mut().unwrap().name = "FPS платформа".into();
+    s.objects.last_mut().unwrap().scale = [3.0, 0.5, 2.0];
+    s.objects.last_mut().unwrap().physics = Some(GesPhysics {
+        body: GesBodyKind::Kinematic,
+        collider: GesColliderKind::Box,
+        mass: 1.0,
+        ..Default::default()
+    });
+    s.objects.push(walker_object(301, [character_x, 1.95, 0.0]));
+    // Дочерний меш без тела/графа: проверяет наследование render-позы и shear
+    // от поворота ребёнка + неоднородного scale kinematic-родителя.
+    let mut child = walker_object(302, [1.0, 0.5, 0.0]);
+    child.parent = Some(300);
+    child.physics = None;
+    child.scale = [0.25; 3];
+    child.rot_z = 45.0;
+    s.objects.push(child);
+    let mut world = World::from_scene(&s);
+    let char_idx = world.instances.iter().position(|o| o.id == 301).unwrap();
+    assign_script(&mut world, char_idx, template_graph("fps_controller"));
+    world.start_play();
+    (world, char_idx)
+}
+
+#[test]
+fn play_platform_fixed_carry_matches_render_rate() {
+    for rate in [30usize, 144] {
+        let (mut world, char_idx) = fps_platform_world();
+        let dt = 1.0 / rate as f32;
+        let mut x = 0.0;
+        let mut input = crate::input::InputState::default();
+        for _ in 0..rate * 2 {
+            x += dt;
+            world.bg_set_position(300, vec3(x, 0.75, 0.0));
+            world.play_update(&input, dt);
+            world.update(dt);
+            input.end_frame();
+        }
+        let char_x = world.instances[char_idx].instance.transform.w_axis.x;
+        assert!(
+            (char_x - x).abs() < 0.15,
+            "{rate} Hz: игрок {char_x}, платформа {x}"
+        );
+    }
+}
+
+/// Render-интерполяция: персонаж и kinematic-платформа движутся каждый
+/// кадр, их относительная поза не пульсирует, а prev_model соответствует
+/// прошлому render-кадру (motion vectors/TAA остаются корректными).
+#[test]
+fn play_platform_render_interpolation_is_smooth() {
+    for rate in [60usize, 144] {
+        let (mut world, _char_idx) = fps_platform_world();
+        let dt = 1.0 / rate as f32;
+        let initial = world.extract(1.0, 60.0, 0.1, 100.0);
+        let initial_child = initial
+            .instances
+            .iter()
+            .find(|instance| instance.object_id == 302)
+            .unwrap();
+        let simulation_child = world.instances.iter().find(|o| o.id == 302).unwrap();
+        assert!(
+            initial_child
+                .model
+                .abs_diff_eq(simulation_child.instance.transform, 1e-5),
+            "{rate} Hz: интерполяция потеряла shear дочерней иерархии"
+        );
+        let mut x = 0.0;
+        let mut input = crate::input::InputState::default();
+        let mut previous: Option<(Mat4, Mat4, Mat4)> = None;
+        let mut relative_min = f32::MAX;
+        let mut relative_max = f32::MIN;
+        let mut child_relative_min = f32::MAX;
+        let mut child_relative_max = f32::MIN;
+        let mut height_min = f32::MAX;
+        let mut height_max = f32::MIN;
+        for frame in 0..rate * 4 {
+            x += dt;
+            world.bg_set_position(300, vec3(x, 0.75, 0.0));
+            world.play_update(&input, dt);
+            world.update(dt);
+            input.end_frame();
+            let snapshot = world.extract(1.0, 60.0, 0.1, 100.0);
+            let model = |id| {
+                snapshot
+                    .instances
+                    .iter()
+                    .find(|instance| instance.object_id == id)
+                    .unwrap()
+                    .model
+            };
+            let previous_model = |id| {
+                snapshot
+                    .instances
+                    .iter()
+                    .find(|instance| instance.object_id == id)
+                    .unwrap()
+                    .prev_model
+            };
+            let character = model(301);
+            let platform = model(300);
+            let child = model(302);
+            if frame >= rate * 2 {
+                let relative = character.w_axis.x - platform.w_axis.x;
+                relative_min = relative_min.min(relative);
+                relative_max = relative_max.max(relative);
+                height_min = height_min.min(character.w_axis.y);
+                height_max = height_max.max(character.w_axis.y);
+                let child_relative = child.w_axis.x - platform.w_axis.x;
+                child_relative_min = child_relative_min.min(child_relative);
+                child_relative_max = child_relative_max.max(child_relative);
+                if let Some((old_character, old_platform, old_child)) = previous {
+                    assert!(
+                        character.w_axis.x - old_character.w_axis.x > 1e-5,
+                        "{rate} Hz, кадр {frame}: персонаж стоит между fixed-тиками"
+                    );
+                    assert!(
+                        platform.w_axis.x - old_platform.w_axis.x > 1e-5,
+                        "{rate} Hz, кадр {frame}: платформа стоит между fixed-тиками"
+                    );
+                    assert!(
+                        child.w_axis.x - old_child.w_axis.x > 1e-5,
+                        "{rate} Hz, кадр {frame}: дочерний меш отстал от платформы"
+                    );
+                    assert!(
+                        previous_model(301).abs_diff_eq(old_character, 1e-5),
+                        "{rate} Hz: prev_model персонажа не совпадает с прошлым кадром"
+                    );
+                    assert!(
+                        previous_model(300).abs_diff_eq(old_platform, 1e-5),
+                        "{rate} Hz: prev_model платформы не совпадает с прошлым кадром"
+                    );
+                    assert!(
+                        previous_model(302).abs_diff_eq(old_child, 1e-5),
+                        "{rate} Hz: prev_model ребёнка не совпадает с прошлым кадром"
+                    );
+                }
+            }
+            previous = Some((character, platform, child));
+        }
+        assert!(
+            relative_max - relative_min < 1e-4,
+            "{rate} Hz: персонаж дрожит относительно платформы: {relative_min}..{relative_max}"
+        );
+        assert!(
+            child_relative_max - child_relative_min < 1e-4,
+            "{rate} Hz: дочерний меш дрожит относительно платформы: {child_relative_min}..{child_relative_max}"
+        );
+        assert!(
+            height_max - height_min < 1e-4,
+            "{rate} Hz: вертикальное дрожание: {height_min}..{height_max}"
+        );
+    }
+}
+
+#[test]
+fn fixed_render_history_does_not_depend_on_transform_setters() {
+    let mut world = World::from_scene(&scene_with_floor());
+    let mut graph = crate::behavior_graph::BehaviorGraph::new("fixed history");
+    graph.nodes = vec![crate::behavior_graph::BgNode {
+        id: 1,
+        pos: [0.0; 2],
+        kind: "on-fixed-update".into(),
+        params: Default::default(),
+    }];
+    world.behavior_graphs.insert(9, graph);
+    world.instances[6].behavior_graph = vec![9];
+    let id = world.instances[6].id;
+    world.start_play();
+    world.update(1.0 / 60.0);
+    let target = world.instances[6].instance.transform.w_axis.truncate() + vec3(2.0, 0.0, 0.0);
+    // Один setter больше не вызывается. Следующий fixed-step обязан сам
+    // снять previous=B/current=B, иначе render навсегда остаётся на A.
+    world.bg_set_position(id, target);
+    world.update(1.0 / 60.0);
+    let snapshot = world.extract(1.0, 60.0, 0.1, 100.0);
+    let model = snapshot
+        .instances
+        .iter()
+        .find(|instance| instance.object_id == id)
+        .unwrap()
+        .model;
+    assert!(
+        model.w_axis.truncate().abs_diff_eq(target, 1e-5),
+        "одноразовое перемещение застряло в previous fixed-позе"
+    );
+
+    world.play_camera_render_models = world.play_render_models();
+    world.bg_set_position(id, target + Vec3::Y);
+    let queried = world.bg_self_pos(id).unwrap();
+    let expected = world.play_render_models()[&id].w_axis.truncate();
+    world.play_camera_render_models.clear();
+    assert!(
+        queried.abs_diff_eq(expected, 1e-5),
+        "camera query вернул устаревшую позу после SetPosition"
+    );
+}
+
+#[test]
+fn fixed_group_interpolates_plain_mesh_child() {
+    let mut world = World::from_scene(&scene_with_floor());
+    let mut graph = crate::behavior_graph::BehaviorGraph::new("fixed group");
+    graph.nodes = vec![
+        crate::behavior_graph::BgNode {
+            id: 1,
+            pos: [0.0; 2],
+            kind: "on-fixed-update".into(),
+            params: Default::default(),
+        },
+        crate::behavior_graph::BgNode {
+            id: 2,
+            pos: [0.0; 2],
+            kind: "translate".into(),
+            params: Default::default(),
+        },
+        crate::behavior_graph::BgNode {
+            id: 3,
+            pos: [0.0; 2],
+            kind: "constant-vec3".into(),
+            params: [(
+                "value".into(),
+                crate::behavior_graph::BgParamValue::Vec3([0.01, 0.0, 0.0]),
+            )]
+            .into_iter()
+            .collect(),
+        },
+    ];
+    graph.edges = vec![
+        crate::behavior_graph::BgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 1,
+        },
+    ];
+    world.behavior_graphs.insert(9, graph);
+    world.groups.push(crate::world::GroupNode {
+        id: 9600,
+        name: "Fixed group".into(),
+        behavior_graph: vec![9],
+        ..Default::default()
+    });
+    let id = world.instances[6].id;
+    world.instances[6].parent = Some(9600);
+    world.recompute_hierarchy();
+    world.start_play();
+    let mut previous: Option<Mat4> = None;
+    for frame in 0..12 {
+        world.update(1.0 / 144.0);
+        let snapshot = world.extract(1.0, 60.0, 0.1, 100.0);
+        let instance = snapshot
+            .instances
+            .iter()
+            .find(|instance| instance.object_id == id)
+            .unwrap();
+        if let Some(old) = previous {
+            assert!(instance.prev_model.abs_diff_eq(old, 1e-6));
+            if frame >= 3 {
+                assert!(
+                    instance.model.w_axis.x > old.w_axis.x + 1e-6,
+                    "fixed-группа не передаёт render-интерполяцию ребёнку"
+                );
+            }
+        }
+        previous = Some(instance.model);
+    }
+}
+
+#[test]
+fn dynamic_with_fixed_graph_uses_physics_render_history() {
+    let mut world = World::from_scene(&scene_with_physics());
+    let mut graph = crate::behavior_graph::BehaviorGraph::new("fixed dynamic");
+    graph.nodes = vec![crate::behavior_graph::BgNode {
+        id: 1,
+        pos: [0.0; 2],
+        kind: "on-fixed-update".into(),
+        params: Default::default(),
+    }];
+    world.behavior_graphs.insert(9, graph);
+    let idx = world.instances.iter().position(|o| o.id == 200).unwrap();
+    world.instances[idx].behavior_graph = vec![9];
+    world.start_play();
+    let dt = 1.0 / 144.0;
+    let mut previous: Option<Mat4> = None;
+    for frame in 0..12 {
+        world.update(dt);
+        let snapshot = world.extract(1.0, 60.0, 0.1, 100.0);
+        let instance = snapshot
+            .instances
+            .iter()
+            .find(|instance| instance.object_id == 200)
+            .unwrap();
+        if let Some(old) = previous {
+            assert!(instance.prev_model.abs_diff_eq(old, 1e-6));
+            if frame >= 3 {
+                assert!(
+                    instance.model.w_axis.y < old.w_axis.y - 1e-6,
+                    "dynamic с fixed-графом замирает между physics-шагами"
+                );
+            }
+        }
+        previous = Some(instance.model);
+    }
+}
+
+#[test]
+fn play_render_interpolation_pause_preserves_pose_and_zeroes_velocity() {
+    let (mut world, _char_idx) = fps_platform_world();
+    let dt = 1.0 / 144.0;
+    let mut input = crate::input::InputState::default();
+    for frame in 0..3 {
+        world.bg_set_position(300, vec3((frame + 1) as f32 * dt, 0.75, 0.0));
+        world.play_update(&input, dt);
+        world.update(dt);
+        input.end_frame();
+    }
+    assert!(world.physics_accum > 0.0, "пауза внутри fixed-интервала");
+    let before = world.extract(1.0, 60.0, 0.1, 100.0);
+    let frame_id = world.instances[0].id;
+    world.instances[0].instance.prev_transform = Mat4::from_translation(vec3(-5.0, 0.0, 0.0));
+    world.paused = true;
+    world.update(dt);
+    let after = world.extract(1.0, 60.0, 0.1, 100.0);
+    for id in [300, 301, 302] {
+        let before = before
+            .instances
+            .iter()
+            .find(|instance| instance.object_id == id)
+            .unwrap();
+        let after = after
+            .instances
+            .iter()
+            .find(|instance| instance.object_id == id)
+            .unwrap();
+        assert!(
+            after.model.abs_diff_eq(before.model, 1e-6),
+            "id {id}: пауза перенесла видимую позу"
+        );
+        assert!(
+            after.prev_model.abs_diff_eq(after.model, 1e-6),
+            "id {id}: на паузе остался ненулевой motion vector"
+        );
+    }
+    let frame_object = after
+        .instances
+        .iter()
+        .find(|instance| instance.object_id == frame_id)
+        .unwrap();
+    assert!(frame_object
+        .prev_model
+        .abs_diff_eq(frame_object.model, 1e-6));
+}
+
+#[test]
+fn play_platform_jump_inherits_velocity_until_landing() {
+    let (mut world, char_idx) = fps_platform_world();
+    let mut x = 0.0;
+    let mut input = crate::input::InputState::default();
+    for _ in 0..120 {
+        x += 1.0 / 60.0;
+        world.bg_set_position(300, vec3(x, 0.75, 0.0));
+        world.play_update(&input, 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        input.end_frame();
+    }
+    input.set_action("jump", true);
+    x += 1.0 / 60.0;
+    world.bg_set_position(300, vec3(x, 0.75, 0.0));
+    world.play_update(&input, 1.0 / 60.0);
+    world.update(1.0 / 60.0);
+    input.end_frame();
+    input.set_action("jump", false);
+    let air_start = world.instances[char_idx].instance.transform.w_axis.x;
+    let jump_y = world.instances[char_idx].instance.transform.w_axis.y;
+    // Платформа остановилась, но персонаж в воздухе продолжает движение.
+    for _ in 0..30 {
+        world.play_update(&input, 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        input.end_frame();
+    }
+    let air_pos = world.instances[char_idx]
+        .instance
+        .transform
+        .w_axis
+        .truncate();
+    let air_x = air_pos.x;
+    assert!(
+        air_pos.y > jump_y + 0.2,
+        "прыжок не оторвал персонажа: {jump_y} → {} при vel_y={:?}",
+        air_pos.y,
+        world.bg_var_f32(301, "vel_y")
+    );
+    assert!(
+        air_x > air_start + 0.2,
+        "наследование скорости: {air_start} → {air_x}, carrier={:?}",
+        world.bg_air_carrier_velocity.get(&301)
+    );
+    for _ in 0..180 {
+        world.play_update(&input, 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        input.end_frame();
+    }
+    let landed = world.instances[char_idx].instance.transform.w_axis.x;
+    for _ in 0..30 {
+        world.play_update(&input, 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        input.end_frame();
+    }
+    let finish = world.instances[char_idx].instance.transform.w_axis.x;
+    assert!(
+        (finish - landed).abs() < 0.05,
+        "после посадки carry выключен: {landed} → {finish}"
+    );
+}
+
+#[test]
+fn play_rotating_platform_jump_inherits_point_velocity() {
+    let (mut world, char_idx) = fps_platform_world_at(0.8);
+    let mut input = crate::input::InputState::default();
+    for _ in 0..120 {
+        world.bg_rotate(300, vec3(0.0, 1.5, 0.0));
+        world.play_update(&input, 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        input.end_frame();
+    }
+    assert_eq!(world.bg_grounded.get(&301), Some(&true));
+    input.set_action("jump", true);
+    world.bg_rotate(300, vec3(0.0, 1.5, 0.0));
+    world.play_update(&input, 1.0 / 60.0);
+    world.update(1.0 / 60.0);
+    input.end_frame();
+    input.set_action("jump", false);
+    let start = world.instances[char_idx]
+        .instance
+        .transform
+        .w_axis
+        .truncate();
+    // Вращение прекращается сразу после takeoff.
+    for _ in 0..30 {
+        world.play_update(&input, 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        input.end_frame();
+    }
+    let finish = world.instances[char_idx]
+        .instance
+        .transform
+        .w_axis
+        .truncate();
+    let delta = glam::Vec2::new(finish.x - start.x, finish.z - start.z).length();
+    assert!(
+        delta > 0.2,
+        "тангенциальная скорость точки опоры потеряна: {delta}"
+    );
+}
+
 /// Сигнатурный подграф: резолвер мира даёт пины «Вызвать граф» на
 /// компиляции (dyn_ports), exec пишет вход в переменную подграфа, выход
 /// читается вызывающим через data-ребро.
@@ -1598,37 +2067,704 @@ fn behavior_pingpong_oscillates() {
 }
 
 /// fps_controller.geb: персонаж падает на пол, ходит по WASD, прыгает.
-#[test]
-fn behavior_fps_controller_walks_and_jumps() {
+fn fps_world() -> World {
     let mut world = World::from_scene(&scene_with_floor());
     assign_script(&mut world, 6, template_graph("fps_controller"));
     world.start_play();
-    // 2 секунды — падение на пол.
-    for _ in 0..120 {
-        world.update(1.0 / 60.0);
+    world
+}
+
+fn drive_fps(world: &mut World, input: &mut crate::input::InputState, dt: f32, frames: usize) {
+    for _ in 0..frames {
+        world.play_update(input, dt);
+        world.update(dt);
+        input.end_frame();
     }
+}
+
+#[test]
+fn behavior_fps_controller_walks_and_jumps() {
+    let mut world = fps_world();
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 120);
     let y0 = world.instances[6].instance.transform.w_axis.y;
-    assert!(y0 < 3.0, "персонаж упал с демо-высоты 1.25 → на полу: {y0}");
-    // Ходьба вперёд 1 секунду: ~4 юнита по yaw=0 (камера yaw 0 → +X).
+    assert!(y0 < 3.0, "персонаж на полу: {y0}");
     let x0 = world.instances[6].instance.transform.w_axis.x;
-    let mut input = crate::input::InputState::default();
-    input.move_forward = 1.0;
-    world.play_update(&input, 1.0 / 60.0);
-    for _ in 0..60 {
-        world.update(1.0 / 60.0);
-    }
+    let mut forward = crate::input::InputState::default();
+    forward.move_forward = 1.0;
+    drive_fps(&mut world, &mut forward, 1.0 / 60.0, 60);
     let x1 = world.instances[6].instance.transform.w_axis.x;
     assert!((x1 - x0).abs() > 2.0, "ходьба: dx = {}", x1 - x0);
-    // Прыжок по грани клавиши: вертикальная скорость поднимает.
     let mut jump = crate::input::InputState::default();
     jump.set_action("jump", true);
-    world.play_update(&jump, 1.0 / 60.0);
-    let mut y_peak = y0;
+    drive_fps(&mut world, &mut jump, 1.0 / 60.0, 1);
+    jump.set_action("jump", false);
+    let mut peak = y0;
     for _ in 0..60 {
+        world.play_update(&jump, 1.0 / 60.0);
         world.update(1.0 / 60.0);
-        y_peak = y_peak.max(world.instances[6].instance.transform.w_axis.y);
+        peak = peak.max(world.instances[6].instance.transform.w_axis.y);
     }
-    assert!(y_peak > y0 + 0.5, "прыжок поднял: пик {y_peak} против {y0}");
+    assert!(peak > y0 + 0.5, "прыжок поднял: пик {peak} против {y0}");
+}
+
+#[test]
+fn fps_diagonal_has_same_speed_as_straight() {
+    let mut straight = fps_world();
+    let mut diagonal = fps_world();
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut straight, &mut idle, 1.0 / 60.0, 120);
+    drive_fps(&mut diagonal, &mut idle, 1.0 / 60.0, 120);
+    let start_a = straight.instances[6].instance.transform.w_axis.truncate();
+    let start_b = diagonal.instances[6].instance.transform.w_axis.truncate();
+
+    let mut input_a = crate::input::InputState::default();
+    input_a.move_forward = 1.0;
+    let mut input_b = crate::input::InputState::default();
+    input_b.move_forward = 1.0;
+    input_b.move_strafe = 1.0;
+    drive_fps(&mut straight, &mut input_a, 1.0 / 60.0, 60);
+    drive_fps(&mut diagonal, &mut input_b, 1.0 / 60.0, 60);
+    let a = straight.instances[6].instance.transform.w_axis.truncate() - start_a;
+    let b = diagonal.instances[6].instance.transform.w_axis.truncate() - start_b;
+    let length_a = glam::Vec2::new(a.x, a.z).length();
+    let length_b = glam::Vec2::new(b.x, b.z).length();
+    assert!(
+        (length_a - length_b).abs() < 0.08,
+        "прямо {length_a}, диагональ {length_b}"
+    );
+}
+
+#[test]
+fn fps_camera_uses_parent_and_crouch_state() {
+    let mut world = fps_world();
+    let player = world.instances[6].id;
+    assert_ne!(player, 2, "тест намеренно не использует старый вшитый id");
+    world
+        .behavior_graphs
+        .insert(10, template_graph("first_person"));
+    world
+        .behavior_graphs
+        .insert(11, template_graph("fps_camera_polish"));
+    world.cameras.push(crate::world::CameraNode {
+        tags: Vec::new(),
+        id: 9100,
+        name: "FPS eyes".into(),
+        parent: Some(player),
+        local: glam::Mat4::IDENTITY,
+        transform: glam::Mat4::IDENTITY,
+        fov: 60.0,
+        near: 0.1,
+        far: 100.0,
+        fly: true,
+        speed: 6.0,
+        sensitivity: 2.2,
+        projection: crate::scene::CamProjection::Perspective,
+        ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+        active: true,
+        behavior_graph: vec![10, 11],
+        script_params: std::collections::BTreeMap::new(),
+        canvas: None,
+    });
+    let mut root = world.cameras.last().unwrap().clone();
+    root.id = 9101;
+    root.parent = None;
+    root.active = false;
+    root.behavior_graph = vec![10];
+    root.local = glam::Mat4::from_translation(glam::vec3(7.0, 8.0, 9.0));
+    root.transform = root.local;
+    world.cameras.push(root);
+    world.stop_play();
+    world.start_play();
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 120);
+
+    let player_pos = world.instances[6].instance.transform.w_axis.truncate();
+    let eye = world.cameras.iter().find(|c| c.id == 9100).unwrap();
+    let eye_pos = eye.transform.w_axis.truncate();
+    assert!(eye_pos.distance(player_pos + glam::Vec3::new(0.0, 0.85, 0.0)) < 0.06);
+    let root_pos = world
+        .cameras
+        .iter()
+        .find(|c| c.id == 9101)
+        .unwrap()
+        .transform
+        .w_axis
+        .truncate();
+    assert_eq!(root_pos, glam::vec3(7.0, 8.0, 9.0), "корневая камера no-op");
+
+    let mut crouch = crate::input::InputState::default();
+    crouch.set_action("crouch", true);
+    drive_fps(&mut world, &mut crouch, 1.0 / 60.0, 60);
+    assert_eq!(world.bg_var_f32(player, "crouch"), Some(1.0));
+    let player_pos = world.instances[6].instance.transform.w_axis.truncate();
+    let eye_pos = world
+        .cameras
+        .iter()
+        .find(|c| c.id == 9100)
+        .unwrap()
+        .transform
+        .w_axis
+        .truncate();
+    assert!(eye_pos.distance(player_pos + glam::Vec3::new(0.0, 0.60, 0.0)) < 0.06);
+
+    let mut look = crate::input::InputState::default();
+    look.look = (120.0, -30.0);
+    drive_fps(&mut world, &mut look, 1.0 / 60.0, 1);
+    assert!(world.play_cam.yaw.abs() > 0.1, "camera rig не гасит yaw");
+    assert!(
+        world.play_cam.pitch.abs() > 0.01,
+        "camera rig не гасит pitch"
+    );
+
+    let mut sprint = crate::input::InputState::default();
+    sprint.set_action("sprint", true);
+    drive_fps(&mut world, &mut sprint, 1.0 / 60.0, 60);
+    let sprint_fov = world.cameras.iter().find(|c| c.id == 9100).unwrap().fov;
+    assert!(sprint_fov > 65.9, "sprint FOV: {sprint_fov}");
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 60);
+    let base_fov = world.cameras.iter().find(|c| c.id == 9100).unwrap().fov;
+    assert!(
+        (base_fov - 60.0).abs() < 0.01,
+        "FOV вернулся к базе: {base_fov}"
+    );
+
+    let mut forward = crate::input::InputState::default();
+    forward.move_forward = 1.0;
+    let mut bob_min = f32::MAX;
+    let mut bob_max = f32::MIN;
+    for _ in 0..60 {
+        world.play_update(&forward, 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        forward.end_frame();
+        let parent = world.instances[6].instance.transform.w_axis.y;
+        let eye = world
+            .cameras
+            .iter()
+            .find(|c| c.id == 9100)
+            .unwrap()
+            .transform
+            .w_axis
+            .y;
+        let residual = eye - parent - 0.85;
+        bob_min = bob_min.min(residual);
+        bob_max = bob_max.max(residual);
+    }
+    assert!(
+        bob_max - bob_min > 0.005,
+        "head bob живой: {bob_min}..{bob_max}"
+    );
+
+    world.post_event("fps.landed", 0, 8.0, false, [0.0; 3], 0);
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 2);
+    let parent = world.instances[6].instance.transform.w_axis.y;
+    let eye = world
+        .cameras
+        .iter()
+        .find(|c| c.id == 9100)
+        .unwrap()
+        .transform
+        .w_axis
+        .y;
+    assert!(eye - parent - 0.85 < -0.01, "landing dip не применился");
+}
+
+#[test]
+fn fps_crouch_waits_for_clearance_then_stands() {
+    let mut world = World::from_scene(&scene_with_floor());
+    assign_script(&mut world, 6, template_graph("fps_controller"));
+    let player = world.instances[6].id;
+    let player_pos = world.instances[6].instance.transform.w_axis.truncate();
+    let transform = glam::Mat4::from_translation(glam::vec3(player_pos.x, 1.85, player_pos.z))
+        * glam::Mat4::from_scale(glam::vec3(2.0, 1.0, 2.0));
+    let mut ceiling = world.instances[0].clone();
+    ceiling.id = 9200;
+    ceiling.name = "Низкий потолок".into();
+    ceiling.local = transform;
+    ceiling.instance.transform = transform;
+    ceiling.instance.prev_transform = transform;
+    ceiling.behavior_graph.clear();
+    world.instances.push(ceiling);
+    world.start_play();
+
+    let mut crouch = crate::input::InputState::default();
+    crouch.set_action("crouch", true);
+    drive_fps(&mut world, &mut crouch, 1.0 / 60.0, 180);
+    assert_eq!(world.bg_var_f32(player, "crouch"), Some(1.0));
+    let mut release = crate::input::InputState::default();
+    drive_fps(&mut world, &mut release, 1.0 / 60.0, 30);
+    assert_eq!(
+        world.bg_var_f32(player, "crouch"),
+        Some(1.0),
+        "потолок запрещает встать"
+    );
+    assert_eq!(world.bg_var_f32(player, "полувысота"), Some(0.25));
+
+    release.move_forward = 1.0;
+    drive_fps(&mut world, &mut release, 1.0 / 60.0, 150);
+    assert_eq!(
+        world.bg_var_f32(player, "crouch"),
+        Some(0.0),
+        "снаружи автоматически встаёт"
+    );
+    assert_eq!(world.bg_var_f32(player, "полувысота"), Some(0.5));
+}
+
+#[test]
+fn fps_wall_limits_character_movement() {
+    let mut world = World::from_scene(&scene_with_floor());
+    assign_script(&mut world, 6, template_graph("fps_controller"));
+    let start = world.instances[6].instance.transform.w_axis.truncate();
+    let transform = glam::Mat4::from_translation(start + glam::vec3(1.2, 0.5, 0.0))
+        * glam::Mat4::from_scale(glam::vec3(0.5, 3.0, 3.0));
+    let mut wall = world.instances[0].clone();
+    wall.id = 9300;
+    wall.name = "FPS wall".into();
+    wall.local = transform;
+    wall.instance.transform = transform;
+    wall.instance.prev_transform = transform;
+    wall.behavior_graph.clear();
+    world.instances.push(wall);
+    world.start_play();
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 120);
+    let settled = world.instances[6].instance.transform.w_axis.truncate();
+    let mut forward = crate::input::InputState::default();
+    forward.move_forward = 1.0;
+    world.play_cam.yaw = 0.0;
+    world.play_cam.pitch = 0.0;
+    drive_fps(&mut world, &mut forward, 1.0 / 60.0, 120);
+    let finish = world.instances[6].instance.transform.w_axis.truncate();
+    let advance = finish.x - settled.x;
+    assert!(
+        advance > 0.1,
+        "стена не должна блокировать весь путь: {advance}"
+    );
+    assert!(advance < 1.0, "капсула прошла сквозь стену: {advance}");
+}
+
+#[test]
+fn fps_fixed_step_is_render_rate_independent_and_jump_edge_is_single() {
+    let mut results = Vec::new();
+    for rate in [30, 60, 144] {
+        let mut world = fps_world();
+        let dt = 1.0 / rate as f32;
+        let mut idle = crate::input::InputState::default();
+        drive_fps(&mut world, &mut idle, dt, rate * 2);
+        let start = world.instances[6].instance.transform.w_axis.truncate();
+        let mut input = crate::input::InputState::default();
+        input.move_forward = 1.0;
+        let mut peak = start.y;
+        for frame in 0..rate * 2 {
+            input.set_action("jump", frame == 0);
+            world.play_update(&input, dt);
+            world.update(dt);
+            input.end_frame();
+            peak = peak.max(world.instances[6].instance.transform.w_axis.y);
+        }
+        let finish = world.instances[6].instance.transform.w_axis.truncate();
+        let distance = glam::Vec2::new(finish.x - start.x, finish.z - start.z).length();
+        results.push((rate, distance, peak - start.y));
+    }
+    let baseline = results[1];
+    for (rate, distance, jump) in results {
+        assert!(
+            (distance - baseline.1).abs() < 0.12,
+            "{rate} Hz: дистанция {distance}, 60 Hz {}",
+            baseline.1
+        );
+        assert!(
+            (jump - baseline.2).abs() < 0.12,
+            "{rate} Hz: прыжок {jump}, 60 Hz {}",
+            baseline.2
+        );
+        assert!(
+            jump < 2.5,
+            "{rate} Hz: pressed не должен давать повторный прыжок, высота {jump}"
+        );
+    }
+}
+
+#[test]
+fn fps_render_interpolation_smooths_walk_and_follow_camera() {
+    for rate in [30usize, 60, 144] {
+        let mut scene = scene_with_floor();
+        scene.objects[0].scale = [100.0, 1.0, 100.0];
+        for camera in &mut scene.cameras {
+            camera.active = false;
+        }
+        scene.cameras.push(crate::scene::SceneCameraNode {
+            tags: Vec::new(),
+            id: 9555,
+            name: "Follow render interpolation".into(),
+            parent: None,
+            pos: [0.0, 3.0, 6.0],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            fov: 60.0,
+            near: 0.1,
+            far: 100.0,
+            fly: true,
+            speed: 0.0,
+            sensitivity: 2.2,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+            active: true,
+            behavior_graph: Vec::new(),
+            script_params: Default::default(),
+            canvas: None,
+        });
+        let mut world = World::from_scene(&scene);
+        assign_script(&mut world, 6, template_graph("fps_controller"));
+        let player = world.instances[6].id;
+        let mut follow = template_graph("follow_player");
+        for node in &mut follow.nodes {
+            if node.kind == "constant-entity" {
+                node.params.insert(
+                    "value".into(),
+                    crate::behavior_graph::BgParamValue::Int(player as i64),
+                );
+            }
+        }
+        world.behavior_graphs.insert(10, follow);
+        world
+            .cameras
+            .iter_mut()
+            .find(|camera| camera.id == 9555)
+            .unwrap()
+            .behavior_graph = vec![10];
+        world.start_play();
+        let dt = 1.0 / rate as f32;
+        let mut idle = crate::input::InputState::default();
+        drive_fps(&mut world, &mut idle, dt, rate * 2);
+        let mut forward = crate::input::InputState::default();
+        forward.move_forward = 1.0;
+        drive_fps(&mut world, &mut forward, dt, rate);
+        let mut previous: Option<(Mat4, Vec3)> = None;
+        for frame in 0..rate {
+            world.play_update(&forward, dt);
+            world.update(dt);
+            forward.end_frame();
+            let snapshot = world.extract(1.0, 60.0, 0.1, 100.0);
+            let instance = snapshot
+                .instances
+                .iter()
+                .find(|instance| instance.object_id == player)
+                .unwrap();
+            let position = instance.model.w_axis.truncate();
+            let camera = snapshot.camera.position;
+            if let Some((old_model, old_camera)) = previous {
+                let old_position = old_model.w_axis.truncate();
+                let moved = position.distance(old_position);
+                let expected = 4.0 * dt;
+                assert!(
+                    moved > 1e-5 && (moved - expected).abs() < expected * 0.35,
+                    "{rate} Hz, кадр {frame}: шаг персонажа {moved}, ожидалось {expected}; {old_position:?} → {position:?}"
+                );
+                assert!(
+                    camera.distance(old_camera) > 1e-5,
+                    "{rate} Hz, кадр {frame}: follow-камера стоит между fixed-тиками"
+                );
+                assert!(
+                    instance.prev_model.abs_diff_eq(old_model, 1e-5),
+                    "{rate} Hz: prev_model не совпадает с прошлым render-кадром"
+                );
+            }
+            previous = Some((instance.model, camera));
+        }
+    }
+}
+
+#[test]
+fn fps_coyote_time_allows_late_jump() {
+    let mut world = fps_world();
+    let player = world.instances[6].id;
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 120);
+    world.play_cam.yaw = 0.0;
+    let mut forward = crate::input::InputState::default();
+    forward.move_forward = 1.0;
+    let mut left_ground = false;
+    for _ in 0..600 {
+        drive_fps(&mut world, &mut forward, 1.0 / 60.0, 1);
+        if world.bg_grounded.get(&player) == Some(&false) {
+            left_ground = true;
+            break;
+        }
+    }
+    assert!(left_ground, "персонаж дошёл до края пола");
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 3);
+    assert!(world.bg_var_f32(player, "coyote").unwrap_or(0.0) > 0.0);
+    let before = world.instances[6].instance.transform.w_axis.y;
+    let mut jump = crate::input::InputState::default();
+    jump.set_action("jump", true);
+    drive_fps(&mut world, &mut jump, 1.0 / 60.0, 1);
+    jump.set_action("jump", false);
+    drive_fps(&mut world, &mut jump, 1.0 / 60.0, 12);
+    let after = world.instances[6].instance.transform.w_axis.y;
+    assert!(after > before + 0.3, "coyote jump: {before} → {after}");
+}
+
+#[test]
+fn fps_jump_buffer_fires_on_landing() {
+    let mut world = fps_world();
+    let player = world.instances[6].id;
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 120);
+    let ground = world.instances[6].instance.transform.w_axis.y;
+    let mut input = crate::input::InputState::default();
+    input.set_action("jump", true);
+    drive_fps(&mut world, &mut input, 1.0 / 60.0, 1);
+    input.set_action("jump", false);
+    let mut buffered = false;
+    for _ in 0..90 {
+        drive_fps(&mut world, &mut input, 1.0 / 60.0, 1);
+        let y = world.instances[6].instance.transform.w_axis.y;
+        let falling = world.bg_var_f32(player, "vel_y").unwrap_or(0.0) < 0.0;
+        if falling && world.bg_grounded.get(&player) == Some(&false) && y < ground + 0.35 {
+            input.set_action("jump", true);
+            drive_fps(&mut world, &mut input, 1.0 / 60.0, 1);
+            input.set_action("jump", false);
+            buffered = true;
+            break;
+        }
+    }
+    assert!(buffered, "нашли окно падения перед посадкой");
+    let mut peak = ground;
+    for _ in 0..90 {
+        drive_fps(&mut world, &mut input, 1.0 / 60.0, 1);
+        peak = peak.max(world.instances[6].instance.transform.w_axis.y);
+    }
+    assert!(
+        peak > ground + 1.0,
+        "buffered second jump: ground={ground}, peak={peak}"
+    );
+}
+
+#[test]
+fn frame_and_fixed_events_are_delivered_once() {
+    use crate::behavior_graph::{BgNode, BgParamValue};
+    let event_node = |id: u64, kind: &str, event: &str| BgNode {
+        id,
+        pos: [0.0, 0.0],
+        kind: kind.into(),
+        params: std::collections::BTreeMap::from([(
+            "event".into(),
+            BgParamValue::Str(event.into()),
+        )]),
+    };
+    let mut frame = crate::behavior_graph::BehaviorGraph::new("frame");
+    frame.vars = vec![crate::behavior_graph::BgVar {
+        name: "count".into(),
+        value: crate::behavior_graph::BgValue::F32(0.0),
+    }];
+    frame.nodes = vec![
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::OnKey {
+                action: "test".into(),
+            },
+            1,
+            [0.0, 0.0],
+        ),
+        event_node(2, "send-event", "from-frame"),
+        event_node(3, "on-event", "from-fixed"),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::SetVar {
+                var: "count".into(),
+            },
+            4,
+            [0.0, 0.0],
+        ),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::Add,
+            5,
+            [0.0, 0.0],
+        ),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::GetVar {
+                var: "count".into(),
+            },
+            6,
+            [0.0, 0.0],
+        ),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::ConstantScalar { value: 1.0 },
+            7,
+            [0.0, 0.0],
+        ),
+    ];
+    frame.edges = vec![
+        crate::behavior_graph::BgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 4,
+            to_port: 0,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 5,
+            from_port: 0,
+            to_node: 4,
+            to_port: 1,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 6,
+            from_port: 0,
+            to_node: 5,
+            to_port: 0,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 7,
+            from_port: 0,
+            to_node: 5,
+            to_port: 1,
+        },
+    ];
+
+    let mut camera = frame.clone();
+    camera.nodes.retain(|node| node.id != 1 && node.id != 2);
+    camera.edges.retain(|edge| {
+        edge.from_node != 1 && edge.from_node != 2 && edge.to_node != 1 && edge.to_node != 2
+    });
+
+    let mut fixed = crate::behavior_graph::BehaviorGraph::new("fixed");
+    fixed.vars = vec![crate::behavior_graph::BgVar {
+        name: "count".into(),
+        value: crate::behavior_graph::BgValue::F32(0.0),
+    }];
+    fixed.nodes = vec![
+        BgNode {
+            id: 0,
+            pos: [0.0, 0.0],
+            kind: "on-fixed-update".into(),
+            params: Default::default(),
+        },
+        event_node(1, "on-event", "from-frame"),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::SetVar {
+                var: "count".into(),
+            },
+            2,
+            [0.0, 0.0],
+        ),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::Add,
+            3,
+            [0.0, 0.0],
+        ),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::GetVar {
+                var: "count".into(),
+            },
+            4,
+            [0.0, 0.0],
+        ),
+        crate::behavior_graph::node_from_kind(
+            crate::behavior_graph::BgNodeKind::ConstantScalar { value: 1.0 },
+            5,
+            [0.0, 0.0],
+        ),
+        event_node(6, "send-event", "from-fixed"),
+    ];
+    fixed.edges = vec![
+        crate::behavior_graph::BgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 1,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 4,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 5,
+            from_port: 0,
+            to_node: 3,
+            to_port: 1,
+        },
+        crate::behavior_graph::BgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 6,
+            to_port: 0,
+        },
+    ];
+
+    let mut scene = scene_with_floor();
+    scene.cameras.push(crate::scene::SceneCameraNode {
+        tags: Vec::new(),
+        id: 9700,
+        name: "Fixed event camera".into(),
+        parent: None,
+        pos: [0.0; 3],
+        rot_x: 0.0,
+        rot_y: 0.0,
+        rot_z: 0.0,
+        fov: 60.0,
+        near: 0.1,
+        far: 100.0,
+        fly: true,
+        speed: 0.0,
+        sensitivity: 2.2,
+        projection: crate::scene::CamProjection::Perspective,
+        ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+        active: false,
+        behavior_graph: Vec::new(),
+        script_params: Default::default(),
+        canvas: None,
+    });
+    let mut world = World::from_scene(&scene);
+    let frame_entity = world.instances[6].id;
+    let fixed_entity = world.instances[5].id;
+    world.behavior_graphs.insert(11, frame);
+    world.behavior_graphs.insert(12, fixed);
+    world.behavior_graphs.insert(13, camera);
+    world
+        .cameras
+        .iter_mut()
+        .find(|camera| camera.id == 9700)
+        .unwrap()
+        .behavior_graph = vec![13];
+    world.instances[6].behavior_graph = vec![11];
+    world.instances[5].behavior_graph = vec![12];
+    world.start_play();
+
+    let mut input = crate::input::InputState::default();
+    input.set_action("test", true);
+    // Первый render frame без fixed-шага: событие ждёт в очереди.
+    world.play_update(&input, 1.0 / 144.0);
+    world.update(1.0 / 144.0);
+    input.end_frame();
+    assert_eq!(world.bg_var_f32(fixed_entity, "count"), Some(0.0));
+    let mut idle = crate::input::InputState::default();
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 4);
+    assert_eq!(world.bg_var_f32(fixed_entity, "count"), Some(1.0));
+    assert_eq!(world.bg_var_f32(frame_entity, "count"), Some(1.0));
+    assert_eq!(world.bg_var_f32(9700, "count"), Some(1.0));
+    drive_fps(&mut world, &mut idle, 1.0 / 60.0, 10);
+    assert_eq!(world.bg_var_f32(fixed_entity, "count"), Some(1.0));
+    assert_eq!(world.bg_var_f32(frame_entity, "count"), Some(1.0));
+    assert_eq!(
+        world.bg_var_f32(9700, "count"),
+        Some(1.0),
+        "camera получила post-physics событие повторно на следующем кадре"
+    );
 }
 
 /// follow-граф: play_cam встаёт за целью (offset), взгляд на цель.
@@ -2463,6 +3599,70 @@ fn test_play_scene_loads_camera_features() {
         player.instance.transform * cam.local,
         "композ от игрока"
     );
+}
+
+/// Step-up не должен принимать обход препятствия на той же высоте пола:
+/// раньше у dynamic/kinematic-куба капсула залипала, а затем за один тик
+/// выбрасывалась вбок на 0.62 м. Реальная сцена и канонический FPS-граф.
+#[test]
+fn step_up_does_not_eject_character_beside_dynamic_or_kinematic_body() {
+    let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::set_current_dir(&root).expect("cwd корня репозитория");
+    let assets = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    for kind in [
+        graphon_physics::BodyKind::Dynamic,
+        graphon_physics::BodyKind::Kinematic,
+    ] {
+        let (mut world, error) = World::load_initial("assets/scenes/test_play.ges", &assets);
+        assert!(error.is_none(), "{error:?}");
+        world.start_play();
+        for _ in 0..180 {
+            world.update(1.0 / 60.0);
+        }
+        if kind != graphon_physics::BodyKind::Dynamic {
+            assert!(world
+                .play_physics
+                .as_mut()
+                .unwrap()
+                .set_body_kind(20, kind, 1.0));
+        }
+        let position = |world: &World, id| {
+            world
+                .instances
+                .iter()
+                .find(|o| o.id == id)
+                .unwrap()
+                .instance
+                .transform
+                .w_axis
+                .truncate()
+        };
+        let cube = position(&world, 20);
+        world.bg_set_position(40, vec3(cube.x, 1.4, cube.z + 2.06));
+        let start = position(&world, 40);
+        let mut previous = start;
+        let mut input = InputState::default();
+        input.move_forward = 1.0;
+        for frame in 0..120 {
+            world.play_update(&input, 1.0 / 60.0);
+            world.update(1.0 / 60.0);
+            input.end_frame();
+            let player = position(&world, 40);
+            let delta = previous.distance(player);
+            assert!(
+                delta < 0.1,
+                "{kind:?}: выброс капсулы на кадре {frame}: {delta:.5} м"
+            );
+            previous = player;
+        }
+        assert!(
+            start.distance(previous) > 1.0,
+            "{kind:?}: сценарий должен пройти контакт с препятствием"
+        );
+    }
 }
 
 /// EventBus (23b): столкновение доходит до скриптов — OnCollision

@@ -3,7 +3,7 @@
 //! только ради доменных тестов graphon_app — продакшен-кодом не использовать.
 
 use crate::cx::eval_out;
-use crate::host::{BgEvent, BgFrame, BgHost, BgInput};
+use crate::host::{BgCharacterMove, BgCharacterSettings, BgEvent, BgFrame, BgHost, BgInput};
 use crate::model::*;
 use crate::runtime::{tick, BgRayHit, BgRuntime};
 
@@ -111,12 +111,20 @@ pub struct FakeHost {
     pub translated: Option<(u64, glam::Vec3)>,
     /// Позиции сущностей (нет в карте — ноль).
     pub positions: std::collections::HashMap<u64, glam::Vec3>,
+    /// Родители сущностей (нет в карте — корень).
+    pub parents: std::collections::HashMap<u64, u64>,
     /// Теги сущностей (has_tag/find_by_tag читают, add/remove пишут).
     pub tags: std::collections::HashMap<u64, Vec<String>>,
     /// Переменные сущностей (боевой слой на переменных).
     pub vars: std::collections::HashMap<u64, std::collections::BTreeMap<String, f32>>,
     /// Ответ cast_ray.
     pub ray: Option<BgRayHit>,
+    /// Последние настройки MoveCharacter.
+    pub last_character_settings: Option<BgCharacterSettings>,
+    /// Консервированный результат MoveCharacter.
+    pub character_move: Option<BgCharacterMove>,
+    /// Ответ CanStand (None — проверить fail-open на ноде без реализации).
+    pub can_stand: Option<bool>,
     /// Ответ nav_path.
     pub nav: Option<Vec<glam::Vec3>>,
     /// Планы behavior_plan («Вызвать граф»).
@@ -143,9 +151,13 @@ impl Default for FakeHost {
             posted: Vec::new(),
             translated: None,
             positions: std::collections::HashMap::new(),
+            parents: std::collections::HashMap::new(),
             tags: std::collections::HashMap::new(),
             vars: std::collections::HashMap::new(),
             ray: None,
+            last_character_settings: None,
+            character_move: None,
+            can_stand: None,
             nav: None,
             plans: std::collections::HashMap::new(),
             fx: 0,
@@ -190,6 +202,9 @@ impl BgHost for FakeHost {
     fn entity_position(&self, id: u64) -> Option<glam::Vec3> {
         Some(self.positions.get(&id).copied().unwrap_or(glam::Vec3::ZERO))
     }
+    fn entity_parent(&self, id: u64) -> Option<u64> {
+        self.parents.get(&id).copied()
+    }
     fn translate(&mut self, id: u64, delta: glam::Vec3) {
         self.translated = Some((id, delta));
     }
@@ -209,6 +224,36 @@ impl BgHost for FakeHost {
         // Фейк честно двигает позицию (MoveTo шагает до цели).
         *self.positions.entry(id).or_insert(glam::Vec3::ZERO) += delta;
         Some(true)
+    }
+    fn move_character_ex(
+        &mut self,
+        id: u64,
+        delta: glam::Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: BgCharacterSettings,
+    ) -> Option<BgCharacterMove> {
+        self.last_character_settings = Some(settings);
+        if let Some(result) = self.character_move {
+            *self.positions.entry(id).or_insert(glam::Vec3::ZERO) += result.delta;
+            return Some(result);
+        }
+        self.move_character(id, delta, radius, half_height, dt)
+            .map(|grounded| BgCharacterMove {
+                delta,
+                grounded,
+                ..Default::default()
+            })
+    }
+    fn character_can_stand(
+        &self,
+        _id: u64,
+        _radius: f32,
+        _current_half_height: f32,
+        _standing_half_height: f32,
+    ) -> Option<bool> {
+        self.can_stand
     }
     fn spawn_script_object(
         &mut self,

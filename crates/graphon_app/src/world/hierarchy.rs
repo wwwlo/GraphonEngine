@@ -87,6 +87,43 @@ impl World {
             .map(|v| v.transform)
     }
 
+    /// Локальная поза и родитель сущности любого иерархического типа.
+    /// Используется render-интерполяцией, чтобы fixed-родитель не обрывал
+    /// потомков на границе пулов (object/group/camera/FX/volume).
+    pub(crate) fn entity_local_parent_of(&self, id: u64) -> Option<(Mat4, Option<u64>)> {
+        if let Some(v) = self.instances.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.groups.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.cameras.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.lights.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.emitters.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.particles.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.decals.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.post_volumes.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        if let Some(v) = self.fog_volume_nodes.iter().find(|v| v.id == id) {
+            return Some((v.local, v.parent));
+        }
+        self.reflection_probe_nodes
+            .iter()
+            .find(|v| v.id == id)
+            .map(|v| (v.local, v.parent))
+    }
+
     /// Мировая матрица родителя сущности любого типа (v2): parent — Option<u64>,
     /// self_id — id самой сущности (сам-себе-родитель трактуется как корень).
     pub(crate) fn entity_parent_world_of(&self, parent: Option<u64>, self_id: u64) -> Option<Mat4> {

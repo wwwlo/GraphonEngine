@@ -25,10 +25,8 @@ impl World {
         // Источник вида — тот же, что у кадра (35c: просмотр через камеру
         // сцены тоже крутил бы билборды частиц).
         let (eye, forward) = if self.playing {
-            (
-                self.play_cam.pos,
-                camera_dir(self.play_cam.yaw, self.play_cam.pitch),
-            )
+            let play_cam = self.play_cam;
+            (play_cam.pos, camera_dir(play_cam.yaw, play_cam.pitch))
         } else if let Some(vid) = self.view_camera {
             self.cameras
                 .iter()
@@ -155,6 +153,109 @@ impl World {
             });
         }
         frame
+    }
+
+    pub(crate) fn play_render_models(&self) -> HashMap<u64, Mat4> {
+        let alpha = self.play_render_alpha();
+        let mut resolved = HashMap::new();
+        if alpha < 1.0 {
+            let mut ids: Vec<u64> = self.instances.iter().map(|o| o.id).collect();
+            ids.extend(
+                self.play_bg
+                    .iter()
+                    .filter(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+                    .map(|p| p.entity),
+            );
+            ids.sort_unstable();
+            ids.dedup();
+            for id in ids {
+                self.play_render_model_recursive(id, alpha, 0, &mut resolved);
+            }
+        }
+        resolved
+            .into_iter()
+            .filter_map(|(id, m)| m.map(|m| (id, m)))
+            .collect()
+    }
+
+    /// Fixed local + render-родитель вместо декомпозиции мировой матрицы:
+    /// так потомки следуют за интерполированным носителем, а shear иерархии
+    /// от повёрнутого неоднородного scale не теряется.
+    fn play_render_model_recursive(
+        &self,
+        id: u64,
+        alpha: f32,
+        depth: usize,
+        resolved: &mut HashMap<u64, Option<Mat4>>,
+    ) -> Option<Mat4> {
+        if let Some(m) = resolved.get(&id) {
+            return *m;
+        }
+        if depth > 32 {
+            return None;
+        }
+        let interpolate = |previous: Mat4, current: Mat4| {
+            if alpha <= 0.0 || previous == current {
+                return previous;
+            }
+            let (ps, pr, pp) = previous.to_scale_rotation_translation();
+            let (cs, cr, cp) = current.to_scale_rotation_translation();
+            Mat4::from_scale_rotation_translation(
+                ps.lerp(cs, alpha),
+                pr.slerp(cr, alpha),
+                pp.lerp(cp, alpha),
+            )
+        };
+        let Some((local, parent)) = self.entity_local_parent_of(id) else {
+            return None;
+        };
+        let fixed = self
+            .play_bg
+            .iter()
+            .any(|p| p.entity == id && p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed);
+        let phys = self.play_physics.as_ref();
+        let kind = phys.and_then(|p| p.body_kind(id));
+        // Dynamic всегда принадлежит solver'у, даже если на нём есть fixed-граф.
+        // Kinematic fixed-персонаж — наоборот, виртуальной капсуле/своей local.
+        let physics_world = match kind {
+            Some(graphon_physics::BodyKind::Dynamic) => true,
+            Some(graphon_physics::BodyKind::Kinematic) => !fixed,
+            _ => false,
+        };
+        let direct_world = if physics_world {
+            let phys = phys.expect("body_kind прочитан из physics");
+            match (phys.body_previous_transform(id), phys.body_transform(id)) {
+                (Some(previous), Some(current)) => Some(interpolate(previous, current)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let own_local = if direct_world.is_none() && fixed {
+            Some(interpolate(
+                self.play_fixed_previous.get(&id).copied().unwrap_or(local),
+                local,
+            ))
+        } else {
+            None
+        };
+        let parent_render = parent.and_then(|parent| {
+            self.play_render_model_recursive(parent, alpha, depth + 1, resolved)
+        });
+        let result = if let Some(world) = direct_world {
+            Some(world)
+        } else if let Some(local) = own_local {
+            Some(match parent {
+                None => local,
+                Some(_) => parent_render
+                    .or_else(|| self.entity_parent_world_of(parent, id))
+                    .map_or(local, |parent| parent * local),
+            })
+        } else {
+            parent_render.map(|parent| parent * local)
+        };
+        resolved.insert(id, result);
+        result
     }
 
     /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
@@ -409,6 +510,12 @@ impl World {
                 Vec::new()
             };
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
+        let render_models = self.play_render_models();
+        let mut render_cache = self.play_render_cache.borrow_mut();
+        if render_cache.serial != self.play_render_serial {
+            render_cache.previous = std::mem::take(&mut render_cache.current);
+            render_cache.serial = self.play_render_serial;
+        }
         // Значения кастомных параметров (42c поверхностного набора, 42d
         // материального) по снапшотам: дефолты layout'а + оверрайды
         // (surface_params / значения .gmat + material_params). Упаковка —
@@ -473,6 +580,16 @@ impl World {
                     .position(|(id, _)| *id == o.instance.reflection_probe_anchor)
                     .map_or(0u8, |slot| (slot + 2) as u8),
             };
+            let render_model = render_models.get(&o.id).copied();
+            let model = render_model.unwrap_or(o.instance.transform);
+            let prev_model = if render_model.is_some() {
+                render_cache.previous.get(&o.id).copied().unwrap_or(model)
+            } else {
+                o.instance.prev_transform
+            };
+            if render_model.is_some() {
+                render_cache.current.insert(o.id, model);
+            }
             let mut push = |material,
                             transparent,
                             cast_shadows,
@@ -481,8 +598,8 @@ impl World {
                             mat_values: &BTreeMap<String, f32>| {
                 instance_snaps.push(InstanceSnapshot {
                     mesh: o.instance.mesh,
-                    model: o.instance.transform,
-                    prev_model: o.instance.prev_transform,
+                    model,
+                    prev_model,
                     material,
                     transparent,
                     cast_shadows,

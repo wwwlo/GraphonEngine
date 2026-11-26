@@ -1,0 +1,565 @@
+version: 2
+name: fps_camera_polish
+vars:
+- name: base_fov
+  value: 60.0
+- name: sprint_fov
+  value: 66.0
+- name: phase
+  value: 0.0
+- name: activity
+  value: 0.0
+- name: bob_amplitude
+  value: 0.025
+- name: bob_rate
+  value: 10.0
+- name: landing_dip
+  value: 0.0
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-start
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: set-var
+  params:
+    var: base_fov
+- id: 10
+  pos:
+  - 0.0
+  - 200.0
+  kind: on-update
+- id: 11
+  pos:
+  - 0.0
+  - 400.0
+  kind: get-parent
+- id: 12
+  pos:
+  - 220.0
+  - 400.0
+  kind: get-entity-var
+  params:
+    var: horizontal_speed
+- id: 13
+  pos:
+  - 440.0
+  - 400.0
+  kind: divide
+- id: 14
+  pos:
+  - 220.0
+  - 560.0
+  kind: constant-scalar
+  params:
+    value: 4.0
+- id: 15
+  pos:
+  - 660.0
+  - 400.0
+  kind: clamp
+- id: 16
+  pos:
+  - 220.0
+  - 600.0
+  kind: is-grounded
+- id: 20
+  pos:
+  - 440.0
+  - 200.0
+  kind: branch
+- id: 21
+  pos:
+  - 660.0
+  - 160.0
+  kind: set-var
+  params:
+    var: activity
+- id: 22
+  pos:
+  - 660.0
+  - 280.0
+  kind: set-var
+  params:
+    var: activity
+- id: 23
+  pos:
+  - 880.0
+  - 200.0
+  kind: set-var
+  params:
+    var: phase
+- id: 24
+  pos:
+  - 660.0
+  - 40.0
+  kind: add
+- id: 25
+  pos:
+  - 1100.0
+  - 200.0
+  kind: translate
+- id: 26
+  pos:
+  - 880.0
+  - 400.0
+  kind: make-vec3
+- id: 27
+  pos:
+  - 1320.0
+  - 200.0
+  kind: set-var
+  params:
+    var: landing_dip
+- id: 28
+  pos:
+  - 1100.0
+  - 400.0
+  kind: lerp
+- id: 29
+  pos:
+  - 1540.0
+  - 200.0
+  kind: branch
+- id: 30
+  pos:
+  - 1760.0
+  - 120.0
+  kind: set-camera-fov
+- id: 31
+  pos:
+  - 1760.0
+  - 280.0
+  kind: set-camera-fov
+- id: 32
+  pos:
+  - 440.0
+  - 0.0
+  kind: get-var
+  params:
+    var: phase
+- id: 33
+  pos:
+  - 440.0
+  - 720.0
+  kind: delta-time
+- id: 34
+  pos:
+  - 440.0
+  - 840.0
+  kind: get-var
+  params:
+    var: bob_rate
+- id: 35
+  pos:
+  - 660.0
+  - 720.0
+  kind: multiply
+- id: 36
+  pos:
+  - 660.0
+  - 600.0
+  kind: multiply
+- id: 37
+  pos:
+  - 660.0
+  - 960.0
+  kind: sin
+- id: 38
+  pos:
+  - 440.0
+  - 960.0
+  kind: get-var
+  params:
+    var: bob_amplitude
+- id: 39
+  pos:
+  - 880.0
+  - 960.0
+  kind: multiply
+- id: 40
+  pos:
+  - 880.0
+  - 720.0
+  kind: multiply
+- id: 41
+  pos:
+  - 880.0
+  - 1120.0
+  kind: get-var
+  params:
+    var: landing_dip
+- id: 42
+  pos:
+  - 880.0
+  - 840.0
+  kind: subtract
+- id: 43
+  pos:
+  - 880.0
+  - 1280.0
+  kind: constant-scalar
+  params:
+    value: 0.0
+- id: 44
+  pos:
+  - 440.0
+  - 1120.0
+  kind: constant-scalar
+  params:
+    value: 8.0
+- id: 45
+  pos:
+  - 660.0
+  - 1120.0
+  kind: multiply
+- id: 46
+  pos:
+  - 880.0
+  - 1280.0
+  kind: clamp
+- id: 47
+  pos:
+  - 0.0
+  - 0.0
+  kind: get-camera-fov
+- id: 48
+  pos:
+  - 1320.0
+  - 40.0
+  kind: get-var
+  params:
+    var: base_fov
+- id: 49
+  pos:
+  - 1320.0
+  - 800.0
+  kind: get-var
+  params:
+    var: sprint_fov
+- id: 50
+  pos:
+  - 1540.0
+  - 40.0
+  kind: lerp
+- id: 51
+  pos:
+  - 1540.0
+  - 360.0
+  kind: lerp
+- id: 52
+  pos:
+  - 1320.0
+  - 600.0
+  kind: is-action
+  params:
+    action: sprint
+- id: 53
+  pos:
+  - 440.0
+  - 1280.0
+  kind: constant-scalar
+  params:
+    value: 1.0
+- id: 54
+  pos:
+  - 440.0
+  - 1420.0
+  kind: get-var
+  params:
+    var: activity
+- id: 60
+  pos:
+  - 0.0
+  - 1440.0
+  kind: on-event
+  params:
+    event: fps.landed
+- id: 61
+  pos:
+  - 220.0
+  - 1440.0
+  kind: set-var
+  params:
+    var: landing_dip
+- id: 62
+  pos:
+  - 220.0
+  - 1600.0
+  kind: clamp
+- id: 63
+  pos:
+  - 0.0
+  - 1600.0
+  kind: multiply
+- id: 64
+  pos:
+  - 0.0
+  - 1740.0
+  kind: constant-scalar
+  params:
+    value: 0.01
+- id: 65
+  pos:
+  - 0.0
+  - 1880.0
+  kind: constant-scalar
+  params:
+    value: 0.12
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 47
+  from_port: 0
+  to_node: 2
+  to_port: 1
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 13
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 15
+  to_port: 1
+- from_node: 53
+  from_port: 0
+  to_node: 15
+  to_port: 2
+- from_node: 11
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 20
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 20
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 21
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 21
+  to_port: 1
+- from_node: 20
+  from_port: 1
+  to_node: 22
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 22
+  to_port: 1
+- from_node: 21
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 22
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 24
+  from_port: 0
+  to_node: 23
+  to_port: 1
+- from_node: 32
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 24
+  to_port: 1
+- from_node: 23
+  from_port: 0
+  to_node: 25
+  to_port: 0
+- from_node: 26
+  from_port: 0
+  to_node: 25
+  to_port: 1
+- from_node: 42
+  from_port: 0
+  to_node: 26
+  to_port: 1
+- from_node: 25
+  from_port: 0
+  to_node: 27
+  to_port: 0
+- from_node: 28
+  from_port: 0
+  to_node: 27
+  to_port: 1
+- from_node: 41
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 28
+  to_port: 1
+- from_node: 46
+  from_port: 0
+  to_node: 28
+  to_port: 2
+- from_node: 27
+  from_port: 0
+  to_node: 29
+  to_port: 0
+- from_node: 52
+  from_port: 0
+  to_node: 29
+  to_port: 1
+- from_node: 29
+  from_port: 0
+  to_node: 30
+  to_port: 0
+- from_node: 50
+  from_port: 0
+  to_node: 30
+  to_port: 1
+- from_node: 29
+  from_port: 1
+  to_node: 31
+  to_port: 0
+- from_node: 51
+  from_port: 0
+  to_node: 31
+  to_port: 1
+- from_node: 33
+  from_port: 0
+  to_node: 35
+  to_port: 0
+- from_node: 34
+  from_port: 0
+  to_node: 35
+  to_port: 1
+- from_node: 35
+  from_port: 0
+  to_node: 36
+  to_port: 0
+- from_node: 54
+  from_port: 0
+  to_node: 36
+  to_port: 1
+- from_node: 32
+  from_port: 0
+  to_node: 37
+  to_port: 0
+- from_node: 37
+  from_port: 0
+  to_node: 39
+  to_port: 0
+- from_node: 38
+  from_port: 0
+  to_node: 39
+  to_port: 1
+- from_node: 39
+  from_port: 0
+  to_node: 40
+  to_port: 0
+- from_node: 54
+  from_port: 0
+  to_node: 40
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 42
+  to_port: 0
+- from_node: 41
+  from_port: 0
+  to_node: 42
+  to_port: 1
+- from_node: 33
+  from_port: 0
+  to_node: 45
+  to_port: 0
+- from_node: 44
+  from_port: 0
+  to_node: 45
+  to_port: 1
+- from_node: 45
+  from_port: 0
+  to_node: 46
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 46
+  to_port: 1
+- from_node: 53
+  from_port: 0
+  to_node: 46
+  to_port: 2
+- from_node: 47
+  from_port: 0
+  to_node: 50
+  to_port: 0
+- from_node: 49
+  from_port: 0
+  to_node: 50
+  to_port: 1
+- from_node: 46
+  from_port: 0
+  to_node: 50
+  to_port: 2
+- from_node: 47
+  from_port: 0
+  to_node: 51
+  to_port: 0
+- from_node: 48
+  from_port: 0
+  to_node: 51
+  to_port: 1
+- from_node: 46
+  from_port: 0
+  to_node: 51
+  to_port: 2
+- from_node: 60
+  from_port: 0
+  to_node: 61
+  to_port: 0
+- from_node: 62
+  from_port: 0
+  to_node: 61
+  to_port: 1
+- from_node: 63
+  from_port: 0
+  to_node: 62
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 62
+  to_port: 1
+- from_node: 65
+  from_port: 0
+  to_node: 62
+  to_port: 2
+- from_node: 60
+  from_port: 2
+  to_node: 63
+  to_port: 0
+- from_node: 64
+  from_port: 0
+  to_node: 63
+  to_port: 1

@@ -7,7 +7,7 @@ use crate::model::{
     BehaviorGraph, BgEdge, BgNode, BgParamOptions, BgParamType, BgParamValue, BgType,
     GraphSignature,
 };
-use crate::registry::{BgNodeDef, BgNodeRegistry, BgSignatureResolver, NoSignatures};
+use crate::registry::{BgNodeDef, BgNodeRegistry, BgSchedule, BgSignatureResolver, NoSignatures};
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
@@ -38,6 +38,7 @@ impl BehaviorGraph {
         let mut baked: HashMap<u64, Arc<dyn Any + Send + Sync>> = HashMap::new();
         let mut persistent: Vec<u64> = Vec::new();
         let mut dyn_ports: HashMap<u64, GraphSignature> = HashMap::new();
+        let mut schedule = BgSchedule::Frame;
         for n in &self.nodes {
             let Some(def) = registry.get(&n.kind) else {
                 return Err(BgError::UnknownKind {
@@ -46,6 +47,22 @@ impl BehaviorGraph {
                 });
             };
             validate_params(n, &*def)?;
+            if let Some(node_schedule) = def.update_schedule() {
+                if schedule != BgSchedule::Frame && schedule != node_schedule {
+                    return Err(BgError::MixedUpdateSchedule { node: n.id });
+                }
+                if schedule == BgSchedule::Frame
+                    && node_schedule == BgSchedule::Fixed
+                    && self.nodes.iter().any(|other| {
+                        other.id != n.id
+                            && registry.get(&other.kind).and_then(|d| d.update_schedule())
+                                == Some(BgSchedule::Frame)
+                    })
+                {
+                    return Err(BgError::MixedUpdateSchedule { node: n.id });
+                }
+                schedule = node_schedule;
+            }
             if let Some(b) = def
                 .bake(n)
                 .map_err(|msg| BgError::Bake { node: n.id, msg })?
@@ -223,6 +240,7 @@ impl BehaviorGraph {
         }
         Ok(BgPlan {
             graph: self.clone(),
+            schedule,
             node_defs,
             baked,
             persistent,
@@ -356,6 +374,8 @@ pub enum BgError {
     MissingParam { node: u64, param: &'static str },
     /// Ошибка предрасчёта дефа ([`BgNodeDef::bake`]).
     Bake { node: u64, msg: String },
+    /// В одном графе смешаны события frame и fixed update.
+    MixedUpdateSchedule { node: u64 },
 }
 
 impl fmt::Display for BgError {
@@ -442,6 +462,12 @@ impl fmt::Display for BgError {
             BgError::Bake { node, msg } => {
                 write!(f, "узел {node}: {msg}")
             }
+            BgError::MixedUpdateSchedule { node } => {
+                write!(
+                    f,
+                    "узел {node}: on-update и on-fixed-update несовместимы в одном графе"
+                )
+            }
         }
     }
 }
@@ -454,6 +480,8 @@ impl std::error::Error for BgError {}
 /// загрузке ассета и после правки в редакторе; сам граф неизменен.
 pub struct BgPlan {
     pub graph: BehaviorGraph,
+    /// Расписание корневого графа (по событию update).
+    pub schedule: BgSchedule,
     /// Деф каждого узла (kind_id реестра), выровнено по id узлов.
     pub node_defs: HashMap<u64, Arc<dyn BgNodeDef>>,
     /// Кеш предрасчёта дефов ([`BgNodeDef::bake`]): id узла → типизированный
@@ -484,6 +512,7 @@ impl Clone for BgPlan {
     fn clone(&self) -> Self {
         BgPlan {
             graph: self.graph.clone(),
+            schedule: self.schedule,
             node_defs: self.node_defs.clone(),
             baked: self.baked.clone(),
             persistent: self.persistent.clone(),

@@ -75,8 +75,10 @@ pub struct Body {
     pub inverse_inertia_world: Mat3,
     /// Мировой AABB (движения) — кэш broad phase.
     pub bounds: Aabb,
-    /// Прирост позы за последний шаг (перенос платформами).
+    /// Прирост позиции за последний шаг (перенос платформами).
     pub frame_delta: Vec3,
+    /// Прирост вращения за последний шаг: new * old⁻¹.
+    pub frame_rotation_delta: Quat,
     /// Стабильный индекс в мире (детерминированный порядок).
     pub index: u32,
     pub user_id: u64,
@@ -169,6 +171,7 @@ impl Body {
             inverse_inertia_world,
             bounds,
             frame_delta: Vec3::ZERO,
+            frame_rotation_delta: Quat::IDENTITY,
             index: 0,
             user_id: settings.user_id,
             collision_layer: settings.collision_layer,

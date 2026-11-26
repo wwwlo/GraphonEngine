@@ -42,6 +42,24 @@ fn n(id: u64, x: f32, y: f32, kind: BgNodeKind) -> BgNode {
     node_from_kind(kind, id, [x, y])
 }
 
+fn raw(id: u64, x: f32, y: f32, kind: &str) -> BgNode {
+    BgNode {
+        id,
+        pos: [x, y],
+        kind: kind.to_string(),
+        params: Default::default(),
+    }
+}
+
+fn raw_params(id: u64, x: f32, y: f32, kind: &str, params: &[(&str, BgParamValue)]) -> BgNode {
+    let mut node = raw(id, x, y, kind);
+    node.params = params
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.clone()))
+        .collect();
+    node
+}
+
 fn e(from: u64, fp: u32, to: u64, tp: u32) -> BgEdge {
     BgEdge {
         from_node: from,
@@ -363,6 +381,7 @@ fn repo_template_gebs_are_canonical_and_compile() {
         "follow_player",
         "shoot",
         "first_person",
+        "fps_camera_polish",
         "chase",
         "spawn_wave",
         "target",
@@ -594,8 +613,8 @@ fn generate_template_gebs() {
         e(27, 0, 3, 1),
     ];
 
-    // fps_controller.geb: ходьба по MoveInput и yaw камеры, гравитация,
-    // прыжок по грани клавиши; посадка сбрасывает vel_y.
+    // fps_controller.geb: fixed-step ходьба по MoveInput и yaw камеры,
+    // acceleration/air-control, гравитация, coyote time и jump buffer.
     let mut fps = BehaviorGraph::new("fps_controller");
     fps.vars = vec![
         BgVar {
@@ -619,9 +638,57 @@ fn generate_template_gebs() {
             name: "полувысота".into(),
             value: BgValue::F32(0.5),
         },
+        BgVar {
+            name: "crouch".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "radius".into(),
+            value: BgValue::F32(0.4),
+        },
+        BgVar {
+            name: "standing_half_height".into(),
+            value: BgValue::F32(0.5),
+        },
+        BgVar {
+            name: "crouched_half_height".into(),
+            value: BgValue::F32(0.25),
+        },
+        BgVar {
+            name: "velocity".into(),
+            value: BgValue::Vec3([0.0; 3]),
+        },
+        BgVar {
+            name: "acceleration".into(),
+            value: BgValue::F32(30.0),
+        },
+        BgVar {
+            name: "air_acceleration".into(),
+            value: BgValue::F32(8.0),
+        },
+        BgVar {
+            name: "coyote_time".into(),
+            value: BgValue::F32(0.10),
+        },
+        BgVar {
+            name: "jump_buffer_time".into(),
+            value: BgValue::F32(0.12),
+        },
+        BgVar {
+            name: "coyote".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "jump_buffer".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "horizontal_speed".into(),
+            value: BgValue::F32(0.0),
+        },
     ];
     fps.nodes = vec![
-        n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+        raw(1, 0.0, 0.0, "on-fixed-update"),
         n(
             2,
             220.0,
@@ -653,8 +720,8 @@ fn generate_template_gebs() {
         n(16, 1220.0, 360.0, BgNodeKind::Multiply),
         n(17, 1220.0, 480.0, BgNodeKind::Multiply),
         n(18, 1420.0, 420.0, BgNodeKind::Subtract),
-        n(19, 640.0, 300.0, BgNodeKind::Multiply),
-        n(20, 1620.0, 120.0, BgNodeKind::Multiply),
+        n(19, 640.0, 300.0, BgNodeKind::MakeVec3),
+        n(20, 1620.0, 120.0, BgNodeKind::Vec3Scale),
         n(
             21,
             1820.0,
@@ -663,7 +730,7 @@ fn generate_template_gebs() {
                 var: "speed".into(),
             },
         ),
-        n(22, 640.0, 540.0, BgNodeKind::Multiply),
+        n(22, 640.0, 540.0, BgNodeKind::Vec3Scale),
         n(23, 1420.0, 560.0, BgNodeKind::Add),
         n(24, 1220.0, 200.0, BgNodeKind::Multiply),
         n(25, 1220.0, 700.0, BgNodeKind::Multiply),
@@ -709,7 +776,9 @@ fn generate_template_gebs() {
             107,
             620.0,
             340.0,
-            BgNodeKind::ConstantScalar { value: 0.25 },
+            BgNodeKind::GetVar {
+                var: "crouched_half_height".into(),
+            },
         ),
         n(
             108,
@@ -728,7 +797,14 @@ fn generate_template_gebs() {
                 var: "полувысота".into(),
             },
         ),
-        n(111, 620.0, 480.0, BgNodeKind::ConstantScalar { value: 0.5 }),
+        n(
+            111,
+            620.0,
+            480.0,
+            BgNodeKind::GetVar {
+                var: "standing_half_height".into(),
+            },
+        ),
         n(
             112,
             440.0,
@@ -746,7 +822,7 @@ fn generate_template_gebs() {
                 var: "полувысота".into(),
             },
         ),
-        n(115, 840.0, 300.0, BgNodeKind::Multiply),
+        n(115, 840.0, 300.0, BgNodeKind::Vec3Scale),
         n(
             116,
             840.0,
@@ -755,7 +831,14 @@ fn generate_template_gebs() {
                 var: "множитель".into(),
             },
         ),
-        n(117, 40.0, 420.0, BgNodeKind::ConstantScalar { value: 0.4 }),
+        n(
+            117,
+            40.0,
+            420.0,
+            BgNodeKind::GetVar {
+                var: "radius".into(),
+            },
+        ),
         n(
             118,
             440.0,
@@ -774,22 +857,12 @@ fn generate_template_gebs() {
             },
         ),
         n(32, 640.0, 760.0, BgNodeKind::ConstantScalar { value: 0.0 }),
-        n(
+        raw_params(
             33,
             0.0,
             900.0,
-            BgNodeKind::OnKey {
-                action: "jump".to_string(),
-            },
-        ),
-        n(34, 220.0, 900.0, BgNodeKind::Branch),
-        n(
-            35,
-            440.0,
-            900.0,
-            BgNodeKind::SetVar {
-                var: "vel_y".into(),
-            },
+            "action-pressed",
+            &[("action", BgParamValue::Str("jump".into()))],
         ),
         n(
             36,
@@ -799,34 +872,385 @@ fn generate_template_gebs() {
                 var: "jump_speed".into(),
             },
         ),
+        n(119, 1220.0, 820.0, BgNodeKind::MakeVec3),
+        raw(120, 1420.0, 820.0, "clamp-vec3-length"),
+        n(121, 1620.0, 820.0, BgNodeKind::BreakVec3),
+        n(
+            122,
+            220.0,
+            40.0,
+            BgNodeKind::SetVar {
+                var: "crouch".into(),
+            },
+        ),
+        n(123, 220.0, 220.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        n(124, 220.0, 620.0, BgNodeKind::Branch),
+        n(125, 420.0, 800.0, BgNodeKind::Branch),
+        n(
+            126,
+            620.0,
+            800.0,
+            BgNodeKind::SetVar {
+                var: "crouch".into(),
+            },
+        ),
+        n(127, 620.0, 960.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+        raw(128, 220.0, 960.0, "can-stand"),
+        n(
+            130,
+            0.0,
+            620.0,
+            BgNodeKind::GetVar {
+                var: "crouch".into(),
+            },
+        ),
+        n(
+            131,
+            0.0,
+            800.0,
+            BgNodeKind::Compare {
+                op: CompareOp::Greater,
+            },
+        ),
+        n(132, 0.0, 980.0, BgNodeKind::ConstantScalar { value: 0.5 }),
+        n(133, 420.0, 1080.0, BgNodeKind::Branch),
+        n(
+            134,
+            620.0,
+            1080.0,
+            BgNodeKind::SetVar {
+                var: "vel_y".into(),
+            },
+        ),
+        n(135, 40.0, 1120.0, BgNodeKind::ConstantScalar { value: 0.3 }),
+        n(136, 40.0, 1240.0, BgNodeKind::ConstantBool { value: true }),
+        n(
+            137,
+            40.0,
+            1360.0,
+            BgNodeKind::ConstantScalar { value: 0.35 },
+        ),
+        n(149, 1040.0, 1000.0, BgNodeKind::Branch),
+        n(
+            150,
+            1240.0,
+            900.0,
+            BgNodeKind::SetVarVec3 {
+                var: "velocity".into(),
+            },
+        ),
+        raw(151, 1040.0, 900.0, "move-toward-vec3"),
+        n(
+            152,
+            1240.0,
+            1100.0,
+            BgNodeKind::SetVarVec3 {
+                var: "velocity".into(),
+            },
+        ),
+        raw(153, 1040.0, 1100.0, "move-toward-vec3"),
+        n(
+            154,
+            820.0,
+            1000.0,
+            BgNodeKind::GetVarVec3 {
+                var: "velocity".into(),
+            },
+        ),
+        n(155, 820.0, 900.0, BgNodeKind::Multiply),
+        n(156, 820.0, 1100.0, BgNodeKind::Multiply),
+        n(
+            157,
+            620.0,
+            900.0,
+            BgNodeKind::GetVar {
+                var: "acceleration".into(),
+            },
+        ),
+        n(
+            158,
+            620.0,
+            1100.0,
+            BgNodeKind::GetVar {
+                var: "air_acceleration".into(),
+            },
+        ),
+        n(160, 1820.0, 540.0, BgNodeKind::BreakVec3),
+        n(
+            161,
+            220.0,
+            1480.0,
+            BgNodeKind::SetVar {
+                var: "jump_buffer".into(),
+            },
+        ),
+        n(
+            162,
+            220.0,
+            1640.0,
+            BgNodeKind::GetVar {
+                var: "jump_buffer_time".into(),
+            },
+        ),
+        n(
+            163,
+            0.0,
+            1640.0,
+            BgNodeKind::GetVar {
+                var: "jump_buffer".into(),
+            },
+        ),
+        n(164, 220.0, 1800.0, BgNodeKind::Subtract),
+        n(165, 440.0, 1800.0, BgNodeKind::Clamp),
+        n(
+            166,
+            220.0,
+            1980.0,
+            BgNodeKind::ConstantScalar { value: 1000.0 },
+        ),
+        n(
+            167,
+            220.0,
+            1360.0,
+            BgNodeKind::SetVar {
+                var: "jump_buffer".into(),
+            },
+        ),
+        n(168, 440.0, 1360.0, BgNodeKind::Branch),
+        n(169, 1040.0, 1360.0, BgNodeKind::Branch),
+        n(
+            170,
+            1240.0,
+            1280.0,
+            BgNodeKind::SetVar {
+                var: "coyote".into(),
+            },
+        ),
+        n(
+            171,
+            1040.0,
+            1200.0,
+            BgNodeKind::GetVar {
+                var: "coyote_time".into(),
+            },
+        ),
+        n(
+            172,
+            1240.0,
+            1480.0,
+            BgNodeKind::SetVar {
+                var: "coyote".into(),
+            },
+        ),
+        n(
+            173,
+            820.0,
+            1440.0,
+            BgNodeKind::GetVar {
+                var: "coyote".into(),
+            },
+        ),
+        n(174, 1040.0, 1560.0, BgNodeKind::Subtract),
+        n(175, 1240.0, 1660.0, BgNodeKind::Clamp),
+        n(176, 1460.0, 1360.0, BgNodeKind::Branch),
+        n(
+            177,
+            1240.0,
+            1840.0,
+            BgNodeKind::GetVar {
+                var: "jump_buffer".into(),
+            },
+        ),
+        n(
+            178,
+            1240.0,
+            1980.0,
+            BgNodeKind::Compare {
+                op: CompareOp::Greater,
+            },
+        ),
+        n(
+            179,
+            1040.0,
+            1980.0,
+            BgNodeKind::ConstantScalar { value: 0.0 },
+        ),
+        n(180, 1660.0, 1280.0, BgNodeKind::Branch),
+        n(
+            181,
+            1860.0,
+            1360.0,
+            BgNodeKind::SetVar {
+                var: "vel_y".into(),
+            },
+        ),
+        n(182, 1660.0, 1500.0, BgNodeKind::Branch),
+        n(
+            183,
+            1460.0,
+            1660.0,
+            BgNodeKind::Compare {
+                op: CompareOp::Greater,
+            },
+        ),
+        n(
+            184,
+            2060.0,
+            1360.0,
+            BgNodeKind::SetVar {
+                var: "jump_buffer".into(),
+            },
+        ),
+        n(
+            185,
+            2260.0,
+            1360.0,
+            BgNodeKind::SetVar {
+                var: "coyote".into(),
+            },
+        ),
+        n(186, 620.0, 1180.0, BgNodeKind::Branch),
+        raw_params(
+            187,
+            840.0,
+            1180.0,
+            "send-event",
+            &[("event", BgParamValue::Str("fps.landed".into()))],
+        ),
+        n(188, 620.0, 1320.0, BgNodeKind::Abs),
+        n(
+            189,
+            420.0,
+            2160.0,
+            BgNodeKind::SetVar {
+                var: "horizontal_speed".into(),
+            },
+        ),
+        raw(190, 220.0, 2160.0, "vec3-length"),
+        n(191, 0.0, 2160.0, BgNodeKind::Divide),
+        n(192, 0.0, 2300.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        n(193, 220.0, 2300.0, BgNodeKind::Vec3Scale),
     ];
     fps.edges = vec![
-        e(1, 0, 100, 0),   // OnUpdate → ступень стойки
+        e(1, 0, 167, 0), // fixed: сначала decay jump buffer
+        e(163, 0, 164, 0),
+        e(7, 0, 164, 1),
+        e(164, 0, 165, 0),
+        e(127, 0, 165, 1),
+        e(166, 0, 165, 2),
+        e(165, 0, 167, 1),
+        e(167, 0, 168, 0),
+        e(33, 0, 168, 1),
+        e(168, 0, 161, 0),
+        e(162, 0, 161, 1),
+        e(161, 0, 100, 0),
+        e(168, 1, 100, 0),
         e(101, 0, 100, 1), // присед? — условие
-        e(100, 0, 104, 0), // да: множитель 0.5
-        e(105, 0, 104, 1),
-        e(104, 0, 106, 0), // → полувысота 0.25
+        e(100, 0, 122, 0),
+        e(123, 0, 122, 1), // crouch = 1
+        e(122, 0, 104, 0),
+        e(105, 0, 104, 1), // множитель приседа 0.5
+        e(104, 0, 106, 0), // → присевшая полувысота
         e(107, 0, 106, 1),
-        e(106, 0, 2, 0),   // → ходовой блок
-        e(100, 1, 102, 0), // нет: спринт?
+        e(106, 0, 149, 0), // → ходовой блок
+        e(100, 1, 124, 0), // не зажат: уже стоим или надо проверить потолок
+        e(130, 0, 131, 0),
+        e(132, 0, 131, 1),
+        e(131, 0, 124, 1),
+        e(124, 1, 102, 0), // crouch = 0: стойка уже разрешена
+        e(124, 0, 125, 0),
+        e(128, 0, 125, 1),
+        e(117, 0, 128, 1),
+        e(118, 0, 128, 2),
+        e(111, 0, 128, 3),
+        e(125, 1, 104, 0), // потолок: остаёмся в приседе
+        e(125, 0, 126, 0),
+        e(127, 0, 126, 1), // crouch = 0
+        e(126, 0, 102, 0),
         e(103, 0, 102, 1),
         e(102, 0, 108, 0), // да: множитель 1.8
         e(109, 0, 108, 1),
-        e(108, 0, 110, 0), // → полувысота 0.5
+        e(108, 0, 110, 0), // → стоячая полувысота
         e(111, 0, 110, 1),
-        e(110, 0, 2, 0),
+        e(110, 0, 149, 0),
         e(102, 1, 112, 0), // нет: множитель 1.0
         e(113, 0, 112, 1),
         e(112, 0, 114, 0),
         e(111, 0, 114, 1),
-        e(114, 0, 2, 0),
-        e(117, 0, 8, 2), // радиус капсулы — константа 0.4
+        e(114, 0, 149, 0),
+        e(29, 0, 149, 1),
+        e(149, 0, 150, 0),
+        e(151, 0, 150, 1),
+        e(149, 1, 152, 0),
+        e(153, 0, 152, 1),
+        e(150, 0, 2, 0),
+        e(152, 0, 2, 0),
+        e(154, 0, 151, 0),
+        e(115, 0, 151, 1),
+        e(155, 0, 151, 2),
+        e(154, 0, 153, 0),
+        e(115, 0, 153, 1),
+        e(156, 0, 153, 2),
+        e(157, 0, 155, 0),
+        e(7, 0, 155, 1),
+        e(158, 0, 156, 0),
+        e(7, 0, 156, 1),
+        e(117, 0, 8, 2), // радиус капсулы
         e(118, 0, 8, 3), // полувысота — из переменной
+        e(135, 0, 8, 5), // step-up 0.3 м
+        e(136, 0, 8, 6), // stick-to-floor
+        e(137, 0, 8, 7),
         e(2, 0, 8, 0),
-        e(8, 0, 30, 0),
-        e(30, 0, 31, 0),
-        e(33, 0, 34, 0),
-        e(34, 0, 35, 0),
+        e(8, 0, 189, 0),
+        e(192, 0, 191, 0),
+        e(7, 0, 191, 1),
+        e(8, 6, 193, 0),
+        e(191, 0, 193, 1),
+        e(193, 0, 190, 0),
+        e(190, 0, 189, 1),
+        e(189, 0, 133, 0),
+        e(8, 3, 133, 1),
+        e(133, 0, 134, 0),
+        e(32, 0, 134, 1), // потолок гасит подъём
+        e(134, 0, 30, 0),
+        e(133, 1, 30, 0),
+        e(30, 0, 186, 0),
+        e(8, 2, 186, 1),
+        e(186, 0, 187, 0),
+        e(4, 0, 188, 0),
+        e(188, 0, 187, 1), // impact speed до сброса vel_y
+        e(187, 0, 31, 0),
+        e(186, 1, 31, 0),
+        e(31, 0, 169, 0),
+        e(30, 1, 169, 0),
+        e(8, 1, 169, 1),
+        e(169, 0, 170, 0),
+        e(171, 0, 170, 1),
+        e(169, 1, 172, 0),
+        e(173, 0, 174, 0),
+        e(7, 0, 174, 1),
+        e(174, 0, 175, 0),
+        e(127, 0, 175, 1),
+        e(166, 0, 175, 2),
+        e(175, 0, 172, 1),
+        e(170, 0, 176, 0),
+        e(172, 0, 176, 0),
+        e(177, 0, 178, 0),
+        e(179, 0, 178, 1),
+        e(178, 0, 176, 1),
+        e(176, 0, 180, 0),
+        e(8, 1, 180, 1),
+        e(180, 1, 182, 0),
+        e(173, 0, 183, 0),
+        e(179, 0, 183, 1),
+        e(183, 0, 182, 1),
+        e(180, 0, 181, 0),
+        e(182, 0, 181, 0),
+        e(36, 0, 181, 1),
+        e(181, 0, 184, 0),
+        e(127, 0, 184, 1),
+        e(184, 0, 185, 0),
+        e(127, 0, 185, 1),
         e(4, 0, 3, 0),
         e(6, 0, 5, 0),
         e(7, 0, 5, 1),
@@ -835,36 +1259,39 @@ fn generate_template_gebs() {
         e(11, 0, 12, 0),
         e(11, 0, 13, 0),
         e(14, 0, 15, 0),
+        e(15, 0, 119, 0),
+        e(15, 1, 119, 1),
+        e(119, 0, 120, 0),
+        e(120, 0, 121, 0),
         e(13, 0, 16, 0),
-        e(15, 0, 16, 1),
+        e(121, 0, 16, 1),
         e(12, 0, 17, 0),
-        e(15, 1, 17, 1),
+        e(121, 1, 17, 1),
         e(16, 0, 18, 0),
         e(17, 0, 18, 1),
-        e(21, 0, 20, 0),
-        e(7, 0, 20, 1),
+        e(19, 0, 20, 0),
+        e(21, 0, 20, 1), // wish × speed
         e(18, 0, 19, 0),
-        e(20, 0, 19, 1),
+        e(23, 0, 19, 2), // wish = (forward, 0, strafe)
         e(12, 0, 24, 0),
-        e(15, 0, 24, 1),
+        e(121, 0, 24, 1),
         e(13, 0, 25, 0),
-        e(15, 1, 25, 1),
+        e(121, 1, 25, 1),
         e(24, 0, 23, 0),
         e(25, 0, 23, 1),
-        e(23, 0, 22, 0),
-        e(20, 0, 22, 1),
+        e(154, 0, 22, 0),
+        e(7, 0, 22, 1), // velocity × dt
         e(4, 0, 27, 0),
         e(7, 0, 27, 1),
-        e(19, 0, 115, 0), // направление × множитель стойки
+        e(20, 0, 115, 0), // целевая скорость × множитель стойки
         e(116, 0, 115, 1),
-        e(115, 0, 9, 0),
+        e(22, 0, 160, 0),
+        e(160, 0, 9, 0),
         e(27, 0, 9, 1),
-        e(22, 0, 9, 2),
+        e(160, 2, 9, 2),
         e(9, 0, 8, 1),
-        e(29, 0, 30, 1),
-        e(29, 0, 34, 1),
+        e(8, 1, 30, 1),
         e(32, 0, 31, 1),
-        e(36, 0, 35, 1),
     ];
 
     // follow_player.geb: камера за игроком (id 40 — test_play), взгляд
@@ -975,42 +1402,348 @@ fn generate_shoot_geb() {
 /// graphon_app generate_first_person_geb -- --ignored --nocapture`):
 /// канонический assets/behaviors/first_person.geb — вешается на
 /// камеру-РЕБЁНКА игрока: каждый кадр камера (активная в Play) ставится
-/// в точку «головы» хозяина (позиция вшитой сущности + offset). Мышь
+/// в точку «головы» родителя + offset с учётом его переменной crouch.
+/// Мышь
 /// ведёт только взгляд (yaw/pitch), позицию даёт ходьба игрока.
 #[test]
 #[ignore]
 fn generate_first_person_geb() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
     let mut g = BehaviorGraph::new("first_person");
-    g.vars = vec![BgVar {
-        name: "offset".into(),
-        value: BgValue::Vec3([0.0, 0.85, 0.0]),
-    }];
+    g.vars = vec![
+        BgVar {
+            name: "offset".into(),
+            value: BgValue::Vec3([0.0, 0.85, 0.0]),
+        },
+        BgVar {
+            name: "crouch_drop".into(),
+            value: BgValue::F32(0.25),
+        },
+    ];
     g.nodes = vec![
         n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
-        n(2, 220.0, 0.0, BgNodeKind::SetPosition),
-        n(3, 220.0, 180.0, BgNodeKind::GetPosition),
-        n(4, 440.0, 180.0, BgNodeKind::Vec3Add),
+        n(2, 220.0, 0.0, BgNodeKind::Branch),
+        n(3, 440.0, 180.0, BgNodeKind::GetPosition),
+        n(4, 1100.0, 180.0, BgNodeKind::Vec3Add),
         n(
             5,
-            640.0,
-            260.0,
+            660.0,
+            340.0,
             BgNodeKind::GetVarVec3 {
                 var: "offset".into(),
             },
         ),
-        n(6, 640.0, 80.0, BgNodeKind::ConstantEntity { value: 2 }),
+        raw(6, 0.0, 180.0, "get-parent"),
+        n(7, 1320.0, 0.0, BgNodeKind::SetPosition),
+        raw_params(
+            8,
+            440.0,
+            520.0,
+            "get-entity-var",
+            &[("var", BgParamValue::Str("crouch".into()))],
+        ),
+        n(
+            9,
+            440.0,
+            680.0,
+            BgNodeKind::GetVar {
+                var: "crouch_drop".into(),
+            },
+        ),
+        n(10, 660.0, 520.0, BgNodeKind::Multiply),
+        n(11, 880.0, 520.0, BgNodeKind::MakeVec3),
+        n(12, 880.0, 340.0, BgNodeKind::Vec3Sub),
     ];
     g.edges = vec![
-        e(1, 0, 2, 0), // каждый кадр
-        e(4, 0, 2, 1), // куда = позиция игрока + offset (цель 0 = сама камера)
-        e(6, 0, 3, 0), // у кого = вшитая сущность-игрок
+        e(1, 0, 2, 0),
+        e(6, 1, 2, 1), // только у камеры-ребёнка
+        e(2, 0, 7, 0),
+        e(6, 0, 3, 0),
+        e(6, 0, 8, 0),
+        e(8, 0, 10, 0),
+        e(9, 0, 10, 1),
+        e(10, 0, 11, 1),
+        e(5, 0, 12, 0),
+        e(11, 0, 12, 1),
         e(3, 0, 4, 0),
-        e(5, 0, 4, 1),
+        e(12, 0, 4, 1),
+        e(4, 0, 7, 1), // куда = позиция родителя + offset с учётом приседа
     ];
     let text = g.to_geb_string().expect("first_person.geb");
     std::fs::write(format!("{dir}/first_person.geb"), &text).expect("запись");
     println!("записан first_person.geb ({} байт)", text.len());
+}
+
+/// Генератор FPS camera polish: bob/landing dip и плавный sprint FOV.
+/// Назначается после first_person.geb, который каждый кадр восстанавливает
+/// абсолютную позицию глаз — временные смещения не накапливаются.
+#[test]
+#[ignore]
+fn generate_fps_camera_polish_geb() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+    let mut g = BehaviorGraph::new("fps_camera_polish");
+    g.vars = vec![
+        BgVar {
+            name: "base_fov".into(),
+            value: BgValue::F32(60.0),
+        },
+        BgVar {
+            name: "sprint_fov".into(),
+            value: BgValue::F32(66.0),
+        },
+        BgVar {
+            name: "phase".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "activity".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "bob_amplitude".into(),
+            value: BgValue::F32(0.025),
+        },
+        BgVar {
+            name: "bob_rate".into(),
+            value: BgValue::F32(10.0),
+        },
+        BgVar {
+            name: "landing_dip".into(),
+            value: BgValue::F32(0.0),
+        },
+    ];
+    g.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnStart),
+        n(
+            2,
+            220.0,
+            0.0,
+            BgNodeKind::SetVar {
+                var: "base_fov".into(),
+            },
+        ),
+        n(10, 0.0, 200.0, BgNodeKind::OnUpdate),
+        raw(11, 0.0, 400.0, "get-parent"),
+        raw_params(
+            12,
+            220.0,
+            400.0,
+            "get-entity-var",
+            &[("var", BgParamValue::Str("horizontal_speed".into()))],
+        ),
+        n(13, 440.0, 400.0, BgNodeKind::Divide),
+        n(14, 220.0, 560.0, BgNodeKind::ConstantScalar { value: 4.0 }),
+        n(15, 660.0, 400.0, BgNodeKind::Clamp),
+        n(16, 220.0, 600.0, BgNodeKind::IsGrounded),
+        n(20, 440.0, 200.0, BgNodeKind::Branch),
+        n(
+            21,
+            660.0,
+            160.0,
+            BgNodeKind::SetVar {
+                var: "activity".into(),
+            },
+        ),
+        n(
+            22,
+            660.0,
+            280.0,
+            BgNodeKind::SetVar {
+                var: "activity".into(),
+            },
+        ),
+        n(
+            23,
+            880.0,
+            200.0,
+            BgNodeKind::SetVar {
+                var: "phase".into(),
+            },
+        ),
+        n(24, 660.0, 40.0, BgNodeKind::Add),
+        n(25, 1100.0, 200.0, BgNodeKind::Translate),
+        n(26, 880.0, 400.0, BgNodeKind::MakeVec3),
+        n(
+            27,
+            1320.0,
+            200.0,
+            BgNodeKind::SetVar {
+                var: "landing_dip".into(),
+            },
+        ),
+        n(28, 1100.0, 400.0, BgNodeKind::Lerp),
+        n(29, 1540.0, 200.0, BgNodeKind::Branch),
+        raw(30, 1760.0, 120.0, "set-camera-fov"),
+        raw(31, 1760.0, 280.0, "set-camera-fov"),
+        n(
+            32,
+            440.0,
+            0.0,
+            BgNodeKind::GetVar {
+                var: "phase".into(),
+            },
+        ),
+        n(33, 440.0, 720.0, BgNodeKind::DeltaTime),
+        n(
+            34,
+            440.0,
+            840.0,
+            BgNodeKind::GetVar {
+                var: "bob_rate".into(),
+            },
+        ),
+        n(35, 660.0, 720.0, BgNodeKind::Multiply),
+        n(36, 660.0, 600.0, BgNodeKind::Multiply),
+        n(37, 660.0, 960.0, BgNodeKind::Sin),
+        n(
+            38,
+            440.0,
+            960.0,
+            BgNodeKind::GetVar {
+                var: "bob_amplitude".into(),
+            },
+        ),
+        n(39, 880.0, 960.0, BgNodeKind::Multiply),
+        n(40, 880.0, 720.0, BgNodeKind::Multiply),
+        n(
+            41,
+            880.0,
+            1120.0,
+            BgNodeKind::GetVar {
+                var: "landing_dip".into(),
+            },
+        ),
+        n(42, 880.0, 840.0, BgNodeKind::Subtract),
+        n(43, 880.0, 1280.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+        n(44, 440.0, 1120.0, BgNodeKind::ConstantScalar { value: 8.0 }),
+        n(45, 660.0, 1120.0, BgNodeKind::Multiply),
+        n(46, 880.0, 1280.0, BgNodeKind::Clamp),
+        raw(47, 0.0, 0.0, "get-camera-fov"),
+        n(
+            48,
+            1320.0,
+            40.0,
+            BgNodeKind::GetVar {
+                var: "base_fov".into(),
+            },
+        ),
+        n(
+            49,
+            1320.0,
+            800.0,
+            BgNodeKind::GetVar {
+                var: "sprint_fov".into(),
+            },
+        ),
+        n(50, 1540.0, 40.0, BgNodeKind::Lerp),
+        n(51, 1540.0, 360.0, BgNodeKind::Lerp),
+        n(
+            52,
+            1320.0,
+            600.0,
+            BgNodeKind::IsAction {
+                action: "sprint".into(),
+            },
+        ),
+        n(53, 440.0, 1280.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        n(
+            54,
+            440.0,
+            1420.0,
+            BgNodeKind::GetVar {
+                var: "activity".into(),
+            },
+        ),
+        raw_params(
+            60,
+            0.0,
+            1440.0,
+            "on-event",
+            &[("event", BgParamValue::Str("fps.landed".into()))],
+        ),
+        n(
+            61,
+            220.0,
+            1440.0,
+            BgNodeKind::SetVar {
+                var: "landing_dip".into(),
+            },
+        ),
+        n(62, 220.0, 1600.0, BgNodeKind::Clamp),
+        n(63, 0.0, 1600.0, BgNodeKind::Multiply),
+        n(64, 0.0, 1740.0, BgNodeKind::ConstantScalar { value: 0.01 }),
+        n(65, 0.0, 1880.0, BgNodeKind::ConstantScalar { value: 0.12 }),
+    ];
+    g.edges = vec![
+        e(1, 0, 2, 0),
+        e(47, 0, 2, 1),
+        e(10, 0, 20, 0),
+        e(16, 0, 20, 1),
+        e(11, 0, 16, 0),
+        e(11, 0, 12, 0),
+        e(12, 0, 13, 0),
+        e(14, 0, 13, 1),
+        e(13, 0, 15, 0),
+        e(43, 0, 15, 1),
+        e(53, 0, 15, 2),
+        e(15, 0, 21, 1),
+        e(43, 0, 22, 1),
+        e(20, 0, 21, 0),
+        e(20, 1, 22, 0),
+        e(21, 0, 23, 0),
+        e(22, 0, 23, 0),
+        e(32, 0, 24, 0),
+        e(36, 0, 24, 1),
+        e(24, 0, 23, 1),
+        e(33, 0, 35, 0),
+        e(34, 0, 35, 1),
+        e(35, 0, 36, 0),
+        e(54, 0, 36, 1),
+        e(23, 0, 25, 0),
+        e(26, 0, 25, 1),
+        e(32, 0, 37, 0),
+        e(37, 0, 39, 0),
+        e(38, 0, 39, 1),
+        e(39, 0, 40, 0),
+        e(54, 0, 40, 1),
+        e(40, 0, 42, 0),
+        e(41, 0, 42, 1),
+        e(42, 0, 26, 1),
+        e(25, 0, 27, 0),
+        e(28, 0, 27, 1),
+        e(41, 0, 28, 0),
+        e(43, 0, 28, 1),
+        e(46, 0, 28, 2),
+        e(33, 0, 45, 0),
+        e(44, 0, 45, 1),
+        e(45, 0, 46, 0),
+        e(43, 0, 46, 1),
+        e(53, 0, 46, 2),
+        e(27, 0, 29, 0),
+        e(52, 0, 29, 1),
+        e(29, 0, 30, 0),
+        e(29, 1, 31, 0),
+        e(47, 0, 50, 0),
+        e(49, 0, 50, 1),
+        e(46, 0, 50, 2),
+        e(50, 0, 30, 1),
+        e(47, 0, 51, 0),
+        e(48, 0, 51, 1),
+        e(46, 0, 51, 2),
+        e(51, 0, 31, 1),
+        e(60, 0, 61, 0),
+        e(60, 2, 63, 0),
+        e(64, 0, 63, 1),
+        e(63, 0, 62, 0),
+        e(43, 0, 62, 1),
+        e(65, 0, 62, 2),
+        e(62, 0, 61, 1),
+    ];
+    g.compile(&bg_registry())
+        .expect("fps_camera_polish компилируется");
+    let text = g.to_geb_string().expect("fps_camera_polish.geb");
+    std::fs::write(format!("{dir}/fps_camera_polish.geb"), &text).expect("запись");
+    println!("записан fps_camera_polish.geb ({} байт)", text.len());
 }
 
 /// Генератор врага (запуск вручную: `cargo test -p graphon_app
@@ -3303,9 +4036,7 @@ elements:
     }];
     g.nodes = vec![
         n(1, 0.0, 0.0, BgNodeKind::OnStart),
-        n(2, 160.0, 0.0, BgNodeKind::SetVar {
-            var: "hp".into(),
-        }),
+        n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "hp".into() }),
         n(3, 320.0, 0.0, BgNodeKind::ConstantScalar { value: 0.42 }),
     ];
     g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
@@ -3346,9 +4077,7 @@ fn ui_image_loads_into_atlas_on_rebuild() {
         let mut enc = png::Encoder::new(&mut out, 4, 3);
         enc.set_color(png::ColorType::Rgba);
         let mut writer = enc.write_header().unwrap();
-        writer
-            .write_image_data(&vec![255u8; 4 * 3 * 4])
-            .unwrap();
+        writer.write_image_data(&vec![255u8; 4 * 3 * 4]).unwrap();
         writer.finish().unwrap();
         std::fs::write(&path, &out).unwrap();
     }
@@ -3386,7 +4115,10 @@ elements:
             .uv(&graphon_ui::AtlasKey::Image("ui/__test_img47.png".into()))
             .unwrap();
         let in_rect = |v: &graphon_ui::UiVertex| {
-            (v.pos == [0.0, 0.0] || v.pos == [40.0, 0.0] || v.pos == [40.0, 30.0] || v.pos == [0.0, 30.0])
+            (v.pos == [0.0, 0.0]
+                || v.pos == [40.0, 0.0]
+                || v.pos == [40.0, 30.0]
+                || v.pos == [0.0, 30.0])
                 && v.uv[0] >= uv[0]
                 && v.uv[0] <= uv[2]
                 && v.uv[1] >= uv[1]
@@ -3426,9 +4158,13 @@ fn ui_loc_resolves_at_keys_on_rebuild() {
     let dict_rel = "ui/loc/__test47.yaml";
     let dict_path = crate::world::ui::ui_assets_root().join(dict_rel);
     std::fs::create_dir_all(dict_path.parent().unwrap()).unwrap();
-    std::fs::write(&dict_path, "start: Начать
+    std::fs::write(
+        &dict_path,
+        "start: Начать
 quit: Выход
-").unwrap();
+",
+    )
+    .unwrap();
     let gui = r#"
 version: 1
 elements:
@@ -3464,9 +4200,13 @@ elements:
         );
     }
     // Смена языка → пересбор с новым словарём.
-    std::fs::write(&dict_path, "start: Start
+    std::fs::write(
+        &dict_path,
+        "start: Start
 quit: Quit
-").unwrap();
+",
+    )
+    .unwrap();
     world.rebuild_ui();
     let ui = world.ui.borrow();
     let rt = ui.as_ref().unwrap();
@@ -6337,7 +7077,11 @@ fn pad_rumble_node_queues_request() {
     world.play_bg_tick(1.0 / 60.0);
     assert_eq!(
         world.pad_rumble_requests,
-        vec![crate::world::PadRumbleRequest { strong: 0.8, weak: 0.4, seconds: 0.3 }],
+        vec![crate::world::PadRumbleRequest {
+            strong: 0.8,
+            weak: 0.4,
+            seconds: 0.3
+        }],
         "OnStart → pad-rumble, неподключённые пины — дефолты спеки"
     );
     // Зажим в хосте: 2.0 → 1.0, отрицательное → 0, длительность ≤ 10 с.
@@ -6345,7 +7089,11 @@ fn pad_rumble_node_queues_request() {
     world.pad_rumble(2.0, -1.0, 99.0);
     assert_eq!(
         world.pad_rumble_requests,
-        vec![crate::world::PadRumbleRequest { strong: 1.0, weak: 0.0, seconds: 10.0 }]
+        vec![crate::world::PadRumbleRequest {
+            strong: 1.0,
+            weak: 0.0,
+            seconds: 10.0
+        }]
     );
     // Stop гасит рантайм и запросы.
     world.stop_play();
@@ -6664,7 +7412,12 @@ elements:
     // (chk.checked тест не трогает — true; видимость на чтение не влияет).
     let mut g = BehaviorGraph::new("wave1 UI");
     g.nodes = vec![
-        BgNode { id: 1, pos: [0.0, 0.0], kind: "on-start".into(), params: std::collections::BTreeMap::new() },
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-start".into(),
+            params: std::collections::BTreeMap::new(),
+        },
         BgNode {
             id: 2,
             pos: [160.0, 0.0],
@@ -6701,7 +7454,12 @@ elements:
                 BgParamValue::Vec3([1.0, 0.0, 0.0]),
             )]),
         },
-        BgNode { id: 6, pos: [0.0, 260.0], kind: "on-update".into(), params: std::collections::BTreeMap::new() },
+        BgNode {
+            id: 6,
+            pos: [0.0, 260.0],
+            kind: "on-update".into(),
+            params: std::collections::BTreeMap::new(),
+        },
         BgNode {
             id: 7,
             pos: [160.0, 260.0],
@@ -6969,11 +7727,24 @@ fn main_menu_skeleton_assets_load_and_compile() {
     let gui_src = std::fs::read_to_string(assets.join("ui/main_menu.gui")).unwrap();
     let doc: graphon_ui::UiDocument = serde_yaml_ng::from_str(&gui_src).unwrap();
     for el in [
-        "dim", "menu", "btn_new", "btn_load", "btn_options", "btn_quit",
-        "load_panel", "save_list", "load_back", "options_panel", "master_vol",
-        "music_vol", "opt_back",
+        "dim",
+        "menu",
+        "btn_new",
+        "btn_load",
+        "btn_options",
+        "btn_quit",
+        "load_panel",
+        "save_list",
+        "load_back",
+        "options_panel",
+        "master_vol",
+        "music_vol",
+        "opt_back",
     ] {
-        assert!(doc.find(el).is_some(), "элемент «{el}» есть в main_menu.gui");
+        assert!(
+            doc.find(el).is_some(),
+            "элемент «{el}» есть в main_menu.gui"
+        );
     }
 
     let geb_src = std::fs::read_to_string(assets.join("behaviors/main_menu.geb")).unwrap();
@@ -6989,7 +7760,9 @@ fn main_menu_skeleton_assets_load_and_compile() {
         .find(|n| n.camera.is_some())
         .expect("камера меню есть");
     assert!(
-        cam.canvas.as_ref().is_some_and(|c| c.doc.path == "ui/main_menu.gui"),
+        cam.canvas
+            .as_ref()
+            .is_some_and(|c| c.doc.path == "ui/main_menu.gui"),
         "у камеры канвас main_menu.gui"
     );
     assert!(
@@ -7083,7 +7856,11 @@ elements:
         rt.on_mouse_button(0, false, 10.0, 15.0);
     }
     world.play_bg_tick(1.0 / 60.0);
-    assert_eq!(read(&world), "А", "клик по своей кнопке → payload «значение»");
+    assert_eq!(
+        read(&world),
+        "А",
+        "клик по своей кнопке → payload «значение»"
+    );
 }
 
 /// ui-set-cursor / ui-cursor-captured пишут one-shot запросы мира
@@ -7096,13 +7873,21 @@ fn ui_cursor_nodes_write_world_requests() {
 
     let mut g = BehaviorGraph::new("курсор");
     g.nodes = vec![
-        BgNode { id: 1, pos: [0.0, 0.0], kind: "on-start".into(), params: std::collections::BTreeMap::new() },
+        BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "on-start".into(),
+            params: std::collections::BTreeMap::new(),
+        },
         BgNode {
             id: 2,
             pos: [160.0, 0.0],
             kind: "ui-set-cursor".into(),
             params: std::collections::BTreeMap::from([
-                ("path".to_string(), BgParamValue::Str("ui/cursor.png".to_string())),
+                (
+                    "path".to_string(),
+                    BgParamValue::Str("ui/cursor.png".to_string()),
+                ),
                 ("hotspot_x".to_string(), BgParamValue::Int(7)),
                 ("hotspot_y".to_string(), BgParamValue::Int(3)),
             ]),
@@ -7117,7 +7902,10 @@ fn ui_cursor_nodes_write_world_requests() {
             id: 4,
             pos: [320.0, 120.0],
             kind: "constant-bool".into(),
-            params: std::collections::BTreeMap::from([("value".to_string(), BgParamValue::Bool(false))]),
+            params: std::collections::BTreeMap::from([(
+                "value".to_string(),
+                BgParamValue::Bool(false),
+            )]),
         },
     ];
     // Параллельные ветки от on-start: set-cursor (exec) и captured (bool=false).
@@ -7125,7 +7913,10 @@ fn ui_cursor_nodes_write_world_requests() {
     attach_graph(&mut world, obj_id, &g);
 
     world.play_bg_tick(1.0 / 60.0);
-    let spec = world.cursor_request.take().expect("запрос курсора поставлен");
+    let spec = world
+        .cursor_request
+        .take()
+        .expect("запрос курсора поставлен");
     assert_eq!(spec.path, "ui/cursor.png");
     assert_eq!(spec.hotspot, (7, 3));
     assert_eq!(

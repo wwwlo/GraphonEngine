@@ -28,6 +28,26 @@ pub enum Tool {
     Scatter,
 }
 
+impl Tool {
+    /// Стабильный ключ для `UiPrefs` (не зависит от названий вариантов в YAML).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Select => "select",
+            Self::Brush => "brush",
+            Self::Scatter => "scatter",
+        }
+    }
+
+    /// Неизвестный или отсутствующий ключ из старых настроек — обычное выделение.
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "brush" => Self::Brush,
+            "scatter" => Self::Scatter,
+            _ => Self::Select,
+        }
+    }
+}
+
 /// Режим кисти (П5b): как вершинный цвет сводится со старым.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrushMode {

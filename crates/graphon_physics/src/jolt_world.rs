@@ -113,9 +113,7 @@ impl PhysicsWorldJolt {
             ColliderKind::Box => Shape::Box {
                 half: Vec3::new(half(s[0]), half(s[1]), half(s[2])),
             },
-            ColliderKind::Sphere => Shape::Sphere {
-                radius: half(s[0]),
-            },
+            ColliderKind::Sphere => Shape::Sphere { radius: half(s[0]) },
             ColliderKind::Capsule => Shape::Capsule {
                 half_height: half(s[1]),
                 radius: half(s[0]),
@@ -218,7 +216,13 @@ impl PhysicsWorldJolt {
     /// O(n) вместо BVH-прохода. shortcut: точки без квантования/капа —
     /// пропсы обычно до нескольких тысяч вершин; при десятках тысяч
     /// брать декимацию LOD'а или кап.
-    pub fn add_body_hull(&mut self, id: u64, params: &BodyParams, transform: Mat4, vertices: &[[f32; 3]]) {
+    pub fn add_body_hull(
+        &mut self,
+        id: u64,
+        params: &BodyParams,
+        transform: Mat4,
+        vertices: &[[f32; 3]],
+    ) {
         let (_, _, scale) = decompose(transform);
         if params.kind != BodyKind::Static && vertices.len() > 50_000 {
             log::warn!(
@@ -388,6 +392,22 @@ impl PhysicsWorldJolt {
 
     /// Дельта kinematic-носителя под точкой у ног (перенос платформами).
     pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
+        let body_id = self.kinematic_ground(id, pos)?;
+        self.sys.body_frame_delta(body_id)
+    }
+
+    /// Перенос точки носителем за последний physics step, включая вращение
+    /// вокруг его центра. Возвращает (сдвиг точки, линейная дельта центра).
+    pub fn ground_motion_at(&mut self, id: u64, feet: Vec3, point: Vec3) -> Option<(Vec3, Vec3)> {
+        let body_id = self.kinematic_ground(id, feet)?;
+        let body = self.sys.body(body_id)?;
+        let delta = body.frame_delta;
+        let old_center = body.position - delta;
+        let rotated = body.position + body.frame_rotation_delta * (point - old_center);
+        Some((rotated - point, delta))
+    }
+
+    fn kinematic_ground(&self, id: u64, pos: Vec3) -> Option<graphon_jolt::BodyId> {
         let exclude = self.ids.get(&id).copied();
         // Слои (ПР3): проба видит слои строки матрицы сущности.
         let mask = exclude
@@ -399,7 +419,7 @@ impl PhysicsWorldJolt {
         if self.sys.body(body_id).map(|b| b.motion_type) != Some(MotionType::Kinematic) {
             return None;
         }
-        self.sys.body_frame_delta(body_id)
+        Some(body_id)
     }
 
     pub fn add_joint(
@@ -427,12 +447,9 @@ impl PhysicsWorldJolt {
                 limits,
                 None,
             ),
-            JointKind::Slider { axis, limits } => (
-                graphon_jolt::solver::JointKind::Slider,
-                axis,
-                limits,
-                None,
-            ),
+            JointKind::Slider { axis, limits } => {
+                (graphon_jolt::solver::JointKind::Slider, axis, limits, None)
+            }
             // Лимиты метрах; 0/0 — жёсткая дистанция создания (d0 в ядре).
             JointKind::Distance { min, max } => (
                 graphon_jolt::solver::JointKind::Distance,
@@ -529,8 +546,8 @@ impl PhysicsWorldJolt {
     }
 
     /// В2-10: ход персонажа с настройками (лимит уклона рад, высота
-    /// ступеньки, stick-to-floor и его дистанция). Возвращает сдвиг,
-    /// grounded, нормаль опоры и флаг сработавшего step-up.
+    /// ступеньки, stick-to-floor и его дистанция). Возвращает полный
+    /// результат, включая опору, нормаль, step-up и контакт с потолком.
     #[allow(clippy::too_many_arguments)]
     pub fn move_character_ex(
         &mut self,
@@ -541,12 +558,29 @@ impl PhysicsWorldJolt {
         half_height: f32,
         dt: f32,
         settings: &graphon_jolt::CharacterSettings,
-    ) -> (Vec3, bool, Vec3, bool) {
+    ) -> graphon_jolt::CharacterMove {
         let exclude = self.ids.get(&id).copied();
-        let m = self
-            .sys
-            .move_capsule_ex(exclude, pos, desired, radius, half_height, dt, settings);
-        (m.delta, m.grounded, m.ground_normal, m.stepped)
+        self.sys
+            .move_capsule_ex(exclude, pos, desired, radius, half_height, dt, settings)
+    }
+
+    /// Можно ли выпрямить капсулу с сохранением положения ступней.
+    pub fn can_stand_character(
+        &self,
+        id: u64,
+        pos: Vec3,
+        radius: f32,
+        current_half_height: f32,
+        standing_half_height: f32,
+    ) -> bool {
+        let exclude = self.ids.get(&id).copied();
+        self.sys.can_resize_capsule(
+            exclude,
+            pos,
+            radius,
+            current_half_height,
+            standing_half_height,
+        )
     }
 
     /// Смена вида тела (В2-15, ragdoll-активация): kinematic → dynamic
@@ -608,6 +642,17 @@ impl PhysicsWorldJolt {
         Some(
             Mat4::from_rotation_translation(body.rotation, body.position) * Mat4::from_scale(scale),
         )
+    }
+
+    /// Поза до последнего fixed-step в той же системе, что `body_transform`.
+    /// Используется только render-интерполяцией; simulation-состояние не меняется.
+    pub fn body_previous_transform(&self, id: u64) -> Option<Mat4> {
+        let body_id = *self.ids.get(&id)?;
+        let body = self.sys.body(body_id)?;
+        let scale = *self.scale_of.get(&id)?;
+        let rotation = body.frame_rotation_delta.inverse() * body.rotation;
+        let position = body.position - body.frame_delta;
+        Some(Mat4::from_rotation_translation(rotation, position) * Mat4::from_scale(scale))
     }
 
     pub fn body_position(&self, id: u64) -> Option<Vec3> {

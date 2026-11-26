@@ -19,6 +19,10 @@ const CAM_RAY_OUT: &[BgPort] = &[
     data_out("откуда", BgType::Vec3),
     data_out("взгляд", BgType::Vec3),
 ];
+const GET_PARENT_OUT: &[BgPort] = &[
+    data_out("родитель", BgType::Entity),
+    data_out("есть родитель", BgType::Bool),
+];
 
 /// Схема тега (обязательный, из словаря проекта) + флаг «с детьми».
 const fn tag_specs() -> &'static [BgParamSpec] {
@@ -69,6 +73,37 @@ impl BgNodeDef for GetPosition {
     }
 }
 
+/// Родитель сущности (вход без подключения — своя сущность). У корня
+/// возвращает id 0 и «есть родитель» = false.
+pub struct GetParent;
+
+impl BgNodeDef for GetParent {
+    fn kind_id(&self) -> &'static str {
+        "get-parent"
+    }
+    fn title(&self) -> &'static str {
+        "Родитель"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        WHO_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        GET_PARENT_OUT
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let who = cx.eval_in_entity(0);
+        let parent = cx.host.entity_parent(own_or(cx.self_id, who));
+        match port {
+            0 => Some(BgValue::Entity(parent.unwrap_or(0))),
+            1 => Some(BgValue::Bool(parent.is_some())),
+            _ => None,
+        }
+    }
+}
+
 /// Yaw игровой камеры (радианы).
 pub struct GetCameraYaw;
 
@@ -90,6 +125,31 @@ impl BgNodeDef for GetCameraYaw {
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         Some(BgValue::F32(cx.host.camera_yaw()))
+    }
+}
+
+/// Вертикальный FOV камеры-сущности (вход 0 — своя сущность).
+pub struct GetCameraFov;
+
+impl BgNodeDef for GetCameraFov {
+    fn kind_id(&self) -> &'static str {
+        "get-camera-fov"
+    }
+    fn title(&self) -> &'static str {
+        "FOV камеры"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        WHO_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let who = own_or(cx.self_id, cx.eval_in_entity(0));
+        Some(BgValue::F32(cx.host.camera_fov(who).unwrap_or(50.0)))
     }
 }
 
@@ -438,7 +498,9 @@ impl BgNodeDef for RemoveTag {
 pub fn world_read_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
     vec![
         std::sync::Arc::new(GetPosition),
+        std::sync::Arc::new(GetParent),
         std::sync::Arc::new(GetCameraYaw),
+        std::sync::Arc::new(GetCameraFov),
         std::sync::Arc::new(GetGravityY),
         std::sync::Arc::new(GetHealth),
         std::sync::Arc::new(GetEntityVar),

@@ -40,22 +40,6 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
-  probe_volumes:
-  - name: Объём 1
-    volume:
-      center:
-      - 0.0
-      - 2.9100661
-      - 0.0
-      size:
-      - 24.6
-      - 10.179868
-      - 24.6
-      resolution:
-      - 16
-      - 8
-      - 16
-    rel: probes/Тест__Play_и_физика__Объём_1.gepv
 nodes:
 - id: 1
   name: Пол арены
@@ -525,13 +509,17 @@ nodes:
     body: dynamic
     collider: sphere
     mass: 0.5
+    size:
+    - 1.0
+    - 0.0
+    - 0.0
 - id: 25
   name: Шар 2
   kind: mesh
   transform:
     pos:
-    - 5.5
-    - 2.5
+    - 4.908251
+    - 4.306904
     - 2.0
   mesh:
     source:
@@ -566,6 +554,10 @@ nodes:
     body: dynamic
     collider: sphere
     mass: 2.0
+    size:
+    - 1.0
+    - 0.0
+    - 0.0
 - id: 26
   name: Шар стеклянный
   kind: mesh
@@ -606,6 +598,10 @@ nodes:
   physics:
     body: dynamic
     collider: sphere
+    size:
+    - 1.0
+    - 0.0
+    - 0.0
 - id: 30
   name: Платформа-маятник
   kind: mesh
@@ -651,7 +647,7 @@ nodes:
     body: kinematic
     collider: box
   behavior_graph:
-    uid: 14528874028281639191
+  - uid: 14528874028281639191
     path: behaviors/pingpong.geb
   script_params:
     distance: 3.5
@@ -700,7 +696,7 @@ nodes:
     body: kinematic
     collider: box
   behavior_graph:
-    uid: 2566671814391621466
+  - uid: 2566671814391621466
     path: behaviors/rotate.geb
 - id: 32
   name: Мишень
@@ -789,7 +785,7 @@ nodes:
     collider: capsule
     mass: 0.01
   behavior_graph:
-    uid: 14818318930590016259
+  - uid: 14818318930590016259
     path: behaviors/fps_controller.geb
   children:
   - id: 101
@@ -822,5 +818,5 @@ nodes:
     speed: 6.0
     sensitivity: 2.2
   behavior_graph:
-    uid: 3608989433454355770
+  - uid: 3608989433454355770
     path: behaviors/follow_player.geb

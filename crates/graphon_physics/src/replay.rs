@@ -184,7 +184,8 @@ impl ReplayWorld {
             vertices: vertices.to_vec(),
             indices: indices.to_vec(),
         });
-        self.inner.add_body_mesh(id, params, transform, vertices, indices);
+        self.inner
+            .add_body_mesh(id, params, transform, vertices, indices);
     }
 
     pub fn add_body_shapes(
@@ -294,9 +295,7 @@ impl ReplayWorld {
     pub fn clear_joint_motor(&mut self, joint_index: usize) -> bool {
         let ok = self.inner.clear_joint_motor(joint_index);
         if ok {
-            self.record(Op::ClearJointMotor {
-                index: joint_index,
-            });
+            self.record(Op::ClearJointMotor { index: joint_index });
         }
         ok
     }
@@ -325,9 +324,7 @@ impl ReplayWorld {
     pub fn clear_joint_spring(&mut self, joint_index: usize) -> bool {
         let ok = self.inner.clear_joint_spring(joint_index);
         if ok {
-            self.record(Op::ClearJointSpring {
-                index: joint_index,
-            });
+            self.record(Op::ClearJointSpring { index: joint_index });
         }
         ok
     }
@@ -438,8 +435,27 @@ impl ReplayWorld {
             .move_character(id, pos, desired, radius, half_height, dt)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_character_ex(
+        &mut self,
+        id: u64,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &crate::CharacterSettings,
+    ) -> crate::CharacterMove {
+        self.inner
+            .move_character_ex(id, pos, desired, radius, half_height, dt, settings)
+    }
+
     pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
         self.inner.ground_delta(id, pos)
+    }
+
+    pub fn ground_motion_at(&mut self, id: u64, feet: Vec3, point: Vec3) -> Option<(Vec3, Vec3)> {
+        self.inner.ground_motion_at(id, feet, point)
     }
 }
 
@@ -884,11 +900,14 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             // Код 18: 0..17 заняты (16 — Step, 17 — AddBodyHull).
             push_u8(buf, 18);
             push_u64(buf, *id);
-            push_u8(buf, match kind {
-                crate::BodyKind::Static => 0,
-                crate::BodyKind::Dynamic => 1,
-                crate::BodyKind::Kinematic => 2,
-            });
+            push_u8(
+                buf,
+                match kind {
+                    crate::BodyKind::Static => 0,
+                    crate::BodyKind::Dynamic => 1,
+                    crate::BodyKind::Kinematic => 2,
+                },
+            );
             push_f32(buf, *mass);
         }
         Op::ApplyForce { id, force } => {
@@ -974,7 +993,11 @@ impl<'a> Reader<'a> {
         Ok(Mat4::from_cols_array(&c))
     }
     fn opt_f32(&mut self) -> io::Result<Option<f32>> {
-        Ok(if self.u8()? != 0 { Some(self.f32()?) } else { None })
+        Ok(if self.u8()? != 0 {
+            Some(self.f32()?)
+        } else {
+            None
+        })
     }
 }
 

@@ -18,6 +18,8 @@
 mod jolt_tests;
 pub mod jolt_world;
 
+pub use graphon_jolt::{CharacterMove, CharacterSettings};
+
 /// Трение всех коллайдеров (единое): 0.2 даёт скольжение по пандусу 17°
 /// (tan ≈ 0.31) и вдоль стен при толкании; дефолт rapier 0.5 заставлял
 /// объекты липнуть к наклонным поверхностям (поведение сохранено).
@@ -42,7 +44,7 @@ pub enum ColliderKind {
     /// Полуразмеры = масштаб ноды × 0.5.
     #[default]
     Box,
-    /// Радиус = 0.5 × максимальный масштаб ноды.
+    /// Радиус = максимальный масштаб ноды (у процедурной сферы радиус 1).
     Sphere,
     /// Капсула: радиус 0.4 × масштаб X, полувысота 0.5 × масштаб Y.
     Capsule,
@@ -124,7 +126,7 @@ pub struct BodyParams {
     /// Упругость отскока 0..1 (None — 0, без отскока).
     pub restitution: Option<f32>,
     /// Авторский размер коллайдера (None — выводится из масштаба ноды:
-    /// box scale×0.5, sphere 0.5×max, capsule/cylinder/cone 0.4×x/0.5×y).
+    /// box scale×0.5, sphere max(scale), capsule/cylinder/cone 0.4×x/0.5×y).
     /// Some — оверрайд: box — полуразмеры xyz, sphere — радиус в x,
     /// capsule/cylinder/cone — радиус в x, полувысота в y. На mesh и hull
     /// не действует (размер из запечённой геометрии).
@@ -155,14 +157,14 @@ impl Default for BodyParams {
 
 /// Размер коллайдера, выведенный из масштаба ноды (поведение при
 /// `BodyParams.size == None`): box — полуразмеры scale×0.5, sphere —
-/// радиус 0.5×max(scale) в x, capsule — радиус 0.4×scale.x в x и
+/// радиус max(scale) в x, capsule — радиус 0.4×scale.x в x и
 /// полувысота 0.5×scale.y в y. Те же формулы в ядре
 /// (`jolt_world::primitive_shape`); инспектор и ручки вьюпорта показывают
 /// и материализуют оверрайд из этих значений.
 pub fn derived_size(collider: ColliderKind, scale: Vec3) -> [f32; 3] {
     match collider {
         ColliderKind::Box => [scale.x * 0.5, scale.y * 0.5, scale.z * 0.5],
-        ColliderKind::Sphere => [scale.x.max(scale.y).max(scale.z) * 0.5, 0.0, 0.0],
+        ColliderKind::Sphere => [scale.x.max(scale.y).max(scale.z), 0.0, 0.0],
         ColliderKind::Capsule | ColliderKind::Cylinder | ColliderKind::Cone => {
             [scale.x * 0.4, scale.y * 0.5, 0.0]
         }

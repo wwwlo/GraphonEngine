@@ -58,6 +58,8 @@ pub struct CharacterMove {
     pub ground_body: Option<BodyId>,
     /// Сработал step-up в этом вызове.
     pub stepped: bool,
+    /// Восходящее движение остановлено потолком.
+    pub hit_ceiling: bool,
 }
 
 /// Контакт капсулы с миром в рабочем виде.
@@ -132,6 +134,7 @@ impl PhysicsSystem {
         // прыжка на втором кадре (пик вырастал на один кадр и падал).
         let step = desired / substeps as f32;
         let mut ground: Option<(Vec3, BodyId)> = None;
+        let mut hit_ceiling = false;
         for _ in 0..substeps {
             // Ста́тическое трение опоры: на проходимой поверхности
             // гравитационную составляющую шага съедает опора — шаг
@@ -152,6 +155,12 @@ impl PhysicsSystem {
             };
             pos += mv;
             let (p, g) = self.resolve_pose(pos, radius, half_height, exclude, slope_cos);
+            if step.y > 0.0
+                && p.y < pos.y - 1e-5
+                && self.has_ceiling_contact(p, radius, half_height, exclude)
+            {
+                hit_ceiling = true;
+            }
             pos = p;
             if g.is_some() {
                 ground = g;
@@ -222,7 +231,53 @@ impl PhysicsSystem {
             ground_normal: ground.map(|(n, _)| n).unwrap_or(Vec3::ZERO),
             ground_body: ground.map(|(_, b)| b),
             stepped,
+            hit_ceiling,
         }
+    }
+
+    /// Можно ли изменить высоту капсулы без пересечений. При росте центр
+    /// поднимается так, чтобы ступни остались на месте. Запрос чистый:
+    /// позиция и состояние опоры не изменяются.
+    pub fn can_resize_capsule(
+        &self,
+        exclude: Option<BodyId>,
+        pos: Vec3,
+        radius: f32,
+        current_half_height: f32,
+        target_half_height: f32,
+    ) -> bool {
+        if !pos.is_finite()
+            || !radius.is_finite()
+            || !current_half_height.is_finite()
+            || !target_half_height.is_finite()
+            || radius <= 0.0
+            || current_half_height < 0.0
+            || target_half_height < 0.0
+        {
+            return false;
+        }
+        if target_half_height <= current_half_height {
+            return true;
+        }
+        let target = pos + Vec3::Y * (target_half_height - current_half_height);
+        !self
+            .capsule_query(target, radius, target_half_height, exclude)
+            .into_iter()
+            .any(|c| c.pen > 1e-4)
+    }
+
+    /// Потолок в skin-запросе после восходящего шага. Нормаль контакта
+    /// направлена из капсулы в тело, поэтому у потолка n.y положителен.
+    fn has_ceiling_contact(
+        &self,
+        pos: Vec3,
+        radius: f32,
+        half_height: f32,
+        exclude: Option<BodyId>,
+    ) -> bool {
+        self.capsule_query(pos + Vec3::Y * 0.02, radius, half_height, exclude)
+            .into_iter()
+            .any(|c| c.pen > 0.0 && c.n.y > 0.5)
     }
 
     /// Выталкивание капсулы из мира (до 4 итераций): каждая итерация
@@ -288,8 +343,9 @@ impl PhysicsSystem {
 
     /// Попытка подъёма на ступеньку: вверх на max_step_height →
     /// горизонтально на весь сдвиг → вниз с резолвом. Принимаем,
-    /// только если приземлились на проходимую опору и не поднялись
-    /// выше ступеньки (с допуском на slop).
+    /// только если приземлились на проходимую опору, реально поднялись
+    /// и не поднялись выше ступеньки (с допуском на slop). Без нижней
+    /// границы обход стены на том же уровне пола принимался за step-up.
     fn try_step_up(
         &self,
         from: Vec3,
@@ -344,7 +400,8 @@ impl PhysicsSystem {
         if ground.is_none() {
             return None;
         }
-        if (fin - from).y <= step_height + 0.02 {
+        let rise = (fin - from).y;
+        if rise > 1e-3 && rise <= step_height + 0.02 {
             Some(fin)
         } else {
             None
@@ -396,13 +453,13 @@ impl PhysicsSystem {
                 radius,
             };
             for p in capsule_vs_body(
-                    &capsule,
-                    pos,
-                    &body.shape,
-                    body.position,
-                    body.rotation,
-                    body.is_sensor,
-                ) {
+                &capsule,
+                pos,
+                &body.shape,
+                body.position,
+                body.rotation,
+                body.is_sensor,
+            ) {
                 hits.push(Contact {
                     n: p.normal,
                     pen: p.penetration,
@@ -505,6 +562,66 @@ mod tests {
         // Контроль: стоять (гравитационный шаг) — grounded сохраняется.
         let (_d, g) = ps.move_capsule(None, pos, Vec3::new(0.0, -9.81 * DT, 0.0), 0.4, 0.5, DT);
         assert!(g, "стояние: grounded");
+    }
+
+    #[test]
+    fn ceiling_stops_jump_and_is_not_reported_by_horizontal_move() {
+        let mut ps = world_with_floor();
+        add_box(
+            &mut ps,
+            Vec3::new(0.0, 1.14, 0.0),
+            Vec3::new(2.0, 0.1, 2.0),
+            Quat::IDENTITY,
+            MotionType::Static,
+        );
+        let pos = Vec3::new(0.0, 0.5, 0.0);
+        let desired = Vec3::new(0.0, 0.2, 0.0);
+        let m = ps.move_capsule_ex(
+            None,
+            pos,
+            desired,
+            0.2,
+            0.3,
+            DT,
+            &CharacterSettings::default(),
+        );
+        assert!(m.hit_ceiling, "прыжок упёрся в потолок");
+        assert!(m.delta.y < desired.y, "подъём ограничен: {:?}", m.delta);
+
+        let horizontal = ps.move_capsule_ex(
+            None,
+            pos + m.delta,
+            Vec3::new(0.05, 0.0, 0.0),
+            0.2,
+            0.3,
+            DT,
+            &CharacterSettings::default(),
+        );
+        assert!(
+            !horizontal.hit_ceiling,
+            "горизонтальный контакт с потолком — не восходящий удар"
+        );
+    }
+
+    #[test]
+    fn can_resize_capsule_preserves_feet_and_checks_ceiling() {
+        let mut ps = world_with_floor();
+        add_box(
+            &mut ps,
+            Vec3::new(0.0, 1.2, 0.0),
+            Vec3::new(1.5, 0.1, 1.0),
+            Quat::IDENTITY,
+            MotionType::Static,
+        );
+        let crouched = Vec3::new(0.0, 0.45, 0.0);
+        assert!(!ps.can_resize_capsule(None, crouched, 0.2, 0.25, 0.5));
+        assert!(ps.can_resize_capsule(None, crouched, 0.2, 0.25, 0.25));
+        assert!(ps.can_resize_capsule(None, crouched, 0.2, 0.5, 0.25));
+        assert!(
+            ps.can_resize_capsule(None, Vec3::new(3.0, 0.45, 0.0), 0.2, 0.25, 0.5),
+            "вне потолка вставание разрешено"
+        );
+        assert_eq!(crouched, Vec3::new(0.0, 0.45, 0.0), "запрос чистый");
     }
 
     /// Полоса ступеней 0.25 м (глубина 0.4, ширина 2) от x=0.

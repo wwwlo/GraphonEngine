@@ -1210,6 +1210,24 @@ mod tests {
         s.outliner.set_search_str("куб".into());
         s.outliner.set_expanded_vec(vec![424_242]);
         s.particles_open = true;
+        s.shader_editor_open = true;
+        s.shader_editing = Some("materials/test.gsg".into());
+        s.behavior_editor_open = true;
+        s.behavior_editing = Some("behaviors/test.geb".into());
+        s.render_graph_open = true;
+        s.project_open = true;
+        s.project_docked = true;
+        s.curve_editor_open = true;
+        s.curve_editing = Some("curves/test.gecv".into());
+        s.nla_window_open = true;
+        s.nla_window_docked = true;
+        s.nla_editing = Some("nla/test.genla".into());
+        s.machine_window_open = true;
+        s.machine_window_docked = false;
+        s.machine_editing = Some("machines/test.geam".into());
+        s.tool = crate::editor::brush::Tool::Scatter;
+        s.scatter_window_open = true;
+        s.scatter_window_docked = true;
         // Консоль (план «Консоль»): панельный гейт, как у частиц.
         s.console_open = true;
         s.console_docked = true;
@@ -1260,6 +1278,31 @@ mod tests {
             !c.profiler_open && !c.profiler_docked,
             "GRAPHON_PANEL сильнее настроек: профайлер под гейтом"
         );
+        assert!(
+            !c.shader_editor_open && c.shader_editing.is_none(),
+            "GRAPHON_PANEL сильнее настроек: шейдер-граф под гейтом"
+        );
+        assert!(
+            !c.behavior_editor_open && c.behavior_editing.is_none(),
+            "GRAPHON_PANEL сильнее настроек: behavior под гейтом"
+        );
+        assert!(
+            !c.render_graph_open
+                && !c.nla_window_open
+                && !c.machine_window_open
+                && c.machine_window_docked,
+            "новые панельные флаги тоже под GRAPHON_PANEL"
+        );
+        assert!(
+            c.project_open && c.project_docked,
+            "«Проект» не является smoke-панелью и применяется"
+        );
+        assert_eq!(
+            c.tool,
+            crate::editor::brush::Tool::Select,
+            "инструмент под общим smoke-гейтом"
+        );
+        assert!(!c.scatter_window_docked);
         assert!(!c.anim_open, "не-панельные поля применяются");
         // Этап 29: прикрепление применяется и под env-гейтом, кроме
         // панельно-гейченных флагов (браузер/частицы/графы).
@@ -1280,6 +1323,28 @@ mod tests {
             "недавние применяются без env-гейта"
         );
         assert_eq!(c.grid_step, 2.0, "сетка применяется");
+    }
+
+    /// Старый YAML мог хранить open графов без editing-пути. При восстановлении
+    /// создаётся пустой документ: show_core больше не закрывает окно на первом кадре.
+    #[test]
+    fn graph_editors_restore_legacy_open_without_editing() {
+        let mut session = test_session();
+        let ui = crate::editor_settings::UiPrefs {
+            shader_editor_open: true,
+            behavior_editor_open: true,
+            ..Default::default()
+        };
+        session.apply_ui_settings(
+            &ui,
+            &crate::editor_settings::ViewportPrefs::default(),
+            false,
+            false,
+        );
+        assert_eq!(session.shader_editing.as_deref(), Some(""));
+        assert_eq!(session.behavior_editing.as_deref(), Some(""));
+        let restored = session.ui_snapshot();
+        assert!(restored.shader_editor_open && restored.behavior_editor_open);
     }
 
     /// Свет и декаль из UI (этап 24c): спавн добавляет сущности, undo

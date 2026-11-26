@@ -33,6 +33,14 @@ impl BgSignatureResolver for NoSignatures {
     }
 }
 
+/// Расписание корневого behavior-графа.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BgSchedule {
+    #[default]
+    Frame,
+    Fixed,
+}
+
 /// Категория вида узла (палитра редактора).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BgNodeCategory {
@@ -110,6 +118,11 @@ pub trait BgNodeDef: Send + Sync {
     /// Событийная ли нода (источник активации, exec-входа не имеет).
     fn is_event(&self) -> bool {
         false
+    }
+
+    /// Если это событие обновления — расписание всего корневого графа.
+    fn update_schedule(&self) -> Option<BgSchedule> {
+        None
     }
 
     /// Латентная ли нода: exec-активация может НЕ продолжить рукав

@@ -1,17 +1,16 @@
 # Камеры сцены (этап 35) — как в Unity/Unigine
 
-Игровая камера — полноценная сущность сцены: лист иерархии (едет с
-родителем), явная «активная» камера Play («Main Camera» Unity), визуальные
+Игровая камера — полноценная сущность сцены: участвует в parent-child
+иерархии v2, явная «активная» камера Play («Main Camera» Unity), визуальные
 скрипты .geb двигают ноду камеры, редактор умеет смотреть глазами любой
-камеры и рисует фрустумы. Обновлён: 2026-10-04.
+камеры и рисует фрустумы. Обновлён: 2026-11-26.
 
 ## Модель данных
 
 `CameraNode` (`crates/graphon_app/src/world.rs`):
 
-- `parent: Option<u64>` — объект ИЛИ пустышка; камера — **лист** иерархии:
-  ребёнком камеры никто быть не может (валидация `reparent`), циклы
-  исключены конструктивно.
+- `parent: Option<u64>` — родитель любого поддерживаемого типа в иерархии
+  v2; циклы исключены валидацией `reparent`.
 - `local: Mat4` — локальный трансформ относительно родителя (у корней =
   мировой); `transform` — композированный мир (`recompute_hierarchy`,
   hierarchy.rs:69). Взгляд — вдоль −Z (look_at-конвенция).
@@ -20,8 +19,8 @@
 - `active: bool` — активная камера Play, **эксклюзивно**
   ([`World::set_active_camera`]). Выбор источника (`play_source_camera`):
   active → первая `fly` (миграция старых сцен) → первая в списке.
-- `behavior_graph: Option<u64>` + `script_params` — визуальный скрипт
-  (.geb), как у объектов.
+- `behavior_graph: Vec<u64>` + `script_params` — визуальные скрипты
+  (.geb), как у объектов; исполняются в порядке списка.
 
 ## Формат .ges
 
@@ -61,6 +60,29 @@
   Stop откатывает снимком (`WorldSnapshot` клонирует cameras).
 - `get-camera-yaw`/`camera-look-at` не изменились — демо
   fps_controller/follow_player совместимы.
+- Fixed/physics-позы интерполируются в `RenderSnapshot` по аккумулятору;
+  иерархия сохраняет local→render-parent композицию и shear, а `prev_model`
+  кэширует предыдущий render-кадр для velocity/TAA. Camera-графы исполняются
+  после physics как LateUpdate; их `GetPosition` цели возвращает ту же
+  интерполированную render-позу, что попадает в кадр.
+
+### FPS rig
+
+- `first_person.geb` назначается камере-ребёнку игрока. `get-parent` даёт
+  хозяина без вшитого entity id; позиция глаз = `GetPosition(parent) +
+  offset - Vec3(0, crouch_drop * crouch, 0)`. `crouch` — f32-состояние
+  родительского `fps_controller.geb`; отсутствие переменной означает 0.
+  Без родителя граф ничего не делает. Mouse look остаётся в `play_cam`:
+  rig использует `set-position`, а не `camera-look-at`.
+- `fps_camera_polish.geb` назначается ПОСЛЕ `first_person.geb` (см.
+  `target_smoke.ges`). Базовый rig каждый render frame восстанавливает
+  абсолютную позицию, а polish добавляет bob/landing dip через Translate,
+  поэтому смещения не накапливаются. Скорость и grounding читаются у parent;
+  `fps.landed` несёт impact velocity. `get/set-camera-fov` меняют только
+  `CameraNode.fov`; базовый FOV захватывается на `on-start`, sprint FOV
+  сглаживается по времени кадра.
+- Контроллер работает на `on-fixed-update`, camera-графы — на `on-update`
+  после physics и видят интерполированную render-позицию fixed-персонажа.
 
 ## Редактор
 
@@ -96,7 +118,7 @@
   add_camera, починен 35b).
 - Аудио-слушатель читает взгляд из третьей СТРОКИ view-матрицы
   (колонку читать нельзя).
-- Камеры в `recompute_hierarchy` — листья: их id не попадают в карту
-  резолва родителей, чужой parent на камеру невозможен.
+- `CameraNode` в `recompute_hierarchy` участвует в общей parent-child v2;
+  циклы запрещены валидацией, как у остальных типов.
 - Удаление объекта/пустышки запекает мировую позу камерам-детям
   (`detach_camera_children`).

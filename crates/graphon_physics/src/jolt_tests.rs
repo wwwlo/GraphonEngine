@@ -234,6 +234,57 @@ fn jolt_kinematic_delta_and_ground_carry() {
     );
 }
 
+#[test]
+fn jolt_ground_motion_includes_platform_rotation() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    let platform = BodyParams {
+        kind: BodyKind::Kinematic,
+        collider: ColliderKind::Box,
+        mass: 1.0,
+        ..Default::default()
+    };
+    world.add_body(
+        1,
+        &platform,
+        Mat4::from_translation(Vec3::new(0.0, 0.75, 0.0))
+            * Mat4::from_scale(Vec3::new(3.0, 0.5, 2.0)),
+    );
+    let capsule = BodyParams {
+        kind: BodyKind::Kinematic,
+        collider: ColliderKind::Capsule,
+        mass: 1.0,
+        ..Default::default()
+    };
+    world.add_body(
+        2,
+        &capsule,
+        Mat4::from_translation(Vec3::new(1.0, 1.95, 0.0)),
+    );
+    world.step(DT);
+    world.set_kinematic_pose(
+        1,
+        Mat4::from_rotation_translation(
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Vec3::new(0.0, 0.75, 0.0),
+        ) * Mat4::from_scale(Vec3::new(3.0, 0.5, 2.0)),
+    );
+    world.step(DT);
+    let point = Vec3::new(1.0, 1.95, 0.0);
+    let (carry, linear) = world
+        .ground_motion_at(2, Vec3::new(0.0, 1.15, 0.0), point)
+        .expect("вращающаяся платформа под ногами");
+    assert!(
+        carry.distance(Vec3::new(-1.0, 0.0, -1.0)) < 1e-3,
+        "carry={carry}"
+    );
+    assert!(linear.length() < 1e-5, "центр не перемещался: {linear}");
+    assert_eq!(
+        world.ground_delta(2, Vec3::new(0.0, 1.15, 0.0)),
+        Some(Vec3::ZERO),
+        "legacy ground_delta остаётся линейным"
+    );
+}
+
 /// box_slides_down_ramp
 #[test]
 fn jolt_box_slides_down_ramp() {
@@ -469,7 +520,7 @@ fn jolt_sphere_shape_works() {
         world.step(DT);
     }
     let y = world.body_position(2).unwrap().y;
-    assert!((y - 0.5).abs() < 0.05, "сфера на полу: y = {y}");
+    assert!((y - 1.0).abs() < 0.05, "сфера на полу: y = {y}");
 }
 
 /// Авторский размер коллайдера (оверрайд scale): box лежит на полу по
@@ -487,7 +538,11 @@ fn jolt_size_override_shapes_body() {
         size: Some([0.5, 2.0, 0.5]),
         ..Default::default()
     };
-    world.add_body(2, &flat_tower, Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
+    world.add_body(
+        2,
+        &flat_tower,
+        Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)),
+    );
     // Сфера unit-ноды с радиусом 0.25 из size.x.
     let small_ball = BodyParams {
         kind: BodyKind::Dynamic,
@@ -495,7 +550,11 @@ fn jolt_size_override_shapes_body() {
         size: Some([0.25, 0.0, 0.0]),
         ..Default::default()
     };
-    world.add_body(3, &small_ball, Mat4::from_translation(Vec3::new(2.0, 3.0, 0.0)));
+    world.add_body(
+        3,
+        &small_ball,
+        Mat4::from_translation(Vec3::new(2.0, 3.0, 0.0)),
+    );
     // Капсула unit-ноды: радиус 0.3 (x), полувысота 0.9 (y). Динамически
     // упавшая капсула — неустойчивое равновесие (опрокидывается за шаги),
     // поэтому форма проверяется рейкастом по kinematic-телу: хит сверху на
@@ -654,7 +713,7 @@ fn jolt_restitution_params_apply() {
             world.step(DT);
             let y = world.body_position(2).unwrap().y;
             let was = touched;
-            if y < 0.6 {
+            if y < 1.1 {
                 touched = true;
             }
             if was {
@@ -668,8 +727,8 @@ fn jolt_restitution_params_apply() {
     assert!(bounce > 1.2, "отскок с restitution 0.8: {bounce}");
     let (_, dead) = drop(None);
     assert!(
-        dead < 0.55,
-        "без упругости отскока нет (покой ~0.5): {dead}"
+        dead < 1.05,
+        "без упругости отскока нет (покой ~1.0): {dead}"
     );
 }
 
@@ -797,7 +856,10 @@ fn jolt_swing_twist_limits_hold() {
     for _ in 0..300 {
         world.step(DT);
     }
-    let (_, _, pos) = world.body_transform(2).expect("тело живо").to_scale_rotation_translation();
+    let (_, _, pos) = world
+        .body_transform(2)
+        .expect("тело живо")
+        .to_scale_rotation_translation();
     // Покой на лимите: плечо под ~0.3 рад от горизонтали → центр на
     // (0.35+0.3·cos0.3, 3−0.3·sin0.3) ≈ (0.637, 2.911).
     assert!(
@@ -885,7 +947,11 @@ fn jolt_cylinder_and_cone_settle_on_floor() {
         size: Some([0.5, 0.6, 0.0]),
         ..Default::default()
     };
-    world.add_body(2, &cylinder, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+    world.add_body(
+        2,
+        &cylinder,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
     // Конус: радиус базы 0.5 (x), полувысота 0.5 (y).
     let cone = BodyParams {
         kind: BodyKind::Dynamic,
@@ -928,7 +994,12 @@ fn jolt_hull_from_vertices_collides() {
         collider: ColliderKind::Hull,
         ..Default::default()
     };
-    world.add_body_hull(2, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)), &verts);
+    world.add_body_hull(
+        2,
+        &params,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+        &verts,
+    );
     for _ in 0..300 {
         world.step(DT);
     }
@@ -960,7 +1031,8 @@ fn jolt_sensor_trigger_falls_through_with_events() {
         ..Default::default()
     };
     // Бокс-триггер 4×4×4, центр y=0 (низ на −2).
-    let t_mat = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(4.0));
+    let t_mat =
+        Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(4.0));
     world.add_body(1, &trigger, t_mat);
     let ball = BodyParams {
         kind: BodyKind::Dynamic,
@@ -1026,7 +1098,10 @@ fn jolt_slider_and_distance_joints() {
         if k % 30 == 0 {
             let t = world.body_transform(2).unwrap();
             let (_, _, pos) = t.to_scale_rotation_translation();
-            eprintln!("DBG step {k}: pos=({:+.3},{:+.3},{:+.3})", pos.x, pos.y, pos.z);
+            eprintln!(
+                "DBG step {k}: pos=({:+.3},{:+.3},{:+.3})",
+                pos.x, pos.y, pos.z
+            );
         }
     }
     let t = world.body_transform(2).expect("тело живо");
@@ -1066,7 +1141,10 @@ fn jolt_slider_and_distance_joints() {
     ));
     for _ in 0..240 {
         pend.step(DT);
-        let (ta, tb) = (pend.body_transform(1).unwrap(), pend.body_transform(2).unwrap());
+        let (ta, tb) = (
+            pend.body_transform(1).unwrap(),
+            pend.body_transform(2).unwrap(),
+        );
         let (_, _, pa) = ta.to_scale_rotation_translation();
         let (_, _, pb) = tb.to_scale_rotation_translation();
         let d = (pb - pa).length();

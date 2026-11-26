@@ -5,7 +5,7 @@
 //! конвертированные в v2, собираются против этих дефов без изменения
 //! поведения).
 
-use crate::cx::{EvalCx, ExecCx};
+use crate::cx::{own_or, EvalCx, ExecCx};
 use crate::host::{
     BgEvent, EV_ANIM, EV_COLLISION_START, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
     EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
@@ -62,12 +62,28 @@ const SCALE_IN: &[BgPort] = &[
     data_in("вектор", BgValue::Vec3([0.0; 3])),
     data_in("множитель", BgValue::F32(1.0)),
 ];
+const CLAMP_VEC3_LENGTH_IN: &[BgPort] = &[
+    data_in("вектор", BgValue::Vec3([0.0; 3])),
+    data_in("макс. длина", BgValue::F32(1.0)),
+];
+const MOVE_TOWARD_VEC3_IN: &[BgPort] = &[
+    data_in("текущее", BgValue::Vec3([0.0; 3])),
+    data_in("цель", BgValue::Vec3([0.0; 3])),
+    data_in("макс. дельта", BgValue::F32(0.0)),
+];
 const A_F32_IN: &[BgPort] = &[data_in("a", BgValue::F32(0.0))];
 const CLAMP_IN: &[BgPort] = &[
     data_in("a", BgValue::F32(0.0)),
     data_in("мин", BgValue::F32(0.0)),
     data_in("макс", BgValue::F32(1.0)),
 ];
+const CAN_STAND_IN: &[BgPort] = &[
+    data_in("у кого", BgValue::Entity(0)),
+    data_in("радиус", BgValue::F32(0.4)),
+    data_in("текущая полувысота", BgValue::F32(0.25)),
+    data_in("стоячая полувысота", BgValue::F32(0.5)),
+];
+const IS_GROUNDED_IN: &[BgPort] = &[data_in("у кого", BgValue::Entity(0))];
 
 /// v1 EXEC_IN назван «пуск» — локальный синоним, чтобы не таскать `use`
 /// супер-имён в каждый деф.
@@ -147,6 +163,45 @@ impl BgNodeDef for OnUpdate {
     }
     fn is_event(&self) -> bool {
         true
+    }
+    fn update_schedule(&self) -> Option<crate::registry::BgSchedule> {
+        Some(crate::registry::BgSchedule::Frame)
+    }
+    fn activates_frame(
+        &self,
+        _node: &BgNode,
+        _frame: &crate::host::BgFrame,
+        _self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        true
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+}
+
+/// Активация на каждом фиксированном шаге физики (1/60).
+pub struct OnFixedUpdate;
+
+impl BgNodeDef for OnFixedUpdate {
+    fn kind_id(&self) -> &'static str {
+        "on-fixed-update"
+    }
+    fn title(&self) -> &'static str {
+        "Фиксированный шаг"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn update_schedule(&self) -> Option<crate::registry::BgSchedule> {
+        Some(crate::registry::BgSchedule::Fixed)
     }
     fn activates_frame(
         &self,
@@ -1041,23 +1096,19 @@ impl BgNodeDef for LoadScene {
         BgNodeCategory::Actions
     }
     fn inputs(&self) -> &'static [BgPort] {
-        const IN: &[BgPort] = &[
-            exec_port("пуск"),
-            data_in("фейд, с", BgValue::F32(0.0)),
-        ];
+        const IN: &[BgPort] = &[exec_port("пуск"), data_in("фейд, с", BgValue::F32(0.0))];
         IN
     }
     fn outputs(&self) -> &'static [BgPort] {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "scene",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )
-        .with_label("сцена")
-        .with_hint("rel-путь .ges от assets/")];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("scene", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("сцена")
+                    .with_hint("rel-путь .ges от assets/"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -1467,14 +1518,45 @@ impl BgNodeDef for IsGrounded {
         BgNodeCategory::Data
     }
     fn inputs(&self) -> &'static [BgPort] {
-        NONE_IN
+        IS_GROUNDED_IN
     }
     fn outputs(&self) -> &'static [BgPort] {
         BOOL_VAL
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let who = own_or(cx.self_id, cx.eval_in_entity(0));
         Some(BgValue::Bool(
-            cx.host.character_grounded(cx.self_id).unwrap_or(false),
+            cx.host.character_grounded(who).unwrap_or(false),
+        ))
+    }
+}
+
+/// Можно ли выпрямить капсулу без пересечения потолка. Без физического
+/// контроллера возвращает true, сохраняя поведение старых графов.
+pub struct CanStand;
+
+impl BgNodeDef for CanStand {
+    fn kind_id(&self) -> &'static str {
+        "can-stand"
+    }
+    fn title(&self) -> &'static str {
+        "Можно встать"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        CAN_STAND_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let who = own_or(cx.self_id, cx.eval_in_entity(0));
+        Some(BgValue::Bool(
+            cx.host
+                .character_can_stand(who, cx.eval_in_f32(1), cx.eval_in_f32(2), cx.eval_in_f32(3))
+                .unwrap_or(true),
         ))
     }
 }
@@ -1987,6 +2069,91 @@ impl BgNodeDef for NormalizeVec3 {
     }
 }
 
+/// Ограничение длины вектора без изменения более коротких значений.
+pub struct ClampVec3Length;
+
+impl BgNodeDef for ClampVec3Length {
+    fn kind_id(&self) -> &'static str {
+        "clamp-vec3-length"
+    }
+    fn title(&self) -> &'static str {
+        "Ограничить длину"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        CLAMP_VEC3_LENGTH_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let v = glam::Vec3::from_array(cx.eval_in_vec3(0));
+        let max = cx.eval_in_f32(1).max(0.0);
+        Some(BgValue::Vec3(v.clamp_length_max(max).to_array()))
+    }
+}
+
+/// Длина вектора.
+pub struct Vec3Length;
+
+impl BgNodeDef for Vec3Length {
+    fn kind_id(&self) -> &'static str {
+        "vec3-length"
+    }
+    fn title(&self) -> &'static str {
+        "Длина вектора"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        VEC3_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let v = glam::Vec3::from_array(cx.eval_in_vec3(0));
+        Some(BgValue::F32(v.length()))
+    }
+}
+
+/// Приближение вектора к цели не более чем на max_delta, без overshoot.
+pub struct MoveTowardVec3;
+
+impl BgNodeDef for MoveTowardVec3 {
+    fn kind_id(&self) -> &'static str {
+        "move-toward-vec3"
+    }
+    fn title(&self) -> &'static str {
+        "Вектор к цели"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        MOVE_TOWARD_VEC3_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let current = glam::Vec3::from_array(cx.eval_in_vec3(0));
+        let target = glam::Vec3::from_array(cx.eval_in_vec3(1));
+        let max_delta = cx.eval_in_f32(2).max(0.0);
+        let delta = target - current;
+        let distance = delta.length();
+        let scale = if distance > 1e-6 {
+            (max_delta / distance).min(1.0)
+        } else {
+            1.0
+        };
+        Some(BgValue::Vec3((current + delta * scale).to_array()))
+    }
+}
+
 /// Синус (аргумент в радианах).
 pub struct Sin;
 
@@ -2182,6 +2349,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         // События
         Arc::new(OnStart),
         Arc::new(OnUpdate),
+        Arc::new(OnFixedUpdate),
         Arc::new(OnKey),
         Arc::new(OnCollision),
         Arc::new(OnDeath),
@@ -2220,6 +2388,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(DeltaTime),
         Arc::new(Time),
         Arc::new(IsGrounded),
+        Arc::new(CanStand),
         Arc::new(IsAction),
         Arc::new(ActionPressed),
         Arc::new(AxisInput),
@@ -2232,6 +2401,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(crate::host_nodes::SetEnabled),
         Arc::new(crate::host_nodes::SetPosition),
         Arc::new(crate::host_nodes::CameraLookAt),
+        Arc::new(crate::host_nodes::SetCameraFov),
         Arc::new(crate::host_nodes::MoveCharacter),
         Arc::new(crate::host_nodes::SpawnObject),
         Arc::new(crate::host_nodes::SpawnLight),
@@ -2252,6 +2422,9 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(Vec3Sub),
         Arc::new(Vec3Scale),
         Arc::new(NormalizeVec3),
+        Arc::new(ClampVec3Length),
+        Arc::new(Vec3Length),
+        Arc::new(MoveTowardVec3),
         Arc::new(Sin),
         Arc::new(Cos),
         Arc::new(Clamp),

@@ -294,9 +294,8 @@ impl InputState {
     }
 
     /// Действие ← зажатость по имени; имя при необходимости регистрируется
-    /// (динамический индекс). Только для тестов: менеджер работает через
-    /// `with_actions`+`set_slot` (индекс из карты, без реаллокаций).
-    #[cfg(test)]
+    /// (динамический индекс). Используется тестами, smoke и программным
+    /// управлением; оконный ввод идёт через `with_actions` + `set_slot`.
     pub fn set_action(&mut self, name: &str, pressed: bool) {
         let i = match self.index.get(name) {
             Some(&i) => i,
@@ -313,6 +312,23 @@ impl InputState {
 
     pub(crate) fn set_axis(&mut self, name: &str, v: f32) {
         self.axes.insert(name.to_string(), v);
+    }
+
+    /// Накопить ввод для fixed-графов: held-состояние обновляется сразу,
+    /// а грани и mouse delta живут до первого фактического fixed-шага.
+    pub(crate) fn latch_fixed_frame(&mut self, frame: &Self) {
+        self.move_forward = frame.move_forward;
+        self.move_strafe = frame.move_strafe;
+        self.move_up = frame.move_up;
+        self.look.0 += frame.look.0;
+        self.look.1 += frame.look.1;
+        self.axes = frame.axes.clone();
+        self.index = frame.index.clone();
+        self.actions = frame.actions.clone();
+        self.pressed.resize(frame.pressed.len(), false);
+        for (latched, incoming) in self.pressed.iter_mut().zip(&frame.pressed) {
+            *latched |= *incoming;
+        }
     }
 
     /// Сброс покадровых величин (дельты мыши, нажатия-грани, импульсы
@@ -404,6 +420,31 @@ mod tests {
         input.set_axis("move_strafe", -0.5);
         assert_eq!(input.axis("move_forward"), 1.0);
         assert_eq!(input.axis("move_strafe"), -0.5);
+    }
+
+    #[test]
+    fn fixed_latch_holds_edge_until_consumed_once() {
+        let mut frame = InputState::with_actions(vec!["jump".to_string()]);
+        frame.set_slot(0, true);
+        frame.look = (2.0, -3.0);
+        let mut fixed = InputState::default();
+        fixed.latch_fixed_frame(&frame);
+        assert!(fixed.pressed("jump"));
+        assert_eq!(fixed.look, (2.0, -3.0));
+
+        // Кадр без fixed-шага: покадровый ввод очищен, latch сохраняет грань.
+        frame.end_frame();
+        fixed.latch_fixed_frame(&frame);
+        assert!(fixed.pressed("jump"), "грань ждёт fixed-шаг");
+        assert_eq!(fixed.look, (2.0, -3.0), "mouse delta не удвоена");
+        fixed.end_frame();
+        assert!(!fixed.pressed("jump"));
+        assert_eq!(fixed.look, (0.0, 0.0));
+        assert!(fixed.action("jump"), "held-состояние остаётся");
+
+        // Следующий fixed-шаг того же render frame грань не повторяет.
+        fixed.latch_fixed_frame(&frame);
+        assert!(!fixed.pressed("jump"));
     }
 
     /// Биндинги сериализуются читаемыми строками (winit serde внутри).

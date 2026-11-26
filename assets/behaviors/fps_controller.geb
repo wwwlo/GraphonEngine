@@ -11,12 +11,39 @@ vars:
   value: 1.0
 - name: полувысота
   value: 0.5
+- name: crouch
+  value: 0.0
+- name: radius
+  value: 0.4
+- name: standing_half_height
+  value: 0.5
+- name: crouched_half_height
+  value: 0.25
+- name: velocity
+  value:
+  - 0.0
+  - 0.0
+  - 0.0
+- name: acceleration
+  value: 30.0
+- name: air_acceleration
+  value: 8.0
+- name: coyote_time
+  value: 0.1
+- name: jump_buffer_time
+  value: 0.12
+- name: coyote
+  value: 0.0
+- name: jump_buffer
+  value: 0.0
+- name: horizontal_speed
+  value: 0.0
 nodes:
 - id: 1
   pos:
   - 0.0
   - 0.0
-  kind: on-update
+  kind: on-fixed-update
 - id: 2
   pos:
   - 220.0
@@ -110,12 +137,12 @@ nodes:
   pos:
   - 640.0
   - 300.0
-  kind: multiply
+  kind: make-vec3
 - id: 20
   pos:
   - 1620.0
   - 120.0
-  kind: multiply
+  kind: vec3-scale
 - id: 21
   pos:
   - 1820.0
@@ -127,7 +154,7 @@ nodes:
   pos:
   - 640.0
   - 540.0
-  kind: multiply
+  kind: vec3-scale
 - id: 23
   pos:
   - 1420.0
@@ -176,21 +203,9 @@ nodes:
   pos:
   - 0.0
   - 900.0
-  kind: on-key
+  kind: action-pressed
   params:
     action: jump
-- id: 34
-  pos:
-  - 220.0
-  - 900.0
-  kind: branch
-- id: 35
-  pos:
-  - 440.0
-  - 900.0
-  kind: set-var
-  params:
-    var: vel_y
 - id: 36
   pos:
   - 640.0
@@ -247,9 +262,9 @@ nodes:
   pos:
   - 620.0
   - 340.0
-  kind: constant-scalar
+  kind: get-var
   params:
-    value: 0.25
+    var: crouched_half_height
 - id: 108
   pos:
   - 440.0
@@ -275,9 +290,9 @@ nodes:
   pos:
   - 620.0
   - 480.0
-  kind: constant-scalar
+  kind: get-var
   params:
-    value: 0.5
+    var: standing_half_height
 - id: 112
   pos:
   - 440.0
@@ -303,7 +318,7 @@ nodes:
   pos:
   - 840.0
   - 300.0
-  kind: multiply
+  kind: vec3-scale
 - id: 116
   pos:
   - 840.0
@@ -315,9 +330,9 @@ nodes:
   pos:
   - 40.0
   - 420.0
-  kind: constant-scalar
+  kind: get-var
   params:
-    value: 0.4
+    var: radius
 - id: 118
   pos:
   - 440.0
@@ -325,33 +340,392 @@ nodes:
   kind: get-var
   params:
     var: полувысота
-- id: 200
+- id: 119
   pos:
-  - 0.0
-  - 1080.0
-  kind: on-start
-- id: 201
+  - 1220.0
+  - 820.0
+  kind: make-vec3
+- id: 120
+  pos:
+  - 1420.0
+  - 820.0
+  kind: clamp-vec3-length
+- id: 121
+  pos:
+  - 1620.0
+  - 820.0
+  kind: break-vec3
+- id: 122
   pos:
   - 220.0
+  - 40.0
+  kind: set-var
+  params:
+    var: crouch
+- id: 123
+  pos:
+  - 220.0
+  - 220.0
+  kind: constant-scalar
+  params:
+    value: 1.0
+- id: 124
+  pos:
+  - 220.0
+  - 620.0
+  kind: branch
+- id: 125
+  pos:
+  - 420.0
+  - 800.0
+  kind: branch
+- id: 126
+  pos:
+  - 620.0
+  - 800.0
+  kind: set-var
+  params:
+    var: crouch
+- id: 127
+  pos:
+  - 620.0
+  - 960.0
+  kind: constant-scalar
+  params:
+    value: 0.0
+- id: 128
+  pos:
+  - 220.0
+  - 960.0
+  kind: can-stand
+- id: 130
+  pos:
+  - 0.0
+  - 620.0
+  kind: get-var
+  params:
+    var: crouch
+- id: 131
+  pos:
+  - 0.0
+  - 800.0
+  kind: compare
+  params:
+    op: Greater
+- id: 132
+  pos:
+  - 0.0
+  - 980.0
+  kind: constant-scalar
+  params:
+    value: 0.5
+- id: 133
+  pos:
+  - 420.0
   - 1080.0
+  kind: branch
+- id: 134
+  pos:
+  - 620.0
+  - 1080.0
+  kind: set-var
+  params:
+    var: vel_y
+- id: 135
+  pos:
+  - 40.0
+  - 1120.0
+  kind: constant-scalar
+  params:
+    value: 0.3
+- id: 136
+  pos:
+  - 40.0
+  - 1240.0
   kind: constant-bool
   params:
     value: true
-- id: 202
+- id: 137
+  pos:
+  - 40.0
+  - 1360.0
+  kind: constant-scalar
+  params:
+    value: 0.35
+- id: 149
+  pos:
+  - 1040.0
+  - 1000.0
+  kind: branch
+- id: 150
+  pos:
+  - 1240.0
+  - 900.0
+  kind: set-var-vec3
+  params:
+    var: velocity
+- id: 151
+  pos:
+  - 1040.0
+  - 900.0
+  kind: move-toward-vec3
+- id: 152
+  pos:
+  - 1240.0
+  - 1100.0
+  kind: set-var-vec3
+  params:
+    var: velocity
+- id: 153
+  pos:
+  - 1040.0
+  - 1100.0
+  kind: move-toward-vec3
+- id: 154
+  pos:
+  - 820.0
+  - 1000.0
+  kind: get-var-vec3
+  params:
+    var: velocity
+- id: 155
+  pos:
+  - 820.0
+  - 900.0
+  kind: multiply
+- id: 156
+  pos:
+  - 820.0
+  - 1100.0
+  kind: multiply
+- id: 157
+  pos:
+  - 620.0
+  - 900.0
+  kind: get-var
+  params:
+    var: acceleration
+- id: 158
+  pos:
+  - 620.0
+  - 1100.0
+  kind: get-var
+  params:
+    var: air_acceleration
+- id: 160
+  pos:
+  - 1820.0
+  - 540.0
+  kind: break-vec3
+- id: 161
+  pos:
+  - 220.0
+  - 1480.0
+  kind: set-var
+  params:
+    var: jump_buffer
+- id: 162
+  pos:
+  - 220.0
+  - 1640.0
+  kind: get-var
+  params:
+    var: jump_buffer_time
+- id: 163
+  pos:
+  - 0.0
+  - 1640.0
+  kind: get-var
+  params:
+    var: jump_buffer
+- id: 164
+  pos:
+  - 220.0
+  - 1800.0
+  kind: subtract
+- id: 165
   pos:
   - 440.0
-  - 1080.0
-  kind: ui-cursor-captured
+  - 1800.0
+  kind: clamp
+- id: 166
+  pos:
+  - 220.0
+  - 1980.0
+  kind: constant-scalar
+  params:
+    value: 1000.0
+- id: 167
+  pos:
+  - 220.0
+  - 1360.0
+  kind: set-var
+  params:
+    var: jump_buffer
+- id: 168
+  pos:
+  - 440.0
+  - 1360.0
+  kind: branch
+- id: 169
+  pos:
+  - 1040.0
+  - 1360.0
+  kind: branch
+- id: 170
+  pos:
+  - 1240.0
+  - 1280.0
+  kind: set-var
+  params:
+    var: coyote
+- id: 171
+  pos:
+  - 1040.0
+  - 1200.0
+  kind: get-var
+  params:
+    var: coyote_time
+- id: 172
+  pos:
+  - 1240.0
+  - 1480.0
+  kind: set-var
+  params:
+    var: coyote
+- id: 173
+  pos:
+  - 820.0
+  - 1440.0
+  kind: get-var
+  params:
+    var: coyote
+- id: 174
+  pos:
+  - 1040.0
+  - 1560.0
+  kind: subtract
+- id: 175
+  pos:
+  - 1240.0
+  - 1660.0
+  kind: clamp
+- id: 176
+  pos:
+  - 1460.0
+  - 1360.0
+  kind: branch
+- id: 177
+  pos:
+  - 1240.0
+  - 1840.0
+  kind: get-var
+  params:
+    var: jump_buffer
+- id: 178
+  pos:
+  - 1240.0
+  - 1980.0
+  kind: compare
+  params:
+    op: Greater
+- id: 179
+  pos:
+  - 1040.0
+  - 1980.0
+  kind: constant-scalar
+  params:
+    value: 0.0
+- id: 180
+  pos:
+  - 1660.0
+  - 1280.0
+  kind: branch
+- id: 181
+  pos:
+  - 1860.0
+  - 1360.0
+  kind: set-var
+  params:
+    var: vel_y
+- id: 182
+  pos:
+  - 1660.0
+  - 1500.0
+  kind: branch
+- id: 183
+  pos:
+  - 1460.0
+  - 1660.0
+  kind: compare
+  params:
+    op: Greater
+- id: 184
+  pos:
+  - 2060.0
+  - 1360.0
+  kind: set-var
+  params:
+    var: jump_buffer
+- id: 185
+  pos:
+  - 2260.0
+  - 1360.0
+  kind: set-var
+  params:
+    var: coyote
+- id: 186
+  pos:
+  - 620.0
+  - 1180.0
+  kind: branch
+- id: 187
+  pos:
+  - 840.0
+  - 1180.0
+  kind: send-event
+  params:
+    event: fps.landed
+- id: 188
+  pos:
+  - 620.0
+  - 1320.0
+  kind: abs
+- id: 189
+  pos:
+  - 420.0
+  - 2160.0
+  kind: set-var
+  params:
+    var: horizontal_speed
+- id: 190
+  pos:
+  - 220.0
+  - 2160.0
+  kind: vec3-length
+- id: 191
+  pos:
+  - 0.0
+  - 2160.0
+  kind: divide
+- id: 192
+  pos:
+  - 0.0
+  - 2300.0
+  kind: constant-scalar
+  params:
+    value: 1.0
+- id: 193
+  pos:
+  - 220.0
+  - 2300.0
+  kind: vec3-scale
 edges:
-- from_node: 106
+- from_node: 150
   from_port: 0
   to_node: 2
   to_port: 0
-- from_node: 110
-  from_port: 0
-  to_node: 2
-  to_port: 0
-- from_node: 114
+- from_node: 152
   from_port: 0
   to_node: 2
   to_port: 0
@@ -391,7 +765,19 @@ edges:
   from_port: 0
   to_node: 8
   to_port: 3
-- from_node: 115
+- from_node: 135
+  from_port: 0
+  to_node: 8
+  to_port: 5
+- from_node: 136
+  from_port: 0
+  to_node: 8
+  to_port: 6
+- from_node: 137
+  from_port: 0
+  to_node: 8
+  to_port: 7
+- from_node: 160
   from_port: 0
   to_node: 9
   to_port: 0
@@ -399,8 +785,8 @@ edges:
   from_port: 0
   to_node: 9
   to_port: 1
-- from_node: 22
-  from_port: 0
+- from_node: 160
+  from_port: 2
   to_node: 9
   to_port: 2
 - from_node: 11
@@ -419,7 +805,7 @@ edges:
   from_port: 0
   to_node: 16
   to_port: 0
-- from_node: 15
+- from_node: 121
   from_port: 0
   to_node: 16
   to_port: 1
@@ -427,7 +813,7 @@ edges:
   from_port: 0
   to_node: 17
   to_port: 0
-- from_node: 15
+- from_node: 121
   from_port: 1
   to_node: 17
   to_port: 1
@@ -443,23 +829,23 @@ edges:
   from_port: 0
   to_node: 19
   to_port: 0
-- from_node: 20
+- from_node: 23
   from_port: 0
   to_node: 19
-  to_port: 1
+  to_port: 2
+- from_node: 19
+  from_port: 0
+  to_node: 20
+  to_port: 0
 - from_node: 21
   from_port: 0
   to_node: 20
-  to_port: 0
-- from_node: 7
-  from_port: 0
-  to_node: 20
   to_port: 1
-- from_node: 23
+- from_node: 154
   from_port: 0
   to_node: 22
   to_port: 0
-- from_node: 20
+- from_node: 7
   from_port: 0
   to_node: 22
   to_port: 1
@@ -475,7 +861,7 @@ edges:
   from_port: 0
   to_node: 24
   to_port: 0
-- from_node: 15
+- from_node: 121
   from_port: 0
   to_node: 24
   to_port: 1
@@ -483,7 +869,7 @@ edges:
   from_port: 0
   to_node: 25
   to_port: 0
-- from_node: 15
+- from_node: 121
   from_port: 1
   to_node: 25
   to_port: 1
@@ -495,15 +881,23 @@ edges:
   from_port: 0
   to_node: 27
   to_port: 1
-- from_node: 8
+- from_node: 133
+  from_port: 1
+  to_node: 30
+  to_port: 0
+- from_node: 134
   from_port: 0
   to_node: 30
   to_port: 0
-- from_node: 29
-  from_port: 0
+- from_node: 8
+  from_port: 1
   to_node: 30
   to_port: 1
-- from_node: 30
+- from_node: 186
+  from_port: 1
+  to_node: 31
+  to_port: 0
+- from_node: 187
   from_port: 0
   to_node: 31
   to_port: 0
@@ -511,40 +905,36 @@ edges:
   from_port: 0
   to_node: 31
   to_port: 1
-- from_node: 33
+- from_node: 161
   from_port: 0
-  to_node: 34
+  to_node: 100
   to_port: 0
-- from_node: 29
-  from_port: 0
-  to_node: 34
-  to_port: 1
-- from_node: 34
-  from_port: 0
-  to_node: 35
-  to_port: 0
-- from_node: 36
-  from_port: 0
-  to_node: 35
-  to_port: 1
-- from_node: 1
-  from_port: 0
+- from_node: 168
+  from_port: 1
   to_node: 100
   to_port: 0
 - from_node: 101
   from_port: 0
   to_node: 100
   to_port: 1
-- from_node: 100
+- from_node: 124
   from_port: 1
+  to_node: 102
+  to_port: 0
+- from_node: 126
+  from_port: 0
   to_node: 102
   to_port: 0
 - from_node: 103
   from_port: 0
   to_node: 102
   to_port: 1
-- from_node: 100
+- from_node: 122
   from_port: 0
+  to_node: 104
+  to_port: 0
+- from_node: 125
+  from_port: 1
   to_node: 104
   to_port: 0
 - from_node: 105
@@ -591,7 +981,7 @@ edges:
   from_port: 0
   to_node: 114
   to_port: 1
-- from_node: 19
+- from_node: 20
   from_port: 0
   to_node: 115
   to_port: 0
@@ -599,11 +989,375 @@ edges:
   from_port: 0
   to_node: 115
   to_port: 1
-- from_node: 200
+- from_node: 15
   from_port: 0
-  to_node: 202
+  to_node: 119
   to_port: 0
-- from_node: 201
+- from_node: 15
+  from_port: 1
+  to_node: 119
+  to_port: 1
+- from_node: 119
   from_port: 0
-  to_node: 202
+  to_node: 120
+  to_port: 0
+- from_node: 120
+  from_port: 0
+  to_node: 121
+  to_port: 0
+- from_node: 100
+  from_port: 0
+  to_node: 122
+  to_port: 0
+- from_node: 123
+  from_port: 0
+  to_node: 122
+  to_port: 1
+- from_node: 100
+  from_port: 1
+  to_node: 124
+  to_port: 0
+- from_node: 131
+  from_port: 0
+  to_node: 124
+  to_port: 1
+- from_node: 124
+  from_port: 0
+  to_node: 125
+  to_port: 0
+- from_node: 128
+  from_port: 0
+  to_node: 125
+  to_port: 1
+- from_node: 125
+  from_port: 0
+  to_node: 126
+  to_port: 0
+- from_node: 127
+  from_port: 0
+  to_node: 126
+  to_port: 1
+- from_node: 117
+  from_port: 0
+  to_node: 128
+  to_port: 1
+- from_node: 118
+  from_port: 0
+  to_node: 128
+  to_port: 2
+- from_node: 111
+  from_port: 0
+  to_node: 128
+  to_port: 3
+- from_node: 130
+  from_port: 0
+  to_node: 131
+  to_port: 0
+- from_node: 132
+  from_port: 0
+  to_node: 131
+  to_port: 1
+- from_node: 189
+  from_port: 0
+  to_node: 133
+  to_port: 0
+- from_node: 8
+  from_port: 3
+  to_node: 133
+  to_port: 1
+- from_node: 133
+  from_port: 0
+  to_node: 134
+  to_port: 0
+- from_node: 32
+  from_port: 0
+  to_node: 134
+  to_port: 1
+- from_node: 106
+  from_port: 0
+  to_node: 149
+  to_port: 0
+- from_node: 110
+  from_port: 0
+  to_node: 149
+  to_port: 0
+- from_node: 114
+  from_port: 0
+  to_node: 149
+  to_port: 0
+- from_node: 29
+  from_port: 0
+  to_node: 149
+  to_port: 1
+- from_node: 149
+  from_port: 0
+  to_node: 150
+  to_port: 0
+- from_node: 151
+  from_port: 0
+  to_node: 150
+  to_port: 1
+- from_node: 154
+  from_port: 0
+  to_node: 151
+  to_port: 0
+- from_node: 115
+  from_port: 0
+  to_node: 151
+  to_port: 1
+- from_node: 155
+  from_port: 0
+  to_node: 151
+  to_port: 2
+- from_node: 149
+  from_port: 1
+  to_node: 152
+  to_port: 0
+- from_node: 153
+  from_port: 0
+  to_node: 152
+  to_port: 1
+- from_node: 154
+  from_port: 0
+  to_node: 153
+  to_port: 0
+- from_node: 115
+  from_port: 0
+  to_node: 153
+  to_port: 1
+- from_node: 156
+  from_port: 0
+  to_node: 153
+  to_port: 2
+- from_node: 157
+  from_port: 0
+  to_node: 155
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 155
+  to_port: 1
+- from_node: 158
+  from_port: 0
+  to_node: 156
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 156
+  to_port: 1
+- from_node: 22
+  from_port: 0
+  to_node: 160
+  to_port: 0
+- from_node: 168
+  from_port: 0
+  to_node: 161
+  to_port: 0
+- from_node: 162
+  from_port: 0
+  to_node: 161
+  to_port: 1
+- from_node: 163
+  from_port: 0
+  to_node: 164
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 164
+  to_port: 1
+- from_node: 164
+  from_port: 0
+  to_node: 165
+  to_port: 0
+- from_node: 127
+  from_port: 0
+  to_node: 165
+  to_port: 1
+- from_node: 166
+  from_port: 0
+  to_node: 165
+  to_port: 2
+- from_node: 1
+  from_port: 0
+  to_node: 167
+  to_port: 0
+- from_node: 165
+  from_port: 0
+  to_node: 167
+  to_port: 1
+- from_node: 167
+  from_port: 0
+  to_node: 168
+  to_port: 0
+- from_node: 33
+  from_port: 0
+  to_node: 168
+  to_port: 1
+- from_node: 30
+  from_port: 1
+  to_node: 169
+  to_port: 0
+- from_node: 31
+  from_port: 0
+  to_node: 169
+  to_port: 0
+- from_node: 8
+  from_port: 1
+  to_node: 169
+  to_port: 1
+- from_node: 169
+  from_port: 0
+  to_node: 170
+  to_port: 0
+- from_node: 171
+  from_port: 0
+  to_node: 170
+  to_port: 1
+- from_node: 169
+  from_port: 1
+  to_node: 172
+  to_port: 0
+- from_node: 175
+  from_port: 0
+  to_node: 172
+  to_port: 1
+- from_node: 173
+  from_port: 0
+  to_node: 174
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 174
+  to_port: 1
+- from_node: 174
+  from_port: 0
+  to_node: 175
+  to_port: 0
+- from_node: 127
+  from_port: 0
+  to_node: 175
+  to_port: 1
+- from_node: 166
+  from_port: 0
+  to_node: 175
+  to_port: 2
+- from_node: 170
+  from_port: 0
+  to_node: 176
+  to_port: 0
+- from_node: 172
+  from_port: 0
+  to_node: 176
+  to_port: 0
+- from_node: 178
+  from_port: 0
+  to_node: 176
+  to_port: 1
+- from_node: 177
+  from_port: 0
+  to_node: 178
+  to_port: 0
+- from_node: 179
+  from_port: 0
+  to_node: 178
+  to_port: 1
+- from_node: 176
+  from_port: 0
+  to_node: 180
+  to_port: 0
+- from_node: 8
+  from_port: 1
+  to_node: 180
+  to_port: 1
+- from_node: 180
+  from_port: 0
+  to_node: 181
+  to_port: 0
+- from_node: 182
+  from_port: 0
+  to_node: 181
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 181
+  to_port: 1
+- from_node: 180
+  from_port: 1
+  to_node: 182
+  to_port: 0
+- from_node: 183
+  from_port: 0
+  to_node: 182
+  to_port: 1
+- from_node: 173
+  from_port: 0
+  to_node: 183
+  to_port: 0
+- from_node: 179
+  from_port: 0
+  to_node: 183
+  to_port: 1
+- from_node: 181
+  from_port: 0
+  to_node: 184
+  to_port: 0
+- from_node: 127
+  from_port: 0
+  to_node: 184
+  to_port: 1
+- from_node: 184
+  from_port: 0
+  to_node: 185
+  to_port: 0
+- from_node: 127
+  from_port: 0
+  to_node: 185
+  to_port: 1
+- from_node: 30
+  from_port: 0
+  to_node: 186
+  to_port: 0
+- from_node: 8
+  from_port: 2
+  to_node: 186
+  to_port: 1
+- from_node: 186
+  from_port: 0
+  to_node: 187
+  to_port: 0
+- from_node: 188
+  from_port: 0
+  to_node: 187
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 188
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 189
+  to_port: 0
+- from_node: 190
+  from_port: 0
+  to_node: 189
+  to_port: 1
+- from_node: 193
+  from_port: 0
+  to_node: 190
+  to_port: 0
+- from_node: 192
+  from_port: 0
+  to_node: 191
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 191
+  to_port: 1
+- from_node: 8
+  from_port: 6
+  to_node: 193
+  to_port: 0
+- from_node: 191
+  from_port: 0
+  to_node: 193
   to_port: 1

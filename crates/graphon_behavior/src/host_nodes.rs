@@ -5,6 +5,7 @@
 //! nav_nodes), все поверх того же trait-пути.
 
 use crate::cx::{own_or, EvalCx, ExecCx};
+use crate::host::{BgCharacterMove, BgCharacterSettings};
 use crate::model::{
     data_in, data_out, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgPort,
     BgType, BgValue, EXEC_IN, EXEC_NEXT, NEXT_OUT,
@@ -33,11 +34,29 @@ const LOOK_AT_IN: &[BgPort] = &[
     data_in("откуда", BgValue::Vec3([0.0; 3])),
     data_in("на что", BgValue::Vec3([0.0; 3])),
 ];
+const SET_CAMERA_FOV_IN: &[BgPort] = &[
+    EXEC_IN_PORT,
+    data_in("fov", BgValue::F32(50.0)),
+    data_in("цель", BgValue::Entity(0)),
+];
 const MOVE_CHAR_IN: &[BgPort] = &[
     EXEC_IN_PORT,
     data_in("сдвиг", BgValue::Vec3([0.0; 3])),
     data_in("радиус", BgValue::F32(0.4)),
     data_in("полувысота", BgValue::F32(0.5)),
+    data_in("макс. уклон, °", BgValue::F32(50.0)),
+    data_in("высота шага", BgValue::F32(0.0)),
+    data_in("прилипать к полу", BgValue::Bool(false)),
+    data_in("дистанция прилипания", BgValue::F32(0.3)),
+];
+const MOVE_CHAR_OUT: &[BgPort] = &[
+    EXEC_NEXT_PORT,
+    data_out("на земле", BgType::Bool),
+    data_out("приземлился", BgType::Bool),
+    data_out("потолок", BgType::Bool),
+    data_out("ступень", BgType::Bool),
+    data_out("нормаль опоры", BgType::Vec3),
+    data_out("фактический сдвиг", BgType::Vec3),
 ];
 const SPAWN_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("позиция", BgValue::Vec3([0.0; 3]))];
 const SPAWN_LIGHT_IN: &[BgPort] = &[
@@ -193,6 +212,33 @@ impl BgNodeDef for CameraLookAt {
     }
 }
 
+/// Установить вертикальный FOV камеры-сущности (цель 0 — сама нода).
+pub struct SetCameraFov;
+
+impl BgNodeDef for SetCameraFov {
+    fn kind_id(&self) -> &'static str {
+        "set-camera-fov"
+    }
+    fn title(&self) -> &'static str {
+        "Камера: FOV ←"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_CAMERA_FOV_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        let fov = cx.eval_in_f32(1);
+        let target = own_or(cx.self_id, cx.eval_in_entity(2));
+        cx.host.set_camera_fov(target, fov);
+        cx.next();
+    }
+}
+
 /// Сдвиг персонажа физикой: скользит по геометрии; grounded читает
 /// IsGrounded (результат последнего MoveCharacter). Радиус/полувысота —
 /// пины с дефолтами 0.4/0.5: присед графа меняет капсулу на лету.
@@ -212,22 +258,56 @@ impl BgNodeDef for MoveCharacter {
         MOVE_CHAR_IN
     }
     fn outputs(&self) -> &'static [BgPort] {
-        NEXT_OUT
+        MOVE_CHAR_OUT
     }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let desired = cx.eval_in_vec3(1);
         let radius = cx.eval_in_f32(2);
         let half_height = cx.eval_in_f32(3);
+        let defaults = BgCharacterSettings::default();
+        let finite_or = |v: f32, default: f32| if v.is_finite() { v } else { default };
+        let settings = BgCharacterSettings {
+            max_slope_angle: finite_or(cx.eval_in_f32(4), 50.0)
+                .clamp(0.0, 89.9)
+                .to_radians(),
+            max_step_height: finite_or(cx.eval_in_f32(5), defaults.max_step_height).max(0.0),
+            stick_to_floor: cx.eval_in_bool(6),
+            stick_distance: finite_or(cx.eval_in_f32(7), defaults.stick_distance).max(0.0),
+        };
         // grounded помнит хост (character_grounded) — IsGrounded читает
-        // оттуда; ядро кросс-узловое состояние не держит.
-        cx.host.move_character(
+        // оттуда; остальные результаты живут в payload этой ноды.
+        if let Some(result) = cx.host.move_character_ex(
             cx.self_id,
             glam::vec3(desired[0], desired[1], desired[2]),
-            radius.max(1e-3),
-            half_height.max(1e-3),
+            finite_or(radius, 0.4).max(1e-3),
+            finite_or(half_height, 0.5).max(1e-3),
             cx.frame.dt,
-        );
+            settings,
+        ) {
+            cx.set_payload(result);
+        }
         cx.next();
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let result = cx.payload::<BgCharacterMove>().copied();
+        match port {
+            1 => Some(BgValue::Bool(result.map_or_else(
+                || cx.host.character_grounded(cx.self_id).unwrap_or(false),
+                |r| r.grounded,
+            ))),
+            2 => Some(BgValue::Bool(result.is_some_and(|r| r.landed))),
+            3 => Some(BgValue::Bool(result.is_some_and(|r| r.hit_ceiling))),
+            4 => Some(BgValue::Bool(result.is_some_and(|r| r.stepped))),
+            5 => Some(BgValue::Vec3(
+                result
+                    .map_or(glam::Vec3::ZERO, |r| r.ground_normal)
+                    .to_array(),
+            )),
+            6 => Some(BgValue::Vec3(
+                result.map_or(glam::Vec3::ZERO, |r| r.delta).to_array(),
+            )),
+            _ => None,
+        }
     }
 }
 

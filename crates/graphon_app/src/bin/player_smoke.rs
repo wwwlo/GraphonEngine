@@ -6,6 +6,7 @@
 
 use std::sync::mpsc;
 
+use graphon_app::behavior_graph::BgHost;
 use graphon_app::world::World;
 use graphon_render::Renderer;
 
@@ -18,10 +19,23 @@ fn main() {
     // Тот же выбор сцены, что у плеера: World::new читает GRAPHON_SCENE /
     // демо, дальше стартовая сцена project.gproj.
     let mut world = World::new();
+    let fps_assert = std::env::var_os("GRAPHON_FPS_ASSERT").is_some();
+    if fps_assert && std::env::var_os("GRAPHON_SCENE").is_none() {
+        world.project.start_scene = Some(graphon_app::scene::GesRef {
+            uid: 0,
+            path: "scenes/target_smoke.ges".into(),
+        });
+    }
     graphon_app::app::load_start_scene(&mut world);
     if let Some(err) = &world.scene_load_error {
         log::warn!("сцена: {err}");
     }
+    let fps_player = fps_assert.then(|| {
+        BgHost::find_by_tag(&world, "player", false)
+            .into_iter()
+            .next()
+            .expect("FPS smoke: в target_smoke.ges нет сущности с тегом player")
+    });
 
     // Play: снимок не нужен (смоук один заход), симуляция — как в App.
     world.start_play();
@@ -29,7 +43,7 @@ fn main() {
     let frames: u32 = std::env::var("GRAPHON_SMOKE_FRAMES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(90);
+        .unwrap_or(if fps_assert { 150 } else { 90 });
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -70,24 +84,103 @@ fn main() {
 
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let mut input = graphon_app::input::InputState::default();
+    let player_position =
+        |world: &World| fps_player.and_then(|id| BgHost::entity_position(world, id));
     // Скрипт ввода: полкдурации идём вперёд, затем оглядываемся — кадр
     // обязан меняться (и мир, и история TAA).
     let mut last_commands = None;
+    let mut fps_start = None;
+    let mut fps_walked = None;
+    let mut fps_peak = f32::MIN;
+    let mut fps_camera_before_look = None;
     for i in 0..frames {
-        input.move_forward = if i < frames / 2 { 1.0 } else { 0.0 };
-        if i == frames / 2 {
-            input.look.0 += 220.0; // резкий доворот: репроекция, сцена смещается
+        if fps_assert {
+            input.move_forward = if (30..60).contains(&i) { 1.0 } else { 0.0 };
+            input.set_action("jump", i == 75);
+            if i == 110 {
+                input.look.0 += 220.0;
+            }
+        } else {
+            input.move_forward = if i < frames / 2 { 1.0 } else { 0.0 };
+            if i == frames / 2 {
+                input.look.0 += 220.0; // резкий доворот: репроекция, сцена смещается
+            }
+        }
+        if i == 30 {
+            fps_start = player_position(&world);
+            fps_peak = fps_start.map_or(f32::MIN, |p| p.y);
+        }
+        if i == 100 {
+            fps_camera_before_look = world
+                .play_source_camera()
+                .map(|camera| camera.transform.z_axis.normalize());
         }
         world.play_update(&input, 1.0 / 60.0);
         world.update(1.0 / 60.0);
+        if i == 60 {
+            fps_walked = player_position(&world);
+        }
+        if fps_assert && i >= 75 {
+            if let Some(pos) = player_position(&world) {
+                fps_peak = fps_peak.max(pos.y);
+            }
+        }
         input.end_frame();
         let (vfov, vnear, vfar) = world.view_params();
         let snapshot = world.extract(aspect, vfov, vnear, vfar);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
         last_commands = Some(i);
     }
     let _ = last_commands;
+
+    if fps_assert {
+        let start = fps_start.expect("FPS smoke: стартовая позиция игрока");
+        let walked = fps_walked.expect("FPS smoke: позиция после ходьбы");
+        let distance = glam::Vec2::new(walked.x - start.x, walked.z - start.z).length();
+        assert!(
+            distance > 0.5,
+            "FPS smoke: игрок не прошёл вперёд, {distance}"
+        );
+        assert!(
+            fps_peak > start.y + 0.3,
+            "FPS smoke: прыжок не поднял игрока"
+        );
+        let before = fps_camera_before_look.expect("FPS smoke: камера до mouse look");
+        let after = world
+            .play_source_camera()
+            .expect("FPS smoke: активная камера")
+            .transform
+            .z_axis
+            .normalize();
+        assert!(
+            before.dot(after) < 0.99,
+            "FPS smoke: mouse look не повернул камеру"
+        );
+        let player = player_position(&world).expect("FPS smoke: сущность игрока");
+        let eye = world
+            .play_source_camera()
+            .expect("FPS smoke: активная камера")
+            .transform
+            .w_axis
+            .truncate();
+        let expected = player + glam::Vec3::new(0.0, 0.85, 0.0);
+        assert!(
+            eye.distance(expected) < 0.12,
+            "FPS smoke: глаза {eye}, ожидалось {expected}"
+        );
+        log::info!(
+            "player_smoke: FPS move={distance:.3}, jump={:.3}",
+            fps_peak - start.y
+        );
+    }
 
     // Читаем последний кадр: копия в буфер → map → PNG + sanity-проверка.
     let mut encoder = device.create_command_encoder(&Default::default());

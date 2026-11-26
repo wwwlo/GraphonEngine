@@ -7,6 +7,7 @@ scenes:
 tags:
 - ground
 - water
+- player
 build:
   output_dir: C:/Users/Lis/Documents/Новая папка
 audio:

@@ -5,8 +5,8 @@
 //! ассеты, поэтому живут вне assets/ — `%APPDATA%\graphon\editor_settings.yaml`
 //! (Windows; фолбэк — файл в домашнем каталоге).
 //!
-//! Загрузка — при старте редактора, сохранение — диффом не чаще раза в ~2 с
-//! из кадра (файл крошечный; конкурентной записи нет — UI-поток один).
+//! Загрузка — при старте редактора, сохранение — один раз при штатном выходе
+//! (файл крошечный; конкурентной записи нет — UI-поток один).
 //! `GRAPHON_SETTINGS=off` выключает чтение и запись (детерминизм смоуков),
 //! `GRAPHON_SETTINGS=<путь>` подменяет файл (тесты).
 
@@ -46,7 +46,7 @@ pub struct WindowPrefs {
     /// Физический размер окна, px.
     #[serde(default = "default_window_size")]
     pub size: [u32; 2],
-    /// Физическая позиция левого верхнего угла (None — пускать ОС само).
+    /// Физическая позиция левого верхнего угла внешнего окна (None — пускать ОС само).
     #[serde(default)]
     pub pos: Option<[i32; 2]>,
     /// Окно развёрнуто на весь экран.
@@ -86,9 +86,9 @@ impl Default for WindowPrefs {
 }
 
 /// Состояние панелей и окон UI (этапы 27 и 29): флаги открытости,
-/// прикрепление окон к сторонам экрана, поиски, раскрытые деревья, фильтры
-/// типов. Позиции/размеры плавающих окон egui не сохраняются (egui
-/// persistence выключен) — только флаги.
+/// прикрепление окон к сторонам экрана, открытые документы, поиски,
+/// раскрытые деревья, фильтры типов. Позиции/размеры плавающих окон egui
+/// хранятся в `float_rects` ниже.
 // Без Eq: float_rects (39e) несёт f32 — PartialEq достаточно.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct UiPrefs {
@@ -117,11 +117,15 @@ pub struct UiPrefs {
     /// Плавающее окно «Частицы».
     #[serde(default)]
     pub particles_open: bool,
-    /// Редакторы графов открыты (без загруженного ассета — окно с выбором).
+    /// Редакторы графов открыты (без загруженного ассета — новый документ).
     #[serde(default)]
     pub shader_editor_open: bool,
     #[serde(default)]
+    pub shader_editing: Option<String>,
+    #[serde(default)]
     pub behavior_editor_open: bool,
+    #[serde(default)]
+    pub behavior_editing: Option<String>,
     /// Дизайнер игрового UI (.gui, Этап 2): открытость и прикрепление.
     #[serde(default)]
     pub ui_editor_open: bool,
@@ -133,6 +137,9 @@ pub struct UiPrefs {
     pub ui_tabs: Vec<String>,
     #[serde(default)]
     pub ui_editing: Option<String>,
+    /// Окно «Конвейер» (render graph).
+    #[serde(default)]
+    pub render_graph_open: bool,
     /// Окно «Профайлер» (история кадров, CPU/GPU-тайминги): открытость и
     /// прикрепление (смоук-хук GRAPHON_PANEL=profiler сильше настроек).
     #[serde(default)]
@@ -150,6 +157,8 @@ pub struct UiPrefs {
     #[serde(default)]
     pub curve_editor_open: bool,
     #[serde(default)]
+    pub curve_editing: Option<String>,
+    #[serde(default)]
     pub curve_docked: bool,
     /// Окно «Ввод» (карта ввода .geim, ребиндинг): открытость и
     /// прикрепление (под гейтом GRAPHON_PANEL=input, как у кривой).
@@ -163,10 +172,35 @@ pub struct UiPrefs {
     pub navmesh_window_open: bool,
     #[serde(default)]
     pub navmesh_window_docked: bool,
+    /// Окна редакторов .genla и .geam: открытость, прикрепление и документ.
+    #[serde(default)]
+    pub nla_window_open: bool,
+    #[serde(default)]
+    pub nla_window_docked: bool,
+    #[serde(default)]
+    pub nla_editing: Option<String>,
+    #[serde(default)]
+    pub machine_window_open: bool,
+    #[serde(default = "default_true")]
+    pub machine_window_docked: bool,
+    #[serde(default)]
+    pub machine_editing: Option<String>,
+    /// Активный инструмент вьюпорта и состояние окна «Расселение».
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default = "default_true")]
+    pub scatter_window_open: bool,
+    #[serde(default)]
+    pub scatter_window_docked: bool,
     /// Окно «Настройки» редактора (лента «Файл»): рамка окна ОС, вьюпорт,
     /// открытость панелей, каскады теней.
     #[serde(default)]
     pub settings_open: bool,
+    /// Окно «Проект»: открытость и прикрепление.
+    #[serde(default)]
+    pub project_open: bool,
+    #[serde(default)]
+    pub project_docked: bool,
     /// Прикрепление к стороне экрана (этап 29): true — док-панель, false —
     /// плавающее окно. Три классических дока прикреплены по умолчанию,
     /// бывшие плавающие окна — нет.
@@ -263,22 +297,37 @@ impl Default for UiPrefs {
             outliner_open: true,
             particles_open: false,
             shader_editor_open: false,
+            shader_editing: None,
             behavior_editor_open: false,
+            behavior_editing: None,
             ui_editor_open: false,
             ui_editor_docked: false,
             ui_tabs: Vec::new(),
             ui_editing: None,
+            render_graph_open: false,
             profiler_open: false,
             profiler_docked: false,
             audio_mixer_open: false,
             audio_mixer_docked: false,
             curve_editor_open: false,
+            curve_editing: None,
             curve_docked: false,
             input_window_open: false,
             input_window_docked: false,
             navmesh_window_open: false,
             navmesh_window_docked: false,
+            nla_window_open: false,
+            nla_window_docked: false,
+            nla_editing: None,
+            machine_window_open: false,
+            machine_window_docked: true,
+            machine_editing: None,
+            tool: String::new(),
+            scatter_window_open: true,
+            scatter_window_docked: false,
             settings_open: false,
+            project_open: false,
+            project_docked: false,
             details_docked: true,
             outliner_docked: true,
             browser_docked: true,
@@ -1098,6 +1147,23 @@ mod tests {
         s.ui.browser_open = true;
         s.ui.anim_open = false;
         s.ui.settings_open = true;
+        s.ui.shader_editor_open = true;
+        s.ui.shader_editing = Some("materials/test.gsg".into());
+        s.ui.behavior_editor_open = true;
+        s.ui.behavior_editing = Some("behaviors/test.geb".into());
+        s.ui.render_graph_open = true;
+        s.ui.project_open = true;
+        s.ui.project_docked = true;
+        s.ui.curve_editing = Some("curves/test.gecv".into());
+        s.ui.nla_window_open = true;
+        s.ui.nla_window_docked = true;
+        s.ui.nla_editing = Some("nla/test.genla".into());
+        s.ui.machine_window_open = true;
+        s.ui.machine_window_docked = false;
+        s.ui.machine_editing = Some("machines/test.geam".into());
+        s.ui.tool = "scatter".into();
+        s.ui.scatter_window_open = true;
+        s.ui.scatter_window_docked = true;
         s.ui.outliner_search = "куб".into();
         s.ui.outliner_expanded = vec![7, 42];
         // Вкладка «Параметров» (PM3).
@@ -1205,6 +1271,8 @@ mod tests {
             "плавающие окна по умолчанию не прикреплены"
         );
         assert!(!loaded.ui.console_open, "консоль закрыта по умолчанию");
+        assert!(loaded.ui.machine_window_docked);
+        assert!(loaded.ui.scatter_window_open);
         assert!(loaded.viewport.show_grid);
         assert!(
             loaded.viewport.show_camera_frustums,

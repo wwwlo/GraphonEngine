@@ -788,6 +788,21 @@ mod tests {
         assert_eq!(form.size, [0.5, 0.5, 0.5]);
         assert!(form.basis[0].abs_diff_eq(Vec3::X, 1e-6));
 
+        // Дефолтная сфера: каркас коллайдера совпадает с мешем радиуса 1.
+        let sphere_idx = world.instances.len();
+        let sphere_physics = graphon_physics::BodyParams {
+            collider: ColliderKind::Sphere,
+            ..Default::default()
+        };
+        world.spawn_gameplay_object("Сфера", "sphere", Mat4::IDENTITY, Some(sphere_physics));
+        let (_, sphere_form) = collider_form(&world, sphere_idx).expect("форма сферы");
+        let mesh_radius = graphon_render::mesh::sphere(8, 6)
+            .vertices
+            .iter()
+            .map(|v| Vec3::from_slice(&v[..3]).length())
+            .fold(0.0_f32, f32::max);
+        assert!((sphere_form.size[0] - mesh_radius).abs() < 1e-6);
+
         // Без физики — нет формы.
         let bare = world.instances.len();
         world.spawn_gameplay_object("Пустой", "cube", Mat4::IDENTITY, None);

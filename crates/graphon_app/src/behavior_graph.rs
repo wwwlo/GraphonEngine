@@ -26,19 +26,18 @@ pub use graphon_behavior::cx::{
 };
 pub use graphon_behavior::nav_nodes::run_graph_signature;
 pub use graphon_behavior::runtime::tick;
-pub use graphon_behavior::save::{
-    apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave,
-};
+pub use graphon_behavior::save::{apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave};
 pub use graphon_behavior::{
     core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgBreakpoint,
-    BgDebugSnapshot, BgDebugger, BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHalt, BgHost,
-    BgInput, BgInstanceSnapshot, BgNode, BgNodeCategory, BgNodeDef, BgNodeRegistry, BgParamDefault,
-    BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPlan, BgPort, BgRayHit, BgResume,
-    BgResumeMode, BgRuntime, BgSigPort, BgStackFrame, BgSuspend, BgTrace, BgTraceEvent,
+    BgCharacterMove, BgCharacterSettings, BgDebugSnapshot, BgDebugger, BgEdge, BgError, BgEvent,
+    BgFiredInfo, BgFrame, BgHalt, BgHost, BgInput, BgInstanceSnapshot, BgNode, BgNodeCategory,
+    BgNodeDef, BgNodeRegistry, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
+    BgParamValue, BgPlan, BgPort, BgRayHit, BgResume, BgResumeMode, BgRuntime, BgSchedule,
+    BgSigPort, BgSignatureResolver, BgStackFrame, BgSuspend, BgTrace, BgTraceEvent,
     BgTraceEventKind, BgType, BgValue, BgVar, BgWatchEntry, EvalCx, ExecCx, GraphSignature,
-    BgSignatureResolver, NoSignatures, BG_STEP_LIMIT, BG_TRACE_EVENTS, BG_VERSION, EV_ANIM,
-    EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
-    EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EXEC_IN, EXEC_NEXT,
+    NoSignatures, BG_STEP_LIMIT, BG_TRACE_EVENTS, BG_VERSION, EV_ANIM, EV_COLLISION_START,
+    EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED,
+    EV_MACHINE_MARKER, EXEC_IN, EXEC_NEXT,
 };
 
 // ─── Реестр нод ──────────────────────────────────────────────────────────

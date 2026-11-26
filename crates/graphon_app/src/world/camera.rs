@@ -488,12 +488,9 @@ impl World {
     ) -> (Vec3, Mat4, Mat4) {
         if self.playing {
             let (fov, near, far) = self.play_view_params();
-            let f = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
-            let v = glam::camera::rh::view::look_at_mat4(
-                self.play_cam.pos,
-                self.play_cam.pos + f,
-                Vec3::Y,
-            );
+            let play_cam = self.play_cam;
+            let f = camera_dir(play_cam.yaw, play_cam.pitch);
+            let v = glam::camera::rh::view::look_at_mat4(play_cam.pos, play_cam.pos + f, Vec3::Y);
             // Проекция — из активной камеры-сущности: ortho-нода даёт ortho.
             let proj = self
                 .play_source_camera()
@@ -506,7 +503,7 @@ impl World {
                         far,
                     )
                 });
-            return (self.play_cam.pos, v, proj);
+            return (play_cam.pos, v, proj);
         }
         // Смотреть через камеру сцены (35c): поза ноды (взгляд вдоль −Z),
         // проекция — её fov/near/far. Несуществующий id — редакторская.

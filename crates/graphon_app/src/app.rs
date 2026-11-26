@@ -710,7 +710,7 @@ impl App {
                 current.window.maximized = false;
                 let size = window.inner_size();
                 current.window.size = [size.width, size.height];
-                current.window.pos = window.inner_position().ok().map(|p| [p.x, p.y]);
+                current.window.pos = window.outer_position().ok().map(|p| [p.x, p.y]);
             }
         }
         // Рамка/режим окна ОС — из сессии: их правит окно «Настройки»
