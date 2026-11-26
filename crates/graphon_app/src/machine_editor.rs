@@ -1,12 +1,9 @@
-//! Окно «Анимационная машина»: редактор ассета .geam — пассивного списка
-//! записей на скелет (клип + свои кривые входа/выхода; переходы между
-//! записями гоняют behavior-граф, см. world/machine.rs). Тулбар (скелет,
-//! добавление записи), список записей (имя, клип-пикер, луп, длительности
-//! и канвасы кривых через переиспользованный `curve_editor`), внизу —
-//! «Сохранить» (пишет файл и перечитывает ассет в мир под прежним uid).
-//! UX-кольцо (Этап A): валидация черновика жёлтым блоком, превью записи
-//! по ▶ на выделенном скиннутом объекте без Play-режима. Правки идут в
-//! черновик сессии — как у .gecv/.genla (без undo).
+//! Окно «Анимационная машина»: редактор записей, переходов и вложенных
+//! `.geam`. Список и визуальный граф делят один черновик сессии; на канвасе
+//! состояния перетаскиваются, ребро выбирается кликом, активные состояние и
+//! кроссфейд подсвечиваются по playback. Тулбар содержит скелет, слой,
+//! additive-режим и subtree-маску; «Сохранить» перечитывает ассет под прежним
+//! uid. Превью по ▶/двойному клику идёт без Play-режима.
 
 use crate::curve_editor::curve_editor;
 use crate::editor::windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec};
@@ -19,11 +16,14 @@ const MACHINE_SPEC: DockSpec = DockSpec {
     side: DockSide::Right,
     panel_default: 420.0,
     panel_min: 340.0,
-    win_width: 520.0,
-    win_size: Some([520.0, 560.0]),
+    win_width: 760.0,
+    win_size: Some([760.0, 720.0]),
     win_pos: None,
     collapsible: false,
-    pin: Some(("pin_machine", "Прикрепить «Анимационную машину» (правый док)")),
+    pin: Some((
+        "pin_machine",
+        "Прикрепить «Анимационную машину» (правый док)",
+    )),
 };
 
 /// Док-часть пары: «Анимационная машина» прикреплена правым доком.
@@ -82,6 +82,9 @@ fn ensure_draft(session: &mut EditorSession, rel: &str) {
     if session.machine_draft_rel.as_deref() == Some(rel) {
         return;
     }
+    session.machine_graph_selected = None;
+    session.machine_graph_selected_state = None;
+    session.machine_graph_positions.clear();
     let loaded = std::fs::read_to_string(format!("{}/{}", crate::content_browser::ROOT, rel))
         .ok()
         .and_then(|t| crate::anim_machine::MachineAsset::from_geam_str(&t).ok());
@@ -140,6 +143,18 @@ fn body(
     let entry_names: Vec<String> = asset.entries.iter().map(|e| e.name.clone()).collect();
     // Имена параметров — варианты условий переходов (Этап D).
     let param_names: Vec<String> = asset.params.iter().map(|p| p.name.clone()).collect();
+    if session
+        .machine_graph_selected_state
+        .is_some_and(|i| i >= asset.entries.len())
+    {
+        session.machine_graph_selected_state = None;
+    }
+    if session
+        .machine_graph_selected
+        .is_some_and(|i| i >= asset.transitions.len())
+    {
+        session.machine_graph_selected = None;
+    }
 
     if !warnings.is_empty() {
         for w in &warnings {
@@ -162,39 +177,50 @@ fn body(
         }
     }
 
-    toolbar(ui, asset);
+    toolbar(ui, asset, skin, session);
     ui.separator();
-    // Записи — короткий список (кап как у канвасов кривых): без ScrollArea,
-    // панель растёт по контенту (ловушка egui-layout-guard №1/2 — высоту
-    // ScrollArea не отдавать контенту).
-    let mut removed: Option<usize> = None;
-    let mut play_req: Option<(u64, String)> = None;
-    for i in 0..asset.entries.len() {
-        let siblings: Vec<String> = entry_names
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != i)
-            .map(|(_, n)| n.clone())
-            .collect();
-        entry_card(
+    if session.machine_graph_mode {
+        machine_graph_canvas(ui, world, session, asset, rel, preview.as_ref());
+        params_section(ui, asset);
+        transitions_section(
             ui,
-            i,
-            &mut asset.entries[i],
-            &mut removed,
-            &clip_options,
-            preview.as_ref(),
-            &mut play_req,
-            &siblings,
+            asset,
+            &entry_names,
+            &param_names,
+            session.machine_graph_selected,
         );
+    } else {
+        // Записи — короткий список без вложенного ScrollArea: панель растёт
+        // по контенту, обе раскладки проверяются headless-стражами.
+        let mut removed: Option<usize> = None;
+        let mut play_req: Option<(u64, String)> = None;
+        for i in 0..asset.entries.len() {
+            let siblings: Vec<String> = entry_names
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, n)| n.clone())
+                .collect();
+            entry_card(
+                ui,
+                i,
+                &mut asset.entries[i],
+                &mut removed,
+                &clip_options,
+                preview.as_ref(),
+                &mut play_req,
+                &siblings,
+            );
+        }
+        if let Some(i) = removed {
+            asset.entries.remove(i);
+        }
+        if let Some((id, entry_name)) = play_req {
+            world.preview_machine_entry(id, asset, &entry_name);
+        }
+        params_section(ui, asset);
+        transitions_section(ui, asset, &entry_names, &param_names, None);
     }
-    if let Some(i) = removed {
-        asset.entries.remove(i);
-    }
-    if let Some((id, entry_name)) = play_req {
-        world.preview_machine_entry(id, asset, &entry_name);
-    }
-    params_section(ui, asset);
-    transitions_section(ui, asset, &entry_names, &param_names);
     ui.separator();
     let Some(draft_text) = asset.to_geam_string().ok() else {
         ui.colored_label(egui::Color32::RED, "Сериализация .geam не удалась");
@@ -217,17 +243,33 @@ fn body(
 
 /// Тулбар: имя скелета (подсказка/фильтр, как в .genla), слой машины
 /// (Этап D: 0 = база, 1+ = верх тела/оверлеи) + добавление записи.
-fn toolbar(ui: &mut egui::Ui, asset: &mut crate::anim_machine::MachineAsset) {
+fn toolbar(
+    ui: &mut egui::Ui,
+    asset: &mut crate::anim_machine::MachineAsset,
+    skin: Option<&graphon_render::mesh::SkinAsset>,
+    session: &mut EditorSession,
+) {
     ui.horizontal(|ui| {
         ui.label("Скелет:");
         ui.add_sized(
             [140.0, 18.0],
             egui::TextEdit::singleline(&mut asset.skeleton).hint_text("имя скелета"),
         );
-        ui.label("Слой:").on_hover_text(
-            "Слой аниматора машины: 0 — база, 1+ — верх тела/оверлеи (кап 4 слоёв)",
+        ui.label("Слой:")
+            .on_hover_text("Слой аниматора машины: 0 — база, 1+ — верх тела/оверлеи (кап 4 слоёв)");
+        ui.add(
+            egui::DragValue::new(&mut asset.layer)
+                .speed(0.1)
+                .range(0..=3),
         );
-        ui.add(egui::DragValue::new(&mut asset.layer).speed(0.1).range(0..=3));
+        if ui
+            .selectable_label(session.machine_graph_mode, "Граф")
+            .on_hover_text("Визуальные состояния и переходы; клик по ребру открывает его условия")
+            .clicked()
+        {
+            session.machine_graph_mode = !session.machine_graph_mode;
+            session.machine_graph_selected = None;
+        }
         if ui
             .button("+ Запись")
             .on_hover_text("Добавить анимацию с кривыми смешивания")
@@ -246,9 +288,52 @@ fn toolbar(ui: &mut egui::Ui, asset: &mut crate::anim_machine::MachineAsset) {
                 fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
                 next: None,
                 root_motion: true,
+                submachine: None,
                 markers: Vec::new(),
             });
         }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Режим:");
+        egui::ComboBox::from_id_salt("machine_layer_mode")
+            .selected_text(match asset.mode {
+                crate::anim_machine::MachineLayerMode::Overwrite => "Перезапись",
+                crate::anim_machine::MachineLayerMode::Additive => "Аддитив",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut asset.mode,
+                    crate::anim_machine::MachineLayerMode::Overwrite,
+                    "Перезапись",
+                );
+                ui.selectable_value(
+                    &mut asset.mode,
+                    crate::anim_machine::MachineLayerMode::Additive,
+                    "Аддитив",
+                );
+            });
+        ui.label("Маска:")
+            .on_hover_text("Кость и всё её поддерево; весь скелет — без маски");
+        let mut bone = asset.start_bone.clone().unwrap_or_default();
+        egui::ComboBox::from_id_salt("machine_bone_mask")
+            .selected_text(if bone.is_empty() {
+                "Весь скелет"
+            } else {
+                &bone
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut bone, String::new(), "Весь скелет");
+                if let Some(skin) = skin {
+                    for name in &skin.skeleton.names {
+                        ui.selectable_value(&mut bone, name.clone(), name);
+                    }
+                }
+            });
+        asset.start_bone = if bone.trim().is_empty() {
+            None
+        } else {
+            Some(bone)
+        };
     });
 }
 
@@ -263,13 +348,13 @@ fn machine_skin<'a>(
     if want.is_empty() {
         return None;
     }
-    world
-        .skinned_instances()
-        .into_iter()
-        .find_map(|(_, mesh)| {
-            let skin = world.meshes.skin_of(mesh)?;
-            skin.skeleton.name.eq_ignore_ascii_case(want).then_some(skin)
-        })
+    world.skinned_instances().into_iter().find_map(|(_, mesh)| {
+        let skin = world.meshes.skin_of(mesh)?;
+        skin.skeleton
+            .name
+            .eq_ignore_ascii_case(want)
+            .then_some(skin)
+    })
 }
 
 /// Варианты источника записи для пикера: (значение, подпись). Клипы и
@@ -315,23 +400,34 @@ fn collect_warnings(
         } else {
             seen.push(e.name.trim());
         }
-        let clip = e.clip.trim();
-        if clip.is_empty() {
-            out.push(format!("⚠ {label}: не задан клип"));
-        } else if let Some(s) = skin {
-            let source = crate::world::skin_source_resolved(s, clip);
-            if source.is_none() {
+        if let Some(sub) = &e.submachine {
+            if sub.asset.trim().is_empty() {
+                out.push(format!("⚠ {label}: не задана вложенная машина"));
+            }
+            if !e.clip.trim().is_empty() {
                 out.push(format!(
-                    "⚠ {label}: клип «{clip}» не найден в скине «{}»",
-                    s.skeleton.name
+                    "⚠ {label}: клип и вложенная машина взаимоисключающи"
                 ));
             }
-            // Этап F4: оси спейса-записи драйвятся параметрами машины с
-            // именем оси — ловим опечатки до Play.
-            if let Some(crate::world::AnimSource::Space(si)) = source {
-                if let Some(sp) = s.blend_spaces.get(si) {
-                    for axis in &sp.axes {
-                        match asset
+        }
+        let clip = e.clip.trim();
+        if e.submachine.is_none() {
+            if clip.is_empty() {
+                out.push(format!("⚠ {label}: не задан клип"));
+            } else if let Some(s) = skin {
+                let source = crate::world::skin_source_resolved(s, clip);
+                if source.is_none() {
+                    out.push(format!(
+                        "⚠ {label}: клип «{clip}» не найден в скине «{}»",
+                        s.skeleton.name
+                    ));
+                }
+                // Этап F4: оси спейса-записи драйвятся параметрами машины с
+                // именем оси — ловим опечатки до Play.
+                if let Some(crate::world::AnimSource::Space(si)) = source {
+                    if let Some(sp) = s.blend_spaces.get(si) {
+                        for axis in &sp.axes {
+                            match asset
                             .params
                             .iter()
                             .find(|p| p.name.trim() == axis.name.trim())
@@ -349,6 +445,7 @@ fn collect_warnings(
                                 ));
                             }
                             _ => {}
+                        }
                         }
                     }
                 }
@@ -406,6 +503,11 @@ fn collect_warnings(
             graphon_render::anim::MAX_ANIM_LAYERS
         ));
     }
+    if let (Some(bone), Some(s)) = (&asset.start_bone, skin) {
+        if !bone.trim().is_empty() && !s.skeleton.names.iter().any(|n| n == bone.trim()) {
+            out.push(format!("⚠ кости маски «{}» нет в скелете", bone.trim()));
+        }
+    }
     // Этап D: параметры — имена не пустые и без дублей.
     let mut seen_params: Vec<&str> = Vec::new();
     for (i, p) in asset.params.iter().enumerate() {
@@ -425,12 +527,16 @@ fn collect_warnings(
         for (side, name) in [("от", &t.from), ("до", &t.to)] {
             if name.trim().is_empty() {
                 out.push(format!("⚠ {label}: пустое «{side}»"));
-            } else if asset.entry(name.trim()).is_none() {
+            } else if asset.entry(name.trim()).is_none() && !(side == "от" && name.trim() == "*")
+            {
                 out.push(format!("⚠ {label}: «{side}» — записи «{name}» нет"));
             }
         }
-        if !t.from.trim().is_empty() && t.from.trim() == t.to.trim() {
+        if t.from.trim() != "*" && !t.from.trim().is_empty() && t.from.trim() == t.to.trim() {
             out.push(format!("⚠ {label}: «от» и «до» совпадают"));
+        }
+        if t.has_exit_time && !(0.0..=1.0).contains(&t.exit_time) {
+            out.push(format!("⚠ {label}: exit-time вне 0..1"));
         }
         for c in &t.conditions {
             let Some(declared) = asset.params.iter().find(|p| p.name == c.param) else {
@@ -439,8 +545,13 @@ fn collect_warnings(
                 }
                 continue;
             };
-            let order_on_bool = matches!(declared.value, crate::anim_machine::MachineParamValue::Bool(_))
-                && !matches!(c.op, crate::anim_machine::MachineCondOp::Eq | crate::anim_machine::MachineCondOp::NotEq);
+            let order_on_bool = matches!(
+                declared.value,
+                crate::anim_machine::MachineParamValue::Bool(_)
+            ) && !matches!(
+                c.op,
+                crate::anim_machine::MachineCondOp::Eq | crate::anim_machine::MachineCondOp::NotEq
+            );
             if order_on_bool {
                 out.push(format!(
                     "⚠ {label}: bool-параметр «{}» допускает только = / ≠",
@@ -449,11 +560,19 @@ fn collect_warnings(
             }
             let mismatch = matches!(
                 (declared.value, c.value),
-                (crate::anim_machine::MachineParamValue::F32(_), crate::anim_machine::MachineParamValue::Bool(_))
-                    | (crate::anim_machine::MachineParamValue::Bool(_), crate::anim_machine::MachineParamValue::F32(_))
+                (
+                    crate::anim_machine::MachineParamValue::F32(_),
+                    crate::anim_machine::MachineParamValue::Bool(_)
+                ) | (
+                    crate::anim_machine::MachineParamValue::Bool(_),
+                    crate::anim_machine::MachineParamValue::F32(_)
+                )
             );
             if mismatch {
-                out.push(format!("⚠ {label}: тип значения не совпадает с «{}»", c.param));
+                out.push(format!(
+                    "⚠ {label}: тип значения не совпадает с «{}»",
+                    c.param
+                ));
             }
         }
     }
@@ -462,11 +581,7 @@ fn collect_warnings(
 
 /// Цель превью (Этап A): выделенный объект, у чьего скина имя скелета
 /// совпадает с машиной. (id сущности, имя объекта).
-fn preview_target(
-    world: &World,
-    session: &EditorSession,
-    skeleton: &str,
-) -> Option<(u64, String)> {
+fn preview_target(world: &World, session: &EditorSession, skeleton: &str) -> Option<(u64, String)> {
     let want = skeleton.trim();
     if want.is_empty() {
         return None;
@@ -490,21 +605,29 @@ fn transitions_section(
     asset: &mut crate::anim_machine::MachineAsset,
     entry_names: &[String],
     param_names: &[String],
+    selected: Option<usize>,
 ) {
     let header_id = ui.id().with("machine_transitions");
     let mut removed: Option<usize> = None;
-    egui::CollapsingHeader::new("Переходы (пара → кривая)")
+    let title = selected.map_or_else(
+        || "Переходы (пара → кривая)".to_string(),
+        |i| format!("Переход {} — настройки", i + 1),
+    );
+    egui::CollapsingHeader::new(title)
         .id_salt(header_id)
-        .default_open(false)
+        .default_open(selected.is_some())
         .show(ui, |ui| {
             for (ti, t) in asset.transitions.iter_mut().enumerate() {
+                if selected.is_some_and(|selected| selected != ti) {
+                    continue;
+                }
                 let row_id = ui.id().with(("machine_transition", ti));
                 let mut removed_cond: Option<usize> = None;
                 ui.horizontal(|ui| {
                     ui.label("От:");
-                    transition_combo(ui, row_id.with("from"), &mut t.from, entry_names);
+                    transition_combo(ui, row_id.with("from"), &mut t.from, entry_names, true);
                     ui.label("→");
-                    transition_combo(ui, row_id.with("to"), &mut t.to, entry_names);
+                    transition_combo(ui, row_id.with("to"), &mut t.to, entry_names, false);
                     ui.label("с:").on_hover_text("Длительность выхода; без галочки — fade_out записи «от»");
                     let mut has_fade = t.fade.is_some();
                     if ui.checkbox(&mut has_fade, "").changed() {
@@ -515,6 +638,18 @@ fn transitions_section(
                     }
                     if ui.button("🗑").on_hover_text("Удалить переход").clicked() {
                         removed = Some(ti);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut t.has_exit_time, "Exit time")
+                        .on_hover_text("Переход только после заданной фазы текущего источника");
+                    if t.has_exit_time {
+                        ui.add(
+                            egui::DragValue::new(&mut t.exit_time)
+                                .speed(0.01)
+                                .range(0.0..=1.0)
+                                .suffix(" фазы"),
+                        );
                     }
                 });
                 ui.horizontal(|ui| {
@@ -643,6 +778,8 @@ fn transitions_section(
                     fade: None,
                     curve: Vec::new(),
                     conditions: Vec::new(),
+                    has_exit_time: false,
+                    exit_time: 1.0,
                 });
             }
         });
@@ -680,10 +817,8 @@ fn params_section(ui: &mut egui::Ui, asset: &mut crate::anim_machine::MachineAss
                         [110.0, 18.0],
                         egui::TextEdit::singleline(&mut p.name).hint_text("имя параметра"),
                     );
-                    let is_bool = matches!(
-                        p.value,
-                        crate::anim_machine::MachineParamValue::Bool(_)
-                    );
+                    let is_bool =
+                        matches!(p.value, crate::anim_machine::MachineParamValue::Bool(_));
                     egui::ComboBox::from_id_salt(row_id.with("type"))
                         .selected_text(if is_bool { "bool" } else { "f32" })
                         .width(52.0)
@@ -703,7 +838,8 @@ fn params_section(ui: &mut egui::Ui, asset: &mut crate::anim_machine::MachineAss
                             ui.checkbox(b, "true");
                         }
                     }
-                    if ui.button("🗑").on_hover_text("Удалить параметр").clicked() {
+                    if ui.button("🗑").on_hover_text("Удалить параметр").clicked()
+                    {
                         removed = Some(pi);
                     }
                 });
@@ -731,6 +867,7 @@ fn transition_combo(
     id: egui::Id,
     value: &mut String,
     entry_names: &[String],
+    allow_any: bool,
 ) {
     egui::ComboBox::from_id_salt(id)
         .selected_text(if value.is_empty() {
@@ -743,6 +880,9 @@ fn transition_combo(
             // selectable_value правит напрямую — changed() у ComboBox в
             // egui 0.36 при выборе не падает (ловушка).
             ui.selectable_value(value, String::new(), "—");
+            if allow_any {
+                ui.selectable_value(value, "*".to_string(), "Any State");
+            }
             for n in entry_names {
                 ui.selectable_value(value, n.clone(), n);
             }
@@ -810,11 +950,7 @@ fn entry_card(
                         *play_req = Some((*target, entry.name.clone()));
                     }
                 }
-                if ui
-                    .button("🗑")
-                    .on_hover_text("Удалить запись")
-                    .clicked()
-                {
+                if ui.button("🗑").on_hover_text("Удалить запись").clicked() {
                     *removed = Some(i);
                 }
             });
@@ -822,12 +958,20 @@ fn entry_card(
             // в CurveKey и обратно (Canvas правит Vec<CurveKey>).
             ui.horizontal(|ui| {
                 ui.label("Вход, с:");
-                ui.add(egui::DragValue::new(&mut entry.fade_in).speed(0.01).range(0.0..=10.0));
+                ui.add(
+                    egui::DragValue::new(&mut entry.fade_in)
+                        .speed(0.01)
+                        .range(0.0..=10.0),
+                );
                 fade_curve_canvas(ui, &format!("fade_in_{i}"), &mut entry.fade_in_curve);
             });
             ui.horizontal(|ui| {
                 ui.label("Выход, с:");
-                ui.add(egui::DragValue::new(&mut entry.fade_out).speed(0.01).range(0.0..=10.0));
+                ui.add(
+                    egui::DragValue::new(&mut entry.fade_out)
+                        .speed(0.01)
+                        .range(0.0..=10.0),
+                );
                 fade_curve_canvas(ui, &format!("fade_out_{i}"), &mut entry.fade_out_curve);
             });
             // Этап B: авто-переход по концу (аналог next у секций-монтажей).
@@ -861,6 +1005,27 @@ fn entry_card(
                 ui.checkbox(&mut entry.root_motion, "Root motion")
                     .on_hover_text("Снимите, чтобы запись не переносила корень (удар «на месте»)");
             });
+            // Этап H: запись-контейнер запускает дочернюю .geam на слое
+            // корня. Пустая стартовая запись = первая запись дочернего ассета.
+            ui.horizontal(|ui| {
+                let mut nested = entry.submachine.is_some();
+                if ui.checkbox(&mut nested, "Вложенная машина").changed() {
+                    entry.submachine = nested.then(crate::anim_machine::MachineSubmachine::default);
+                    if nested {
+                        entry.clip.clear();
+                    }
+                }
+                if let Some(sub) = &mut entry.submachine {
+                    ui.add_sized(
+                        [130.0, 18.0],
+                        egui::TextEdit::singleline(&mut sub.asset).hint_text("путь .geam"),
+                    );
+                    ui.add_sized(
+                        [100.0, 18.0],
+                        egui::TextEdit::singleline(&mut sub.entry).hint_text("стартовая запись"),
+                    );
+                }
+            });
             // Этап E: маркеры записи — именованные точки времени (footstep,
             // хитбокс): событие «Машина: маркер» в behavior-графе. У
             // спейс-записей игнорируются (таймлайна записи нет).
@@ -877,9 +1042,7 @@ fn entry_card(
             let mut removed_marker = None;
             for (mi, m) in entry.markers.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut m.at).speed(0.01).suffix(" с"),
-                    );
+                    ui.add(egui::DragValue::new(&mut m.at).speed(0.01).suffix(" с"));
                     ui.add_sized(
                         [110.0, 18.0],
                         egui::TextEdit::singleline(&mut m.name).hint_text("имя маркера"),
@@ -894,6 +1057,351 @@ fn entry_card(
             }
             ui.add_space(6.0);
         });
+}
+
+/// Этап I: лёгкий canvas состояний. Позиции и выбор живут только в сессии;
+/// `.geam` остаётся компактным и не платит форматом за редакторскую раскладку.
+fn machine_graph_canvas(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    asset: &mut crate::anim_machine::MachineAsset,
+    rel: &str,
+    preview: Option<&(u64, String)>,
+) {
+    let live = world.machine_uid_of(rel).and_then(|uid| {
+        world
+            .animators
+            .iter()
+            .find(|a| a.machine.as_ref().is_some_and(|pb| pb.asset == uid))
+            .and_then(|a| a.machine.as_ref())
+            .map(|pb| (pb.current.clone(), pb.last_transition))
+    });
+    ui.horizontal(|ui| {
+        ui.colored_label(
+            egui::Color32::GRAY,
+            live.as_ref()
+                .and_then(|(current, _)| current.as_deref())
+                .map(|s| format!("Активно: {s}"))
+                .unwrap_or_else(|| "Live: назначьте сохранённую машину и запустите Play".into()),
+        );
+        if ui.button("Сбросить раскладку").clicked() {
+            session.machine_graph_positions.clear();
+        }
+        if ui
+            .add_enabled(
+                session.machine_graph_selected_state.is_some(),
+                egui::Button::new("+ Переход"),
+            )
+            .on_hover_text("От выбранного состояния к следующему; условия добавляются ниже")
+            .clicked()
+        {
+            if let Some(from) = session.machine_graph_selected_state {
+                let from_name = asset
+                    .entries
+                    .get(from)
+                    .map(|e| e.name.clone())
+                    .unwrap_or_default();
+                let to = asset
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| *i != from)
+                    .map(|(_, e)| e.name.clone())
+                    .unwrap_or_default();
+                asset
+                    .transitions
+                    .push(crate::anim_machine::MachineTransition {
+                        from: from_name,
+                        to,
+                        ..Default::default()
+                    });
+                session.machine_graph_selected = Some(asset.transitions.len() - 1);
+            }
+        }
+    });
+    let canvas_width = ui.available_width().max(320.0);
+    let default_pos =
+        |i: usize| egui::pos2(82.0 + (i % 2) as f32 * 174.0, 126.0 + (i / 2) as f32 * 76.0);
+    let content_height = asset
+        .entries
+        .iter()
+        .enumerate()
+        .fold(300.0_f32, |bottom, (i, entry)| {
+            let key = if entry.name.trim().is_empty() {
+                format!("#{i}")
+            } else {
+                entry.name.clone()
+            };
+            let center = session
+                .machine_graph_positions
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| default_pos(i));
+            bottom.max(center.y + 72.0)
+        });
+    egui::ScrollArea::both()
+        .id_salt("machine_graph_scroll")
+        .max_height(300.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let size = egui::vec2(canvas_width, content_height);
+            let (canvas, response) = ui.allocate_exact_size(size, egui::Sense::click());
+            let painter = ui.painter_at(canvas);
+            painter.rect_filled(canvas, 4.0, ui.visuals().extreme_bg_color);
+            painter.rect_stroke(
+                canvas,
+                4.0,
+                egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+                egui::StrokeKind::Inside,
+            );
+            let node_size = egui::vec2(132.0, 44.0);
+            let key_of = |i: usize, e: &crate::anim_machine::MachineEntry| {
+                if e.name.trim().is_empty() {
+                    format!("#{i}")
+                } else {
+                    e.name.clone()
+                }
+            };
+            let mut rects: Vec<egui::Rect> = Vec::with_capacity(asset.entries.len());
+            for (i, entry) in asset.entries.iter().enumerate() {
+                let key = key_of(i, entry);
+                let center = session
+                    .machine_graph_positions
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(|| default_pos(i));
+                rects.push(egui::Rect::from_center_size(
+                    canvas.min + center.to_vec2(),
+                    node_size,
+                ));
+            }
+            let any_rect = egui::Rect::from_center_size(
+                canvas.min + egui::vec2(74.0, 44.0),
+                egui::vec2(128.0, 34.0),
+            );
+            let entry_rect = |name: &str| {
+                asset
+                    .entries
+                    .iter()
+                    .position(|e| e.name == name)
+                    .and_then(|i| rects.get(i).copied())
+            };
+            let mut hit_segments: Vec<(usize, egui::Pos2, egui::Pos2)> = Vec::new();
+            for (ti, transition) in asset.transitions.iter().enumerate() {
+                let from = if transition.from.trim() == "*" {
+                    Some(any_rect)
+                } else {
+                    entry_rect(transition.from.trim())
+                };
+                let Some(to) = entry_rect(transition.to.trim()) else {
+                    continue;
+                };
+                let Some(from) = from else {
+                    continue;
+                };
+                let active = live.as_ref().and_then(|(_, t)| *t) == Some(ti);
+                let selected = session.machine_graph_selected == Some(ti);
+                let color = if active {
+                    crate::theme::BG_DEBUG_EXEC
+                } else if selected {
+                    crate::theme::ACCENT
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let mut a = from.center();
+                let mut b = to.center();
+                let delta = b - a;
+                let normal = if delta.length_sq() > 1e-4 {
+                    egui::vec2(-delta.y, delta.x).normalized()
+                } else {
+                    egui::vec2(0.0, -1.0)
+                };
+                // Параллельные правила одной пары остаются отдельными и кликабельными.
+                let bend = ((ti % 5) as f32 - 2.0) * 12.0;
+                let mid = (a + b.to_vec2()) * 0.5 + normal * bend;
+                if from == to {
+                    a += egui::vec2(0.0, -from.height() * 0.5);
+                    b += egui::vec2(from.width() * 0.5, 0.0);
+                } else {
+                    a = rect_point_toward(from, mid);
+                    b = rect_point_toward(to, mid);
+                }
+                painter.line_segment(
+                    [a, mid],
+                    egui::Stroke::new(if selected { 2.5 } else { 1.5 }, color),
+                );
+                painter.line_segment(
+                    [mid, b],
+                    egui::Stroke::new(if selected { 2.5 } else { 1.5 }, color),
+                );
+                let dir = (b - mid).normalized();
+                let side = egui::vec2(-dir.y, dir.x);
+                painter.line_segment(
+                    [b, b - dir * 9.0 + side * 4.0],
+                    egui::Stroke::new(1.5, color),
+                );
+                painter.line_segment(
+                    [b, b - dir * 9.0 - side * 4.0],
+                    egui::Stroke::new(1.5, color),
+                );
+                painter.text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}", ti + 1),
+                    egui::FontId::proportional(11.0),
+                    color,
+                );
+                hit_segments.push((ti, a, mid));
+                hit_segments.push((ti, mid, b));
+            }
+            if response.clicked() {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    let over_node =
+                        rects.iter().any(|r| r.contains(pointer)) || any_rect.contains(pointer);
+                    if !over_node {
+                        session.machine_graph_selected = hit_segments
+                            .iter()
+                            .map(|(ti, a, b)| (*ti, distance_to_segment(pointer, *a, *b)))
+                            .filter(|(_, d)| *d <= 7.0)
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(ti, _)| ti);
+                    }
+                }
+            }
+
+            painter.rect_filled(any_rect, 4.0, ui.visuals().widgets.inactive.bg_fill);
+            painter.rect_stroke(
+                any_rect,
+                4.0,
+                egui::Stroke::new(1.0, crate::theme::HIGHLIGHT),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                any_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Any State",
+                egui::FontId::proportional(12.0),
+                crate::theme::HIGHLIGHT,
+            );
+            let mut play_req = None;
+            for (i, entry) in asset.entries.iter_mut().enumerate() {
+                let key = key_of(i, entry);
+                let rect = rects[i];
+                let node_response = ui.interact(
+                    rect,
+                    ui.id().with(("machine_graph_node", i)),
+                    egui::Sense::click_and_drag(),
+                );
+                if node_response.dragged() {
+                    let mut center = session
+                        .machine_graph_positions
+                        .get(&key)
+                        .copied()
+                        .unwrap_or_else(|| default_pos(i));
+                    center += node_response.drag_delta();
+                    center.x = center
+                        .x
+                        .clamp(node_size.x * 0.5, canvas.width() - node_size.x * 0.5);
+                    center.y = center
+                        .y
+                        .clamp(node_size.y * 0.5, canvas.height() - node_size.y * 0.5);
+                    session.machine_graph_positions.insert(key, center);
+                }
+                if node_response.clicked() {
+                    session.machine_graph_selected_state = Some(i);
+                    session.machine_graph_selected = None;
+                }
+                if node_response.double_clicked() {
+                    if let Some((target, _)) = preview {
+                        play_req = Some((*target, entry.name.clone()));
+                    }
+                }
+                let active = live.as_ref().and_then(|(current, _)| current.as_deref())
+                    == Some(entry.name.as_str());
+                let selected = session.machine_graph_selected_state == Some(i);
+                let stroke_color = if active {
+                    crate::theme::BG_DEBUG_EXEC
+                } else if selected {
+                    crate::theme::ACCENT
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke.color
+                };
+                painter.rect_filled(
+                    rect,
+                    5.0,
+                    if active {
+                        crate::theme::BG_DEBUG_EXEC.gamma_multiply(0.22)
+                    } else {
+                        ui.visuals().widgets.inactive.bg_fill
+                    },
+                );
+                painter.rect_stroke(
+                    rect,
+                    5.0,
+                    egui::Stroke::new(if active || selected { 2.0 } else { 1.0 }, stroke_color),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    rect.center_top() + egui::vec2(0.0, 13.0),
+                    egui::Align2::CENTER_CENTER,
+                    if entry.name.is_empty() {
+                        "Без имени"
+                    } else {
+                        &entry.name
+                    },
+                    egui::FontId::proportional(13.0),
+                    ui.visuals().text_color(),
+                );
+                painter.text(
+                    rect.center_bottom() - egui::vec2(0.0, 10.0),
+                    egui::Align2::CENTER_CENTER,
+                    if entry.submachine.is_some() {
+                        "Вложенная машина"
+                    } else {
+                        &entry.clip
+                    },
+                    egui::FontId::proportional(10.0),
+                    ui.visuals().weak_text_color(),
+                );
+                node_response
+                    .on_hover_text("Перетаскивание — раскладка; двойной клик — превью записи");
+            }
+            if let Some((target, entry)) = play_req {
+                world.preview_machine_entry(target, asset, &entry);
+            }
+        });
+}
+
+fn rect_point_toward(rect: egui::Rect, target: egui::Pos2) -> egui::Pos2 {
+    let delta = target - rect.center();
+    let half = rect.size() * 0.5;
+    let x = if half.x > 0.0 {
+        delta.x.abs() / half.x
+    } else {
+        0.0
+    };
+    let y = if half.y > 0.0 {
+        delta.y.abs() / half.y
+    } else {
+        0.0
+    };
+    let scale = x.max(y);
+    if scale <= 1e-6 {
+        rect.center()
+    } else {
+        rect.center() + delta / scale
+    }
+}
+
+fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len = ab.length_sq();
+    if len <= 1e-6 {
+        return p.distance(a);
+    }
+    let t = (((p - a).dot(ab)) / len).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
 }
 
 /// Канвас кривой фейда через переиспользованный редактор ключей .gecv
@@ -932,6 +1440,10 @@ mod tests {
         "Переходы (пара → кривая)",
         "Параметры",
         "Слой:",
+        "Режим:",
+        "Маска:",
+        "Вложенная машина",
+        "Граф",
     ];
 
     fn session_with_draft(looped: bool) -> (EditorSession, World) {
@@ -948,6 +1460,7 @@ mod tests {
             fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
             next: None,
             root_motion: true,
+            submachine: None,
             markers: Vec::new(),
         });
         session.machine_editing = Some("anims/тест.geam".into());
@@ -1083,16 +1596,17 @@ mod tests {
             fade_out_curve: Vec::new(),
             next: None,
             root_motion: true,
+            submachine: None,
             markers: Vec::new(),
         };
         let mut asset = session.machine_draft.take().unwrap();
         asset.entries = vec![
-            entry("", "idle"),      // пустое имя
-            entry("idle", "idle"),  // ок
-            entry("idle", "walk"),  // дубль имени
-            entry("run", ""),       // пустой клип
-            entry("fly", "ghost"),  // клипа нет в скине
-            entry("loco", "loco"),  // спейс: ось «x» без параметра
+            entry("", "idle"),     // пустое имя
+            entry("idle", "idle"), // ок
+            entry("idle", "walk"), // дубль имени
+            entry("run", ""),      // пустой клип
+            entry("fly", "ghost"), // клипа нет в скине
+            entry("loco", "loco"), // спейс: ось «x» без параметра
         ];
         // Этап F4: параметр «b» bool — ось «b» спейса им не двигается.
         asset.params.push(crate::anim_machine::MachineParam {
@@ -1100,8 +1614,8 @@ mod tests {
             value: crate::anim_machine::MachineParamValue::Bool(false),
         });
         asset.entries[3].next = Some("ghost".into()); // висячий переход
-        // Этап E: маркеры — пустое имя, дубль имён, время за длительностью
-        // клипа idle (1 c).
+                                                      // Этап E: маркеры — пустое имя, дубль имён, время за длительностью
+                                                      // клипа idle (1 c).
         asset.entries[1].markers = vec![
             crate::anim_machine::MachineMarker {
                 name: String::new(),
@@ -1118,17 +1632,21 @@ mod tests {
         ];
         // Этап C: висячий оверрайд пары; Этап D: условие на несуществующий
         // параметр.
-        asset.transitions.push(crate::anim_machine::MachineTransition {
-            from: "idle".into(),
-            to: "ghost".into(),
-            fade: Some(0.5),
-            curve: Vec::new(),
-            conditions: vec![crate::anim_machine::MachineCondition {
-                param: "ghost_param".into(),
-                op: crate::anim_machine::MachineCondOp::Greater,
-                value: crate::anim_machine::MachineParamValue::F32(0.5),
-            }],
-        });
+        asset
+            .transitions
+            .push(crate::anim_machine::MachineTransition {
+                from: "idle".into(),
+                to: "ghost".into(),
+                fade: Some(0.5),
+                curve: Vec::new(),
+                conditions: vec![crate::anim_machine::MachineCondition {
+                    param: "ghost_param".into(),
+                    op: crate::anim_machine::MachineCondOp::Greater,
+                    value: crate::anim_machine::MachineParamValue::F32(0.5),
+                }],
+                has_exit_time: false,
+                exit_time: 1.0,
+            });
         session.machine_draft = Some(asset);
 
         session.machine_window_open = true;
@@ -1204,5 +1722,215 @@ mod tests {
                 "контент «{needle}» пропал из кадра: {texts:?}"
             );
         }
+    }
+
+    fn graph_session() -> (EditorSession, World) {
+        let (mut session, _) = session_with_draft(true);
+        {
+            let asset = session.machine_draft.as_mut().unwrap();
+            let mut walk = asset.entries[0].clone();
+            walk.name = "walk".into();
+            walk.clip = "walk".into();
+            asset.entries.push(walk);
+            asset.params.push(crate::anim_machine::MachineParam {
+                name: "speed".into(),
+                value: crate::anim_machine::MachineParamValue::F32(0.0),
+            });
+            asset
+                .transitions
+                .push(crate::anim_machine::MachineTransition {
+                    from: "idle".into(),
+                    to: "walk".into(),
+                    conditions: vec![crate::anim_machine::MachineCondition {
+                        param: "speed".into(),
+                        op: crate::anim_machine::MachineCondOp::Greater,
+                        value: crate::anim_machine::MachineParamValue::F32(0.5),
+                    }],
+                    has_exit_time: true,
+                    exit_time: 0.75,
+                    ..Default::default()
+                });
+        }
+        session.machine_graph_mode = true;
+        session.machine_graph_selected = Some(0);
+
+        let mut world = World::from_scene_in(
+            &crate::scene::SceneData::demo(),
+            &crate::asset_ids::AssetRegistry::empty(),
+        );
+        let asset = session.machine_draft.clone().unwrap();
+        world.machines.insert(777, asset);
+        world.machine_paths.insert(777, "anims/тест.geam".into());
+        let mut playback = crate::world::MachinePlayback::new(777);
+        playback.current = Some("idle".into());
+        playback.last_transition = Some(0);
+        let mesh = world.instances[0].instance.mesh;
+        world.animators.push(crate::world::Animator {
+            instance: 0,
+            mesh,
+            controller: graphon_render::anim::LayeredAnimator::new(Vec::new()),
+            nla: None,
+            machine: Some(playback),
+            skeleton_asset: None,
+        });
+        (session, world)
+    }
+
+    /// Этап I: граф и выбранное ребро видимы в обеих раскладках; активные
+    /// состояние и переход действительно окрашены, а не только подписаны.
+    #[test]
+    fn machine_graph_visible_and_live_headless_both_containers() {
+        for docked in [true, false] {
+            let (mut session, mut world) = graph_session();
+            session.machine_window_open = true;
+            session.machine_window_docked = docked;
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let mut output = None;
+            for _ in 0..5 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            docked_ui(ui, &mut world, &mut session);
+                        } else {
+                            float_ui(ui, &mut world, &mut session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                output = Some(full);
+            }
+            let full = output.unwrap();
+            let active_stroke = full.shapes.iter().any(|c| match &c.shape {
+                egui::epaint::Shape::LineSegment { stroke, .. } => {
+                    stroke.color == crate::theme::BG_DEBUG_EXEC
+                }
+                egui::epaint::Shape::Rect(rect) => rect.stroke.color == crate::theme::BG_DEBUG_EXEC,
+                _ => false,
+            });
+            assert!(active_stroke, "нет live-подсветки, docked={docked}");
+            let texts = texts_of(full);
+            for needle in [
+                "Any State",
+                "walk",
+                "speed",
+                "Exit time",
+                "+ Условие",
+                "Сохранить",
+                "Активно: idle",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "контент «{needle}» пропал, docked={docked}: {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// Семь состояний доступны прокруткой в обеих раскладках; смена ассета
+    /// сбрасывает старые индексы выбора и editor-only раскладку.
+    #[test]
+    fn machine_graph_scrolls_many_states_and_resets_between_assets() {
+        for docked in [true, false] {
+            let (mut session, mut world) = graph_session();
+            for i in 2..7 {
+                let mut entry = session.machine_draft.as_ref().unwrap().entries[0].clone();
+                entry.name = format!("state_{}", i + 1);
+                entry.clip = "walk".into();
+                session.machine_draft.as_mut().unwrap().entries.push(entry);
+            }
+            session.machine_window_open = true;
+            session.machine_window_docked = docked;
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let run = |session: &mut EditorSession,
+                       world: &mut World,
+                       events: Vec<egui::Event>|
+             -> egui::FullOutput {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            docked_ui(ui, world, session);
+                        } else {
+                            float_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full
+            };
+            let mut full = run(&mut session, &mut world, Vec::new());
+            for _ in 0..3 {
+                full = run(&mut session, &mut world, Vec::new());
+            }
+            let text_bounds = |full: &egui::FullOutput, name: &str| {
+                full.shapes.iter().find_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(text) if text.galley.job.text == name => Some((
+                        egui::Rect::from_min_size(text.pos, text.galley.size()),
+                        c.clip_rect,
+                    )),
+                    _ => None,
+                })
+            };
+            let before = text_bounds(&full, "state_7").expect("state_7 есть в canvas");
+            assert!(
+                !before.0.intersects(before.1),
+                "до wheel state_7 должен быть за clip, docked={docked}"
+            );
+            let idle = full.shapes.iter().find_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(text) if text.galley.job.text == "idle" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            });
+            let pointer = idle.expect("первое состояние видимо до прокрутки");
+            full = run(
+                &mut session,
+                &mut world,
+                vec![egui::Event::PointerMoved(pointer)],
+            );
+            full = run(
+                &mut session,
+                &mut world,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -500.0),
+                    modifiers: egui::Modifiers::default(),
+                    phase: egui::TouchPhase::Move,
+                }],
+            );
+            for _ in 0..8 {
+                full = run(&mut session, &mut world, Vec::new());
+            }
+            let after = text_bounds(&full, "state_7").expect("state_7 остался в canvas");
+            assert!(
+                after.0.intersects(after.1) && after.0.top() < before.0.top(),
+                "wheel не сделал state_7 видимым, docked={docked}: до={:?}, после={:?}",
+                before,
+                after
+            );
+        }
+
+        let (mut session, _) = graph_session();
+        session
+            .machine_graph_positions
+            .insert("idle".into(), egui::pos2(10.0, 10.0));
+        ensure_draft(&mut session, "anims/другой.geam");
+        assert_eq!(session.machine_graph_selected, None);
+        assert_eq!(session.machine_graph_selected_state, None);
+        assert!(session.machine_graph_positions.is_empty());
     }
 }

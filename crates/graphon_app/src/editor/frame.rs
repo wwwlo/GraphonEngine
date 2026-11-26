@@ -250,6 +250,10 @@ impl EditorUi {
                 machine_draft: None,
                 machine_draft_rel: None,
                 machine_saved_text: None,
+                machine_graph_mode: false,
+                machine_graph_positions: std::collections::HashMap::new(),
+                machine_graph_selected: None,
+                machine_graph_selected_state: None,
                 nla_editor: Default::default(),
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
@@ -612,10 +616,7 @@ impl EditorUi {
                     let ppp = ctx.pixels_per_point();
                     let mut p = ctx.layer_painter(egui::LayerId::background());
                     p.set_clip_rect(screen);
-                    let rect = egui::Rect::from_min_max(
-                        egui::pos2(x0.min(x1) / ppp, y0.min(y1) / ppp),
-                        egui::pos2(x1.max(x0) / ppp, y1.max(x0) / ppp),
-                    );
+                    let rect = box_select_rect(((x0, y0), (x1, y1)), ppp);
                     p.rect_filled(rect, 0.0, crate::theme::ACCENT_FILL);
                     p.rect_stroke(
                         rect,
@@ -1025,9 +1026,34 @@ pub(crate) fn pointer_over_egui_area_ex(
     })
 }
 
+fn box_select_rect(corners: ((f32, f32), (f32, f32)), pixels_per_point: f32) -> egui::Rect {
+    let (a, b) = corners;
+    egui::Rect::from_two_pos(
+        egui::pos2(a.0 / pixels_per_point, a.1 / pixels_per_point),
+        egui::pos2(b.0 / pixels_per_point, b.1 / pixels_per_point),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Рамка не зависит от направления жеста: обе координаты нормализуются
+    /// только по своим осям, физические пиксели переводятся в points.
+    #[test]
+    fn box_select_rect_normalizes_both_axes() {
+        for (a, b) in [
+            ((300.0, 700.0), (100.0, 200.0)),
+            ((100.0, 200.0), (300.0, 700.0)),
+            ((300.0, 200.0), (100.0, 700.0)),
+            ((100.0, 700.0), (300.0, 200.0)),
+        ] {
+            assert_eq!(
+                box_select_rect((a, b), 2.0),
+                egui::Rect::from_min_max(egui::pos2(50.0, 100.0), egui::pos2(150.0, 350.0))
+            );
+        }
+    }
 
     /// Гейт колеса (регресс): курсор над плавающим окном (интерактивная
     /// Area) — «над egui»; вне окна и над сквозным слоем (interactable=false)

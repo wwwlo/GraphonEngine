@@ -122,14 +122,20 @@ fn snapshot_rgba(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).expect("приёмник жив");
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map");
     let mapped = readback.slice(..).get_mapped_range().expect("range");
     let mut out = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
@@ -192,7 +198,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("terrain_grass target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -216,8 +226,15 @@ fn main() {
             grass.len(),
             grass.first().map(|g| g.material.shader).unwrap_or(0)
         );
-        assert!(grass.len() >= 900, "трава сцены в снапшоте (факт {})", grass.len());
-        log::info!("меш травы: lods={}", snap.meshes.asset(grass[0].mesh).lod_count());
+        assert!(
+            grass.len() >= 900,
+            "трава сцены в снапшоте (факт {})",
+            grass.len()
+        );
+        log::info!(
+            "меш травы: lods={}",
+            snap.meshes.asset(grass[0].mesh).lod_count()
+        );
     }
 
     // ── Прогрев: transient-заливка LOD-буферов первых кадров
@@ -226,7 +243,14 @@ fn main() {
     let mut warm = Vec::new();
     for _ in 0..16 {
         world.update(1.0 / 60.0);
-        warm.push(render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target));
+        warm.push(render_rgba(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            &target,
+        ));
     }
     save_png(&dir.join("warm_first.png"), &warm[0]);
     save_png(&dir.join("warm_last.png"), &warm[15]);
@@ -282,7 +306,12 @@ fn main() {
         ];
         let yaw = a.yaw + (b.yaw - a.yaw) * k;
         let pitch = a.pitch + (b.pitch - a.pitch) * k;
-        world.apply_editor_camera_prefs(&SceneCameraPrefs { pos, yaw, pitch, ..*a });
+        world.apply_editor_camera_prefs(&SceneCameraPrefs {
+            pos,
+            yaw,
+            pitch,
+            ..*a
+        });
         world.update(1.0 / 60.0);
         let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
         if i >= 16 {
@@ -304,9 +333,7 @@ fn main() {
         }
         orbit_prev = Some(rgba);
     }
-    log::info!(
-        "пролёт 1→3: худшая межкадровая дельта {orbit_worst:.3}/255 (кадр {orbit_worst_i})"
-    );
+    log::info!("пролёт 1→3: худшая межкадровая дельта {orbit_worst:.3}/255 (кадр {orbit_worst_i})");
 
     // Контрольные PNG финальных ракурсов.
     for (n, b) in BOOKMARKS.iter().enumerate() {
@@ -350,9 +377,7 @@ fn main() {
         log::info!("страж слотов ок: {green} зелёных пикселей с LOD off");
     }
 
-    log::info!(
-        "итог: статика {static_worst:.3}/255, пролёт {orbit_worst:.3}/255; PNG в {dir:?}"
-    );
+    log::info!("итог: статика {static_worst:.3}/255, пролёт {orbit_worst:.3}/255; PNG в {dir:?}");
     assert!(
         static_worst < 1.0,
         "статика на закладках: межкадровое мерцание {static_worst:.3}/255 ≥ 1"

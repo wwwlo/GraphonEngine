@@ -7,9 +7,7 @@
 //! закладку [`BgHalt`] и ставит паузу. Watch-окно читает снимок переменных
 //! из [`BgInstanceSnapshot`] (мир заполняет его на кадр из живого рантайма).
 
-use crate::behavior_graph::{
-    BgBreakpoint, BgHalt, BgStackFrame, BgValue, BgWatchEntry,
-};
+use crate::behavior_graph::{BgBreakpoint, BgHalt, BgStackFrame, BgValue, BgWatchEntry};
 
 /// Сессионное состояние отладчика behavior-графов (в EditorSession).
 #[derive(Default)]

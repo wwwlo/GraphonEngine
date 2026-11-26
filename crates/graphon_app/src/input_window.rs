@@ -71,7 +71,9 @@ pub fn apply_capture(
         CaptureKind::Action(name) if !name.is_empty() => {
             let name = name.clone();
             if edit {
-                let Some(draft) = &mut session.input_draft else { return };
+                let Some(draft) = &mut session.input_draft else {
+                    return;
+                };
                 let Some(act) = draft.actions.iter_mut().find(|a| a.name == name) else {
                     return;
                 };
@@ -96,7 +98,9 @@ pub fn apply_capture(
             let name = name.clone();
             let positive = matches!(target.kind, CaptureKind::AxisPos(_));
             if edit {
-                let Some(draft) = &mut session.input_draft else { return };
+                let Some(draft) = &mut session.input_draft else {
+                    return;
+                };
                 let Some(ax) = draft.axes.iter_mut().find(|a| a.name == name) else {
                     return;
                 };
@@ -234,7 +238,9 @@ pub fn panel_body(
 /// в per-user слой. ● — действие/ось имеет оверрайд.
 fn rebind_mode_body(ui: &mut egui::Ui, session: &mut EditorSession, input: &mut InputBindings) {
     let Some(rel) = input.map_rel().map(str::to_string) else {
-        ui.label("Назначьте карту ввода (кнопка выше или окно «Проект»), чтобы переназначать клавиши.");
+        ui.label(
+            "Назначьте карту ввода (кнопка выше или окно «Проект»), чтобы переназначать клавиши.",
+        );
         return;
     };
     let map = input.effective_map().clone();
@@ -298,17 +304,17 @@ fn binding_chips(
                     replace: Some(bi),
                 });
             }
-            if ui
-                .button("✕")
-                .on_hover_text("Убрать привязку")
-                .clicked()
-            {
+            if ui.button("✕").on_hover_text("Убрать привязку").clicked() {
                 let mut next = effective.to_vec();
                 next.remove(bi);
                 changed = Some(next);
             }
         }
-        if ui.button("+").on_hover_text("Добавить привязку (захват)").clicked() {
+        if ui
+            .button("+")
+            .on_hover_text("Добавить привязку (захват)")
+            .clicked()
+        {
             session.input_capture = Some(CaptureTarget {
                 edit: false,
                 kind: CaptureKind::Action(name.to_string()),
@@ -366,7 +372,11 @@ fn binding_chips_side(
                 changed = Some(next);
             }
         }
-        if ui.button("+").on_hover_text("Добавить привязку (захват)").clicked() {
+        if ui
+            .button("+")
+            .on_hover_text("Добавить привязку (захват)")
+            .clicked()
+        {
             session.input_capture = Some(CaptureTarget {
                 edit: false,
                 kind: if positive {
@@ -663,7 +673,11 @@ fn edit_chips_side(
 
 /// Создать assets/input/default.geim из встроенного дефолта и назначить
 /// его в project.gproj (write-through, как правки окна «Проект»).
-fn create_and_assign_default(world: &mut World, session: &mut EditorSession, input: &mut InputBindings) {
+fn create_and_assign_default(
+    world: &mut World,
+    session: &mut EditorSession,
+    input: &mut InputBindings,
+) {
     let rel = "input/default.geim";
     let dir = format!("{}/input", crate::content_browser::ROOT);
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -797,7 +811,12 @@ mod tests {
         input.assign_if_changed(Some("input/test.geim"));
         input.sync();
         let texts = run_container(&ctx, &mut world, &mut session, &mut input, true);
-        for needle in ["Сохранить карту", "Отмена", "новое действие", "переименование"] {
+        for needle in [
+            "Сохранить карту",
+            "Отмена",
+            "новое действие",
+            "переименование",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "правка карты: «{needle}» пропал из кадра: {texts:?}"

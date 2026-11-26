@@ -98,7 +98,7 @@ impl World {
         // Авто-переходы машины (Этап B): «запись доиграла» — (инстанс,
         // запись, клип, next). Детект в цикле (свежие времена контроллера),
         // применение после — play_machine_anim берёт &mut self.
-        let mut machine_pending: Vec<(usize, String, usize, Option<String>)> = Vec::new();
+        let mut machine_pending: Vec<super::MachineEnded> = Vec::new();
         for animator in &mut self.animators {
             // Цели поз-модификаторов (32a): мир → пространство скелета,
             // цели-сущности — по позиции на этот кадр.
@@ -312,20 +312,17 @@ impl World {
                     let suppressed = animator
                         .controller
                         .root_motion_source_name(&skin.clips, &skin.blend_spaces)
-                        .and_then(|src| {
+                        .map(|src| {
                             let name = match &src {
                                 graphon_render::anim::RootMotionSource::Clip(n)
                                 | graphon_render::anim::RootMotionSource::Space(n) => n,
                             };
-                            animator.machine.as_ref().and_then(|pb| {
-                                self.machines.get(&pb.asset).and_then(|asset| {
-                                    asset
-                                        .entries
-                                        .iter()
-                                        .find(|e| e.clip == *name)
-                                        .map(|e| !e.root_motion)
-                                })
-                            })
+                            super::machine_root_motion_suppressed(
+                                &self.machines,
+                                &self.meshes,
+                                animator,
+                                name,
+                            )
                         })
                         .unwrap_or(false);
                     if !suppressed {
@@ -346,16 +343,14 @@ impl World {
                 // кадра + заявка на авто-переход по полю next (применение
                 // после цикла). Свободная функция с раздобленными полями:
                 // здесь `&self` целиком занят `&mut self.animators`.
-                for (inst, entry_name, clip, next) in
-                    super::machine_ended_clips(&self.machines, &self.meshes, animator)
-                {
-                    if let Some(entity) = self.instances.get(inst).map(|o| o.id) {
+                for ended in super::machine_ended_clips(&self.machines, &self.meshes, animator) {
+                    if let Some(entity) = self.instances.get(ended.instance).map(|o| o.id) {
                         self.play_events.push(GameEvent::MachineFinished {
                             entity,
-                            entry: entry_name.clone(),
+                            entry: ended.entry.clone(),
                         });
                     }
-                    machine_pending.push((inst, entry_name, clip, next));
+                    machine_pending.push(ended);
                 }
                 // Машина (.geam), Этап E: маркеры записей — пересечение
                 // времени границей кадра (у лупа — каждый круг). Книжка
@@ -425,20 +420,31 @@ impl World {
         // условие есть явный приоритет; аниматор, перешедший по условию,
         // авто-переход в этом кадре пропускает.
         let mut condition_moved: Vec<usize> = Vec::new();
-        for (inst, to) in super::machine_transition_requests(&self.machines, &self.animators) {
-            if let Some(entity) = self.instances.get(inst).map(|o| o.id) {
-                self.play_machine_anim(entity, &to);
-                condition_moved.push(inst);
+        for request in super::machine_transition_requests(
+            &self.machines,
+            &self.meshes,
+            &mut self.animators,
+            dt,
+            &self.sync_groups,
+        ) {
+            if let Some(entity) = self.instances.get(request.instance).map(|o| o.id) {
+                self.play_machine_node(
+                    entity,
+                    request.path.get(1..).unwrap_or(&[]),
+                    &request.to,
+                    Some(request.transition),
+                );
+                condition_moved.push(request.instance);
             }
         }
         // Этап B: авто-переходы машины — отметка «конец обработан» в книжке
         // playback + вход в запись next (вход по её fade_in, выход текущей
         // по её fade_out — семантика play_machine_anim).
-        for (inst, _entry, clip, next) in machine_pending {
-            if condition_moved.contains(&inst) {
+        for ended in machine_pending {
+            if condition_moved.contains(&ended.instance) {
                 continue;
             }
-            self.machine_apply_auto_next(inst, clip, &next);
+            self.machine_apply_auto_next(&ended);
         }
         for ev in &self.anim_events {
             self.anim_event_log.push_front((self.time_s, ev.clone()));
@@ -3404,7 +3410,9 @@ pub(crate) fn skin_clip_resolved(
 /// Анимационный источник записи машины (.geam, Этап D): клип или бленд-
 /// спейс скина. Спейс-записи loop-only (решение Этапа D: auto-next по
 /// спейсам не делаем).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) enum AnimSource {
     Clip(usize),
     Space(usize),

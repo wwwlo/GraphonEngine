@@ -747,6 +747,7 @@ impl FrameResources {
             cluster_buffer,
             gi_proxy_buffer,
             skin_palette_buffer,
+            prev_skin_palette_buffer,
             sg_surface_params_buffer,
             sg_material_params_buffer,
             instances_buffer,
@@ -1143,6 +1144,7 @@ impl FrameResources {
             probe_sh_buffer,
             probe_sh_capacity: PROBE_SH_INITIAL,
             skin_palette_buffer,
+            prev_skin_palette_buffer,
             skin_palette_capacity: SKIN_PALETTE_INITIAL,
             sg_surface_params_buffer,
             sg_surface_params_blocks: 1,
@@ -2311,6 +2313,12 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let prev_skin_palette_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("previous skin palette"),
+            size: SKIN_PALETTE_INITIAL * 64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Кастомные параметры поверхностей (42a): минимальный блок 16 Б —
         // лейаут проекта неизвестен до кадра; растёт через
         // ensure_surface_params_capacity (смена layout тоже).
@@ -2759,6 +2767,7 @@ impl FrameResources {
             &instances_buffer,
             &cull_buffer,
             &skin_palette_buffer,
+            &prev_skin_palette_buffer,
         );
         // SG-вариант (SG8): тот же набор + страница параметров (b3) +
         // теневой атлас (SG12, b6/b7). Создаётся ПОСЛЕ атласа — см. ниже,
@@ -2923,6 +2932,7 @@ impl FrameResources {
             cluster_buffer,
             gi_proxy_buffer,
             skin_palette_buffer,
+            prev_skin_palette_buffer,
             sg_surface_params_buffer,
             sg_material_params_buffer,
             instances_buffer,

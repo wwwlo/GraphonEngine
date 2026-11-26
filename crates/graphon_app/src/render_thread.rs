@@ -452,7 +452,13 @@ fn cores_str(mask: u64) -> String {
         }
     }
     runs.iter()
-        .map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
+        .map(|(a, b)| {
+            if a == b {
+                a.to_string()
+            } else {
+                format!("{a}-{b}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -573,7 +579,13 @@ fn run(
     // один раз на запуск (эффект — со следующего запуска процесса).
     #[cfg(windows)]
     crate::nvapi_perf::prefer_maximum_performance();
-    let mut gfx = Gfx::new(instance, surface, initial.0, initial.1, OutputDepth::default());
+    let mut gfx = Gfx::new(
+        instance,
+        surface,
+        initial.0,
+        initial.1,
+        OutputDepth::default(),
+    );
     // HDR-цепочка сцены (light buffer/TAA/пост/bloom): формат выбрал адаптер
     // (R11G11B10 при поддержке blend, иначе RGBA16F). Фиксируем до первого
     // Renderer::new — таргеты и пайплайны читают его при создании.
@@ -695,7 +707,9 @@ fn run(
             let prev_format = gfx.surface_format();
             let format = gfx.set_output_depth(output_depth);
             if output_depth == OutputDepth::TenBit && format != wgpu::TextureFormat::Rgb10a2Unorm {
-                log::warn!("вывод «10 бит»: Rgb10a2Unorm не поддержан поверхностью, фолбэк на {format:?}");
+                log::warn!(
+                    "вывод «10 бит»: Rgb10a2Unorm не поддержан поверхностью, фолбэк на {format:?}"
+                );
             }
             if format != prev_format {
                 log::info!("формат свопчейна: {prev_format:?} → {format:?} — пересоздание рендера");
@@ -793,13 +807,9 @@ fn run(
         // Бейк канваса дизайнера ДО кодирования кадра: его submission
         // уходит раньше overlay-пасса egui, который эту текстуру сэмплит.
         if let Some(req) = ui_designer_request {
-            if let Some((view, recreated)) = ui_designer.bake(
-                &gfx.device,
-                &gfx.queue,
-                &req.frame,
-                req.size,
-                req.view,
-            ) {
+            if let Some((view, recreated)) =
+                ui_designer.bake(&gfx.device, &gfx.queue, &req.frame, req.size, req.view)
+            {
                 let id = match ui_designer_tex {
                     None => {
                         let id = egui_renderer.register_native_texture(
@@ -897,7 +907,14 @@ fn run(
         // флагом frame.output.y — фототесты получают чистый кадр без панелей.
         if let Some(path) = photo {
             let encoding = SwapEncoding::of(gfx.surface_format());
-            capture_png(&gfx.device, &gfx.queue, &frame.texture, size, encoding, &path);
+            capture_png(
+                &gfx.device,
+                &gfx.queue,
+                &frame.texture,
+                size,
+                encoding,
+                &path,
+            );
         }
         // Окно могло свернуться, пока кадр кодировался: present на
         // иконном окне блокируется DXGI-окклюзией и восстановлением
@@ -1307,7 +1324,11 @@ mod tests {
         let src = v.to_le_bytes();
         let mut dst = [0u8; 4];
         unpack_rgb10a2_row(&src, &mut dst);
-        assert_eq!(dst, [0xFF, 0x55, 0x00, 0xFF], "0x3FF→0xFF, 0x155→0x55 (старшие 8 бит)");
+        assert_eq!(
+            dst,
+            [0xFF, 0x55, 0x00, 0xFF],
+            "0x3FF→0xFF, 0x155→0x55 (старшие 8 бит)"
+        );
 
         // Все нули → чёрный непрозрачный; альфа в битах 30..31 не лезет в RGB.
         let src = [0u8; 4];

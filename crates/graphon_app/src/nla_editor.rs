@@ -7,11 +7,11 @@
 //! «Сохранить» пишет файл и перечитывает ассет в мир (uid прежний).
 
 use graphon_render::nla::{
-    EnvelopePreset, NlaAsset, NlaChannel, NlaEvalContext, NlaIkTarget, NlaKind, NlaLane, NlaMode,
-    NlaStrip, strip_scalar_content,
+    strip_scalar_content, EnvelopePreset, NlaAsset, NlaChannel, NlaEvalContext, NlaIkTarget,
+    NlaKind, NlaLane, NlaMode, NlaStrip,
 };
 
-use crate::editor::inspector::{PickChange, asset_pick_ui};
+use crate::editor::inspector::{asset_pick_ui, PickChange};
 use crate::editor::windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec};
 use crate::editor::{EditorSession, WIN_NLA};
 use crate::world::World;
@@ -198,9 +198,7 @@ fn body(
     // Выбор мог указывать на удалённое — гасим.
     match st.sel {
         NlaSel::Lane(li) if li >= asset.lanes.len() => st.sel = NlaSel::None,
-        NlaSel::Strip(li, si)
-            if li >= asset.lanes.len() || si >= asset.lanes[li].strips.len() =>
-        {
+        NlaSel::Strip(li, si) if li >= asset.lanes.len() || si >= asset.lanes[li].strips.len() => {
             st.sel = NlaSel::None;
         }
         _ => {}
@@ -307,9 +305,8 @@ fn toolbar(ui: &mut egui::Ui, world: &World, asset: &mut NlaAsset, st: &mut NlaE
             // Три способа: ввести имя, выбрать скин мира, выбрать .gskel-ассет
             // (имя и кости берутся из файла — сразу строятся дорожки).
             ui.label("скелет:");
-            let skel_resp = ui.add(
-                egui::TextEdit::singleline(&mut asset.skeleton).desired_width(70.0),
-            );
+            let skel_resp =
+                ui.add(egui::TextEdit::singleline(&mut asset.skeleton).desired_width(70.0));
             let mut lanes_trigger = skel_resp.changed() && !asset.skeleton.trim().is_empty();
             let world_skels: Vec<String> = {
                 let mut v: Vec<String> = world
@@ -402,8 +399,14 @@ fn toolbar(ui: &mut egui::Ui, world: &World, asset: &mut NlaAsset, st: &mut NlaE
                             noise: Default::default(),
                             envelope: Default::default(),
                             keys: vec![
-                                graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Scalar(0.0)),
-                                graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Scalar(10.0)),
+                                graphon_render::nla::NlaKey(
+                                    0.0,
+                                    graphon_render::nla::NlaKeyValue::Scalar(0.0),
+                                ),
+                                graphon_render::nla::NlaKey(
+                                    1.0,
+                                    graphon_render::nla::NlaKeyValue::Scalar(10.0),
+                                ),
                             ],
                             target: Default::default(),
                             pole: None,
@@ -423,7 +426,10 @@ fn toolbar(ui: &mut egui::Ui, world: &World, asset: &mut NlaAsset, st: &mut NlaE
 enum Row {
     Lane(usize),
     /// Σ-строка: кость и индексы дорожек группы (подряд, одна кость).
-    Sigma { bone: String, lanes: Vec<usize> },
+    Sigma {
+        bone: String,
+        lanes: Vec<usize>,
+    },
 }
 
 /// Представление рядов: дорожки идут как в lanes; после группы подряд
@@ -515,7 +521,9 @@ fn prefill_aim_chain(world: &World, asset: &NlaAsset, bone: &str) -> Vec<String>
     };
     let mut idx = vec![cur];
     while idx.len() < graphon_render::nla::AIM_CHAIN_MAX {
-        let Some(&p) = skel.parents.get(cur) else { break };
+        let Some(&p) = skel.parents.get(cur) else {
+            break;
+        };
         if p < 0 {
             break;
         }
@@ -531,7 +539,10 @@ fn prefill_aim_chain(world: &World, asset: &NlaAsset, bone: &str) -> Vec<String>
 fn world_skin_mesh<'a>(
     world: &'a World,
     skeleton: &str,
-) -> Option<(graphon_render::mesh::MeshId, &'a graphon_render::mesh::SkinAsset)> {
+) -> Option<(
+    graphon_render::mesh::MeshId,
+    &'a graphon_render::mesh::SkinAsset,
+)> {
     let want = skeleton.trim();
     if want.is_empty() {
         return None;
@@ -574,9 +585,13 @@ fn resolve_skel(
     }
     if let Some(rel) = asset_rel {
         let path = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
-        let (skel, clips, _, _, _, _) = graphon_render::gem::read_skeleton_full(&path)
-            .map_err(|e| format!("{rel}: {e}"))?;
-        return Ok(ResolvedSkel { skeleton: skel, clips, out_dir: None });
+        let (skel, clips, _, _, _, _) =
+            graphon_render::gem::read_skeleton_full(&path).map_err(|e| format!("{rel}: {e}"))?;
+        return Ok(ResolvedSkel {
+            skeleton: skel,
+            clips,
+            out_dir: None,
+        });
     }
     Err(format!(
         "скелет «{}» не найден: заспавньте персонажа в сцену или выберите .gskel",
@@ -626,11 +641,13 @@ fn bake_gean(
     let ik_resolver = |_: &str, t: &NlaIkTarget| -> Option<glam::Vec3> {
         match t {
             NlaIkTarget::World { point } => Some(glam::Vec3::from(*point)),
-            NlaIkTarget::Entity { node, offset } => world
-                .instances
-                .iter()
-                .find(|x| x.name == *node)
-                .map(|g| g.instance.transform.transform_point3(glam::Vec3::from(*offset))),
+            NlaIkTarget::Entity { node, offset } => {
+                world.instances.iter().find(|x| x.name == *node).map(|g| {
+                    g.instance
+                        .transform
+                        .transform_point3(glam::Vec3::from(*offset))
+                })
+            }
             // keys — внутри оценки; пин/скрипт в бейке не оверрайдятся.
             _ => None,
         }
@@ -701,9 +718,7 @@ fn timeline(ui: &mut egui::Ui, world: &mut World, asset: &mut NlaAsset, st: &mut
                     for row in &rows {
                         match row {
                             Row::Lane(li) => lane_header(ui, asset, *li, st),
-                            Row::Sigma { bone, lanes } => {
-                                sigma_header(ui, asset, bone, lanes)
-                            }
+                            Row::Sigma { bone, lanes } => sigma_header(ui, asset, bone, lanes),
                         }
                     }
                 });
@@ -731,10 +746,7 @@ fn lane_header(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaE
         (lane.name.clone(), lane.bone.clone(), lane.solo, lane.mute)
     };
     let selected = st.sel == NlaSel::Lane(li);
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(HEADER_W, LANE_H),
-        egui::Sense::click(),
-    );
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(HEADER_W, LANE_H), egui::Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(
         rect,
@@ -767,8 +779,7 @@ fn lane_header(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaE
         egui::FontId::proportional(11.0),
         ui.visuals().weak_text_color(),
     );
-    let chip_rect =
-        egui::Rect::from_min_size(cursor, chip.size() + egui::vec2(10.0, 4.0));
+    let chip_rect = egui::Rect::from_min_size(cursor, chip.size() + egui::vec2(10.0, 4.0));
     painter.rect_stroke(
         chip_rect,
         3.0,
@@ -785,28 +796,45 @@ fn lane_header(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaE
     let mut solo = solo0;
     let mut mute = mute0;
     let btn_y = rect.center().y - 9.0;
-    let solo_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.max.x - 48.0, btn_y),
-        egui::vec2(18.0, 18.0),
+    let solo_rect =
+        egui::Rect::from_min_size(egui::pos2(rect.max.x - 48.0, btn_y), egui::vec2(18.0, 18.0));
+    let mute_rect =
+        egui::Rect::from_min_size(egui::pos2(rect.max.x - 26.0, btn_y), egui::vec2(18.0, 18.0));
+    let solo_resp = ui.interact(
+        solo_rect,
+        ui.id().with(("nla_solo", li)),
+        egui::Sense::click(),
     );
-    let mute_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.max.x - 26.0, btn_y),
-        egui::vec2(18.0, 18.0),
+    let mute_resp = ui.interact(
+        mute_rect,
+        ui.id().with(("nla_mute", li)),
+        egui::Sense::click(),
     );
-    let solo_resp = ui.interact(solo_rect, ui.id().with(("nla_solo", li)), egui::Sense::click());
-    let mute_resp = ui.interact(mute_rect, ui.id().with(("nla_mute", li)), egui::Sense::click());
-    let paint_btn = |p: &egui::Painter, r: egui::Rect, text: &str, on: bool, dim: bool, col: egui::Color32| {
-        p.rect_filled(r, 4.0, if on { col } else { ui.visuals().extreme_bg_color });
-        if dim {
-            p.rect_filled(r, 4.0, egui::Color32::from_black_alpha(120));
-        }
-        let g = p.layout_no_wrap(
-            text.to_string(),
-            egui::FontId::proportional(11.0),
-            if on { egui::Color32::WHITE } else { ui.visuals().weak_text_color() },
-        );
-        p.galley(r.center() - g.size() / 2.0, g, egui::Color32::TRANSPARENT);
-    };
+    let paint_btn =
+        |p: &egui::Painter, r: egui::Rect, text: &str, on: bool, dim: bool, col: egui::Color32| {
+            p.rect_filled(
+                r,
+                4.0,
+                if on {
+                    col
+                } else {
+                    ui.visuals().extreme_bg_color
+                },
+            );
+            if dim {
+                p.rect_filled(r, 4.0, egui::Color32::from_black_alpha(120));
+            }
+            let g = p.layout_no_wrap(
+                text.to_string(),
+                egui::FontId::proportional(11.0),
+                if on {
+                    egui::Color32::WHITE
+                } else {
+                    ui.visuals().weak_text_color()
+                },
+            );
+            p.galley(r.center() - g.size() / 2.0, g, egui::Color32::TRANSPARENT);
+        };
     paint_btn(
         ui.painter(),
         solo_rect,
@@ -845,10 +873,7 @@ fn lane_header(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaE
 
 /// Заголовок Σ-строки: «Σ кость · combined · N клипов».
 fn sigma_header(ui: &mut egui::Ui, asset: &NlaAsset, bone: &str, lanes: &[usize]) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(HEADER_W, LANE_H),
-        egui::Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(HEADER_W, LANE_H), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, crate::theme::ACCENT_FILL.gamma_multiply(0.5));
     let clips: usize = lanes.iter().map(|li| asset.lanes[*li].strips.len()).sum();
@@ -866,10 +891,8 @@ fn sigma_header(ui: &mut egui::Ui, asset: &NlaAsset, bone: &str, lanes: &[usize]
 
 /// Линейка кадров со скраббингом плейхеда.
 fn ruler(ui: &mut egui::Ui, asset: &NlaAsset, st: &mut NlaEditorState, w: f32) {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(w, RULER_H),
-        egui::Sense::click_and_drag(),
-    );
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(w, RULER_H), egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
     let len = asset.length_frames.max(1) as f32;
@@ -887,7 +910,11 @@ fn ruler(ui: &mut egui::Ui, asset: &NlaAsset, st: &mut NlaEditorState, w: f32) {
                 egui::FontId::proportional(10.0),
                 ui.visuals().weak_text_color(),
             );
-            painter.galley(egui::pos2(x + 2.0, rect.min.y + 2.0), g, egui::Color32::TRANSPARENT);
+            painter.galley(
+                egui::pos2(x + 2.0, rect.min.y + 2.0),
+                g,
+                egui::Color32::TRANSPARENT,
+            );
         }
         f += step;
     }
@@ -924,7 +951,9 @@ fn lane_row(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaEdit
             [egui::pos2(fx(from), y), egui::pos2(fx(to), y)],
             egui::Stroke::new(
                 1.0,
-                ui.visuals().weak_text_color().gamma_multiply(if dimmed || muted { 0.2 } else { 0.6 }),
+                ui.visuals()
+                    .weak_text_color()
+                    .gamma_multiply(if dimmed || muted { 0.2 } else { 0.6 }),
             ),
         );
     };
@@ -1005,7 +1034,10 @@ fn lane_row(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaEdit
                 ui.visuals().text_color(),
             );
             painter.galley(
-                egui::pos2(strip_rect.min.x + 8.0, strip_rect.center().y - g.size().y / 2.0),
+                egui::pos2(
+                    strip_rect.min.x + 8.0,
+                    strip_rect.center().y - g.size().y / 2.0,
+                ),
                 g,
                 egui::Color32::TRANSPARENT,
             );
@@ -1028,14 +1060,13 @@ fn lane_row(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaEdit
                     (weight * 100.0).round() as u32,
                 )
             };
-            let gt = painter.layout_no_wrap(
-                tail,
-                egui::FontId::proportional(10.0),
-                col,
-            );
+            let gt = painter.layout_no_wrap(tail, egui::FontId::proportional(10.0), col);
             if strip_rect.width() > 56.0 + gt.size().x + 14.0 {
                 painter.galley(
-                    egui::pos2(strip_rect.max.x - gt.size().x - 6.0, strip_rect.center().y - gt.size().y / 2.0),
+                    egui::pos2(
+                        strip_rect.max.x - gt.size().x - 6.0,
+                        strip_rect.center().y - gt.size().y / 2.0,
+                    ),
                     gt,
                     egui::Color32::TRANSPARENT,
                 );
@@ -1143,8 +1174,16 @@ fn sigma_row(
                 })
                 .collect()
         };
-        p_line(&painter, to_pts(&rot_pts), egui::Color32::from_rgb(0x6e, 0xa3, 0xff));
-        p_line(&painter, to_pts(&loc_pts), egui::Color32::from_rgb(0x43, 0xc1, 0x78));
+        p_line(
+            &painter,
+            to_pts(&rot_pts),
+            egui::Color32::from_rgb(0x6e, 0xa3, 0xff),
+        );
+        p_line(
+            &painter,
+            to_pts(&loc_pts),
+            egui::Color32::from_rgb(0x43, 0xc1, 0x78),
+        );
         label = format!("Σ {bone} · rot° / loc · кадр {}", st.frame as u32);
     } else {
         label = format!("Σ {bone} · нет скина «{}» в мире", asset.skeleton);
@@ -1163,7 +1202,10 @@ fn sigma_row(
 
 fn p_line(p: &egui::Painter, pts: Vec<egui::Pos2>, col: egui::Color32) {
     if pts.len() >= 2 {
-        p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, col.gamma_multiply(0.9))));
+        p.add(egui::Shape::line(
+            pts,
+            egui::Stroke::new(1.5, col.gamma_multiply(0.9)),
+        ));
     }
 }
 
@@ -1193,7 +1235,11 @@ fn lane_inspector(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize) {
         ui.label("Кость:");
         ui.add(egui::TextEdit::singleline(&mut bone).desired_width(110.0));
         ui.label(format!("{clips} стрипов"));
-        if ui.button("＋ Стрип").on_hover_text("Добавить стрип в конец дорожки").clicked() {
+        if ui
+            .button("＋ Стрип")
+            .on_hover_text("Добавить стрип в конец дорожки")
+            .clicked()
+        {
             add_strip = true;
         }
         if ui
@@ -1576,9 +1622,7 @@ fn strip_inspector(
     let sel_strip = &mut asset.lanes[li].strips[si];
     if sel_strip.kind == NlaKind::Keys {
         keys_editor(ui, sel_strip, st, false);
-    } else if matches!(sel_strip.kind, NlaKind::Ik | NlaKind::Aim)
-        && sel_strip.target.is_keys()
-    {
+    } else if matches!(sel_strip.kind, NlaKind::Ik | NlaKind::Aim) && sel_strip.target.is_keys() {
         keys_editor(ui, sel_strip, st, true);
     } else {
         preview_canvas(ui, sel_strip);
@@ -1632,7 +1676,11 @@ fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState,
     if !is_rot {
         // Ось компонента для loc (для ИК — ось цели).
         ui.horizontal(|ui| {
-            ui.label(if force_vec3 { "Ось цели:" } else { "Ось ключа:" });
+            ui.label(if force_vec3 {
+                "Ось цели:"
+            } else {
+                "Ось ключа:"
+            });
             for (i, name) in ["x", "y", "z"].iter().enumerate() {
                 if ui.selectable_label(st.key_axis == i, *name).clicked() {
                     st.key_axis = i;
@@ -1640,7 +1688,8 @@ fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState,
             }
         });
     }
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(260.0, 84.0), egui::Sense::click_and_drag());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(260.0, 84.0), egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
     let mid = rect.center().y;
@@ -1660,8 +1709,7 @@ fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState,
             st.key_drag = key_hit(strip, st.key_axis, rect, range, pos);
             if st.key_drag.is_none() {
                 let t = ((pos.x - rect.min.x) / rect.width()).clamp(0.0, 1.0);
-                let v = ((mid - pos.y) / (rect.height() / 2.0 - 5.0) * range)
-                    .clamp(-range, range);
+                let v = ((mid - pos.y) / (rect.height() / 2.0 - 5.0) * range).clamp(-range, range);
                 strip.keys.push(graphon_render::nla::NlaKey(
                     t,
                     if is_rot {
@@ -1680,8 +1728,7 @@ fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState,
         if let (Some(idx), Some(pos)) = (st.key_drag, resp.interact_pointer_pos()) {
             if let Some(k) = strip.keys.get_mut(idx) {
                 k.0 = ((pos.x - rect.min.x) / rect.width()).clamp(0.0, 1.0);
-                let v = ((mid - pos.y) / (rect.height() / 2.0 - 5.0) * range)
-                    .clamp(-range, range);
+                let v = ((mid - pos.y) / (rect.height() / 2.0 - 5.0) * range).clamp(-range, range);
                 k.1 = if is_rot {
                     graphon_render::nla::NlaKeyValue::Scalar(v)
                 } else {
@@ -1719,7 +1766,10 @@ fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState,
             }
         }
         if pts.len() >= 2 {
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.5, mode_color(strip.mode))));
+            painter.add(egui::Shape::line(
+                pts,
+                egui::Stroke::new(1.5, mode_color(strip.mode)),
+            ));
         }
     }
     // Точки ключей.
@@ -1734,10 +1784,7 @@ fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState,
 
 /// Мини-канвас превью вклада стрипа (огибающая × контент × вес).
 fn preview_canvas(ui: &mut egui::Ui, strip: &NlaStrip) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(220.0, 64.0),
-        egui::Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 64.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
     let mid = rect.center().y;
@@ -1792,8 +1839,14 @@ mod tests {
                     noise: Default::default(),
                     envelope: Default::default(),
                     keys: vec![
-                        graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Vec3([0.0; 3])),
-                        graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Vec3([1.0, 0.0, 0.0])),
+                        graphon_render::nla::NlaKey(
+                            0.0,
+                            graphon_render::nla::NlaKeyValue::Vec3([0.0; 3]),
+                        ),
+                        graphon_render::nla::NlaKey(
+                            1.0,
+                            graphon_render::nla::NlaKeyValue::Vec3([1.0, 0.0, 0.0]),
+                        ),
                     ],
                     target: Default::default(),
                     pole: None,
@@ -1879,7 +1932,16 @@ mod tests {
         });
         full.textures_delta.clear();
         let texts = texts_of(full);
-        for needle in ["Удалить стрип", "Вес", "Кадры", "Сохранить", "Дорожка", "Σ", "💾 .gean", "＋ по костям"] {
+        for needle in [
+            "Удалить стрип",
+            "Вес",
+            "Кадры",
+            "Сохранить",
+            "Дорожка",
+            "Σ",
+            "💾 .gean",
+            "＋ по костям",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "контент «{needle}» пропал из кадра: {texts:?}"
@@ -1911,7 +1973,8 @@ mod tests {
         };
         let _ = run(&mut session, &mut world);
         let texts = run(&mut session, &mut world);
-        for needle in ["Удалить стрип", "Вес", "Сохранить", "Дорожка", "💾 .gean"] {
+        for needle in ["Удалить стрип", "Вес", "Сохранить", "Дорожка", "💾 .gean"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "контент «{needle}» пропал из кадра: {texts:?}"
@@ -1940,8 +2003,14 @@ mod tests {
         };
         ensure_lanes_for_skeleton(&mut asset, &skeleton);
         assert_eq!(asset.lanes.len(), 3, "ручная дорожка «рука» не дублируется");
-        assert_eq!(asset.lanes[0].name, "ручная", "имеющаяся дорожка не тронута");
-        assert!(asset.lanes.iter().any(|l| l.bone == "кисть" && l.strips.is_empty()));
+        assert_eq!(
+            asset.lanes[0].name, "ручная",
+            "имеющаяся дорожка не тронута"
+        );
+        assert!(asset
+            .lanes
+            .iter()
+            .any(|l| l.bone == "кисть" && l.strips.is_empty()));
         // Повтор — idempotent.
         ensure_lanes_for_skeleton(&mut asset, &skeleton);
         assert_eq!(asset.lanes.len(), 3);
@@ -1954,8 +2023,14 @@ mod tests {
         s.kind = NlaKind::Ik;
         s.target = NlaIkTarget::Keys;
         s.keys = vec![
-            graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Vec3([0.0, 1.0, 0.0])),
-            graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Vec3([1.0, 1.0, 0.0])),
+            graphon_render::nla::NlaKey(
+                0.0,
+                graphon_render::nla::NlaKeyValue::Vec3([0.0, 1.0, 0.0]),
+            ),
+            graphon_render::nla::NlaKey(
+                1.0,
+                graphon_render::nla::NlaKeyValue::Vec3([1.0, 1.0, 0.0]),
+            ),
         ];
         (session, world)
     }
@@ -2006,7 +2081,14 @@ mod tests {
         s.target = NlaIkTarget::Keys;
         s.aim_chain = Some(vec!["root".into(), "head".into()]);
         let texts = run(&mut session, &mut world);
-        for needle in ["Цепь:", "Ось:", "root", "head", "Ось цели:", "Удалить стрип"] {
+        for needle in [
+            "Цепь:",
+            "Ось:",
+            "root",
+            "head",
+            "Ось цели:",
+            "Удалить стрип",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "прицел-контент «{needle}» пропал из кадра: {texts:?}"
@@ -2060,7 +2142,14 @@ mod tests {
         s.aim_chain = Some(vec!["root".into(), "head".into()]);
         let _ = run(&mut session, &mut world);
         let texts = run(&mut session, &mut world);
-        for needle in ["Цепь:", "Ось:", "root", "head", "Ось цели:", "Удалить стрип"] {
+        for needle in [
+            "Цепь:",
+            "Ось:",
+            "root",
+            "head",
+            "Ось цели:",
+            "Удалить стрип",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "прицел-контент «{needle}» пропал из кадра: {texts:?}"

@@ -60,7 +60,9 @@ pub fn build_polymesh(loops: &[ContourLoop]) -> Polymesh {
                 let (minx, minz) = h
                     .pts
                     .iter()
-                    .fold((i32::MAX, i32::MAX), |(ax, az), &(x, z)| (ax.min(x), az.min(z)));
+                    .fold((i32::MAX, i32::MAX), |(ax, az), &(x, z)| {
+                        (ax.min(x), az.min(z))
+                    });
                 (minx, minz)
             });
             let mut my_holes: Vec<&ContourLoop> = Vec::new();
@@ -122,8 +124,9 @@ fn weave(outer: &[(i32, i32)], holes: &[&ContourLoop]) -> Vec<(i32, i32)> {
     let mut positions: Vec<(i32, i32)> = Vec::new();
     let push = |positions: &mut Vec<(i32, i32)>, p: (i32, i32)| positions.push(p);
     // Все кольца — для проверок пересечений.
-    let all_rings: Vec<Vec<(i32, i32)>> =
-        std::iter::once(outer.to_vec()).chain(holes.iter().map(|h| h.pts.clone())).collect();
+    let all_rings: Vec<Vec<(i32, i32)>> = std::iter::once(outer.to_vec())
+        .chain(holes.iter().map(|h| h.pts.clone()))
+        .collect();
     // Мост для каждой дырки: (oi, hj, hi, h_eq_o).
     let mut chosen: Vec<(usize, usize, usize, bool)> = Vec::new();
     let mut taken: Vec<((i32, i32), (i32, i32))> = Vec::new();
@@ -166,7 +169,10 @@ fn weave(outer: &[(i32, i32)], holes: &[&ContourLoop]) -> Vec<(i32, i32)> {
                         continue 'cand;
                     }
                 }
-                if taken.iter().any(|&(c, d)| segments_cross(leg2.0, leg2.1, c, d)) {
+                if taken
+                    .iter()
+                    .any(|&(c, d)| segments_cross(leg2.0, leg2.1, c, d))
+                {
                     continue 'cand;
                 }
             }
@@ -196,7 +202,11 @@ fn weave(outer: &[(i32, i32)], holes: &[&ContourLoop]) -> Vec<(i32, i32)> {
         // представлена копиями — её не дублируем в обходе.
         push(&mut positions, outer[oi]);
         let rot: Vec<(i32, i32)> = if h_eq_o {
-            hole[(hj + 1)..].iter().chain(&hole[..hj]).copied().collect()
+            hole[(hj + 1)..]
+                .iter()
+                .chain(&hole[..hj])
+                .copied()
+                .collect()
         } else {
             hole[hj..].iter().chain(&hole[..hj]).copied().collect()
         };
@@ -478,9 +488,9 @@ pub(crate) fn build_islands(polys: &[Vec<u32>], adj: &[Vec<u32>]) -> (Vec<u32>, 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::contours::trace_contours;
     use super::super::regions::{build_regions, distance_field};
+    use super::*;
 
     fn mesh_of(walk: &[bool], w: usize, d: usize, min_area: u32, eps: f32) -> Polymesh {
         let floors: Vec<Option<f32>> = walk.iter().map(|&b| b.then_some(0.0)).collect();
@@ -526,7 +536,8 @@ mod tests {
             for &v in p {
                 let (x, z) = m.verts[v as usize];
                 // Строго внутри колонны (граница — ок: RDP-скосы).
-                let inside_hole = (7..10).contains(&(x as usize)) && (7..10).contains(&(z as usize));
+                let inside_hole =
+                    (7..10).contains(&(x as usize)) && (7..10).contains(&(z as usize));
                 assert!(!inside_hole, "вершина внутри дырки: {v}");
             }
         }

@@ -51,7 +51,14 @@ impl NoiseMask {
     /// Множитель масштаба для мировой точки: трипланар по доминантной оси
     /// нормали (XZ для пола/потолка, ZY для X-стен, XY для Z-стен),
     /// uv = позиция / tile; результат — лerp(min, max, luma).
-    pub fn factor(&self, world: glam::Vec3, normal: glam::Vec3, min: f32, max: f32, tile: f32) -> f32 {
+    pub fn factor(
+        &self,
+        world: glam::Vec3,
+        normal: glam::Vec3,
+        min: f32,
+        max: f32,
+        tile: f32,
+    ) -> f32 {
         let tile = tile.max(0.01);
         let (ax, ay, az) = (normal.x.abs(), normal.y.abs(), normal.z.abs());
         let (u, v) = if ay >= ax && ay >= az {
@@ -99,6 +106,9 @@ mod tests {
         assert_eq!(a, b, "мировой тайл не зависит от абсолютной позиции");
         assert!((0.5..=1.5).contains(&a));
         // Диапазон min==max — множитель константа.
-        assert_eq!(m.factor(glam::Vec3::ZERO, glam::Vec3::Y, 1.0, 1.0, 4.0), 1.0);
+        assert_eq!(
+            m.factor(glam::Vec3::ZERO, glam::Vec3::Y, 1.0, 1.0, 4.0),
+            1.0
+        );
     }
 }

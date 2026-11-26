@@ -71,7 +71,11 @@ pub fn distance_field(walk: &[bool], width: usize, depth: usize) -> Vec<u32> {
                 if !walk[ni] {
                     continue;
                 }
-                let nd = d + if dx == 0 || dz == 0 { CHAMFER_ORTHO } else { CHAMFER_DIAG };
+                let nd = d + if dx == 0 || dz == 0 {
+                    CHAMFER_ORTHO
+                } else {
+                    CHAMFER_DIAG
+                };
                 if nd < dist[ni] {
                     dist[ni] = nd;
                     push(nd, ni);
@@ -357,7 +361,10 @@ pub fn build_regions(
         let (x, z) = (c % width, c / width);
         for (dx, dz) in [(1i64, 0), (-1, 0), (0, 1), (0, -1)] {
             let (nx, nz) = (x as i64 + dx, z as i64 + dz);
-            if nx < 0 || nz < 0 || nx >= width as i64 || nz >= depth as i64
+            if nx < 0
+                || nz < 0
+                || nx >= width as i64
+                || nz >= depth as i64
                 || id[nz as usize * width + nx as usize] != id[c]
             {
                 border[c] = true;

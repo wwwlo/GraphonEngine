@@ -67,16 +67,32 @@ pub fn trace_contours(
             let (x, z) = (x as i32, z as i32);
             // Интерьер слева: N-сторона → восток, E → юг, S → запад, W → север.
             if exposed(0, -1) {
-                by_region[r as usize].push(Edge { from: (x, z), to: (x + 1, z), cell: c });
+                by_region[r as usize].push(Edge {
+                    from: (x, z),
+                    to: (x + 1, z),
+                    cell: c,
+                });
             }
             if exposed(1, 0) {
-                by_region[r as usize].push(Edge { from: (x + 1, z), to: (x + 1, z + 1), cell: c });
+                by_region[r as usize].push(Edge {
+                    from: (x + 1, z),
+                    to: (x + 1, z + 1),
+                    cell: c,
+                });
             }
             if exposed(0, 1) {
-                by_region[r as usize].push(Edge { from: (x + 1, z + 1), to: (x, z + 1), cell: c });
+                by_region[r as usize].push(Edge {
+                    from: (x + 1, z + 1),
+                    to: (x, z + 1),
+                    cell: c,
+                });
             }
             if exposed(-1, 0) {
-                by_region[r as usize].push(Edge { from: (x, z + 1), to: (x, z), cell: c });
+                by_region[r as usize].push(Edge {
+                    from: (x, z + 1),
+                    to: (x, z),
+                    cell: c,
+                });
             }
         }
     }
@@ -94,7 +110,12 @@ pub fn trace_contours(
             let pts = simplify_closed(&pts, &hard, simplify_eps);
             hard = hard_vertices(&pts, regions, walk, width, depth, r as u32);
             let hole = signed_area(&pts) < 0.0;
-            out.push(ContourLoop { pts, hard, hole, region: r as u32 });
+            out.push(ContourLoop {
+                pts,
+                hard,
+                hole,
+                region: r as u32,
+            });
         }
     }
     out
@@ -310,8 +331,8 @@ fn rdp_span(pts: &[(i32, i32)], a: usize, b: usize, eps: f32, out: &mut Vec<(i32
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::regions::{build_regions, distance_field};
+    use super::*;
 
     fn regions_of(walk: &[bool], w: usize, d: usize, min_area: u32) -> (Vec<u32>, Regions) {
         let floors: Vec<Option<f32>> = walk.iter().map(|&b| b.then_some(0.0)).collect();
@@ -408,7 +429,8 @@ mod tests {
         );
         for &(x, z) in &holes[0].pts {
             // Глубоко внутри колонны (граница — ок: RDP-скосы углов).
-            let strictly_inside = (7..10).contains(&(x as usize)) && (7..10).contains(&(z as usize));
+            let strictly_inside =
+                (7..10).contains(&(x as usize)) && (7..10).contains(&(z as usize));
             assert!(!strictly_inside, "вершина глубоко в дырке: {x},{z}");
         }
     }

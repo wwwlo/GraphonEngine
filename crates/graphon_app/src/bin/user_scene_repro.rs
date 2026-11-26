@@ -61,7 +61,14 @@ fn render_last(
     for i in 0..frames {
         world.time_s = i as f32 / 60.0;
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         if i + 1 == frames {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_buffer(

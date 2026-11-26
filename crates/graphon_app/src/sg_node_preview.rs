@@ -1448,7 +1448,15 @@ mod tests {
             },
         );
         assert!(preview_shown(&tex), "текстура развёрнута по умолчанию");
-        let sample = SgNode::new(4, [0.0; 2], SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() });
+        let sample = SgNode::new(
+            4,
+            [0.0; 2],
+            SgNodeKind::SampleTexture {
+                mip: Default::default(),
+                ty: Default::default(),
+                space: Default::default(),
+            },
+        );
         assert!(preview_shown(&sample), "сампл материала развёрнут");
         let uv = SgNode::new(2, [0.0; 2], SgNodeKind::Uv);
         assert!(!preview_shown(&uv), "мат-нода свёрнута по умолчанию");

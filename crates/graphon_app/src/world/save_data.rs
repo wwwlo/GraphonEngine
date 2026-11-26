@@ -212,11 +212,75 @@ pub struct NlaSave {
 pub struct MachineSave {
     pub asset: u64,
     pub current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
     pub params: std::collections::BTreeMap<String, crate::anim_machine::MachineParamValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_fired: Vec<usize>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub exit_seen: std::collections::BTreeMap<String, f32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub marker_seen: std::collections::BTreeMap<usize, f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<Box<MachineSave>>,
+}
+
+fn exit_seen_to_save(
+    source: &std::collections::BTreeMap<super::AnimSource, f32>,
+) -> std::collections::BTreeMap<String, f32> {
+    source
+        .iter()
+        .map(|(source, phase)| {
+            let key = match source {
+                super::AnimSource::Clip(i) => format!("clip:{i}"),
+                super::AnimSource::Space(i) => format!("space:{i}"),
+            };
+            (key, *phase)
+        })
+        .collect()
+}
+
+fn exit_seen_from_save(
+    source: &std::collections::BTreeMap<String, f32>,
+) -> std::collections::BTreeMap<super::AnimSource, f32> {
+    source
+        .iter()
+        .filter_map(|(key, phase)| {
+            let (kind, index) = key.split_once(':')?;
+            let index = index.parse().ok()?;
+            let source = match kind {
+                "clip" => super::AnimSource::Clip(index),
+                "space" => super::AnimSource::Space(index),
+                _ => return None,
+            };
+            Some((source, *phase))
+        })
+        .collect()
+}
+
+fn machine_to_save(m: &super::MachinePlayback) -> MachineSave {
+    MachineSave {
+        asset: m.asset,
+        current: m.current.clone(),
+        previous: m.previous.clone(),
+        params: m.params.clone(),
+        auto_fired: m.auto_fired.clone(),
+        exit_seen: exit_seen_to_save(&m.exit_seen),
+        marker_seen: m.marker_seen.clone(),
+        child: m.child.as_deref().map(machine_to_save).map(Box::new),
+    }
+}
+
+fn machine_from_save(m: &MachineSave) -> super::MachinePlayback {
+    let mut pb = super::MachinePlayback::new(m.asset);
+    pb.current = m.current.clone();
+    pb.previous = m.previous.clone();
+    pb.params = m.params.clone();
+    pb.auto_fired = m.auto_fired.clone();
+    pb.exit_seen = exit_seen_from_save(&m.exit_seen);
+    pb.marker_seen = m.marker_seen.clone();
+    pb.child = m.child.as_deref().map(machine_from_save).map(Box::new);
+    pb
 }
 
 /// Аниматор сущности: слои контроллера (индекс = индекс слоя) + NLA +
@@ -401,13 +465,7 @@ impl World {
                         })
                         .collect(),
                 });
-                let machine = a.machine.as_ref().map(|m| MachineSave {
-                    asset: m.asset,
-                    current: m.current.clone(),
-                    params: m.params.clone(),
-                    auto_fired: m.auto_fired.clone(),
-                    marker_seen: m.marker_seen.clone(),
-                });
+                let machine = a.machine.as_ref().map(machine_to_save);
                 if layers.iter().all(|l| l.is_empty()) && nla.is_none() && machine.is_none() {
                     return None;
                 }
@@ -693,6 +751,67 @@ impl World {
             .apply_states(&self.particles, &save.runtime.particles);
     }
 
+    /// Догрузить цепочку вложенных `.geam` по сохранённым current. После
+    /// replace_with_scene в мире есть корневая машина, но её дочерние ассеты
+    /// ещё не загружались; без этого восстановленный child был бы заморожен.
+    fn load_saved_machine_children(&mut self, saved: &MachineSave, actual_uid: u64) {
+        let Some(child_save) = saved.child.as_deref() else {
+            return;
+        };
+        let Some(parent) = self.machines.get(&actual_uid).cloned() else {
+            log::warn!("сейв: родительская машина {actual_uid} не загружена");
+            return;
+        };
+        let Some(entry) = saved.current.as_deref().and_then(|name| parent.entry(name)) else {
+            log::warn!("сейв: состояние машины {actual_uid} не найдено");
+            return;
+        };
+        let Some(reference) = &entry.submachine else {
+            log::warn!(
+                "сейв: состояние «{}» не содержит вложенную машину",
+                entry.name
+            );
+            return;
+        };
+        let loaded = self
+            .machine_uid_of(&reference.asset)
+            .filter(|uid| self.machines.contains_key(uid));
+        let uid = match loaded {
+            Some(uid) => uid,
+            None => match self.load_machine_asset(&reference.asset) {
+                Ok(uid) => uid,
+                Err(error) => {
+                    log::warn!("сейв: вложенная машина «{}»: {}", reference.asset, error);
+                    return;
+                }
+            },
+        };
+        if uid != child_save.asset {
+            log::warn!(
+                "сейв: вложенная машина «{}» сменила uid ({} → {})",
+                reference.asset,
+                child_save.asset,
+                uid
+            );
+        }
+        self.load_saved_machine_children(child_save, uid);
+    }
+
+    /// После загрузки выровнять сохранённые uid по фактическим путям. Это
+    /// нужно при переносе сейва без старых .meta, а не только при смене uid.
+    fn align_nested_machine_uids(&self, pb: &mut MachinePlayback, actual_uid: u64) {
+        pb.asset = actual_uid;
+        let actual = self
+            .machines
+            .get(&actual_uid)
+            .and_then(|asset| pb.current.as_deref().and_then(|name| asset.entry(name)))
+            .and_then(|entry| entry.submachine.as_ref())
+            .and_then(|reference| self.machine_uid_of(&reference.asset));
+        if let (Some(child), Some(uid)) = (pb.child.as_deref_mut(), actual) {
+            self.align_nested_machine_uids(child, uid);
+        }
+    }
+
     /// Аниматоры: стек клипов слоёв (play_full создаёт запись, время/скорость/
     /// вес поверх; фейды с 0-длительностью ставят вес сразу), NLA и машина —
     /// цельным плейбеком (bone_speeds/prev_pose — производные, пересчитаются
@@ -702,6 +821,18 @@ impl World {
             let Some(idx) = self.instances.iter().position(|o| o.id == a.entity) else {
                 continue;
             };
+            let restored_machine = a.machine.as_ref().map(|m| {
+                let actual_root = self
+                    .animators
+                    .iter()
+                    .find(|an| an.instance == idx)
+                    .and_then(|an| an.machine.as_ref())
+                    .map_or(m.asset, |pb| pb.asset);
+                self.load_saved_machine_children(m, actual_root);
+                let mut pb = machine_from_save(m);
+                self.align_nested_machine_uids(&mut pb, actual_root);
+                pb
+            });
             let Some(an) = self.animators.iter_mut().find(|an| an.instance == idx) else {
                 log::warn!(
                     "сейв «{}»: аниматор сущности {} не восстановлен — аниматора нет",
@@ -751,12 +882,7 @@ impl World {
                     .collect();
                 an.nla = Some(pb);
             }
-            if let Some(m) = &a.machine {
-                let mut pb = MachinePlayback::new(m.asset);
-                pb.current = m.current.clone();
-                pb.params = m.params.clone();
-                pb.auto_fired = m.auto_fired.clone();
-                pb.marker_seen = m.marker_seen.clone();
+            if let Some(pb) = restored_machine {
                 an.machine = Some(pb);
             }
         }
@@ -1347,5 +1473,115 @@ mod tests {
         w.stop_play();
         assert!(w.scene_fade.is_none(), "стоп гасит недошедший фейд");
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Этап H: рекурсивный playback вложенной машины сохраняет состояния,
+    /// параметры и книжки обоих уровней; transient live-подсветка не пишется.
+    #[test]
+    fn machine_save_round_trip_preserves_nested_playback() {
+        let mut root = super::MachinePlayback::new(10);
+        root.current = Some("container".into());
+        root.previous = Some("idle".into());
+        root.params.insert(
+            "go".into(),
+            crate::anim_machine::MachineParamValue::Bool(true),
+        );
+        root.exit_seen.insert(super::AnimSource::Clip(0), 0.25);
+        root.last_transition = Some(3);
+        let mut child = super::MachinePlayback::new(20);
+        child.current = Some("attack".into());
+        child.auto_fired.push(2);
+        child.marker_seen.insert(2, 0.75);
+        root.child = Some(Box::new(child));
+
+        let saved = super::machine_to_save(&root);
+        let text = serde_yaml_ng::to_string(&saved).unwrap();
+        assert!(!text.contains("last_transition"));
+        let decoded: super::MachineSave = serde_yaml_ng::from_str(&text).unwrap();
+        let restored = super::machine_from_save(&decoded);
+        assert_eq!(restored.current.as_deref(), Some("container"));
+        assert_eq!(
+            restored.exit_seen.get(&super::AnimSource::Clip(0)),
+            Some(&0.25)
+        );
+        let child = restored.child.as_deref().unwrap();
+        assert_eq!(child.asset, 20);
+        assert_eq!(child.current.as_deref(), Some("attack"));
+        assert_eq!(child.auto_fired, vec![2]);
+        assert_eq!(child.marker_seen.get(&2), Some(&0.75));
+        assert_eq!(restored.last_transition, None);
+    }
+
+    /// Этап H: Load догружает двухуровневую цепочку по фактическим uid,
+    /// начиная с root, назначенного сценой; старые uid из сейва не нужны.
+    #[test]
+    fn machine_save_loads_nested_asset_by_parent_reference() {
+        let dir = std::env::temp_dir().join(format!(
+            "graphon_machine_nested_save_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let child_path = dir.join("child.geam");
+        let grand_path = dir.join("grand.geam");
+        let mut grand = crate::anim_machine::MachineAsset::new_empty();
+        grand.entries.push(crate::anim_machine::MachineEntry {
+            name: "hit".into(),
+            clip: "hit".into(),
+            ..Default::default()
+        });
+        std::fs::write(&grand_path, grand.to_geam_string().unwrap()).unwrap();
+        let mut child = crate::anim_machine::MachineAsset::new_empty();
+        child.entries.push(crate::anim_machine::MachineEntry {
+            name: "attack".into(),
+            submachine: Some(crate::anim_machine::MachineSubmachine {
+                asset: grand_path.to_string_lossy().into_owned(),
+                entry: "hit".into(),
+            }),
+            ..Default::default()
+        });
+        std::fs::write(&child_path, child.to_geam_string().unwrap()).unwrap();
+
+        let mut world = World::from_scene_in(
+            &SceneData::demo(),
+            &crate::asset_ids::AssetRegistry::empty(),
+        );
+        let mut parent = crate::anim_machine::MachineAsset::new_empty();
+        parent.entries.push(crate::anim_machine::MachineEntry {
+            name: "container".into(),
+            submachine: Some(crate::anim_machine::MachineSubmachine {
+                asset: child_path.to_string_lossy().into_owned(),
+                entry: "attack".into(),
+            }),
+            ..Default::default()
+        });
+        world.machines.insert(10, parent);
+        let mut saved = super::MachinePlayback::new(999); // старый root uid
+        saved.current = Some("container".into());
+        let mut child = super::MachinePlayback::new(20);
+        child.current = Some("attack".into());
+        child.child = Some(Box::new(super::MachinePlayback::new(30)));
+        saved.child = Some(Box::new(child));
+        let saved = super::machine_to_save(&saved);
+
+        world.load_saved_machine_children(&saved, 10);
+        let child_uid = world
+            .machine_uid_of(child_path.to_string_lossy().as_ref())
+            .expect("дочерний путь зарегистрирован");
+        let grand_uid = world
+            .machine_uid_of(grand_path.to_string_lossy().as_ref())
+            .expect("grandchild загружен по фактическому child uid");
+        assert!(world
+            .machines
+            .get(&grand_uid)
+            .unwrap()
+            .entry("hit")
+            .is_some());
+        let mut restored = super::machine_from_save(&saved);
+        world.align_nested_machine_uids(&mut restored, 10);
+        assert_eq!(restored.asset, 10);
+        let child = restored.child.as_deref().unwrap();
+        assert_eq!(child.asset, child_uid);
+        assert_eq!(child.child.as_deref().unwrap().asset, grand_uid);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

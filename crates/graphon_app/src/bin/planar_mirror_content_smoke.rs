@@ -157,8 +157,14 @@ fn render_capture(
 ) -> Vec<u8> {
     for _ in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands =
-            renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
     }
     let mut encoder = device.create_command_encoder(&Default::default());

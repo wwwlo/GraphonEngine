@@ -15,6 +15,8 @@ struct SgParams {
 // Палитра скиннинга (этап 13c): base блока инстанса — в Object.info.y.
 // Статичный vs_mesh биндинг не объявляет — лейаут допускает неиспользуемые.
 @group(1) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
+// Палитра прошлого кадра: скелетная составляющая velocity (SSR/TAA).
+@group(1) @binding(25) var<storage, read> prev_skin_mats: array<mat4x4f>;
 
 // Альбедо-текстуры материалов (этап 7b): массив слоёв, слой в info.w.
 // Карты данных (44b): normal/MR — ЛИНЕЙНЫЙ массив (rgba8unorm, без sRGB-
@@ -79,6 +81,13 @@ fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
          + skin_mats[base + joints.w] * weights.w;
 }
 
+fn prev_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
+    return prev_skin_mats[base + joints.x] * weights.x
+         + prev_skin_mats[base + joints.y] * weights.y
+         + prev_skin_mats[base + joints.z] * weights.z
+         + prev_skin_mats[base + joints.w] * weights.w;
+}
+
 // Кастомные интерполяторы шейдер-графа (SG27g): поля дописывает кодоген
 // (location'ы с 8, до 8 слотов), записи — в обе vs-функции.
 struct VsOutGBuffer {
@@ -127,9 +136,9 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
 }
 
 // Скин-вариант (этап 13c): позиция/нормаль/тангент сначала прогоняются
-// через палитру джойнтов, затем — vertex-стадия графа (SG18b); скорость —
-// prev_model БЕЗ скина и без деформации (root motion сцены честен,
-// скелетное движение в velocity не входит).
+// через палитру джойнтов, затем — vertex-стадия графа (SG18b); velocity
+// учитывает prev_model и палитру прошлого кадра. Деформация графа в
+// предыдущую позицию по-прежнему не входит (её временные входы не хранятся).
 @vertex
 fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     let oi = cull[ii];
@@ -140,6 +149,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
     var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
     var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
+    let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(in.pos, 1.0)).xyz;
     
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
@@ -151,7 +161,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
         in.tangent.w,
     );
     out.clip_now = out.pos;
-    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(prev_pos, 1.0);
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;

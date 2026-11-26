@@ -811,7 +811,12 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
             let b = Rect::from_center_size(pos2(cx + 1.5, cy - 1.5), egui::vec2(8.0, 8.0));
             p.rect_stroke(f, 1.0, s, egui::StrokeKind::Inside);
             p.rect_stroke(b, 1.0, s, egui::StrokeKind::Inside);
-            for c in [f.left_top(), f.right_top(), f.right_bottom(), f.left_bottom()] {
+            for c in [
+                f.left_top(),
+                f.right_top(),
+                f.right_bottom(),
+                f.left_bottom(),
+            ] {
                 seg(p, c, c + egui::vec2(3.0, -3.0), s);
             }
         }
@@ -833,12 +838,25 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
         RibIcon::Navmesh => {
             // Соты: два ряда треугольников (та же грамматика, что у
             // иконки тайла .genav в браузере).
-            for (dx, dy, up) in [(-3.0, 2.0, true), (3.0, 2.0, false), (-3.0, -3.0, false), (3.0, -3.0, true)] {
+            for (dx, dy, up) in [
+                (-3.0, 2.0, true),
+                (3.0, 2.0, false),
+                (-3.0, -3.0, false),
+                (3.0, -3.0, true),
+            ] {
                 let cc = pos2(cx + dx, cy + dy);
                 let (a, b, d) = if up {
-                    (cc + egui::vec2(0.0, -2.4), cc + egui::vec2(-2.2, 1.8), cc + egui::vec2(2.2, 1.8))
+                    (
+                        cc + egui::vec2(0.0, -2.4),
+                        cc + egui::vec2(-2.2, 1.8),
+                        cc + egui::vec2(2.2, 1.8),
+                    )
                 } else {
-                    (cc + egui::vec2(0.0, 2.4), cc + egui::vec2(-2.2, -1.8), cc + egui::vec2(2.2, -1.8))
+                    (
+                        cc + egui::vec2(0.0, 2.4),
+                        cc + egui::vec2(-2.2, -1.8),
+                        cc + egui::vec2(2.2, -1.8),
+                    )
                 };
                 seg(p, a, b, s);
                 seg(p, b, d, s);

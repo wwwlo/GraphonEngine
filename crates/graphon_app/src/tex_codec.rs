@@ -264,18 +264,8 @@ pub fn read_gtex_font(path: &Path) -> Option<(GtexImage, GtexFont)> {
             u32_at(pos + 14),
             u32_at(pos + 18),
         ];
-        let inner = [
-            f(pos + 22),
-            f(pos + 26),
-            f(pos + 30),
-            f(pos + 34),
-        ];
-        let bounds = [
-            f(pos + 38),
-            f(pos + 42),
-            f(pos + 46),
-            f(pos + 50),
-        ];
+        let inner = [f(pos + 22), f(pos + 26), f(pos + 30), f(pos + 34)];
+        let bounds = [f(pos + 38), f(pos + 42), f(pos + 46), f(pos + 50)];
         let advance = f(pos + 54);
         let range_em = f(pos + 58);
         glyphs.push(GtexGlyph {

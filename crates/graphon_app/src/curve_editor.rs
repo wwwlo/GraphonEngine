@@ -271,8 +271,9 @@ pub(crate) fn curve_editor(
     // сбрасывалась каждый кадр — вторую кривую было невозможно выбрать
     // (репорт пользователя), выбор ключа тоже не держался бы.
     let active_id = egui::Id::new((id, "active_b"));
-    let mut active_b: bool =
-        ui.memory_mut(|m| m.data.get_persisted(active_id)).unwrap_or(false);
+    let mut active_b: bool = ui
+        .memory_mut(|m| m.data.get_persisted(active_id))
+        .unwrap_or(false);
     if two_curves {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut active_b, false, "А");
@@ -399,10 +400,7 @@ pub(crate) fn curve_editor(
     if 1.0 > vmin && 1.0 < vmax {
         let y = to_px(0.0, 1.0).y;
         for d in egui::Shape::dashed_line(
-            &[
-                egui::pos2(rect.left(), y),
-                egui::pos2(rect.right(), y),
-            ],
+            &[egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
             egui::Stroke::new(1.0, ONE_VALUE_COLOR),
             6.0,
             4.0,
@@ -556,11 +554,7 @@ pub(crate) fn curve_editor(
                         .prefix("значение "),
                 )
                 .changed();
-            if target.len() > 2
-                && ui
-                    .small_button("−")
-                    .on_hover_text("Убрать ключ")
-                    .clicked()
+            if target.len() > 2 && ui.small_button("−").on_hover_text("Убрать ключ").clicked()
             {
                 remove = true;
             }
@@ -575,9 +569,7 @@ pub(crate) fn curve_editor(
     ui.memory_mut(|m| m.data.insert_persisted(sel_id, selected));
     // Подсказка жестов видна всегда (hover-only неоткрываем: recall вместо
     // recognition — урок egui-layout-guard про неочевидные жесты).
-    ui.small(
-        "Драг ключа — двигать · двойной клик по фону — новый ключ · ПКМ по ключу — удалить",
-    );
+    ui.small("Драг ключа — двигать · двойной клик по фону — новый ключ · ПКМ по ключу — удалить");
     dirty
 }
 
@@ -672,8 +664,7 @@ fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
         dirty = true;
     }
     let w = ui.available_width().clamp(240.0, 460.0);
-    let (resp, painter) =
-        ui.allocate_painter(egui::vec2(w, 36.0), egui::Sense::click_and_drag());
+    let (resp, painter) = ui.allocate_painter(egui::vec2(w, 36.0), egui::Sense::click_and_drag());
     let rect = resp.rect.shrink2(egui::vec2(2.0, 4.0));
     // Фон — сам градиент (sRGB-отображение линейных значений).
     const N: usize = 32;
@@ -699,9 +690,7 @@ fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
     // Стопы-ключи: обход по ранку для отрисовки/захвата, но id виджета и
     // selected — по ИНДЕКСУ ключа (ki): ранк меняется при перетаскивании
     // мимо соседа, и драг+выбор перепрыгивали бы на чужой стоп.
-    let mut selected: usize = ui
-        .memory_mut(|m| m.data.get_persisted(sel_id))
-        .unwrap_or(0);
+    let mut selected: usize = ui.memory_mut(|m| m.data.get_persisted(sel_id)).unwrap_or(0);
     let mut sorted_idx: Vec<usize> = (0..g.keys.len()).collect();
     sorted_idx.sort_by(|&i, &j| g.keys[i].t.total_cmp(&g.keys[j].t));
     let mut drags: Vec<(usize, f32)> = Vec::new();
@@ -711,7 +700,11 @@ fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
         let x = rect.left() + t.clamp(0.0, 1.0) * rect.width();
         let center = egui::pos2(x, rect.center().y);
         let krect = egui::Rect::from_center_size(center, egui::vec2(10.0, rect.height()));
-        let kresp = ui.interact(krect, egui::Id::new(("gkey", ki)), egui::Sense::click_and_drag());
+        let kresp = ui.interact(
+            krect,
+            egui::Id::new(("gkey", ki)),
+            egui::Sense::click_and_drag(),
+        );
         if kresp.clicked() {
             selected = ki;
         }
@@ -773,7 +766,8 @@ fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
             )
             .changed();
         dirty |= crate::particles_panel::color_rgba(ui, &mut color_local);
-        if g.keys.len() > 1 && ui.small_button("−").on_hover_text("Убрать ключ").clicked() {
+        if g.keys.len() > 1 && ui.small_button("−").on_hover_text("Убрать ключ").clicked()
+        {
             g.keys.remove(selected);
             removed = true;
             dirty = true;
@@ -808,7 +802,12 @@ mod tests {
         segs: Vec<(egui::Pos2, egui::Pos2, egui::Color32)>,
     }
 
-    fn run(ctx: &egui::Context, world: &mut World, session: &mut EditorSession, docked: bool) -> Frame {
+    fn run(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        docked: bool,
+    ) -> Frame {
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -877,7 +876,11 @@ mod tests {
                 _ => {}
             }
         }
-        Frame { places, circles, segs }
+        Frame {
+            places,
+            circles,
+            segs,
+        }
     }
 
     fn session_with(asset: CurveAsset, rel: &str) -> EditorSession {
@@ -1003,7 +1006,10 @@ mod tests {
         let mut s = session_with(CurveAsset::default_curve(), "curves/a.gecv");
         s.curve_editing = Some("curves/b.gecv".to_string());
         ensure_draft(&mut s, "curves/b.gecv");
-        assert!(s.curve_draft.is_none(), "b.gecv на диске нет — плашка ошибки");
+        assert!(
+            s.curve_draft.is_none(),
+            "b.gecv на диске нет — плашка ошибки"
+        );
         assert!(s.curve_draft_rel.as_deref() == Some("curves/b.gecv"));
     }
 
@@ -1119,10 +1125,7 @@ mod tests {
     /// единица; широкие диапазоны пол не режет.
     #[test]
     fn curve_value_range_has_floor() {
-        let (vmin, vmax) = curve_value_range(
-            &[CurveKey(0.0, 0.2063), CurveKey(1.0, 0.15)],
-            &[],
-        );
+        let (vmin, vmax) = curve_value_range(&[CurveKey(0.0, 0.2063), CurveKey(1.0, 0.15)], &[]);
         assert!(
             vmax - vmin >= 1.0,
             "диапазон не схлопывается: {vmin}..{vmax}"
@@ -1215,7 +1218,10 @@ mod tests {
         ];
         for (span, want) in cases {
             let step = nice_value_step(span);
-            assert!((step - want).abs() < 1e-6, "span {span}: шаг {step}, ждал {want}");
+            assert!(
+                (step - want).abs() < 1e-6,
+                "span {span}: шаг {step}, ждал {want}"
+            );
             assert!(
                 span / step >= 2.0,
                 "span {span}: строк меньше двух ({})",

@@ -94,7 +94,9 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     if std::env::var("GRAPHON_GPU_TIMING").as_deref() != Ok("1") {
-        eprintln!("planar_perf_smoke требует GRAPHON_GPU_TIMING=1 (GPU-тайминги выкл по умолчанию)");
+        eprintln!(
+            "planar_perf_smoke требует GRAPHON_GPU_TIMING=1 (GPU-тайминги выкл по умолчанию)"
+        );
         std::process::exit(1);
     }
 
@@ -161,8 +163,14 @@ fn main() {
     let mut reports_on: Vec<FrameReport> = Vec::new();
     for _ in 0..WARMUP + SAMPLES {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
         renderer.service_gpu_timer(&device);
         if let Some(r) = renderer.take_frame_report() {
@@ -172,7 +180,14 @@ fn main() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     // Ещё один кадр, чтобы poll_ready поднял хвостовые таймстампы.
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        &device,
+        &queue,
+        &snapshot,
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     queue.submit([commands]);
     renderer.service_gpu_timer(&device);
     if let Some(r) = renderer.take_frame_report() {
@@ -187,8 +202,14 @@ fn main() {
     let mut reports_off: Vec<FrameReport> = Vec::new();
     for _ in 0..WARMUP + SAMPLES {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
         renderer.service_gpu_timer(&device);
         if let Some(r) = renderer.take_frame_report() {
@@ -196,7 +217,14 @@ fn main() {
         }
     }
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        &device,
+        &queue,
+        &snapshot,
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     queue.submit([commands]);
     renderer.service_gpu_timer(&device);
     if let Some(r) = renderer.take_frame_report() {
@@ -212,14 +240,20 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("planar_perf_smoke ({}x{}, {} кадров усреднения):", WIDTH, HEIGHT, SAMPLES);
+    println!(
+        "planar_perf_smoke ({}x{}, {} кадров усреднения):",
+        WIDTH, HEIGHT, SAMPLES
+    );
     println!("  planar reflection GPU: {planar_gpu:.3} мс");
     if let Some(shadow_ms) = sum_pass_gpu_ms(tail_on, "planar shadow cascade") {
         println!("  planar shadow GPU (мини-CSM, Э4): {shadow_ms:.3} мс");
     }
     println!("  кадр GPU целиком:      on {total_on:.2} мс / off {total_off:.2} мс");
     if total_on > 0.0 && total_off > 0.0 {
-        println!("  доля пасса в кадре:    {:.1}%", 100.0 * planar_gpu / total_on);
+        println!(
+            "  доля пасса в кадре:    {:.1}%",
+            100.0 * planar_gpu / total_on
+        );
         println!("  накладка on−off:       {:.2} мс", total_on - total_off);
     }
 

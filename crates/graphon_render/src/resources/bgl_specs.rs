@@ -291,6 +291,18 @@ pub(super) fn bgl_geometry_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Палитра прошлого кадра — скелетная составляющая velocity.
+        // 25 свободен после пресетов 11..23 и point-shadow атласа 24.
+        BindGroupLayoutEntry {
+            binding: 25,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(64),
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl geometry sg` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -319,6 +331,17 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
         },
         BindGroupLayoutEntry {
             binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(64),
+            },
+            count: None,
+        },
+        // Палитра прошлого кадра — тот же контракт, что bgl_geometry@25.
+        BindGroupLayoutEntry {
+            binding: 25,
             visibility: wgpu::ShaderStages::VERTEX,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
@@ -824,17 +847,15 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl shadow sg geom` — группа 1 теневого SG-пайплайна: geometry_sg БЕЗ
 /// теневых атласов (b6/b7 солнца и b24 точечных свободны — атласы есть
 /// depth-таргеты своих пассов, биндинг в группе дал бы feedback-ошибку
-/// валидации). Нумерация остальных
-/// биндингов совпадает с bgl_geometry_sg — кодогенные шапки (sg_params g1b3,
+/// валидации) и без prev-палитры b25 (тени не пишут velocity). Нумерация
+/// остальных биндингов совпадает с bgl_geometry_sg — кодогенные шапки
 /// кастомные параметры g1b9/b10, env g1b8, пресеты g1b11+) общие с
 /// surface-вариантом. Пресеты — VERTEX_FRAGMENT (LOD-выборка в vs, как у
 /// geometry_sg).
 pub(super) fn bgl_shadow_sg_geom_entries() -> Vec<BindGroupLayoutEntry> {
     bgl_geometry_sg_entries()
         .into_iter()
-        .filter(|e| {
-            e.binding != 6 && e.binding != 7 && e.binding != 4 && e.binding != 5 && e.binding != 24
-        })
+        .filter(|e| !matches!(e.binding, 4 | 5 | 6 | 7 | 24 | 25))
         .collect()
 }
 /// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
@@ -2437,10 +2458,10 @@ mod tests {
     const EXPECTED_COUNTS: &[(&str, usize)] = &[
         ("bgl_frame", 8),
         ("bgl_frame_compute", 3),
-        ("bgl_geometry", 3),
+        ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",
-            12 + crate::shader_graph::SG_PRESETS.len(),
+            13 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 7),

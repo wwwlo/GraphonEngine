@@ -213,8 +213,7 @@ fn main() {
         .position(|o| o.name == "fade-куб")
         .expect("fade-куб в мире");
     assert_eq!(
-        world.instances[idx].instance.material.fade_distance,
-        FADE,
+        world.instances[idx].instance.material.fade_distance, FADE,
         "fade_distance пережил from_scene (to_material)"
     );
     assert!(world.instances[idx].instance.material.alpha_hashed);
@@ -280,17 +279,41 @@ fn main() {
 
     // (1) fade вкл (дефолт мира).
     pose(&mut world);
-    let fade_on = series(&mut world, &device, &queue, &mut renderer, &view, &target, 10);
+    let fade_on = series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        10,
+    );
     save_png(&dir.join("fade_on.png"), &fade_on);
 
     // (2) fade выкл мутацией материала (fade_distance = 0).
     set_fade(&mut world, idx, 0.0);
     pose(&mut world);
-    let fade_off = series(&mut world, &device, &queue, &mut renderer, &view, &target, 6);
+    let fade_off = series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        6,
+    );
     save_png(&dir.join("fade_off.png"), &fade_off);
     // Контрольная пара того же состояния — собственный шум temporal-стека
     // (GI/SSR-аккумуляторы) для толеранса паритета в (в).
-    let fade_off_b = series(&mut world, &device, &queue, &mut renderer, &view, &target, 4);
+    let fade_off_b = series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        4,
+    );
     let self_noise = frame_diff(&fade_off, &fade_off_b);
 
     // (3) мастер-выключатель: fade_distance обратно 0.5, но
@@ -298,7 +321,15 @@ fn main() {
     set_fade(&mut world, idx, FADE);
     world.mesh_blend_enabled = false;
     pose(&mut world);
-    let toggle_off = series(&mut world, &device, &queue, &mut renderer, &view, &target, 6);
+    let toggle_off = series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        6,
+    );
     save_png(&dir.join("toggle_off.png"), &toggle_off);
 
     // (4) prepass выкл тогглом, но сцена с fade-материалами — prepass
@@ -307,7 +338,15 @@ fn main() {
     world.z_prepass_enabled = false;
     world.touch();
     pose(&mut world);
-    let prepass_forced = series(&mut world, &device, &queue, &mut renderer, &view, &target, 6);
+    let prepass_forced = series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &view,
+        &target,
+        6,
+    );
     save_png(&dir.join("prepass_forced.png"), &prepass_forced);
 
     // ── Метрики. ──

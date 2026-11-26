@@ -236,13 +236,10 @@ fn main() {
     if let Ok(m) = std::env::var("GRAPHON_PROBE_OBJMODE") {
         let o = &mut world.instances[0];
         match m.as_str() {
-            "off" => {
-                o.instance.reflection_probes = graphon_app::world::ReflectionProbeUsage::Off
-            }
+            "off" => o.instance.reflection_probes = graphon_app::world::ReflectionProbeUsage::Off,
             // Simple без якоря = Blend (якорь вне активного списка).
             "simple" => {
-                o.instance.reflection_probes =
-                    graphon_app::world::ReflectionProbeUsage::Simple
+                o.instance.reflection_probes = graphon_app::world::ReflectionProbeUsage::Simple
             }
             other => {
                 eprintln!("GRAPHON_PROBE_OBJMODE: off|simple, got {other}");

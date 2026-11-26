@@ -45,7 +45,14 @@ fn render_one(
     readback: &wgpu::Buffer,
 ) -> Vec<u8> {
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -70,9 +77,11 @@ fn render_one(
     );
     queue.submit([commands, encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
-    readback.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-        tx.send(result).expect("приёмник жив");
-    });
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            tx.send(result).expect("приёмник жив");
+        });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
@@ -96,7 +105,14 @@ fn skip_frames(
 ) {
     for _ in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
     }
 }
@@ -163,15 +179,39 @@ fn main() {
     skip_frames(&mut world, 48, &device, &queue, &mut renderer, &target_view);
 
     world.debug_view = DebugView::Final;
-    let fin = render_one(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    let fin = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     write_png(&out.join("ssr_terrain_final.png"), &fin);
 
     world.debug_view = DebugView::Ssr;
-    let ssr = render_one(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    let ssr = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     write_png(&out.join("ssr_terrain_ssr48.png"), &ssr);
 
     world.debug_view = DebugView::SsrMiss;
-    let miss = render_one(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    let miss = render_one(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     write_png(&out.join("ssr_terrain_miss49.png"), &miss);
 
     // Профиль люмы нижней полосы (y ∈ [0.83, 1.0]) против середины кадра в

@@ -10,8 +10,8 @@
 
 use glyphux::io::font::{Font, FontScaling};
 use glyphux::{
-    Bitmap, DEFAULT_ANGLE_THRESHOLD, GeneratorConfig, PreparedShape, Projection, Range, Shape,
-    Transform, Vec2, edge_coloring_simple, generate_msdf_prepared,
+    edge_coloring_simple, generate_msdf_prepared, Bitmap, GeneratorConfig, PreparedShape,
+    Projection, Range, Shape, Transform, Vec2, DEFAULT_ANGLE_THRESHOLD,
 };
 use std::path::Path;
 
@@ -211,10 +211,13 @@ pub fn main_cli(args: &[String]) -> i32 {
             _ => pos.push(a),
         }
     }
-    let [ttf, out] = match pos.as_slice() {
-        [a, b] => [*a, *b],
-        _ => return cli_err("usage: font_bake <font.ttf> <out.gtex> [--plate N] [--range F] [--chars строка]"),
-    };
+    let [ttf, out] =
+        match pos.as_slice() {
+            [a, b] => [*a, *b],
+            _ => return cli_err(
+                "usage: font_bake <font.ttf> <out.gtex> [--plate N] [--range F] [--chars строка]",
+            ),
+        };
     let data = match std::fs::read(ttf) {
         Ok(d) => d,
         Err(e) => {

@@ -251,8 +251,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             egui::CollapsingHeader::new("Движение")
                 .default_open(true)
                 .show(ui, |ui| {
-                    dirty |=
-                        curve_field(ui, session, curves, "Скорость", "spd", &mut p.speed);
+                    dirty |= curve_field(ui, session, curves, "Скорость", "spd", &mut p.speed);
                     dirty |= drag_f32(ui, "Разброс", &mut p.spread, 0.02);
                     p.spread = p.spread.clamp(0.0, 1.0);
                     dirty |= curve_field(
@@ -504,16 +503,14 @@ fn curve_field(
                 dirty = true;
             }
         }
-        ScalarParam::Asset { asset } => {
-            match asset_row(ui, session, curves, id, asset, true) {
-                AssetRowOutcome::Changed => dirty = true,
-                AssetRowOutcome::Clear => {
-                    *p = ScalarParam::constant(1.0);
-                    dirty = true;
-                }
-                AssetRowOutcome::Unchanged => {}
+        ScalarParam::Asset { asset } => match asset_row(ui, session, curves, id, asset, true) {
+            AssetRowOutcome::Changed => dirty = true,
+            AssetRowOutcome::Clear => {
+                *p = ScalarParam::constant(1.0);
+                dirty = true;
             }
-        }
+            AssetRowOutcome::Unchanged => {}
+        },
         _ => {
             ui.label("inline-ключи мигрируют в .gecv при загрузке сцены");
         }
@@ -540,7 +537,11 @@ fn gradient_field(
     };
     let mode_before = mode;
     egui::ComboBox::from_id_salt((id, "mode"))
-        .selected_text(if mode == 0 { "Нет (белый)" } else { "Ассет .gecv" })
+        .selected_text(if mode == 0 {
+            "Нет (белый)"
+        } else {
+            "Ассет .gecv"
+        })
         .show_ui(ui, |ui| {
             ui.selectable_value(&mut mode, 0, "Нет (белый)");
             ui.selectable_value(&mut mode, 1, "Ассет .gecv");
@@ -592,8 +593,7 @@ fn asset_row(
     };
     ui.horizontal(|ui| {
         // Превью (одновременно кнопка редактора и DnD-цель).
-        let (resp, painter) =
-            ui.allocate_painter(egui::vec2(120.0, 34.0), egui::Sense::click());
+        let (resp, painter) = ui.allocate_painter(egui::vec2(120.0, 34.0), egui::Sense::click());
         paint_asset_strip(
             &painter,
             resp.rect,
@@ -602,8 +602,10 @@ fn asset_row(
             expect_curve,
         );
         let resp = resp.on_hover_text(match rel_owned.as_deref() {
-            Some(r) => format!("{r}
-клик — открыть в редакторе кривой · бросьте .gecv из браузера, чтобы заменить"),
+            Some(r) => format!(
+                "{r}
+клик — открыть в редакторе кривой · бросьте .gecv из браузера, чтобы заменить"
+            ),
             None => "Выберите .gecv в списке или бросьте файл из браузера".to_string(),
         });
         if let Some(drag) = egui::DragAndDrop::payload::<DragAsset>(ui.ctx()) {
@@ -756,7 +758,11 @@ fn paint_asset_strip(
         (Some(_), _) => text(p, "⚠ другой вид ассета", egui::Color32::YELLOW),
         (None, _) => match rel {
             Some(_) => text(p, "⚠ нет в библиотеке", egui::Color32::YELLOW),
-            None => text(p, "выберите или бросьте .gecv", egui::Color32::from_gray(110)),
+            None => text(
+                p,
+                "выберите или бросьте .gecv",
+                egui::Color32::from_gray(110),
+            ),
         },
     }
     p.rect_stroke(
@@ -776,7 +782,9 @@ fn resolve_curve_refs(world: &mut World, session: &mut EditorSession, idx: usize
         let p = &world.particles[idx].params;
         let mut v: Vec<(&'static str, String)> = Vec::new();
         let mut scalar =
-            |slot: &ScalarParam, name: &'static str, curves: &std::collections::HashMap<u64, CurveAsset>| {
+            |slot: &ScalarParam,
+             name: &'static str,
+             curves: &std::collections::HashMap<u64, CurveAsset>| {
                 if let ScalarParam::Asset { asset } = slot {
                     if (asset.uid == 0 || curves.get(&asset.uid).is_none())
                         && !asset.path.is_empty()
@@ -792,8 +800,7 @@ fn resolve_curve_refs(world: &mut World, session: &mut EditorSession, idx: usize
         scalar(&p.rotation, "rotation", &world.curves);
         scalar(&p.angular_velocity, "angular_velocity", &world.curves);
         if let Some(GradientParam::Asset { asset }) = &p.color_over_lifetime {
-            if (asset.uid == 0 || world.curves.get(&asset.uid).is_none())
-                && !asset.path.is_empty()
+            if (asset.uid == 0 || world.curves.get(&asset.uid).is_none()) && !asset.path.is_empty()
             {
                 v.push(("color_over_lifetime", asset.path.clone()));
             }

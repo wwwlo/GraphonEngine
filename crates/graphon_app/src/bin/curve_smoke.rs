@@ -103,11 +103,20 @@ fn main() {
     for _ in 0..frames {
         world.update(1.0 / 60.0);
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
         alive.push(world.particle_stats().1);
     }
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     let total: u32 = alive.iter().sum();
     assert!(total > 100, "частицы спавнятся и симулируются: {alive:?}");
     let f = world.particle_frame();
@@ -128,9 +137,18 @@ fn main() {
     world.particles_enabled = false;
     world.update(1.0 / 60.0);
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        &device,
+        &queue,
+        &snapshot,
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     queue.submit([commands]);
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     let without_particles = read_rgba(&device, &queue, &target);
     world.particles_enabled = true;
     let diff_px = with_particles
@@ -460,10 +478,9 @@ fn main() {
             pixels_per_point: 1.0,
         };
         apply_deltas(device, queue, egui_renderer, deltas);
-        let mut encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("curve_smoke egui"),
-            });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("curve_smoke egui"),
+        });
         let user_cmds =
             egui_renderer.update_buffers(device, queue, &mut encoder, &clipped, &screen);
         let mut rpass = encoder
@@ -528,11 +545,9 @@ fn main() {
         );
         queue.submit([encoder.finish()]);
         let (tx, rx) = mpsc::channel();
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| {
-                tx.send(r).expect("приёмник жив");
-            });
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            tx.send(r).expect("приёмник жив");
+        });
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");

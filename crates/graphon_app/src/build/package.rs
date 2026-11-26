@@ -42,8 +42,7 @@ pub fn package(
 
     let data = out_dir.join("data");
     let assets = data.join("assets");
-    std::fs::create_dir_all(&assets)
-        .map_err(|e| format!("{}: создать: {e}", assets.display()))?;
+    std::fs::create_dir_all(&assets).map_err(|e| format!("{}: создать: {e}", assets.display()))?;
     // Хвосты v1-сборок: .meta-сайдкары больше не копируются (uids.map
     // вместо них) — старые с прошлой сборки подметаем, чтобы в билде
     // не лежало лишнее (плеер с картой их не читает).
@@ -68,7 +67,10 @@ pub fn package(
     let copied = entries.len();
 
     if !project_src.is_file() {
-        return Err(format!("{}: project.gproj не найден", project_src.display()));
+        return Err(format!(
+            "{}: project.gproj не найден",
+            project_src.display()
+        ));
     }
     std::fs::copy(project_src, data.join("project.gproj")).map_err(|e| e.to_string())?;
 
@@ -139,21 +141,25 @@ fn sweep_stale_metas(dir: &Path) {
         let p = e.path();
         if p.is_dir() {
             sweep_stale_metas(&p);
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("meta")) {
+        } else if p
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("meta"))
+        {
             let _ = std::fs::remove_file(&p);
         }
     }
 }
 
 /// Копия файла с FNV-1a и размером на выходе (стриминг через [`delta::FnvWriter`]).
-fn copy_with_hash(src: &Path, dst: &Path) -> Result<(u64, u64), String> {    let mut rd = std::fs::File::open(src)
-        .map_err(|e| format!("{}: открыть: {e}", src.display()))?;
-    let wr = std::fs::File::create(dst)
-        .map_err(|e| format!("{}: создать: {e}", dst.display()))?;
+fn copy_with_hash(src: &Path, dst: &Path) -> Result<(u64, u64), String> {
+    let mut rd =
+        std::fs::File::open(src).map_err(|e| format!("{}: открыть: {e}", src.display()))?;
+    let wr = std::fs::File::create(dst).map_err(|e| format!("{}: создать: {e}", dst.display()))?;
     let mut w = delta::FnvWriter::new(std::io::BufWriter::new(wr));
     std::io::copy(&mut rd, &mut w)
         .map_err(|e| format!("{} → {}: копия: {e}", src.display(), dst.display()))?;
-    w.flush().map_err(|e| format!("{}: запись: {e}", dst.display()))?;
+    w.flush()
+        .map_err(|e| format!("{}: запись: {e}", dst.display()))?;
     Ok((w.len, w.hash))
 }
 
@@ -211,8 +217,15 @@ mod tests {
         std::fs::write(&openal, b"dll").unwrap();
 
         let out = t.root.join("out");
-        let res = package(&plan, &t.project(), &openal, &out, "1.2.3", &Default::default())
-            .expect("package");
+        let res = package(
+            &plan,
+            &t.project(),
+            &openal,
+            &out,
+            "1.2.3",
+            &Default::default(),
+        )
+        .expect("package");
         // .meta-сайдкары в билд не идут (uids.map вместо них) — число
         // файлов сборки меньше числа записей манифеста collect.
         let runtime_count = plan
@@ -291,8 +304,7 @@ mod tests {
         }
 
         // Б6: пересборка байт-в-байт — дельты нет.
-        let again =
-            package(&plan, &t.project(), &openal, &out, "1.2.3", &player).expect("rebuild");
+        let again = package(&plan, &t.project(), &openal, &out, "1.2.3", &player).expect("rebuild");
         assert!(again.delta.is_none(), "без изменений патч не пишется");
 
         // Б6: изменился один runtime-файл — патч ровно с ним.

@@ -17,12 +17,8 @@ use crate::particles::{ColorGradient, CurveKey, MinMaxCurve};
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum CurveAsset {
-    Curve {
-        curve: MinMaxCurve,
-    },
-    Gradient {
-        gradient: ColorGradient,
-    },
+    Curve { curve: MinMaxCurve },
+    Gradient { gradient: ColorGradient },
 }
 
 impl CurveAsset {

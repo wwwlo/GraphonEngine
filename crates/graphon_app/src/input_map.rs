@@ -219,7 +219,11 @@ impl InputManager {
     /// Шаг колеса: импульс — «нажатие» на этот кадр, отпускание делает
     /// `end_frame` (действие/ось тикают гранью ровно один кадр).
     pub fn wheel(&mut self, up: bool) {
-        let b = if up { Binding::WheelUp } else { Binding::WheelDown };
+        let b = if up {
+            Binding::WheelUp
+        } else {
+            Binding::WheelDown
+        };
         if !self.wheel_pulse.contains(&b) {
             self.wheel_pulse.push(b);
         }
@@ -457,7 +461,9 @@ mod tests {
     #[test]
     fn default_map_matches_legacy_actions() {
         let m = InputMapAsset::default_map();
-        for name in ["jump", "sprint", "crouch", "interact", "fire", "reload", "pause"] {
+        for name in [
+            "jump", "sprint", "crouch", "interact", "fire", "reload", "pause",
+        ] {
             assert!(m.action(name).is_some(), "нет действия {name}");
         }
         for name in ["move_forward", "move_strafe", "move_up"] {
@@ -633,6 +639,9 @@ mod tests {
         m.set_key(KeyCode::KeyQ, true);
         assert!((m.state().axis("throttle") - 0.0).abs() < 1e-4, "1.0 − 1.0");
         m.set_key(KeyCode::KeyE, false);
-        assert!((m.state().axis("throttle") - 1.0).abs() < 1e-4, "max(1,0.7)");
+        assert!(
+            (m.state().axis("throttle") - 1.0).abs() < 1e-4,
+            "max(1,0.7)"
+        );
     }
 }

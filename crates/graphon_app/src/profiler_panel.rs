@@ -370,7 +370,11 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.horizontal_wrapped(|ui| {
         let cap = panel.capture;
         if ui
-            .button(if cap { "⏸ Пауза" } else { "▶ Захват" })
+            .button(if cap {
+                "⏸ Пауза"
+            } else {
+                "▶ Захват"
+            })
             .on_hover_text("Пауза/возобновление захвата истории кадров")
             .clicked()
         {
@@ -385,7 +389,10 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         }
         ui.label("История:");
         for w in HISTORY_WINDOWS {
-            if ui.selectable_label(panel.window == w, w.to_string()).clicked() {
+            if ui
+                .selectable_label(panel.window == w, w.to_string())
+                .clicked()
+            {
                 panel.window = w;
             }
         }
@@ -408,7 +415,12 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         if panel.budget_line {
             let mut budget = panel.budget_ms;
             if ui
-                .add(egui::DragValue::new(&mut budget).range(4.0..=100.0).speed(0.1).suffix(" мс"))
+                .add(
+                    egui::DragValue::new(&mut budget)
+                        .range(4.0..=100.0)
+                        .speed(0.1)
+                        .suffix(" мс"),
+                )
                 .changed()
             {
                 panel.budget_ms = budget;
@@ -569,11 +581,7 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
         .filter(|p| rect.contains(*p))
         .and_then(|pos| {
             let from_right = ((rect.right() - pos.x) / slot) as usize;
-            samples
-                .iter()
-                .rev()
-                .nth(from_right)
-                .map(|s| s.frame_index)
+            samples.iter().rev().nth(from_right).map(|s| s.frame_index)
         });
     if let Some(f) = clicked_frame {
         panel.toggle_frame(f);
@@ -668,7 +676,12 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     // Маркер выбранного кадра.
     if let Some(f) = panel.selected_frame {
         if let Some(i) = samples.iter().position(|s| s.frame_index == f) {
-            painter.circle(points[i], 3.5, t::HIGHLIGHT, egui::Stroke::new(1.0, t::TEXT_STRONG));
+            painter.circle(
+                points[i],
+                3.5,
+                t::HIGHLIGHT,
+                egui::Stroke::new(1.0, t::TEXT_STRONG),
+            );
         }
     }
     if panel.budget_line {
@@ -794,7 +807,11 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
             egui::Align2::LEFT_CENTER,
             topo.passes[idx].name,
             egui::FontId::monospace(10.0),
-            if selected { t::HIGHLIGHT } else { t::TEXT_STRONG },
+            if selected {
+                t::HIGHLIGHT
+            } else {
+                t::TEXT_STRONG
+            },
         );
         painter.text(
             rect.right_top(),
@@ -899,9 +916,8 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
 /// конвейера: индекс стадии = индекс пасса; у сэмплов короче топологии — 0.
 pub fn csv_of(history: &ProfilerHistory) -> String {
     let topo = graphon_render::render_graph::topology();
-    let mut out = String::from(
-        "frame;dt_ms;ui_ms;encode_ms;prep_ms;present_wait_ms;submit_ms;gpu_ms",
-    );
+    let mut out =
+        String::from("frame;dt_ms;ui_ms;encode_ms;prep_ms;present_wait_ms;submit_ms;gpu_ms");
     for pass in &topo.passes {
         out.push_str(";st_");
         out.push_str(pass.name);
@@ -915,8 +931,14 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     for s in history.iter() {
         out.push_str(&format!(
             "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}",
-            s.frame_index, s.dt_ms, s.ui_ms, s.encode_ms, s.prep_ms, s.present_wait_ms,
-            s.submit_ms, s.gpu_ms
+            s.frame_index,
+            s.dt_ms,
+            s.ui_ms,
+            s.encode_ms,
+            s.prep_ms,
+            s.present_wait_ms,
+            s.submit_ms,
+            s.gpu_ms
         ));
         for i in 0..topo.passes.len() {
             let ms = s.stage_ms.get(i).copied().unwrap_or(0.0);
@@ -971,13 +993,24 @@ pub fn overlay_ui(ctx: &egui::Context, session: &EditorSession) {
     );
     let mut painter = ctx.layer_painter(egui::LayerId::background());
     painter.set_clip_rect(screen);
-    painter.rect_filled(rect, 4.0, egui::Color32::from_rgba_unmultiplied(0x14, 0x15, 0x18, 200));
-    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, t::GHOST), egui::StrokeKind::Inside);
+    painter.rect_filled(
+        rect,
+        4.0,
+        egui::Color32::from_rgba_unmultiplied(0x14, 0x15, 0x18, 200),
+    );
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, t::GHOST),
+        egui::StrokeKind::Inside,
+    );
     // Линия dt за последние сэмплы.
     let n = samples.len();
     if n >= 2 {
         let stats = stats_of(&samples.iter().map(|s| s.dt_ms).collect::<Vec<_>>());
-        let max_ms = stats.map(|s| s.max.max(panel.budget_ms)).unwrap_or(panel.budget_ms);
+        let max_ms = stats
+            .map(|s| s.max.max(panel.budget_ms))
+            .unwrap_or(panel.budget_ms);
         let inner = rect.shrink2(egui::vec2(6.0, 14.0));
         let points: Vec<egui::Pos2> = samples
             .iter()
@@ -1047,7 +1080,11 @@ mod tests {
         let mut h = ProfilerHistory::new(4);
         h.set_capacity(4);
         for i in 0..6u64 {
-            h.push(FrameSample::from_report(&report_with_stages(i, &[1.0]), 16.0, 1.0));
+            h.push(FrameSample::from_report(
+                &report_with_stages(i, &[1.0]),
+                16.0,
+                1.0,
+            ));
         }
         assert_eq!(h.len(), 4);
         let frames: Vec<u64> = h.iter().map(|s| s.frame_index).collect();
@@ -1059,7 +1096,11 @@ mod tests {
         assert_eq!(frames, vec![4, 5]);
         // Расширение: новые сэмплы пишутся дальше.
         h.set_capacity(4);
-        h.push(FrameSample::from_report(&report_with_stages(6, &[1.0]), 16.0, 1.0));
+        h.push(FrameSample::from_report(
+            &report_with_stages(6, &[1.0]),
+            16.0,
+            1.0,
+        ));
         let frames: Vec<u64> = h.iter().map(|s| s.frame_index).collect();
         assert_eq!(frames, vec![4, 5, 6]);
     }
@@ -1107,7 +1148,15 @@ mod tests {
         assert!(stats_of(&[]).is_none());
         // Одно значение — все статистики равны ему.
         let one = stats_of(&[7.5]).unwrap();
-        assert_eq!(one, DtStats { avg: 7.5, min: 7.5, max: 7.5, p95: 7.5 });
+        assert_eq!(
+            one,
+            DtStats {
+                avg: 7.5,
+                min: 7.5,
+                max: 7.5,
+                p95: 7.5
+            }
+        );
     }
 
     /// Статистика по окну истории: берутся только новейшие сэмплы.
@@ -1117,10 +1166,18 @@ mod tests {
         h.set_capacity(8);
         for i in 0..8u64 {
             let dt = 10.0 + i as f32;
-            h.push(FrameSample::from_report(&report_with_stages(i, &[]), dt, 1.0));
+            h.push(FrameSample::from_report(
+                &report_with_stages(i, &[]),
+                dt,
+                1.0,
+            ));
         }
         let s = recent_dt_stats(&h, 4).unwrap();
-        assert!((s.avg - 15.5).abs() < 1e-3, "окно dt 14..17: avg 15.5, got {}", s.avg);
+        assert!(
+            (s.avg - 15.5).abs() < 1e-3,
+            "окно dt 14..17: avg 15.5, got {}",
+            s.avg
+        );
         assert_eq!(s.max, 17.0);
     }
 
@@ -1177,7 +1234,10 @@ mod tests {
         assert_eq!(s.frame_index, 3, "протухший выбор — fallback на последний");
         assert!(!sel);
         state.prune_stale_selection();
-        assert!(state.selected_frame.is_none(), "prune снимает протухший выбор");
+        assert!(
+            state.selected_frame.is_none(),
+            "prune снимает протухший выбор"
+        );
     }
 
     /// Заполнение истории фейковыми кадрами для страж-тестов: три стадии,
@@ -1287,8 +1347,16 @@ mod tests {
     fn csv_export_format() {
         let mut h = ProfilerHistory::new(4);
         h.set_capacity(4);
-        h.push(FrameSample::from_report(&report_with_stages(7, &[1.0]), 16.5, 1.25));
-        h.push(FrameSample::from_report(&report_with_stages(8, &[2.0]), 17.0, 1.5));
+        h.push(FrameSample::from_report(
+            &report_with_stages(7, &[1.0]),
+            16.5,
+            1.25,
+        ));
+        h.push(FrameSample::from_report(
+            &report_with_stages(8, &[2.0]),
+            17.0,
+            1.5,
+        ));
         let csv = csv_of(&h);
         let lines: Vec<&str> = csv.lines().collect();
         let header: Vec<&str> = lines[0].split(';').collect();
@@ -1314,7 +1382,10 @@ mod tests {
         );
         for (i, pass) in topo.passes.iter().enumerate() {
             assert_eq!(header[8 + i], format!("st_{}", pass.name));
-            assert_eq!(header[8 + topo.passes.len() + i], format!("st_{}_gpu", pass.name));
+            assert_eq!(
+                header[8 + topo.passes.len() + i],
+                format!("st_{}_gpu", pass.name)
+            );
         }
         assert_eq!(lines.len(), 3, "заголовок + два сэмпла");
         let first: Vec<&str> = lines[1].split(';').collect();
@@ -1323,7 +1394,10 @@ mod tests {
         assert!((first[1].parse::<f32>().unwrap() - 16.5).abs() < 1e-3);
         // Стадия 0 сэмпла 7 — 1.0 мс CPU (report_with_stages пишет по индексам).
         assert!((first[8].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
-        assert!((first[9].parse::<f32>().unwrap() - 0.0).abs() < 1e-3, "стадии вне stage_count — 0");
+        assert!(
+            (first[9].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
+            "стадии вне stage_count — 0"
+        );
         assert!(lines[2].starts_with("8;"));
         // Пустая история — только заголовок, без паники.
         let empty = csv_of(&ProfilerHistory::new(4));

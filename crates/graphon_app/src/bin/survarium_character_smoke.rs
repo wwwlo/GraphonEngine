@@ -3,7 +3,8 @@
 //! 4 источника анимаций (1st/3rd view + weapover a/b) -> 983 клипа .gean,
 //! мёрждящихся в скин частей по имени скелета; сцена
 //! assets/scenes/survarium_character.ges (ботинки + ноги s1 + торс s1,
-//! idle-клип) рендерится в PNG в artifacts/.
+//! idle-клип) рендерится в PNG в artifacts/; отдельная фаза проверяет
+//! скелетный velocity на движущейся и остановившейся позе.
 //!
 //! Прогон: `cargo run -p graphon_app --bin survarium_character_smoke`
 //! из корня репо (CWD = root, assets/ относительно него).
@@ -14,7 +15,7 @@ use glam::Vec3;
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
 use graphon_app::world::World;
-use graphon_render::Renderer;
+use graphon_render::{DebugView, Renderer};
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
@@ -90,13 +91,18 @@ fn main() {
                 .unwrap_or(false)
         })
         .count();
-    assert!(gskel_count >= 4, "ожидались .gskel аним-источников, найдено {gskel_count}");
+    assert!(
+        gskel_count >= 4,
+        "ожидались .gskel аним-источников, найдено {gskel_count}"
+    );
     log::info!("шаг 1 ок: {gean_count} клипов .gean, {gskel_count} скелетов .gskel");
 
     // ── Шаг 2: основной мир из сцены ──
     for part in PARTS {
         assert!(
-            std::path::Path::new(MESH_DIR).join(format!("{part}.glb")).is_file(),
+            std::path::Path::new(MESH_DIR)
+                .join(format!("{part}.glb"))
+                .is_file(),
             "нет исходника части: {MESH_DIR}/{part}.glb"
         );
     }
@@ -153,24 +159,34 @@ fn main() {
     });
 
     // ── Шаг 4: два кадра на разном времени — idle движется, диф > порога ──
-    let mut render_at = |world: &mut World, time_s: f32| -> Vec<u8> {
+    let mut render_at = |world: &mut World, time_s: f32, dt: f32| -> Vec<u8> {
         world.time_s = time_s;
-        world.update(1.0 / 60.0);
+        world.update(dt);
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         // Скиннинг живой: палитра есть и ушла от тождественных матриц.
         fn is_identity(m: &glam::Mat4) -> bool {
-            const ID: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+            const ID: [f32; 16] = [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ];
             m.to_cols_array()
                 .iter()
                 .zip(ID.iter())
                 .all(|(a, b)| (*a - *b).abs() < 1e-4)
         }
         assert!(
-            snapshot.skin_palette.len() >= 69 && snapshot.skin_palette.iter().any(|m| !is_identity(m)),
+            snapshot.skin_palette.len() >= 69
+                && snapshot.skin_palette.iter().any(|m| !is_identity(m)),
             "палитра скиннинга не активна ({} матриц)",
             snapshot.skin_palette.len()
         );
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -211,9 +227,9 @@ fn main() {
     };
 
     // Прогрев аниматора (фейд автоплея) и два кадра idle.
-    let _warm = render_at(&mut world, 0.0);
-    let frame_a = render_at(&mut world, 1.0);
-    let frame_b = render_at(&mut world, 2.5);
+    let _warm = render_at(&mut world, 0.0, 1.0 / 60.0);
+    let frame_a = render_at(&mut world, 1.0, 1.0 / 60.0);
+    let frame_b = render_at(&mut world, 2.5, 1.0 / 60.0);
     let diff_px = frame_a
         .chunks_exact(4)
         .zip(frame_b.chunks_exact(4))
@@ -248,5 +264,37 @@ fn main() {
         .write_image_data(&flat)
         .expect("png данные");
     log::info!("saved {}", path.display());
+
+    // ── Шаг 5: предыдущая палитра скиннинга в velocity (SSR/TAA) ──
+    // Камера и корни неподвижны. При dt=0 скелет стоит → velocity затухает;
+    // после смены позы оно обязано появиться снова, а не остаться нулевым.
+    fn velocity_pixels(frame: &[u8]) -> usize {
+        frame
+            .chunks_exact(4)
+            .filter(|px| px[1].max(px[2]) > 8)
+            .count()
+    }
+    world.debug_view = DebugView::Velocity;
+    let stopped_at = world.time_s;
+    let velocity_stopped = render_at(&mut world, stopped_at, 0.0);
+    let moving_at = world.time_s;
+    let velocity_moving = render_at(&mut world, moving_at, 0.25);
+    let stopped_again_at = world.time_s;
+    let _stop_transition = render_at(&mut world, stopped_again_at, 0.0);
+    let velocity_stopped_again = render_at(&mut world, stopped_again_at, 0.0);
+    let stopped_px = velocity_pixels(&velocity_stopped);
+    let moving_px = velocity_pixels(&velocity_moving);
+    let stopped_again_px = velocity_pixels(&velocity_stopped_again);
+    assert!(
+        moving_px > stopped_px + 100,
+        "скелетное движение должно писать velocity: stopped={stopped_px}, moving={moving_px}"
+    );
+    assert!(
+        stopped_again_px + 100 < moving_px,
+        "velocity обязано затухать на остановившейся позе: stopped={stopped_again_px}, moving={moving_px}"
+    );
+    log::info!(
+        "шаг 5 ок: скелетный velocity stopped={stopped_px}, moving={moving_px}, stopped_again={stopped_again_px}"
+    );
     log::info!("survarium_character_smoke ок (клип {IDLE_CLIP})");
 }

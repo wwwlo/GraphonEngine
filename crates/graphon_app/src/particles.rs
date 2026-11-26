@@ -942,8 +942,7 @@ impl ParticleSimulator {
 
             // Запись кадра: кривые по нормализованному времени жизни.
             let t = (particle.age / particle.lifetime).clamp(0.0, 1.0);
-            let size = particle.size
-                * p.size_over_lifetime.eval(t, particle.r, curves).max(0.0);
+            let size = particle.size * p.size_over_lifetime.eval(t, particle.r, curves).max(0.0);
             let g = match &p.color_over_lifetime {
                 Some(gp) => gp.eval(t, curves),
                 None => [1.0; 4],

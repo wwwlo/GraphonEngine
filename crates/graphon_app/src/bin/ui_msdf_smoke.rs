@@ -49,7 +49,10 @@ elements:
         "/../../assets/fonts/roboto-regular.ttf"
     );
     fonts
-        .add_font("default", std::fs::read(font_path).expect("roboto-regular.ttf"))
+        .add_font(
+            "default",
+            std::fs::read(font_path).expect("roboto-regular.ttf"),
+        )
         .unwrap();
     // Тот же путь, что collect_fonts: `.gtex` рядом с TTF → плашки.
     let gtex = concat!(
@@ -58,8 +61,8 @@ elements:
     );
     let (img, fnt) = graphon_app::tex_codec::read_gtex_font(std::path::Path::new(gtex))
         .expect("default.gtex (тул font_bake)");
-    let msdf = graphon_app::world::msdf_font_from_gtex(&img, &fnt)
-        .expect("default.gtex → MsdfFont");
+    let msdf =
+        graphon_app::world::msdf_font_from_gtex(&img, &fnt).expect("default.gtex → MsdfFont");
     fonts.add_msdf_font("default", msdf);
     let mut rt = UiRuntime::new(doc, fonts);
     rt.set_viewport([W as f32, H as f32]);
@@ -98,7 +101,13 @@ elements:
     baker
         .bake(&device, &queue, &frame, [W, H], [1.0, 0.0, 0.0, 0.0])
         .expect("бейк MSDF");
-    let px = readback_tex(baker.texture().expect("текстура бейка"), &device, &queue, W, H);
+    let px = readback_tex(
+        baker.texture().expect("текстура бейка"),
+        &device,
+        &queue,
+        W,
+        H,
+    );
     let stride = ((W * 4 + 255) / 256) * 256;
     let at = |x: u32, y: u32| -> [u8; 4] {
         let o = (y * stride + x * 4) as usize;
@@ -148,7 +157,12 @@ elements:
                 assert_eq!(g[3], 255, "GPU-альфа при CPU 255 ({x},{y})");
                 for ch in 0..3 {
                     let d = (g[ch] as i32 - cpu[o + ch] as i32).abs();
-                    assert!(d <= 2, "канал {ch} при ({x},{y}): gpu={} cpu={}", g[ch], cpu[o + ch]);
+                    assert!(
+                        d <= 2,
+                        "канал {ch} при ({x},{y}): gpu={} cpu={}",
+                        g[ch],
+                        cpu[o + ch]
+                    );
                 }
                 checked += 1;
                 if checked >= 8 {
@@ -211,7 +225,9 @@ fn readback_tex(
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("маппинг");
     let out = slice.get_mapped_range().expect("mapped").to_vec();
     buf.unmap();

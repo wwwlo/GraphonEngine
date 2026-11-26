@@ -20,6 +20,8 @@
 @group(2) @binding(1) var<storage, read> cull: array<u32>;
 // Палитра скиннинга (этап 13c): база блока инстанса — в Object.info.y.
 @group(2) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
+// Палитра прошлого кадра: скелетная составляющая velocity (SSR/TAA).
+@group(2) @binding(25) var<storage, read> prev_skin_mats: array<mat4x4f>;
 
 // Альбедо/emissive-текстуры материалов (этап 7b): слой в info.w /
 // params3.z. Карты данных (44b): normal/MR — ЛИНЕЙНЫЙ массив (слои
@@ -77,6 +79,13 @@ fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
          + skin_mats[base + joints.w] * weights.w;
 }
 
+fn prev_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
+    return prev_skin_mats[base + joints.x] * weights.x
+         + prev_skin_mats[base + joints.y] * weights.y
+         + prev_skin_mats[base + joints.z] * weights.z
+         + prev_skin_mats[base + joints.w] * weights.w;
+}
+
 // varying'и — те же, что у mesh.wgsl (общий vertex_layout и SG-маркеры
 // %SG_VSOUT_EXTRA%/%SG_VSOUT_INIT% для будущего forward-класса графов).
 struct VsOutForward {
@@ -130,6 +139,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutForwa
     var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
     var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
     var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
+    let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(in.pos, 1.0)).xyz;
     //%SG_VS_BEGIN%
     //%SG_VS_END%
     let world = object.model * vec4f(vs_pos, 1.0);
@@ -142,7 +152,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutForwa
         in.tangent.w,
     );
     out.clip_now = out.pos;
-    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(prev_pos, 1.0);
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;

@@ -70,7 +70,9 @@ fn main() {
         "ребиндинг доехал через файл"
     );
     // Сброс оверрайда — дефолт ассета.
-    reloaded.overrides.reset_action("input/default.geim", "jump");
+    reloaded
+        .overrides
+        .reset_action("input/default.geim", "jump");
     reloaded.overrides.save();
     let mut clean = InputBindings::new();
     clean.assign_if_changed(Some("input/default.geim"));
@@ -106,11 +108,17 @@ fn main() {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if docked {
                         graphon_app::input_window::docked_ui(
-                            ui, &mut world, &mut session, &mut local,
+                            ui,
+                            &mut world,
+                            &mut session,
+                            &mut local,
                         );
                     } else {
                         graphon_app::input_window::float_ui(
-                            ui, &mut world, &mut session, &mut local,
+                            ui,
+                            &mut world,
+                            &mut session,
+                            &mut local,
                         );
                     }
                 });
@@ -125,7 +133,8 @@ fn main() {
                 })
                 .collect();
         }
-        for needle in ["Ребиндинг", "Правка карты", "Действия", "Оси"] {
+        for needle in ["Ребиндинг", "Правка карты", "Действия", "Оси"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док={docked}: «{needle}» пропал из кадра: {texts:?}"

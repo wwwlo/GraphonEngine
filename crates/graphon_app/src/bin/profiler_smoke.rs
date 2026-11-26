@@ -95,7 +95,14 @@ fn main() {
     for i in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let t0 = std::time::Instant::now();
-        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         let encode_ms = t0.elapsed().as_secs_f32() * 1e3;
         queue.submit([commands]);
         renderer.service_gpu_timer(&device);
@@ -141,8 +148,14 @@ fn main() {
         renderer.service_gpu_timer(&device);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
         renderer.service_gpu_timer(&device);
         let report = report_slot
@@ -214,17 +227,11 @@ fn main() {
             size_in_pixels: [WIDTH, HEIGHT],
             pixels_per_point: full.pixels_per_point,
         };
-        let mut encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("profiler_smoke egui"),
-            });
-        let user_cmds = egui_renderer.update_buffers(
-            &device,
-            &queue,
-            &mut encoder,
-            &clipped,
-            &screen,
-        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("profiler_smoke egui"),
+        });
+        let user_cmds =
+            egui_renderer.update_buffers(&device, &queue, &mut encoder, &clipped, &screen);
         let mut rpass = encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("profiler_smoke egui"),
@@ -260,7 +267,8 @@ fn main() {
         } else {
             "Стадии (CPU, последний кадр)"
         };
-        for needle in ["Структура кадра", "Время кадра (dt)", stages_title] {
+        for needle in ["Структура кадра", "Время кадра (dt)", stages_title]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "панель «Профайлер»: «{needle}» пропала из кадра: {texts:?}"
@@ -299,11 +307,9 @@ fn main() {
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::channel();
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).expect("приёмник жив");
-        });
+    readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
@@ -313,7 +319,11 @@ fn main() {
     let out_dir = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out_dir).expect("не удалось создать artifacts/");
     let tag = std::env::var("GRAPHON_PROFILER_TAG").unwrap_or_default();
-    let suffix = if tag.is_empty() { String::new() } else { format!("_{tag}") };
+    let suffix = if tag.is_empty() {
+        String::new()
+    } else {
+        format!("_{tag}")
+    };
     let path = out_dir.join(format!("profiler_smoke{suffix}.png"));
     let mut rgba = data.to_vec();
     for px in rgba.chunks_exact_mut(4) {

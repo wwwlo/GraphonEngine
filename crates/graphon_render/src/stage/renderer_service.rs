@@ -91,6 +91,9 @@ pub struct Renderer {
     /// инстанса (окклюзионный куллинг не тестирует движущиеся объекты
     /// против пирамиды прошлого кадра). Обновляется в upload_scene_assets.
     pub(crate) prev_models: std::collections::HashMap<u64, Mat4>,
+    /// Палитры скиннинга прошлого кадра по object_id. В отличие от
+    /// prev_model здесь сохраняется именно скелетная деформация для velocity.
+    pub(crate) prev_skin_blocks: std::collections::HashMap<u64, Vec<Mat4>>,
     /// object_id инстансов последнего кадра — зеркало записей instances
     /// buffer; пара к readback флагов окклюзии (сборка OcclusionFlags).
     pub(crate) last_instance_ids: Vec<u64>,
@@ -273,6 +276,7 @@ impl Renderer {
             warned_instances: false,
             lod_state: std::collections::HashMap::new(),
             prev_models: std::collections::HashMap::new(),
+            prev_skin_blocks: std::collections::HashMap::new(),
             last_instance_ids: Vec::new(),
             occl_flags_inflight: None,
             occl_stats_inflight: None,
@@ -963,6 +967,7 @@ impl Renderer {
             // кадр начинается как первый (velocity/история пустые).
             self.pyramid_valid = false;
             self.prev_view_proj = None;
+            self.prev_skin_blocks.clear();
         }
         // Размер теневого атласа (узел «Мир»): смена пересоздаёт текстуру
         // и группы; история теневого TAA гасится ключом ниже.
@@ -1006,6 +1011,7 @@ impl Renderer {
         let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
         if snapshot.reset_history || scene_changed {
             self.prev_view_proj = None;
+            self.prev_skin_blocks.clear();
             self.prev_csm = None;
             self.prev_cam_near = None;
             self.prev_cam_far = None;

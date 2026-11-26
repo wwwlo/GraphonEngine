@@ -9,7 +9,7 @@
 //! окна — с главного потока (владелец `App.window`).
 
 use winit::dpi::PhysicalSize;
-use winit::monitor::{VideoModeHandle, MonitorHandle};
+use winit::monitor::{MonitorHandle, VideoModeHandle};
 use winit::window::{Fullscreen, Window};
 
 /// Режим окна приложения.
@@ -101,8 +101,7 @@ fn pick_video_mode_impl<M: ModeLike>(
             None => true,
             Some(b) => {
                 let (bs, ms) = (b.size(), m.size());
-                (ms.width * ms.height, m.refresh_mhz())
-                    > (bs.width * bs.height, b.refresh_mhz())
+                (ms.width * ms.height, m.refresh_mhz()) > (bs.width * bs.height, b.refresh_mhz())
             }
         };
         if better {
@@ -222,9 +221,7 @@ pub fn monitor_video_modes(window: &Window) -> Vec<VideoModeSel> {
             }
         })
         .collect();
-    v.sort_by(|a, b| {
-        (b.width * b.height, b.refresh_mhz).cmp(&(a.width * a.height, a.refresh_mhz))
-    });
+    v.sort_by(|a, b| (b.width * b.height, b.refresh_mhz).cmp(&(a.width * a.height, a.refresh_mhz)));
     v.dedup();
     v
 }
@@ -234,7 +231,11 @@ mod tests {
     use super::*;
 
     fn sel(width: u32, height: u32, refresh_mhz: u32) -> Option<VideoModeSel> {
-        Some(VideoModeSel { width, height, refresh_mhz })
+        Some(VideoModeSel {
+            width,
+            height,
+            refresh_mhz,
+        })
     }
 
     fn modes() -> Vec<(PhysicalSize<u32>, u32)> {

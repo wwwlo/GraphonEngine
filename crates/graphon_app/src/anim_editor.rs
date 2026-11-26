@@ -376,7 +376,11 @@ fn machine_debug_ui(ui: &mut egui::Ui, world: &World, obj: usize) {
     };
     if let Some(layer) = animator.controller.layers().get(asset.layer as usize) {
         for a in layer.controller.active_clips() {
-            let name = skin.clips.get(a.clip).map(|c| c.name.as_str()).unwrap_or("?");
+            let name = skin
+                .clips
+                .get(a.clip)
+                .map(|c| c.name.as_str())
+                .unwrap_or("?");
             ui.monospace(format!("  {name}: вес {:.2}, t {:.2} с", a.weight, a.time));
         }
         for s in layer.controller.active_spaces() {
@@ -761,107 +765,120 @@ fn clips_ui(
         }
         session.anim_editor.new_clip = None;
     }
-    for (ci, (name, duration)) in clips_info.iter().enumerate() {
-        ui.horizontal(|ui| {
-            let selected = session.anim_events_clip == Some(ci);
-            let full = format!("{name} ({duration:.2} с)");
-            if ui
-                .selectable_label(selected, clip_middle(&full, 24))
-                .on_hover_text(&full)
-                .clicked()
-            {
-                session.anim_events_clip = Some(ci);
-                session.anim_editor.sel_event = None;
-                session.anim_editor.sel_channel = None;
-                session.anim_editor.sel_key = None;
-            }
-            if ui.button("▶").on_hover_text("Играть с фейдом").clicked() {
-                world.play_clip(obj, ci, session.anim_fade);
-            }
-            if ui.button("■").on_hover_text("Погасить с фейдом").clicked() {
-                world.stop_clip(obj, ci, session.anim_fade);
-            }
-            if selected {
-                if ui
-                    .button("💾 .gean")
-                    .on_hover_text(
-                        "Сохранить клип в <меш>_<имя>.gean рядом с источником. \
+    // Длинный набор не должен отталкивать редактор ключей и слои за окно.
+    egui::ScrollArea::vertical()
+        .id_salt(("anim_clips", obj))
+        .max_height(180.0)
+        .show(ui, |ui| {
+            for (ci, (name, duration)) in clips_info.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let selected = session.anim_events_clip == Some(ci);
+                    let full = format!("{name} ({duration:.2} с)");
+                    if ui
+                        .selectable_label(selected, clip_middle(&full, 24))
+                        .on_hover_text(&full)
+                        .clicked()
+                    {
+                        session.anim_events_clip = Some(ci);
+                        session.anim_editor.sel_event = None;
+                        session.anim_editor.sel_channel = None;
+                        session.anim_editor.sel_key = None;
+                    }
+                    if ui.button("▶").on_hover_text("Играть с фейдом").clicked() {
+                        world.play_clip(obj, ci, session.anim_fade);
+                    }
+                    if ui.button("■").on_hover_text("Погасить с фейдом").clicked()
+                    {
+                        world.stop_clip(obj, ci, session.anim_fade);
+                    }
+                    if selected {
+                        if ui
+                            .button("💾 .gean")
+                            .on_hover_text(
+                                "Сохранить клип в <меш>_<имя>.gean рядом с источником. \
                          Файл первичнее inline при загрузке; реимпорт меша \
                          перезапишет его (правки каналов живут до реимпорта)",
-                    )
-                    .clicked()
-                {
-                    match world.save_clip_gean(obj, ci) {
-                        Ok(path) => {
-                            log::info!("клип сохранён: {path}");
-                            session.add_toast(crate::toast::Kind::Success, "Клип сохранён в .gean");
+                            )
+                            .clicked()
+                        {
+                            match world.save_clip_gean(obj, ci) {
+                                Ok(path) => {
+                                    log::info!("клип сохранён: {path}");
+                                    session.add_toast(
+                                        crate::toast::Kind::Success,
+                                        "Клип сохранён в .gean",
+                                    );
+                                }
+                                Err(e) => {
+                                    log::warn!("{e}");
+                                    session
+                                        .add_toast(crate::toast::Kind::Error, format!("Клип: {e}"));
+                                }
+                            }
                         }
-                        Err(e) => {
-                            log::warn!("{e}");
-                            session.add_toast(crate::toast::Kind::Error, format!("Клип: {e}"));
+                        if ui.button("✎").on_hover_text("Переименовать").clicked() {
+                            session.anim_editor.rename_clip = Some(ci);
+                            session.anim_editor.rename_buf = name.clone();
+                        }
+                        if ui
+                            .button("⧉")
+                            .on_hover_text("Дублировать клип (копия в конец набора)")
+                            .clicked()
+                        {
+                            if let Some((mut copy, tags)) = world
+                                .meshes
+                                .skin_of(mesh)
+                                .and_then(|s| s.clips.get(ci))
+                                .map(|c| (c.clone(), s_tags(world, mesh, ci)))
+                            {
+                                copy.name = format!("{name} копия");
+                                if let Some(idx) =
+                                    world.insert_clip(obj, copy.clone(), tags.clone())
+                                {
+                                    session.push_anim_clip_add(mesh, copy, tags);
+                                    session.anim_events_clip = Some(idx);
+                                }
+                            }
+                        }
+                        let removable = ci + 1 == clips_info.len();
+                        let resp = ui
+                            .add_enabled(removable, egui::Button::new("✕"))
+                            .on_hover_text(if removable {
+                                "Удалить клип (только последний клип набора)"
+                            } else {
+                                "Удалять можно только последний клип набора"
+                            });
+                        if resp.clicked() {
+                            session.anim_editor.remove_confirm = Some(ci);
                         }
                     }
-                }
-                if ui.button("✎").on_hover_text("Переименовать").clicked() {
-                    session.anim_editor.rename_clip = Some(ci);
-                    session.anim_editor.rename_buf = name.clone();
-                }
-                if ui
-                    .button("⧉")
-                    .on_hover_text("Дублировать клип (копия в конец набора)")
-                    .clicked()
-                {
-                    if let Some((mut copy, tags)) = world
-                        .meshes
-                        .skin_of(mesh)
-                        .and_then(|s| s.clips.get(ci))
-                        .map(|c| (c.clone(), s_tags(world, mesh, ci)))
-                    {
-                        copy.name = format!("{name} копия");
-                        if let Some(idx) = world.insert_clip(obj, copy.clone(), tags.clone()) {
-                            session.push_anim_clip_add(mesh, copy, tags);
-                            session.anim_events_clip = Some(idx);
+                });
+                if session.anim_editor.rename_clip == Some(ci) {
+                    let mut buf = session.anim_editor.rename_buf.clone();
+                    let mut apply = false;
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut buf).desired_width(110.0));
+                        if ui.button("применить").clicked() {
+                            apply = true;
                         }
-                    }
-                }
-                let removable = ci + 1 == clips_info.len();
-                let resp = ui
-                    .add_enabled(removable, egui::Button::new("✕"))
-                    .on_hover_text(if removable {
-                        "Удалить клип (только последний клип набора)"
-                    } else {
-                        "Удалять можно только последний клип набора"
+                        if ui.button("отмена").clicked() {
+                            session.anim_editor.rename_clip = None;
+                        }
                     });
-                if resp.clicked() {
-                    session.anim_editor.remove_confirm = Some(ci);
+                    session.anim_editor.rename_buf = buf;
+                    if apply {
+                        let new_name = session.anim_editor.rename_buf.trim().to_string();
+                        if !new_name.is_empty() {
+                            let gesture = session.anim_editor.fresh_gesture();
+                            edit_clip(session, world, obj, mesh, ci, gesture, |c| {
+                                c.name = new_name;
+                            });
+                        }
+                        session.anim_editor.rename_clip = None;
+                    }
                 }
             }
         });
-        if session.anim_editor.rename_clip == Some(ci) {
-            let mut buf = session.anim_editor.rename_buf.clone();
-            let mut apply = false;
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut buf).desired_width(110.0));
-                if ui.button("применить").clicked() {
-                    apply = true;
-                }
-                if ui.button("отмена").clicked() {
-                    session.anim_editor.rename_clip = None;
-                }
-            });
-            session.anim_editor.rename_buf = buf;
-            if apply {
-                let new_name = session.anim_editor.rename_buf.trim().to_string();
-                if !new_name.is_empty() {
-                    let gesture = session.anim_editor.fresh_gesture();
-                    edit_clip(session, world, obj, mesh, ci, gesture, |c| {
-                        c.name = new_name;
-                    });
-                }
-                session.anim_editor.rename_clip = None;
-            }
-        }
-    }
     // Подтверждение удаления.
     let mut confirmed = None;
     if let Some(ci) = session.anim_editor.remove_confirm {
@@ -2167,13 +2184,9 @@ fn playback_ui(
         // default_open: слой — основная поверхность авторинга стартовых
         // слоёв (GesAnim); закрытый по умолчанию прятал бы пикер клипов
         // и кость от стража видимости.
-        egui::CollapsingHeader::new(format!(
-            "Слой {li} — {:.2}, {}",
-            weight,
-            mode_label(mode)
-        ))
-        .default_open(true)
-        .show(ui, |ui| {
+        egui::CollapsingHeader::new(format!("Слой {li} — {:.2}, {}", weight, mode_label(mode)))
+            .default_open(true)
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Пикер кости (этап 2 UI GesAnim): комбо вместо свободного
                     // TextEdit — опечатка молча гасила анимацию слоя (кость не
@@ -2304,7 +2317,10 @@ fn playback_ui(
                     // дереве ui, чтобы сгиб коллапса (заголовок с весом)
                     // сбрасывал только попап, не выбор.
                     let pick_id = egui::Id::new(("layer_clip_pick", obj, li));
-                    let mut pick = ui.ctx().data_mut(|d| d.get_temp::<usize>(pick_id)).unwrap_or(0);
+                    let mut pick = ui
+                        .ctx()
+                        .data_mut(|d| d.get_temp::<usize>(pick_id))
+                        .unwrap_or(0);
                     if pick >= clips_info.len() {
                         pick = 0;
                     }
@@ -2487,13 +2503,119 @@ mod tests {
         }
     }
 
+    /// Длинный список клипов ограничен по высоте и прокручивается колесом;
+    /// нижние секции остаются в кадре и в доке, и в плавающем окне.
+    #[test]
+    fn clip_list_scrolls_headless_both_variants() {
+        for docked in [true, false] {
+            let (mut world, obj) = mannequin();
+            let mesh = world.animators[0].mesh;
+            let template = world.meshes.skin_of(mesh).unwrap().clips[0].clone();
+            for i in 0..24 {
+                let mut clip = template.clone();
+                clip.name = format!("Clip {i:02}");
+                world
+                    .insert_clip(obj, clip, Vec::new())
+                    .expect("клип добавлен");
+            }
+            let mut session = crate::editor::test_session();
+            session.anim_open = true;
+            session.anim_docked = docked;
+            session.anim_events_clip = Some(0);
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let run = |session: &mut EditorSession,
+                       world: &mut World,
+                       events: Vec<egui::Event>|
+             -> egui::FullOutput {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            crate::editor::windows::anim_docked_ui(ui, world, session);
+                        } else {
+                            crate::editor::windows::anim_float_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full
+            };
+            let visible = |full: &egui::FullOutput, needle: &str| {
+                full.shapes.iter().any(|c| match &c.shape {
+                    egui::epaint::Shape::Text(text) if text.galley.job.text.contains(needle) => {
+                        egui::Rect::from_min_size(text.pos, text.galley.size())
+                            .intersects(c.clip_rect)
+                    }
+                    _ => false,
+                })
+            };
+            let mut full = run(&mut session, &mut world, Vec::new());
+            for _ in 0..4 {
+                full = run(&mut session, &mut world, Vec::new());
+            }
+            assert!(
+                !visible(&full, "Clip 23"),
+                "последний клип виден до прокрутки, docked={docked}"
+            );
+            assert!(
+                visible(&full, "Ключи каналов"),
+                "список оттолкнул нижнюю секцию, docked={docked}"
+            );
+            let pointer = full
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(text)
+                        if text.galley.job.text.contains("Run (1.00 с)") =>
+                    {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("первый клип виден до прокрутки");
+            full = run(
+                &mut session,
+                &mut world,
+                vec![egui::Event::PointerMoved(pointer)],
+            );
+            full = run(
+                &mut session,
+                &mut world,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -1000.0),
+                    modifiers: egui::Modifiers::default(),
+                    phase: egui::TouchPhase::Move,
+                }],
+            );
+            for _ in 0..8 {
+                full = run(&mut session, &mut world, Vec::new());
+            }
+            assert!(
+                visible(&full, "Clip 23"),
+                "колесо не сделало последний клип видимым, docked={docked}"
+            );
+        }
+    }
+
     /// Неизвестная start_bone слоя: панель показывает красное предупреждение
     /// (этап 2 UI GesAnim) — без него опечатка в имени гасила слой молча.
     #[test]
     fn layer_unknown_bone_warns_in_panel() {
         let (mut world, _) = mannequin();
-        world.animators[0].controller.layer_mut(0).unwrap().start_bone =
-            Some("несуществует".into());
+        world.animators[0]
+            .controller
+            .layer_mut(0)
+            .unwrap()
+            .start_bone = Some("несуществует".into());
         let mut session = crate::editor::test_session();
         session.anim_open = true;
         session.anim_docked = true;
@@ -2521,7 +2643,9 @@ mod tests {
         let _ = run(&mut world, &mut session);
         let texts = run(&mut world, &mut session);
         assert!(
-            texts.iter().any(|t| t.contains("нет в скелете — слой гаснет")),
+            texts
+                .iter()
+                .any(|t| t.contains("нет в скелете — слой гаснет")),
             "предупреждение о неизвестной кости не показано: {texts:?}"
         );
     }

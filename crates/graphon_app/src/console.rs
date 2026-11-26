@@ -50,7 +50,13 @@ impl LogEntry {
 
     /// Полная строка для копирования по клику.
     pub fn to_line(&self) -> String {
-        format!("{} {:<5} {} {}", self.fmt_time(), self.level, self.target, self.msg)
+        format!(
+            "{} {:<5} {} {}",
+            self.fmt_time(),
+            self.level,
+            self.target,
+            self.msg
+        )
     }
 }
 
@@ -152,10 +158,8 @@ pub fn buffer() -> Option<Arc<ConsoleBuffer>> {
 /// env_logger тем же вызовом, что раньше стоял в main.rs, оборачивает в
 /// [`ConsoleLogger`]; `set_max_level` — по фильтру внутреннего логгера.
 pub fn install() -> Result<(), log::SetLoggerError> {
-    let stderr = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info"),
-    )
-    .build();
+    let stderr =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
     let max = stderr.filter();
     let buf = Arc::new(ConsoleBuffer::new(CAP));
     log::set_boxed_logger(Box::new(ConsoleLogger {
@@ -171,10 +175,8 @@ pub fn install() -> Result<(), log::SetLoggerError> {
 /// с exe — у игрока окна «Консоль» нет, диагностика собирается файлом.
 /// Формат строки — как [`LogEntry::to_line`] (мм:сс.mmm уровень target msg).
 pub fn install_with_file(file: std::fs::File) -> Result<(), log::SetLoggerError> {
-    let stderr = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info"),
-    )
-    .build();
+    let stderr =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
     let max = stderr.filter();
     log::set_boxed_logger(Box::new(FileLogger {
         stderr,
@@ -264,9 +266,7 @@ impl ConsoleViewState {
             return false;
         }
         let q = self.search.trim().to_lowercase();
-        q.is_empty()
-            || e.msg.to_lowercase().contains(&q)
-            || e.target.to_lowercase().contains(&q)
+        q.is_empty() || e.msg.to_lowercase().contains(&q) || e.target.to_lowercase().contains(&q)
     }
 }
 
@@ -352,9 +352,27 @@ pub(crate) fn console_body_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
     let shown = all.iter().filter(|e| view.passes(e)).count();
 
     ui.horizontal_wrapped(|ui| {
-        level_chip(ui, &mut view.errors, "Ошибки", n_err, crate::theme::STATUS_ERROR);
-        level_chip(ui, &mut view.warnings, "Предупреждения", n_warn, crate::theme::STATUS_WARN);
-        level_chip(ui, &mut view.messages, "Сообщения", n_info, crate::theme::TEXT_STRONG);
+        level_chip(
+            ui,
+            &mut view.errors,
+            "Ошибки",
+            n_err,
+            crate::theme::STATUS_ERROR,
+        );
+        level_chip(
+            ui,
+            &mut view.warnings,
+            "Предупреждения",
+            n_warn,
+            crate::theme::STATUS_WARN,
+        );
+        level_chip(
+            ui,
+            &mut view.messages,
+            "Сообщения",
+            n_info,
+            crate::theme::TEXT_STRONG,
+        );
         level_chip(ui, &mut view.debug, "Отладка", n_debug, crate::theme::GHOST);
     });
     ui.horizontal_wrapped(|ui| {
@@ -404,7 +422,9 @@ pub(crate) fn console_body_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
             }
             if drawn == 0 {
                 ui.label(
-                    egui::RichText::new("нет записей").small().color(crate::theme::GHOST),
+                    egui::RichText::new("нет записей")
+                        .small()
+                        .color(crate::theme::GHOST),
                 );
             }
         });
@@ -412,19 +432,14 @@ pub(crate) fn console_body_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
 
 /// Чип-фильтр уровня: toggle_value с цветным лейблом и счётчиком (паттерн
 /// чипов типов браузера, content_browser.rs).
-fn level_chip(
-    ui: &mut egui::Ui,
-    on: &mut bool,
-    label: &str,
-    count: usize,
-    color: egui::Color32,
-) {
+fn level_chip(ui: &mut egui::Ui, on: &mut bool, label: &str, count: usize, color: egui::Color32) {
     let text = if *on {
         egui::RichText::new(format!("{label} ({count})")).color(color)
     } else {
         egui::RichText::new(format!("{label} ({count})")).color(crate::theme::GHOST)
     };
-    ui.toggle_value(on, text).on_hover_text(format!("Показывать уровень «{label}»"));
+    ui.toggle_value(on, text)
+        .on_hover_text(format!("Показывать уровень «{label}»"));
 }
 
 /// Цвет сообщения по уровню (токены theme.rs).
@@ -537,8 +552,9 @@ mod tests {
     /// RUST_LOG): при фильтре info debug-записи в буфер не попадут бы.
     #[test]
     fn enabled_delegates_to_stderr_filter() {
-        let stderr =
-            env_logger::Builder::new().filter_level(log::LevelFilter::Info).build();
+        let stderr = env_logger::Builder::new()
+            .filter_level(log::LevelFilter::Info)
+            .build();
         let buf = Arc::new(ConsoleBuffer::new(10));
         let logger = ConsoleLogger { stderr, buf };
         assert!(logger.enabled(&Metadata::builder().level(Level::Info).target("x").build()));
@@ -666,7 +682,8 @@ mod tests {
             run(&ctx, &mut session, vec![], docked);
             let f = run(&ctx, &mut session, vec![], docked);
             let texts = texts(&f);
-            for needle in ["Очистить", "Автопрокрутка", "Поиск (сообщение/target)"] {
+            for needle in ["Очистить", "Автопрокрутка", "Поиск (сообщение/target)"]
+            {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "док={docked}: «{needle}» пропал из кадра: {texts:?}"
@@ -747,7 +764,10 @@ mod tests {
 
         let mut b = crate::editor::test_session();
         b.apply_ui_settings(&ui, &vp, false, false);
-        assert!(b.console_open && b.console_docked, "без env-гейта применяются");
+        assert!(
+            b.console_open && b.console_docked,
+            "без env-гейта применяются"
+        );
         assert_eq!(b.ui_snapshot().console_open, true);
     }
 }

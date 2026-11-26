@@ -714,7 +714,17 @@ collision:
             assert!(tag_path_valid(ok), "должно проходить: {ok:?}");
         }
         for bad in [
-            "", ".", "..", "a..b", ".a", "a.", "a b", " a", "a ", "a,b", "a,\tb",
+            "",
+            ".",
+            "..",
+            "a..b",
+            ".a",
+            "a.",
+            "a b",
+            " a",
+            "a ",
+            "a,b",
+            "a,\tb",
             &"x".repeat(65),
         ] {
             assert!(!tag_path_valid(bad), "должно отвергаться: {bad:?}");
@@ -759,11 +769,9 @@ nodes:
     mesh:
       source: { path: procedural:cube }
 ";
-        let scene = crate::scene::SceneData::from_ges_str(
-            src,
-            &crate::asset_ids::AssetRegistry::empty(),
-        )
-        .unwrap();
+        let scene =
+            crate::scene::SceneData::from_ges_str(src, &crate::asset_ids::AssetRegistry::empty())
+                .unwrap();
         let mut project = ProjectSettings::default();
         project.tags = vec!["orc".into()];
         let warnings = unknown_scene_tags(&scene, &project);

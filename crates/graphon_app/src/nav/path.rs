@@ -216,10 +216,7 @@ fn funnel(nav: &NavMeshData, from: Vec3, corridor: &[u32], to: Vec3) -> Vec<Vec3
 /// Ядро funnel по списку порталов (детерминированный порядок, знаки —
 /// как у dtTriArea2 Detour под нашу CCW-ориентацию). Возвращает углы
 /// ломаной (без старта; конец — `to2`).
-fn funnel_portals(
-    portals: &[((f32, f32), (f32, f32))],
-    to2: (f32, f32),
-) -> Vec<(f32, f32)> {
+fn funnel_portals(portals: &[((f32, f32), (f32, f32))], to2: (f32, f32)) -> Vec<(f32, f32)> {
     let area = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
         (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
     };

@@ -64,8 +64,8 @@ pub(crate) use fog_volume::*;
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
 pub(crate) use machine::{
-    machine_ended_clips, machine_event_record, machine_marker_hits, machine_sync_space_params,
-    machine_transition_requests,
+    machine_ended_clips, machine_event_record, machine_marker_hits, machine_root_motion_suppressed,
+    machine_sync_space_params, machine_transition_requests, MachineEnded,
 };
 pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
@@ -1137,6 +1137,12 @@ pub struct MachinePlayback {
     /// Текущее состояние (имя последней вошедшей записи) — точка отсчёта
     /// условных переходов. None — машина ещё ни во что не входила.
     pub(crate) current: Option<String>,
+    /// Предыдущее состояние — для подсветки последнего перехода в редакторе.
+    pub(crate) previous: Option<String>,
+    /// F5: нормированная фаза активного источника на прошлом шаге — детект
+    /// пересечения exit-time, включая wrap лупа. Очищается до активных
+    /// клипов и спейсов слоя.
+    pub(crate) exit_seen: std::collections::BTreeMap<AnimSource, f32>,
     /// Рантайм-значения параметров графа состояний (Этап D). Ключ —
     /// имя параметра; инициализация — дефолты ассета в `set_machine`.
     pub(crate) params: std::collections::BTreeMap<String, crate::anim_machine::MachineParamValue>,
@@ -1146,6 +1152,12 @@ pub struct MachinePlayback {
     /// выпавший клип при повторном входе получает «первый кадр» —
     /// маркер в t=0 срабатывает сразу (как у клип-событий).
     pub(crate) marker_seen: std::collections::BTreeMap<usize, f32>,
+    /// Этап H: активная вложенная машина текущей записи. Дочерний playback
+    /// имеет собственные current/params/книжки и работает на слое родителя.
+    pub(crate) child: Option<Box<MachinePlayback>>,
+    /// Индекс последнего автоматического перехода в своём ассете — live-
+    /// подсветка в редакторе. Ручной вход и auto-next очищают отметку.
+    pub(crate) last_transition: Option<usize>,
 }
 
 impl MachinePlayback {
@@ -1154,8 +1166,12 @@ impl MachinePlayback {
             asset,
             auto_fired: Vec::new(),
             current: None,
+            previous: None,
+            exit_seen: std::collections::BTreeMap::new(),
             params: std::collections::BTreeMap::new(),
             marker_seen: std::collections::BTreeMap::new(),
+            child: None,
+            last_transition: None,
         }
     }
 }

@@ -148,7 +148,9 @@ impl InputOverrides {
     }
 
     pub fn axis_overridden(&self, map_rel: &str, name: &str) -> bool {
-        self.maps.get(map_rel).is_some_and(|m| m.axes.contains_key(name))
+        self.maps
+            .get(map_rel)
+            .is_some_and(|m| m.axes.contains_key(name))
     }
 
     fn map_over_mut(&mut self, map_rel: &str) -> &mut InputMapOverride {
@@ -181,7 +183,11 @@ impl InputOverrides {
         positive: bool,
         bindings: Vec<Binding>,
     ) {
-        let ax = self.map_over_mut(map_rel).axes.entry(name.to_string()).or_default();
+        let ax = self
+            .map_over_mut(map_rel)
+            .axes
+            .entry(name.to_string())
+            .or_default();
         if positive {
             ax.positive = Some(bindings);
         } else {
@@ -204,14 +210,12 @@ impl InputOverrides {
                 let side = if positive { &ax.positive } else { &ax.negative };
                 match side {
                     Some(v) => std::borrow::Cow::Borrowed(v.as_slice()),
-                    None => std::borrow::Cow::Borrowed(
-                        asset_side(asset, name, positive).unwrap_or(&[]),
-                    ),
+                    None => {
+                        std::borrow::Cow::Borrowed(asset_side(asset, name, positive).unwrap_or(&[]))
+                    }
                 }
             }
-            None => std::borrow::Cow::Borrowed(
-                asset_side(asset, name, positive).unwrap_or(&[]),
-            ),
+            None => std::borrow::Cow::Borrowed(asset_side(asset, name, positive).unwrap_or(&[])),
         }
     }
 
@@ -240,7 +244,12 @@ mod tests {
     fn overrides_round_trip_file() {
         let mut o = InputOverrides::default();
         o.set_action_bindings("input/default.geim", "jump", vec![b(KeyCode::KeyF)]);
-        o.set_axis_side("input/default.geim", "move_forward", true, vec![b(KeyCode::ArrowUp)]);
+        o.set_axis_side(
+            "input/default.geim",
+            "move_forward",
+            true,
+            vec![b(KeyCode::ArrowUp)],
+        );
         let dir = std::env::temp_dir().join("ge_overrides_rt");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -287,7 +296,10 @@ mod tests {
             asset.action("jump").unwrap().bindings,
             "чужая карта не влияет"
         );
-        assert!(eff.action("ghost").is_none(), "неизвестное имя не воскресает");
+        assert!(
+            eff.action("ghost").is_none(),
+            "неизвестное имя не воскресает"
+        );
     }
 
     /// Ось: переопределяется только указанная сторона.
@@ -295,7 +307,12 @@ mod tests {
     fn axis_side_partial() {
         let asset = InputMapAsset::default_map();
         let mut o = InputOverrides::default();
-        o.set_axis_side("input/default.geim", "move_forward", true, vec![b(KeyCode::ArrowUp)]);
+        o.set_axis_side(
+            "input/default.geim",
+            "move_forward",
+            true,
+            vec![b(KeyCode::ArrowUp)],
+        );
         let eff = o.apply("input/default.geim", &asset);
         let ax = eff.axis("move_forward").unwrap();
         assert_eq!(ax.positive, vec![b(KeyCode::ArrowUp)]);

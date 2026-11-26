@@ -129,7 +129,14 @@ fn render_last_two(
         // обязано идти, иначе луч каждый кадр один и тот же и мерцать нечем.
         world.time_s = i as f32 / 60.0;
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         let last = i + 1 == frames;
         let prev = i + 2 == frames;
         if !(last || prev) {

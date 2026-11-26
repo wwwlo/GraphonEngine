@@ -254,6 +254,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 7, Slot::Sampler),
             // Атлас теней точечных (38d) — нода point-shadow-atten.
             (1, 24, Slot::TexDepth),
+            // Палитра прошлого кадра — скелетный velocity в vs_mesh_skinned.
+            (1, 25, Slot::StorageRead),
             // Mesh blend (depth fade): копия prepass-глубины — группа 2
             // (bgl_fade) у surface gbuffer-пайплайнов; шаблон mesh.wgsl
             // объявляет её всегда (fs_gbuffer сэмплирует).

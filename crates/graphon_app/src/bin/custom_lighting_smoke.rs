@@ -17,7 +17,7 @@
 
 use std::sync::mpsc;
 
-use graphon_app::asset_ids::{ASSETS_ROOT, AssetRegistry};
+use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
 use graphon_app::world::{GiMode, World};
 use graphon_render::Renderer;

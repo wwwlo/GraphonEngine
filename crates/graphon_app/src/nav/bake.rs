@@ -115,7 +115,9 @@ impl NavMeshData {
             poly_region,
         } = a;
         if *version > GENAV_VERSION {
-            return Err(format!("genav версии {version} не поддержан (макс {GENAV_VERSION})"));
+            return Err(format!(
+                "genav версии {version} не поддержан (макс {GENAV_VERSION})"
+            ));
         }
         let cells = (*width * *depth) as usize;
         let mask = unpack_walk(walk, cells)?;
@@ -154,8 +156,15 @@ impl NavMeshData {
         for [x, z] in poly_verts {
             let cx = ((*x - origin.x) / cs).round() as i64;
             let cz = ((*z - origin.z) / cs).round() as i64;
-            let h = corner_height(&grid, *width as usize, *depth as usize, config.max_climb, cx, cz)
-                .unwrap_or(origin.y);
+            let h = corner_height(
+                &grid,
+                *width as usize,
+                *depth as usize,
+                config.max_climb,
+                cx,
+                cz,
+            )
+            .unwrap_or(origin.y);
             verts.push(Vec3::new(*x, h, *z));
         }
         for (pi, p) in polys.iter().enumerate() {
@@ -484,7 +493,10 @@ pub fn bake(triangles: &[[Vec3; 3]], config: &NavBakeConfig) -> Result<NavMeshDa
 /// v1-запекание (тесты паритета): те же шаги 1–4, но финал — сырой
 /// `triangulate` этапа A.
 #[cfg(test)]
-pub(crate) fn bake_v1(triangles: &[[Vec3; 3]], config: &NavBakeConfig) -> Result<NavMeshData, String> {
+pub(crate) fn bake_v1(
+    triangles: &[[Vec3; 3]],
+    config: &NavBakeConfig,
+) -> Result<NavMeshData, String> {
     let (grid, origin, width, depth) = build_grid(triangles, config)?;
     Ok(triangulate(*config, origin, width, depth, grid))
 }
@@ -588,7 +600,8 @@ fn gate_adj_by_climb(
         }
     };
     // Вершинные высоты диагоналей — среднее полов прилегающих клеток.
-    let mut corner_hs: std::collections::HashMap<(i64, i64), f32> = std::collections::HashMap::new();
+    let mut corner_hs: std::collections::HashMap<(i64, i64), f32> =
+        std::collections::HashMap::new();
     let mut corner_h = |c: (i64, i64)| -> f32 {
         *corner_hs.entry(c).or_insert_with(|| {
             let mut hs: Vec<f32> = Vec::new();
@@ -701,7 +714,12 @@ fn clip_to_cell(tri: &[Vec3; 3], x0: f32, z0: f32, cs: f32) -> Option<Vec<Vec3>>
     let z1 = z0 + cs;
     let mut poly = tri.to_vec();
     // (ось, граница, держать >= границы?)
-    let planes = [(0usize, x0, true), (0, x1, false), (2, z0, true), (2, z1, false)];
+    let planes = [
+        (0usize, x0, true),
+        (0, x1, false),
+        (2, z0, true),
+        (2, z1, false),
+    ];
     for (axis, bound, keep_ge) in planes {
         if poly.is_empty() {
             return None;
@@ -754,8 +772,7 @@ fn triangulate(
     let mut verts = vec![origin; cw * (depth as usize + 1)];
     for z in 0..=depth as i64 {
         for x in 0..=width as i64 {
-            let Some(h) = corner_height(&grid, width as usize, depth as usize, climb, x, z)
-            else {
+            let Some(h) = corner_height(&grid, width as usize, depth as usize, climb, x, z) else {
                 continue;
             };
             verts[z as usize * cw + x as usize] =
@@ -1011,11 +1028,8 @@ floors:
         }
         assert_eq!(nav.island_count, 1);
         // Путь по v1-сетке работает.
-        let p = super::super::path::find_path(
-            &nav,
-            Vec3::new(0.5, 0.0, 0.5),
-            Vec3::new(1.5, 0.0, 1.5),
-        );
+        let p =
+            super::super::path::find_path(&nav, Vec3::new(0.5, 0.0, 0.5), Vec3::new(1.5, 0.0, 1.5));
         assert!(p.is_some(), "путь по v1-фикстуре");
     }
 
@@ -1023,7 +1037,11 @@ floors:
     fn flat_floor_bakes_single_quad() {
         let tris = floor_quad(0.0, 0.0, 10.0, 10.0, 0.0);
         let nav = bake(&tris, &NavBakeConfig::default()).unwrap();
-        assert!(nav.walkable_cells() > 1000, "ячеек: {}", nav.walkable_cells());
+        assert!(
+            nav.walkable_cells() > 1000,
+            "ячеек: {}",
+            nav.walkable_cells()
+        );
         match &nav.topo {
             NavTopo::Polys { polys, .. } => {
                 assert_eq!(polys.len(), 1, "плоский пол — один полигон: {polys:?}");
@@ -1083,12 +1101,8 @@ floors:
         );
         // Путь с пола на платформу невозможен (перепад 3 м > climb).
         assert!(
-            super::super::path::find_path(
-                &nav,
-                Vec3::new(2.0, 0.0, 2.0),
-                Vec3::new(5.5, 3.0, 5.5)
-            )
-            .is_none(),
+            super::super::path::find_path(&nav, Vec3::new(2.0, 0.0, 2.0), Vec3::new(5.5, 3.0, 5.5))
+                .is_none(),
             "платформа недостижима без рампы"
         );
     }
@@ -1098,7 +1112,11 @@ floors:
         // Колонна 0.3×0.3 (тоньше диаметра агента 0.6) в центре пола.
         let mut tris = floor_quad(0.0, 0.0, 10.0, 10.0, 0.0);
         tris.extend(box_tris(5.0, 5.0, 0.15, 0.15, 2.0, 0.0));
-        let full = bake(&floor_quad(0.0, 0.0, 10.0, 10.0, 0.0), &NavBakeConfig::default()).unwrap();
+        let full = bake(
+            &floor_quad(0.0, 0.0, 10.0, 10.0, 0.0),
+            &NavBakeConfig::default(),
+        )
+        .unwrap();
         let nav = bake(&tris, &NavBakeConfig::default()).unwrap();
         assert!(
             nav.walkable_cells() < full.walkable_cells(),
@@ -1139,8 +1157,16 @@ floors:
         assert_eq!(nav.island_count, nav2.island_count);
         match (&nav.topo, &nav2.topo) {
             (
-                NavTopo::Polys { polys: p1, adj: a1, regions: r1 },
-                NavTopo::Polys { polys: p2, adj: a2, regions: r2 },
+                NavTopo::Polys {
+                    polys: p1,
+                    adj: a1,
+                    regions: r1,
+                },
+                NavTopo::Polys {
+                    polys: p2,
+                    adj: a2,
+                    regions: r2,
+                },
             ) => {
                 assert_eq!(p1, p2);
                 assert_eq!(a1, a2);

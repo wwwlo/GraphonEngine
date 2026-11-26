@@ -1449,10 +1449,7 @@ fn drop_at(
             let parent = world.parent_of_id(tid);
             let before = world.resolved_child_order(parent);
             // Чистый реордер: вся пачка уже у родителя цели.
-            let edits = if moved
-                .iter()
-                .all(|x| world.parent_of_id(*x) == parent)
-            {
+            let edits = if moved.iter().all(|x| world.parent_of_id(*x) == parent) {
                 Vec::new()
             } else {
                 reparent_collect(world, &moved, parent)
@@ -2291,11 +2288,7 @@ mod tests {
 
         session.add_reflection_probe(&mut world, (10.0, 10.0));
 
-        assert_eq!(
-            world.reflection_probe_nodes.len(),
-            n + 1,
-            "проба добавлена"
-        );
+        assert_eq!(world.reflection_probe_nodes.len(), n + 1, "проба добавлена");
         let v = world.reflection_probe_nodes.last().unwrap();
         assert!(v.name.starts_with("Проба отражений"), "имя: {:?}", v.name);
         assert_eq!(session.undo.len(), hist + 1, "одна undo-запись");
@@ -2424,7 +2417,14 @@ mod tests {
         let before = world.resolved_child_order(None);
         let hist = session.undo.len();
 
-        drop_at(&mut world, &mut session, &[root_a], root_b, DropMode::Above, &names);
+        drop_at(
+            &mut world,
+            &mut session,
+            &[root_a],
+            root_b,
+            DropMode::Above,
+            &names,
+        );
 
         let after = world.resolved_child_order(None);
         let ia = after.iter().position(|x| *x == root_a).expect("A в списке");
@@ -2459,18 +2459,21 @@ mod tests {
             .find(|o| o.parent.is_none())
             .unwrap()
             .id;
-        let a_idx = world
-            .instances
-            .iter()
-            .position(|o| o.id == root_a)
-            .unwrap();
+        let a_idx = world.instances.iter().position(|o| o.id == root_a).unwrap();
         // Ребёнок группы — цель дропа.
         world.set_parent(1, Some(gid)).expect("объект под группой");
         let child_id = world.instances[1].id;
         let names = build_name_map(&world);
         let hist = session.undo.len();
 
-        drop_at(&mut world, &mut session, &[root_a], child_id, DropMode::Above, &names);
+        drop_at(
+            &mut world,
+            &mut session,
+            &[root_a],
+            child_id,
+            DropMode::Above,
+            &names,
+        );
 
         assert_eq!(
             world.instances[a_idx].parent,
@@ -2482,7 +2485,11 @@ mod tests {
             Some(&root_a),
             "встал над прежним ребёнком"
         );
-        assert_eq!(session.undo.len(), hist + 1, "репарент+порядок одной записью");
+        assert_eq!(
+            session.undo.len(),
+            hist + 1,
+            "репарент+порядок одной записью"
+        );
 
         session.undo(&mut world);
         assert_eq!(

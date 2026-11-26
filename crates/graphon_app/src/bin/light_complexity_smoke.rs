@@ -48,7 +48,14 @@ fn render_last(
     for i in 0..frames {
         world.time_s = i as f32 / 60.0;
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         if i + 1 == frames {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_buffer(
@@ -86,7 +93,11 @@ fn render_last(
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let out = buf.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let out = buf
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     buf.unmap();
     out
 }
@@ -152,7 +163,10 @@ fn main() {
     std::fs::create_dir_all(out).expect("artifacts/");
 
     for (i, (pos, yaw, pitch)) in SLOTS.iter().enumerate() {
-        for (view, tag) in [(DebugView::LightComplexity, "complexity"), (DebugView::Final, "final")] {
+        for (view, tag) in [
+            (DebugView::LightComplexity, "complexity"),
+            (DebugView::Final, "final"),
+        ] {
             let mut world = World::from_scene_in(&scene, &reg);
             world.debug_view = view;
             let pos = Vec3::from(*pos);

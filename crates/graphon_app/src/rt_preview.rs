@@ -110,8 +110,7 @@ fn r11g11b10_to_f32(bits: u32) -> (f32, f32, f32) {
         if exp == 0 {
             0.0
         } else {
-            (mantissa as f32 / (1u32 << mant_bits) as f32 + 1.0)
-                * 2f32.powi(exp as i32 - 15)
+            (mantissa as f32 / (1u32 << mant_bits) as f32 + 1.0) * 2f32.powi(exp as i32 - 15)
         }
     }
     (
@@ -417,7 +416,13 @@ mod tests {
     fn gbuffer1_rgb10a2_decodes() {
         // R=1023 (биты 0..9), G=512 (биты 10..19), B=0.
         let bits = 1023u32 | (512u32 << 10);
-        let img = decode(wgpu::TextureFormat::Rgb10a2Unorm, (1, 1), 4, &bits.to_le_bytes()).unwrap();
+        let img = decode(
+            wgpu::TextureFormat::Rgb10a2Unorm,
+            (1, 1),
+            4,
+            &bits.to_le_bytes(),
+        )
+        .unwrap();
         assert_eq!(img.pixels[0].r(), 255);
         assert_eq!(img.pixels[0].g(), 128);
         assert_eq!(img.pixels[0].b(), 0);

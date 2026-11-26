@@ -510,7 +510,10 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     ) -> egui::Frame {
         // Точка остановки: жёлтая рамка (поверх/вместо свежести exec).
         let has_bp = snarl.get_node(node).map_or(false, |n| {
-            self.bdbg.breakpoints_of(self.graph_uid).iter().any(|b| b.node == n.id)
+            self.bdbg
+                .breakpoints_of(self.graph_uid)
+                .iter()
+                .any(|b| b.node == n.id)
         });
         if has_bp {
             return default.stroke(egui::Stroke::new(
@@ -656,7 +659,11 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         let uid = self.graph_uid;
         let has_bp = self.bdbg.breakpoints_of(uid).iter().any(|b| b.node == n.id);
         if ui
-            .button(if has_bp { "⛔ Снять точку остановки" } else { "⛔ Точка остановки" })
+            .button(if has_bp {
+                "⛔ Снять точку остановки"
+            } else {
+                "⛔ Точка остановки"
+            })
             .clicked()
         {
             self.bdbg.toggle_breakpoint(uid, n.id);
@@ -940,10 +947,8 @@ fn body_ui(
         }
         // Выделенные ноды snarl (box-select/shift-клик) — при ≥2 «Упорядочить»
         // раскладывает только их. Хоткей — по физической клавише (раскладка).
-        let selected = egui_snarl::ui::get_selected_nodes(
-            ui.make_persistent_id("behavior_graph"),
-            ui.ctx(),
-        );
+        let selected =
+            egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("behavior_graph"), ui.ctx());
         let sel_count = selected.len();
         let arrange_key = ui.input(|i| {
             i.modifiers.ctrl
@@ -971,8 +976,8 @@ fn body_ui(
             .clicked()
             || arrange_key
         {
-            let subset = (sel_count >= 2)
-                .then(|| selected.iter().map(|id| id.0).collect::<Vec<usize>>());
+            let subset =
+                (sel_count >= 2).then(|| selected.iter().map(|id| id.0).collect::<Vec<usize>>());
             arrange_panel(panel, ui, subset);
             *changed = true;
             *arranged = true;
@@ -1263,11 +1268,7 @@ fn apply_arrange(
             c[1] / pts.len().max(1) as f32,
         ]
     };
-    let positions: Vec<[f32; 2]> = panel
-        .snarl
-        .nodes_pos()
-        .map(|(p, _)| [p.x, p.y])
-        .collect();
+    let positions: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
     // Рабочий набор: весь граф или подмножество; write_back — пара
     // (arena-индекс ноды, компактный индекс в раскладке).
     let (work_sizes, work_edges, write_back): (
@@ -1275,11 +1276,7 @@ fn apply_arrange(
         Vec<ArrangeEdge>,
         Vec<(usize, usize)>,
     ) = match subset {
-        None => (
-            sizes,
-            edges,
-            (0..positions.len()).map(|i| (i, i)).collect(),
-        ),
+        None => (sizes, edges, (0..positions.len()).map(|i| (i, i)).collect()),
         Some(ids) => {
             if ids.len() < 2 {
                 return;
@@ -1293,10 +1290,7 @@ fn apply_arrange(
             let sub_edges: Vec<ArrangeEdge> = edges
                 .iter()
                 .filter_map(|e| {
-                    match (
-                        remap.get(&(e.from as usize)),
-                        remap.get(&(e.to as usize)),
-                    ) {
+                    match (remap.get(&(e.from as usize)), remap.get(&(e.to as usize))) {
                         (Some(&a), Some(&b)) => Some(ArrangeEdge {
                             from: a,
                             to: b,
@@ -1347,10 +1341,11 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
     // Тема: header_frame = node_frame (Frame::NONE) → margin нулевой.
     let spacing_y = ui.spacing().item_spacing.y;
     // Геометрия ноды из temp-data snarl: (заголовок, ряды входов, ряды выходов).
-    let geom = |idx: usize| -> Option<(f32, egui_snarl::ui::RowHeights, egui_snarl::ui::RowHeights)> {
-        let id = snarl_id.with(("snarl-node", egui_snarl::NodeId(idx)));
-        egui_snarl::ui::stored_node_rows(ui.ctx(), id)
-    };
+    let geom =
+        |idx: usize| -> Option<(f32, egui_snarl::ui::RowHeights, egui_snarl::ui::RowHeights)> {
+            let id = snarl_id.with(("snarl-node", egui_snarl::NodeId(idx)));
+            egui_snarl::ui::stored_node_rows(ui.ctx(), id)
+        };
     // Локальный Y пина: заголовок + spacing + сумма внешних высот рядов до
     // пина + половина его ряда. Внешняя высота ряда в Coil (дефолт
     // node_layout панели) — max(in[k], out[k]).
@@ -1360,7 +1355,11 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
         }
         let (header, in_rows, out_rows) = geom(idx)?;
         let row_outer = |k: usize| -> f32 {
-            in_rows.get(k).copied().unwrap_or(0.0).max(out_rows.get(k).copied().unwrap_or(0.0))
+            in_rows
+                .get(k)
+                .copied()
+                .unwrap_or(0.0)
+                .max(out_rows.get(k).copied().unwrap_or(0.0))
         };
         let _ = is_output;
         let mut y = header + spacing_y;
@@ -1650,7 +1649,11 @@ fn debug_watch_ui(
             .unwrap_or_else(|| "—".to_string());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("{} = {}", w.name, cur)).small());
-            if ui.small_button("✕").on_hover_text("Убрать из watch").clicked() {
+            if ui
+                .small_button("✕")
+                .on_hover_text("Убрать из watch")
+                .clicked()
+            {
                 remove = Some(i);
             }
         });
@@ -1914,8 +1917,14 @@ mod tests {
         // Выделены ноды id 2 и 3 (арена 1 и 2); ребро 2→3 внутри подмножества.
         apply_arrange(&mut panel, sizes, edges, Some(&[1, 2]));
         let after: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
-        assert_eq!(before[0], after[0], "невыделенная нода (арена 0) сдвинулась");
-        assert_eq!(before[3], after[3], "невыделенная нода (арена 3) сдвинулась");
+        assert_eq!(
+            before[0], after[0],
+            "невыделенная нода (арена 0) сдвинулась"
+        );
+        assert_eq!(
+            before[3], after[3],
+            "невыделенная нода (арена 3) сдвинулась"
+        );
         assert_ne!(before[1], after[1], "выделенная нода не переехала");
         assert_ne!(before[2], after[2], "выделенная нода не переехала");
         assert!(
@@ -1975,11 +1984,12 @@ mod tests {
                 // egui держит модификаторы в InputState ТОЛЬКО из
                 // ModifiersChanged (как шлёт egui-winit) — Key-событие
                 // модификаторы не меняет.
-                raw.events.push(egui::Event::ModifiersChanged(egui::Modifiers {
-                    ctrl: true,
-                    shift: true,
-                    ..Default::default()
-                }));
+                raw.events
+                    .push(egui::Event::ModifiersChanged(egui::Modifiers {
+                        ctrl: true,
+                        shift: true,
+                        ..Default::default()
+                    }));
                 raw.events.push(egui::Event::Key {
                     key: egui::Key::A,
                     physical_key: Some(egui::Key::A),
@@ -2045,15 +2055,13 @@ mod tests {
             let edges: Vec<ArrangeEdge> = g
                 .edges
                 .iter()
-                .filter_map(|e| {
-                    match (index.get(&e.from_node), index.get(&e.to_node)) {
-                        (Some(&a), Some(&b)) => Some(ArrangeEdge {
-                            from: a,
-                            to: b,
-                            shift: 0.0,
-                        }),
-                        _ => None,
-                    }
+                .filter_map(|e| match (index.get(&e.from_node), index.get(&e.to_node)) {
+                    (Some(&a), Some(&b)) => Some(ArrangeEdge {
+                        from: a,
+                        to: b,
+                        shift: 0.0,
+                    }),
+                    _ => None,
                 })
                 .collect();
             let pos = graphon_behavior::arrange::arrange(&sizes, &edges, 1);
@@ -2123,7 +2131,12 @@ mod tests {
             keys.dedup();
             order
                 .iter()
-                .map(|&i| (i, keys.iter().position(|&k| k == col(i as usize)).unwrap() as i64))
+                .map(|&i| {
+                    (
+                        i,
+                        keys.iter().position(|&k| k == col(i as usize)).unwrap() as i64,
+                    )
+                })
                 .collect()
         };
         let mut pos_in_col: std::collections::HashMap<u32, usize> =
@@ -2135,9 +2148,8 @@ mod tests {
                 by_col.entry(col(i as usize)).or_default().push(i);
             }
             for (_, mut nodes) in by_col {
-                nodes.sort_by(|&a, &b| {
-                    pos[a as usize][1].partial_cmp(&pos[b as usize][1]).unwrap()
-                });
+                nodes
+                    .sort_by(|&a, &b| pos[a as usize][1].partial_cmp(&pos[b as usize][1]).unwrap());
                 for (k, i) in nodes.iter().enumerate() {
                     pos_in_col.insert(*i, k);
                 }
@@ -2793,11 +2805,7 @@ mod tests {
                 .collect();
             // Мир не в Play: watch показывает заглушку, кнопки продолжения
             // не видны (нет закладки остановки).
-            for needle in [
-                "Watch",
-                "счёт",
-                "переменная…",
-            ] {
+            for needle in ["Watch", "счёт", "переменная…"] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"

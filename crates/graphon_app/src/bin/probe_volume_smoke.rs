@@ -63,7 +63,10 @@ fn main() {
     eprintln!("DBG: device ok");
     let env = bake_env(&world);
     let config = graphon_app::probes::ProbeBakeConfig {
-        rays_per_probe: std::env::var("SMOKE_RAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(64),
+        rays_per_probe: std::env::var("SMOKE_RAYS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(64),
         bounce: std::env::var("SMOKE_BOUNCE").as_deref() != Ok("0"),
         // Адаптивные брики (этап 3) по умолчанию; SMOKE_FLAT=1 — равномерная.
         adaptive: std::env::var("SMOKE_FLAT").as_deref() != Ok("1"),
@@ -173,15 +176,17 @@ fn main() {
 
     // ── Шаг 3: мир с запечёнными вольюмами + режим GI «объём проб». ──
     eprintln!("DBG: renderer new");
-    world.probe_volumes.push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
-        name: "Смоук A".to_string(),
-        volume,
-        bake: config,
-        density: 1.0,
-        density_boxes: Vec::new(),
-        bricks: Vec::new(),
-        rel: None,
-    });
+    world
+        .probe_volumes
+        .push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
+            name: "Смоук A".to_string(),
+            volume,
+            bake: config,
+            density: 1.0,
+            density_boxes: Vec::new(),
+            bricks: Vec::new(),
+            rel: None,
+        });
     world.set_probe_volume(0, bricks, "probes/smoke_a.gepv".to_string());
     // Второй вольюм — тот же бокс, сдвинутый на 60% ширины вправо: области
     // перекрытия (кроссфейд) и уникальные B (проверка sh_offset атласа).
@@ -201,27 +206,29 @@ fn main() {
         None,
     )
     .expect("бейк вольюма B");
-    world.probe_volumes.push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
-        name: "Смоук B".to_string(),
-        volume: volume_b,
-        bake: config,
-        density: 1.0,
-        density_boxes: vec![graphon_app::scene::ProbeDensityBox {
-            min: [
-                volume_b.center[0] - 3.0,
-                volume_b.center[1] - 3.0,
-                volume_b.center[2] - 3.0,
-            ],
-            max: [
-                volume_b.center[0] + 3.0,
-                volume_b.center[1] + 3.0,
-                volume_b.center[2] + 3.0,
-            ],
-            mul: 2.0,
-        }],
-        bricks: Vec::new(),
-        rel: None,
-    });
+    world
+        .probe_volumes
+        .push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
+            name: "Смоук B".to_string(),
+            volume: volume_b,
+            bake: config,
+            density: 1.0,
+            density_boxes: vec![graphon_app::scene::ProbeDensityBox {
+                min: [
+                    volume_b.center[0] - 3.0,
+                    volume_b.center[1] - 3.0,
+                    volume_b.center[2] - 3.0,
+                ],
+                max: [
+                    volume_b.center[0] + 3.0,
+                    volume_b.center[1] + 3.0,
+                    volume_b.center[2] + 3.0,
+                ],
+                mul: 2.0,
+            }],
+            bricks: Vec::new(),
+            rel: None,
+        });
     world.set_probe_volume(1, bricks_b, "probes/smoke_b.gepv".to_string());
     world.gi_mode = GiMode::ProbeVolume;
     assert!(matches!(world.gi_mode, GiMode::ProbeVolume));
@@ -253,12 +260,28 @@ fn main() {
     // ── Шаг 4: 3D-кадры (первый греет/сбрасывает накопители, второй —
     // рабочий; накопление SSRTGI-конвейера в probe-режиме статично). ──
     world.update(1.0 / 60.0);
-    let mut commands = renderer.render(&device, &queue, &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR), &target_view, (WIDTH, HEIGHT), false);
+    let mut commands = renderer.render(
+        &device,
+        &queue,
+        &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     queue.submit([commands]);
     world.update(1.0 / 60.0);
-    commands = renderer.render(&device, &queue, &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR), &target_view, (WIDTH, HEIGHT), false);
+    commands = renderer.render(
+        &device,
+        &queue,
+        &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     queue.submit([commands]);
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
 
     // ── Шаг 5: egui-пас — оверлей проб + секция «Объём проб» узла «Мир». ──
     let mut egui_renderer =
@@ -274,7 +297,12 @@ fn main() {
         mesh_shapes = meshes;
         draw_egui_over(&device, &queue, &mut egui_renderer, &target_view, clipped);
     }
-    for needle in ["Отскок непрямого света", "Лучей на пробу", "Запечь", "Разрешение"] {
+    for needle in [
+        "Отскок непрямого света",
+        "Лучей на пробу",
+        "Запечь",
+        "Разрешение",
+    ] {
         assert!(
             texts.iter().any(|t| t.contains(needle)),
             "секция «Объём проб»: «{needle}» пропала: {texts:?}"
@@ -314,9 +342,18 @@ fn auto_volume(tris: &[[glam::Vec3; 3]]) -> graphon_app::scene::SceneProbeVolume
             .max(glam::Vec3::splat(4.0))
             .to_array(),
         resolution: [
-            std::env::var("SMOKE_NX").ok().and_then(|v| v.parse().ok()).unwrap_or(16),
-            std::env::var("SMOKE_NY").ok().and_then(|v| v.parse().ok()).unwrap_or(8),
-            std::env::var("SMOKE_NZ").ok().and_then(|v| v.parse().ok()).unwrap_or(16),
+            std::env::var("SMOKE_NX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(16),
+            std::env::var("SMOKE_NY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8),
+            std::env::var("SMOKE_NZ")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(16),
         ],
     }
 }
@@ -346,7 +383,12 @@ fn run_overlay(
     ctx: &egui::Context,
     world: &mut World,
     session: &mut EditorSession,
-) -> (Vec<String>, Vec<egui::ClippedPrimitive>, egui::TexturesDelta, usize) {
+) -> (
+    Vec<String>,
+    Vec<egui::ClippedPrimitive>,
+    egui::TexturesDelta,
+    usize,
+) {
     let mut raw = egui::RawInput::default();
     raw.screen_rect = Some(egui::Rect::from_min_size(
         egui::Pos2::ZERO,
@@ -373,9 +415,7 @@ fn run_overlay(
     let meshes = full
         .shapes
         .iter()
-        .filter(|c| {
-            !matches!(c.shape, egui::epaint::Shape::Text(_))
-        })
+        .filter(|c| !matches!(c.shape, egui::epaint::Shape::Text(_)))
         .count();
     let clipped = ctx.tessellate(full.shapes, full.pixels_per_point);
     (texts, clipped, full.textures_delta, meshes)
@@ -468,11 +508,9 @@ fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture)
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::channel();
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).expect("приёмник жив");
-        });
+    readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");

@@ -102,7 +102,9 @@ Group(1) — свой BGL класса:
 | Post (`bgl_sg_post`) | scene_color | g_depth | linear_sampler | material_tex | sg_params² | | | |
 | Compute (`bgl_sg_compute`) | g_depth | g_normal_rough | g_depth_pyramid | chain_in | chain_out³ | sg_params² | | |
 
-² динамический offset · ³ storage rgba8unorm, write. Полные таблицы с типами —
+² динамический offset · ³ storage rgba8unorm, write. У Surface дополнительно
+b24 — атлас точечных теней, b25 — `prev_skin_mats` (палитра прошлого кадра
+для скелетного velocity). Полные таблицы с типами —
 `shader_code::expected_binds`; declare-меньше допустимо (лейаут разрешает
 неиспользуемые), declare-лишнее — ошибка валидации.
 

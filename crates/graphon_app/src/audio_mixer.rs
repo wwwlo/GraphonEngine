@@ -177,7 +177,11 @@ pub(crate) fn panel_body(ui: &mut egui::Ui, world: &mut World) {
         {
             n += 1;
         }
-        world.project.audio.buses.push(AudioBus::new(format!("Шина {n}")));
+        world
+            .project
+            .audio
+            .buses
+            .push(AudioBus::new(format!("Шина {n}")));
         save_needed = true;
     }
     if save_needed {
@@ -228,7 +232,10 @@ mod tests {
 
         apply_rename(&mut world, 0, "в".into());
         assert_eq!(world.project.audio.buses[0].name, "в");
-        assert_eq!(world.emitters[0].bus, "в", "эмиттер переключился на новое имя");
+        assert_eq!(
+            world.emitters[0].bus, "в",
+            "эмиттер переключился на новое имя"
+        );
         assert_eq!(source_count(&world, "в"), 1);
         assert_eq!(source_count(&world, "а"), 0);
         // Второй эмиттер демо-сцены («Гул запада») — без шины, не тронут.
@@ -243,7 +250,10 @@ mod tests {
         s.audio_mixer_open = true;
         s.audio_mixer_docked = true;
         let ui = s.ui_snapshot();
-        assert!(ui.audio_mixer_open && ui.audio_mixer_docked, "снапшот несёт флаги");
+        assert!(
+            ui.audio_mixer_open && ui.audio_mixer_docked,
+            "снапшот несёт флаги"
+        );
 
         let mut c = crate::editor::test_session();
         let vp = c.viewport_snapshot();
@@ -255,7 +265,10 @@ mod tests {
 
         let mut b = crate::editor::test_session();
         b.apply_ui_settings(&ui, &vp, false, false);
-        assert!(b.audio_mixer_open && b.audio_mixer_docked, "без env применяются");
+        assert!(
+            b.audio_mixer_open && b.audio_mixer_docked,
+            "без env применяются"
+        );
     }
 
     struct Frame {

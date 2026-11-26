@@ -108,7 +108,14 @@ fn render_series(
     let mut frame = Vec::new();
     for _ in 0..FRAMES {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -140,7 +147,11 @@ fn render_series(
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
-        frame = buf.slice(..).get_mapped_range().expect("map failed").to_vec();
+        frame = buf
+            .slice(..)
+            .get_mapped_range()
+            .expect("map failed")
+            .to_vec();
         buf.unmap();
     }
     frame
@@ -212,7 +223,15 @@ fn main() {
     if let Some(sm) = world.instances[0].instance.surface_mats.get_mut(&0) {
         sm.material.tess = None;
     }
-    let frame_b = render_series(&mut world, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let frame_b = render_series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &buf,
+    );
     let count_b = checker_pixels(&frame_b);
     write_png(&artifacts.join("b_flat.png"), &frame_b);
 
@@ -226,11 +245,22 @@ fn main() {
     if let Some(sm) = world.instances[0].instance.surface_mats.get_mut(&0) {
         sm.material.tess = Some(tess_settings);
     }
-    let frame_a = render_series(&mut world, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let frame_a = render_series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &buf,
+    );
     let count_a = checker_pixels(&frame_a);
     write_png(&artifacts.join("a_lifted.png"), &frame_a);
 
-    println!("checker pixels: flat {count_b}, lifted {count_a} (Δ {})", count_a as i64 - count_b as i64);
+    println!(
+        "checker pixels: flat {count_b}, lifted {count_a} (Δ {})",
+        count_a as i64 - count_b as i64
+    );
     assert!(
         count_b > 1000,
         "плоскость не найдена в кадре ({count_b} пикселей) — сцена смоука устарела?"
@@ -262,7 +292,15 @@ fn main() {
     if let Some(sm) = world.instances[0].instance.surface_mats.get_mut(&0) {
         sm.material.tess = stage2_settings;
     }
-    let frame_c = render_series(&mut world, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let frame_c = render_series(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &buf,
+    );
     let count_c = checker_pixels(&frame_c);
     write_png(&artifacts.join("c_stage2.png"), &frame_c);
     let gain_c = (count_c as f64 - count_b as f64) / count_b as f64;
@@ -300,7 +338,15 @@ fn main() {
     if let Some(sm) = world_e.instances[0].instance.surface_mats.get_mut(&0) {
         sm.material.tess = Some(e_settings);
     }
-    let frame_e = render_series(&mut world_e, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let frame_e = render_series(
+        &mut world_e,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &buf,
+    );
     let count_e = checker_pixels(&frame_e);
     write_png(&artifacts.join("e_stage2_textured.png"), &frame_e);
     // Текстура даёт рельеф: счёт отличается от равномерного подъёма серии C,
@@ -340,7 +386,15 @@ fn main() {
     if let Some(sm) = world_e2.instances[0].instance.surface_mats.get_mut(&0) {
         sm.material.tess = Some(e_settings);
     }
-    let frame_e2 = render_series(&mut world_e2, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let frame_e2 = render_series(
+        &mut world_e2,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &buf,
+    );
     let count_e2 = checker_pixels(&frame_e2);
     write_png(&artifacts.join("e2_world_rebuild.png"), &frame_e2);
     println!("E2 world-rebuild: {count_e2} px (эталон {count_e})");
@@ -368,7 +422,15 @@ fn main() {
         if let Some(sm) = world_r.instances[0].instance.surface_mats.get_mut(&0) {
             sm.material.tess = Some(e_settings);
         }
-        let frame_r = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let frame_r = render_series(
+            &mut world_r,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        );
         let count_r = checker_pixels(&frame_r);
         println!("E3 round {round}: {count_r} px");
         assert!(
@@ -397,14 +459,38 @@ fn main() {
             sm.material.tess = Some(e_settings);
         }
         // Финальный кадр.
-        let f1 = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let f1 = render_series(
+            &mut world_r,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        );
         // Override-вид 44.
         world_r.debug_view = graphon_render::DebugView::Tessellated;
-        let f2 = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let f2 = render_series(
+            &mut world_r,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        );
         let _ = f2;
         // И снова финальный (как следующий вид screenshot-бина).
         world_r.debug_view = graphon_render::DebugView::Final;
-        let f3 = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let f3 = render_series(
+            &mut world_r,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        );
         let c1 = checker_pixels(&f1);
         let c3 = checker_pixels(&f3);
         println!("E4: final {c1} -> dbg44 -> final {c3}");
@@ -440,7 +526,15 @@ fn main() {
     if let Some(sm) = world_t.instances[0].instance.surface_mats.get_mut(&0) {
         sm.material.tess = None;
     }
-    let frame_bd = render_series(&mut world_t, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let frame_bd = render_series(
+        &mut world_t,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &buf,
+    );
     let count_bd = checker_pixels(&frame_bd);
     write_png(&artifacts.join("d_flat.png"), &frame_bd);
     let lift_settings = graphon_render::tess::TessSettings {
@@ -452,7 +546,15 @@ fn main() {
     if let Some(sm) = world_t.instances[0].instance.surface_mats.get_mut(&0) {
         sm.material.tess = Some(lift_settings);
     }
-    let frame_ad = render_series(&mut world_t, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let frame_ad = render_series(
+        &mut world_t,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &buf,
+    );
     let count_ad = checker_pixels(&frame_ad);
     write_png(&artifacts.join("d_lifted.png"), &frame_ad);
     assert!(

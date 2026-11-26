@@ -37,7 +37,11 @@ const SUN_BACK: [f32; 3] = [0.0, 0.25, -0.97];
 /// иначе — лицевой. rot_x=-90° кладёт нормаль процедурной плоскости в -Z
 /// (от камеры на +Z), +90° — в +Z (к камере).
 fn scene_yaml(sun_dir: [f32; 3], rot_back: bool) -> String {
-    let rx = if rot_back { -1.5708 } else { 1.5708 };
+    let rx = if rot_back {
+        -std::f32::consts::FRAC_PI_2
+    } else {
+        std::f32::consts::FRAC_PI_2
+    };
     format!(
         r#"
 scene:
@@ -109,7 +113,14 @@ fn render_last(
     for i in 0..frames {
         world.time_s = i as f32 / 60.0;
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         if i + 1 == frames {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_buffer(

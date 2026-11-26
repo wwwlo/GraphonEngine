@@ -81,13 +81,34 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     ui.label("Параметры агента");
     param_row(ui, "Радиус агента", &mut cfg.radius, 0.05, 0.1..=2.0, "м");
     param_row(ui, "Рост агента", &mut cfg.height, 0.05, 0.5..=4.0, "м");
-    param_row(ui, "Макс. уклон", &mut cfg.max_slope_deg, 1.0, 10.0..=80.0, "°");
+    param_row(
+        ui,
+        "Макс. уклон",
+        &mut cfg.max_slope_deg,
+        1.0,
+        10.0..=80.0,
+        "°",
+    );
     param_row(ui, "Макс. подъём", &mut cfg.max_climb, 0.05, 0.0..=2.0, "м");
     ui.label("Сетка");
     param_row(ui, "Ячейка", &mut cfg.cell_size, 0.05, 0.1..=1.0, "м");
-    param_row(ui, "Высота ячейки", &mut cfg.cell_height, 0.01, 0.05..=0.5, "м");
+    param_row(
+        ui,
+        "Высота ячейки",
+        &mut cfg.cell_height,
+        0.01,
+        0.05..=0.5,
+        "м",
+    );
     ui.label("Полимеш");
-    param_row_int(ui, "Мин. площадь региона", &mut cfg.region_min_area, 1.0, 1..=500, "яч.");
+    param_row_int(
+        ui,
+        "Мин. площадь региона",
+        &mut cfg.region_min_area,
+        1.0,
+        1..=500,
+        "яч.",
+    );
     param_row(
         ui,
         "Допуск упрощения",
@@ -129,7 +150,10 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                 ));
             }
             Err(e) => {
-                ui.colored_label(egui::Color32::from_rgb(230, 120, 100), format!("Ошибка: {e}"));
+                ui.colored_label(
+                    egui::Color32::from_rgb(230, 120, 100),
+                    format!("Ошибка: {e}"),
+                );
             }
         }
     }

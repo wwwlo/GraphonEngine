@@ -4,9 +4,8 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgColorBlendMode, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind,
-    SgNormalSpace, SgPortVal, SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType,
-    SgType,
+    self, SgCmp, SgColorBlendMode, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace,
+    SgPortVal, SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -418,7 +417,9 @@ pub(crate) fn replace_class_output(panel: &mut PanelState) {
         SgKind::Function => SgNodeKind::FunctionOutput {
             outputs: Vec::new(),
         },
-        SgKind::Free => SgNodeKind::FreeOutput { outputs: Vec::new() },
+        SgKind::Free => SgNodeKind::FreeOutput {
+            outputs: Vec::new(),
+        },
     };
     let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
     panel
@@ -1143,7 +1144,11 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::SamplerState { filter, wrap, aniso } => {
+                SgNodeKind::SamplerState {
+                    filter,
+                    wrap,
+                    aniso,
+                } => {
                     // Состояние сэмплера (по образцу Unity): пресет статический
                     // — смена любого поля пересобирает вариант. Анизо >1 —
                     // только у Trilinear+Repeat/Clamp (лимит слотов, см.
@@ -1405,20 +1410,14 @@ fn details_node_ui(
 /// Хинт сэмплинга ноды ConstantTexture (SG28b): чекбокс включения + ряды
 /// «Фильтр»/«Адрес UV»/«Анизотропия» (как у ноды SamplerState) + имя
 /// пресета/предупреждение о невалидной комбинации. true — изменено.
-fn sampler_hint_rows_ui(
-    ui: &mut egui::Ui,
-    node_id: u64,
-    hint: &mut Option<SgSamplerHint>,
-) -> bool {
+fn sampler_hint_rows_ui(ui: &mut egui::Ui, node_id: u64, hint: &mut Option<SgSamplerHint>) -> bool {
     let mut changed = false;
     if details_row(ui, "Сэмплер", |ui| {
         let mut on = hint.is_some();
-        let r = ui
-            .checkbox(&mut on, "пресет")
-            .on_hover_text(
-                "пресет сэмплинга на ноде — без ноды SamplerState; подключённое \
+        let r = ui.checkbox(&mut on, "пресет").on_hover_text(
+            "пресет сэмплинга на ноде — без ноды SamplerState; подключённое \
                  к порту «sampler» ребро сильнее хинта",
-            );
+        );
         if on != hint.is_some() {
             *hint = on.then(SgSamplerHint::default);
             changed = true;
@@ -1480,10 +1479,7 @@ fn sampler_hint_rows_ui(
             Some(name) => ui
                 .weak(name)
                 .on_hover_text("невалидная комбинация даст ошибку компиляции графа"),
-            None => ui.colored_label(
-                crate::sg_blackboard::ERROR_RED,
-                "⚠ вне таблицы пресетов",
-            ),
+            None => ui.colored_label(crate::sg_blackboard::ERROR_RED, "⚠ вне таблицы пресетов"),
         };
     }
     changed
@@ -2349,9 +2345,13 @@ fn custom_remove_input(panel: &mut PanelState, idx: egui_snarl::NodeId, port: us
     for (o, i) in wires {
         panel.snarl.disconnect(o, i);
         if i.input > port {
-            panel
-                .snarl
-                .connect(o, egui_snarl::InPinId { node: idx, input: i.input - 1 });
+            panel.snarl.connect(
+                o,
+                egui_snarl::InPinId {
+                    node: idx,
+                    input: i.input - 1,
+                },
+            );
         }
     }
     if let Some(n) = panel.snarl.get_node_mut(idx) {
@@ -2596,7 +2596,15 @@ fn function_output_ui(ui: &mut egui::Ui, node_id: u64, outputs: &mut Vec<SgFnPin
 /// в вызывающем, SampleObject в теле).
 pub(crate) fn type_combo(id: egui::Id, ui: &mut egui::Ui, ty: &mut String) -> bool {
     const TYPES: &[&str] = &[
-        "f32", "vec2f", "vec3f", "vec4f", "bool", "i32", "u32", "mat4x4f", "sampler",
+        "f32",
+        "vec2f",
+        "vec3f",
+        "vec4f",
+        "bool",
+        "i32",
+        "u32",
+        "mat4x4f",
+        "sampler",
         "texture_2d_array<f32>",
     ];
     let mut changed = false;
@@ -2771,7 +2779,10 @@ fn wgsl_color_default_parse_write_roundtrip() {
     assert_eq!(parse_wgsl_color(&s, "vec4f"), Some(c4), "roundtrip");
     assert!(s.starts_with("vec4f("), "{s}");
     let s3 = write_wgsl_color(c, "vec3f");
-    assert!(s3.starts_with("vec3f(") && s3.matches(',').count() == 2, "vec3f: три канала: {s3}");
+    assert!(
+        s3.starts_with("vec3f(") && s3.matches(',').count() == 2,
+        "vec3f: три канала: {s3}"
+    );
     // Произвольное выражение — None (остаётся текстовое поле).
     assert_eq!(parse_wgsl_color("vec3f(tint) ", "vec3f"), None);
     assert_eq!(parse_wgsl_color("0.5", "vec3f"), None);

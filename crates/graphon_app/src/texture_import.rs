@@ -868,13 +868,12 @@ pub fn load_texture_at(
             Some(u) => u,
             None => asset_ids::read_meta(resolved)
                 .map(|m| m.uid)
-                .ok_or_else(|| {
-                    format!("{resolved:?}: нет ни источника, ни записи в uids.map")
-                })?,
+                .ok_or_else(|| format!("{resolved:?}: нет ни источника, ни записи в uids.map"))?,
         };
         let gtex = runtime_gtex_path(resolved, uid);
-        let image = tex_codec::read_gtex(&gtex)
-            .ok_or_else(|| format!("{gtex:?}: битый/отсутствующий .gtex (источника в билде нет)"))?;
+        let image = tex_codec::read_gtex(&gtex).ok_or_else(|| {
+            format!("{gtex:?}: битый/отсутствующий .gtex (источника в билде нет)")
+        })?;
         return Ok(decode_for_library(&image));
     }
     let gtex_path = ensure_gtex(resolved)?;

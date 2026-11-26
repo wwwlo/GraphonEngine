@@ -165,10 +165,7 @@ pub fn start(
         match picked {
             Some(dir) => {
                 world.project.build.output_dir = dir.to_string_lossy().replace('\\', "/");
-                if let Err(e) = world
-                    .project
-                    .save(&world.project_path)
-                {
+                if let Err(e) = world.project.save(&world.project_path) {
                     log::warn!("сборка: папка выбрана, но project.gproj не записался: {e}");
                 }
                 log::info!(
@@ -195,7 +192,11 @@ pub fn start(
     log::info!(
         "сборка: старт ({}{})",
         world.project.build.output_dir(),
-        if run_after { ", затем запуск игры" } else { "" }
+        if run_after {
+            ", затем запуск игры"
+        } else {
+            ""
+        }
     );
 
     let mon = session.build.clone();
@@ -224,11 +225,7 @@ pub fn start(
 
 /// Отмена из UI: флаг + терминальный статус выставит сам поток.
 pub fn request_cancel(session: &mut crate::editor::EditorSession) {
-    let job = session
-        .build
-        .lock()
-        .ok()
-        .and_then(|mut m| m.cancel.take());
+    let job = session.build.lock().ok().and_then(|mut m| m.cancel.take());
     if let Some(job) = job {
         job.cancel();
         log::warn!("сборка: отмена по кнопке");
@@ -270,7 +267,10 @@ fn run_build(
     for w in &plan.warnings {
         push_warn(mon, w.clone());
     }
-    push_log(mon, format!("данные: {} файлов в манифесте", plan.file_count()));
+    push_log(
+        mon,
+        format!("данные: {} файлов в манифесте", plan.file_count()),
+    );
     match &project.start_scene {
         Some(r) => push_log(mon, format!("плеер: стартовая сцена — {}", r.path)),
         None => push_warn(

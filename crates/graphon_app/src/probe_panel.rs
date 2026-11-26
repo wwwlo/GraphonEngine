@@ -16,8 +16,8 @@
 //! свет-пасс берёт из них ambient.
 
 use crate::editor::EditorSession;
-use crate::world::World;
 use crate::world::probe_volume::ProbeVolumeRuntime;
+use crate::world::World;
 
 /// Тело секции «Объём проб» инспектора узла «Мир». pub: смоук-бин рисует
 /// секцию вне редактора.
@@ -63,7 +63,8 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
                         ui.selectable_value(&mut session.probe_selected, i, name);
                     }
                 });
-            let can_add = world.probe_volumes.len() < graphon_render::probe::MAX_PROBE_TABLE_ENTRIES;
+            let can_add =
+                world.probe_volumes.len() < graphon_render::probe::MAX_PROBE_TABLE_ENTRIES;
             if ui
                 .add_enabled(can_add, egui::Button::new("＋"))
                 .on_hover_text("Добавить объём (автобокс по габаритам статики)")
@@ -181,7 +182,11 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
             }
         });
         if boxes.is_empty() {
-            ui.label(egui::RichText::new("Нет боксов — плотность из геометрии.").small().weak());
+            ui.label(
+                egui::RichText::new("Нет боксов — плотность из геометрии.")
+                    .small()
+                    .weak(),
+            );
         }
         let mut remove = None;
         for (bi, b) in boxes.iter_mut().enumerate() {
@@ -196,7 +201,11 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
             ui.horizontal(|ui| {
                 ui.label("Множ");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::DragValue::new(&mut b.mul).speed(0.05).range(0.0..=8.0));
+                    ui.add(
+                        egui::DragValue::new(&mut b.mul)
+                            .speed(0.05)
+                            .range(0.0..=8.0),
+                    );
                 });
             })
             .response
@@ -235,9 +244,11 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
             dirty = true;
         }
         ui.label(
-            egui::RichText::new("Источник: вся включённая непрозрачная статика; альбедо материалов (без текстур).")
-                .small()
-                .weak(),
+            egui::RichText::new(
+                "Источник: вся включённая непрозрачная статика; альбедо материалов (без текстур).",
+            )
+            .small()
+            .weak(),
         );
 
         // Запекание выбранного вольюма. Идёт в потоке (этап 4): пока
@@ -259,7 +270,10 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
         }
 
         // Результат последнего запекания этого вольюма.
-        if let Some(result) = session.probe_last_bake.get(&world.probe_volumes[index].name) {
+        if let Some(result) = session
+            .probe_last_bake
+            .get(&world.probe_volumes[index].name)
+        {
             ui.add_space(4.0);
             match result {
                 Ok(stats) => {
@@ -326,7 +340,14 @@ fn new_volume(world: &World) -> ProbeVolumeRuntime {
     }
 }
 
-fn vec3_row(ui: &mut egui::Ui, label: &str, v: &mut [f32; 3], speed: f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+fn vec3_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: &mut [f32; 3],
+    speed: f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) {
     ui.horizontal(|ui| {
         ui.label(label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -653,7 +674,8 @@ mod tests {
         };
         let _warmup = run_float(&mut world, &mut session);
         let texts = run_float(&mut world, &mut session);
-        for needle in ["Плотность", "Боксы плотности", "Множ", "Запечь"] {
+        for needle in ["Плотность", "Боксы плотности", "Множ", "Запечь"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропал: {texts:?}"

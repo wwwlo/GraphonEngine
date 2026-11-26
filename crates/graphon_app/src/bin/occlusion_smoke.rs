@@ -251,7 +251,14 @@ fn main() {
     // отсечённое было невидимо — кадры обязаны совпасть.
     world.occlusion.frames = 1;
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        &device,
+        &queue,
+        &snapshot,
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -289,7 +296,14 @@ fn main() {
     // Эталон без окклюзии (перерендер фазы A).
     world.occlusion.enabled = false;
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        &device,
+        &queue,
+        &snapshot,
+        &target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {

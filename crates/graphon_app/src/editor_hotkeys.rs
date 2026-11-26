@@ -37,18 +37,32 @@ pub struct Chord {
 impl Chord {
     /// Клавиатурный аккорд (диспетчер и дефолтная карта).
     pub fn key(code: KeyCode, ctrl: bool, shift: bool, alt: bool) -> Self {
-        Self { key: Binding::Key(code), ctrl, shift, alt }
+        Self {
+            key: Binding::Key(code),
+            ctrl,
+            shift,
+            alt,
+        }
     }
 
     /// Мышиный аккорд.
     pub fn mouse(btn: MouseButton, ctrl: bool, shift: bool, alt: bool) -> Self {
-        Self { key: Binding::Mouse(btn), ctrl, shift, alt }
+        Self {
+            key: Binding::Mouse(btn),
+            ctrl,
+            shift,
+            alt,
+        }
     }
 
     /// Аккорд колеса.
     pub fn wheel(up: bool, ctrl: bool, shift: bool, alt: bool) -> Self {
         Self {
-            key: if up { Binding::WheelUp } else { Binding::WheelDown },
+            key: if up {
+                Binding::WheelUp
+            } else {
+                Binding::WheelDown
+            },
             ctrl,
             shift,
             alt,
@@ -59,7 +73,12 @@ impl Chord {
     pub fn new(key: Binding, ctrl: bool, shift: bool, alt: bool) -> Option<Self> {
         match key {
             Binding::Pad(_) | Binding::PadAxis(_) => None,
-            _ => Some(Self { key, ctrl, shift, alt }),
+            _ => Some(Self {
+                key,
+                ctrl,
+                shift,
+                alt,
+            }),
         }
     }
 
@@ -77,7 +96,11 @@ impl Chord {
         if self.alt {
             s.push_str("Alt+");
         }
-        s.push_str(&serde_yaml_ng::to_string(&self.key).map(|t| t.trim().to_string()).unwrap_or_default());
+        s.push_str(
+            &serde_yaml_ng::to_string(&self.key)
+                .map(|t| t.trim().to_string())
+                .unwrap_or_default(),
+        );
         s
     }
 
@@ -225,49 +248,350 @@ pub fn registry() -> &'static [ActionSpec] {
     static REG: OnceLock<Vec<ActionSpec>> = OnceLock::new();
     REG.get_or_init(|| {
         let mut v = vec![
-            spec(EditorAction::SaveScene, "save_scene", G_FILE, "Сохранить сцену", ActionContext::Editor, false),
-            spec(EditorAction::LoadScene, "load_scene", G_FILE, "Открыть сцену", ActionContext::Editor, false),
-            spec(EditorAction::LoadSceneAdditive, "load_scene_additive", G_FILE, "Открыть сцену аддитивно", ActionContext::Editor, false),
-            spec(EditorAction::NewScene, "new_scene", G_FILE, "Новая сцена", ActionContext::Editor, false),
-            spec(EditorAction::Undo, "undo", G_EDIT, "Отменить", ActionContext::Editor, false),
-            spec(EditorAction::Redo, "redo", G_EDIT, "Повторить", ActionContext::Editor, false),
-            spec(EditorAction::Copy, "copy", G_EDIT, "Копировать", ActionContext::Editor, false),
-            spec(EditorAction::Paste, "paste", G_EDIT, "Вставить", ActionContext::Editor, false),
-            spec(EditorAction::Duplicate, "duplicate", G_EDIT, "Дублировать", ActionContext::Editor, false),
-            spec(EditorAction::DeleteSelected, "delete_selected", G_EDIT, "Удалить выделенное", ActionContext::Editor, false),
-            spec(EditorAction::ToggleUi, "toggle_ui", G_VIEW, "Панели редактора", ActionContext::Both, false),
-            spec(EditorAction::ToggleFullscreen, "toggle_fullscreen", G_VIEW, "Полный экран (переключение)", ActionContext::Both, false),
-            spec(EditorAction::ToggleRibbon, "toggle_ribbon", G_VIEW, "Сворачивание ленты", ActionContext::Editor, false),
-            spec(EditorAction::ToggleConsole, "toggle_console", G_VIEW, "Консоль", ActionContext::Editor, false),
-            spec(EditorAction::ToggleContentBrowser, "toggle_content_browser", G_VIEW, "Браузер ассетов", ActionContext::Editor, false),
-            spec(EditorAction::ToggleOutliner, "toggle_outliner", G_VIEW, "Иерархия", ActionContext::Editor, false),
-            spec(EditorAction::ToggleDetails, "toggle_details", G_VIEW, "Параметры", ActionContext::Editor, false),
-            spec(EditorAction::ToggleParticles, "toggle_particles", G_VIEW, "Частицы", ActionContext::Editor, false),
-            spec(EditorAction::ToggleRenderGraph, "toggle_render_graph", G_VIEW, "Конвейер", ActionContext::Editor, false),
-            spec(EditorAction::ToggleShaderGraph, "toggle_shader_graph", G_VIEW, "Шейдер-граф", ActionContext::Editor, false),
-            spec(EditorAction::ToggleAudioMixer, "toggle_audio_mixer", G_VIEW, "Микшер", ActionContext::Editor, false),
-            spec(EditorAction::TogglePlayCamera, "toggle_play_camera", G_VIEW, "Смотреть через камеру Play", ActionContext::Editor, false),
-            spec(EditorAction::GizmoMulti, "gizmo_multi", G_VIEW, "Гизмо: мульти", ActionContext::Editor, false),
-            spec(EditorAction::GizmoMove, "gizmo_move", G_VIEW, "Гизмо: перенос", ActionContext::Editor, false),
-            spec(EditorAction::GizmoRotate, "gizmo_rotate", G_VIEW, "Гизмо: поворот", ActionContext::Editor, false),
-            spec(EditorAction::GizmoScale, "gizmo_scale", G_VIEW, "Гизмо: масштаб", ActionContext::Editor, false),
-            spec(EditorAction::GizmoToggleLocal, "gizmo_toggle_local", G_VIEW, "Гизмо: локальные оси", ActionContext::Editor, false),
-            spec(EditorAction::ToolBrush, "tool_brush", G_TOOLS, "Инструмент «Кисть»", ActionContext::Editor, false),
-            spec(EditorAction::ToolScatter, "tool_scatter", G_TOOLS, "Инструмент «Расселение»", ActionContext::Editor, false),
-            spec(EditorAction::ManualPhoto, "manual_photo", G_TOOLS, "Ручное фото", ActionContext::Editor, false),
-            spec(EditorAction::PhotoSeries, "photo_series", G_TOOLS, "Фото-серия", ActionContext::Editor, false),
-            spec(EditorAction::AnimPause, "anim_pause", G_TOOLS, "Пауза анимаций", ActionContext::Editor, false),
-            spec(EditorAction::BrushRadiusDec, "brush_radius_dec", G_TOOLS, "Радиус кисти −", ActionContext::Editor, false),
-            spec(EditorAction::BrushRadiusInc, "brush_radius_inc", G_TOOLS, "Радиус кисти +", ActionContext::Editor, false),
-            spec(EditorAction::FocusSelection, "focus_selection", G_CAMERA, "Фокус на выделенном", ActionContext::Editor, false),
-            spec(EditorAction::CameraForward, "camera_forward", G_CAMERA, "Камера: вперёд (удерж.)", ActionContext::Editor, true),
-            spec(EditorAction::CameraLeft, "camera_left", G_CAMERA, "Камера: влево (удерж.)", ActionContext::Editor, true),
-            spec(EditorAction::CameraBack, "camera_back", G_CAMERA, "Камера: назад (удерж.)", ActionContext::Editor, true),
-            spec(EditorAction::CameraRight, "camera_right", G_CAMERA, "Камера: вправо (удерж.)", ActionContext::Editor, true),
-            spec(EditorAction::CameraShiftUp, "camera_shift_up", G_CAMERA, "Сдвиг камеры вверх", ActionContext::Editor, false),
-            spec(EditorAction::CameraShiftDown, "camera_shift_down", G_CAMERA, "Сдвиг камеры вниз", ActionContext::Editor, false),
-            spec(EditorAction::CameraShiftLeft, "camera_shift_left", G_CAMERA, "Сдвиг камеры влево", ActionContext::Editor, false),
-            spec(EditorAction::CameraShiftRight, "camera_shift_right", G_CAMERA, "Сдвиг камеры вправо", ActionContext::Editor, false),
+            spec(
+                EditorAction::SaveScene,
+                "save_scene",
+                G_FILE,
+                "Сохранить сцену",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::LoadScene,
+                "load_scene",
+                G_FILE,
+                "Открыть сцену",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::LoadSceneAdditive,
+                "load_scene_additive",
+                G_FILE,
+                "Открыть сцену аддитивно",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::NewScene,
+                "new_scene",
+                G_FILE,
+                "Новая сцена",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::Undo,
+                "undo",
+                G_EDIT,
+                "Отменить",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::Redo,
+                "redo",
+                G_EDIT,
+                "Повторить",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::Copy,
+                "copy",
+                G_EDIT,
+                "Копировать",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::Paste,
+                "paste",
+                G_EDIT,
+                "Вставить",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::Duplicate,
+                "duplicate",
+                G_EDIT,
+                "Дублировать",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::DeleteSelected,
+                "delete_selected",
+                G_EDIT,
+                "Удалить выделенное",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleUi,
+                "toggle_ui",
+                G_VIEW,
+                "Панели редактора",
+                ActionContext::Both,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleFullscreen,
+                "toggle_fullscreen",
+                G_VIEW,
+                "Полный экран (переключение)",
+                ActionContext::Both,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleRibbon,
+                "toggle_ribbon",
+                G_VIEW,
+                "Сворачивание ленты",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleConsole,
+                "toggle_console",
+                G_VIEW,
+                "Консоль",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleContentBrowser,
+                "toggle_content_browser",
+                G_VIEW,
+                "Браузер ассетов",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleOutliner,
+                "toggle_outliner",
+                G_VIEW,
+                "Иерархия",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleDetails,
+                "toggle_details",
+                G_VIEW,
+                "Параметры",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleParticles,
+                "toggle_particles",
+                G_VIEW,
+                "Частицы",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleRenderGraph,
+                "toggle_render_graph",
+                G_VIEW,
+                "Конвейер",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleShaderGraph,
+                "toggle_shader_graph",
+                G_VIEW,
+                "Шейдер-граф",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToggleAudioMixer,
+                "toggle_audio_mixer",
+                G_VIEW,
+                "Микшер",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::TogglePlayCamera,
+                "toggle_play_camera",
+                G_VIEW,
+                "Смотреть через камеру Play",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::GizmoMulti,
+                "gizmo_multi",
+                G_VIEW,
+                "Гизмо: мульти",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::GizmoMove,
+                "gizmo_move",
+                G_VIEW,
+                "Гизмо: перенос",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::GizmoRotate,
+                "gizmo_rotate",
+                G_VIEW,
+                "Гизмо: поворот",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::GizmoScale,
+                "gizmo_scale",
+                G_VIEW,
+                "Гизмо: масштаб",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::GizmoToggleLocal,
+                "gizmo_toggle_local",
+                G_VIEW,
+                "Гизмо: локальные оси",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToolBrush,
+                "tool_brush",
+                G_TOOLS,
+                "Инструмент «Кисть»",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ToolScatter,
+                "tool_scatter",
+                G_TOOLS,
+                "Инструмент «Расселение»",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::ManualPhoto,
+                "manual_photo",
+                G_TOOLS,
+                "Ручное фото",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::PhotoSeries,
+                "photo_series",
+                G_TOOLS,
+                "Фото-серия",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::AnimPause,
+                "anim_pause",
+                G_TOOLS,
+                "Пауза анимаций",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::BrushRadiusDec,
+                "brush_radius_dec",
+                G_TOOLS,
+                "Радиус кисти −",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::BrushRadiusInc,
+                "brush_radius_inc",
+                G_TOOLS,
+                "Радиус кисти +",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::FocusSelection,
+                "focus_selection",
+                G_CAMERA,
+                "Фокус на выделенном",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::CameraForward,
+                "camera_forward",
+                G_CAMERA,
+                "Камера: вперёд (удерж.)",
+                ActionContext::Editor,
+                true,
+            ),
+            spec(
+                EditorAction::CameraLeft,
+                "camera_left",
+                G_CAMERA,
+                "Камера: влево (удерж.)",
+                ActionContext::Editor,
+                true,
+            ),
+            spec(
+                EditorAction::CameraBack,
+                "camera_back",
+                G_CAMERA,
+                "Камера: назад (удерж.)",
+                ActionContext::Editor,
+                true,
+            ),
+            spec(
+                EditorAction::CameraRight,
+                "camera_right",
+                G_CAMERA,
+                "Камера: вправо (удерж.)",
+                ActionContext::Editor,
+                true,
+            ),
+            spec(
+                EditorAction::CameraShiftUp,
+                "camera_shift_up",
+                G_CAMERA,
+                "Сдвиг камеры вверх",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::CameraShiftDown,
+                "camera_shift_down",
+                G_CAMERA,
+                "Сдвиг камеры вниз",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::CameraShiftLeft,
+                "camera_shift_left",
+                G_CAMERA,
+                "Сдвиг камеры влево",
+                ActionContext::Editor,
+                false,
+            ),
+            spec(
+                EditorAction::CameraShiftRight,
+                "camera_shift_right",
+                G_CAMERA,
+                "Сдвиг камеры вправо",
+                ActionContext::Editor,
+                false,
+            ),
         ];
         let digits = [
             (0usize, KeyCode::Digit1),
@@ -285,7 +609,9 @@ pub fn registry() -> &'static [ActionSpec] {
                 action: EditorAction::BookmarkSave(slot),
                 name: Box::leak(format!("bookmark_save_{}", slot + 1).into_boxed_str()),
                 group: G_CAMERA,
-                label: Box::leak(format!("Закладка камеры: сохранить {}", slot + 1).into_boxed_str()),
+                label: Box::leak(
+                    format!("Закладка камеры: сохранить {}", slot + 1).into_boxed_str(),
+                ),
                 context: ActionContext::Editor,
                 held: false,
             });
@@ -300,9 +626,30 @@ pub fn registry() -> &'static [ActionSpec] {
         }
         // Play — последняя группа: опорные подписи стража видимости
         // берутся снизу списка.
-        v.push(spec(EditorAction::TogglePlay, "toggle_play", G_PLAY, "Play (старт/стоп)", ActionContext::Both, false));
-        v.push(spec(EditorAction::SimPause, "sim_pause", G_PLAY, "Пауза симуляции", ActionContext::Play, false));
-        v.push(spec(EditorAction::StepFrame, "step_frame", G_PLAY, "Шаг кадра", ActionContext::Play, false));
+        v.push(spec(
+            EditorAction::TogglePlay,
+            "toggle_play",
+            G_PLAY,
+            "Play (старт/стоп)",
+            ActionContext::Both,
+            false,
+        ));
+        v.push(spec(
+            EditorAction::SimPause,
+            "sim_pause",
+            G_PLAY,
+            "Пауза симуляции",
+            ActionContext::Play,
+            false,
+        ));
+        v.push(spec(
+            EditorAction::StepFrame,
+            "step_frame",
+            G_PLAY,
+            "Шаг кадра",
+            ActionContext::Play,
+            false,
+        ));
         v
     })
 }
@@ -315,7 +662,14 @@ fn spec(
     context: ActionContext,
     held: bool,
 ) -> ActionSpec {
-    ActionSpec { action, name, group, label, context, held }
+    ActionSpec {
+        action,
+        name,
+        group,
+        label,
+        context,
+        held,
+    }
 }
 
 /// Дефолтная карта: точный перенос бывших match-рук hotkeys.rs/app.rs.
@@ -327,52 +681,220 @@ pub fn default_chords() -> &'static BTreeMap<&'static str, Vec<Chord>> {
             m.insert(name, chords);
         }
         let mut m = BTreeMap::new();
-        put(&mut m, "save_scene", vec![k(KeyCode::KeyS, true, false, false)]);
-        put(&mut m, "load_scene", vec![k(KeyCode::KeyO, true, false, false)]);
-        put(&mut m, "load_scene_additive", vec![k(KeyCode::KeyO, true, true, false)]);
-        put(&mut m, "new_scene", vec![k(KeyCode::KeyN, true, false, false)]);
+        put(
+            &mut m,
+            "save_scene",
+            vec![k(KeyCode::KeyS, true, false, false)],
+        );
+        put(
+            &mut m,
+            "load_scene",
+            vec![k(KeyCode::KeyO, true, false, false)],
+        );
+        put(
+            &mut m,
+            "load_scene_additive",
+            vec![k(KeyCode::KeyO, true, true, false)],
+        );
+        put(
+            &mut m,
+            "new_scene",
+            vec![k(KeyCode::KeyN, true, false, false)],
+        );
         put(&mut m, "undo", vec![k(KeyCode::KeyZ, true, false, false)]);
         put(&mut m, "redo", vec![k(KeyCode::KeyY, true, false, false)]);
         put(&mut m, "copy", vec![k(KeyCode::KeyC, true, false, false)]);
         put(&mut m, "paste", vec![k(KeyCode::KeyV, true, false, false)]);
-        put(&mut m, "duplicate", vec![k(KeyCode::KeyD, true, false, false)]);
-        put(&mut m, "delete_selected", vec![k(KeyCode::Delete, false, false, false)]);
-        put(&mut m, "toggle_ui", vec![k(KeyCode::F1, false, false, false)]);
-        put(&mut m, "toggle_fullscreen", vec![k(KeyCode::Enter, false, false, true)]);
-        put(&mut m, "toggle_ribbon", vec![k(KeyCode::F1, true, false, false)]);
-        put(&mut m, "toggle_console", vec![k(KeyCode::Backquote, true, false, false)]);
-        put(&mut m, "toggle_content_browser", vec![k(KeyCode::KeyB, true, false, false)]);
-        put(&mut m, "toggle_outliner", vec![k(KeyCode::KeyH, true, false, false)]);
-        put(&mut m, "toggle_details", vec![k(KeyCode::KeyI, true, false, false)]);
-        put(&mut m, "toggle_particles", vec![k(KeyCode::KeyP, true, false, false)]);
-        put(&mut m, "toggle_render_graph", vec![k(KeyCode::KeyR, true, false, false)]);
-        put(&mut m, "toggle_shader_graph", vec![k(KeyCode::KeyG, true, false, false)]);
-        put(&mut m, "toggle_audio_mixer", vec![k(KeyCode::KeyM, true, false, false)]);
-        put(&mut m, "toggle_play_camera", vec![k(KeyCode::KeyE, true, false, false)]);
-        put(&mut m, "gizmo_multi", vec![k(KeyCode::KeyQ, false, false, false)]);
-        put(&mut m, "gizmo_move", vec![k(KeyCode::KeyW, false, false, false)]);
-        put(&mut m, "gizmo_rotate", vec![k(KeyCode::KeyE, false, false, false)]);
-        put(&mut m, "gizmo_scale", vec![k(KeyCode::KeyR, false, false, false)]);
-        put(&mut m, "gizmo_toggle_local", vec![k(KeyCode::KeyX, false, false, false)]);
-        put(&mut m, "tool_brush", vec![k(KeyCode::KeyP, false, false, false)]);
-        put(&mut m, "manual_photo", vec![k(KeyCode::KeyP, false, true, false)]);
-        put(&mut m, "tool_scatter", vec![k(KeyCode::KeyG, false, false, false)]);
-        put(&mut m, "photo_series", vec![k(KeyCode::KeyT, false, false, false)]);
-        put(&mut m, "anim_pause", vec![k(KeyCode::Space, false, false, false)]);
-        put(&mut m, "brush_radius_dec", vec![Chord::wheel(true, true, false, false)]);
-        put(&mut m, "brush_radius_inc", vec![Chord::wheel(false, true, false, false)]);
-        put(&mut m, "focus_selection", vec![k(KeyCode::KeyF, false, false, false)]);
-        put(&mut m, "camera_forward", vec![k(KeyCode::KeyW, false, false, false)]);
-        put(&mut m, "camera_left", vec![k(KeyCode::KeyA, false, false, false)]);
-        put(&mut m, "camera_back", vec![k(KeyCode::KeyS, false, false, false)]);
-        put(&mut m, "camera_right", vec![k(KeyCode::KeyD, false, false, false)]);
-        put(&mut m, "camera_shift_up", vec![k(KeyCode::ArrowUp, false, false, false)]);
-        put(&mut m, "camera_shift_down", vec![k(KeyCode::ArrowDown, false, false, false)]);
-        put(&mut m, "camera_shift_left", vec![k(KeyCode::ArrowLeft, false, false, false)]);
-        put(&mut m, "camera_shift_right", vec![k(KeyCode::ArrowRight, false, false, false)]);
-        put(&mut m, "toggle_play", vec![k(KeyCode::F5, false, false, false)]);
-        put(&mut m, "sim_pause", vec![k(KeyCode::F6, false, false, false)]);
-        put(&mut m, "step_frame", vec![k(KeyCode::F10, false, false, false)]);
+        put(
+            &mut m,
+            "duplicate",
+            vec![k(KeyCode::KeyD, true, false, false)],
+        );
+        put(
+            &mut m,
+            "delete_selected",
+            vec![k(KeyCode::Delete, false, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_ui",
+            vec![k(KeyCode::F1, false, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_fullscreen",
+            vec![k(KeyCode::Enter, false, false, true)],
+        );
+        put(
+            &mut m,
+            "toggle_ribbon",
+            vec![k(KeyCode::F1, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_console",
+            vec![k(KeyCode::Backquote, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_content_browser",
+            vec![k(KeyCode::KeyB, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_outliner",
+            vec![k(KeyCode::KeyH, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_details",
+            vec![k(KeyCode::KeyI, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_particles",
+            vec![k(KeyCode::KeyP, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_render_graph",
+            vec![k(KeyCode::KeyR, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_shader_graph",
+            vec![k(KeyCode::KeyG, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_audio_mixer",
+            vec![k(KeyCode::KeyM, true, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_play_camera",
+            vec![k(KeyCode::KeyE, true, false, false)],
+        );
+        put(
+            &mut m,
+            "gizmo_multi",
+            vec![k(KeyCode::KeyQ, false, false, false)],
+        );
+        put(
+            &mut m,
+            "gizmo_move",
+            vec![k(KeyCode::KeyW, false, false, false)],
+        );
+        put(
+            &mut m,
+            "gizmo_rotate",
+            vec![k(KeyCode::KeyE, false, false, false)],
+        );
+        put(
+            &mut m,
+            "gizmo_scale",
+            vec![k(KeyCode::KeyR, false, false, false)],
+        );
+        put(
+            &mut m,
+            "gizmo_toggle_local",
+            vec![k(KeyCode::KeyX, false, false, false)],
+        );
+        put(
+            &mut m,
+            "tool_brush",
+            vec![k(KeyCode::KeyP, false, false, false)],
+        );
+        put(
+            &mut m,
+            "manual_photo",
+            vec![k(KeyCode::KeyP, false, true, false)],
+        );
+        put(
+            &mut m,
+            "tool_scatter",
+            vec![k(KeyCode::KeyG, false, false, false)],
+        );
+        put(
+            &mut m,
+            "photo_series",
+            vec![k(KeyCode::KeyT, false, false, false)],
+        );
+        put(
+            &mut m,
+            "anim_pause",
+            vec![k(KeyCode::Space, false, false, false)],
+        );
+        put(
+            &mut m,
+            "brush_radius_dec",
+            vec![Chord::wheel(true, true, false, false)],
+        );
+        put(
+            &mut m,
+            "brush_radius_inc",
+            vec![Chord::wheel(false, true, false, false)],
+        );
+        put(
+            &mut m,
+            "focus_selection",
+            vec![k(KeyCode::KeyF, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_forward",
+            vec![k(KeyCode::KeyW, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_left",
+            vec![k(KeyCode::KeyA, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_back",
+            vec![k(KeyCode::KeyS, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_right",
+            vec![k(KeyCode::KeyD, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_shift_up",
+            vec![k(KeyCode::ArrowUp, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_shift_down",
+            vec![k(KeyCode::ArrowDown, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_shift_left",
+            vec![k(KeyCode::ArrowLeft, false, false, false)],
+        );
+        put(
+            &mut m,
+            "camera_shift_right",
+            vec![k(KeyCode::ArrowRight, false, false, false)],
+        );
+        put(
+            &mut m,
+            "toggle_play",
+            vec![k(KeyCode::F5, false, false, false)],
+        );
+        put(
+            &mut m,
+            "sim_pause",
+            vec![k(KeyCode::F6, false, false, false)],
+        );
+        put(
+            &mut m,
+            "step_frame",
+            vec![k(KeyCode::F10, false, false, false)],
+        );
         let digits = [
             (0usize, KeyCode::Digit1),
             (1, KeyCode::Digit2),
@@ -419,7 +941,11 @@ pub fn effective_chords(name: &str, rebinds: Option<&Rebinds>) -> Vec<Chord> {
 
 /// Первое edge-действие, привязанное к аккорду (порядок реестра).
 /// Held-действия пропускаются (они спрашиваются через held-сет).
-pub fn match_action(chord: Chord, rebinds: Option<&Rebinds>, playing: bool) -> Option<EditorAction> {
+pub fn match_action(
+    chord: Chord,
+    rebinds: Option<&Rebinds>,
+    playing: bool,
+) -> Option<EditorAction> {
     for s in registry() {
         if s.held {
             continue;
@@ -486,14 +1012,21 @@ pub struct HotkeyCaptureTarget {
 impl HotkeyCaptureTarget {
     /// Заглушка для `take()` на пустом Option: apply_capture её игнорирует.
     pub fn cancel() -> Self {
-        Self { action: String::new(), replace: None }
+        Self {
+            action: String::new(),
+            replace: None,
+        }
     }
 }
 
 /// Применить захваченный аккорд: в рабочую копию ребиндов сессии.
 /// Совпал с дефолтом — запись снимаем (нормализация: YAML хранит только
 /// отличия от дефолта, как у input_overrides).
-pub fn apply_capture(session: &mut crate::editor::EditorSession, target: HotkeyCaptureTarget, chord: Chord) {
+pub fn apply_capture(
+    session: &mut crate::editor::EditorSession,
+    target: HotkeyCaptureTarget,
+    chord: Chord,
+) {
     let name = target.action;
     if name.is_empty() {
         return;
@@ -503,7 +1036,10 @@ pub fn apply_capture(session: &mut crate::editor::EditorSession, target: HotkeyC
         Some(i) if i < next.len() => next[i] = chord,
         _ => next.push(chord),
     }
-    let is_default = default_chords().get(name.as_str()).map(|d| *d == next).unwrap_or(false);
+    let is_default = default_chords()
+        .get(name.as_str())
+        .map(|d| *d == next)
+        .unwrap_or(false);
     if is_default {
         session.hotkey_rebinds.remove(&name);
     } else {
@@ -540,10 +1076,7 @@ enum PendingEdit {
 pub fn settings_section_ui(ui: &mut egui::Ui, session: &mut crate::editor::EditorSession) {
     let rebinds = session.hotkey_rebinds.clone();
     let conflicts = conflicts(Some(&rebinds));
-    ui.add(
-        egui::TextEdit::singleline(&mut session.hotkey_filter)
-            .hint_text("Поиск действия…"),
-    );
+    ui.add(egui::TextEdit::singleline(&mut session.hotkey_filter).hint_text("Поиск действия…"));
     if session.hotkey_capture.is_some() {
         ui.colored_label(
             crate::theme::STATUS_WARN,
@@ -612,11 +1145,7 @@ pub fn settings_section_ui(ui: &mut egui::Ui, session: &mut crate::editor::Edito
                     replace: None,
                 });
             }
-            if overridden
-                && ui
-                    .button("↺")
-                    .on_hover_text("Сбросить к дефолту")
-                    .clicked()
+            if overridden && ui.button("↺").on_hover_text("Сбросить к дефолту").clicked()
             {
                 pending = Some(PendingEdit::Reset(spec.name.to_string()));
             }
@@ -650,7 +1179,10 @@ mod tests {
     use super::*;
 
     fn rebind(pairs: &[(&str, Vec<Chord>)]) -> Rebinds {
-        pairs.iter().map(|(n, c)| (n.to_string(), c.clone())).collect()
+        pairs
+            .iter()
+            .map(|(n, c)| (n.to_string(), c.clone()))
+            .collect()
     }
 
     #[test]
@@ -664,8 +1196,7 @@ mod tests {
             Chord::key(KeyCode::Delete, false, false, false),
         ] {
             let token = ch.token();
-            let back = Chord::from_token(&token)
-                .unwrap_or_else(|| panic!("разбор «{token}»"));
+            let back = Chord::from_token(&token).unwrap_or_else(|| panic!("разбор «{token}»"));
             assert_eq!(back, ch, "round-trip «{token}»");
         }
         // Порядок модификаторов канонический: Shift+Ctrl+KeyS == Ctrl+Shift+KeyS.
@@ -684,7 +1215,11 @@ mod tests {
     fn default_map_covers_registry_without_edge_conflicts() {
         for s in registry() {
             let chords = default_chords().get(s.name).cloned().unwrap_or_default();
-            assert!(!chords.is_empty(), "у действия «{}» нет дефолтного аккорда", s.name);
+            assert!(
+                !chords.is_empty(),
+                "у действия «{}» нет дефолтного аккорда",
+                s.name
+            );
         }
         // Дубль = один аккорд у двух edge-действий В ОДНОМ контексте.
         // Проверка посментно: Both-действия легально живут в обоих.
@@ -721,7 +1256,10 @@ mod tests {
             match_action(Chord::key(KeyCode::KeyS, true, false, false), none, false),
             Some(EditorAction::SaveScene)
         );
-        assert_eq!(match_action(Chord::key(KeyCode::KeyS, false, false, false), none, false), None);
+        assert_eq!(
+            match_action(Chord::key(KeyCode::KeyS, false, false, false), none, false),
+            None
+        );
         assert_eq!(
             match_action(Chord::key(KeyCode::KeyO, true, true, false), none, false),
             Some(EditorAction::LoadSceneAdditive)
@@ -731,8 +1269,14 @@ mod tests {
             match_action(Chord::key(KeyCode::F6, false, false, false), none, true),
             Some(EditorAction::SimPause)
         );
-        assert_eq!(match_action(Chord::key(KeyCode::F6, false, false, false), none, false), None);
-        assert_eq!(match_action(Chord::key(KeyCode::KeyS, true, false, false), none, true), None);
+        assert_eq!(
+            match_action(Chord::key(KeyCode::F6, false, false, false), none, false),
+            None
+        );
+        assert_eq!(
+            match_action(Chord::key(KeyCode::KeyS, true, false, false), none, true),
+            None
+        );
         // Both: F1 в обоих, F5 в обоих.
         assert_eq!(
             match_action(Chord::key(KeyCode::F5, false, false, false), none, false),
@@ -758,27 +1302,56 @@ mod tests {
             Some(EditorAction::BookmarkSave(2))
         );
         assert_eq!(
-            match_action(Chord::key(KeyCode::Digit3, false, false, false), none, false),
+            match_action(
+                Chord::key(KeyCode::Digit3, false, false, false),
+                none,
+                false
+            ),
             Some(EditorAction::BookmarkRestore(2))
         );
     }
 
     #[test]
     fn rebind_overrides_and_unbinds() {
-        let r = rebind(&[("save_scene", vec![Chord::key(KeyCode::KeyQ, true, true, false)])]);
+        let r = rebind(&[(
+            "save_scene",
+            vec![Chord::key(KeyCode::KeyQ, true, true, false)],
+        )]);
         assert_eq!(
-            match_action(Chord::key(KeyCode::KeyQ, true, true, false), Some(&r), false),
+            match_action(
+                Chord::key(KeyCode::KeyQ, true, true, false),
+                Some(&r),
+                false
+            ),
             Some(EditorAction::SaveScene)
         );
         // Старый дефолтный аккорд больше не работает.
-        assert_eq!(match_action(Chord::key(KeyCode::KeyS, true, false, false), Some(&r), false), None);
+        assert_eq!(
+            match_action(
+                Chord::key(KeyCode::KeyS, true, false, false),
+                Some(&r),
+                false
+            ),
+            None
+        );
         // Пустой список = отвязано.
         let r = rebind(&[("save_scene", vec![])]);
-        assert_eq!(match_action(Chord::key(KeyCode::KeyS, true, false, false), Some(&r), false), None);
+        assert_eq!(
+            match_action(
+                Chord::key(KeyCode::KeyS, true, false, false),
+                Some(&r),
+                false
+            ),
+            None
+        );
         // Неизвестное имя — игнор (дефолт).
         let r = rebind(&[("nope", vec![Chord::key(KeyCode::KeyS, true, false, false)])]);
         assert_eq!(
-            match_action(Chord::key(KeyCode::KeyS, true, false, false), Some(&r), false),
+            match_action(
+                Chord::key(KeyCode::KeyS, true, false, false),
+                Some(&r),
+                false
+            ),
             Some(EditorAction::SaveScene)
         );
     }
@@ -788,7 +1361,10 @@ mod tests {
         // Дефолты чисты.
         assert!(conflicts(None).is_empty());
         // Ребинд save_scene на аккорд undo → конфликт.
-        let r = rebind(&[("save_scene", vec![Chord::key(KeyCode::KeyZ, true, false, false)])]);
+        let r = rebind(&[(
+            "save_scene",
+            vec![Chord::key(KeyCode::KeyZ, true, false, false)],
+        )]);
         let c = conflicts(Some(&r));
         assert!(c.contains(&Chord::key(KeyCode::KeyZ, true, false, false)));
         // W у камеры (held) и у гизмо (edge) — не конфликт.
@@ -801,7 +1377,10 @@ mod tests {
         // Замена дефолтного Ctrl+S на Ctrl+Alt+Q.
         apply_capture(
             &mut session,
-            HotkeyCaptureTarget { action: "save_scene".into(), replace: Some(0) },
+            HotkeyCaptureTarget {
+                action: "save_scene".into(),
+                replace: Some(0),
+            },
             Chord::key(KeyCode::KeyQ, true, false, true),
         );
         assert_eq!(
@@ -811,37 +1390,54 @@ mod tests {
         // ↺: вернули Ctrl+S — запись должна исчезнуть (нормализация к дефолту).
         apply_capture(
             &mut session,
-            HotkeyCaptureTarget { action: "save_scene".into(), replace: Some(0) },
+            HotkeyCaptureTarget {
+                action: "save_scene".into(),
+                replace: Some(0),
+            },
             Chord::key(KeyCode::KeyS, true, false, false),
         );
         assert!(!session.hotkey_rebinds.contains_key("save_scene"));
         // Добавление второго аккорда (replace: None).
         apply_capture(
             &mut session,
-            HotkeyCaptureTarget { action: "save_scene".into(), replace: None },
+            HotkeyCaptureTarget {
+                action: "save_scene".into(),
+                replace: None,
+            },
             Chord::key(KeyCode::KeyQ, true, false, true),
         );
-        assert_eq!(effective_chords("save_scene", Some(&session.hotkey_rebinds)).len(), 2);
+        assert_eq!(
+            effective_chords("save_scene", Some(&session.hotkey_rebinds)).len(),
+            2
+        );
         // Пустая цель (заглушка cancel) — no-op.
         apply_capture(
             &mut session,
             HotkeyCaptureTarget::cancel(),
             Chord::key(KeyCode::KeyQ, false, false, false),
         );
-        assert_eq!(effective_chords("save_scene", Some(&session.hotkey_rebinds)).len(), 2);
+        assert_eq!(
+            effective_chords("save_scene", Some(&session.hotkey_rebinds)).len(),
+            2
+        );
     }
 
     #[test]
     fn settings_yaml_round_trip_with_rebinds() {
         let mut s = crate::editor_settings::EditorSettings::default();
-        s.hotkeys = rebind(&[("save_scene", vec![Chord::key(KeyCode::KeyQ, true, false, true)])]);
+        s.hotkeys = rebind(&[(
+            "save_scene",
+            vec![Chord::key(KeyCode::KeyQ, true, false, true)],
+        )]);
         let yaml = serde_yaml_ng::to_string(&s).unwrap();
-        assert!(yaml.contains("Ctrl+Alt+KeyQ"), "аккорд компактной строкой: {yaml}");
+        assert!(
+            yaml.contains("Ctrl+Alt+KeyQ"),
+            "аккорд компактной строкой: {yaml}"
+        );
         let back: crate::editor_settings::EditorSettings = serde_yaml_ng::from_str(&yaml).unwrap();
         assert_eq!(back, s, "round-trip настроек с ребиндами");
         // Старый файл без секции hotkeys грузится с пустыми ребиндами.
-        let old: crate::editor_settings::EditorSettings =
-            serde_yaml_ng::from_str("{}\n").unwrap();
+        let old: crate::editor_settings::EditorSettings = serde_yaml_ng::from_str("{}\n").unwrap();
         assert!(old.hotkeys.is_empty());
     }
 }

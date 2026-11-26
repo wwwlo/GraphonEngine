@@ -6622,7 +6622,7 @@ fn trace_records_only_under_flag() {
 /// Короткие строки значений для подписей у пинов оверлея.
 #[test]
 fn format_bg_value_short() {
-    assert_eq!(format_bg_value(&BgValue::F32(3.14159)), "3.14");
+    assert_eq!(format_bg_value(&BgValue::F32(std::f32::consts::PI)), "3.14");
     assert_eq!(format_bg_value(&BgValue::Bool(true)), "✓");
     assert_eq!(format_bg_value(&BgValue::Bool(false)), "✗");
     assert_eq!(

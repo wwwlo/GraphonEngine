@@ -1054,7 +1054,9 @@ fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     crate::world::EntitySlot::Emitter(i) => world.set_parent_emitter(i, None),
                     crate::world::EntitySlot::Particles(i) => world.set_parent_particles(i, None),
                     crate::world::EntitySlot::Decal(i) => world.set_parent_decal(i, None),
-                    crate::world::EntitySlot::PostVolume(i) => world.set_parent_post_volume(i, None),
+                    crate::world::EntitySlot::PostVolume(i) => {
+                        world.set_parent_post_volume(i, None)
+                    }
                     crate::world::EntitySlot::FogVolume(i) => world.set_parent_fog_volume(i, None),
                     crate::world::EntitySlot::ReflectionProbe(i) => {
                         world.set_parent_reflection_probe(i, None)
@@ -1157,7 +1159,10 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 ui.label("Shadow Range Min")
                     .on_hover_text("Глубины атласа ниже min — чёрные");
                 if ui
-                    .add(egui::Slider::new(&mut world.debug_shadow_range[0], 0.0..=0.98))
+                    .add(egui::Slider::new(
+                        &mut world.debug_shadow_range[0],
+                        0.0..=0.98,
+                    ))
                     .changed()
                 {
                     world.debug_shadow_range[0] =
@@ -1168,7 +1173,10 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 ui.label("Shadow Range Max")
                     .on_hover_text("Глубины атласа выше max — белые");
                 if ui
-                    .add(egui::Slider::new(&mut world.debug_shadow_range[1], 0.02..=1.0))
+                    .add(egui::Slider::new(
+                        &mut world.debug_shadow_range[1],
+                        0.02..=1.0,
+                    ))
                     .changed()
                 {
                     world.debug_shadow_range[1] =
@@ -1206,8 +1214,12 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         // вершине чужого инстанса; мимо — молча остаётся снап к сетке.
         rib_cell(ui, 100.0, "привязка", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (mode, label) in [(SnapMode::Grid, "сетка"), (SnapMode::Points, "точки")] {
-                if ui.selectable_label(session.snap_mode == mode, label).clicked() {
+            for (mode, label) in [(SnapMode::Grid, "сетка"), (SnapMode::Points, "точки")]
+            {
+                if ui
+                    .selectable_label(session.snap_mode == mode, label)
+                    .clicked()
+                {
                     session.snap_mode = mode;
                 }
             }
@@ -1661,9 +1673,7 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                                 !world.playing,
                                 egui::Button::new("▶ Играть из стартовой сцены"),
                             )
-                            .on_hover_text(
-                                "Открыть стартовую сцену проекта и сразу войти в Play",
-                            )
+                            .on_hover_text("Открыть стартовую сцену проекта и сразу войти в Play")
                             .clicked()
                         {
                             session.play_start_scene(world);
@@ -1679,11 +1689,9 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                                 Some(slot) => {
                                     format!("Свежайший слот: «{slot}» (saves/{slot}.gesave)")
                                 }
-                                None => {
-                                    "Нет сейвов (saves/*.gesave): сохраняйте из Play \
+                                None => "Нет сейвов (saves/*.gesave): сохраняйте из Play \
                                      (нода «Сохранить игру» или автосейв плеера)"
-                                        .to_string()
-                                }
+                                    .to_string(),
                             });
                         if resume.clicked() {
                             session.play_from_latest_save(world);
@@ -2739,10 +2747,20 @@ mod tests {
             "пункт «кости» должен быть в ленте «Вид»: {:?}",
             probe.texts
         );
-        run(&ctx, &mut world, &mut session, click_events(&probe, "кости"));
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "кости"),
+        );
         assert!(!session.show_skeleton, "тогл гасит скелет");
         let probe = run(&ctx, &mut world, &mut session, vec![]);
-        run(&ctx, &mut world, &mut session, click_events(&probe, "кости"));
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "кости"),
+        );
         assert!(session.show_skeleton, "повторный тогл возвращает скелет");
     }
 
@@ -2765,10 +2783,20 @@ mod tests {
             "пункт «коллайдеры» должен быть в ленте «Вид»: {:?}",
             probe.texts
         );
-        run(&ctx, &mut world, &mut session, click_events(&probe, "коллайдеры"));
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "коллайдеры"),
+        );
         assert!(!session.show_colliders, "тогл гасит оверлей коллайдеров");
         let probe = run(&ctx, &mut world, &mut session, vec![]);
-        run(&ctx, &mut world, &mut session, click_events(&probe, "коллайдеры"));
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "коллайдеры"),
+        );
         assert!(session.show_colliders, "повторный тогл возвращает оверлей");
     }
 
@@ -2788,10 +2816,20 @@ mod tests {
             "пункт «навмеш» должен быть в ленте «Вид»: {:?}",
             probe.texts
         );
-        run(&ctx, &mut world, &mut session, click_events(&probe, "навмеш"));
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "навмеш"),
+        );
         assert!(!session.show_navmesh, "тогл гасит оверлей навмеша");
         let probe = run(&ctx, &mut world, &mut session, vec![]);
-        run(&ctx, &mut world, &mut session, click_events(&probe, "навмеш"));
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "навмеш"),
+        );
         assert!(session.show_navmesh, "повторный тогл возвращает оверлей");
     }
 

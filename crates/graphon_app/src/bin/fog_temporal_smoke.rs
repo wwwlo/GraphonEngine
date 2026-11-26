@@ -129,7 +129,14 @@ fn render_frame(
     buf: &wgpu::Buffer,
 ) -> Vec<u8> {
     let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-    let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+    let commands = renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -242,7 +249,15 @@ fn main() {
                 Vec3::new(EYE[0] + STRAFE_PER_FRAME * i as f32, EYE[1], EYE[2]),
                 Vec3::from(LOOK),
             );
-            let frame = render_frame(world, &device, &queue, &mut renderer, &target, &target_view, &buf);
+            let frame = render_frame(
+                world,
+                &device,
+                &queue,
+                &mut renderer,
+                &target,
+                &target_view,
+                &buf,
+            );
             if i >= WARMUP {
                 values.push(top_mean_luma(&frame));
                 if i == WARMUP || i == WARMUP + MEASURED - 1 {
@@ -271,7 +286,15 @@ fn main() {
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
     let mut parked = Vec::with_capacity(MEASURED);
     for i in 0..WARMUP + MEASURED {
-        let frame = render_frame(&mut world, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let frame = render_frame(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        );
         if i >= WARMUP {
             parked.push(top_mean_luma(&frame));
         }
@@ -282,11 +305,8 @@ fn main() {
         let var = v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / v.len() as f64;
         // MAD соседних кадров: высокочастотная составляющая — именно её
         // глушит EMA (низкочастотный дрейф серии ей не по силам).
-        let mad = v
-            .windows(2)
-            .map(|w| (w[1] - w[0]).abs())
-            .sum::<f64>()
-            / (v.len() - 1).max(1) as f64;
+        let mad =
+            v.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>() / (v.len() - 1).max(1) as f64;
         (mean, var.sqrt(), mad)
     };
     let (mean_a, std_a, mad_a) = stats(&a);

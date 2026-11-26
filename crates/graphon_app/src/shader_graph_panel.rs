@@ -37,16 +37,15 @@ const SHADER_SPEC: DockSpec = DockSpec {
     pin: Some(("pin_shader_graph", "Прикрепить «Шейдер-граф» (нижний док)")),
 };
 
-
 // === этап R9: механический вынос без изменения логики ===
 mod state;
-mod viewer;
-mod ui;
 #[cfg(test)]
 mod tests;
+mod ui;
+mod viewer;
 
-pub use state::{save_open_graph, PanelState};
-pub use ui::{docked_ui, show};
 pub(crate) use state::*;
+pub use state::{save_open_graph, PanelState};
 pub(crate) use ui::*;
+pub use ui::{docked_ui, show};
 pub(crate) use viewer::*;

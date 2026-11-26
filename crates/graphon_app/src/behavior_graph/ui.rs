@@ -36,8 +36,10 @@ const SET_PORTS: &[BgPort] = &[
 ];
 const SET_NUM_PORTS: &[BgPort] = &[exec_port("пуск"), data_in("значение", BgValue::F32(0.0))];
 const SET_BOOL_PORTS: &[BgPort] = &[exec_port("пуск"), data_in("значение", BgValue::Bool(true))];
-const SET_COLOR_PORTS: &[BgPort] =
-    &[exec_port("пуск"), data_in("значение", BgValue::Vec3([1.0, 1.0, 1.0]))];
+const SET_COLOR_PORTS: &[BgPort] = &[
+    exec_port("пуск"),
+    data_in("значение", BgValue::Vec3([1.0, 1.0, 1.0])),
+];
 const SET_OUT: &[BgPort] = &[exec_port("далее")];
 const ONE_IN: &[BgPort] = &[exec_port("пуск")];
 const GET_PORTS: &[BgPort] = &[];
@@ -81,7 +83,10 @@ impl BgNodeDef for UiSetText {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_str(1);
         let path = node.param_str_or("path", "title.text.value");
-        if let Err(e) = cx.host.ui_set_property(cx.self_id, &path, BgValue::Str(value)) {
+        if let Err(e) = cx
+            .host
+            .ui_set_property(cx.self_id, &path, BgValue::Str(value))
+        {
             log::warn!("ui-set-text «{path}»: {e}");
         }
         cx.next();
@@ -113,7 +118,10 @@ impl BgNodeDef for UiSetNumber {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_f32(1);
         let path = node.param_str_or("path", "progress.value");
-        if let Err(e) = cx.host.ui_set_property(cx.self_id, &path, BgValue::F32(value)) {
+        if let Err(e) = cx
+            .host
+            .ui_set_property(cx.self_id, &path, BgValue::F32(value))
+        {
             log::warn!("ui-set-number «{path}»: {e}");
         }
         cx.next();
@@ -145,7 +153,10 @@ impl BgNodeDef for UiSetVisible {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_bool(1);
         let path = node.param_str_or("path", "panel.visible");
-        if let Err(e) = cx.host.ui_set_property(cx.self_id, &path, BgValue::Bool(value)) {
+        if let Err(e) = cx
+            .host
+            .ui_set_property(cx.self_id, &path, BgValue::Bool(value))
+        {
             log::warn!("ui-set-visible «{path}»: {e}");
         }
         cx.next();
@@ -178,7 +189,10 @@ impl BgNodeDef for UiSetColor {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_vec3(1);
         let path = node.param_str_or("path", "panel.color");
-        if let Err(e) = cx.host.ui_set_property(cx.self_id, &path, BgValue::Vec3(value)) {
+        if let Err(e) = cx
+            .host
+            .ui_set_property(cx.self_id, &path, BgValue::Vec3(value))
+        {
             log::warn!("ui-set-color «{path}»: {e}");
         }
         cx.next();
@@ -210,13 +224,16 @@ impl BgNodeDef for UiSetDropdownOptions {
         SET_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "path",
-            BgParamType::Str,
-            BgParamDefault::Str("dropdown"),
-        )
-        .with_label("путь")
-        .with_hint("имя элемента с dropdown")];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default(
+                    "path",
+                    BgParamType::Str,
+                    BgParamDefault::Str("dropdown"),
+                )
+                .with_label("путь")
+                .with_hint("имя элемента с dropdown"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -326,13 +343,12 @@ impl BgNodeDef for UiGetBool {
 
 /// Параметр имени анимации (Этап 4.3).
 fn anim_param() -> &'static [BgParamSpec] {
-    const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-        "anim",
-        BgParamType::Str,
-        BgParamDefault::Str("fade_in"),
-    )
-    .with_label("анимация")
-    .with_hint("имя из .gui (animations:) канваса этой сущности")];
+    const P: &[BgParamSpec] =
+        &[
+            BgParamSpec::with_default("anim", BgParamType::Str, BgParamDefault::Str("fade_in"))
+                .with_label("анимация")
+                .with_hint("имя из .gui (animations:) канваса этой сущности"),
+        ];
     P
 }
 
@@ -533,13 +549,12 @@ impl BgNodeDef for OnUiChange {
         ON_UI_CHANGE_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "element",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )
-        .with_label("элемент")
-        .with_hint("имя виджета (пусто — любой)")];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("element", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("элемент")
+                    .with_hint("имя виджета (пусто — любой)"),
+            ];
         P
     }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
@@ -612,13 +627,12 @@ impl BgNodeDef for OnUiClick {
         ON_UI_CLICK_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "element",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )
-        .with_label("элемент")
-        .with_hint("имя виджета (пусто — любой)")];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("element", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("элемент")
+                    .with_hint("имя виджета (пусто — любой)"),
+            ];
         P
     }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {

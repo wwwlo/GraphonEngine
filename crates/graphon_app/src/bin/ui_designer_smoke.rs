@@ -29,16 +29,40 @@ fn quad(
     let (u0, v0, u1, v1) = (uv[0], uv[1], uv[2], uv[3]);
     let c = color;
     frame.verts.extend_from_slice(&[
-        UiVertex { pos: [x0, y0], uv: [u0, v0], color: c, extra: [0.0; 2] },
-        UiVertex { pos: [x1, y0], uv: [u1, v0], color: c, extra: [0.0; 2] },
-        UiVertex { pos: [x1, y1], uv: [u1, v1], color: c, extra: [0.0; 2] },
-        UiVertex { pos: [x0, y1], uv: [u0, v1], color: c, extra: [0.0; 2] },
+        UiVertex {
+            pos: [x0, y0],
+            uv: [u0, v0],
+            color: c,
+            extra: [0.0; 2],
+        },
+        UiVertex {
+            pos: [x1, y0],
+            uv: [u1, v0],
+            color: c,
+            extra: [0.0; 2],
+        },
+        UiVertex {
+            pos: [x1, y1],
+            uv: [u1, v1],
+            color: c,
+            extra: [0.0; 2],
+        },
+        UiVertex {
+            pos: [x0, y1],
+            uv: [u0, v1],
+            color: c,
+            extra: [0.0; 2],
+        },
     ]);
-    frame.indices.extend_from_slice(&[
-        vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3,
-    ]);
+    frame
+        .indices
+        .extend_from_slice(&[vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3]);
     // start — смещение в ИНДЕКСНОМ буфере (паритет BatchBuilder).
-    frame.batches.push(RenderBatch { start: ibase, count: 6, scissor });
+    frame.batches.push(RenderBatch {
+        start: ibase,
+        count: 6,
+        scissor,
+    });
 }
 
 fn main() {
@@ -73,9 +97,42 @@ fn main() {
     // Кадр: заливка (4..20)² тинтом (0.5, 0, 0, 1) + глиф (30, 30) 4×4
     // тинтом (0, 1, 0, 0.5) + scissor-квад (40, 2) 16×16, scissor 44..48.
     let mut frame = RenderFrame::default();
-    quad(&mut frame, UiRect { x: 4.0, y: 4.0, w: 16.0, h: 16.0 }, atlas.white_uv(), [0.5, 0.0, 0.0, 1.0], None);
-    quad(&mut frame, UiRect { x: 30.0, y: 30.0, w: 4.0, h: 4.0 }, glyph_uv, [0.0, 1.0, 0.0, 0.5], None);
-    quad(&mut frame, UiRect { x: 40.0, y: 2.0, w: 16.0, h: 16.0 }, atlas.white_uv(), [0.0, 0.0, 1.0, 1.0], Some([44, 4, 4, 4]));
+    quad(
+        &mut frame,
+        UiRect {
+            x: 4.0,
+            y: 4.0,
+            w: 16.0,
+            h: 16.0,
+        },
+        atlas.white_uv(),
+        [0.5, 0.0, 0.0, 1.0],
+        None,
+    );
+    quad(
+        &mut frame,
+        UiRect {
+            x: 30.0,
+            y: 30.0,
+            w: 4.0,
+            h: 4.0,
+        },
+        glyph_uv,
+        [0.0, 1.0, 0.0, 0.5],
+        None,
+    );
+    quad(
+        &mut frame,
+        UiRect {
+            x: 40.0,
+            y: 2.0,
+            w: 16.0,
+            h: 16.0,
+        },
+        atlas.white_uv(),
+        [0.0, 0.0, 1.0, 1.0],
+        Some([44, 4, 4, 4]),
+    );
     frame.deltas = atlas.take_deltas();
     frame.changed = true;
 
@@ -107,7 +164,18 @@ fn main() {
 
     // Кадр 2 (другой заливки) — очистка: старый красный квад убран.
     let mut frame2 = RenderFrame::default();
-    quad(&mut frame2, UiRect { x: 40.0, y: 40.0, w: 8.0, h: 8.0 }, atlas.white_uv(), [0.0, 1.0, 1.0, 1.0], None);
+    quad(
+        &mut frame2,
+        UiRect {
+            x: 40.0,
+            y: 40.0,
+            w: 8.0,
+            h: 8.0,
+        },
+        atlas.white_uv(),
+        [0.0, 1.0, 1.0, 1.0],
+        None,
+    );
     frame2.deltas = atlas.take_deltas();
     frame2.changed = true;
     let (_, recreated) = baker
@@ -116,19 +184,42 @@ fn main() {
     assert!(!recreated);
     let px2 = readback(&device, &queue, &baker, W, H);
     assert_eq!(px2[((42 * W + 42) * 4 + 3) as usize], 255, "кадр 2: квад");
-    assert_eq!(px2[((8 * W + 8) * 4 + 3) as usize], 0, "кадр 2: старое стёрто");
+    assert_eq!(
+        px2[((8 * W + 8) * 4 + 3) as usize],
+        0,
+        "кадр 2: старое стёрто"
+    );
 
     // Вид: зум 2 + сдвиг (4, 4) — квад (4,4) 8×8 → out (12..28).
     let mut frame3 = RenderFrame::default();
-    quad(&mut frame3, UiRect { x: 4.0, y: 4.0, w: 8.0, h: 8.0 }, atlas.white_uv(), [1.0, 0.0, 1.0, 1.0], None);
+    quad(
+        &mut frame3,
+        UiRect {
+            x: 4.0,
+            y: 4.0,
+            w: 8.0,
+            h: 8.0,
+        },
+        atlas.white_uv(),
+        [1.0, 0.0, 1.0, 1.0],
+        None,
+    );
     frame3.deltas = atlas.take_deltas();
     frame3.changed = true;
     baker
         .bake(&device, &queue, &frame3, [W, H], [2.0, 4.0, 4.0, 0.0])
         .expect("бейк 3 (view)");
     let px3 = readback(&device, &queue, &baker, W, H);
-    assert_eq!(px3[((13 * W + 13) * 4 + 3) as usize], 255, "view: близкий угол");
-    assert_eq!(px3[((27 * W + 27) * 4 + 3) as usize], 255, "view: дальний угол");
+    assert_eq!(
+        px3[((13 * W + 13) * 4 + 3) as usize],
+        255,
+        "view: близкий угол"
+    );
+    assert_eq!(
+        px3[((27 * W + 27) * 4 + 3) as usize],
+        255,
+        "view: дальний угол"
+    );
     assert_eq!(px3[((11 * W + 11) * 4 + 3) as usize], 0, "view: до начала");
 
     // Рост текстуры: большой запрос → пересоздание, ёмкость выросла.
@@ -139,7 +230,11 @@ fn main() {
     assert!(recreated, "рост ёмкости");
     assert!(baker.capacity()[0] >= big_w, "ёмкость покрывает запрос");
     let px4 = readback(&device, &queue, &baker, big_w, H);
-    assert_eq!(px4[((4 * big_w + 4) * 4 + 3) as usize], 255, "после роста: квад на месте");
+    assert_eq!(
+        px4[((4 * big_w + 4) * 4 + 3) as usize],
+        255,
+        "после роста: квад на месте"
+    );
 
     eprintln!("ui_designer_smoke: OK");
 }
@@ -153,7 +248,13 @@ fn readback(
     w: u32,
     h: u32,
 ) -> Vec<u8> {
-    readback_tex(device, queue, baker.texture().expect("текстура бейка"), w, h)
+    readback_tex(
+        device,
+        queue,
+        baker.texture().expect("текстура бейка"),
+        w,
+        h,
+    )
 }
 
 fn readback_tex(
@@ -201,7 +302,9 @@ fn readback_tex(
         let _ = tx.send(r);
     });
     // Без poll колбэк не придёт (паттерн decal_smoke).
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("маппинг");
     let out = slice.get_mapped_range().expect("mapped").to_vec();
     buf.unmap();

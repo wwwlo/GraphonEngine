@@ -15,7 +15,7 @@ mod pt_scene_tests {
     }
 
     /// Тот же снапшот, но с произвольной библиотекой/мешем (тесты k-OBB).
-    fn snap_with(
+    pub(super) fn snap_with(
         meshes: std::sync::Arc<crate::mesh::MeshLibrary>,
         mesh: crate::mesh::MeshId,
         model: Mat4,
@@ -1353,5 +1353,93 @@ mod tests_41c {
             1.7,
             "слайдер силы едет в uniform без клиппинга (кламп в шейдере)"
         );
+    }
+}
+
+#[cfg(test)]
+mod skin_history_tests {
+    use super::pt_scene_tests::snap_with;
+    use crate::anim::{LocalTransform, Skeleton};
+    use crate::mesh::{MeshLibrary, SkinAsset};
+    use crate::stage::renderer_prepare::resolve_previous_skin_palette;
+    use glam::{Mat4, Vec3};
+    use std::sync::Arc;
+
+    fn skinned_snapshot() -> crate::snapshot::RenderSnapshot {
+        let mut meshes = MeshLibrary::procedural();
+        let skin = SkinAsset {
+            joints: Vec::new(),
+            weights: Vec::new(),
+            skeleton: Arc::new(Skeleton {
+                name: "test".into(),
+                parents: vec![-1],
+                names: vec!["root".into()],
+                rest_local: vec![LocalTransform::default()],
+                inverse_binds: vec![Mat4::IDENTITY],
+            }),
+            clips: Arc::new(Vec::new()),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let mesh = meshes.push_skinned("skinned".into(), crate::mesh::cube(), skin);
+        let mut snapshot = snap_with(Arc::new(meshes), mesh, Mat4::IDENTITY);
+        snapshot.instances[0].object_id = 77;
+        snapshot
+    }
+
+    #[test]
+    fn previous_skin_palette_tracks_pose_and_stops_with_it() {
+        let mut snapshot = skinned_snapshot();
+        let pose_a = Mat4::IDENTITY;
+        let pose_b = Mat4::from_translation(Vec3::X);
+        snapshot.skin_palette = vec![pose_a];
+        let mut history = std::collections::HashMap::new();
+
+        let first = resolve_previous_skin_palette(&snapshot, false, &mut history);
+        assert_eq!(first, vec![pose_a], "первый кадр: нулевая velocity");
+
+        snapshot.skin_palette = vec![pose_b];
+        let moving = resolve_previous_skin_palette(&snapshot, true, &mut history);
+        assert_eq!(
+            moving,
+            vec![pose_a],
+            "движение сравнивается с прошлой позой"
+        );
+        assert_eq!(history[&77], vec![pose_b], "текущая поза стала историей");
+
+        let stopped = resolve_previous_skin_palette(&snapshot, true, &mut history);
+        assert_eq!(
+            stopped,
+            vec![pose_b],
+            "после остановки velocity снова нулевая"
+        );
+
+        snapshot.skin_palette = vec![pose_a];
+        let reset = resolve_previous_skin_palette(&snapshot, false, &mut history);
+        assert_eq!(reset, vec![pose_a], "сброс истории не тянет старую позу");
+    }
+
+    #[test]
+    fn previous_skin_block_length_ignores_hidden_palette_entries() {
+        let mut snapshot = skinned_snapshot();
+        let pose_a = Mat4::IDENTITY;
+        let pose_b = Mat4::from_translation(Vec3::X);
+        let hidden = Mat4::from_translation(Vec3::Y);
+        // В extract палитра включает скрытый скин, а instances — нет.
+        snapshot.skin_palette = vec![pose_a, hidden];
+        let mut history = std::collections::HashMap::new();
+        resolve_previous_skin_palette(&snapshot, false, &mut history);
+
+        // На следующем кадре бывший скрытый объект стал видимым. Его появление
+        // не должно менять длину уже существующего блока A и гасить его velocity.
+        let mut appeared = snapshot.instances[0].clone();
+        appeared.object_id = 78;
+        appeared.skin_base = 1;
+        snapshot.instances.push(appeared);
+        snapshot.skin_palette = vec![pose_b, pose_b];
+        let resolved = resolve_previous_skin_palette(&snapshot, true, &mut history);
+        assert_eq!(resolved, vec![pose_a, pose_b]);
     }
 }

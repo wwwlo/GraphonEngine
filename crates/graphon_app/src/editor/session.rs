@@ -542,6 +542,11 @@ pub struct EditorSession {
     pub machine_draft_rel: Option<String>,
     /// Текст последнего сохранённого состояния (для «● не сохранено»).
     pub machine_saved_text: Option<String>,
+    /// Этап I: режим визуального графа и session-only раскладка/выбор.
+    pub machine_graph_mode: bool,
+    pub machine_graph_positions: std::collections::HashMap<String, egui::Pos2>,
+    pub machine_graph_selected: Option<usize>,
+    pub machine_graph_selected_state: Option<usize>,
     /// Черновик параметров запекания (не персистится; дефолт — конфиг).
     pub navmesh_config: crate::nav::NavBakeConfig,
     /// Результат последнего запекания (окно показывает под кнопкой):

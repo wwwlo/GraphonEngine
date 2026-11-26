@@ -1906,6 +1906,5 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
     Ok(out)
 }
 
-
 #[cfg(test)]
 mod tests;

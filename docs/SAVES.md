@@ -34,7 +34,8 @@ runtime:
   animators:                 # стек клипов слоёв, NLA, машина
     - { entity: 5, layers: [[{ clip: 0, time: 3.25, speed: 1.5, looping: true, weight: 1.0 }]],
         nla: { asset: 555, time: 12.5, playing: true, speed: 1.0, ik: [...], pins: [...] },
-        machine: { asset: 777, current: "run", params: { speed: 4.5 }, auto_fired: [...], marker_seen: {...} } }
+        machine: { asset: 777, current: "run", previous: "walk", params: { speed: 4.5 },
+                   auto_fired: [...], exit_seen: {...}, marker_seen: {...}, child: null } }
   ui: "<мега-документ UI (YAML) со всеми мутациями ui-set-*/ввода>"
 ```
 

@@ -6,4 +6,4 @@ texture:
 texture_normal:
   uid: 7489447583818391185
   path: assets/textures/character/base/base_character_torso_s1_n.png
-roughness: 0.7
+ior: 1.33

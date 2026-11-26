@@ -128,7 +128,14 @@ fn render_last(
     for i in 0..frames {
         world.time_s = i as f32 / 60.0;
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands = renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         if i + 1 == frames {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_buffer(
@@ -318,9 +325,7 @@ fn main() {
 
     let (sao_luma_on, sao_luma_off) = (mean_luma(&sao_on), mean_luma(&sao_off));
     let sao_diff = mean_abs_diff(&sao_on, &sao_off);
-    println!(
-        "SAO: люма вкл {sao_luma_on:.1} / выкл {sao_luma_off:.1}, |вкл−выкл| {sao_diff:.2}"
-    );
+    println!("SAO: люма вкл {sao_luma_on:.1} / выкл {sao_luma_off:.1}, |вкл−выкл| {sao_diff:.2}");
     let sao_ok = sao_luma_off > sao_luma_on && sao_diff > 1.0;
     println!(
         "{}",

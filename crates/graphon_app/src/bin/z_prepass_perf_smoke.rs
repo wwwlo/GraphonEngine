@@ -82,7 +82,9 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     if std::env::var("GRAPHON_GPU_TIMING").as_deref() != Ok("1") {
-        eprintln!("z_prepass_perf_smoke требует GRAPHON_GPU_TIMING=1 (GPU-тайминги выкл по умолчанию)");
+        eprintln!(
+            "z_prepass_perf_smoke требует GRAPHON_GPU_TIMING=1 (GPU-тайминги выкл по умолчанию)"
+        );
         std::process::exit(1);
     }
 
@@ -126,8 +128,8 @@ fn main() {
     // Сцена: GRAPHON_SCENE (default — демо фазы 1). Камера — из сцены;
     // GRAPHON_EYE/GRAPHON_LOOK=x,y,z переопределяют (как в screenshot).
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene_path = std::env::var("GRAPHON_SCENE")
-        .unwrap_or_else(|_| format!("{ASSETS_ROOT}/scenes/demo.ges"));
+    let scene_path =
+        std::env::var("GRAPHON_SCENE").unwrap_or_else(|_| format!("{ASSETS_ROOT}/scenes/demo.ges"));
     let ges = std::fs::read_to_string(graphon_app::gltf::resolve_asset_path(&scene_path))
         .unwrap_or_else(|e| panic!("{scene_path}: {e}"));
     let scene = SceneData::from_ges_str(&ges, &reg).expect("сцена .ges");
@@ -156,24 +158,28 @@ fn main() {
     // отчёты фазы несут тики прошлой фазы — их отсекает warmup.
     let prepass_idx = stage_index(PREPASS_STAGE);
     let gbuffer_idx = stage_index(GBUFFER_STAGE);
-    let mut run_phase = |world: &mut World,
-                         renderer: &mut Renderer,
-                         enabled: bool|
-     -> Vec<FrameReport> {
-        world.z_prepass_enabled = enabled;
-        let mut reports = Vec::new();
-        for _ in 0..WARMUP + SAMPLES {
-            let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-            let commands =
-                renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
-            queue.submit([commands]);
-            renderer.service_gpu_timer(&device);
-            if let Some(r) = renderer.take_frame_report() {
-                reports.push(r);
+    let mut run_phase =
+        |world: &mut World, renderer: &mut Renderer, enabled: bool| -> Vec<FrameReport> {
+            world.z_prepass_enabled = enabled;
+            let mut reports = Vec::new();
+            for _ in 0..WARMUP + SAMPLES {
+                let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+                let commands = renderer.render(
+                    &device,
+                    &queue,
+                    &snapshot,
+                    &target_view,
+                    (WIDTH, HEIGHT),
+                    false,
+                );
+                queue.submit([commands]);
+                renderer.service_gpu_timer(&device);
+                if let Some(r) = renderer.take_frame_report() {
+                    reports.push(r);
+                }
             }
-        }
-        reports
-    };
+            reports
+        };
 
     let reports_on = run_phase(&mut world, &mut renderer, true);
     let tail_on = &reports_on[reports_on.len().saturating_sub(SAMPLES)..];
@@ -195,7 +201,10 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("z_prepass_perf_smoke ({}x{}, {} кадров усреднения):", WIDTH, HEIGHT, SAMPLES);
+    println!(
+        "z_prepass_perf_smoke ({}x{}, {} кадров усреднения):",
+        WIDTH, HEIGHT, SAMPLES
+    );
     println!("  сцена: {scene_path}");
     println!("  depth_prepass GPU (on): {prepass:.3} мс");
     match (gbuffer_on, gbuffer_off) {

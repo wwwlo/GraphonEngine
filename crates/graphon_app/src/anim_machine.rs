@@ -1,11 +1,10 @@
-//! Ассет «Анимационной машины» `.geam`: пассивный список записей на скелет.
+//! Ассет «Анимационной машины» `.geam`: записи, условия и граф переходов.
 //!
-//! Запись — именованная анимация (клип скина) с СВОИМИ кривыми смешивания:
-//! вход (fade_in) и выход (fade_out) задаются отдельно. По команде
-//! behavior-графа («Машина: играть», запись X) цель входит в стек по своей
-//! кривой входа, остальные активные клипы гаснут каждый по СВОЕЙ кривой
-//! выхода (см. `World::play_machine_anim`). Графа состояний и условий нет —
-//! логику переходов определяют скрипты.
+//! Запись — клип/blend-space или вложенная машина с СВОИМИ кривыми
+//! смешивания. По команде behavior-графа («Машина: играть»), условию,
+//! exit-time или auto-next цель входит в стек по своей кривой, остальные
+//! активные источники гаснут по своим кривым выхода. Any State задаётся
+//! `from: "*"`; точные рёбра имеют приоритет.
 //!
 //! Формат нативный, как у `.gecv`/`.genla`: файл и есть рантайм.
 //! Каноническая запись — `to_geam_string`, круговой тест внизу.
@@ -59,6 +58,11 @@ pub struct MachineEntry {
     /// «на месте»). true — наследовать гейт клипа (как до Этапа D).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub root_motion: bool,
+    /// Этап H: вложенная машина вместо прямого источника. Путь — относительно
+    /// `assets/`; пустой `entry` означает первую запись дочернего ассета.
+    /// Дочерняя машина работает на слое и с маской корневого ассета.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submachine: Option<MachineSubmachine>,
     /// Маркеры записи (Этап E): именованные точки на таймлайне записи —
     /// footstep/hit-frame/звук. Время — в секундах от начала клипа (та же
     /// база, что у AnimEvent). Срабатывание — по пересечению границей кадра;
@@ -66,6 +70,17 @@ pub struct MachineEntry {
     /// конца: у спейсов таймлайна записи нет).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<MachineMarker>,
+}
+
+/// Ссылка записи на вложенную `.geam` (Этап H).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MachineSubmachine {
+    /// Путь к дочернему ассету относительно `assets/`.
+    #[serde(default)]
+    pub asset: String,
+    /// Стартовая запись; пусто — первая запись дочернего ассета.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry: String,
 }
 
 /// Маркер записи (Этап E): именованная точка времени записи.
@@ -77,6 +92,24 @@ pub struct MachineMarker {
     /// Время в секундах от начала клипа (не нормированная доля).
     #[serde(default)]
     pub at: f32,
+}
+
+impl Default for MachineEntry {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            clip: String::new(),
+            looped: true,
+            fade_in: default_fade_in(),
+            fade_in_curve: Vec::new(),
+            fade_out: default_fade_out(),
+            fade_out_curve: Vec::new(),
+            next: None,
+            root_motion: true,
+            submachine: None,
+            markers: Vec::new(),
+        }
+    }
 }
 
 impl MachineEntry {
@@ -99,10 +132,24 @@ fn blend_of(keys: &[(f32, f32)]) -> BlendCurve {
     }
 }
 
+/// Режим слияния слоя машины с нижними слоями (Этап H).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MachineLayerMode {
+    /// Перезапись покрытых каналов — прежнее поведение.
+    #[default]
+    Overwrite,
+    /// Дельта от rest-позы поверх результата нижних слоёв.
+    Additive,
+}
+
 /// Ассет `.geam`: записи машины на скелет.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MachineAsset {
-    #[serde(default = "default_version", skip_serializing_if = "is_version_current")]
+    #[serde(
+        default = "default_version",
+        skip_serializing_if = "is_version_current"
+    )]
     pub version: u32,
     /// Имя скелета (`Skeleton::name`) — подсказка/фильтр, как в `.genla`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -112,6 +159,13 @@ pub struct MachineAsset {
     /// `MAX_ANIM_LAYERS` рендера (4).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub layer: u8,
+    /// Этап H: overwrite или additive поверх нижних слоёв.
+    #[serde(default, skip_serializing_if = "is_overwrite_mode")]
+    pub mode: MachineLayerMode,
+    /// Этап H: маска слоя — кость и всё её поддерево. None/пусто — весь
+    /// скелет. Вложенная машина наследует слой и маску родителя.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_bone: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<MachineEntry>,
     /// Оверрайды кроссфейдов пар A→B (Этап C): когда «разные пары из одной
@@ -151,6 +205,17 @@ pub struct MachineTransition {
     /// Пусто — строка лишь оверрайдит форму кроссфейда пары (Этап C).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<MachineCondition>,
+    /// F5: ждать заданную нормированную фазу текущего клипа перед переходом.
+    /// Условия проверяются в момент пересечения фазы; без них переход
+    /// срабатывает по одному exit-time. У лупа пересечение учитывает wrap.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_exit_time: bool,
+    /// Нормированная фаза выхода (0..1). Имеет смысл при `has_exit_time`.
+    #[serde(
+        default = "default_exit_time",
+        skip_serializing_if = "is_default_exit_time"
+    )]
+    pub exit_time: f32,
 }
 
 /// Значение параметра машины (Этап D): float или bool (развилка с
@@ -229,6 +294,20 @@ pub struct MachineCondition {
     pub value: MachineParamValue,
 }
 
+impl Default for MachineTransition {
+    fn default() -> Self {
+        Self {
+            from: String::new(),
+            to: String::new(),
+            fade: None,
+            curve: Vec::new(),
+            conditions: Vec::new(),
+            has_exit_time: false,
+            exit_time: default_exit_time(),
+        }
+    }
+}
+
 impl MachineTransition {
     /// Кривая выхода для контроллера (пустой список → Smoothstep — как у
     /// записей; длительность выбирает caller).
@@ -253,6 +332,8 @@ impl MachineAsset {
             version: GEAM_VERSION,
             skeleton: String::new(),
             layer: 0,
+            mode: MachineLayerMode::Overwrite,
+            start_bone: None,
             entries: Vec::new(),
             transitions: Vec::new(),
             params: Vec::new(),
@@ -264,9 +345,17 @@ impl MachineAsset {
         self.entries.iter().find(|e| e.name == name)
     }
 
-    /// Оверрайд кроссфейда пары A→B (Этап C): первая подходящая запись.
+    /// Оверрайд кроссфейда пары A→B (Этап C): сначала точная пара,
+    /// затем Any State (`* → B`). Первая подходящая запись в своём классе.
     pub fn transition(&self, from: &str, to: &str) -> Option<&MachineTransition> {
-        self.transitions.iter().find(|t| t.from == from && t.to == to)
+        self.transitions
+            .iter()
+            .find(|t| t.from == from && t.to == to)
+            .or_else(|| {
+                self.transitions
+                    .iter()
+                    .find(|t| t.from == "*" && t.to == to)
+            })
     }
 }
 
@@ -292,6 +381,22 @@ fn is_true(v: &bool) -> bool {
 
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_overwrite_mode(v: &MachineLayerMode) -> bool {
+    *v == MachineLayerMode::Overwrite
+}
+
+fn default_exit_time() -> f32 {
+    1.0
+}
+
+fn is_default_exit_time(v: &f32) -> bool {
+    *v == 1.0
 }
 
 fn default_fade_in() -> f32 {
@@ -322,6 +427,8 @@ mod tests {
             version: GEAM_VERSION,
             skeleton: "rig".into(),
             layer: 2,
+            mode: MachineLayerMode::Additive,
+            start_bone: Some("spine".into()),
             entries: vec![
                 MachineEntry {
                     name: "idle".into(),
@@ -333,6 +440,7 @@ mod tests {
                     fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
                     next: None,
                     root_motion: true,
+                    submachine: None,
                     markers: Vec::new(),
                 },
                 MachineEntry {
@@ -347,6 +455,7 @@ mod tests {
                     fade_out_curve: vec![(0.0, 0.0), (0.2, 0.0), (1.0, 1.0)],
                     next: Some("idle".into()),
                     root_motion: false,
+                    submachine: None,
                     // Этап E: маркеры удара — хитбокс и звук попадания.
                     markers: vec![
                         MachineMarker {
@@ -373,6 +482,8 @@ mod tests {
                         op: MachineCondOp::Less,
                         value: MachineParamValue::F32(0.4),
                     }],
+                    has_exit_time: true,
+                    exit_time: 0.75,
                 },
                 // Пара без длительности: наследует fade_out from, кривая своя.
                 MachineTransition {
@@ -381,6 +492,8 @@ mod tests {
                     fade: None,
                     curve: vec![(0.0, 0.0), (0.3, 0.0), (1.0, 1.0)],
                     conditions: Vec::new(),
+                    has_exit_time: false,
+                    exit_time: 1.0,
                 },
             ],
             params: vec![
@@ -400,7 +513,16 @@ mod tests {
         // Пустые кривые не пишутся (дефолт Smoothstep читается без поля).
         assert!(!s.contains("fade_in_curve: []"));
         // Этап E: маркеры записи пишутся в файл.
-        assert!(s.contains("хитбокс") && s.contains("at:"), "маркеры сериализуются");
+        assert!(
+            s.contains("хитбокс") && s.contains("at:"),
+            "маркеры сериализуются"
+        );
+        assert!(s.contains("has_exit_time: true") && s.contains("exit_time: 0.75"));
+        let legacy =
+            MachineAsset::from_geam_str("version: 1\ntransitions:\n  - from: idle\n    to: walk\n")
+                .unwrap();
+        assert!(!legacy.transitions[0].has_exit_time);
+        assert_eq!(legacy.transitions[0].exit_time, 1.0);
         // Дефолты не пишутся: layer 0 / root_motion true сериализуются пусто.
         let minimal = MachineAsset::from_geam_str("version: 1\nentries: []\n").unwrap();
         assert_eq!(minimal.layer, 0);
@@ -420,6 +542,7 @@ mod tests {
             fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
             next: None,
             root_motion: true,
+            submachine: None,
             markers: Vec::new(),
         };
         assert_eq!(e.fade_in_blend(), BlendCurve::Smoothstep);
@@ -443,9 +566,32 @@ mod tests {
             fade_out_curve: Vec::new(),
             next: None,
             root_motion: true,
+            submachine: None,
             markers: Vec::new(),
         });
         assert!(a.entry("walk").is_some());
         assert!(a.entry("run").is_none());
+    }
+
+    /// F6: Any State — fallback для оверрайда кроссфейда; точная пара
+    /// сохраняет приоритет над wildcard.
+    #[test]
+    fn geam_transition_lookup_prefers_exact_over_any_state() {
+        let mut a = MachineAsset::new_empty();
+        a.transitions.push(MachineTransition {
+            from: "*".into(),
+            to: "walk".into(),
+            fade: Some(0.7),
+            ..Default::default()
+        });
+        assert_eq!(a.transition("idle", "walk").unwrap().fade, Some(0.7));
+        a.transitions.push(MachineTransition {
+            from: "idle".into(),
+            to: "walk".into(),
+            fade: Some(0.2),
+            ..Default::default()
+        });
+        assert_eq!(a.transition("idle", "walk").unwrap().fade, Some(0.2));
+        assert_eq!(a.transition("run", "walk").unwrap().fade, Some(0.7));
     }
 }

@@ -22,12 +22,19 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        self.prev_skin_palette_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("previous skin palette"),
+            size: capacity * 64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         self.geometry_group = Self::build_geometry_group(
             device,
             &self.bgl_geometry,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
         );
         self.geometry_sg_group = Self::build_geometry_sg_group(
             device,
@@ -35,6 +42,7 @@ impl FrameResources {
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
             &self.graph_params_buffer,
             &self.shadow_atlas_view,
             &self.linear_sampler,
@@ -53,6 +61,7 @@ impl FrameResources {
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
             &self.graph_params_buffer,
             &self.shadow_atlas_view,
             &self.linear_sampler,
@@ -153,6 +162,7 @@ impl FrameResources {
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
             &self.graph_params_buffer,
             &self.shadow_atlas_view,
             &self.linear_sampler,
@@ -172,6 +182,7 @@ impl FrameResources {
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
             &self.graph_params_buffer,
             &self.shadow_atlas_view,
             &self.linear_sampler,
@@ -605,6 +616,7 @@ impl FrameResources {
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
         );
         // Обе SG-геометрические группы (gbuffer + теневой вариант без
         // атласа) биндят cull-буфер — пересборка вместе с ростом.

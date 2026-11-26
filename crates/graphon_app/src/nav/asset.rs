@@ -158,7 +158,9 @@ pub fn pack_walk(walk: &[bool]) -> String {
 pub fn unpack_walk(s: &str, len: usize) -> Result<Vec<bool>, String> {
     let mut out = Vec::with_capacity(len);
     for ch in s.chars() {
-        let v = ch.to_digit(16).ok_or_else(|| format!("маска: «{ch}» не hex"))? as u8;
+        let v = ch
+            .to_digit(16)
+            .ok_or_else(|| format!("маска: «{ch}» не hex"))? as u8;
         for b in (0..4).rev() {
             if out.len() < len {
                 out.push((v >> b) & 1 != 0);
@@ -184,11 +186,13 @@ mod tests {
             width: 7,
             depth: 5,
             walk: pack_walk(&[
-                true, false, true, true, false, false, true, false, true, true, false, true,
-                false, false, false, true, true, true, false, true, false, false, true, true,
-                false, true, false, true, true, false, true, false, true, true, true,
+                true, false, true, true, false, false, true, false, true, true, false, true, false,
+                false, false, true, true, true, false, true, false, false, true, true, false, true,
+                false, true, true, false, true, false, true, true, true,
             ]),
-            floors: vec![0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2],
+            floors: vec![
+                0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2,
+            ],
             poly_verts: Vec::new(),
             polys: Vec::new(),
             poly_adj: Vec::new(),

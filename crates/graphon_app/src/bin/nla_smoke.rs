@@ -136,8 +136,14 @@ fn main() {
     // ── Шаг 3: кадр с NLA против кадра без — пиксельный диф ──
     let render = |world: &mut World, renderer: &mut Renderer| {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
-        let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT), false);
+        let commands = renderer.render(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
         queue.submit([commands]);
         device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -204,11 +210,9 @@ fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture)
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::channel();
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).expect("приёмник жив");
-        });
+    readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");

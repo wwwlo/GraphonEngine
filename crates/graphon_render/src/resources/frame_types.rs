@@ -602,6 +602,8 @@ pub struct FrameResources {
     /// Палитра joint-матриц скиннинга (этап 13c): компактный блок на
     /// анимированный инстанс, base блока — в Object.info.y.
     pub skin_palette_buffer: Buffer,
+    /// Та же раскладка для прошлого кадра: скелетная составляющая velocity.
+    pub prev_skin_palette_buffer: Buffer,
     /// Вместимость палитры (матриц); растёт по требованию.
     pub(crate) skin_palette_capacity: u64,
     /// Кастомные параметры поверхностей (42a): блок на инстанс-снапшот,
@@ -1270,6 +1272,7 @@ pub(crate) struct FrameBuffers {
     pub(crate) cluster_buffer: Buffer,
     pub(crate) gi_proxy_buffer: Buffer,
     pub(crate) skin_palette_buffer: Buffer,
+    pub(crate) prev_skin_palette_buffer: Buffer,
     pub(crate) sg_surface_params_buffer: Buffer,
     pub(crate) sg_material_params_buffer: Buffer,
     pub(crate) instances_buffer: Buffer,

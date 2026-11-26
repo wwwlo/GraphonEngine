@@ -593,6 +593,33 @@ fn taa_validation_relaxed_for_alpha_hash() {
     }
 }
 
+/// Скелетная анимация обязана попадать в velocity: SSR temporal и TAA
+/// репроецируют историю по clip_prev, а не только по prev_model корня.
+#[test]
+fn skinned_velocity_uses_previous_joint_palette() {
+    for (name, group) in [
+        ("mesh.wgsl", 1),
+        ("mesh_forward.wgsl", 2),
+        ("mesh_forward_fill.wgsl", 2),
+    ] {
+        let src = match name {
+            "mesh.wgsl" => include_str!("../../../../shaders/mesh.wgsl"),
+            "mesh_forward.wgsl" => include_str!("../../../../shaders/mesh_forward.wgsl"),
+            _ => include_str!("../../../../shaders/mesh_forward_fill.wgsl"),
+        };
+        let binding = format!("@group({group}) @binding(25)");
+        assert!(src.contains(&binding), "{name}: нет prev-палитры на b25");
+        assert!(
+            src.contains("prev_skin_matrix(base, in.joints, in.weights)"),
+            "{name}: предыдущая поза не проходит через prev-палитру"
+        );
+        assert!(
+            src.contains("object.prev_model * vec4f(prev_pos, 1.0)"),
+            "{name}: clip_prev не использует предыдущую скин-позицию"
+        );
+    }
+}
+
 /// Э5 (v2 forward_lit): скан вариантов, ожидающих ленивую сборку forward-
 /// пайплайнов — дедуп по индексу, пропуск дефолт-PBR сентинела, битых
 /// вариантов и тех, у кого сборка уже предпринималась (повторная попытка

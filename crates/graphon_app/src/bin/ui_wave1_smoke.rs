@@ -53,7 +53,10 @@ elements:
         "/../../assets/fonts/roboto-regular.ttf"
     );
     fonts
-        .add_font("default", std::fs::read(font_path).expect("roboto-regular.ttf"))
+        .add_font(
+            "default",
+            std::fs::read(font_path).expect("roboto-regular.ttf"),
+        )
         .unwrap();
     let mut rt = UiRuntime::new(doc, fonts);
     rt.set_viewport([W as f32, H as f32]);
@@ -70,7 +73,10 @@ elements:
     if std::env::var("WAVE1_DUMP").is_ok() {
         eprintln!("verts: {}", frame.verts.len());
         for (bi, b) in frame.batches.iter().enumerate() {
-            eprintln!("batch{bi}: start={} count={} scissor={:?}", b.start, b.count, b.scissor);
+            eprintln!(
+                "batch{bi}: start={} count={} scissor={:?}",
+                b.start, b.count, b.scissor
+            );
         }
         for (vi, v) in frame.verts.iter().enumerate() {
             eprintln!("v{vi}: pos={:?} uv={:?} color={:?}", v.pos, v.uv, v.color);
@@ -81,7 +87,13 @@ elements:
     baker
         .bake(&device, &queue, &frame, [W, H], [1.0, 0.0, 0.0, 0.0])
         .expect("бейк волны 1");
-    let px = readback_tex(baker.texture().expect("текстура бейка"), &device, &queue, W, H);
+    let px = readback_tex(
+        baker.texture().expect("текстура бейка"),
+        &device,
+        &queue,
+        W,
+        H,
+    );
     // Строки буфера выровнены на 256 байт (W·4=800 → stride 1024) — иначе
     // сэмплы ниже первой строки читают мусор (у ui_designer_smoke W=64
     // совпадало со сходу).
@@ -168,7 +180,9 @@ fn readback_tex(
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("маппинг");
     let out = slice.get_mapped_range().expect("mapped").to_vec();
     buf.unmap();

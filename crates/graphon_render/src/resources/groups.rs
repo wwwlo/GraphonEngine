@@ -94,6 +94,7 @@ impl FrameResources {
             probe_meta_buffer,
             probe_sh_buffer,
             skin_palette_buffer,
+            prev_skin_palette_buffer,
             sg_surface_params_buffer,
             sg_material_params_buffer,
             instances_buffer,
@@ -173,6 +174,7 @@ impl FrameResources {
             &instances_buffer,
             &cull_buffer,
             &skin_palette_buffer,
+            &prev_skin_palette_buffer,
             &graph_params_buffer,
             &shadow_atlas_view,
             &linear_sampler,
@@ -196,6 +198,7 @@ impl FrameResources {
             &instances_buffer,
             &cull_buffer,
             &skin_palette_buffer,
+            &prev_skin_palette_buffer,
             &graph_params_buffer,
             &shadow_atlas_view,
             &linear_sampler,
@@ -2307,6 +2310,7 @@ impl FrameResources {
         instances: &Buffer,
         cull: &Buffer,
         skin_palette: &Buffer,
+        prev_skin_palette: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("geometry group"),
@@ -2330,6 +2334,10 @@ impl FrameResources {
                     binding: 2,
                     resource: skin_palette.as_entire_binding(),
                 },
+                BindGroupEntry {
+                    binding: 25,
+                    resource: prev_skin_palette.as_entire_binding(),
+                },
             ],
         })
     }
@@ -2342,6 +2350,7 @@ impl FrameResources {
         instances: &Buffer,
         cull: &Buffer,
         skin_palette: &Buffer,
+        prev_skin_palette: &Buffer,
         params: &Buffer,
         shadow_atlas_view: &TextureView,
         linear: &Sampler,
@@ -2373,6 +2382,10 @@ impl FrameResources {
             BindGroupEntry {
                 binding: 2,
                 resource: skin_palette.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 25,
+                resource: prev_skin_palette.as_entire_binding(),
             },
             BindGroupEntry {
                 binding: 3,

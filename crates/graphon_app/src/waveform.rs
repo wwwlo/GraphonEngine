@@ -149,13 +149,15 @@ pub fn trim_strip(
     for (which, t) in [(0u8, start), (1u8, end_eff)] {
         let x = x_at(t);
         let center = egui::pos2(x, inner.center().y);
-        let hrect =
-            egui::Rect::from_center_size(center, egui::vec2(10.0, inner.height() + 6.0));
+        let hrect = egui::Rect::from_center_size(center, egui::vec2(10.0, inner.height() + 6.0));
         let hid = egui::Id::new((&id_salt, "bg_trim", which));
         let hresp = ui.interact(hrect, hid, egui::Sense::click_and_drag());
         let hot = hresp.hovered() || hresp.dragged();
         painter.line_segment(
-            [egui::pos2(x, inner.top() - 2.0), egui::pos2(x, inner.bottom() + 2.0)],
+            [
+                egui::pos2(x, inner.top() - 2.0),
+                egui::pos2(x, inner.bottom() + 2.0),
+            ],
             egui::Stroke::new(if hot { 2.5 } else { 1.5 }, crate::theme::HIGHLIGHT),
         );
         painter.rect_filled(
@@ -172,11 +174,7 @@ pub fn trim_strip(
                 } else {
                     let floor = trim.0.min(dur) + 0.01;
                     // Строго до конца не притягиваем: конец файла — 0.
-                    trim.1 = if t >= dur - 0.005 {
-                        0.0
-                    } else {
-                        t.max(floor)
-                    };
+                    trim.1 = if t >= dur - 0.005 { 0.0 } else { t.max(floor) };
                 }
                 changed = true;
             }
@@ -238,7 +236,9 @@ mod tests {
         let a = asset(2);
         let env = envelope(&a, 10);
         assert_eq!(env.len(), 10);
-        assert!(env.iter().all(|&(mn, mx)| mn == -mx && (0.0..=1.0).contains(&mx)));
+        assert!(env
+            .iter()
+            .all(|&(mn, mx)| mn == -mx && (0.0..=1.0).contains(&mx)));
         let last = env[9];
         // Фреймы 90..99: пик канала 0 = 99/100 (100-й фрейма нет — индексы
         // с нуля), канал 1 ровно вдвое ниже.
@@ -246,7 +246,10 @@ mod tests {
             (last.1 - 0.99).abs() < 1e-6,
             "пик = max по каналам: {last:?}"
         );
-        assert!(env[4].1 <= 0.5 + 1e-6 && env[4].1 > 0.4, "растёт по фреймам");
+        assert!(
+            env[4].1 <= 0.5 + 1e-6 && env[4].1 > 0.4,
+            "растёт по фреймам"
+        );
     }
 
     /// Кэш: один проход на (ключ, поколение); реимпорт (replace → новая
@@ -262,7 +265,10 @@ mod tests {
         let mut cache = WaveCache::default();
         let env1 = cache.get(&lib, "т").expect("ассет есть");
         let v1 = lib.version();
-        assert!(Rc::ptr_eq(&env1, &cache.get(&lib, "т").unwrap()), "тот же Rc");
+        assert!(
+            Rc::ptr_eq(&env1, &cache.get(&lib, "т").unwrap()),
+            "тот же Rc"
+        );
         lib.replace("т", vec![0.25; 100], 10, 1);
         assert_ne!(lib.version(), v1, "реимпорт поднял поколение");
         let env2 = cache.get(&lib, "т").expect("пересчёт после реимпорта");
