@@ -1,5 +1,5 @@
-//! Авто-раскладка нод канваса: слоистая раскладка Sugiyama для поведенческих
-//! графов (кнопка «Упорядочить» в панели скриптов).
+//! Авто-раскладка нод канваса: слоистая раскладка Sugiyama для behavior- и
+//! shader-графов (кнопка «Упорядочить» в панелях редакторов).
 //!
 //! Алгоритмы реализованы по опубликованным статьям — чистая реализация под
 //! лицензией проекта (MIT), без перевода кода GPL-аддонов:
@@ -352,8 +352,7 @@ fn rank_nodes(n: usize, edges: &[Edge]) -> Vec<i32> {
     // Стартовые ранги — longest-path в топологическом порядке.
     let mut rank = vec![0i32; n];
     {
-        let mut q: std::collections::VecDeque<usize> =
-            (0..n).filter(|&v| indeg[v] == 0).collect();
+        let mut q: std::collections::VecDeque<usize> = (0..n).filter(|&v| indeg[v] == 0).collect();
         let mut indeg_work = indeg.clone();
         while let Some(u) = q.pop_front() {
             for &ei in &adj[u] {
@@ -760,8 +759,15 @@ fn rerank_by_crossings(
     let all: Vec<usize> = (0..n).collect();
     let start = crossings_with_budget(nodes, edges, simplex, seed, 4, 8);
     budget -= 1;
-    let (mut best, mut best_c) =
-        descend(nodes, edges, seed, simplex.to_vec(), start, &all, &mut budget);
+    let (mut best, mut best_c) = descend(
+        nodes,
+        edges,
+        seed,
+        simplex.to_vec(),
+        start,
+        &all,
+        &mut budget,
+    );
     // Пинки по горячим нодам вокруг лучшего найденного оптимума.
     let mut rng = Rng(seed ^ 0x1CE5_EED);
     for _ in 0..PERTURBATIONS {
@@ -875,11 +881,7 @@ fn build_layers(
 // свиплайном с деревом Фенвика.
 // ---------------------------------------------------------------------------
 
-fn order_layers(
-    layers: &[Vec<usize>],
-    ledges: &[(usize, usize, f32)],
-    seed: u64,
-) -> Vec<usize> {
+fn order_layers(layers: &[Vec<usize>], ledges: &[(usize, usize, f32)], seed: u64) -> Vec<usize> {
     order_layers_budget(layers, ledges, seed, 16, SWEEP_ITERATIONS)
 }
 
@@ -1512,7 +1514,12 @@ struct OlapConstraint {
 fn half_sizes(nodes: &[ArrangeNode], pad: f32) -> Vec<[f64; 2]> {
     nodes
         .iter()
-        .map(|nd| [(nd.width.max(1.0) + pad) as f64 / 2.0, (nd.height.max(1.0) + pad) as f64 / 2.0])
+        .map(|nd| {
+            [
+                (nd.width.max(1.0) + pad) as f64 / 2.0,
+                (nd.height.max(1.0) + pad) as f64 / 2.0,
+            ]
+        })
         .collect()
 }
 
@@ -1542,8 +1549,7 @@ fn olap_constraints(p: &[[f64; 2]], half: &[[f64; 2]]) -> Vec<OlapConstraint> {
                 ny /= len;
             }
             // Опорная функция суммы Минковского по направлению n.
-            let sep = hu[0] * nx.abs() + hu[1] * ny.abs()
-                + hv[0] * nx.abs() + hv[1] * ny.abs();
+            let sep = hu[0] * nx.abs() + hu[1] * ny.abs() + hv[0] * nx.abs() + hv[1] * ny.abs();
             cons.push(OlapConstraint { u, v, nx, ny, sep });
         }
     }
@@ -1652,7 +1658,10 @@ mod tests {
     use super::*;
 
     fn square(w: f32, h: f32) -> ArrangeNode {
-        ArrangeNode { width: w, height: h }
+        ArrangeNode {
+            width: w,
+            height: h,
+        }
     }
 
     /// Рёбра без пин-сдвига (выравнивание по верху нод).
@@ -1674,10 +1683,7 @@ mod tests {
                 continue;
             }
             let (xa, xb) = (pos[a as usize][0], pos[b as usize][0]);
-            assert!(
-                xa < xb,
-                "ребро {a}->{b}: слой не растёт ({xa} !< {xb})"
-            );
+            assert!(xa < xb, "ребро {a}->{b}: слой не растёт ({xa} !< {xb})");
         }
     }
 
@@ -1744,7 +1750,17 @@ mod tests {
     #[test]
     fn deterministic_per_seed() {
         let nodes: Vec<_> = (0..8).map(|_| square(120.0, 50.0)).collect();
-        let edges = [(0, 1), (0, 2), (1, 3), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 4)];
+        let edges = [
+            (0, 1),
+            (0, 2),
+            (1, 3),
+            (2, 3),
+            (3, 4),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+        ];
         let a = arrange(&nodes, &ae(&edges), 42);
         let b = arrange(&nodes, &ae(&edges), 42);
         assert_eq!(a, b);
@@ -1753,7 +1769,16 @@ mod tests {
     #[test]
     fn no_overlap_within_columns() {
         let nodes: Vec<_> = (0..10).map(|_| square(140.0, 60.0)).collect();
-        let edges = [(0, 2), (0, 3), (1, 3), (2, 4), (3, 4), (4, 5), (5, 6), (7, 8)];
+        let edges = [
+            (0, 2),
+            (0, 3),
+            (1, 3),
+            (2, 4),
+            (3, 4),
+            (4, 5),
+            (5, 6),
+            (7, 8),
+        ];
         let pos = arrange(&nodes, &ae(&edges), 11);
         // Группируем по X (слои) и проверяем отсутствие наложения по Y.
         let mut by_x: Vec<(i32, Vec<usize>)> = Vec::new();
@@ -1806,19 +1831,40 @@ mod tests {
         // недопустимым и крашила редактор.
         let n = 8;
         let pairs = [
-            (5usize, 3usize), (2, 1), (4, 7), (4, 6), (5, 6), (5, 4), (3, 4), (2, 0), (7, 6),
-            (3, 6), (5, 3), (0, 7), (1, 3), (1, 0), (5, 2),
+            (5usize, 3usize),
+            (2, 1),
+            (4, 7),
+            (4, 6),
+            (5, 6),
+            (5, 4),
+            (3, 4),
+            (2, 0),
+            (7, 6),
+            (3, 6),
+            (5, 3),
+            (0, 7),
+            (1, 3),
+            (1, 0),
+            (5, 2),
         ];
         let mut list: Vec<Edge> = Vec::new();
         for &(a, b) in &pairs {
             match list.iter_mut().find(|e| e.from == a && e.to == b) {
                 Some(e) => e.weight += 1,
-                None => list.push(Edge { from: a, to: b, weight: 1, shift: 0.0 }),
+                None => list.push(Edge {
+                    from: a,
+                    to: b,
+                    weight: 1,
+                    shift: 0.0,
+                }),
             }
         }
         let ranks = rank_nodes(n, &list);
         for e in &list {
-            assert!(ranks[e.to] > ranks[e.from], "ребро {e:?} недопустимо: {ranks:?}");
+            assert!(
+                ranks[e.to] > ranks[e.from],
+                "ребро {e:?} недопустимо: {ranks:?}"
+            );
         }
     }
 
@@ -2026,7 +2072,11 @@ mod tests {
                     continue;
                 }
                 let shift = ((rng.next() % 80) as f32) - 40.0;
-                edges.push(ArrangeEdge { from: a, to: b, shift });
+                edges.push(ArrangeEdge {
+                    from: a,
+                    to: b,
+                    shift,
+                });
             }
             let pos = arrange(&nodes, &edges, case as u64);
             // Прямоугольники из выдачи (левый верх + размер). Наложение —
@@ -2072,13 +2122,21 @@ mod tests {
         // взрывал build_layers вектором слоёв на 2 млрд элементов).
         let mut list: Vec<Edge> = Vec::new();
         for &(a, b) in &[(0usize, 1usize), (0, 2), (1, 3), (2, 3)] {
-            list.push(Edge { from: a, to: b, weight: 1, shift: 0.0 });
+            list.push(Edge {
+                from: a,
+                to: b,
+                weight: 1,
+                shift: 0.0,
+            });
         }
         let ranks = rank_nodes(4, &list);
         for v in 0..4 {
             let floor = rank_floor(&list, &ranks, v);
             let ceil = rank_ceil(&list, &ranks, v);
-            assert!(floor <= ranks[v] && ranks[v] <= ceil, "нода {v}: ранг вне границ");
+            assert!(
+                floor <= ranks[v] && ranks[v] <= ceil,
+                "нода {v}: ранг вне границ"
+            );
             for cand in rank_candidates(&list, &ranks, v) {
                 assert!(
                     cand >= floor && cand <= ceil,
@@ -2087,7 +2145,12 @@ mod tests {
             }
         }
         // Лист (только входящие): ранг неподвижен.
-        let list2: Vec<Edge> = vec![Edge { from: 0, to: 1, weight: 1, shift: 0.0 }];
+        let list2: Vec<Edge> = vec![Edge {
+            from: 0,
+            to: 1,
+            weight: 1,
+            shift: 0.0,
+        }];
         let ranks2 = rank_nodes(2, &list2);
         assert_eq!(rank_ceil(&list2, &ranks2, 1), ranks2[1], "лист подвижен");
     }
@@ -2110,7 +2173,12 @@ mod tests {
                 }
                 match list.iter_mut().find(|e| e.from == a && e.to == b) {
                     Some(e) => e.weight += 1,
-                    None => list.push(Edge { from: a, to: b, weight: 1, shift: 0.0 }),
+                    None => list.push(Edge {
+                        from: a,
+                        to: b,
+                        weight: 1,
+                        shift: 0.0,
+                    }),
                 }
             }
             break_cycles(n, &mut list);
@@ -2119,11 +2187,17 @@ mod tests {
             let tuned = rerank_by_crossings(&nodes, &list, case as u64 + 1, &simplex);
             // Feasibility сохранена.
             for e in &list {
-                assert!(tuned[e.to] > tuned[e.from], "case {case}: недопустимый ранг");
+                assert!(
+                    tuned[e.to] > tuned[e.from],
+                    "case {case}: недопустимый ранг"
+                );
             }
             let before = crossings_with_budget(&nodes, &list, &simplex, case as u64 + 1, 4, 8);
             let after = crossings_with_budget(&nodes, &list, &tuned, case as u64 + 1, 4, 8);
-            assert!(after <= before, "case {case}: rerank ухудшил {before}→{after}");
+            assert!(
+                after <= before,
+                "case {case}: rerank ухудшил {before}→{after}"
+            );
         }
     }
 }

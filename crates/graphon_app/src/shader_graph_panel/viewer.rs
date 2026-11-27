@@ -217,7 +217,9 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::All
         | SgNodeKind::Discard => C::Logic,
         // Циклы, функции, свободные вызовы/записи, подграфы — олива.
-        SgNodeKind::Loop { .. }
+        SgNodeKind::RepeatCore { .. }
+        | SgNodeKind::RepeatInput { .. }
+        | SgNodeKind::RepeatOutput { .. }
         | SgNodeKind::FunctionCall { .. }
         | SgNodeKind::FreeCall { .. }
         | SgNodeKind::FreeAccess { .. }
@@ -492,6 +494,8 @@ pub(crate) struct GraphViewer<'a> {
     /// Текущая трансформация холста (SG22c): снarl сообщает её вьюеру
     /// после pan/zoom — переводит точку дропа из экрана в координаты графа.
     pub(crate) transform: egui::emath::TSTransform,
+    /// Persistent id snarl: размеры нод прошлого кадра для рамок Repeat.
+    pub(crate) snarl_id: egui::Id,
     /// Сдвиг вьюпорта холста с прошлого кадра: to_global хранится в
     /// экранных координатах — при переносе окна или смене раскладки колонок
     /// холст уезжает, а трансформ оставался бы на месте экрана (ноды
@@ -523,6 +527,77 @@ pub(crate) struct GraphViewer<'a> {
     /// отсечка даблклика по ноде от даблклика по проводу под ней, гейт
     /// открытия меню холста, точки минимапы.
     pub(crate) node_rects: HashMap<u64, egui::Rect>,
+}
+
+/// Рамки Repeat в координатах графа. Тело определяется проводами от Next /
+/// Continue к Input, а не попаданием ноды в прямоугольник; рамка — только
+/// визуализация и на семантику не влияет.
+pub(crate) fn repeat_zone_rects(
+    snarl: &Snarl<SgNode>,
+    ctx: &egui::Context,
+    snarl_id: egui::Id,
+) -> Vec<egui::Rect> {
+    let mut rects = Vec::new();
+    for (input, _, input_node) in snarl.nodes_pos_ids() {
+        let SgNodeKind::RepeatInput { zone, .. } = &input_node.kind else {
+            continue;
+        };
+        let Some((output, _, _)) = snarl.nodes_pos_ids().find(|(_, _, node)| {
+            matches!(node.kind, SgNodeKind::RepeatOutput { zone: z, .. } if z == *zone)
+        }) else {
+            continue;
+        };
+        let mut downstream = std::collections::HashSet::from([input]);
+        let mut stack = vec![input];
+        while let Some(current) = stack.pop() {
+            for (_, to) in snarl.wires().filter(|(from, _)| from.node == current) {
+                if downstream.insert(to.node) {
+                    stack.push(to.node);
+                }
+            }
+        }
+        let mut members = std::collections::HashSet::from([input, output]);
+        let mut stack = vec![output];
+        while let Some(current) = stack.pop() {
+            for (from, _) in snarl.wires().filter(|(_, to)| to.node == current) {
+                // Loop-invariant узлы (например, общий TextureSample) не
+                // лежат на пути Input → … → Output и остаются снаружи.
+                if !downstream.contains(&from.node) || !members.insert(from.node) {
+                    continue;
+                }
+                // Initial/Iterations внутренней зоны не входят во внешнюю
+                // рамку; её собственное тело начинается после Input.
+                if !matches!(snarl[from.node].kind, SgNodeKind::RepeatInput { .. }) {
+                    stack.push(from.node);
+                }
+            }
+        }
+        let mut bounds: Option<egui::Rect> = None;
+        for node in members {
+            let Some(info) = snarl.get_node_info(node) else {
+                continue;
+            };
+            let size = egui_snarl::ui::stored_node_size(ctx, snarl_id.with(("snarl-node", node)))
+                .unwrap_or_else(|| {
+                    let rows = snarl[node]
+                        .kind
+                        .inputs()
+                        .len()
+                        .max(snarl[node].kind.output_count())
+                        .max(1);
+                    egui::vec2(
+                        crate::theme::SNARL_NODE_MIN_WIDTH + 16.0,
+                        46.0 + rows as f32 * 18.0,
+                    )
+                });
+            let rect = egui::Rect::from_min_size(info.pos, size);
+            bounds = Some(bounds.map_or(rect, |old| old.union(rect)));
+        }
+        if let Some(bounds) = bounds {
+            rects.push(bounds.expand(18.0));
+        }
+    }
+    rects
 }
 
 impl<'a> GraphViewer<'a> {
@@ -674,7 +749,40 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     }
 
     // SG22c: снarl сообщает актуальную трансформацию (после pan/zoom) —
-    // она переводит точку дропа из Blackboard в координаты холста.
+    // она переводит точку дропа из Blackboard в координаты графа.
+    fn draw_background(
+        &mut self,
+        background: Option<&egui_snarl::ui::BackgroundPattern>,
+        viewport: &egui::Rect,
+        snarl_style: &SnarlStyle,
+        style: &egui::Style,
+        painter: &egui::Painter,
+        snarl: &Snarl<SgNode>,
+    ) {
+        if let Some(background) = background {
+            background.draw(viewport, snarl_style, style, painter);
+        }
+        let flow = crate::theme::snarl_header_fill(crate::theme::SnarlCat::Flow);
+        let fill = egui::Color32::from_rgba_unmultiplied(flow.r(), flow.g(), flow.b(), 12);
+        let stroke = egui::Color32::from_rgba_unmultiplied(flow.r(), flow.g(), flow.b(), 120);
+        for rect in repeat_zone_rects(snarl, painter.ctx(), self.snarl_id) {
+            painter.rect(
+                rect,
+                6.0,
+                fill,
+                egui::Stroke::new(1.2, stroke),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                egui::pos2(rect.left() + 8.0, rect.top() + 4.0),
+                egui::Align2::LEFT_TOP,
+                "Repeat",
+                egui::FontId::proportional(11.0),
+                stroke,
+            );
+        }
+    }
+
     fn current_transform(
         &mut self,
         to_global: &mut egui::emath::TSTransform,
@@ -903,6 +1011,29 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             .and_then(|k| k.inputs().get(pin.id.input as usize).cloned());
         let ty = port.as_ref().map(|p| p.ty).unwrap_or(SgType::Scalar);
         let name = port.map(|p| p.name).unwrap_or_else(|| "?".to_string());
+        let name = match &node_kind {
+            Some(SgNodeKind::RepeatInput { .. }) if pin.id.input == 0 => "Iterations".into(),
+            Some(SgNodeKind::RepeatInput { .. }) => {
+                let k = pin.id.input - 1;
+                if k == 0 {
+                    "Initial".into()
+                } else {
+                    format!("Initial_{k}")
+                }
+            }
+            Some(SgNodeKind::RepeatOutput {
+                accs, breakable, ..
+            }) if *breakable && pin.id.input == *accs as usize => "Continue".into(),
+            Some(SgNodeKind::RepeatOutput { .. }) => {
+                let k = pin.id.input;
+                if k == 0 {
+                    "Next".into()
+                } else {
+                    format!("Next_{k}")
+                }
+            }
+            _ => name,
+        };
         ui.label(egui::RichText::new(name).small());
         self.record_pin_pos(snarl, pin.id.node, false, pin.id.input as u32, ui);
         SgPin::Info(pin_info(ty))
@@ -937,26 +1068,24 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     SgNodeKind::SplitVec2 => ["x", "y"][pin.id.output as usize % 2],
                     SgNodeKind::SplitVec3 => ["x", "y", "z"][pin.id.output as usize % 3],
                     SgNodeKind::SplitVec4 => ["x", "y", "z", "w"][pin.id.output as usize % 4],
-                    // SG12/SG25: у цикла — результаты каналов, индекс и
-                    // feedback prev (значения начала итерации).
-                    SgNodeKind::Loop { accs, .. } => {
-                        const OUTS: [&str; 8] = [
-                            "out", "out_1", "out_2", "out_3", "out_4", "out_5", "out_6", "out_7",
+                    SgNodeKind::RepeatInput { accs, .. } => {
+                        const STATES: [&str; 8] = [
+                            "state", "state_1", "state_2", "state_3", "state_4", "state_5",
+                            "state_6", "state_7",
                         ];
-                        const PREVS: [&str; 8] = [
-                            "prev_0", "prev_1", "prev_2", "prev_3", "prev_4", "prev_5", "prev_6",
-                            "prev_7",
-                        ];
-                        let n =
-                            (*accs).clamp(1, graphon_render::shader_graph::MAX_LOOP_ACCS) as usize;
                         let p = pin.id.output as usize;
-                        if p < n {
-                            OUTS[p]
-                        } else if p == n {
+                        if p == 0 {
                             "i"
                         } else {
-                            PREVS[(p - n - 1).min(7)]
+                            STATES[(p - 1).min((*accs).clamp(1, 8) as usize - 1)]
                         }
+                    }
+                    SgNodeKind::RepeatOutput { .. } => {
+                        const RESULTS: [&str; 8] = [
+                            "result", "result_1", "result_2", "result_3", "result_4", "result_5",
+                            "result_6", "result_7",
+                        ];
+                        RESULTS[pin.id.output.min(7)]
                     }
                     SgNodeKind::PointLightByIndex => {
                         ["pos", "radius", "color", "dir", "spot", "cone"]
@@ -1037,7 +1166,6 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 SgNodeKind::ConstantScalar { .. }
                     | SgNodeKind::ConstantColor { .. }
                     | SgNodeKind::ConstantTexture { .. }
-                    | SgNodeKind::Loop { .. }
                     | SgNodeKind::Compare { .. }
                     | SgNodeKind::Swizzle { .. }
                     | SgNodeKind::StickyNote { .. }
@@ -1159,18 +1287,6 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
                     *value = [lin(srgb[0]), lin(srgb[1]), lin(srgb[2])];
                 }
-            }
-            SgNodeKind::Loop { fold, .. } => {
-                // Операция свёртки цикла (SG12; Set — SG25): сумма /
-                // минимум / максимум / замена. Каналы и предикат cont —
-                // в «Детали» (структурная правка).
-                egui::ComboBox::from_id_salt(("sg_fold", node_id))
-                    .selected_text(fold.label())
-                    .show_ui(ui, |ui| {
-                        for f in SgFold::ALL {
-                            ui.selectable_value(fold, *f, f.label());
-                        }
-                    });
             }
             SgNodeKind::Swizzle { mask } => {
                 // Маска свизла (SG13c): 1–4 символа xyzw; каждый индекс
@@ -1505,7 +1621,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             self.events.changed = true;
         }
         if let Some(kind) = spawn {
-            snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind));
+            insert_node_kind(snarl, next_id, pos, kind);
             self.events.changed = true;
         }
     }
@@ -1536,10 +1652,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let Some(kind) = self.spawn_menu_body(ui) else {
             return;
         };
-        let node = snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind));
-        // Драг — один провод: берём первый пин источника.
+        let nodes = insert_node_kind(snarl, next_id, pos, kind);
+        // Драг — один провод: берём первый пин источника. У Repeat для
+        // входящего провода нужен Input, для исходящего — Result на Output.
         match src_pins {
             AnyPins::Out(src) => {
+                let node = nodes[0];
                 if let Some(&src) = src.first() {
                     if let Some(input) = first_compatible_input(snarl, node, src) {
                         let out_pin = snarl.out_pin(src);
@@ -1549,6 +1667,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 }
             }
             AnyPins::In(src) => {
+                let node = *nodes.last().expect("спавн вернул ноду");
                 if let Some(&dst) = src.first() {
                     if let Some(output) = first_compatible_output(snarl, node, dst) {
                         let out_pin = snarl.out_pin(OutPinId { node, output });
@@ -1606,6 +1725,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 }
                 ids.sort_unstable();
                 ids.dedup();
+                let ids = with_repeat_partners(snarl, &ids);
                 let by_id = |id: u64| snarl.nodes().find(|n| n.id == id).map(|n| &n.kind);
                 let ok = !ids.is_empty()
                     && ids
@@ -1632,7 +1752,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui.separator();
         if ui.button("Удалить").clicked() {
             ui.close();
-            snarl.remove_node(node);
+            remove_node_and_repeat_partner(snarl, node);
             self.events.changed = true;
         }
     }

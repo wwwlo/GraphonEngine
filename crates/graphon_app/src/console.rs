@@ -1,18 +1,21 @@
 //! Окно «Консоль» редактора и захват логов для него.
 //!
-//! Вся экосистема пишет через фасад `log` (0.4.34); в редакторе его принимал
-//! env_logger (stderr). Теперь main ставит композитный [`ConsoleLogger`]:
-//! stderr не меняется (тот же env_logger, тот же формат и фильтр), плюс
-//! каждая запись кладётся в кольцевой [`ConsoleBuffer`] в памяти, который
-//! читает UI консоли. Ни один колл-сайт `log::` не правится.
+//! Вся экосистема пишет через фасад `log` (0.4.34). Редактор ставит
+//! композитный [`ConsoleLogger`]: env_logger задаёт прежний фильтр RUST_LOG,
+//! а записи попадают в кольцевой [`ConsoleBuffer`], который читает UI.
+//! [`install_editor`] не дублирует их в stderr: после [`capture_stdio`]
+//! этот поток читается обратно в буфер, иначе каждая запись появилась бы
+//! дважды. [`install`] сохраняет вывод в stderr для fallback плеера.
 //!
-//! Фильтр консоли = RUST_LOG (одно правило на stderr и буфер): `debug!` в
-//! консоль попадает только при `RUST_LOG=debug` (по умолчанию — info).
-//! Буфер намеренно НЕ ловит всё подряд до trace — иначе шум и лишние
-//! аллокации на рендер-потоке.
+//! Прямые `println!`/`eprintln!` и штатный panic hook обходят фасад `log`,
+//! поэтому на Windows [`capture_stdio`] перенаправляет stdout/stderr в pipe
+//! и добавляет прочитанные строки в тот же буфер с target `stdout`/`stderr`.
+//!
+//! Фильтр `log`-записей = RUST_LOG: `debug!` попадает в консоль только при
+//! `RUST_LOG=debug` (по умолчанию — info). Прямой stdio не фильтруется.
 //!
 //! Смоук-бины (src/bin/*.rs) остаются на чистом env_logger — буфер им не
-//! нужен: [`install`] вызывает только main редактора, остальные получают
+//! нужен: редакторскую установку вызывает только main, остальные получают
 //! [`buffer`] == None (UI рисует заглушку).
 
 use std::collections::VecDeque;
@@ -91,7 +94,7 @@ impl ConsoleBuffer {
     /// Положить запись по частям (уровень/target/сообщение). Сюда доходят
     /// записи, уже прошедшие фильтр RUST_LOG: из [`ConsoleLogger::log`] и
     /// из тестов (Record с format_args! в лайфтаймах неудобен — см. тесты).
-    pub(crate) fn push_parts(&self, level: Level, target: &str, msg: String) {
+    pub(crate) fn push_parts(&self, level: Level, target: &str, msg: String) -> u64 {
         let entry = LogEntry {
             seq: self.seq.fetch_add(1, Ordering::Relaxed),
             level,
@@ -99,11 +102,26 @@ impl ConsoleBuffer {
             msg,
             t_s: self.origin.elapsed().as_secs_f64(),
         };
+        let seq = entry.seq;
         let mut q = self.inner.lock().unwrap();
         while q.len() >= self.cap {
             q.pop_front();
         }
         q.push_back(entry);
+        seq
+    }
+
+    /// Дополнить уже показанный неполный stdio-фрагмент. Между чтениями в
+    /// буфер могут вклиниться другие потоки, поэтому ищем по seq, а не по
+    /// последней позиции. Вытесненная запись считается отсутствующей.
+    fn update_message(&self, seq: u64, msg: &str) -> bool {
+        let mut q = self.inner.lock().unwrap();
+        if let Some(entry) = q.iter_mut().find(|entry| entry.seq == seq) {
+            entry.msg = msg.to_owned();
+            true
+        } else {
+            false
+        }
     }
 
     /// Положить запись лога (то, что пишет логгер).
@@ -122,13 +140,12 @@ impl ConsoleBuffer {
     }
 }
 
-/// Композитный логгер: stderr (env_logger, формат и фильтр прежние) + буфер
-/// для UI консоли. `enabled()` делегирует внутреннему логгеру — правило
-/// фильтра одно (RUST_LOG), сюрпризов «в буфере есть, в stderr нет» не
-/// будет и наоборот.
+/// Композитный логгер: фильтр env_logger + буфер для UI консоли. Вывод в
+/// stderr включается только там, где stdio не перенаправлен обратно в буфер.
 struct ConsoleLogger {
     stderr: env_logger::Logger,
     buf: Arc<ConsoleBuffer>,
+    echo_stderr: bool,
 }
 
 impl Log for ConsoleLogger {
@@ -137,7 +154,9 @@ impl Log for ConsoleLogger {
     }
 
     fn log(&self, record: &Record) {
-        self.stderr.log(record);
+        if self.echo_stderr {
+            self.stderr.log(record);
+        }
         self.buf.push(record);
     }
 
@@ -154,10 +173,19 @@ pub fn buffer() -> Option<Arc<ConsoleBuffer>> {
     BUFFER.get().cloned()
 }
 
-/// Поставить композитный логгер. Вызывает только main редактора; билдит
-/// env_logger тем же вызовом, что раньше стоял в main.rs, оборачивает в
-/// [`ConsoleLogger`]; `set_max_level` — по фильтру внутреннего логгера.
+/// Поставить композитный логгер с дублем в stderr. Используется fallback
+/// плеера, когда `player.log` создать не удалось.
 pub fn install() -> Result<(), log::SetLoggerError> {
+    install_inner(true)
+}
+
+/// Логгер редактора: записи идут только в буфер. stderr перенаправляется
+/// через [`capture_stdio`], поэтому дубль здесь был бы второй копией.
+pub fn install_editor() -> Result<(), log::SetLoggerError> {
+    install_inner(false)
+}
+
+fn install_inner(echo_stderr: bool) -> Result<(), log::SetLoggerError> {
     let stderr =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
     let max = stderr.filter();
@@ -165,10 +193,150 @@ pub fn install() -> Result<(), log::SetLoggerError> {
     log::set_boxed_logger(Box::new(ConsoleLogger {
         stderr,
         buf: buf.clone(),
+        echo_stderr,
     }))?;
     log::set_max_level(max);
     let _ = BUFFER.set(buf);
     Ok(())
+}
+
+/// Перенаправить прямой stdout/stderr редактора в консольный буфер. Ошибка
+/// не фатальна: `log`-записи продолжают попадать в UI, а причина видна там же.
+pub fn capture_stdio() {
+    #[cfg(windows)]
+    {
+        let Some(buf) = buffer() else {
+            return;
+        };
+        if let Err(e) = stdio_capture::install(buf) {
+            log::error!("консоль: перехват stdout/stderr не включён: {e}");
+        }
+    }
+}
+
+fn forward_stdio_lines<R: std::io::Read>(
+    mut reader: R,
+    buf: Arc<ConsoleBuffer>,
+    level: Level,
+    target: &'static str,
+) {
+    let mut chunk = [0u8; 8192];
+    let mut pending = Vec::new();
+    let mut pending_seq = None;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let mut start = 0;
+                for (offset, byte) in chunk[..n].iter().enumerate() {
+                    if *byte != b'\n' {
+                        continue;
+                    }
+                    pending.extend_from_slice(&chunk[start..offset]);
+                    if pending.last() == Some(&b'\r') {
+                        pending.pop();
+                    }
+                    publish_stdio_fragment(&buf, level, target, &pending, &mut pending_seq, false);
+                    pending.clear();
+                    start = offset + 1;
+                }
+                if start < n {
+                    pending.extend_from_slice(&chunk[start..n]);
+                    publish_stdio_fragment(&buf, level, target, &pending, &mut pending_seq, true);
+                }
+            }
+            Err(e) => {
+                buf.push_parts(
+                    Level::Error,
+                    "stdio",
+                    format!("чтение перенаправленного вывода: {e}"),
+                );
+                break;
+            }
+        }
+    }
+}
+
+/// Неполная строка видна сразу и дополняется in-place следующим чтением.
+/// Исходные байты храним до LF, чтобы разделённая чтением UTF-8 последовательность
+/// не превращалась в несколько replacement-символов.
+fn publish_stdio_fragment(
+    buf: &ConsoleBuffer,
+    level: Level,
+    target: &'static str,
+    bytes: &[u8],
+    pending_seq: &mut Option<u64>,
+    incomplete: bool,
+) {
+    let msg = String::from_utf8_lossy(bytes).into_owned();
+    if let Some(seq) = *pending_seq {
+        if buf.update_message(seq, &msg) {
+            if !incomplete {
+                *pending_seq = None;
+            }
+            return;
+        }
+        *pending_seq = None;
+    }
+    let seq = buf.push_parts(level, target, msg);
+    *pending_seq = incomplete.then_some(seq);
+}
+
+#[cfg(windows)]
+mod stdio_capture {
+    use super::{forward_stdio_lines, ConsoleBuffer};
+    use log::Level;
+    use std::fs::File;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::sync::Arc;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    pub(super) fn install(buf: Arc<ConsoleBuffer>) -> Result<(), String> {
+        redirect(STD_OUTPUT_HANDLE, Level::Info, "stdout", buf.clone())?;
+        redirect(STD_ERROR_HANDLE, Level::Error, "stderr", buf)
+    }
+
+    fn redirect(
+        std_handle: u32,
+        level: Level,
+        target: &'static str,
+        buf: Arc<ConsoleBuffer>,
+    ) -> Result<(), String> {
+        let mut read = std::ptr::null_mut();
+        let mut write = std::ptr::null_mut();
+        // null security attributes: CreatePipe сам не создаёт наследуемые
+        // handle. Записывающий конец принадлежит стандартному handle процесса
+        // и намеренно живёт до выхода.
+        if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) } == 0 {
+            return Err(format!("CreatePipe({target}): {}", unsafe {
+                GetLastError()
+            }));
+        }
+
+        let reader = unsafe { File::from_raw_handle(read as RawHandle) };
+        let spawn = std::thread::Builder::new()
+            .name(format!("console-{target}"))
+            .spawn(move || {
+                forward_stdio_lines(reader, buf, level, target);
+            });
+        if let Err(e) = spawn {
+            unsafe {
+                CloseHandle(write);
+            }
+            return Err(format!("поток чтения {target}: {e}"));
+        }
+
+        if unsafe { SetStdHandle(std_handle, write) } == 0 {
+            let error = unsafe { GetLastError() };
+            unsafe {
+                CloseHandle(write);
+            }
+            return Err(format!("SetStdHandle({target}): {error}"));
+        }
+        Ok(())
+    }
 }
 
 /// Логгер плеера (Б1): env_logger в stderr плюс дубль строк в файл рядом
@@ -548,6 +716,90 @@ mod tests {
         assert!(e.to_line().contains("INFO"));
     }
 
+    /// Потоковый вывод режется по LF, CRLF не оставляет \r, последняя строка
+    /// без перевода строки не теряется, пустые строки сохраняются.
+    #[test]
+    fn stdio_lines_keep_empty_lines_and_unterminated_tail() {
+        let buf = Arc::new(ConsoleBuffer::new(10));
+        forward_stdio_lines(
+            std::io::Cursor::new(b"one\r\n\ntwo\nlast"),
+            buf.clone(),
+            Level::Info,
+            "stdout",
+        );
+        let snap = buf.snapshot();
+        let messages: Vec<_> = snap.iter().map(|e| e.msg.as_str()).collect();
+        assert_eq!(messages, ["one", "", "two", "last"]);
+        assert!(snap.iter().all(|e| e.level == Level::Info));
+        assert!(snap.iter().all(|e| e.target == "stdout"));
+    }
+
+    /// Не-UTF-8 байты сторонних библиотек не обрывают чтение потока.
+    #[test]
+    fn stdio_lines_replace_invalid_utf8_and_continue() {
+        let buf = Arc::new(ConsoleBuffer::new(10));
+        forward_stdio_lines(
+            std::io::Cursor::new([b'a', 0xff, b'\n', b'b', b'\n']),
+            buf.clone(),
+            Level::Error,
+            "stderr",
+        );
+        let snap = buf.snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[0].msg, "a\u{fffd}");
+        assert_eq!(snap[1].msg, "b");
+    }
+
+    /// Неполная строка видна до EOF/закрытия writer, а продолжение обновляет
+    /// её существующий seq, а не добавляет вторую запись.
+    #[test]
+    fn stdio_partial_line_is_visible_before_writer_closes() {
+        struct OpenWriterReader {
+            step: usize,
+            buf: Arc<ConsoleBuffer>,
+            first_seq: Option<u64>,
+        }
+
+        impl std::io::Read for OpenWriterReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                match self.step {
+                    0 => {
+                        out[..4].copy_from_slice(b"part");
+                        self.step = 1;
+                        Ok(4)
+                    }
+                    1 => {
+                        let snap = self.buf.snapshot();
+                        assert_eq!(snap.len(), 1);
+                        assert_eq!(snap[0].msg, "part");
+                        self.first_seq = Some(snap[0].seq);
+                        out[..8].copy_from_slice(b"ial\nnext");
+                        self.step = 2;
+                        Ok(8)
+                    }
+                    2 => {
+                        let snap = self.buf.snapshot();
+                        assert_eq!(snap.len(), 2);
+                        assert_eq!(snap[0].msg, "partial");
+                        assert_eq!(snap[0].seq, self.first_seq.unwrap());
+                        assert_eq!(snap[1].msg, "next");
+                        Ok(0)
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        let buf = Arc::new(ConsoleBuffer::new(10));
+        let reader = OpenWriterReader {
+            step: 0,
+            buf: buf.clone(),
+            first_seq: None,
+        };
+        forward_stdio_lines(reader, buf.clone(), Level::Info, "stdout");
+        assert_eq!(buf.snapshot().len(), 2);
+    }
+
     /// enabled() честно режет по фильтру внутреннего env_logger (правило
     /// RUST_LOG): при фильтре info debug-записи в буфер не попадут бы.
     #[test]
@@ -556,7 +808,11 @@ mod tests {
             .filter_level(log::LevelFilter::Info)
             .build();
         let buf = Arc::new(ConsoleBuffer::new(10));
-        let logger = ConsoleLogger { stderr, buf };
+        let logger = ConsoleLogger {
+            stderr,
+            buf,
+            echo_stderr: true,
+        };
         assert!(logger.enabled(&Metadata::builder().level(Level::Info).target("x").build()));
         assert!(logger.enabled(&Metadata::builder().level(Level::Warn).target("x").build()));
         assert!(!logger.enabled(&Metadata::builder().level(Level::Debug).target("x").build()));

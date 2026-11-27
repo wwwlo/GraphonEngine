@@ -30,8 +30,8 @@ nodes:
   pos:
   - 900.0
   - 160.0
-  kind: loop
-  fold: add
+  kind: repeat-input
+  zone: 10
 - id: 11
   pos:
   - 320.0
@@ -96,6 +96,17 @@ nodes:
   - name: sum
     ty: vec3f
     default: ''
+- id: 22
+  pos:
+  - 1220.0
+  - 160.0
+  kind: repeat-output
+  zone: 10
+- id: 23
+  pos:
+  - 1060.0
+  - 160.0
+  kind: add
 edges:
 - from_node: 3
   from_port: 0
@@ -105,14 +116,6 @@ edges:
   from_port: 0
   to_node: 10
   to_port: 1
-- from_node: 10
-  from_port: 1
-  to_node: 14
-  to_port: 0
-- from_node: 12
-  from_port: 0
-  to_node: 14
-  to_port: 1
 - from_node: 13
   from_port: 0
   to_node: 12
@@ -120,6 +123,14 @@ edges:
 - from_node: 3
   from_port: 0
   to_node: 12
+  to_port: 1
+- from_node: 10
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 14
   to_port: 1
 - from_node: 14
   from_port: 0
@@ -157,11 +168,19 @@ edges:
   from_port: 0
   to_node: 20
   to_port: 0
-- from_node: 20
-  from_port: 0
-  to_node: 10
-  to_port: 2
-- from_node: 10
+- from_node: 22
   from_port: 0
   to_node: 21
   to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 22
+  to_port: 0
+- from_node: 10
+  from_port: 1
+  to_node: 23
+  to_port: 0
+- from_node: 20
+  from_port: 0
+  to_node: 23
+  to_port: 1

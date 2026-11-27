@@ -192,6 +192,11 @@ pub fn wgsl_to_free_graph(
         );
         FreeImportError::Inconsistent { reason }
     })?;
+    let graph = crate::shader_graph::expand_repeat_cores(&graph);
+    let fns: Vec<ShaderGraph> = fns
+        .iter()
+        .map(crate::shader_graph::expand_repeat_cores)
+        .collect();
     Ok((graph, fns))
 }
 
@@ -830,6 +835,11 @@ pub fn wgsl_to_free_graph_impl(
         fns.push(g);
     }
 
+    let graph = crate::shader_graph::expand_repeat_cores(&graph);
+    let fns: Vec<ShaderGraph> = fns
+        .iter()
+        .map(crate::shader_graph::expand_repeat_cores)
+        .collect();
     Ok((graph, fns))
 }
 

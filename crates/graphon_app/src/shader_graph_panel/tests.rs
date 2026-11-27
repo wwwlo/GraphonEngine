@@ -512,6 +512,7 @@ fn node_collapse_body_and_preview_independent() {
         fns: &[],
         favorites: &[],
         transform: egui::emath::TSTransform::IDENTITY,
+        snarl_id: egui::Id::new("shader_graph_test"),
         viewport_shift: egui::Vec2::ZERO,
         next_id: 4,
         selected: Vec::new(),
@@ -825,6 +826,157 @@ fn clipboard_copy_paste_duplicate_delete() {
     assert_eq!(panel.snarl.wires().count(), 3, "рёбра дублей сняты");
 }
 
+/// Repeat создаётся только парой; копия одной половины автоматически берёт
+/// обе, вставка переназначает zone, удаление любой половины убирает зону.
+#[test]
+fn repeat_pair_spawn_clipboard_duplicate_delete() {
+    let mut panel = PanelState::default();
+    let pair = insert_node_kind(
+        &mut panel.snarl,
+        10,
+        egui::pos2(20.0, 40.0),
+        SgNodeKind::RepeatInput {
+            zone: 0,
+            accs: 2,
+            breakable: true,
+        },
+    );
+    assert_eq!(pair.len(), 2);
+    assert_eq!(panel.snarl.nodes().count(), 2);
+    assert!(panel
+        .snarl
+        .nodes()
+        .all(|node| { node.kind.repeat_shape() == Some((10, 2, true)) }));
+
+    // Выделен только Input — буфер всё равно содержит всю пару.
+    panel.selected = vec![pair[0].0];
+    panel.copy_selection();
+    assert_eq!(panel.clipboard.as_ref().unwrap().nodes.len(), 2);
+    panel.paste_selection();
+    assert_eq!(panel.snarl.nodes().count(), 4);
+    assert!(panel.snarl.nodes().all(|node| {
+        matches!(
+            node.kind.repeat_shape(),
+            Some((10, 2, true)) | Some((12, 2, true))
+        )
+    }));
+    assert_eq!(
+        panel
+            .snarl
+            .nodes()
+            .filter(|node| node.kind.repeat_zone() == Some(12))
+            .count(),
+        2
+    );
+
+    // Вставленная пара выделена и удаляется целиком.
+    panel.delete_selection();
+    assert_eq!(panel.snarl.nodes().count(), 2);
+    // Дубль по одному Output тоже создаёт полную новую зону.
+    panel.selected = vec![pair[1].0];
+    panel.duplicate_selection();
+    assert_eq!(panel.snarl.nodes().count(), 4);
+    assert_eq!(
+        panel
+            .snarl
+            .nodes()
+            .filter(|node| node.kind.repeat_zone() == Some(12))
+            .count(),
+        2
+    );
+    panel.delete_selection();
+    assert_eq!(panel.snarl.nodes().count(), 2);
+    panel.selected = vec![pair[0].0];
+    panel.delete_selection();
+    assert_eq!(panel.snarl.nodes().count(), 0);
+}
+
+/// Рамка Repeat охватывает Input → тело → Output, но не источники Initial и
+/// внешние ноды: членство определяется рёбрами, а не координатами.
+#[test]
+fn repeat_zone_rect_follows_wires_not_initial_sources() {
+    let mut snarl = Snarl::new();
+    let pair = insert_node_kind(
+        &mut snarl,
+        10,
+        egui::pos2(100.0, 100.0),
+        SgNodeKind::RepeatInput {
+            zone: 0,
+            accs: 1,
+            breakable: false,
+        },
+    );
+    let body = snarl.insert_node(
+        egui::pos2(260.0, 600.0),
+        SgNode::new(20, [260.0, 600.0], SgNodeKind::Add),
+    );
+    let initial = snarl.insert_node(
+        egui::pos2(-400.0, 100.0),
+        SgNode::new(
+            30,
+            [-400.0, 100.0],
+            SgNodeKind::ConstantScalar { value: 1.0 },
+        ),
+    );
+    let outside = snarl.insert_node(
+        egui::pos2(900.0, 100.0),
+        SgNode::new(
+            31,
+            [900.0, 100.0],
+            SgNodeKind::ConstantScalar { value: 2.0 },
+        ),
+    );
+    assert!(snarl.connect(
+        OutPinId {
+            node: initial,
+            output: 0
+        },
+        InPinId {
+            node: pair[0],
+            input: 1
+        },
+    ));
+    assert!(snarl.connect(
+        OutPinId {
+            node: pair[0],
+            output: 1
+        },
+        InPinId {
+            node: body,
+            input: 0
+        },
+    ));
+    assert!(snarl.connect(
+        OutPinId {
+            node: body,
+            output: 0
+        },
+        InPinId {
+            node: pair[1],
+            input: 0
+        },
+    ));
+    assert!(snarl.connect(
+        OutPinId {
+            node: initial,
+            output: 0
+        },
+        InPinId {
+            node: body,
+            input: 1
+        },
+    ));
+    let rects = repeat_zone_rects(&snarl, &egui::Context::default(), egui::Id::new("test"));
+    assert_eq!(rects.len(), 1);
+    let rect = rects[0];
+    for node in [pair[0], pair[1], body] {
+        assert!(rect.contains(snarl.get_node_info(node).unwrap().pos));
+    }
+    for node in [initial, outside] {
+        assert!(!rect.contains(snarl.get_node_info(node).unwrap().pos));
+    }
+}
+
 /// Вставка буфера в граф другого класса отклоняется (как фильтр палитры).
 #[test]
 fn clipboard_kind_mismatch_rejected() {
@@ -889,6 +1041,609 @@ fn align_positions_edges_center_distribute() {
     let single = [(7u64, egui::pos2(5.0, 5.0))];
     let one = align_positions(&single, AlignOp::DistributeV);
     assert_eq!(one[0].1, egui::pos2(5.0, 5.0), "одиночный — no-op");
+}
+
+fn arrange_fixture(positions: &[[f32; 2]], edges: &[(u64, u64)]) -> PanelState {
+    let mut graph = ShaderGraph::new_surface("раскладка");
+    graph.nodes = positions
+        .iter()
+        .enumerate()
+        .map(|(i, &pos)| SgNode::new(i as u64 + 1, pos, SgNodeKind::ConstantScalar { value: 0.0 }))
+        .collect();
+    graph.edges = edges
+        .iter()
+        .map(|&(from_node, to_node)| shader_graph::SgEdge {
+            from_node,
+            from_port: 0,
+            to_node,
+            to_port: 0,
+        })
+        .collect();
+    let mut panel = PanelState::default();
+    panel.load_from(graph, "");
+    panel
+}
+
+fn arrange_sizes(panel: &PanelState) -> Vec<graphon_behavior::arrange::ArrangeNode> {
+    panel
+        .snarl
+        .nodes_pos_ids()
+        .map(|_| graphon_behavior::arrange::ArrangeNode {
+            width: 150.0,
+            height: 60.0,
+        })
+        .collect()
+}
+
+fn arrange_edges(panel: &PanelState) -> Vec<graphon_behavior::arrange::ArrangeEdge> {
+    let ids: Vec<_> = panel.snarl.nodes_pos_ids().map(|(id, _, _)| id).collect();
+    let mut wires: Vec<_> = panel.snarl.wires().collect();
+    wires.sort_by_key(|(from, to)| (from.node.0, from.output, to.node.0, to.input));
+    wires
+        .into_iter()
+        .filter_map(|(from, to)| {
+            Some(graphon_behavior::arrange::ArrangeEdge {
+                from: ids.iter().position(|&id| id == from.node)? as u32,
+                to: ids.iter().position(|&id| id == to.node)? as u32,
+                shift: 0.0,
+            })
+        })
+        .collect()
+}
+
+fn arrange_positions(panel: &PanelState) -> Vec<(egui_snarl::NodeId, egui::Pos2)> {
+    panel
+        .snarl
+        .nodes_pos_ids()
+        .map(|(id, pos, _)| (id, pos))
+        .collect()
+}
+
+fn arrange_pos(panel: &PanelState, id: egui_snarl::NodeId) -> egui::Pos2 {
+    panel.snarl.get_node_info(id).expect("нода есть").pos
+}
+
+/// «Упорядочить» использует общее behavior-ядро: слои слева направо, центр
+/// масс сохраняется, повторный запуск и порядок проводов не меняют результат.
+#[test]
+fn arrange_reorders_scattered_nodes_deterministically() {
+    let scattered = [[900.0, 500.0], [-400.0, 300.0], [50.0, -800.0]];
+    let mut panel = arrange_fixture(&scattered, &[(1, 2), (2, 3)]);
+    let before = arrange_positions(&panel);
+    let mean = |points: &[(egui_snarl::NodeId, egui::Pos2)]| {
+        let sum = points
+            .iter()
+            .fold(egui::Vec2::ZERO, |sum, (_, pos)| sum + pos.to_vec2());
+        sum / points.len() as f32
+    };
+    let old_center = mean(&before);
+    let sizes = arrange_sizes(&panel);
+    let edges = arrange_edges(&panel);
+    assert!(apply_arrange(&mut panel, &sizes, &edges, None));
+    let after = arrange_positions(&panel);
+    assert!(after[0].1.x < after[1].1.x && after[1].1.x < after[2].1.x);
+    let new_center = mean(&after);
+    assert!((old_center - new_center).length() < 1e-3);
+    assert!(
+        !apply_arrange(&mut panel, &sizes, &edges, None),
+        "повтор стабильной раскладки — no-op"
+    );
+    assert_eq!(after, arrange_positions(&panel));
+
+    let mut reordered = arrange_fixture(&scattered, &[(2, 3), (1, 2)]);
+    let reordered_sizes = arrange_sizes(&reordered);
+    let reordered_edges = arrange_edges(&reordered);
+    assert!(apply_arrange(
+        &mut reordered,
+        &reordered_sizes,
+        &reordered_edges,
+        None
+    ));
+    assert_eq!(after, arrange_positions(&reordered));
+}
+
+/// После удаления NodeId разрежены: subset и write-back обязаны использовать
+/// настоящие идентификаторы, а не enumerate по живым нодам.
+#[test]
+fn arrange_selected_subset_supports_sparse_node_ids() {
+    let mut panel = arrange_fixture(
+        &[[0.0, 0.0], [500.0, 400.0], [-300.0, 200.0], [700.0, -500.0]],
+        &[(1, 2), (2, 3), (3, 4)],
+    );
+    panel.snarl.remove_node(egui_snarl::NodeId(1));
+    panel.snarl.connect(
+        egui_snarl::OutPinId {
+            node: egui_snarl::NodeId(0),
+            output: 0,
+        },
+        egui_snarl::InPinId {
+            node: egui_snarl::NodeId(2),
+            input: 0,
+        },
+    );
+    let untouched = arrange_pos(&panel, egui_snarl::NodeId(3));
+    let sizes = arrange_sizes(&panel);
+    let edges = arrange_edges(&panel);
+    let subset = [egui_snarl::NodeId(0), egui_snarl::NodeId(2)];
+    assert!(apply_arrange(&mut panel, &sizes, &edges, Some(&subset)));
+    assert_eq!(untouched, arrange_pos(&panel, egui_snarl::NodeId(3)));
+    assert!(
+        arrange_pos(&panel, egui_snarl::NodeId(0)).x < arrange_pos(&panel, egui_snarl::NodeId(2)).x
+    );
+}
+
+/// Раскладка внутри записи меняет только её ноды; основной список остаётся
+/// в base без изменений и возвращается при выходе.
+#[test]
+fn arrange_changes_only_open_subgraph() {
+    let mut graph = ShaderGraph::new_surface("подграфы");
+    graph.subgraphs.push(shader_graph::SgSubgraph {
+        id: 77,
+        name: "запись".into(),
+        nodes: vec![
+            SgNode::new(
+                11,
+                [900.0, 500.0],
+                SgNodeKind::ConstantScalar { value: 0.0 },
+            ),
+            SgNode::new(
+                12,
+                [-400.0, 300.0],
+                SgNodeKind::ConstantScalar { value: 0.0 },
+            ),
+            SgNode::new(
+                13,
+                [50.0, -800.0],
+                SgNodeKind::ConstantScalar { value: 0.0 },
+            ),
+        ],
+        edges: vec![
+            shader_graph::SgEdge {
+                from_node: 11,
+                from_port: 0,
+                to_node: 12,
+                to_port: 0,
+            },
+            shader_graph::SgEdge {
+                from_node: 12,
+                from_port: 0,
+                to_node: 13,
+                to_port: 0,
+            },
+        ],
+    });
+    let base_nodes = graph.nodes.clone();
+    let mut panel = PanelState::default();
+    panel.load_from(graph, "");
+    panel.enter_subgraph(77);
+    let before = arrange_positions(&panel);
+    let sizes = arrange_sizes(&panel);
+    let edges = arrange_edges(&panel);
+    assert!(apply_arrange(&mut panel, &sizes, &edges, None));
+    let model = panel.model();
+    assert_eq!(model.nodes.len(), base_nodes.len());
+    assert!(
+        model
+            .nodes
+            .iter()
+            .zip(&base_nodes)
+            .all(|(after, before)| after.id == before.id && after.pos == before.pos),
+        "основной список не должен двигаться"
+    );
+    let record = model.subgraphs.iter().find(|rec| rec.id == 77).unwrap();
+    assert!(record.nodes[0].pos[0] < record.nodes[1].pos[0]);
+    assert!(record.nodes[1].pos[0] < record.nodes[2].pos[0]);
+    assert_ne!(
+        before,
+        arrange_positions(&panel),
+        "внутренности записи переставлены"
+    );
+}
+
+/// Раскладка — отдельная undo-команда, а открытая панель и World реально
+/// перечитываются. Тот же путь проверяется для drill-down .gsf.
+#[test]
+fn arrange_undo_redo_refreshes_graph_and_function() {
+    let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let root = std::env::temp_dir().join(format!("ge_sg_arrange_undo_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("assets/shader_graphs/functions")).unwrap();
+    let previous_cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&root).unwrap();
+    struct Restore(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            std::env::set_current_dir(&self.0).unwrap();
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+    let _restore = Restore(previous_cwd, root.clone());
+
+    let rel = "shader_graphs/arrange_undo.gsg";
+    let original = arrange_fixture(&[[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]], &[(1, 2), (2, 3)]);
+    let original_text = original.model().to_gsg_string().unwrap();
+    std::fs::write(root.join("assets").join(rel), &original_text).unwrap();
+    let mut session = crate::editor::test_session();
+    session.shader_panel = arrange_fixture(
+        &[[900.0, 500.0], [-400.0, 300.0], [50.0, -800.0]],
+        &[(1, 2), (2, 3)],
+    );
+    session.shader_panel.loaded = Some(rel.into());
+    session.shader_editing = Some(rel.into());
+    let before_text = session.shader_panel.model().to_gsg_string().unwrap();
+    session.push_shader_graph(rel.into(), original_text.clone(), before_text.clone());
+    let sizes = arrange_sizes(&session.shader_panel);
+    let edges = arrange_edges(&session.shader_panel);
+    assert!(apply_arrange(
+        &mut session.shader_panel,
+        &sizes,
+        &edges,
+        None
+    ));
+    let after_text = session.shader_panel.model().to_gsg_string().unwrap();
+    session.push_shader_graph_step(rel.into(), before_text.clone(), after_text.clone());
+    let mut world = crate::world::World::new();
+
+    session.undo(&mut world);
+    assert_eq!(
+        session.shader_panel.model().to_gsg_string().unwrap(),
+        before_text,
+        "первый Ctrl+Z отменяет только раскладку"
+    );
+    session.undo(&mut world);
+    assert_eq!(
+        session.shader_panel.model().to_gsg_string().unwrap(),
+        original_text,
+        "второй Ctrl+Z отменяет предыдущую правку"
+    );
+    session.redo(&mut world);
+    assert_eq!(
+        session.shader_panel.model().to_gsg_string().unwrap(),
+        before_text
+    );
+    session.redo(&mut world);
+    assert_eq!(
+        session.shader_panel.model().to_gsg_string().unwrap(),
+        after_text
+    );
+
+    // Внешняя правка при dirty → конфликт. Undo не должен принять новый
+    // mtime и снять защиту от перезаписи чужой версии.
+    session.shader_panel.loaded_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
+    session.shader_panel.dirty = true;
+    std::fs::write(root.join("assets").join(rel), &original_text).unwrap();
+    session.shader_panel.check_external();
+    assert!(session.shader_panel.conflict);
+    let external_stamp = session.shader_panel.loaded_mtime;
+    session.undo(&mut world);
+    assert!(session.shader_panel.conflict);
+    assert_eq!(session.shader_panel.loaded_mtime, external_stamp);
+    session.redo(&mut world);
+
+    let function_rel = "shader_graphs/functions/arrange_undo.gsf";
+    session.shader_panel.load_from(
+        ShaderGraph::new_surface("вызывающий"),
+        "shader_graphs/caller.gsg",
+    );
+    let mut function = ShaderGraph::new_function("arrange_undo");
+    function.nodes = vec![
+        SgNode::new(1, [900.0, 500.0], SgNodeKind::ConstantScalar { value: 0.0 }),
+        SgNode::new(
+            2,
+            [-400.0, 300.0],
+            SgNodeKind::ConstantScalar { value: 0.0 },
+        ),
+        SgNode::new(3, [50.0, -800.0], SgNodeKind::ConstantScalar { value: 0.0 }),
+    ];
+    function.edges = vec![
+        shader_graph::SgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        },
+        shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        },
+    ];
+    session.shader_panel.enter_function(function, function_rel);
+    let function_before = session.shader_panel.model().to_gsg_string().unwrap();
+    std::fs::write(root.join("assets").join(function_rel), &function_before).unwrap();
+    let sizes = arrange_sizes(&session.shader_panel);
+    let edges = arrange_edges(&session.shader_panel);
+    assert!(apply_arrange(
+        &mut session.shader_panel,
+        &sizes,
+        &edges,
+        None
+    ));
+    let function_after = session.shader_panel.model().to_gsg_string().unwrap();
+    session.shader_panel.dirty = true;
+    session.push_shader_graph_step(
+        function_rel.into(),
+        function_before.clone(),
+        function_after.clone(),
+    );
+    // Выход кэширует after. Undo уже на вызывающем уровне обязан обновить
+    // этот кэш, иначе повторный вход вернёт отменённую раскладку.
+    assert!(session.shader_panel.exit_function());
+    assert!(session.shader_panel.fn_reentry.contains_key(function_rel));
+    session.undo(&mut world);
+    assert_eq!(
+        session.shader_panel.fn_reentry[function_rel]
+            .0
+            .to_gsg_string()
+            .unwrap(),
+        function_before
+    );
+    session
+        .shader_panel
+        .enter_function(ShaderGraph::new_function("arrange_undo"), function_rel);
+    assert_eq!(session.shader_panel.fn_drill.len(), 1);
+    assert_eq!(session.shader_panel.loaded.as_deref(), Some(function_rel));
+    assert_eq!(
+        session.shader_panel.model().to_gsg_string().unwrap(),
+        function_before
+    );
+    let uid = world.shader_function_uid_of(function_rel);
+    assert_ne!(uid, 0, "undo обновил реестр функций");
+    assert_eq!(
+        world.shader_functions[&uid].graph.to_gsg_string().unwrap(),
+        function_before
+    );
+    session.redo(&mut world);
+    assert_eq!(
+        session.shader_panel.model().to_gsg_string().unwrap(),
+        function_after
+    );
+    assert_eq!(
+        world.shader_functions[&uid].graph.to_gsg_string().unwrap(),
+        function_after
+    );
+
+    // Обратный случай: команда корневого .gsg отменяется, пока открыта
+    // функция. Снапшот вызывающего кадра обновляется до exit_function.
+    let caller_rel = "shader_graphs/caller.gsg";
+    let mut caller_session = crate::editor::test_session();
+    caller_session.shader_panel =
+        arrange_fixture(&[[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]], &[(1, 2), (2, 3)]);
+    caller_session.shader_panel.loaded = Some(caller_rel.into());
+    let caller_before = caller_session.shader_panel.model().to_gsg_string().unwrap();
+    std::fs::write(root.join("assets").join(caller_rel), &caller_before).unwrap();
+    let sizes = arrange_sizes(&caller_session.shader_panel);
+    let edges = arrange_edges(&caller_session.shader_panel);
+    assert!(apply_arrange(
+        &mut caller_session.shader_panel,
+        &sizes,
+        &edges,
+        None
+    ));
+    let caller_after = caller_session.shader_panel.model().to_gsg_string().unwrap();
+    caller_session.shader_panel.dirty = true;
+    caller_session.push_shader_graph_step(caller_rel.into(), caller_before.clone(), caller_after);
+    caller_session.shader_panel.enter_function(
+        ShaderGraph::new_function("nested"),
+        "shader_graphs/functions/nested.gsf",
+    );
+    caller_session.undo(&mut world);
+    assert_eq!(
+        caller_session.shader_panel.fn_drill[0]
+            .graph
+            .to_gsg_string()
+            .unwrap(),
+        caller_before
+    );
+    assert!(caller_session.shader_panel.exit_function());
+    assert_eq!(
+        caller_session.shader_panel.model().to_gsg_string().unwrap(),
+        caller_before
+    );
+}
+
+/// Ctrl+Shift+A срабатывает на верхнем Shader Graph-холсте по физической
+/// клавише; указатель и ModifiersChanged передаются как в egui-winit.
+#[test]
+fn arrange_hotkey_ctrl_shift_a() {
+    let mut session = crate::editor::test_session();
+    session.shader_editor_open = true;
+    session.shader_editor_docked = true;
+    session.shader_editing = Some(String::new());
+    session.shader_panel = arrange_fixture(
+        &[[900.0, 500.0], [-400.0, 300.0], [50.0, -800.0]],
+        &[(1, 2), (2, 3)],
+    );
+    session.shader_panel.loaded = Some(String::new());
+    let before = arrange_positions(&session.shader_panel);
+    let mut world = crate::world::World::new();
+    let previews = crate::content_browser::PreviewStore::default();
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    for pass in 0..3 {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let pointer = session
+            .shader_panel
+            .canvas_view
+            .map(|(_, rect)| rect.center())
+            .unwrap_or(egui::pos2(800.0, 700.0));
+        raw.events.push(egui::Event::PointerMoved(pointer));
+        if pass == 2 {
+            raw.events
+                .push(egui::Event::ModifiersChanged(egui::Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                }));
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            });
+        }
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::docked_ui(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+    }
+    let after = arrange_positions(&session.shader_panel);
+    assert_ne!(before, after, "Ctrl+Shift+A не применил раскладку");
+    assert!(after[0].1.x < after[1].1.x && after[1].1.x < after[2].1.x);
+}
+
+/// Страж тулбара (egui-layout-guard): новая кнопка и последний контрол ряда
+/// видимы в доке и плавающем окне, не только присутствуют в коде.
+#[test]
+fn arrange_button_visible_both_containers() {
+    for docked in [true, false] {
+        for screen in [egui::vec2(1280.0, 720.0), egui::vec2(3840.0, 2160.0)] {
+            let mut session = crate::editor::test_session();
+            session.shader_editor_open = true;
+            session.shader_editor_docked = docked;
+            session.shader_editing = Some(String::new());
+            session
+                .shader_panel
+                .load_from(ShaderGraph::new_surface("страж"), "");
+            let mut world = crate::world::World::new();
+            let previews = crate::content_browser::PreviewStore::default();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &previews);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &previews);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|clip| match &clip.shape {
+                        egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for needle in ["Упорядочить", "Экспорт в .wgsl"] {
+                assert!(
+                    texts.iter().any(|text| text.contains(needle)),
+                    "«{needle}» не виден (docked={docked}, screen={screen:?}): {texts:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Repeat-зона и подписи нижнего Next видимы в доке и плавающем окне на
+/// малым и большом экране (egui-layout-guard).
+#[test]
+fn repeat_zone_visible_both_containers() {
+    for docked in [true, false] {
+        for screen in [egui::vec2(1280.0, 720.0), egui::vec2(3840.0, 2160.0)] {
+            let mut session = crate::editor::test_session();
+            session.shader_editor_open = true;
+            session.shader_editor_docked = docked;
+            session.shader_editing = Some(String::new());
+            session
+                .shader_panel
+                .load_from(ShaderGraph::new_surface("Repeat-страж"), "");
+            session.shader_panel.details_open = false;
+            session.shader_panel.blackboard_open = false;
+            let pair = insert_node_kind(
+                &mut session.shader_panel.snarl,
+                10,
+                egui::pos2(30.0, 40.0),
+                SgNodeKind::RepeatInput {
+                    zone: 0,
+                    accs: 1,
+                    breakable: true,
+                },
+            );
+            let body = session.shader_panel.snarl.insert_node(
+                egui::pos2(250.0, 160.0),
+                SgNode::new(20, [250.0, 160.0], SgNodeKind::Add),
+            );
+            assert!(session.shader_panel.snarl.connect(
+                OutPinId {
+                    node: pair[0],
+                    output: 1
+                },
+                InPinId {
+                    node: body,
+                    input: 0
+                },
+            ));
+            assert!(session.shader_panel.snarl.connect(
+                OutPinId {
+                    node: body,
+                    output: 0
+                },
+                InPinId {
+                    node: pair[1],
+                    input: 0
+                },
+            ));
+            let mut world = crate::world::World::new();
+            let previews = crate::content_browser::PreviewStore::default();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &previews);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &previews);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|clip| match &clip.shape {
+                        egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            assert!(
+                texts.iter().any(|text| text == "Repeat"),
+                "рамка зоны не видна (docked={docked}, screen={screen:?}): {texts:?}"
+            );
+            for needle in ["Repeat Input", "Repeat Output", "Next", "Continue"] {
+                assert!(
+                    texts.iter().any(|text| text.contains(needle)),
+                    "«{needle}» не виден (docked={docked}, screen={screen:?}): {texts:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Юнит раскладки миникарты: масштаб равномерный, содержимое целиком

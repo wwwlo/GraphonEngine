@@ -43,6 +43,25 @@ pub fn collapse(graph: &mut ShaderGraph, sel: &[u64], name: &str) -> Result<u64,
         }
     }
     let inside = |id: u64| ids.binary_search(&id).is_ok();
+    // Repeat Input/Output не разделяются границей подграфа: после flatten
+    // половина осталась бы без партнёра в другой области модели.
+    let zones: std::collections::BTreeSet<u64> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| node.kind.repeat_zone())
+        .collect();
+    for zone in zones {
+        let members: Vec<u64> = graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind.repeat_zone() == Some(zone))
+            .map(|node| node.id)
+            .collect();
+        let selected = members.iter().filter(|id| inside(**id)).count();
+        if selected > 0 && selected < members.len() {
+            return Err("Repeat-зону нельзя разделить: выдели Input и Output вместе".into());
+        }
+    }
 
     // Граница: входные пины — по уникальному источнику (один снаружи-выход
     // кормит несколько внутри-входов через ОДИН пин), выходные — по

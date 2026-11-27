@@ -77,6 +77,9 @@ pub const SG_SHADOW_DECLS: &str = concat!(
     // (сглаженное поле shadow_vis в gbuffer-фазе ещё не существует).
     // Вне диапазона каскадов — считаем освещённым.
     "fn sg_custom_shadow(world: vec3f) -> f32 {\n",
+    "    if (frame.shadows.x < 0.5) {\n",
+    "        return 1.0;\n",
+    "    }\n",
     "    let view_dist = -(frame.view * vec4f(world, 1.0)).z;\n",
     "    let k = cascade_index(view_dist);\n",
     "    if (view_dist > cascade_split_far(k) || view_dist < cascade_split_near(k)) {\n",

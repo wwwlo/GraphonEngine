@@ -27,6 +27,7 @@ mod loops;
 mod materials;
 mod nodes;
 mod params;
+mod repeat;
 mod repo;
 mod sampler;
 mod vertex;

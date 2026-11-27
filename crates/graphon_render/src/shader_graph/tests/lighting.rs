@@ -123,6 +123,7 @@ fn shadow_atten_node_validates() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
+    assert!(src.contains("if (frame.shadows.x < 0.5)"));
     assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
 

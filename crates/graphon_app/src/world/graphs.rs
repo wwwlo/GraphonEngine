@@ -719,14 +719,21 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     /// загрузка (вотчер) обновляет тело — вариант потребителя пересоберётся
     /// через structure_key (тела функций — часть ключа).
     pub fn load_shader_function(&mut self, path: &str) -> Result<u64, String> {
+        let resolved = crate::gltf::resolve_asset_path(path);
+        let text =
+            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+        self.store_shader_function(path, &text)
+    }
+
+    /// Обновить функцию в мире из текста (undo/redo панели): файл не пишется,
+    /// uid остаётся стабильным через sidecar .meta.
+    pub fn store_shader_function(&mut self, path: &str, text: &str) -> Result<u64, String> {
         use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::ShaderFunction)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text =
-            std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
         let graph =
-            graphon_render::ShaderGraph::from_gsg_str(&text).map_err(|e| format!("{path}: {e}"))?;
+            graphon_render::ShaderGraph::from_gsg_str(text).map_err(|e| format!("{path}: {e}"))?;
         if graph.kind != graphon_render::SgKind::Function {
             return Err(format!(
                 "{path}: ждётся kind: function, найден {:?}",

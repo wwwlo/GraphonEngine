@@ -371,9 +371,7 @@ fn spawn_at_center(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool)
     let next_id = panel.next_node_id();
     let off = (next_id % 4) as f32 * 24.0;
     let p = ts.inverse() * (rect.center() + egui::vec2(off, off));
-    panel
-        .snarl
-        .insert_node(p, SgNode::new(next_id, [p.x, p.y], kind));
+    crate::shader_graph_panel::insert_node_kind(&mut panel.snarl, next_id, p, kind);
     *changed = true;
 }
 
@@ -412,6 +410,22 @@ mod tests {
         assert!(!fns
             .iter()
             .any(|k| matches!(k, SgNodeKind::FunctionCall { .. })));
+        // Старый Loop удалён: в палитре только пользовательская Repeat-пара.
+        for kind in [
+            SgKind::Surface,
+            SgKind::Post,
+            SgKind::Compute,
+            SgKind::Function,
+        ] {
+            let cats = spawnable_categories(kind, &[], &[], &[], &[]);
+            let all: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();
+            assert!(all
+                .iter()
+                .any(|k| matches!(k, SgNodeKind::RepeatInput { .. })));
+            assert!(!all
+                .iter()
+                .any(|k| matches!(k, SgNodeKind::RepeatCore { .. })));
+        }
     }
 
     /// Библиотека функций (SG19b): вызовы спавнятся с заполненной

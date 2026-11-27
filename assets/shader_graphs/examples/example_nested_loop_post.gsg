@@ -17,8 +17,8 @@ nodes:
   pos:
   - 300.0
   - 100.0
-  kind: loop
-  fold: add
+  kind: repeat-input
+  zone: 3
 - id: 4
   pos:
   - 40.0
@@ -94,6 +94,17 @@ nodes:
   - 620.0
   - 380.0
   kind: post-output
+- id: 14
+  pos:
+  - 620.0
+  - 100.0
+  kind: repeat-output
+  zone: 3
+- id: 15
+  pos:
+  - 460.0
+  - 100.0
+  kind: add
 edges:
 - from_node: 2
   from_port: 0
@@ -103,21 +114,9 @@ edges:
   from_port: 0
   to_node: 3
   to_port: 1
-- from_node: 3
-  from_port: 1
-  to_node: 8
-  to_port: 0
-- from_node: 7
+- from_node: 1
   from_port: 0
-  to_node: 8
-  to_port: 1
-- from_node: 8
-  from_port: 0
-  to_node: 9
-  to_port: 1
-- from_node: 6
-  from_port: 0
-  to_node: 9
+  to_node: 5
   to_port: 0
 - from_node: 9
   from_port: 0
@@ -127,15 +126,23 @@ edges:
   from_port: 0
   to_node: 5
   to_port: 2
-- from_node: 1
-  from_port: 0
-  to_node: 5
-  to_port: 0
-- from_node: 5
-  from_port: 0
-  to_node: 3
-  to_port: 2
 - from_node: 3
+  from_port: 0
+  to_node: 8
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 8
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 14
   from_port: 0
   to_node: 12
   to_port: 0
@@ -147,3 +154,15 @@ edges:
   from_port: 0
   to_node: 13
   to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 3
+  from_port: 1
+  to_node: 15
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 15
+  to_port: 1

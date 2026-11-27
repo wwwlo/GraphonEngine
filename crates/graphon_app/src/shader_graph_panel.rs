@@ -11,8 +11,8 @@ use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 use std::collections::HashMap;
 
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace, SgParamType,
-    SgPortVal, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType, ShaderGraph,
+    self, SgCmp, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace, SgParamType, SgPortVal,
+    SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType, ShaderGraph,
 };
 
 use crate::editor::windows::{DockSide, DockSpec};
@@ -38,12 +38,14 @@ const SHADER_SPEC: DockSpec = DockSpec {
 };
 
 // === этап R9: механический вынос без изменения логики ===
+mod arrange;
 mod state;
 #[cfg(test)]
 mod tests;
 mod ui;
 mod viewer;
 
+pub(crate) use arrange::*;
 pub(crate) use state::*;
 pub use state::{save_open_graph, PanelState};
 pub(crate) use ui::*;

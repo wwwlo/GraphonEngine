@@ -735,7 +735,12 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref before,
                 ref after,
             } => {
-                world.store_shader_graph(rel, if undo { before } else { after })?;
+                let text = if undo { before } else { after };
+                if rel.ends_with(".gsf") {
+                    world.store_shader_function(rel, text)?;
+                } else {
+                    world.store_shader_graph(rel, text)?;
+                }
             }
             Command::BehaviorGraph {
                 ref rel,
@@ -1980,6 +1985,12 @@ impl EditorSession {
         );
     }
 
+    /// Одноразовая правка шейдер-графа БЕЗ слияния с цепочкой (раскладка
+    /// «Упорядочить»): Ctrl+Z отменяет её отдельно от предшествующего драга.
+    pub(crate) fn push_shader_graph_step(&mut self, rel: String, before: String, after: String) {
+        self.push(Command::ShaderGraph { rel, before, after });
+    }
+
     /// Одноразовая правка визуального скрипта БЕЗ слияния с цепочкой
     /// (раскладка «Упорядочить» в панели скриптов): жест самостоятельный —
     /// Ctrl+Z не должен откатывать вместе с ним предшествующий драг нод.
@@ -2628,10 +2639,16 @@ impl EditorSession {
         };
         match apply_command(world, &cmd, true) {
             Ok(()) => {
-                if let Command::UiDocument { rel, before, .. } = &cmd {
-                    // Мультидок дизайнера (2v хвост): активная вкладка
-                    // пересобирается из текста команды; неактивная — в стэше.
-                    self.refresh_ui_doc_panel(rel, before);
+                match &cmd {
+                    Command::UiDocument { rel, before, .. } => {
+                        // Мультидок дизайнера (2v хвост): активная вкладка
+                        // пересобирается из текста команды; неактивная — в стэше.
+                        self.refresh_ui_doc_panel(rel, before);
+                    }
+                    Command::ShaderGraph { rel, before, .. } => {
+                        self.refresh_shader_graph_panel(rel, before);
+                    }
+                    _ => {}
                 }
                 self.redo.push(cmd);
                 self.sync_selection(world);
@@ -2656,8 +2673,14 @@ impl EditorSession {
         };
         match apply_command(world, &cmd, false) {
             Ok(()) => {
-                if let Command::UiDocument { rel, after, .. } = &cmd {
-                    self.refresh_ui_doc_panel(rel, after);
+                match &cmd {
+                    Command::UiDocument { rel, after, .. } => {
+                        self.refresh_ui_doc_panel(rel, after);
+                    }
+                    Command::ShaderGraph { rel, after, .. } => {
+                        self.refresh_shader_graph_panel(rel, after);
+                    }
+                    _ => {}
                 }
                 self.undo.push(cmd);
                 self.sync_selection(world);
@@ -2687,6 +2710,49 @@ impl EditorSession {
                 }
             }
         }
+    }
+
+    /// Активный Shader Graph перечитывается из снапшота команды: apply_graph
+    /// обновляет World, но без этого открытая панель продолжала бы показывать
+    /// старый Snarl. Вид подграфа и стек drill-down функций сохраняются.
+    fn refresh_shader_graph_panel(&mut self, rel: &str, text: &str) {
+        let Ok(graph) = graphon_render::ShaderGraph::from_gsg_str(text) else {
+            log::warn!("undo/redo: снапшот шейдер-графа «{rel}» не читается");
+            return;
+        };
+        // Неактивные уровни drill-down тоже должны соответствовать истории:
+        // иначе выход/повторный вход вернёт отменённую версию поверх World.
+        for frame in &mut self.shader_panel.fn_drill {
+            if frame.loaded.as_deref() == Some(rel) {
+                frame.graph = graph.clone();
+                frame.dirty = true;
+            }
+        }
+        if let Some((cached, dirty, _mtime)) = self.shader_panel.fn_reentry.get_mut(rel) {
+            *cached = graph.clone();
+            *dirty = true;
+        }
+        if self.shader_panel.loaded.as_deref() != Some(rel) {
+            return;
+        }
+        let open_subgraph = self.shader_panel.open_subgraph;
+        let loaded_mtime = self.shader_panel.loaded_mtime;
+        let conflict = self.shader_panel.conflict;
+        self.shader_panel.load_from(graph, rel);
+        if let Some(subgraph) = open_subgraph {
+            self.shader_panel.enter_subgraph(subgraph);
+        }
+        self.shader_panel.selected.clear();
+        self.shader_panel.defaults_edit = None;
+        self.shader_panel.arrange_in_frame = false;
+        self.shader_panel.fn_reentry.remove(rel);
+        // Undo/redo меняют только рабочую копию и World, не файл на диске.
+        // Точку отсчёта внешних изменений и конфликт нельзя сбрасывать:
+        // иначе следующее сохранение молча перезапишет чужую версию.
+        self.shader_panel.loaded_mtime = loaded_mtime;
+        self.shader_panel.conflict = conflict;
+        self.shader_panel.dirty = true;
+        self.shader_panel.mat_preview_seq += 1;
     }
 
     /// Вкладка дизайнера UI по rel (активная или в стэше): пересбор

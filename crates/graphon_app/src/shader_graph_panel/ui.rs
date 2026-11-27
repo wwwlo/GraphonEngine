@@ -507,6 +507,7 @@ pub(crate) fn show_core(
         .unwrap_or_default();
     let mut changed = false;
     let mut save_requested = false;
+    session.shader_panel.arrange_in_frame = false;
 
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
         body_ui(
@@ -542,7 +543,20 @@ pub(crate) fn show_core(
             .model()
             .to_gsg_string()
             .unwrap_or_default();
-        session.push_shader_graph(rel.clone(), before, after);
+        if before != after {
+            // В drill-down .gsf команда принадлежит активному телу функции,
+            // а не вызывающему .gsg из session.shader_editing.
+            let edited_rel = session
+                .shader_panel
+                .loaded
+                .clone()
+                .unwrap_or_else(|| rel.clone());
+            if session.shader_panel.arrange_in_frame {
+                session.push_shader_graph_step(edited_rel, before, after);
+            } else {
+                session.push_shader_graph(edited_rel, before, after);
+            }
+        }
     }
     dock_rect
 }
@@ -1016,7 +1030,7 @@ pub(crate) fn body_ui(
         });
         ui.separator();
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Имя:");
         if ui.text_edit_singleline(&mut panel.name).changed() {
             *changed = true;
@@ -1024,6 +1038,28 @@ pub(crate) fn body_ui(
         ui.separator();
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
+        }
+        // Как в Behavior Graph: ≥2 выделенных раскладываются отдельно,
+        // остальные ноды остаются на месте. Хоткей обрабатывается на холсте.
+        let selected =
+            egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("shader_graph"), ui.ctx());
+        let sel_count = selected.len();
+        if ui
+            .button("Упорядочить")
+            .on_hover_text(if sel_count >= 2 {
+                format!(
+                    "Автоматически разложить выделенные ноды ({sel_count}) по слоям (Ctrl+Shift+A)"
+                )
+            } else {
+                "Автоматически разложить ноды по слоям (слева направо, Ctrl+Shift+A)".to_owned()
+            })
+            .clicked()
+        {
+            let subset = (sel_count >= 2).then_some(selected.as_slice());
+            if arrange_panel(panel, ui, subset) {
+                panel.arrange_in_frame = true;
+                *changed = true;
+            }
         }
         // SG24c: файл меняли снаружи при несохранённых правках — выбор за
         // пользователем; сохранение оставляет версию панели.
@@ -1213,6 +1249,34 @@ pub(crate) fn body_ui(
     });
 }
 
+/// Ctrl+Shift+A принадлежит только верхнему граф-холсту под указателем и не
+/// перехватывает ввод в текстовых полях. Общий gate behavior/shader панелей.
+pub(crate) fn arrange_hotkey(ui: &egui::Ui, canvas_rect: egui::Rect) -> bool {
+    if ui.ctx().egui_wants_keyboard_input() {
+        return false;
+    }
+    let pointer = ui.input(|input| input.pointer.latest_pos());
+    if !pointer.is_some_and(|pointer| {
+        canvas_rect.contains(pointer) && ui.ctx().layer_id_at(pointer) == Some(ui.layer_id())
+    }) {
+        return false;
+    }
+    ui.input(|input| {
+        input.modifiers.ctrl
+            && input.modifiers.shift
+            && input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        physical_key: Some(egui::Key::A),
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+    })
+}
+
 /// Дельта «якоря» холста с прошлого кадра (+ запись текущего): якорь —
 /// clip-прямоугольник Ui тела ОКНА (вызов передаёт `ui.clip_rect().min`).
 /// Трансформ снarla хранится в egui-data в ЭКРАННЫХ координатах — при
@@ -1256,6 +1320,15 @@ pub(crate) fn snarl_ui(
     // Snarl::show не отдаёт Response — область холста берём до отрисовки
     // (снarl заполняет всё доступное место своей ячейки).
     let snarl_rect = ui.available_rect_before_wrap();
+    if arrange_hotkey(ui, snarl_rect) {
+        let selected =
+            egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("shader_graph"), ui.ctx());
+        let subset = (selected.len() >= 2).then_some(selected.as_slice());
+        if arrange_panel(panel, ui, subset) {
+            panel.arrange_in_frame = true;
+            *changed = true;
+        }
+    }
     // Колесо без Ctrl над холстом — зум (как в Blender): скролл съедается
     // здесь (InputState::smooth_scroll_delta — документированный канал
     // потребления), фактор применит current_transform после pan/zoom
@@ -1315,6 +1388,7 @@ pub(crate) fn snarl_ui(
         fns: &fn_list,
         favorites: &browser.settings.favorite_nodes,
         transform: egui::emath::TSTransform::IDENTITY,
+        snarl_id: ui.make_persistent_id("shader_graph"),
         // Якорь — clip тела окна (едет с окном при переносе, стоит при
         // смене раскладки колонок) — см. snarl_viewport_shift.
         viewport_shift: snarl_viewport_shift(ui, "shader_graph", ui.clip_rect().min),
@@ -1549,10 +1623,7 @@ pub(crate) fn snarl_ui(
                 let p = pos.unwrap();
                 let snarl_pos = viewer_transform.inverse() * p;
                 let next_id = panel.next_node_id();
-                panel.snarl.insert_node(
-                    snarl_pos,
-                    SgNode::new(next_id, [snarl_pos.x, snarl_pos.y], stage_kind),
-                );
+                insert_node_kind(&mut panel.snarl, next_id, snarl_pos, stage_kind);
                 *changed = true;
             }
             egui::DragAndDrop::clear_payload(ui.ctx());

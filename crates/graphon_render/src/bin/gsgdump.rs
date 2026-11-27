@@ -192,7 +192,7 @@ fn demo_loop_post() -> ShaderGraph {
                 2,
                 60.0,
                 300.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -302,7 +302,7 @@ fn demo_toon() -> ShaderGraph {
                 21,
                 1180.0,
                 300.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,

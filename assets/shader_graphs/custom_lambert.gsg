@@ -107,8 +107,8 @@ nodes:
   pos:
   - 1090.0
   - 780.0
-  kind: loop
-  fold: add
+  kind: repeat-input
+  zone: 18
 - id: 19
   pos:
   - 900.0
@@ -235,6 +235,17 @@ nodes:
   - 103.234116
   kind: param-scalar
   name: roughness
+- id: 43
+  pos:
+  - 1410.0
+  - 780.0
+  kind: repeat-output
+  zone: 18
+- id: 44
+  pos:
+  - 1250.0
+  - 780.0
+  kind: add
 edges:
 - from_node: 4
   from_port: 0
@@ -308,12 +319,8 @@ edges:
   from_port: 0
   to_node: 18
   to_port: 1
-- from_node: 32
-  from_port: 0
-  to_node: 18
-  to_port: 2
 - from_node: 18
-  from_port: 1
+  from_port: 0
   to_node: 20
   to_port: 0
 - from_node: 20
@@ -392,7 +399,7 @@ edges:
   from_port: 0
   to_node: 33
   to_port: 0
-- from_node: 18
+- from_node: 43
   from_port: 0
   to_node: 33
   to_port: 1
@@ -413,7 +420,7 @@ edges:
   to_node: 36
   to_port: 1
 - from_node: 18
-  from_port: 1
+  from_port: 0
   to_node: 38
   to_port: 0
 - from_node: 23
@@ -421,7 +428,7 @@ edges:
   to_node: 38
   to_port: 1
 - from_node: 18
-  from_port: 1
+  from_port: 0
   to_node: 39
   to_port: 0
 - from_node: 21
@@ -447,4 +454,16 @@ edges:
 - from_node: 39
   from_port: 0
   to_node: 41
+  to_port: 1
+- from_node: 44
+  from_port: 0
+  to_node: 43
+  to_port: 0
+- from_node: 18
+  from_port: 1
+  to_node: 44
+  to_port: 0
+- from_node: 32
+  from_port: 0
+  to_node: 44
   to_port: 1

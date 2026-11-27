@@ -1,11 +1,20 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 //! graphon_app — бинарник редактора: окно и главный цикл живут в lib
 //! ([`graphon_app::app`]), здесь — только логгер и вход с полным UI.
 
 fn main() {
-    // Композитный логгер: env_logger в stderr, как раньше, плюс кольцевой
-    // буфер для окна «Консоль» (graphon_app::console). Смоук-бины на
-    // чистом env_logger — им буфер не нужен.
-    graphon_app::console::install().expect("установка логгера консоли");
+    // Все обычные log-записи идут только в буфер окна «Консоль»; прямой
+    // stdout/stderr перенаправляется туда же и не создаёт вторую копию.
+    graphon_app::console::install_editor().expect("установка логгера консоли");
+    graphon_app::console::capture_stdio();
+
+    // Живой smoke трёх путей записи: каждая строка должна появиться однажды.
+    if std::env::var("GRAPHON_STDIO_SMOKE").as_deref() == Ok("1") {
+        log::info!("stdio-smoke: log");
+        println!("stdio-smoke: stdout");
+        eprintln!("stdio-smoke: stderr");
+    }
 
     // Памятка фототеста теней (подробный чек-лист — по клавише T).
     log::info!(

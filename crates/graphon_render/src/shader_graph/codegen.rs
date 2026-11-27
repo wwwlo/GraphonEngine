@@ -393,7 +393,7 @@ fn fn_def(
     host: SgKind,
 ) -> Result<String, SgError> {
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
-    let graph = &crate::shader_graph::flatten(graph);
+    let graph = &crate::shader_graph::prepare_graph(graph)?;
     // Константы функции — ВСЕГДА литералы: страница sg_params принадлежит
     // графу-потребителю (у .gsf её слотов нет; параметры запрещены, SG19).
     let ctx = Codegen::new_with_fns(
@@ -618,7 +618,7 @@ fn generate_fragment(
     // Кастомные интерполяторы (SG27g): реестр и валидация до эмиссии —
     // фрагмент читает in.sg_v_<имя>, вершина пишет. flatten — тот же,
     // что внутри surface/vertex-блоков (детерминирован, id совпадают).
-    let flat = crate::shader_graph::flatten(graph);
+    let flat = crate::shader_graph::prepare_graph(graph)?;
     let varyings = collect_varyings(&flat)?;
     let block = if shadow {
         shadow_block(graph, inline_consts, &env)?
@@ -1037,7 +1037,7 @@ fn surface_block_mode(
     shadow: bool,
 ) -> Result<String, SgError> {
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
-    let graph = &crate::shader_graph::flatten(graph);
+    let graph = &crate::shader_graph::prepare_graph(graph)?;
     let class_finals = template_for(graph.kind)
         .map_err(|reason| SgError::NoTemplate {
             kind: graph.kind,
@@ -1135,7 +1135,7 @@ fn vertex_block(
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
     // Подграфы (SG10c): вершина — та же плоская модель.
-    let graph = &crate::shader_graph::flatten(graph);
+    let graph = &crate::shader_graph::prepare_graph(graph)?;
     let Some(out_node) = graph
         .nodes
         .iter()
@@ -1239,7 +1239,7 @@ fn emit_body<'g>(
     while let Some(&id) = ready.iter().next() {
         ready.remove(&id);
         let node = ctx.node(id);
-        if matches!(node.kind, SgNodeKind::Loop { .. }) {
+        if matches!(node.kind, SgNodeKind::RepeatCore { .. }) {
             // Много-стейтментная эмиссия цикла: var/for/свёртка + тело
             // (вложенные циклы — рекурсия, SG12-v2).
             lines.extend(ctx.loop_lines(id, "    ")?);
@@ -1313,7 +1313,7 @@ fn emit_body<'g>(
     Ok(lines)
 }
 
-/// Регион узла [`SgNodeKind::Loop`] (SG12) — прямая область видимости цикла:
+/// Регион узла [`SgNodeKind::RepeatCore`] (SG12) — прямая область видимости цикла:
 /// узлы, эмитящиеся внутри его for-блока, и поднятые инварианты (эмитятся
 /// до цикла). Содержит plain-предков портов body/cont и УЗЛЫ ВЛОЖЕННЫХ
 /// циклов (обход останавливается на их границе — их тела живут в собственных
@@ -1530,7 +1530,7 @@ fn varying_init_block(
     inline_consts: bool,
     custom: &SgCustomParams,
 ) -> Result<Option<String>, SgError> {
-    let graph = &crate::shader_graph::flatten(graph);
+    let graph = &crate::shader_graph::prepare_graph(graph)?;
     let outs: Vec<&SgNode> = graph
         .nodes
         .iter()
@@ -2048,7 +2048,7 @@ impl<'g> Codegen<'g> {
         // (пост-фактум, с финальными регионами).
         let mut hoisted_by: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for &loop_id in reachable.iter() {
-            if !matches!(nodes[&loop_id].kind, SgNodeKind::Loop { .. }) {
+            if !matches!(nodes[&loop_id].kind, SgNodeKind::RepeatCore { .. }) {
                 continue;
             }
             let n = nodes[&loop_id].kind.loop_accs();
@@ -2080,7 +2080,7 @@ impl<'g> Codegen<'g> {
                     if id == loop_id || !reachable.contains(&id) {
                         continue;
                     }
-                    if matches!(nodes[&id].kind, SgNodeKind::Loop { .. }) {
+                    if matches!(nodes[&id].kind, SgNodeKind::RepeatCore { .. }) {
                         let root_member = via_port == u32::MAX && root_set.contains(&id);
                         let inner_via_out = via_port < nodes[&id].kind.loop_accs();
                         if root_member || inner_via_out {
@@ -2131,7 +2131,7 @@ impl<'g> Codegen<'g> {
                 let reads_scoped_output = (0..nodes[&id].kind.inputs().len()).any(|p| {
                     incoming.get(&(id, p as u32)).is_some_and(|e| {
                         e.from_node == loop_id
-                            || (matches!(nodes[&e.from_node].kind, SgNodeKind::Loop { .. })
+                            || (matches!(nodes[&e.from_node].kind, SgNodeKind::RepeatCore { .. })
                                 && region.contains(&e.from_node))
                     })
                 });
@@ -2273,7 +2273,7 @@ impl<'g> Codegen<'g> {
                 // их out-лет обязан быть виден потребителям объемлющего
                 // скоупа, а глубина размещения определяется чтением их
                 // выходов, а не местом подачи на входы.
-                let keep_outer = matches!(nodes[&id].kind, SgNodeKind::Loop { .. });
+                let keep_outer = matches!(nodes[&id].kind, SgNodeKind::RepeatCore { .. });
                 loops
                     .get_mut(&if keep_outer { m } else { l })
                     .unwrap()
@@ -2292,7 +2292,7 @@ impl<'g> Codegen<'g> {
         for (&lid, info) in &loops {
             let mut ext: BTreeSet<u64> = hoisted_by.get(&lid).cloned().unwrap_or_default();
             for &x in &info.region {
-                if let SgNodeKind::Loop {
+                if let SgNodeKind::RepeatCore {
                     accs, breakable, ..
                 } = &nodes[&x].kind
                 {
@@ -2337,7 +2337,7 @@ impl<'g> Codegen<'g> {
         // в т.ч. вложенного, — LoopOutLeak вместо нечитаемого unknown
         // identifier от naga).
         for &lid in reachable.iter() {
-            if !matches!(nodes[&lid].kind, SgNodeKind::Loop { .. }) {
+            if !matches!(nodes[&lid].kind, SgNodeKind::RepeatCore { .. }) {
                 continue;
             }
             let index_port = nodes[&lid].kind.loop_accs();
@@ -2957,7 +2957,7 @@ impl<'g> Codegen<'g> {
     /// источник cont снаружи региона — тоже ждём, внутри — эмитится в теле).
     fn deps_ready(&self, id: u64, done: &BTreeSet<u64>) -> bool {
         let kind = &self.nodes[&id].kind;
-        if let SgNodeKind::Loop {
+        if let SgNodeKind::RepeatCore {
             accs, breakable, ..
         } = kind
         {
@@ -3095,7 +3095,7 @@ impl<'g> Codegen<'g> {
             // (`var acc_k = init_k`); prev — тот же аккумулятор, index —
             // скаляр. Доминанта тела тут циклична (тело читает prev) —
             // сплат тела до ширины аккумулятора делает loop_lines.
-            SgNodeKind::Loop { accs, .. } => {
+            SgNodeKind::RepeatCore { accs, .. } => {
                 let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
                 if port == n {
                     SgType::Scalar
@@ -3248,7 +3248,7 @@ impl<'g> Codegen<'g> {
             // Цикл (SG12/SG25): out_k — let свёртки (легаси sgN_0 при одном
             // канале), index — переменная for-блока, prev_k — let начала
             // итерации (скоуп проверяет Codegen::new — LoopIndex/PrevLeak).
-            SgNodeKind::Loop { accs, .. } => {
+            SgNodeKind::RepeatCore { accs, .. } => {
                 let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
                 let p = e.from_port;
                 if p == n {
@@ -3287,7 +3287,7 @@ impl<'g> Codegen<'g> {
                 if self.is_polymorphic(&self.node(id).kind)
                     || matches!(
                         &self.node(id).kind,
-                        SgNodeKind::Loop { .. } if port.name != "count"
+                        SgNodeKind::RepeatCore { .. } if port.name != "count"
                     )
                     // Рерут проводит любой тип (хэндлы тоже) — строгий
                     // порт за ним.
@@ -3625,7 +3625,7 @@ impl<'g> Codegen<'g> {
         if matches!(&node.kind, SgNodeKind::Reroute) {
             return Ok(self.input_expr(id, &node.kind.inputs()[0])?);
         }
-        if matches!(&node.kind, SgNodeKind::Loop { .. }) {
+        if matches!(&node.kind, SgNodeKind::RepeatCore { .. }) {
             return Ok(String::new());
         }
         // Размер кадра (SG13d) — классозависим (SG15): compute-шаблон
@@ -4020,7 +4020,7 @@ impl<'g> Codegen<'g> {
         let body_indent = format!("{indent}    ");
         let info = &self.loops[&id];
         let node = self.node(id);
-        let SgNodeKind::Loop {
+        let SgNodeKind::RepeatCore {
             fold,
             accs,
             breakable,
@@ -4138,7 +4138,7 @@ impl<'g> Codegen<'g> {
         for nid in &order {
             let rn = self.node(*nid);
             // Вложенный Loop (SG12-v2): много-стейтментная рекурсия глубже.
-            if matches!(rn.kind, SgNodeKind::Loop { .. }) {
+            if matches!(rn.kind, SgNodeKind::RepeatCore { .. }) {
                 lines.extend(self.loop_lines(*nid, &body_indent)?);
                 continue;
             }
@@ -4195,7 +4195,7 @@ impl<'g> Codegen<'g> {
     fn region_node_ready(&self, nid: u64, owner: u64, done: &BTreeSet<u64>) -> bool {
         let kind = &self.nodes[&nid].kind;
         let owner_region = &self.loops[&owner].region;
-        if let SgNodeKind::Loop {
+        if let SgNodeKind::RepeatCore {
             accs, breakable, ..
         } = kind
         {

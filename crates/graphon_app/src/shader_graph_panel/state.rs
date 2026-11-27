@@ -103,6 +103,9 @@ pub struct PanelState {
     /// Счётчик правок графа: в ключе превью — кадр пересчитывается после
     /// каждой структурной/значенческой правки (*changed в body_ui).
     pub mat_preview_seq: u64,
+    /// «Упорядочить» в этом кадре: show_core пишет отдельный undo-шаг,
+    /// не сливая раскладку с предыдущим драгом/правкой.
+    pub arrange_in_frame: bool,
     /// Стек drill-down функций (волна .gsf-2): даблклик FunctionCall
     /// открывает тело .gsf в этой же панели; кадры — снапшоты вызывающих
     /// графов на момент входа.
@@ -145,6 +148,84 @@ pub struct NodeClipboard {
     pub edges: Vec<shader_graph::SgEdge>,
 }
 
+/// Спавн обычной ноды или целой Repeat-зоны. Все пути палитры/меню/DnD идут
+/// через эту функцию, поэтому одиночный Repeat Input в модели не появляется.
+pub(crate) fn insert_node_kind(
+    snarl: &mut Snarl<SgNode>,
+    next_id: u64,
+    pos: egui::Pos2,
+    kind: SgNodeKind,
+) -> Vec<egui_snarl::NodeId> {
+    if let Some((_, accs, breakable)) = kind.repeat_shape() {
+        let input = snarl.insert_node(
+            pos,
+            SgNode::new(
+                next_id,
+                [pos.x, pos.y],
+                SgNodeKind::RepeatInput {
+                    zone: next_id,
+                    accs,
+                    breakable,
+                },
+            ),
+        );
+        let out_pos = pos + egui::vec2(320.0, 0.0);
+        let output = snarl.insert_node(
+            out_pos,
+            SgNode::new(
+                next_id + 1,
+                [out_pos.x, out_pos.y],
+                SgNodeKind::RepeatOutput {
+                    zone: next_id,
+                    accs,
+                    breakable,
+                },
+            ),
+        );
+        return vec![input, output];
+    }
+    vec![snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind))]
+}
+
+/// Дополнить выделение парными половинами Repeat-зон в текущем виде.
+pub(crate) fn with_repeat_partners(snarl: &Snarl<SgNode>, ids: &[u64]) -> Vec<u64> {
+    let zones: std::collections::HashSet<u64> = ids
+        .iter()
+        .filter_map(|id| snarl.nodes().find(|node| node.id == *id))
+        .filter_map(|node| node.kind.repeat_zone())
+        .collect();
+    let mut out = ids.to_vec();
+    out.extend(
+        snarl
+            .nodes()
+            .filter(|node| {
+                node.kind
+                    .repeat_zone()
+                    .is_some_and(|zone| zones.contains(&zone))
+            })
+            .map(|node| node.id),
+    );
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Удаление по стабильным SgNode.id: Snarl NodeId сдвигается после remove.
+pub(crate) fn remove_sg_nodes(snarl: &mut Snarl<SgNode>, ids: &[u64]) {
+    for id in with_repeat_partners(snarl, ids) {
+        if let Some((nid, _, _)) = snarl.nodes_pos_ids().find(|(_, _, node)| node.id == id) {
+            snarl.remove_node(nid);
+        }
+    }
+}
+
+/// Контекстное «Удалить» тоже сохраняет инвариант Repeat-пары.
+pub(crate) fn remove_node_and_repeat_partner(snarl: &mut Snarl<SgNode>, node: egui_snarl::NodeId) {
+    if let Some(id) = snarl.get_node(node).map(|node| node.id) {
+        remove_sg_nodes(snarl, &[id]);
+    }
+}
+
 impl Default for PanelState {
     fn default() -> Self {
         PanelState {
@@ -184,6 +265,7 @@ impl Default for PanelState {
             mat_preview_on: false,
             preview_mesh: graphon_render::mesh::MeshId::SPHERE,
             mat_preview_seq: 0,
+            arrange_in_frame: false,
             fn_drill: Vec::new(),
             fn_reentry: std::collections::BTreeMap::new(),
         }
@@ -467,6 +549,7 @@ impl PanelState {
             .iter()
             .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
             .collect();
+        let ids = with_repeat_partners(&self.snarl, &ids);
         if ids.is_empty() {
             return None;
         }
@@ -529,6 +612,30 @@ impl PanelState {
             let nid = self.snarl.insert_node(pos, node);
             id_map.insert(n.id, (fresh, nid));
         }
+        // Зона вставленной пары = свежий id её Input; общий zone исходного
+        // буфера нельзя сохранять — он уже занят исходными нодами.
+        let zone_map: HashMap<u64, u64> = cb
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.kind {
+                SgNodeKind::RepeatInput { zone, .. } => {
+                    id_map.get(&node.id).map(|(fresh, _)| (*zone, *fresh))
+                }
+                _ => None,
+            })
+            .collect();
+        for old in &cb.nodes {
+            let Some(old_zone) = old.kind.repeat_zone() else {
+                continue;
+            };
+            let Some(&(fresh, nid)) = id_map.get(&old.id) else {
+                continue;
+            };
+            let new_zone = zone_map.get(&old_zone).copied().unwrap_or(fresh);
+            if let Some(node) = self.snarl.get_node_mut(nid) {
+                node.kind.set_repeat_zone(new_zone);
+            }
+        }
         for e in &cb.edges {
             let Some((_, from_nid)) = id_map.get(&e.from_node) else {
                 continue;
@@ -586,11 +693,7 @@ impl PanelState {
             .iter()
             .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
             .collect();
-        for id in ids {
-            if let Some((nid, _, _)) = self.snarl.nodes_pos_ids().find(|(_, _, n)| n.id == id) {
-                self.snarl.remove_node(nid);
-            }
-        }
+        remove_sg_nodes(&mut self.snarl, &ids);
         self.selected.clear();
         self.dirty = true;
     }

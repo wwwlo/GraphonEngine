@@ -548,7 +548,7 @@ pub enum SgTextureObj {
     MaterialData,
 }
 
-/// Операция свёртки узла [`SgNodeKind::Loop`] (SG12; Set — SG25).
+/// Операция свёртки узла [`SgNodeKind::RepeatCore`] (SG12; Set — SG25).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SgFold {
@@ -2118,19 +2118,12 @@ pub enum SgNodeKind {
     ChainLoad,
 
     // ── Циклы (SG12; каналы/предикат — SG25) ──
-    /// Цикл-свёртка (аналог Unigine Loop): count итераций, аккумуляторы
-    /// стартуют с init, каждый проход выполняет тело (подграф, подключённый
-    /// к порту body — он может читать выход index и feedback-пины prev) и
-    /// сворачивает через fold. Единственный много-стейтментный узел
-    /// кодогена: эмитится как `var acc; for …` + let'ы тела внутри (см.
-    /// Codegen::loop_lines).
-    ///
-    /// SG25 «Loop v2»: `accs` — число каналов аккумуляторов (shift-регистры,
-    /// у каждого свой prev-выход — значение на входе итерации); `breakable`
-    /// добавляет вход cont (Bool): итерация с cont = false не сворачивается
-    /// и завершает цикл (break после тела, до свёртки). Дефолты (1 / false)
-    /// не сериализуются — старые .gsg читаются и пишутся байт-в-байт.
-    Loop {
+    /// Внутренняя форма Repeat для кодогена. В редакторе и сериализованных
+    /// ассетах существует только пара Repeat Input/Output; `prepare_graph`
+    /// собирает эту ноду временно. `from_gsg_str` превращает старый `kind:
+    /// loop` в RepeatCore и сразу раскрывает его обратно в пользовательскую
+    /// пару (`expand_repeat_cores`).
+    RepeatCore {
         /// Операция свёртки (по умолчанию — сумма).
         #[serde(default)]
         fold: SgFold,
@@ -2142,6 +2135,33 @@ pub enum SgNodeKind {
         )]
         accs: u32,
         /// Предикат continue (SG25): вход cont, break после тела.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        breakable: bool,
+    },
+    /// Вход Repeat-зоны (аналог Blender Repeat Input): count и начальные
+    /// состояния, наружу в тело — index и значения начала итерации.
+    /// Перед кодогеном пара с [`SgNodeKind::RepeatOutput`] с тем же `zone`
+    /// понижается в `RepeatCore` ([`crate::shader_graph::lower_repeats`]).
+    RepeatInput {
+        zone: u64,
+        #[serde(
+            default = "default_loop_accs",
+            skip_serializing_if = "loop_accs_is_default"
+        )]
+        accs: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        breakable: bool,
+    },
+    /// Выход Repeat-зоны: принимает состояния следующей итерации и отдаёт
+    /// наружу результат после последней. Форма дублируется для портовой
+    /// таблицы; несовпадение с Input — ошибка понижения.
+    RepeatOutput {
+        zone: u64,
+        #[serde(
+            default = "default_loop_accs",
+            skip_serializing_if = "loop_accs_is_default"
+        )]
+        accs: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         breakable: bool,
     },
@@ -2497,7 +2517,7 @@ impl SgNodeKind {
     /// У не-цикловых нод — 1 (порты init/body легаси-раскладки).
     pub fn loop_accs(&self) -> u32 {
         match self {
-            SgNodeKind::Loop { accs, .. } => (*accs).clamp(1, MAX_LOOP_ACCS),
+            SgNodeKind::RepeatCore { accs, .. } => (*accs).clamp(1, MAX_LOOP_ACCS),
             _ => 1,
         }
     }
@@ -2506,7 +2526,7 @@ impl SgNodeKind {
     pub fn loop_breakable(&self) -> bool {
         matches!(
             self,
-            SgNodeKind::Loop {
+            SgNodeKind::RepeatCore {
                 breakable: true,
                 ..
             }
@@ -2526,6 +2546,44 @@ impl SgNodeKind {
     /// Порт выхода prev канала k (SG25: после index).
     pub fn loop_prev_port(accs: u32, k: u32) -> u32 {
         accs + 1 + k
+    }
+
+    /// Общий идентификатор Repeat-зоны; у остальных видов его нет.
+    pub fn repeat_zone(&self) -> Option<u64> {
+        match self {
+            SgNodeKind::RepeatInput { zone, .. } | SgNodeKind::RepeatOutput { zone, .. } => {
+                Some(*zone)
+            }
+            _ => None,
+        }
+    }
+
+    /// Переназначить зону при спавне/вставке пары. Возвращает false у не-Repeat.
+    pub fn set_repeat_zone(&mut self, new_zone: u64) -> bool {
+        match self {
+            SgNodeKind::RepeatInput { zone, .. } | SgNodeKind::RepeatOutput { zone, .. } => {
+                *zone = new_zone;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Форма Repeat-ноды: (zone, число состояний, наличие Continue).
+    pub fn repeat_shape(&self) -> Option<(u64, u32, bool)> {
+        match self {
+            SgNodeKind::RepeatInput {
+                zone,
+                accs,
+                breakable,
+            }
+            | SgNodeKind::RepeatOutput {
+                zone,
+                accs,
+                breakable,
+            } => Some((*zone, (*accs).clamp(1, MAX_LOOP_ACCS), *breakable)),
+            _ => None,
+        }
     }
 }
 
@@ -2815,6 +2873,32 @@ fn is_zero_workgroup(w: &[u32; 3]) -> bool {
     w[0] == 0 && w[1] == 0 && w[2] == 0
 }
 
+/// Совместимость со старыми ассетами: `kind: loop` читается как внутренний
+/// RepeatCore и на следующем шаге разворачивается в Repeat Input/Output.
+fn migrate_legacy_loop_yaml(value: &mut serde_yaml_ng::Value) {
+    match value {
+        serde_yaml_ng::Value::Mapping(map) => {
+            let kind_key = serde_yaml_ng::Value::String("kind".into());
+            let legacy = matches!(
+                map.get(&kind_key),
+                Some(serde_yaml_ng::Value::String(kind)) if kind == "loop"
+            );
+            if legacy {
+                map.insert(kind_key, serde_yaml_ng::Value::String("repeat-core".into()));
+            }
+            for child in map.values_mut() {
+                migrate_legacy_loop_yaml(child);
+            }
+        }
+        serde_yaml_ng::Value::Sequence(items) => {
+            for child in items {
+                migrate_legacy_loop_yaml(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl ShaderGraph {
     /// Пустой surface-граф: один выход без подключений — все входы по
     /// умолчанию, генерирует дефолтную поверхность.
@@ -3022,7 +3106,7 @@ impl ShaderGraph {
             SgNode::new(
                 18,
                 [1090.0, 780.0],
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -3431,7 +3515,7 @@ impl ShaderGraph {
                 array_defaults: Vec::new(),
             },
         ];
-        g
+        crate::shader_graph::expand_repeat_cores(&g)
     }
 
     /// Каркас под рукописный код (SG16): класс важен, узлов нет — вариант
@@ -3461,17 +3545,20 @@ impl ShaderGraph {
     }
 
     /// Каноническая запись .gsg (узлы по id, рёбра по назначению) —
-    /// byte-stable диффы в git, как у .ges.
+    /// byte-stable диффы в git, как у .ges. RepeatCore не покидает кодоген:
+    /// сериализуется только пользовательская Repeat-пара.
     pub fn to_gsg_string(&self) -> Result<String, serde_yaml_ng::Error> {
-        let mut g = self.clone();
+        let mut g = crate::shader_graph::expand_repeat_cores(self);
         g.canonicalize();
         serde_yaml_ng::to_string(&g)
     }
 
     pub fn from_gsg_str(s: &str) -> Result<Self, serde_yaml_ng::Error> {
-        let mut g: Self = serde_yaml_ng::from_str(s)?;
+        let mut value: serde_yaml_ng::Value = serde_yaml_ng::from_str(s)?;
+        migrate_legacy_loop_yaml(&mut value);
+        let mut g: Self = serde_yaml_ng::from_value(value)?;
         g.migrate_custom_expr();
-        Ok(g)
+        Ok(crate::shader_graph::expand_repeat_cores(&g))
     }
 
     /// Миграция CustomExpr волны 5.2 (один выход-выражение `out_ty`) к
@@ -3800,6 +3887,9 @@ pub enum SgError {
     /// Выход out канала прочитан из тела своего цикла (в т.ч. из тела цикла,
     /// вложенного в него, SG12-v2): out-лет объявляется ПОСЛЕ for-блока.
     LoopOutLeak { node: u64, loop_node: u64 },
+    /// Repeat-зона не образует корректную пару Input/Output или половины
+    /// имеют разную форму. До понижения кодоген эти ноды не исполняет.
+    BadRepeat { node: u64, reason: String },
     /// Свизл (SG13c): маска не из xyzw / длиннее 4 / компонента за шириной
     /// входа.
     BadSwizzle {
@@ -3898,6 +3988,9 @@ impl fmt::Display for SgError {
                 "узел {node} из тела цикла {loop_node} читает его выход out — \
                  out существует только после for-блока (внутри тела берите prev)"
             ),
+            SgError::BadRepeat { node, reason } => {
+                write!(f, "узел {node}: Repeat-зона: {reason}")
+            }
             SgError::BadSwizzle { node, mask, reason } => {
                 write!(f, "узел {node}: свизл «{mask}»: {reason}")
             }

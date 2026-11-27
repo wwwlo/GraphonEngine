@@ -272,7 +272,7 @@ fn sg26f_env_roundtrip() {
 /// регенерация сходится с исходником.
 #[test]
 fn sg25_shift_register_roundtrip() {
-    use crate::shader_graph::{SgFold, SG_VERSION};
+    use crate::shader_graph::SG_VERSION;
     let g = ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Surface,
@@ -285,7 +285,7 @@ fn sg25_shift_register_roundtrip() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Set,
                     accs: 2,
                     breakable: false,
@@ -332,22 +332,22 @@ fn sg25_shift_register_roundtrip() {
         .filter(|x| {
             matches!(
                 x.kind,
-                SgNodeKind::Loop {
-                    fold: SgFold::Set,
+                SgNodeKind::RepeatInput {
                     accs: 2,
+                    breakable: false,
                     ..
                 }
             )
         })
         .collect();
     assert_eq!(loops.len(), 1, "форма цикла восстановлена: {src}");
-    // prev-ребро: prev_0 (порт 3) → Add.
+    // State 0 (порт 1 Repeat Input) → Add.
     assert!(back.edges.iter().any(|x| {
-        x.from_port == 3
+        x.from_port == 1
             && back
                 .nodes
                 .iter()
-                .any(|nd| nd.id == x.from_node && matches!(nd.kind, SgNodeKind::Loop { .. }))
+                .any(|nd| nd.id == x.from_node && matches!(nd.kind, SgNodeKind::RepeatInput { .. }))
             && back
                 .nodes
                 .iter()
@@ -1199,7 +1199,7 @@ fn sg19_function_with_loop_roundtrip() {
             crate::shader_graph::SgNode::new(
                 2,
                 [0.0, 0.0],
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: crate::shader_graph::SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -1337,7 +1337,7 @@ fn sg19_function_with_loop_roundtrip() {
     assert!(
         rf.nodes
             .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::Loop { .. })),
+            .any(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. })),
         "цикл в теле восстановленной fn: {rf:?}"
     );
     assert!(
@@ -1374,7 +1374,7 @@ fn sg12_v2_nested_loop_roundtrip() {
             crate::shader_graph::SgNode::new(
                 2,
                 [0.0, 0.0],
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: crate::shader_graph::SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -1383,7 +1383,7 @@ fn sg12_v2_nested_loop_roundtrip() {
             crate::shader_graph::SgNode::new(
                 3,
                 [0.0, 0.0],
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: crate::shader_graph::SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -1471,16 +1471,37 @@ fn sg12_v2_nested_loop_roundtrip() {
     let loops: Vec<u64> = back
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+        .filter(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. }))
         .map(|n| n.id)
         .collect();
-    assert_eq!(loops.len(), 2, "две Loop-ноды восстановлены: {back:?}");
-    assert!(
-        back.edges
+    assert_eq!(loops.len(), 2, "две Repeat-зоны восстановлены: {back:?}");
+    let output_of = |zone| {
+        back.nodes
             .iter()
-            .any(|e| e.from_node == 3 && e.from_port == 0 && e.to_node == 2 && e.to_port == 2),
-        "out внутреннего → body внешнего: {back:?}"
-    );
+            .find(|n| {
+                matches!(n.kind, SgNodeKind::RepeatOutput { .. })
+                    && n.kind.repeat_zone() == Some(zone)
+            })
+            .map(|n| n.id)
+            .expect("Repeat Output")
+    };
+    let (inner, outer) = (output_of(3), output_of(2));
+    let fold = back
+        .nodes
+        .iter()
+        .find(|n| {
+            matches!(n.kind, SgNodeKind::Add)
+                && back
+                    .edges
+                    .iter()
+                    .any(|e| e.from_node == inner && e.to_node == n.id && e.to_port == 1)
+        })
+        .map(|n| n.id)
+        .expect("Result внутреннего идёт во внешний Add");
+    assert!(back
+        .edges
+        .iter()
+        .any(|e| e.from_node == fold && e.from_port == 0 && e.to_node == outer && e.to_port == 0));
     // Regen: повторный экспорт восстановленного графа валиден.
     let regen = fragment_source_export(
         crate::shader_graph::MESH_WGSL,

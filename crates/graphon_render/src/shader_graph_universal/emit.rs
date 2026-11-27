@@ -19,7 +19,7 @@ pub(crate) fn input_expr(graph: &ShaderGraph, node: &SgNode, port_index: usize) 
             .find(|n| n.id == e.from_node)
             .map(|n| &n.kind)
         {
-            Some(SgNodeKind::Loop { accs, .. }) => {
+            Some(SgNodeKind::RepeatCore { accs, .. }) => {
                 let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
                 if e.from_port == n {
                     Some(format!("f32(sg{}_i)", e.from_node))
@@ -291,7 +291,7 @@ pub(crate) fn loop_block(
 ) -> Result<(String, BTreeSet<u64>), String> {
     let id = node.id;
     let (accs, breakable) = match &node.kind {
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             accs, breakable, ..
         } => (
             (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS),
@@ -534,7 +534,7 @@ pub(crate) fn node_output_width(
         SgNodeKind::ConstantColor { .. } => Some(4),
         // Цикл (SG25): index — скаляр; out_k/prev_k наследуют ширину
         // init-канала k (вход 1+2k).
-        SgNodeKind::Loop { accs, .. } => {
+        SgNodeKind::RepeatCore { accs, .. } => {
             let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
             if port == n {
                 Some(1)
@@ -740,7 +740,8 @@ pub(crate) fn fn_defs_source(
     used: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<String, String> {
     let mut out = String::new();
-    for g in fns {
+    for source in fns {
+        let g = &crate::shader_graph::prepare_graph(source).map_err(|e| e.to_string())?;
         if g.kind != SgKind::Function {
             continue;
         }
@@ -863,7 +864,7 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
         return Err("free_source: класс графа не Free".into());
     }
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
-    let graph = &crate::shader_graph::flatten(graph);
+    let graph = &crate::shader_graph::prepare_graph(graph).map_err(|e| e.to_string())?;
     // SG24f: вершинная стадия осмысленна только в material-режиме —
     // standalone-модуль одной @fragment-функцией её не выражает (вершине
     // нужны атрибуты меша из vertex-layout движка).
@@ -1068,7 +1069,7 @@ pub(crate) fn free_can_body(
             matches!(
                 n.kind,
                 SgNodeKind::FreeStore { .. }
-                    | SgNodeKind::Loop { .. }
+                    | SgNodeKind::RepeatCore { .. }
                     | SgNodeKind::Discard
                     // П.3c: стейтментные атомики и барьеры — тоже корни.
                     | SgNodeKind::Atomic {
@@ -1113,7 +1114,7 @@ pub(crate) fn free_can_body(
     for ln in graph
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+        .filter(|n| matches!(n.kind, SgNodeKind::RepeatCore { .. }))
     {
         let roots = loop_body_roots(graph, ln.id);
         in_region.extend(loop_region(graph, ln.id, &roots));
@@ -1136,7 +1137,7 @@ pub(crate) fn free_can_body(
                     // внутри for-заголовка).
                     let loop_gated = match graph.nodes.iter().find(|n| n.id == id).map(|n| &n.kind)
                     {
-                        Some(SgNodeKind::Loop {
+                        Some(SgNodeKind::RepeatCore {
                             accs, breakable, ..
                         }) => {
                             let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
@@ -1157,7 +1158,7 @@ pub(crate) fn free_can_body(
         for id in ready {
             let node = graph.nodes.iter().find(|n| n.id == id).expect("ready");
             // ── Цикл (SG20c/SG25): регион тела внутри for-заголовка ──
-            if let SgNodeKind::Loop { fold, .. } = &node.kind {
+            if let SgNodeKind::RepeatCore { fold, .. } = &node.kind {
                 let (lines, region) = loop_block(graph, node, *fold, &emitted, &reach)?;
                 out.push_str(&lines);
                 emitted.push(id);
@@ -1295,7 +1296,7 @@ pub fn free_source_surface(
         return Err("free_source_surface: класс графа не Free".into());
     }
     // Подграфы (SG10c): флэттен до инжекции — вершина и фрагмент видят плоский граф.
-    let graph = &crate::shader_graph::flatten(graph);
+    let graph = &crate::shader_graph::prepare_graph(graph).map_err(|e| e.to_string())?;
     if graph.resources.iter().any(|r| !r.imported) {
         return Err(
             "free_source_surface: surface-граф не несёт собственных ресурсов (лейаут gbuffer-пасса фиксирован)"

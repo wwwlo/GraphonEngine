@@ -1,0 +1,1946 @@
+version: 2
+kind: surface
+name: Cloth Custom Lighting — Lambert + Charlie + SSS
+params:
+- name: AmbientStrength
+  default: 0.35
+  range:
+  - 0.0
+  - 2.0
+- name: BaseColor
+  default:
+  - 0.75
+  - 0.6
+  - 0.5
+  - 1.0
+- name: Roughness
+  default: 0.85
+  range:
+  - 0.045
+  - 1.0
+- name: SheenColor
+  default:
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+- name: SheenRoughness
+  default: 0.65
+  range:
+  - 0.045
+  - 1.0
+- name: SheenStrength
+  default: 0.25
+  range:
+  - 0.0
+  - 4.0
+- name: SssColor
+  default:
+  - 1.0
+  - 0.72
+  - 0.52
+  - 1.0
+- name: SssPower
+  default: 2.0
+  range:
+  - 0.25
+  - 8.0
+- name: SssStrength
+  default: 2.0
+  range:
+  - 0.0
+  - 8.0
+- name: Thickness
+  default: 0.5
+  range:
+  - 0.0
+  - 1.0
+nodes:
+- id: 1
+  pos:
+  - -1861.1628
+  - 607.55237
+  kind: sample-texture
+- id: 2
+  pos:
+  - -521.16284
+  - 891.55237
+  kind: param-color
+  name: BaseColor
+- id: 3
+  pos:
+  - -197.16284
+  - 879.55237
+  kind: multiply
+- id: 4
+  pos:
+  - 3230.8372
+  - -426.44766
+  kind: param-scalar
+  name: Roughness
+- id: 5
+  pos:
+  - 3442.8372
+  - -302.44766
+  kind: constant-scalar
+  value: 0.045
+- id: 6
+  pos:
+  - 3442.8372
+  - -402.44766
+  kind: constant-scalar
+  value: 1.0
+- id: 7
+  pos:
+  - 3654.8372
+  - -426.44766
+  kind: clamp
+- id: 8
+  pos:
+  - -521.16284
+  - 735.55237
+  kind: param-color
+  name: SheenColor
+- id: 9
+  pos:
+  - -521.16284
+  - 813.55237
+  kind: param-scalar
+  name: SheenStrength
+- id: 10
+  pos:
+  - -521.16284
+  - 427.55234
+  kind: param-scalar
+  name: SheenRoughness
+- id: 11
+  pos:
+  - -521.16284
+  - 227.55234
+  kind: constant-scalar
+  value: 0.045
+- id: 12
+  pos:
+  - -521.16284
+  - 327.55234
+  kind: constant-scalar
+  value: 1.0
+- id: 13
+  pos:
+  - -197.16284
+  - 227.55234
+  kind: clamp
+- id: 14
+  pos:
+  - -197.16284
+  - 707.55237
+  kind: param-color
+  name: SssColor
+- id: 15
+  pos:
+  - 126.83716
+  - 819.55237
+  kind: param-scalar
+  name: SssStrength
+- id: 16
+  pos:
+  - -1099.1628
+  - 437.55234
+  kind: param-scalar
+  name: SssPower
+- id: 17
+  pos:
+  - -1861.1628
+  - 530.55237
+  kind: param-scalar
+  name: Thickness
+- id: 18
+  pos:
+  - 450.83716
+  - 856.55237
+  kind: param-scalar
+  name: AmbientStrength
+- id: 19
+  pos:
+  - -1861.1628
+  - 145.55234
+  kind: view-direction
+- id: 20
+  pos:
+  - -1861.1628
+  - 376.55234
+  kind: normal
+- id: 21
+  pos:
+  - -1861.1628
+  - 299.55234
+  kind: constant-scalar
+  value: -1.0
+- id: 22
+  pos:
+  - -1593.1628
+  - 420.55234
+  kind: multiply
+- id: 23
+  pos:
+  - -1593.1628
+  - 325.55234
+  kind: dot
+- id: 24
+  pos:
+  - -1311.1628
+  - 247.55234
+  kind: compare
+  op: less
+- id: 25
+  pos:
+  - -1593.1628
+  - 247.55234
+  kind: constant-scalar
+  value: 0.0
+- id: 26
+  pos:
+  - -1099.1628
+  - 247.55234
+  kind: select
+- id: 27
+  pos:
+  - 2594.8372
+  - -290.44766
+  kind: world-pos
+- id: 28
+  pos:
+  - -845.16284
+  - 245.55234
+  kind: dot
+- id: 29
+  pos:
+  - -521.16284
+  - 504.55234
+  kind: saturate
+- id: 30
+  pos:
+  - 3654.8372
+  - -172.44766
+  kind: constant-scalar
+  value: 0.0
+- id: 31
+  pos:
+  - -521.16284
+  - 1219.5524
+  kind: constant-color
+  value:
+  - 0.0
+  - 0.0
+  - 0.0
+- id: 32
+  pos:
+  - -1861.1628
+  - 222.55234
+  kind: sun-direction
+- id: 33
+  pos:
+  - 2594.8372
+  - -190.44766
+  kind: sun-color
+- id: 34
+  pos:
+  - 2806.8372
+  - -290.44766
+  kind: shadow-atten
+- id: 35
+  pos:
+  - -845.16284
+  - 340.55234
+  kind: dot
+- id: 36
+  pos:
+  - -521.16284
+  - 581.55237
+  kind: saturate
+- id: 37
+  pos:
+  - -1593.1628
+  - 9.552338
+  kind: add
+- id: 38
+  pos:
+  - -1311.1628
+  - 9.552338
+  kind: normalize
+- id: 39
+  pos:
+  - -845.16284
+  - 9.552338
+  kind: dot
+- id: 40
+  pos:
+  - -521.16284
+  - 9.552338
+  kind: saturate
+- id: 41
+  pos:
+  - -197.16284
+  - 9.552338
+  kind: multiply
+- id: 42
+  pos:
+  - 126.83716
+  - 9.552338
+  kind: one-minus
+- id: 43
+  pos:
+  - 450.83716
+  - 9.552338
+  kind: sqrt
+- id: 44
+  pos:
+  - -197.16284
+  - 127.55234
+  kind: constant-scalar
+  value: 1.0
+- id: 45
+  pos:
+  - 126.83716
+  - 186.55234
+  kind: divide
+- id: 46
+  pos:
+  - 126.83716
+  - 281.55234
+  kind: constant-scalar
+  value: 2.0
+- id: 47
+  pos:
+  - 450.83716
+  - 204.55234
+  kind: add
+- id: 48
+  pos:
+  - 126.83716
+  - 109.55234
+  kind: constant-scalar
+  value: 0.5
+- id: 49
+  pos:
+  - 450.83716
+  - 109.55234
+  kind: multiply
+- id: 50
+  pos:
+  - 774.83716
+  - 9.552338
+  kind: power
+- id: 51
+  pos:
+  - 1098.8372
+  - 9.552338
+  kind: multiply
+- id: 52
+  pos:
+  - 1098.8372
+  - -90.44766
+  kind: constant-scalar
+  value: 0.15915494
+- id: 53
+  pos:
+  - 1422.8372
+  - -90.44766
+  kind: multiply
+- id: 54
+  pos:
+  - -197.16284
+  - 435.55234
+  kind: add
+- id: 55
+  pos:
+  - -197.16284
+  - 340.55234
+  kind: multiply
+- id: 56
+  pos:
+  - 126.83716
+  - 435.55234
+  kind: subtract
+- id: 57
+  pos:
+  - 450.83716
+  - 394.55234
+  kind: constant-scalar
+  value: 0.25
+- id: 58
+  pos:
+  - 126.83716
+  - 358.55234
+  kind: constant-scalar
+  value: 0.0001
+- id: 59
+  pos:
+  - 450.83716
+  - 299.55234
+  kind: max
+- id: 60
+  pos:
+  - 774.83716
+  - 128.55234
+  kind: divide
+- id: 61
+  pos:
+  - 1662.8372
+  - -90.44766
+  kind: multiply
+- id: 62
+  pos:
+  - 1874.8372
+  - -90.44766
+  kind: multiply
+- id: 63
+  pos:
+  - -521.16284
+  - 658.55237
+  kind: constant-scalar
+  value: 0.31830987
+- id: 64
+  pos:
+  - 126.83716
+  - 531.55237
+  kind: multiply
+- id: 65
+  pos:
+  - -1861.1628
+  - 453.55234
+  kind: constant-scalar
+  value: -1.0
+- id: 66
+  pos:
+  - -1593.1628
+  - 516.55237
+  kind: multiply
+- id: 67
+  pos:
+  - -1311.1628
+  - 344.55234
+  kind: dot
+- id: 68
+  pos:
+  - -1099.1628
+  - 360.55234
+  kind: saturate
+- id: 69
+  pos:
+  - -845.16284
+  - 548.55237
+  kind: power
+- id: 70
+  pos:
+  - -197.16284
+  - 533.55237
+  kind: one-minus
+- id: 71
+  pos:
+  - 126.83716
+  - 627.55237
+  kind: multiply
+- id: 72
+  pos:
+  - 450.83716
+  - 473.55234
+  kind: multiply
+- id: 73
+  pos:
+  - -197.16284
+  - 610.55237
+  kind: multiply
+- id: 74
+  pos:
+  - 2128.8372
+  - -90.44766
+  kind: multiply
+- id: 75
+  pos:
+  - 126.83716
+  - 724.55237
+  kind: multiply
+- id: 76
+  pos:
+  - 450.83716
+  - 663.55237
+  kind: multiply
+- id: 77
+  pos:
+  - 450.83716
+  - 568.55237
+  kind: multiply
+- id: 78
+  pos:
+  - 774.83716
+  - 226.55234
+  kind: multiply
+- id: 79
+  pos:
+  - 2368.8372
+  - -90.44766
+  kind: add
+- id: 80
+  pos:
+  - 2594.8372
+  - -90.44766
+  kind: add
+- id: 81
+  pos:
+  - 2806.8372
+  - -190.44766
+  kind: multiply
+- id: 82
+  pos:
+  - 3018.8372
+  - -290.44766
+  kind: multiply
+- id: 83
+  pos:
+  - -197.16284
+  - 975.55237
+  kind: ambient-ground
+- id: 84
+  pos:
+  - -197.16284
+  - 1147.5524
+  kind: ambient-sky
+- id: 85
+  pos:
+  - -845.16284
+  - 435.55234
+  kind: split-vec3
+- id: 86
+  pos:
+  - -845.16284
+  - 646.55237
+  kind: constant-scalar
+  value: 0.5
+- id: 87
+  pos:
+  - -521.16284
+  - 1047.5524
+  kind: multiply
+- id: 88
+  pos:
+  - -521.16284
+  - 970.55237
+  kind: constant-scalar
+  value: 0.5
+- id: 89
+  pos:
+  - -197.16284
+  - 1052.5524
+  kind: add
+- id: 90
+  pos:
+  - 126.83716
+  - 1278.5524
+  kind: lerp
+- id: 91
+  pos:
+  - 450.83716
+  - 933.55237
+  kind: multiply
+- id: 92
+  pos:
+  - 774.83716
+  - 418.55234
+  kind: multiply
+- id: 93
+  pos:
+  - -521.16284
+  - 1142.5524
+  kind: num-point-lights
+- id: 94
+  pos:
+  - -261.2395
+  - 1298.8954
+  kind: repeat-input
+  zone: 94
+  accs: 3
+- id: 95
+  pos:
+  - -197.16284
+  - 1567.5524
+  kind: view-direction
+- id: 96
+  pos:
+  - -197.16284
+  - 1644.5524
+  kind: normal
+- id: 97
+  pos:
+  - -197.16284
+  - 1721.5524
+  kind: constant-scalar
+  value: -1.0
+- id: 98
+  pos:
+  - 126.83716
+  - 2043.5524
+  kind: multiply
+- id: 99
+  pos:
+  - 126.83716
+  - 1871.5524
+  kind: dot
+- id: 100
+  pos:
+  - 450.83716
+  - 1324.5524
+  kind: compare
+  op: less
+- id: 101
+  pos:
+  - 126.83716
+  - 1966.5524
+  kind: constant-scalar
+  value: 0.0
+- id: 102
+  pos:
+  - 774.83716
+  - 912.55237
+  kind: select
+- id: 103
+  pos:
+  - -197.16284
+  - 1490.5524
+  kind: world-pos
+- id: 104
+  pos:
+  - 1098.8372
+  - 581.55237
+  kind: dot
+- id: 105
+  pos:
+  - 1422.8372
+  - 335.55234
+  kind: saturate
+- id: 106
+  pos:
+  - 1662.8372
+  - 591.55237
+  kind: param-scalar
+  name: SheenRoughness
+- id: 107
+  pos:
+  - 774.83716
+  - 593.55237
+  kind: param-scalar
+  name: SssPower
+- id: 108
+  pos:
+  - 126.83716
+  - 1696.5524
+  kind: point-light-by-index
+- id: 109
+  pos:
+  - 450.83716
+  - 1223.5524
+  kind: subtract
+- id: 110
+  pos:
+  - -521.16284
+  - 1296.5524
+  kind: normalize
+- id: 111
+  pos:
+  - 774.83716
+  - 675.55237
+  kind: length
+- id: 112
+  pos:
+  - 1098.8372
+  - 308.55234
+  kind: point-light-falloff
+- id: 113
+  pos:
+  - 126.83716
+  - 1600.5524
+  kind: spot-atten
+- id: 114
+  pos:
+  - 1098.8372
+  - 676.55237
+  kind: point-shadow-atten
+- id: 115
+  pos:
+  - 126.83716
+  - 1487.5524
+  kind: point-shadow-atten
+- id: 116
+  pos:
+  - 1098.8372
+  - 789.55237
+  kind: dot
+- id: 117
+  pos:
+  - 774.83716
+  - 832.55237
+  kind: saturate
+- id: 118
+  pos:
+  - 126.83716
+  - 2139.5522
+  kind: add
+- id: 119
+  pos:
+  - 450.83716
+  - 1421.5524
+  kind: normalize
+- id: 120
+  pos:
+  - 1098.8372
+  - 884.55237
+  kind: dot
+- id: 121
+  pos:
+  - 1422.8372
+  - 413.55234
+  kind: saturate
+- id: 122
+  pos:
+  - 1662.8372
+  - 419.55234
+  kind: multiply
+- id: 123
+  pos:
+  - 1874.8372
+  - 303.55234
+  kind: one-minus
+- id: 124
+  pos:
+  - 2128.8372
+  - 207.55234
+  kind: sqrt
+- id: 125
+  pos:
+  - 1662.8372
+  - 514.55237
+  kind: constant-scalar
+  value: 1.0
+- id: 126
+  pos:
+  - 1874.8372
+  - 457.55234
+  kind: divide
+- id: 127
+  pos:
+  - 1874.8372
+  - 552.55237
+  kind: constant-scalar
+  value: 2.0
+- id: 128
+  pos:
+  - 2128.8372
+  - 379.55234
+  kind: add
+- id: 129
+  pos:
+  - 1874.8372
+  - 380.55234
+  kind: constant-scalar
+  value: 0.5
+- id: 130
+  pos:
+  - 2128.8372
+  - 284.55234
+  kind: multiply
+- id: 131
+  pos:
+  - 2368.8372
+  - 129.55234
+  kind: power
+- id: 132
+  pos:
+  - 2594.8372
+  - 23.552338
+  kind: multiply
+- id: 133
+  pos:
+  - 2594.8372
+  - 141.55234
+  kind: constant-scalar
+  value: 0.15915494
+- id: 134
+  pos:
+  - 2806.8372
+  - 23.552338
+  kind: multiply
+- id: 135
+  pos:
+  - 1662.8372
+  - 324.55234
+  kind: add
+- id: 136
+  pos:
+  - 1662.8372
+  - 229.55234
+  kind: multiply
+- id: 137
+  pos:
+  - 1874.8372
+  - 208.55234
+  kind: subtract
+- id: 138
+  pos:
+  - 2128.8372
+  - 130.55234
+  kind: constant-scalar
+  value: 0.25
+- id: 139
+  pos:
+  - 1874.8372
+  - 131.55234
+  kind: constant-scalar
+  value: 0.0001
+- id: 140
+  pos:
+  - 2128.8372
+  - 35.552338
+  kind: max
+- id: 141
+  pos:
+  - 2368.8372
+  - 34.552338
+  kind: divide
+- id: 142
+  pos:
+  - 3018.8372
+  - -0.44766235
+  kind: multiply
+- id: 143
+  pos:
+  - 3230.8372
+  - -0.44766235
+  kind: multiply
+- id: 144
+  pos:
+  - 774.83716
+  - 755.55237
+  kind: constant-scalar
+  value: 0.31830987
+- id: 145
+  pos:
+  - 1098.8372
+  - 483.55234
+  kind: multiply
+- id: 146
+  pos:
+  - -197.16284
+  - 1225.5524
+  kind: constant-scalar
+  value: -1.0
+- id: 147
+  pos:
+  - 126.83716
+  - 1391.5524
+  kind: multiply
+- id: 148
+  pos:
+  - 450.83716
+  - 1030.5524
+  kind: dot
+- id: 149
+  pos:
+  - 774.83716
+  - 516.55237
+  kind: saturate
+- id: 150
+  pos:
+  - 1098.8372
+  - 209.55234
+  kind: power
+- id: 151
+  pos:
+  - 1098.8372
+  - 403.55234
+  kind: one-minus
+- id: 152
+  pos:
+  - 1422.8372
+  - 38.552338
+  kind: multiply
+- id: 153
+  pos:
+  - 1422.8372
+  - 141.55234
+  kind: multiply
+- id: 154
+  pos:
+  - 450.83716
+  - 1126.5524
+  kind: multiply
+- id: 155
+  pos:
+  - 1422.8372
+  - 239.55234
+  kind: multiply
+- id: 156
+  pos:
+  - 1662.8372
+  - 134.55234
+  kind: multiply
+- id: 157
+  pos:
+  - 3442.8372
+  - -0.44766235
+  kind: multiply
+- id: 158
+  pos:
+  - 3707.3206
+  - -23.881058
+  kind: multiply
+- id: 159
+  pos:
+  - 1662.8372
+  - 37.552338
+  kind: multiply
+- id: 160
+  pos:
+  - 1874.8372
+  - 35.552338
+  kind: multiply
+- id: 161
+  pos:
+  - 126.83716
+  - 991.55237
+  kind: multiply
+- id: 162
+  pos:
+  - -197.16284
+  - 784.55237
+  kind: multiply
+- id: 163
+  pos:
+  - 126.83716
+  - 1086.5524
+  kind: multiply
+- id: 164
+  pos:
+  - 126.83716
+  - 896.55237
+  kind: multiply
+- id: 165
+  pos:
+  - 450.83716
+  - 758.55237
+  kind: multiply
+- id: 166
+  pos:
+  - 126.83716
+  - 1183.5524
+  kind: multiply
+- id: 167
+  pos:
+  - 774.83716
+  - 323.55234
+  kind: multiply
+- id: 168
+  pos:
+  - 3230.8372
+  - -290.44766
+  kind: add
+- id: 169
+  pos:
+  - 3442.8372
+  - -225.44766
+  kind: add
+- id: 170
+  pos:
+  - 1098.8372
+  - 111.55234
+  kind: add
+- id: 171
+  pos:
+  - 3654.8372
+  - -290.44766
+  kind: add
+- id: 172
+  pos:
+  - 3894.8372
+  - -426.44766
+  kind: surface-output
+  defaults:
+    custom_lighting: '1.0'
+- id: 173
+  pos:
+  - 58.760498
+  - 1298.8954
+  kind: repeat-output
+  zone: 94
+  accs: 3
+- id: 174
+  pos:
+  - -101.2395
+  - 1298.8954
+  kind: add
+- id: 175
+  pos:
+  - -101.2395
+  - 1378.8954
+  kind: add
+- id: 176
+  pos:
+  - -101.2395
+  - 1458.8954
+  kind: add
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 2
+- from_node: 10
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 2
+- from_node: 20
+  from_port: 0
+  to_node: 22
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 22
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 23
+  to_port: 1
+- from_node: 23
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 25
+  from_port: 0
+  to_node: 24
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 22
+  from_port: 0
+  to_node: 26
+  to_port: 1
+- from_node: 24
+  from_port: 0
+  to_node: 26
+  to_port: 2
+- from_node: 26
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 28
+  to_port: 1
+- from_node: 28
+  from_port: 0
+  to_node: 29
+  to_port: 0
+- from_node: 27
+  from_port: 0
+  to_node: 34
+  to_port: 0
+- from_node: 26
+  from_port: 0
+  to_node: 35
+  to_port: 0
+- from_node: 32
+  from_port: 0
+  to_node: 35
+  to_port: 1
+- from_node: 35
+  from_port: 0
+  to_node: 36
+  to_port: 0
+- from_node: 32
+  from_port: 0
+  to_node: 37
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 37
+  to_port: 1
+- from_node: 37
+  from_port: 0
+  to_node: 38
+  to_port: 0
+- from_node: 26
+  from_port: 0
+  to_node: 39
+  to_port: 0
+- from_node: 38
+  from_port: 0
+  to_node: 39
+  to_port: 1
+- from_node: 39
+  from_port: 0
+  to_node: 40
+  to_port: 0
+- from_node: 40
+  from_port: 0
+  to_node: 41
+  to_port: 0
+- from_node: 40
+  from_port: 0
+  to_node: 41
+  to_port: 1
+- from_node: 41
+  from_port: 0
+  to_node: 42
+  to_port: 0
+- from_node: 42
+  from_port: 0
+  to_node: 43
+  to_port: 0
+- from_node: 44
+  from_port: 0
+  to_node: 45
+  to_port: 0
+- from_node: 13
+  from_port: 0
+  to_node: 45
+  to_port: 1
+- from_node: 46
+  from_port: 0
+  to_node: 47
+  to_port: 0
+- from_node: 45
+  from_port: 0
+  to_node: 47
+  to_port: 1
+- from_node: 48
+  from_port: 0
+  to_node: 49
+  to_port: 0
+- from_node: 45
+  from_port: 0
+  to_node: 49
+  to_port: 1
+- from_node: 43
+  from_port: 0
+  to_node: 50
+  to_port: 0
+- from_node: 49
+  from_port: 0
+  to_node: 50
+  to_port: 1
+- from_node: 47
+  from_port: 0
+  to_node: 51
+  to_port: 0
+- from_node: 50
+  from_port: 0
+  to_node: 51
+  to_port: 1
+- from_node: 51
+  from_port: 0
+  to_node: 53
+  to_port: 0
+- from_node: 52
+  from_port: 0
+  to_node: 53
+  to_port: 1
+- from_node: 36
+  from_port: 0
+  to_node: 54
+  to_port: 0
+- from_node: 29
+  from_port: 0
+  to_node: 54
+  to_port: 1
+- from_node: 36
+  from_port: 0
+  to_node: 55
+  to_port: 0
+- from_node: 29
+  from_port: 0
+  to_node: 55
+  to_port: 1
+- from_node: 54
+  from_port: 0
+  to_node: 56
+  to_port: 0
+- from_node: 55
+  from_port: 0
+  to_node: 56
+  to_port: 1
+- from_node: 56
+  from_port: 0
+  to_node: 59
+  to_port: 0
+- from_node: 58
+  from_port: 0
+  to_node: 59
+  to_port: 1
+- from_node: 57
+  from_port: 0
+  to_node: 60
+  to_port: 0
+- from_node: 59
+  from_port: 0
+  to_node: 60
+  to_port: 1
+- from_node: 53
+  from_port: 0
+  to_node: 61
+  to_port: 0
+- from_node: 60
+  from_port: 0
+  to_node: 61
+  to_port: 1
+- from_node: 61
+  from_port: 0
+  to_node: 62
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 62
+  to_port: 1
+- from_node: 36
+  from_port: 0
+  to_node: 64
+  to_port: 0
+- from_node: 63
+  from_port: 0
+  to_node: 64
+  to_port: 1
+- from_node: 32
+  from_port: 0
+  to_node: 66
+  to_port: 0
+- from_node: 65
+  from_port: 0
+  to_node: 66
+  to_port: 1
+- from_node: 19
+  from_port: 0
+  to_node: 67
+  to_port: 0
+- from_node: 66
+  from_port: 0
+  to_node: 67
+  to_port: 1
+- from_node: 67
+  from_port: 0
+  to_node: 68
+  to_port: 0
+- from_node: 68
+  from_port: 0
+  to_node: 69
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 69
+  to_port: 1
+- from_node: 36
+  from_port: 0
+  to_node: 70
+  to_port: 0
+- from_node: 69
+  from_port: 0
+  to_node: 71
+  to_port: 0
+- from_node: 70
+  from_port: 0
+  to_node: 71
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 72
+  to_port: 0
+- from_node: 64
+  from_port: 0
+  to_node: 72
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 73
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 73
+  to_port: 1
+- from_node: 73
+  from_port: 0
+  to_node: 74
+  to_port: 0
+- from_node: 62
+  from_port: 0
+  to_node: 74
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 75
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 75
+  to_port: 1
+- from_node: 75
+  from_port: 0
+  to_node: 76
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 76
+  to_port: 1
+- from_node: 17
+  from_port: 0
+  to_node: 77
+  to_port: 0
+- from_node: 71
+  from_port: 0
+  to_node: 77
+  to_port: 1
+- from_node: 76
+  from_port: 0
+  to_node: 78
+  to_port: 0
+- from_node: 77
+  from_port: 0
+  to_node: 78
+  to_port: 1
+- from_node: 72
+  from_port: 0
+  to_node: 79
+  to_port: 0
+- from_node: 74
+  from_port: 0
+  to_node: 79
+  to_port: 1
+- from_node: 79
+  from_port: 0
+  to_node: 80
+  to_port: 0
+- from_node: 78
+  from_port: 0
+  to_node: 80
+  to_port: 1
+- from_node: 80
+  from_port: 0
+  to_node: 81
+  to_port: 0
+- from_node: 33
+  from_port: 0
+  to_node: 81
+  to_port: 1
+- from_node: 81
+  from_port: 0
+  to_node: 82
+  to_port: 0
+- from_node: 34
+  from_port: 0
+  to_node: 82
+  to_port: 1
+- from_node: 26
+  from_port: 0
+  to_node: 85
+  to_port: 0
+- from_node: 85
+  from_port: 1
+  to_node: 87
+  to_port: 0
+- from_node: 86
+  from_port: 0
+  to_node: 87
+  to_port: 1
+- from_node: 87
+  from_port: 0
+  to_node: 89
+  to_port: 0
+- from_node: 88
+  from_port: 0
+  to_node: 89
+  to_port: 1
+- from_node: 83
+  from_port: 0
+  to_node: 90
+  to_port: 0
+- from_node: 84
+  from_port: 0
+  to_node: 90
+  to_port: 1
+- from_node: 89
+  from_port: 0
+  to_node: 90
+  to_port: 2
+- from_node: 3
+  from_port: 0
+  to_node: 91
+  to_port: 0
+- from_node: 90
+  from_port: 0
+  to_node: 91
+  to_port: 1
+- from_node: 91
+  from_port: 0
+  to_node: 92
+  to_port: 0
+- from_node: 18
+  from_port: 0
+  to_node: 92
+  to_port: 1
+- from_node: 93
+  from_port: 0
+  to_node: 94
+  to_port: 0
+- from_node: 31
+  from_port: 0
+  to_node: 94
+  to_port: 1
+- from_node: 31
+  from_port: 0
+  to_node: 94
+  to_port: 2
+- from_node: 31
+  from_port: 0
+  to_node: 94
+  to_port: 3
+- from_node: 96
+  from_port: 0
+  to_node: 98
+  to_port: 0
+- from_node: 97
+  from_port: 0
+  to_node: 98
+  to_port: 1
+- from_node: 96
+  from_port: 0
+  to_node: 99
+  to_port: 0
+- from_node: 95
+  from_port: 0
+  to_node: 99
+  to_port: 1
+- from_node: 99
+  from_port: 0
+  to_node: 100
+  to_port: 0
+- from_node: 101
+  from_port: 0
+  to_node: 100
+  to_port: 1
+- from_node: 96
+  from_port: 0
+  to_node: 102
+  to_port: 0
+- from_node: 98
+  from_port: 0
+  to_node: 102
+  to_port: 1
+- from_node: 100
+  from_port: 0
+  to_node: 102
+  to_port: 2
+- from_node: 102
+  from_port: 0
+  to_node: 104
+  to_port: 0
+- from_node: 95
+  from_port: 0
+  to_node: 104
+  to_port: 1
+- from_node: 104
+  from_port: 0
+  to_node: 105
+  to_port: 0
+- from_node: 94
+  from_port: 0
+  to_node: 108
+  to_port: 0
+- from_node: 108
+  from_port: 0
+  to_node: 109
+  to_port: 0
+- from_node: 103
+  from_port: 0
+  to_node: 109
+  to_port: 1
+- from_node: 109
+  from_port: 0
+  to_node: 110
+  to_port: 0
+- from_node: 109
+  from_port: 0
+  to_node: 111
+  to_port: 0
+- from_node: 111
+  from_port: 0
+  to_node: 112
+  to_port: 0
+- from_node: 108
+  from_port: 1
+  to_node: 112
+  to_port: 1
+- from_node: 94
+  from_port: 0
+  to_node: 113
+  to_port: 0
+- from_node: 110
+  from_port: 0
+  to_node: 113
+  to_port: 1
+- from_node: 94
+  from_port: 0
+  to_node: 114
+  to_port: 0
+- from_node: 103
+  from_port: 0
+  to_node: 114
+  to_port: 1
+- from_node: 102
+  from_port: 0
+  to_node: 114
+  to_port: 2
+- from_node: 94
+  from_port: 0
+  to_node: 115
+  to_port: 0
+- from_node: 103
+  from_port: 0
+  to_node: 115
+  to_port: 1
+- from_node: 31
+  from_port: 0
+  to_node: 115
+  to_port: 2
+- from_node: 102
+  from_port: 0
+  to_node: 116
+  to_port: 0
+- from_node: 110
+  from_port: 0
+  to_node: 116
+  to_port: 1
+- from_node: 116
+  from_port: 0
+  to_node: 117
+  to_port: 0
+- from_node: 110
+  from_port: 0
+  to_node: 118
+  to_port: 0
+- from_node: 95
+  from_port: 0
+  to_node: 118
+  to_port: 1
+- from_node: 118
+  from_port: 0
+  to_node: 119
+  to_port: 0
+- from_node: 102
+  from_port: 0
+  to_node: 120
+  to_port: 0
+- from_node: 119
+  from_port: 0
+  to_node: 120
+  to_port: 1
+- from_node: 120
+  from_port: 0
+  to_node: 121
+  to_port: 0
+- from_node: 121
+  from_port: 0
+  to_node: 122
+  to_port: 0
+- from_node: 121
+  from_port: 0
+  to_node: 122
+  to_port: 1
+- from_node: 122
+  from_port: 0
+  to_node: 123
+  to_port: 0
+- from_node: 123
+  from_port: 0
+  to_node: 124
+  to_port: 0
+- from_node: 125
+  from_port: 0
+  to_node: 126
+  to_port: 0
+- from_node: 106
+  from_port: 0
+  to_node: 126
+  to_port: 1
+- from_node: 127
+  from_port: 0
+  to_node: 128
+  to_port: 0
+- from_node: 126
+  from_port: 0
+  to_node: 128
+  to_port: 1
+- from_node: 129
+  from_port: 0
+  to_node: 130
+  to_port: 0
+- from_node: 126
+  from_port: 0
+  to_node: 130
+  to_port: 1
+- from_node: 124
+  from_port: 0
+  to_node: 131
+  to_port: 0
+- from_node: 130
+  from_port: 0
+  to_node: 131
+  to_port: 1
+- from_node: 128
+  from_port: 0
+  to_node: 132
+  to_port: 0
+- from_node: 131
+  from_port: 0
+  to_node: 132
+  to_port: 1
+- from_node: 132
+  from_port: 0
+  to_node: 134
+  to_port: 0
+- from_node: 133
+  from_port: 0
+  to_node: 134
+  to_port: 1
+- from_node: 117
+  from_port: 0
+  to_node: 135
+  to_port: 0
+- from_node: 105
+  from_port: 0
+  to_node: 135
+  to_port: 1
+- from_node: 117
+  from_port: 0
+  to_node: 136
+  to_port: 0
+- from_node: 105
+  from_port: 0
+  to_node: 136
+  to_port: 1
+- from_node: 135
+  from_port: 0
+  to_node: 137
+  to_port: 0
+- from_node: 136
+  from_port: 0
+  to_node: 137
+  to_port: 1
+- from_node: 137
+  from_port: 0
+  to_node: 140
+  to_port: 0
+- from_node: 139
+  from_port: 0
+  to_node: 140
+  to_port: 1
+- from_node: 138
+  from_port: 0
+  to_node: 141
+  to_port: 0
+- from_node: 140
+  from_port: 0
+  to_node: 141
+  to_port: 1
+- from_node: 134
+  from_port: 0
+  to_node: 142
+  to_port: 0
+- from_node: 141
+  from_port: 0
+  to_node: 142
+  to_port: 1
+- from_node: 142
+  from_port: 0
+  to_node: 143
+  to_port: 0
+- from_node: 117
+  from_port: 0
+  to_node: 143
+  to_port: 1
+- from_node: 117
+  from_port: 0
+  to_node: 145
+  to_port: 0
+- from_node: 144
+  from_port: 0
+  to_node: 145
+  to_port: 1
+- from_node: 110
+  from_port: 0
+  to_node: 147
+  to_port: 0
+- from_node: 146
+  from_port: 0
+  to_node: 147
+  to_port: 1
+- from_node: 95
+  from_port: 0
+  to_node: 148
+  to_port: 0
+- from_node: 147
+  from_port: 0
+  to_node: 148
+  to_port: 1
+- from_node: 148
+  from_port: 0
+  to_node: 149
+  to_port: 0
+- from_node: 149
+  from_port: 0
+  to_node: 150
+  to_port: 0
+- from_node: 107
+  from_port: 0
+  to_node: 150
+  to_port: 1
+- from_node: 117
+  from_port: 0
+  to_node: 151
+  to_port: 0
+- from_node: 150
+  from_port: 0
+  to_node: 152
+  to_port: 0
+- from_node: 151
+  from_port: 0
+  to_node: 152
+  to_port: 1
+- from_node: 112
+  from_port: 0
+  to_node: 153
+  to_port: 0
+- from_node: 113
+  from_port: 0
+  to_node: 153
+  to_port: 1
+- from_node: 153
+  from_port: 0
+  to_node: 154
+  to_port: 0
+- from_node: 108
+  from_port: 2
+  to_node: 154
+  to_port: 1
+- from_node: 145
+  from_port: 0
+  to_node: 155
+  to_port: 0
+- from_node: 114
+  from_port: 0
+  to_node: 155
+  to_port: 1
+- from_node: 155
+  from_port: 0
+  to_node: 156
+  to_port: 0
+- from_node: 154
+  from_port: 0
+  to_node: 156
+  to_port: 1
+- from_node: 143
+  from_port: 0
+  to_node: 157
+  to_port: 0
+- from_node: 114
+  from_port: 0
+  to_node: 157
+  to_port: 1
+- from_node: 157
+  from_port: 0
+  to_node: 158
+  to_port: 0
+- from_node: 154
+  from_port: 0
+  to_node: 158
+  to_port: 1
+- from_node: 152
+  from_port: 0
+  to_node: 159
+  to_port: 0
+- from_node: 115
+  from_port: 0
+  to_node: 159
+  to_port: 1
+- from_node: 159
+  from_port: 0
+  to_node: 160
+  to_port: 0
+- from_node: 154
+  from_port: 0
+  to_node: 160
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 161
+  to_port: 0
+- from_node: 173
+  from_port: 0
+  to_node: 161
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 162
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 162
+  to_port: 1
+- from_node: 162
+  from_port: 0
+  to_node: 163
+  to_port: 0
+- from_node: 173
+  from_port: 1
+  to_node: 163
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 164
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 164
+  to_port: 1
+- from_node: 164
+  from_port: 0
+  to_node: 165
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 165
+  to_port: 1
+- from_node: 17
+  from_port: 0
+  to_node: 166
+  to_port: 0
+- from_node: 173
+  from_port: 2
+  to_node: 166
+  to_port: 1
+- from_node: 165
+  from_port: 0
+  to_node: 167
+  to_port: 0
+- from_node: 166
+  from_port: 0
+  to_node: 167
+  to_port: 1
+- from_node: 82
+  from_port: 0
+  to_node: 168
+  to_port: 0
+- from_node: 161
+  from_port: 0
+  to_node: 168
+  to_port: 1
+- from_node: 168
+  from_port: 0
+  to_node: 169
+  to_port: 0
+- from_node: 163
+  from_port: 0
+  to_node: 169
+  to_port: 1
+- from_node: 167
+  from_port: 0
+  to_node: 170
+  to_port: 0
+- from_node: 92
+  from_port: 0
+  to_node: 170
+  to_port: 1
+- from_node: 169
+  from_port: 0
+  to_node: 171
+  to_port: 0
+- from_node: 170
+  from_port: 0
+  to_node: 171
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 172
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 172
+  to_port: 1
+- from_node: 30
+  from_port: 0
+  to_node: 172
+  to_port: 2
+- from_node: 171
+  from_port: 0
+  to_node: 172
+  to_port: 3
+- from_node: 174
+  from_port: 0
+  to_node: 173
+  to_port: 0
+- from_node: 175
+  from_port: 0
+  to_node: 173
+  to_port: 1
+- from_node: 176
+  from_port: 0
+  to_node: 173
+  to_port: 2
+- from_node: 94
+  from_port: 1
+  to_node: 174
+  to_port: 0
+- from_node: 156
+  from_port: 0
+  to_node: 174
+  to_port: 1
+- from_node: 94
+  from_port: 2
+  to_node: 175
+  to_port: 0
+- from_node: 158
+  from_port: 0
+  to_node: 175
+  to_port: 1
+- from_node: 94
+  from_port: 3
+  to_node: 176
+  to_port: 0
+- from_node: 160
+  from_port: 0
+  to_node: 176
+  to_port: 1

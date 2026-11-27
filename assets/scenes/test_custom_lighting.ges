@@ -67,6 +67,23 @@ nodes:
       texture:
         uid: 16800717496128554946
         path: textures/grid.png
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.75
+        - 0.75
+        - 0.78
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 16800717496128554946
+          path: textures/grid.png
 - id: 2
   name: Lit-сфера (контроль)
   kind: mesh
@@ -90,6 +107,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.85
+        - 0.85
+        - 0.85
+        roughness: 0.45
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 3
   name: Custom Lambert (ассет)
   kind: mesh
@@ -116,6 +147,23 @@ nodes:
       material:
         uid: 7093476681123036323
         path: materials/custom_lambert.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 7093476681123036323
+          path: materials/custom_lambert.gmat
 - id: 4
   name: Custom Lambert зелёная (солнце)
   kind: mesh
@@ -130,10 +178,10 @@ nodes:
     transparent: false
     material:
       albedo:
-      - 0.9
-      - 0.9
-      - 0.9
-      roughness: 0.6
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
       metalness: 0.0
       emissive: 0.0
       checker: false
@@ -142,6 +190,23 @@ nodes:
       material:
         uid: 5388181167477359498
         path: materials/custom_lambert_green.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 5388181167477359498
+          path: materials/custom_lambert_green.gmat
 - id: 5
   name: Custom Lambert магентная (огонь)
   kind: mesh
@@ -156,10 +221,10 @@ nodes:
     transparent: false
     material:
       albedo:
-      - 0.9
-      - 0.9
-      - 0.9
-      roughness: 0.6
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
       metalness: 0.0
       emissive: 0.0
       checker: false
@@ -168,6 +233,23 @@ nodes:
       material:
         uid: 4071496941520481609
         path: materials/custom_lambert_magenta.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 4071496941520481609
+          path: materials/custom_lambert_magenta.gmat
 - id: 6
   name: Огонь (точечный)
   kind: light
@@ -209,6 +291,23 @@ nodes:
       material:
         uid: 7093476681123036323
         path: materials/custom_lambert.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 7093476681123036323
+          path: materials/custom_lambert.gmat
 - id: 8
   name: Спот (циан, конус вниз)
   kind: light
@@ -275,6 +374,23 @@ nodes:
       material:
         uid: 7093476681123036323
         path: materials/custom_lambert.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 7093476681123036323
+          path: materials/custom_lambert.gmat
 - id: 11
   name: Тень-окклюдер
   kind: mesh
@@ -302,6 +418,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.8
+        - 0.8
+        - 0.8
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 12
   name: Тень-мишень (за окклюдером, красная)
   kind: mesh
@@ -328,6 +458,23 @@ nodes:
       material:
         uid: 1751000000000000021
         path: materials/custom_lambert_red.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 1751000000000000021
+          path: materials/custom_lambert_red.gmat
 - id: 13
   name: Теневой огонь (жёлтый)
   kind: light
@@ -343,3 +490,43 @@ nodes:
     - 0.2
     intensity: 10.0
     radius: 7.0
+- id: 15431841342195074217
+  name: Спот-мишень (циан) (копия)
+  kind: mesh
+  transform:
+    pos:
+    - 5.991385
+    - 1.0
+    - 1.3573098
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 5242086673313234024
+          path: materials/Спот-мишень_(циан)_(копия).gmat

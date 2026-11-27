@@ -749,6 +749,12 @@ impl Renderer {
         let mut material = MaterialSnapshot::default();
         material.roughness = 0.5;
         material.shader = uid;
+        // Страница дефолтов/оверрайдов должна быть связана с дро-слотом:
+        // иначе material.sg_params_key = 0 выбирает нулевую страницу и все
+        // динамические ParamColor/ParamScalar в превью становятся нулями.
+        let statics = graph.resolve_statics(params);
+        let (params_page, _, params_key) = crate::shader_graph::params_page(graph, resolve, params);
+        material.sg_params_key = params_key;
         let snapshot = RenderSnapshot {
             reset_history: false,
             ui: None,
@@ -863,22 +869,14 @@ impl Renderer {
             fog: crate::snapshot::FogSettingsSnapshot::default(),
             fog_noise: None,
             fog_heightmap: None,
-            surface_graphs: {
-                // Страница значений параметров превью (дефолты + overrides
-                // запроса); знаковые слои строит резолвер вызывающего
-                // (классификация текстур живёт в app-крейте).
-                let statics = graph.resolve_statics(params);
-                let (params_page, _, params_key) =
-                    crate::shader_graph::params_page(graph, resolve, params);
-                vec![crate::snapshot::SgFrameGraph {
-                    uid,
-                    graph: graph.clone(),
-                    params_key,
-                    params_page,
-                    statics,
-                    code: None,
-                }]
-            },
+            surface_graphs: vec![crate::snapshot::SgFrameGraph {
+                uid,
+                graph: graph.clone(),
+                params_key,
+                params_page,
+                statics,
+                code: None,
+            }],
             post_graphs: Vec::new(),
         };
 

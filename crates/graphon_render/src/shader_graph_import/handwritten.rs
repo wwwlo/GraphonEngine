@@ -163,6 +163,11 @@ pub fn handwritten_to_graph(
             });
         }
     }
+    let g = crate::shader_graph::expand_repeat_cores(&g);
+    let fn_graphs: Vec<ShaderGraph> = fn_graphs
+        .iter()
+        .map(crate::shader_graph::expand_repeat_cores)
+        .collect();
     Ok((g, fn_graphs))
 }
 

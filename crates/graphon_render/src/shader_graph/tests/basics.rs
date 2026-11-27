@@ -92,18 +92,21 @@ fn custom_lighting_preset_roundtrip_gsg() {
             .map(String::as_str),
         Some("2.0")
     );
-    // Цикл точечных: fold add, единственный аккумулятор.
-    assert!(matches!(
-        g2.nodes
-            .iter()
-            .find(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
-            .map(|n| &n.kind),
-        Some(SgNodeKind::Loop {
-            fold: SgFold::Add,
-            accs: 1,
-            breakable: false
-        })
-    ));
+    // Цикл точечных: Repeat-пара и явное сложение State + вклад огня.
+    let input = g2
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. }))
+        .expect("Repeat Input");
+    assert_eq!(input.kind.repeat_shape(), Some((input.id, 1, false)));
+    assert!(g2.nodes.iter().any(|n| {
+        matches!(n.kind, SgNodeKind::RepeatOutput { .. }) && n.kind.repeat_zone() == Some(input.id)
+    }));
+    assert!(g2.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Add)));
+    assert!(!g2
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::RepeatCore { .. })));
 }
 
 /// Пресет «Unlit» переживает запись .gsg без потерь: каноническая

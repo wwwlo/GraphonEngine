@@ -427,7 +427,9 @@ impl SgNodeKind {
             SgNodeKind::AcesTonemap => "ACES тонмап",
             SgNodeKind::Grade => "Грейд (пост)",
             SgNodeKind::Vignette => "Виньетка (пост)",
-            SgNodeKind::Loop { .. } => "Цикл (свёртка)",
+            SgNodeKind::RepeatCore { .. } => "RepeatCore (internal)",
+            SgNodeKind::RepeatInput { .. } => "Repeat Input",
+            SgNodeKind::RepeatOutput { .. } => "Repeat Output",
             SgNodeKind::SplitVec2 => "Разобрать vec2",
             SgNodeKind::SplitVec3 => "Разобрать vec3",
             SgNodeKind::SplitVec4 => "Разобрать vec4",
@@ -743,8 +745,11 @@ impl SgNodeKind {
                 "Затенение точечного огня из атласа граней (38d): 0 — в тени, 1 — на свету; у огня без тени всегда 1."
             }
             // ── Циклы ──
-            SgNodeKind::Loop { .. } => {
-                "Цикл со свёрткой: N итераций, каналы-аккумуляторы, break по cont."
+            SgNodeKind::RepeatInput { .. } => {
+                "Создаёт Repeat-зону из двух нод: Iterations и начальные состояния слева, результат справа."
+            }
+            SgNodeKind::RepeatOutput { .. } => {
+                "Конец Repeat-зоны: Next — состояние следующей итерации, Result — итог после последней."
             }
             // ── Биты ──
             SgNodeKind::Rem => "Остаток от деления (%) — как в WGSL.",
@@ -972,7 +977,7 @@ impl SgNodeKind {
             // Цикл (SG25): count, каналы init/body (k=0 — легаси-имена без
             // суффикса, порты 0/1/2 неподвижны), предикат cont последним
             // при breakable. Аккумуляторы — любой тип (сплат до доминирующего).
-            SgNodeKind::Loop {
+            SgNodeKind::RepeatCore {
                 accs, breakable, ..
             } => {
                 let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
@@ -992,6 +997,56 @@ impl SgNodeKind {
                         ty: SgType::Scalar,
                         default: "0.0".into(),
                     });
+                    ports.push(SgPortVal {
+                        name: format!("body{sfx}"),
+                        ty: SgType::Scalar,
+                        default: "0.0".into(),
+                    });
+                }
+                if *breakable {
+                    ports.push(SgPortVal {
+                        name: "cont".into(),
+                        ty: SgType::Bool,
+                        default: "true".into(),
+                    });
+                }
+                ports
+            }
+            // Repeat Input: count и компактные initial_0..N. Тело подключается
+            // к парной Output, поэтому входов next здесь нет.
+            SgNodeKind::RepeatInput { accs, .. } => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+                let mut ports = vec![SgPortVal {
+                    name: "count".into(),
+                    ty: SgType::Scalar,
+                    default: "1.0".into(),
+                }];
+                for k in 0..n {
+                    let sfx = if k == 0 {
+                        String::new()
+                    } else {
+                        format!("_{k}")
+                    };
+                    ports.push(SgPortVal {
+                        name: format!("init{sfx}"),
+                        ty: SgType::Scalar,
+                        default: "0.0".into(),
+                    });
+                }
+                ports
+            }
+            // Repeat Output: компактные next_0..N и необязательный cont.
+            SgNodeKind::RepeatOutput {
+                accs, breakable, ..
+            } => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+                let mut ports = Vec::with_capacity(n as usize + usize::from(*breakable));
+                for k in 0..n {
+                    let sfx = if k == 0 {
+                        String::new()
+                    } else {
+                        format!("_{k}")
+                    };
                     ports.push(SgPortVal {
                         name: format!("body{sfx}"),
                         ty: SgType::Scalar,
@@ -2315,9 +2370,17 @@ impl SgNodeKind {
             // кодоген из init/body канала), index, prev_0..prev_{N-1}
             // (значение аккумулятора на входе итерации) — все скаляры-
             // плейсхолдеры.
-            SgNodeKind::Loop { accs, .. } => {
+            SgNodeKind::RepeatCore { accs, .. } => {
                 let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS) as usize;
                 vec![SgType::Scalar; 2 * n + 1]
+            }
+            // Repeat Input: index + state_0..N; Repeat Output: result_0..N.
+            SgNodeKind::RepeatInput { accs, .. } | SgNodeKind::RepeatOutput { accs, .. } => {
+                let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS) as usize;
+                vec![
+                    SgType::Scalar;
+                    n + usize::from(matches!(self, SgNodeKind::RepeatInput { .. }))
+                ]
             }
             SgNodeKind::FunctionInput { ty, .. } => vec![sg_type_of_wgsl(ty)],
             // Волна 5.2: выходы Custom WGSL — пины (порядок = порты);
@@ -2762,8 +2825,10 @@ impl SgNodeKind {
                 | SgNodeKind::SamplerState { .. }
                 // Интерполятор Out (SG27g) — пишет выходную структуру vs.
                 | SgNodeKind::VaryingOut { .. }
-                // Цикл (SG12) — чистая управляющая конструкция.
-                | SgNodeKind::Loop { .. }
+                // Цикл (SG12) и Repeat-зона — чистые управляющие конструкции.
+                | SgNodeKind::RepeatCore { .. }
+                | SgNodeKind::RepeatInput { .. }
+                | SgNodeKind::RepeatOutput { .. }
         ) || self.pure_math()
     }
 
@@ -3946,11 +4011,11 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::PointShadowAtten,
         ],
     ),
-    // Свёртка по умолчанию — сумма (типовой цикл по огням).
+    // Единственная пользовательская форма цикла — Repeat-зона из двух нод.
     (
         "Циклы",
-        &[|| SgNodeKind::Loop {
-            fold: SgFold::Add,
+        &[|| SgNodeKind::RepeatInput {
+            zone: 0,
             accs: 1,
             breakable: false,
         }],

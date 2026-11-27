@@ -14,6 +14,9 @@ struct SgParams {
 @group(1) @binding(7) var sg_shadow_sampler: sampler;
 
 fn sg_custom_shadow(world: vec3f) -> f32 {
+    if (frame.shadows.x < 0.5) {
+        return 1.0;
+    }
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
     let k = cascade_index(view_dist);
     if (view_dist > cascade_split_far(k) || view_dist < cascade_split_near(k)) {

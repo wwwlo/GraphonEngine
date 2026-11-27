@@ -946,24 +946,10 @@ fn body_ui(
             *save_requested = true;
         }
         // Выделенные ноды snarl (box-select/shift-клик) — при ≥2 «Упорядочить»
-        // раскладывает только их. Хоткей — по физической клавише (раскладка).
+        // раскладывает только их. Хоткей обрабатывается на холсте ниже.
         let selected =
             egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("behavior_graph"), ui.ctx());
         let sel_count = selected.len();
-        let arrange_key = ui.input(|i| {
-            i.modifiers.ctrl
-                && i.modifiers.shift
-                && i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key {
-                            physical_key: Some(egui::Key::A),
-                            pressed: true,
-                            ..
-                        }
-                    )
-                })
-        });
         if ui
             .button("Упорядочить")
             .on_hover_text(if sel_count >= 2 {
@@ -974,7 +960,6 @@ fn body_ui(
                 "Автоматически разложить ноды по слоям (слева направо, Ctrl+Shift+A)".to_owned()
             })
             .clicked()
-            || arrange_key
         {
             let subset =
                 (sel_count >= 2).then(|| selected.iter().map(|id| id.0).collect::<Vec<usize>>());
@@ -1195,6 +1180,16 @@ fn body_ui(
             debug_watch_ui(ui, panel, world, debug_uid);
             debug_journal_ui(ui, panel, snapshot.as_ref(), journal_h);
         }
+    }
+    let snarl_rect = ui.available_rect_before_wrap();
+    if crate::shader_graph_panel::arrange_hotkey(ui, snarl_rect) {
+        let selected =
+            egui_snarl::ui::get_selected_nodes(ui.make_persistent_id("behavior_graph"), ui.ctx());
+        let subset =
+            (selected.len() >= 2).then(|| selected.iter().map(|id| id.0).collect::<Vec<usize>>());
+        arrange_panel(panel, ui, subset);
+        *changed = true;
+        *arranged = true;
     }
     let mut style = crate::theme::snarl_style();
     // Здесь треугольник — родной snarl-иконкой (свой рисует только
@@ -1980,6 +1975,8 @@ mod tests {
                 egui::Pos2::ZERO,
                 egui::vec2(1600.0, 900.0),
             ));
+            raw.events
+                .push(egui::Event::PointerMoved(egui::pos2(800.0, 700.0)));
             if pass == 1 {
                 // egui держит модификаторы в InputState ТОЛЬКО из
                 // ModifiersChanged (как шлёт egui-winit) — Key-событие

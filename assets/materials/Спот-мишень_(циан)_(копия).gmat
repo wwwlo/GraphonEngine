@@ -1,0 +1,4 @@
+version: 1
+name: Спот-мишень_(циан)_(копия)
+shader:
+  path: shader_graphs/cloth_custom_lighting.gsg

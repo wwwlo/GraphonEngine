@@ -16,6 +16,7 @@ mod catalog;
 mod codegen;
 mod model;
 mod params;
+mod repeat;
 mod subgraph;
 mod templates;
 
@@ -23,6 +24,7 @@ pub use catalog::{NodeMaker, NODE_MENU};
 pub use codegen::*;
 pub use model::*;
 pub use params::*;
+pub use repeat::{expand_repeat_cores, lower_repeats, prepare_graph};
 pub use subgraph::{collapse, collapsible, dissolve, flatten, max_node_id};
 pub use templates::*;
 

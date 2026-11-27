@@ -4,8 +4,8 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgColorBlendMode, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace,
-    SgPortVal, SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType,
+    self, SgCmp, SgColorBlendMode, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace, SgPortVal,
+    SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -439,6 +439,17 @@ fn seed_free_base(panel: &mut PanelState) {
     }
 }
 
+/// Групповое удаление из «Деталей» использует тот же инвариант Repeat-пары,
+/// что Delete на холсте и контекстное меню ноды.
+fn delete_selected_details(panel: &mut PanelState, selected: &[egui_snarl::NodeId]) {
+    let ids: Vec<u64> = selected
+        .iter()
+        .filter_map(|id| panel.snarl.get_node(*id).map(|node| node.id))
+        .collect();
+    crate::shader_graph_panel::remove_sg_nodes(&mut panel.snarl, &ids);
+    panel.selected.clear();
+}
+
 /// Несколько выделенных: сводка + групповые операции.
 fn details_multi_ui(
     ui: &mut egui::Ui,
@@ -455,12 +466,7 @@ fn details_multi_ui(
     ui.weak(kinds.join(", "));
     ui.add_space(6.0);
     if ui.button("Удалить выбранные").clicked() {
-        // Удаление от больших индексов — иначе сдвиг заедит соседей.
-        let mut idx: Vec<usize> = selected.iter().map(|id| id.0).collect();
-        idx.sort_unstable();
-        for i in idx.into_iter().rev() {
-            panel.snarl.remove_node(egui_snarl::NodeId(i));
-        }
+        delete_selected_details(panel, selected);
         *changed = true;
     }
 }
@@ -557,27 +563,34 @@ fn normal_space_row(ui: &mut egui::Ui, node_id: u64, space: &mut SgNormalSpace) 
     })
 }
 
-/// Снятие рёбер цикла после смены формы (SG25): сохраняются только
-/// семантически неподвижные порты — count (0) и init/body уцелевших
-/// каналов; cont и каналы сверх сужения мертвы; index/prev хранят позиции
-/// только при неизменном числе каналов.
-fn prune_loop_wires(
+/// Repeat имеет компактные порты: у Input стабилен index=0, у Output —
+/// result_k=k; Continue сохраняется только при неизменной форме.
+fn prune_repeat_wires(
     snarl: &mut egui_snarl::Snarl<SgNode>,
     idx: egui_snarl::NodeId,
+    input: bool,
     n_old: u32,
     n_new: u32,
-    _b_old: bool,
-    _b_new: bool,
+    b_old: bool,
+    b_new: bool,
 ) {
     let n_keep = n_old.min(n_new) as usize;
     let n_same = n_old == n_new;
     let stale: Vec<(egui_snarl::OutPinId, egui_snarl::InPinId)> = snarl
         .wires()
         .filter(|(from, to)| {
-            if to.node == idx {
-                to.input > 2 * n_keep
+            if input {
+                if to.node == idx {
+                    to.input > n_keep
+                } else if from.node == idx {
+                    from.output > n_keep
+                } else {
+                    false
+                }
+            } else if to.node == idx {
+                to.input >= n_keep && !(n_same && b_old && b_new && to.input == n_old as usize)
             } else if from.node == idx {
-                from.output >= n_keep && !n_same
+                from.output >= n_keep
             } else {
                 false
             }
@@ -585,6 +598,39 @@ fn prune_loop_wires(
         .collect();
     for (from, to) in stale {
         snarl.disconnect(from, to);
+    }
+}
+
+/// Применить форму ко всей Repeat-паре и только затем снять мёртвые рёбра.
+fn apply_repeat_shape(
+    snarl: &mut egui_snarl::Snarl<SgNode>,
+    zone: u64,
+    n_old: u32,
+    n_new: u32,
+    b_old: bool,
+    b_new: bool,
+) {
+    let halves: Vec<(egui_snarl::NodeId, bool)> = snarl
+        .nodes_pos_ids()
+        .filter(|(_, _, node)| node.kind.repeat_zone() == Some(zone))
+        .map(|(id, _, node)| (id, matches!(node.kind, SgNodeKind::RepeatInput { .. })))
+        .collect();
+    for (half, input) in halves {
+        if let Some(node) = snarl.get_node_mut(half) {
+            match &mut node.kind {
+                SgNodeKind::RepeatInput {
+                    accs, breakable, ..
+                }
+                | SgNodeKind::RepeatOutput {
+                    accs, breakable, ..
+                } => {
+                    *accs = n_new;
+                    *breakable = b_new;
+                }
+                _ => {}
+            }
+        }
+        prune_repeat_wires(snarl, half, input, n_old, n_new, b_old, b_new);
     }
 }
 
@@ -674,7 +720,7 @@ fn details_node_ui(
         .is_some_and(|n| n.kind.free_only());
     // SG25: структурная правка цикла (каналы/cont) из «Свойств» —
     // применяется после закрытия заёма snarl снятием мёртвых рёбер.
-    let mut loop_shape: Option<(u32, u32, bool, bool)> = None;
+    let mut repeat_shape: Option<(u64, u32, u32, bool, bool)> = None;
     egui::CollapsingHeader::new("Свойства")
         .id_salt(("sg_details_props", node_id))
         .default_open(true)
@@ -950,45 +996,35 @@ fn details_node_ui(
                         ui.weak(format!("{layer} (запечён)"));
                     });
                 }
-                SgNodeKind::Loop {
-                    fold,
+                SgNodeKind::RepeatInput {
+                    zone,
+                    accs,
+                    breakable,
+                }
+                | SgNodeKind::RepeatOutput {
+                    zone,
                     accs,
                     breakable,
                 } => {
-                    if details_row(ui, "Свёртка", |ui| {
-                        egui::ComboBox::from_id_salt(("sg_details_fold", node_id))
-                            .selected_text(fold.label())
-                            .show_ui(ui, |ui| {
-                                for f in SgFold::ALL {
-                                    ui.selectable_value(fold, *f, f.label());
-                                }
-                            })
-                            .response
-                    }) {
-                        *changed = true;
-                    }
-                    // Каналы аккумуляторов и предикат cont (SG25): форма
-                    // ноды меняется — применяем после закрытия заёма snarl
-                    // (сужение снимает рёбра сместившихся портов).
                     let n_old = (*accs).clamp(1, shader_graph::MAX_LOOP_ACCS);
                     let b_old = *breakable;
                     let mut n_new = n_old;
                     let mut b_new = b_old;
                     let mut shape_changed = false;
-                    if details_row(ui, "Каналы (shift)", |ui| {
+                    if details_row(ui, "Состояния", |ui| {
                         ui.add(
                             egui::DragValue::new(&mut n_new).range(1..=shader_graph::MAX_LOOP_ACCS),
                         )
                     }) {
                         shape_changed = true;
                     }
-                    if details_row(ui, "Предикат cont", |ui| {
+                    if details_row(ui, "Continue", |ui| {
                         ui.add(egui::Checkbox::without_text(&mut b_new))
                     }) {
                         shape_changed = true;
                     }
                     if shape_changed {
-                        loop_shape = Some((n_old, n_new, b_old, b_new));
+                        repeat_shape = Some((*zone, n_old, n_new, b_old, b_new));
                         *accs = n_new;
                         *breakable = b_new;
                         *changed = true;
@@ -1334,9 +1370,8 @@ fn details_node_ui(
         _ => {}
     }
 
-    // SG25: форма цикла изменилась — снимаем рёбра сместившихся портов.
-    if let Some((n_old, n_new, b_old, b_new)) = loop_shape {
-        prune_loop_wires(&mut panel.snarl, idx, n_old, n_new, b_old, b_new);
+    if let Some((zone, n_old, n_new, b_old, b_new)) = repeat_shape {
+        apply_repeat_shape(&mut panel.snarl, zone, n_old, n_new, b_old, b_new);
     }
 
     // ── Входы: подключение или редактируемый дефолт (аналог Default
@@ -1356,11 +1391,34 @@ fn details_node_ui(
                     .filter(|(_, to)| to.node == idx)
                     .map(|(_, to)| to.input)
                     .collect();
+                let repeat_kind = panel.snarl.get_node(idx).map(|node| node.kind.clone());
                 let mut node = panel.snarl.get_node_mut(idx);
                 for (i, port) in inputs.iter().enumerate() {
+                    let label = match &repeat_kind {
+                        Some(SgNodeKind::RepeatInput { .. }) if i == 0 => "Iterations".into(),
+                        Some(SgNodeKind::RepeatInput { .. }) => {
+                            let k = i - 1;
+                            if k == 0 {
+                                "Initial".into()
+                            } else {
+                                format!("Initial_{k}")
+                            }
+                        }
+                        Some(SgNodeKind::RepeatOutput {
+                            accs, breakable, ..
+                        }) if *breakable && i == *accs as usize => "Continue".into(),
+                        Some(SgNodeKind::RepeatOutput { .. }) => {
+                            if i == 0 {
+                                "Next".into()
+                            } else {
+                                format!("Next_{i}")
+                            }
+                        }
+                        _ => port.name.clone(),
+                    };
                     ui.horizontal(|ui| {
                         if connected.contains(&i) {
-                            ui.label(&port.name);
+                            ui.label(label);
                             ui.weak(type_label(port.ty));
                             ui.weak("подключено");
                         } else if let Some(n) = node.as_deref_mut() {
@@ -1376,6 +1434,7 @@ fn details_node_ui(
                                 &mut n.defaults,
                                 &mut panel.defaults_edit,
                                 port,
+                                &label,
                                 node_id,
                                 changed,
                                 enum_choices,
@@ -1602,11 +1661,12 @@ fn pin_default_ui(
     defaults: &mut std::collections::BTreeMap<String, String>,
     edit: &mut Option<(u64, String, String)>,
     port: &SgPortVal,
+    label: &str,
     node_id: u64,
     changed: &mut bool,
     enum_choices: Option<&'static [(&'static str, f32)]>,
 ) {
-    ui.label(&port.name);
+    ui.label(label);
     ui.weak(type_label(port.ty));
     let overridden = defaults.contains_key(port.name.as_str());
     if overridden {
@@ -1769,6 +1829,97 @@ mod tests {
             parse_literal(&Lit::Vec3([0.0, 1.0, 0.25]).to_wgsl()),
             Some(Lit::Vec3([0.0, 1.0, 0.25]))
         );
+    }
+
+    #[test]
+    fn repeat_shape_updates_both_halves_and_prunes_shifted_wires() {
+        let mut snarl = egui_snarl::Snarl::new();
+        let pair = crate::shader_graph_panel::insert_node_kind(
+            &mut snarl,
+            10,
+            egui::Pos2::ZERO,
+            SgNodeKind::RepeatInput {
+                zone: 0,
+                accs: 2,
+                breakable: true,
+            },
+        );
+        let source = snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(20, [0.0; 2], SgNodeKind::ConstantScalar { value: 1.0 }),
+        );
+        let consumer =
+            snarl.insert_node(egui::Pos2::ZERO, SgNode::new(21, [0.0; 2], SgNodeKind::Add));
+        let connect = |snarl: &mut egui_snarl::Snarl<SgNode>,
+                       from: egui_snarl::NodeId,
+                       from_port: usize,
+                       to: egui_snarl::NodeId,
+                       to_port: usize| {
+            assert!(snarl.connect(
+                egui_snarl::OutPinId {
+                    node: from,
+                    output: from_port,
+                },
+                egui_snarl::InPinId {
+                    node: to,
+                    input: to_port,
+                },
+            ));
+        };
+        // Стабильный Index → Next 0 должен пережить сужение.
+        connect(&mut snarl, pair[0], 0, pair[1], 0);
+        connect(&mut snarl, source, 0, pair[0], 2); // Initial 1
+        connect(&mut snarl, pair[0], 2, pair[1], 1); // State 1 → Next 1
+        connect(&mut snarl, source, 0, pair[1], 2); // Continue
+        connect(&mut snarl, pair[1], 1, consumer, 0); // Result 1
+        apply_repeat_shape(&mut snarl, 10, 2, 1, true, false);
+        assert!(snarl
+            .nodes()
+            .filter(|node| node.kind.repeat_zone().is_some())
+            .all(|node| node.kind.repeat_shape() == Some((10, 1, false))));
+        assert_eq!(snarl.wires().count(), 1, "остался только Index → Next 0");
+    }
+
+    #[test]
+    fn repeat_multi_details_delete_removes_whole_zone() {
+        let mut panel = PanelState::default();
+        let pair = crate::shader_graph_panel::insert_node_kind(
+            &mut panel.snarl,
+            10,
+            egui::Pos2::ZERO,
+            SgNodeKind::RepeatInput {
+                zone: 0,
+                accs: 1,
+                breakable: false,
+            },
+        );
+        let other = panel
+            .snarl
+            .insert_node(egui::Pos2::ZERO, SgNode::new(20, [0.0; 2], SgNodeKind::Add));
+        delete_selected_details(&mut panel, &[pair[0], other]);
+        assert_eq!(panel.snarl.nodes().count(), 0);
+        assert!(panel.selected.is_empty());
+    }
+
+    #[test]
+    fn repeat_details_use_canvas_port_labels() {
+        let mut panel = PanelState::default();
+        let pair = crate::shader_graph_panel::insert_node_kind(
+            &mut panel.snarl,
+            10,
+            egui::Pos2::ZERO,
+            SgNodeKind::RepeatInput {
+                zone: 0,
+                accs: 2,
+                breakable: true,
+            },
+        );
+        panel.selected = vec![pair[1].0];
+        let text = frame_texts(&details_frame(&mut panel));
+        for label in ["Next", "Next_1", "Continue"] {
+            assert!(text.contains(label), "нет «{label}»: {text}");
+        }
+        assert!(!text.contains("body"), "сырое имя порта видно: {text}");
     }
 
     /// Весь текст кадра (галлеи) — для ассертов на видимые надписи.

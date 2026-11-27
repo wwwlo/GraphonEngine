@@ -171,5 +171,10 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
         .iter()
         .map(|d| fn_body_to_graph(d, &BTreeMap::new(), &defs_map))
         .collect::<Result<Vec<_>, _>>()?;
+    let g = crate::shader_graph::expand_repeat_cores(&g);
+    let fn_graphs: Vec<ShaderGraph> = fn_graphs
+        .iter()
+        .map(crate::shader_graph::expand_repeat_cores)
+        .collect();
     Ok((g, fn_graphs))
 }

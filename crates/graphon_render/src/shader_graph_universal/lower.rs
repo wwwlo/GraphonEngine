@@ -1941,7 +1941,7 @@ impl<'a> FreeLower<'a> {
         // init-порты — старт АККУМУЛЯТОРОВ (не индукции!): плейсхолдеры,
         // патчатся после разбора тела.
         let loop_id = self.push_node(
-            SgNodeKind::Loop {
+            SgNodeKind::RepeatCore {
                 fold: crate::shader_graph::SgFold::Add,
                 accs: m as u32,
                 breakable,
@@ -2172,7 +2172,7 @@ impl<'a> FreeLower<'a> {
             }
         }
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == loop_id) {
-            n.kind = SgNodeKind::Loop {
+            n.kind = SgNodeKind::RepeatCore {
                 fold,
                 accs: m as u32,
                 breakable,

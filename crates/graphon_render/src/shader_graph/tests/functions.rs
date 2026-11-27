@@ -2118,7 +2118,7 @@ fn sg19_nested_loops_via_function_surface() {
     f.nodes.push(SgNode::new(
         2,
         [240.0, 40.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2156,7 +2156,7 @@ fn sg19_nested_loops_via_function_surface() {
     g.nodes.push(SgNode::new(
         12,
         [240.0, 100.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2264,7 +2264,7 @@ fn sg19_nested_loops_via_function_post() {
     f.nodes.push(SgNode::new(
         2,
         [240.0, 40.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2302,7 +2302,7 @@ fn sg19_nested_loops_via_function_post() {
     g.nodes.push(SgNode::new(
         12,
         [240.0, 100.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2395,7 +2395,7 @@ fn sg19_nested_loops_via_function_compute() {
     f.nodes.push(SgNode::new(
         2,
         [240.0, 40.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2433,7 +2433,7 @@ fn sg19_nested_loops_via_function_compute() {
     g.nodes.push(SgNode::new(
         12,
         [240.0, 100.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2533,7 +2533,7 @@ fn sg19_fn_chain_with_loops() {
     b.nodes.push(SgNode::new(
         2,
         [240.0, 40.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2594,7 +2594,7 @@ fn sg19_fn_chain_with_loops() {
     a.nodes.push(SgNode::new(
         2,
         [240.0, 40.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2663,7 +2663,7 @@ fn sg19_fn_chain_with_loops() {
     g.nodes.push(SgNode::new(
         12,
         [240.0, 100.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,
@@ -2769,7 +2769,7 @@ fn sg19_fn_body_loop_prev_leak_rejected() {
     f.nodes.push(SgNode::new(
         2,
         [240.0, 40.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,

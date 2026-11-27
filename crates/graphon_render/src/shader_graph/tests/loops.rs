@@ -18,7 +18,7 @@ fn loop_node_folds_point_lights() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -82,7 +82,7 @@ fn loop_min_fold_and_splat() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Min,
                     accs: 1,
                     breakable: false,
@@ -137,7 +137,7 @@ fn loop_body_leak_is_error() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -189,7 +189,7 @@ fn loop_index_leak_is_error() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -252,7 +252,7 @@ fn nested_loop_codegen() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -262,7 +262,7 @@ fn nested_loop_codegen() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -336,7 +336,7 @@ fn nested_loop_ancestor_prev_index_in_body() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -346,7 +346,7 @@ fn nested_loop_ancestor_prev_index_in_body() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -401,7 +401,7 @@ fn nested_loop_outer_out_in_inner_body() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -411,7 +411,7 @@ fn nested_loop_outer_out_in_inner_body() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -476,7 +476,7 @@ fn nested_loop_inner_body_node_consumed_in_outer_scope() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -486,7 +486,7 @@ fn nested_loop_inner_body_node_consumed_in_outer_scope() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -547,7 +547,7 @@ fn nested_loop_siblings_shared_node() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -557,7 +557,7 @@ fn nested_loop_siblings_shared_node() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -567,7 +567,7 @@ fn nested_loop_siblings_shared_node() {
                 4,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -631,7 +631,7 @@ fn nested_loop_invariant_emitted_once() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -641,7 +641,7 @@ fn nested_loop_invariant_emitted_once() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -703,7 +703,7 @@ fn nested_loop_count_from_inner_body_is_leak() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -713,7 +713,7 @@ fn nested_loop_count_from_inner_body_is_leak() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -771,7 +771,7 @@ fn nested_loop_prev_to_count_self_edge_is_cycle() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -781,7 +781,7 @@ fn nested_loop_prev_to_count_self_edge_is_cycle() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -833,7 +833,7 @@ fn nested_loop_in_post_graph() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -843,7 +843,7 @@ fn nested_loop_in_post_graph() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -907,7 +907,7 @@ fn nested_loop_in_compute_graph_breakable_prev() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: true,
@@ -917,7 +917,7 @@ fn nested_loop_in_compute_graph_breakable_prev() {
                 3,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -992,7 +992,7 @@ fn sg25_loop_shift_registers() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Set,
                     accs: 2,
                     breakable: false,
@@ -1067,7 +1067,7 @@ fn sg25_loop_breakable_cont() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: true,
@@ -1134,7 +1134,7 @@ fn sg25_loop_prev_leak_is_error() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: true,
@@ -1188,7 +1188,7 @@ fn loop_node_in_post_graph_codegen_validates() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 1,
                     breakable: false,
@@ -1260,7 +1260,7 @@ fn loop_node_in_compute_graph_breakable_prev() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs: 2,
                     breakable: true,
@@ -1355,7 +1355,7 @@ fn sg25_yaml_defaults_not_serialized() {
                 2,
                 0.0,
                 0.0,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatCore {
                     fold: SgFold::Add,
                     accs,
                     breakable,
@@ -1379,7 +1379,10 @@ fn sg25_yaml_defaults_not_serialized() {
     let legacy = mk(1, false).to_gsg_string().unwrap();
     assert!(!legacy.contains("accs"), "{legacy}");
     assert!(!legacy.contains("breakable"), "{legacy}");
-    assert!(legacy.contains("fold: add"), "{legacy}");
+    assert!(legacy.contains("kind: repeat-input"), "{legacy}");
+    assert!(legacy.contains("kind: repeat-output"), "{legacy}");
+    assert!(!legacy.contains("kind: repeat-core"), "{legacy}");
+    assert!(!legacy.contains("kind: loop"), "{legacy}");
     let shaped = mk(3, true).to_gsg_string().unwrap();
     assert!(shaped.contains("accs: 3"), "{shaped}");
     assert!(shaped.contains("breakable: true"), "{shaped}");
@@ -1424,7 +1427,7 @@ fn sg25_loop_count_source_hoisted_from_region() {
     f.nodes.push(SgNode::new(
         2,
         [240.0, 40.0],
-        SgNodeKind::Loop {
+        SgNodeKind::RepeatCore {
             fold: SgFold::Add,
             accs: 1,
             breakable: false,

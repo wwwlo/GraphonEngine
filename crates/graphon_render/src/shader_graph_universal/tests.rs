@@ -269,17 +269,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     let loop_node = g
         .nodes
         .iter()
-        .find(|n| {
-            matches!(
-                n.kind,
-                SgNodeKind::Loop {
-                    fold: crate::shader_graph::SgFold::Add,
-                    ..
-                }
-            )
-        })
-        .expect("Loop{Add}");
+        .find(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. }))
+        .expect("Repeat Input");
     let _ = loop_node;
+    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Add)));
     // Индекс u32 — через Cast в регионе тела.
     assert!(g
         .nodes
@@ -1496,13 +1489,11 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 }
 "#;
     let (g, fns) = import_ok(src);
-    assert!(g.nodes.iter().any(|n| matches!(
-        n.kind,
-        SgNodeKind::Loop {
-            fold: crate::shader_graph::SgFold::Add,
-            ..
-        }
-    )));
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. })));
+    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Add)));
     // Тело — select(0.0, 1.0, cond): условный вклад в аккумулятор.
     assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Select)));
     let src2 = free_source(&g, &fns).unwrap();
@@ -1556,15 +1547,48 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     // нецикловых графов, см. straight_line/лестницу).
     let src3 = free_source(&g2, &[]).unwrap();
     let (g3, _) = wgsl_to_free_graph(&src3, "t").unwrap();
-    assert!(g3.nodes.iter().any(|n| matches!(
-        n.kind,
-        SgNodeKind::Loop {
-            fold: crate::shader_graph::SgFold::Add,
-            ..
-        }
-    )));
+    assert!(g3
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. })));
+    assert!(g3.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::Add)));
     crate::shader_graph::validate_wgsl(&free_source(&g3, &[]).unwrap()).unwrap();
     let _ = src2;
+}
+
+#[test]
+fn repeat_pair_exports_through_free_source() {
+    let src = r#"
+#import "common.wgsl"
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    var acc = 0.0;
+    for (var j = 0u; j < 4u; j += 1u) {
+        acc = frame.params.x + 1.0;
+    }
+    return vec4f(vec3f(acc), 1.0);
+}
+"#;
+    let (graph, functions) = import_ok(src);
+    let input = graph
+        .nodes
+        .iter()
+        .find(|node| matches!(node.kind, SgNodeKind::RepeatInput { .. }))
+        .expect("импорт дал Repeat Input");
+    let loop_id = input.id;
+    let zone = input.kind.repeat_zone().unwrap();
+    assert!(graph.nodes.iter().any(|node| {
+        matches!(node.kind, SgNodeKind::RepeatOutput { .. })
+            && node.kind.repeat_zone() == Some(zone)
+    }));
+    assert!(!graph
+        .nodes
+        .iter()
+        .any(|node| matches!(node.kind, SgNodeKind::RepeatCore { .. })));
+    let exported = free_source(&graph, &functions).expect("Repeat в free_source");
+    crate::shader_graph::validate_wgsl(&exported).expect("naga принимает Repeat в free_source");
+    assert!(exported.contains(&format!("for (var sg{loop_id}_i")));
 }
 
 #[test]
@@ -1897,12 +1921,12 @@ fn light_wgsl_full_import() {
     // Пользовательские fn → .gsf: у оболочки их нет (все — shading.wgsl).
     let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
     assert!(names.is_empty(), "{names:?}");
-    // Тело цикла — Loop{Add}: light_complexity (кластерный цикл точечных
+    // Тело цикла — Repeat Input: light_complexity (кластерный цикл точечных
     // переехал в shading.wgsl).
     assert_eq!(
         g.nodes
             .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+            .filter(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. }))
             .count(),
         1
     );
@@ -2264,7 +2288,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     assert_eq!(
         g.nodes
             .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+            .filter(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. }))
             .count(),
         1,
         "while-форма лоузерится в Loop"
@@ -2276,7 +2300,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     assert_eq!(
         g2.nodes
             .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+            .filter(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. }))
             .count(),
         1
     );
@@ -2312,7 +2336,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         .filter(|n| {
             matches!(
                 n.kind,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatInput {
                     accs: 2,
                     breakable: true,
                     ..
@@ -2336,7 +2360,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             .iter()
             .filter(|n| matches!(
                 n.kind,
-                SgNodeKind::Loop {
+                SgNodeKind::RepeatInput {
                     accs: 2,
                     breakable: true,
                     ..
@@ -2399,27 +2423,18 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 "#;
     let (g, fns) = import_ok(src);
     assert!(
-        g.nodes.iter().any(|n| matches!(
-            n.kind,
-            SgNodeKind::Loop {
-                fold: crate::shader_graph::SgFold::Set,
-                accs: 1,
-                ..
-            }
-        )),
+        g.nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::RepeatInput { accs: 1, .. })),
         "голое присваивание — Set: {g:?}"
     );
     let out = free_source(&g, &fns).unwrap();
     crate::shader_graph::validate_wgsl(&out).unwrap();
     let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
     assert!(
-        g2.nodes.iter().any(|n| matches!(
-            n.kind,
-            SgNodeKind::Loop {
-                fold: crate::shader_graph::SgFold::Set,
-                ..
-            }
-        )),
+        g2.nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. })),
         "реимпорт сохранил Set"
     );
 }

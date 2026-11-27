@@ -1271,7 +1271,7 @@ impl BlockParse {
         }
         self.nodes.push((
             id,
-            SgNodeKind::Loop {
+            SgNodeKind::RepeatCore {
                 fold,
                 accs: n,
                 breakable,

@@ -874,8 +874,14 @@ fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
                                 } else {
                                     dir.join("player.exe")
                                 };
-                                if let Err(e) =
-                                    std::process::Command::new(&exe).current_dir(dir).spawn()
+                                if let Err(e) = std::process::Command::new(&exe)
+                                    .current_dir(dir)
+                                    // Отсоединённый плеер живёт после выхода
+                                    // редактора: не наследуем его stdio-pipe.
+                                    .stdin(std::process::Stdio::null())
+                                    .stdout(std::process::Stdio::null())
+                                    .stderr(std::process::Stdio::null())
+                                    .spawn()
                                 {
                                     log::warn!("запуск {}: {e}", exe.display());
                                 }
