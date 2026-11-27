@@ -529,8 +529,9 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         let prefix = &tpl[..b];
         let suffix = &tpl[e + SG_END.len()..];
         // Инжекты кодогена (порядок как в generate_fragment: SHADOW,
-        // POINT_SHADOW, ENV, PLANAR, fn; fn-вставки матчер префикса не
-        // покрывает — тот же предел, что и у функций с тенями).
+        // POINT_SHADOW, APV, REFLECTION_PROBE, ENV, PLANAR, fn; fn-вставки
+        // матчер префикса не покрывает — тот же предел, что и у функций с
+        // тенями).
         // Planar-декларации зависят от класса: glass-группы держат слоты на
         // b7/b8 (Этап 9 доработки отражений), surface — на b4/b5. Все
         // подмножества в каноничном порядке × необязательная sg_params-шапка.
@@ -542,12 +543,14 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         let blocks = [
             SG_SHADOW_DECLS,
             shader_graph::SG_POINT_SHADOW_DECLS,
+            shader_graph::SG_APV_DECLS,
+            shader_graph::SG_REFLECTION_PROBE_DECLS,
             SG_ENV_DECLS,
             planar_decls,
         ];
         let decls = sg_params_decls(kind, 1);
-        let mut pres: Vec<String> = Vec::with_capacity(32);
-        for mask in 0u8..16 {
+        let mut pres: Vec<String> = Vec::with_capacity(128);
+        for mask in 0u8..64 {
             let mut combo = String::new();
             for (i, b) in blocks.iter().enumerate() {
                 if mask & (1 << i) != 0 {

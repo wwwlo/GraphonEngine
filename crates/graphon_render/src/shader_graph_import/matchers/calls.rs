@@ -816,6 +816,7 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
         ("reflect", SgNodeKind::Reflect),
         ("edge_fade", SgNodeKind::EdgeFade),
         ("point_light_falloff", SgNodeKind::PointLightFalloff),
+        ("sg_sample_irradiance", SgNodeKind::SampleIrradiance),
         ("world_pos", SgNodeKind::WorldFromDepth),
         ("view_pos", SgNodeKind::ViewFromDepth),
         ("sky_radiance", SgNodeKind::SkyRadiance),
@@ -910,6 +911,28 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
                 }));
             }
         }
+    }
+    // Reflection-проба: pcode берётся из Object.params6.w и не является
+    // пользовательским пином; остальные четыре аргумента — входы ноды.
+    if name == "sg_sample_reflection_probe"
+        && args.len() == 5
+        && matches!(&args[4], Rhs::Call(code, inner) if code == "sg_reflection_probe_code"
+            && inner.len() == 1 && raw_is(&inner[0], "object.params6.w"))
+    {
+        let world = im.bind_slot(&args[0], "in.world", false)?;
+        let normal = im.bind_slot(&args[1], "geom_n", false)?;
+        let view = im.bind_slot(
+            &args[2],
+            "normalize(frame.camera_pos.xyz - in.world)",
+            false,
+        )?;
+        let roughness = im.bind_slot(&args[3], "object.params.x", false)?;
+        return Ok(Some(Matched {
+            kind: SgNodeKind::SampleReflectionProbe,
+            in_ports: vec![world, normal, view, roughness],
+            out_port: 0,
+            out_ty: (false, 3),
+        }));
     }
     // Вызов функции (SG19): единственный выход — сразу let sg{id}_0.
     if let Some(base) = name.strip_prefix("sg_fn_") {

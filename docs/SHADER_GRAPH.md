@@ -188,6 +188,24 @@ comparison-сэмплер; логика зеркалит `point_shadow_factor`: 
 (to-light, как sun_dir): конус открывается против оси, pitch +90 светит
 вниз.
 
+**Ручной непрямой свет.** `sample-irradiance` («Sample Irradiance / Baked GI»;
+входы world, normal) возвращает сырой diffuse irradiance запечённых APV:
+SH L2, трилинейная выборка восьми проб, кроссфейд вольюмов и тот же масштаб
+`4π`, что `probes.wgsl`; albedo умножается отдельной нодой графа. Вне вольюмов
+результат чёрный. `sample-reflection-probe` (world, normal, view, roughness)
+возвращает сырой radiance cube-array проб с весами сферы/бокса, box projection,
+LOD по roughness и per-object Blend/Off/Simple (`object.params6.w`); BRDF,
+Fresnel и AO остаются в графе. Ресурсы — b26/b27 APV и b28/b29 reflection в
+`bgl_geometry_sg`, инжекты `SG_APV_DECLS`/`SG_REFLECTION_PROBE_DECLS`, общий
+`material_sampler`. Это не SSRTGI/SSR: экранные данные текущего кадра ещё не
+существуют в gbuffer-фазе. Realtime rolling-слот читается последним готовым
+кадром, baked/custom-слоты — текущими данными; захват использует capture-safe
+dummy cube. Для ручного indirect ставьте `custom_lighting = 2`, иначе движок
+может добавить свой GI повторно. Для полностью ручного specular дополнительно
+выключайте SSR: общий SSR сохраняется и в режиме 2. Внутри `.gsf` все входы
+этих нод передавайте через `FunctionInput`: дефолты `in.world`, `geom_n`,
+`frame` и `object.params` вычисляются только в теле surface-шаблона.
+
 **Repeat-зона (аналог Blender Repeat).** Пункт `Repeat Input` категории
 «Циклы» создаёт сразу две ноды с общим `zone`: `Repeat Input` принимает
 `Iterations` и `Initial_0…N`, отдаёт в тело `Index` и `State_0…N`;

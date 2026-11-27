@@ -362,6 +362,33 @@ impl FrameResources {
             dimension: Some(TextureViewDimension::CubeArray),
             ..Default::default()
         });
+        // Capture-safe SG-группа: в момент рисования грани нельзя биндить
+        // тот же cube-array как sampled. Нулевые params делают radiance 0,
+        // dummy cube исключает feedback даже при статическом сэмпле в WGSL.
+        let probe_zero_cube_tex = device.create_texture(&TextureDescriptor {
+            label: Some("probe zero cube array"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let probe_zero_cube_view = probe_zero_cube_tex.create_view(&TextureViewDescriptor {
+            label: Some("probe zero cube array view"),
+            dimension: Some(TextureViewDimension::CubeArray),
+            ..Default::default()
+        });
+        let probe_zero_params_buffer = uniform_buffer(
+            device,
+            "probe zero params",
+            crate::snapshot::MAX_REFLECTION_PROBES as u64 * 112,
+        );
         // Общая глубина захвата: грани рисуются по очереди (свой clear на
         // грань) — одного depth-таргета достаточно.
         let probe_depth_tex = device.create_texture(&TextureDescriptor {
@@ -569,6 +596,8 @@ impl FrameResources {
             &fog_heightmap_view,
             &probe_cube_view,
             &probe_params_buffer,
+            &probe_zero_cube_view,
+            &probe_zero_params_buffer,
         );
 
         // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
@@ -849,6 +878,7 @@ impl FrameResources {
             comparison_sampler,
             geometry_sg_group,
             planar_geometry_sg_group,
+            capture_geometry_sg_group,
             shadow_sg_geom_group,
             cull_group,
             rt,
@@ -1252,6 +1282,9 @@ impl FrameResources {
             ssr_acc_params,
             probe_cube_tex,
             probe_cube_view,
+            probe_zero_cube_tex,
+            probe_zero_cube_view,
+            probe_zero_params_buffer,
             probe_depth,
             probe_tmp_tex,
             probe_tmp_view,
@@ -1279,6 +1312,7 @@ impl FrameResources {
             geometry_group,
             geometry_sg_group,
             planar_geometry_sg_group,
+            capture_geometry_sg_group,
             glass_sg_group,
             graph_params_buffer,
             cull_group,

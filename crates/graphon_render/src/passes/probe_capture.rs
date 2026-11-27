@@ -125,13 +125,12 @@ pub fn run(ctx: &mut FrameContext) {
                 }
                 let live_sg = !default_section && pipes.is_some();
                 if live_sg {
-                    // «Зеркально-безопасная» geometry_sg (PlanarParams
-                    // нулевые): нода «Планарное отражение» в шейдере,
-                    // рисующем В грань пробы, даёт 0 — проекция planar-VP
-                    // от главной камеры грани пробы не принадлежит.
+                    // Capture-safe geometry_sg: planar отключён, а ручная
+                    // reflection-нода читает dummy cube + нулевые params —
+                    // иначе sampled cube-array конфликтует с записываемой гранью.
                     pass.set_bind_group(
                         2,
-                        &ctx.resources.planar_geometry_sg_group,
+                        &ctx.resources.capture_geometry_sg_group,
                         &[gd.byte_offset, gd.params_offset],
                     );
                 } else {

@@ -23,7 +23,13 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
     }) && (matches!(panel_kind, SgKind::Surface | SgKind::Glass) || !k.vertex_only())
         && (panel_kind == SgKind::Free || !k.free_only())
         && (panel_kind == SgKind::Sky || !k.sky_only())
-        && (panel_kind == SgKind::Surface || !k.surface_only())
+        && (panel_kind == SgKind::Surface
+            || (panel_kind == SgKind::Function
+                && matches!(
+                    k,
+                    SgNodeKind::SampleIrradiance | SgNodeKind::SampleReflectionProbe
+                ))
+            || !k.surface_only())
         && (panel_kind == SgKind::Glass || !k.glass_only())
         && !(panel_kind == SgKind::Glass
             && matches!(k, SgNodeKind::VertexTangent | SgNodeKind::VertexColor))
@@ -398,12 +404,34 @@ mod tests {
             .expect("категория «Выход»");
         assert!(outs.iter().any(|k| matches!(k, SgNodeKind::SurfaceOutput)));
         assert!(outs.iter().any(|k| matches!(k, SgNodeKind::VertexOutput)));
+        let surface: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();
+        assert!(surface
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::SampleIrradiance)));
+        assert!(surface
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::SampleReflectionProbe)));
+        for kind in [SgKind::Glass, SgKind::Post, SgKind::Compute] {
+            let cats = spawnable_categories(kind, &[], &[], &[], &[]);
+            let all: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();
+            assert!(!all.iter().any(|k| matches!(
+                k,
+                SgNodeKind::SampleIrradiance | SgNodeKind::SampleReflectionProbe
+            )));
+        }
         // Функция: вход/выход есть, «Вызов функции» — нет.
         let cats = spawnable_categories(SgKind::Function, &[], &[], &[], &[]);
         let (_, fns) = cats
             .iter()
             .find(|(c, _)| c == "Функции .gsf")
             .expect("категория функций");
+        let function_nodes: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();
+        assert!(function_nodes
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::SampleIrradiance)));
+        assert!(function_nodes
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::SampleReflectionProbe)));
         assert!(fns
             .iter()
             .any(|k| matches!(k, SgNodeKind::FunctionInput { .. })));

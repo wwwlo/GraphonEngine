@@ -24,6 +24,41 @@ const FOV_DEG: f32 = 50.0;
 const NEAR: f32 = 0.1;
 const FAR: f32 = 80.0;
 
+/// Opt-in проверка Sample Irradiance: albedo × APV идёт в emissive, весь
+/// engine-side свет/GI гасится через custom_lighting=2.
+fn install_irradiance_graph(world: &mut World) -> bool {
+    if std::env::var("GRAPHON_SG_PROBE_NODES").as_deref() != Ok("1") {
+        return false;
+    }
+    use graphon_render::shader_graph::{SgEdge, SgNode, SgNodeKind, ShaderGraph};
+    let edge = |from_node, from_port, to_node, to_port| SgEdge {
+        from_node,
+        from_port,
+        to_node,
+        to_port,
+    };
+    let mut graph = ShaderGraph::new_surface("smoke sample irradiance");
+    graph.nodes = vec![
+        SgNode::new(1, [520.0, 160.0], SgNodeKind::SurfaceOutput),
+        SgNode::new(2, [20.0, 40.0], SgNodeKind::ObjectAlbedo),
+        SgNode::new(3, [20.0, 220.0], SgNodeKind::SampleIrradiance),
+        SgNode::new(4, [280.0, 160.0], SgNodeKind::Multiply),
+    ];
+    graph.edges = vec![edge(2, 0, 4, 0), edge(3, 0, 4, 1), edge(4, 0, 1, 3)];
+    graph.nodes[0]
+        .defaults
+        .insert("custom_lighting".into(), "2.0".into());
+    let uid = 0x7fff_0000_0000_0011;
+    world.shader_graphs.insert(uid, graph);
+    for object in &mut world.instances {
+        object.instance.material.shader = uid;
+        for surface in object.instance.surface_mats.values_mut() {
+            surface.material.shader = uid;
+        }
+    }
+    true
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -256,6 +291,7 @@ fn main() {
         view_formats: &[],
     });
     let target_view = target.create_view(&Default::default());
+    let graph_mode = install_irradiance_graph(&mut world);
 
     // ── Шаг 4: 3D-кадры (первый греет/сбрасывает накопители, второй —
     // рабочий; накопление SSRTGI-конвейера в probe-режиме статично). ──
@@ -282,6 +318,41 @@ fn main() {
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
+
+    if graph_mode {
+        let on = read_rgba(&device, &queue, &target);
+        save_png("probe_graph_irradiance_on", &on);
+        world.probe_volumes.clear();
+        for _ in 0..2 {
+            world.update(1.0 / 60.0);
+            let commands = renderer.render(
+                &device,
+                &queue,
+                &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR),
+                &target_view,
+                (WIDTH, HEIGHT),
+                false,
+            );
+            queue.submit([commands]);
+        }
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let off = read_rgba(&device, &queue, &target);
+        save_png("probe_graph_irradiance_off", &off);
+        let sum: u64 = on
+            .chunks_exact(4)
+            .zip(off.chunks_exact(4))
+            .map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i]) as u64).sum::<u64>())
+            .sum();
+        let diff = sum as f64 / (WIDTH * HEIGHT * 3) as f64;
+        assert!(
+            diff > 0.5,
+            "Sample Irradiance не меняет финальный кадр: {diff}"
+        );
+        log::info!("Sample Irradiance OK: mean |RGBA on-off| = {diff:.3}");
+        return;
+    }
 
     // ── Шаг 5: egui-пас — оверлей проб + секция «Объём проб» узла «Мир». ──
     let mut egui_renderer =

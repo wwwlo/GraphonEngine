@@ -756,6 +756,30 @@ fn generate_fragment(
                         .any(|n| matches!(n.kind, SgNodeKind::PointShadowAtten))
                 })
             }));
+    let has_apv = !shadow
+        && (graph
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::SampleIrradiance))
+            || plan.order.iter().any(|(_, uid, path)| {
+                fns.resolve_fn(*uid, path).is_some_and(|fg| {
+                    fg.nodes
+                        .iter()
+                        .any(|n| matches!(n.kind, SgNodeKind::SampleIrradiance))
+                })
+            }));
+    let has_reflection_probe = !shadow
+        && (graph
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::SampleReflectionProbe))
+            || plan.order.iter().any(|(_, uid, path)| {
+                fns.resolve_fn(*uid, path).is_some_and(|fg| {
+                    fg.nodes
+                        .iter()
+                        .any(|n| matches!(n.kind, SgNodeKind::SampleReflectionProbe))
+                })
+            }));
     let has_env = graph.nodes.iter().any(|n| {
         matches!(
             n.kind,
@@ -802,6 +826,8 @@ fn generate_fragment(
         .collect();
     if has_shadow
         || has_point_shadow
+        || has_apv
+        || has_reflection_probe
         || has_env
         || has_planar
         || !fn_defs.is_empty()
@@ -826,6 +852,12 @@ fn generate_fragment(
         }
         if has_point_shadow {
             insert.push_str(&rebind(SG_POINT_SHADOW_DECLS));
+        }
+        if has_apv {
+            insert.push_str(&rebind(SG_APV_DECLS));
+        }
+        if has_reflection_probe {
+            insert.push_str(&rebind(SG_REFLECTION_PROBE_DECLS));
         }
         if has_env {
             insert.push_str(&rebind(SG_ENV_DECLS));
@@ -2558,6 +2590,12 @@ impl<'g> Codegen<'g> {
                 // SG26f: массив sg_env_tex биндит geometry-sg группа; у
                 // стекла слота нет (добавить в bgl_glass_sg по потребности).
                 Some("окружение (equirect) доступно только surface-графам".to_string())
+            } else if matches!(
+                kind,
+                SgNodeKind::SampleIrradiance | SgNodeKind::SampleReflectionProbe
+            ) && class != SgKind::Surface
+            {
+                Some("APV и reflection-пробы доступны только surface-графам".to_string())
             } else if matches!(
                 kind,
                 SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }

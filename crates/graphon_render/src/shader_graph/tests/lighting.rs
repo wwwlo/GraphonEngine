@@ -405,6 +405,177 @@ fn forward_point_shadow_group2_validates() {
     validate_wgsl(&fill).unwrap();
 }
 
+/// APV и reflection-пробы: per-graph инжект, полный surface/forward WGSL
+/// валиден, shadow-вариант не тащит ресурсы эмиссионной ветки.
+#[test]
+fn irradiance_and_reflection_probe_nodes_validate() {
+    let mut g = ShaderGraph::new_surface("пробы в графе");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SampleIrradiance),
+        n(2, 0.0, 0.0, SgNodeKind::SampleReflectionProbe),
+        n(3, 0.0, 0.0, SgNodeKind::Add),
+        n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+    ];
+    g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 3), e(5, 0, 4, 5)];
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert_eq!(
+        crate::shader_code::validate_shader_code(&src),
+        Ok(SgKind::Surface)
+    );
+    assert!(src.contains("@group(1) @binding(26) var<uniform> sg_apv_table"));
+    assert!(src.contains("@group(1) @binding(27) var<storage, read> sg_apv_sh"));
+    assert!(src.contains("@group(1) @binding(28) var sg_reflection_cubes"));
+    assert!(src.contains("@group(1) @binding(29) var<uniform> sg_reflection_params"));
+    assert!(src.contains("sg_sample_irradiance(in.world, geom_n)"));
+    assert!(src.contains(
+        "sg_sample_reflection_probe(in.world, geom_n, normalize(frame.camera_pos.xyz - in.world), object.params.x"
+    ));
+
+    let forward = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&forward).unwrap();
+    assert!(forward.contains("@group(2) @binding(26) var<uniform> sg_apv_table"));
+    assert!(forward.contains("@group(2) @binding(28) var sg_reflection_cubes"));
+
+    let shadow = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&shadow).unwrap();
+    assert!(!shadow.contains("sg_apv_"));
+    assert!(!shadow.contains("sg_reflection_"));
+
+    let empty = fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();
+    assert!(!empty.contains("sg_apv_"));
+    assert!(!empty.contains("sg_reflection_"));
+}
+
+/// Нода в .gsf компилируется в контексте surface-потребителя: декларации
+/// APV инжектятся один раз вместе с телом функции.
+#[test]
+fn irradiance_node_inside_gsf_uses_surface_host() {
+    let output = SgFnPin {
+        name: "irradiance".into(),
+        ty: "vec3f".into(),
+        default: String::new(),
+    };
+    let mut function = ShaderGraph::new_function("apv_fn");
+    function.nodes = vec![
+        n(
+            10,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionInput {
+                name: "world".into(),
+                ty: "vec3f".into(),
+                default: "vec3f(0.0)".into(),
+            },
+        ),
+        n(
+            11,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionInput {
+                name: "normal".into(),
+                ty: "vec3f".into(),
+                default: "vec3f(0.0, 1.0, 0.0)".into(),
+            },
+        ),
+        n(1, 0.0, 0.0, SgNodeKind::SampleIrradiance),
+        n(
+            2,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionOutput {
+                outputs: vec![output.clone()],
+            },
+        ),
+    ];
+    function.edges = vec![e(10, 0, 1, 0), e(11, 0, 1, 1), e(1, 0, 2, 0)];
+    let fns = super::functions::fn_map(vec![("shader_graphs/functions/apv_fn.gsf", 88, function)]);
+
+    let mut g = ShaderGraph::new_surface("вызов APV-функции");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(
+            2,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionCall {
+                name: "apv_fn".into(),
+                uid: 88,
+                path: "shader_graphs/functions/apv_fn.gsf".into(),
+                args: vec![
+                    SgFnPin {
+                        name: "world".into(),
+                        ty: "vec3f".into(),
+                        default: "vec3f(0.0)".into(),
+                    },
+                    SgFnPin {
+                        name: "normal".into(),
+                        ty: "vec3f".into(),
+                        default: "vec3f(0.0, 1.0, 0.0)".into(),
+                    },
+                ],
+                rets: vec![output],
+            },
+        ),
+        n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+        n(4, 0.0, 0.0, SgNodeKind::WorldPos),
+        n(5, 0.0, 0.0, SgNodeKind::Normal),
+    ];
+    g.edges = vec![e(4, 0, 2, 0), e(5, 0, 2, 1), e(2, 0, 1, 3), e(3, 0, 1, 5)];
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fns,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("fn sg_fn_apv_fn"));
+    assert!(src.contains("@group(1) @binding(26) var<uniform> sg_apv_table"));
+    assert!(src.contains("sg_sample_irradiance("));
+}
+
+/// Обе ноды относятся только к surface: палитра использует тот же флаг,
+/// кодоген glass отклоняет их до эмиссии отсутствующих биндингов.
+#[test]
+fn indirect_probe_nodes_are_surface_only() {
+    for kind in [
+        SgNodeKind::SampleIrradiance,
+        SgNodeKind::SampleReflectionProbe,
+    ] {
+        assert!(kind.surface_only());
+        assert!(kind.fragment_only());
+        let mut g = ShaderGraph::new_surface("классовый гейт");
+        g.kind = SgKind::Glass;
+        g.nodes = vec![
+            n(1, 0.0, 0.0, kind),
+            n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ];
+        g.edges = vec![e(1, 0, 2, 0)];
+        let err = fragment_source(GLASS_WGSL, Some(&g))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("только surface-графам"), "{err}");
+    }
+}
+
 /// Per-графный срез альфы в тенях: shadow_fragment_source редуцирует блок
 /// обратным DFS до порта «Альфа» — эмиссионная ветка не эмитится, TBN-
 /// эпилог поверхности и инжект теневого атласа отсутствуют, флаг

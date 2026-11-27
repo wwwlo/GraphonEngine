@@ -413,6 +413,8 @@ impl SgNodeKind {
             SgNodeKind::ShadowAtten => "Тень (атлас)",
             SgNodeKind::SpotAtten => "Спот-затухание",
             SgNodeKind::PointShadowAtten => "Тень точечного (атлас)",
+            SgNodeKind::SampleIrradiance => "Sample Irradiance / Baked GI",
+            SgNodeKind::SampleReflectionProbe => "Sample Reflection Probe",
             SgNodeKind::WorldFromDepth => "Мир из глубины",
             SgNodeKind::ViewFromDepth => "View из глубины",
             SgNodeKind::ProjectToUv => "Точка → UV",
@@ -743,6 +745,12 @@ impl SgNodeKind {
             }
             SgNodeKind::PointShadowAtten => {
                 "Затенение точечного огня из атласа граней (38d): 0 — в тени, 1 — на свету; у огня без тени всегда 1."
+            }
+            SgNodeKind::SampleIrradiance => {
+                "Сырой diffuse irradiance запечённых APV-вольюмов (SH L2). Умножьте на albedo в графе; вне вольюмов — чёрный. Для ручного GI используйте custom_lighting = 2."
+            }
+            SgNodeKind::SampleReflectionProbe => {
+                "Сырой radiance reflection-проб объекта с учётом Blend/Off/Simple, box projection и roughness. BRDF/Fresnel применяйте в графе; для полностью ручного specular отключите SSR."
             }
             // ── Циклы ──
             SgNodeKind::RepeatInput { .. } => {
@@ -2071,6 +2079,40 @@ impl SgNodeKind {
                     default: "in.normal",
                 },
             ],
+            SgNodeKind::SampleIrradiance => &[
+                SgPort {
+                    name: "world",
+                    ty: SgType::Vec3,
+                    default: "in.world",
+                },
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "geom_n",
+                },
+            ],
+            SgNodeKind::SampleReflectionProbe => &[
+                SgPort {
+                    name: "world",
+                    ty: SgType::Vec3,
+                    default: "in.world",
+                },
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "geom_n",
+                },
+                SgPort {
+                    name: "view",
+                    ty: SgType::Vec3,
+                    default: "normalize(frame.camera_pos.xyz - in.world)",
+                },
+                SgPort {
+                    name: "roughness",
+                    ty: SgType::Scalar,
+                    default: "object.params.x",
+                },
+            ],
             SgNodeKind::WorldFromDepth | SgNodeKind::ViewFromDepth => &[
                 SgPort {
                     name: "uv",
@@ -2551,6 +2593,8 @@ impl SgNodeKind {
             | SgNodeKind::AmbientSky
             | SgNodeKind::AmbientGround
             | SgNodeKind::CameraPos
+            | SgNodeKind::SampleIrradiance
+            | SgNodeKind::SampleReflectionProbe
             | SgNodeKind::SkyDir => &[SgType::Vec3],
             SgNodeKind::NumPointLights
             | SgNodeKind::ShadowAtten
@@ -2684,6 +2728,8 @@ impl SgNodeKind {
                 | SgNodeKind::ShadowAtten
                 | SgNodeKind::SpotAtten
                 | SgNodeKind::PointShadowAtten
+                | SgNodeKind::SampleIrradiance
+                | SgNodeKind::SampleReflectionProbe
                 | SgNodeKind::TangentNormalToWorld
                 | SgNodeKind::Dpdx
                 | SgNodeKind::Dpdy
@@ -2761,7 +2807,10 @@ impl SgNodeKind {
     pub fn surface_only(&self) -> bool {
         matches!(
             self,
-            SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }
+            SgNodeKind::VaryingOut { .. }
+                | SgNodeKind::VaryingIn { .. }
+                | SgNodeKind::SampleIrradiance
+                | SgNodeKind::SampleReflectionProbe
         )
     }
 
@@ -3641,6 +3690,13 @@ impl SgNodeKind {
                     ins[1], ins[2]
                 )
             }
+            SgNodeKind::SampleIrradiance => {
+                format!("sg_sample_irradiance({}, {})", ins[0], ins[1])
+            }
+            SgNodeKind::SampleReflectionProbe => format!(
+                "sg_sample_reflection_probe({}, {}, {}, {}, sg_reflection_probe_code(object.params6.w))",
+                ins[0], ins[1], ins[2], ins[3]
+            ),
             SgNodeKind::PointLightByIndex => {
                 let idx = format!("u32(max({}, 0.0))", ins[0]);
                 match out {
@@ -4009,6 +4065,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ShadowAtten,
             || SgNodeKind::SpotAtten,
             || SgNodeKind::PointShadowAtten,
+            || SgNodeKind::SampleIrradiance,
+            || SgNodeKind::SampleReflectionProbe,
         ],
     ),
     // Единственная пользовательская форма цикла — Repeat-зона из двух нод.

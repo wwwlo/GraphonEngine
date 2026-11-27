@@ -2062,6 +2062,14 @@ pub enum SgNodeKind {
     /// фрагментной стадии 16/16, comparison-сэмплер не влезает). Входы:
     /// index, world, n. Атлас — bgl_geometry_sg b24 (SG_POINT_SHADOW_DECLS).
     PointShadowAtten,
+    /// Запечённый diffuse GI из APV: SH L2, трилинейная выборка и кроссфейд
+    /// вольюмов. Возвращает сырой irradiance (без умножения на albedo).
+    /// Вне вольюмов — чёрный. Только surface-фрагмент.
+    SampleIrradiance,
+    /// Radiance reflection-проб объекта: Blend/Off/Simple, сфера/бокс,
+    /// box projection и LOD по roughness. BRDF/Fresnel применяет граф.
+    /// Вне проб или при Off — чёрный. Только surface-фрагмент.
+    SampleReflectionProbe,
 
     // ── Хелперы движка (SG13e): вызовы готовых функций common.wgsl ──
     /// Мировая позиция пикселя по экранному uv и глубине — world_pos()

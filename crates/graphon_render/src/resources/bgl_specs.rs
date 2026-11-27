@@ -444,6 +444,50 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Ручной indirect в surface-графе: APV (b26/b27) и reflection-пробы
+        // (b28/b29). Сэмплер новый не добавляется — общий material_sampler.
+        BindGroupLayoutEntry {
+            binding: 26,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(crate::probe::PROBE_TABLE_BYTES as u64),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 27,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 28,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::CubeArray,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 29,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(
+                    crate::snapshot::MAX_REFLECTION_PROBES as u64 * 112,
+                ),
+            },
+            count: None,
+        },
         // Атлас теней точечных (38d): декларируют только SG-варианты с
         // нодой point-shadow-atten (инжект SG_POINT_SHADOW_DECLS). Сэмплер
         // НЕ добавляем — бюджет сэмплеров фрагментной стадии 16/16
@@ -855,7 +899,7 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
 pub(super) fn bgl_shadow_sg_geom_entries() -> Vec<BindGroupLayoutEntry> {
     bgl_geometry_sg_entries()
         .into_iter()
-        .filter(|e| !matches!(e.binding, 4 | 5 | 6 | 7 | 24 | 25))
+        .filter(|e| !matches!(e.binding, 4 | 5 | 6 | 7 | 24 | 25 | 26 | 27 | 28 | 29))
         .collect()
 }
 /// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
@@ -2461,7 +2505,7 @@ mod tests {
         ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",
-            13 + crate::shader_graph::SG_PRESETS.len(),
+            17 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 7),

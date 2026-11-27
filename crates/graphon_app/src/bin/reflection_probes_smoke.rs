@@ -86,6 +86,39 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
+/// Opt-in проверка Sample Reflection Probe: весь непрямой specular идёт из
+/// графа, engine-side gi_apply гасится через custom_lighting=2.
+fn install_reflection_graph(world: &mut World) -> bool {
+    if std::env::var("GRAPHON_SG_PROBE_NODES").as_deref() != Ok("1") {
+        return false;
+    }
+    use graphon_render::shader_graph::{SgEdge, SgNode, SgNodeKind, ShaderGraph};
+    let mut graph = ShaderGraph::new_surface("smoke sample reflection probe");
+    graph.nodes = vec![
+        SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput),
+        SgNode::new(2, [40.0, 160.0], SgNodeKind::SampleReflectionProbe),
+    ];
+    graph.edges = vec![SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 1,
+        to_port: 3,
+    }];
+    graph.nodes[0]
+        .defaults
+        .insert("custom_lighting".into(), "2.0".into());
+    let uid = 0x7fff_0000_0000_0012;
+    world.shader_graphs.insert(uid, graph);
+    for object in &mut world.instances {
+        object.instance.material.shader = uid;
+        for surface in object.instance.surface_mats.values_mut() {
+            surface.material.shader = uid;
+        }
+    }
+    world.ssr_enabled = false;
+    true
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mode = std::env::var("GRAPHON_RP_MODE").unwrap_or_else(|_| "off".into());
@@ -140,6 +173,7 @@ fn main() {
     world.set_free_camera(glam::Vec3::from(EYE), glam::Vec3::from(LOOK));
     world.ssr_enabled = true;
     world.env_spec_enabled = true;
+    let graph_mode = install_reflection_graph(&mut world);
     // Пробы — ноды иерархии (план «отражения объектами сцены»): сцена
     // могла принести свои (и мигрированные легаси) — смок управляет
     // списком сам.
@@ -322,15 +356,20 @@ fn main() {
 
     let dir = std::path::Path::new("artifacts");
     let _ = std::fs::create_dir_all(dir);
-    write_png(&dir.join(format!("refl_probe_{mode}.png")), &frame);
+    let stem = if graph_mode {
+        "refl_probe_graph"
+    } else {
+        "refl_probe"
+    };
+    write_png(&dir.join(format!("{stem}_{mode}.png")), &frame);
+    let off_name = format!("{stem}_off.raw");
     if mode == "off" {
-        std::fs::write(dir.join("refl_probe_off.raw"), &frame).expect("raw off");
+        std::fs::write(dir.join(&off_name), &frame).expect("raw off");
     }
 
     let hash = md5_hex(&frame);
     if mode == "on" || mode == "bake" {
-        let off =
-            std::fs::read(dir.join("refl_probe_off.raw")).expect("off.raw (сначала прогон off)");
+        let off = std::fs::read(dir.join(&off_name)).expect("off.raw (сначала прогон off)");
         let diff = floor_luma_diff(&off, &frame);
         println!("RESULT {mode} md5={hash} floor_diff={diff:.3}");
         if mode == "bake" {

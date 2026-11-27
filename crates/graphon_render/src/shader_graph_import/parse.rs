@@ -544,6 +544,10 @@ impl BlockParse {
                             | "textureLoad"
                             | "textureSample"
                             | "textureSampleLevel"
+                            // Дефолтный view = normalize(camera-world) —
+                            // часть точной формы reflection-ноды, не отдельная
+                            // ViewDirection-нода при round-trip.
+                            | "sg_sample_reflection_probe"
                     );
                 for a in args.iter_mut() {
                     self.extract_calls_inner(a, false, inner_wrapper)?;

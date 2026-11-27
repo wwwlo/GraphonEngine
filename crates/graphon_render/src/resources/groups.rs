@@ -36,6 +36,8 @@ impl FrameResources {
         // параметры проб для gi_apply/ssr_fallback-групп.
         probe_cubes: &TextureView,
         probe_params: &Buffer,
+        probe_zero_cubes: &TextureView,
+        probe_zero_params: &Buffer,
     ) -> FrameGroups {
         let FrameLayouts {
             bgl_geometry_sg,
@@ -185,6 +187,10 @@ impl FrameResources {
             planar_reflect,
             &sg_preset_samplers,
             &point_shadow_atlas_view,
+            &probe_meta_buffer,
+            &probe_sh_buffer,
+            probe_cubes,
+            probe_params,
         );
         // Зеркально-безопасная копия geometry_sg (доработка отражений,
         // Этап 8): тот же лейаут, но PlanarParams обнулены (enabled=0), а
@@ -209,6 +215,34 @@ impl FrameResources {
             planar_white,
             &sg_preset_samplers,
             &point_shadow_atlas_view,
+            &probe_meta_buffer,
+            &probe_sh_buffer,
+            probe_cubes,
+            probe_params,
+        );
+        // Capture-safe копия: помимо planar-заглушек, reflection-нода внутри
+        // захвата видит нулевые params и dummy cube вместо записываемого кэша.
+        let capture_geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &bgl_geometry_sg,
+            &instances_buffer,
+            &cull_buffer,
+            &skin_palette_buffer,
+            &prev_skin_palette_buffer,
+            &graph_params_buffer,
+            &shadow_atlas_view,
+            &linear_sampler,
+            &sg_surface_params_buffer,
+            &sg_material_params_buffer,
+            sg_env,
+            planar_zero_params,
+            planar_white,
+            &sg_preset_samplers,
+            &point_shadow_atlas_view,
+            &probe_meta_buffer,
+            &probe_sh_buffer,
+            probe_zero_cubes,
+            probe_zero_params,
         );
         // Группа 1 теневых SG-пайплайнов: geometry_sg БЕЗ теневого атласа
         // (таргет пасса — биндинг дал бы feedback-ошибку валидации).
@@ -443,6 +477,7 @@ impl FrameResources {
             comparison_sampler,
             geometry_sg_group,
             planar_geometry_sg_group,
+            capture_geometry_sg_group,
             shadow_sg_geom_group,
             cull_group,
             rt,
@@ -2363,6 +2398,11 @@ impl FrameResources {
         preset_samplers: &[Sampler],
         // Атлас теней точечных (38d): нода point-shadow-atten (b24).
         point_shadow_atlas_view: &TextureView,
+        // Ручной indirect: APV и reflection-пробы (b26..b29).
+        apv_meta: &Buffer,
+        apv_sh: &Buffer,
+        reflection_cubes: &TextureView,
+        reflection_params: &Buffer,
     ) -> BindGroup {
         // Пресеты сэмплеров (SamplerState): 1:1 к shader_graph::SG_PRESETS,
         // биндинги g1b(SG_PRESET_BINDING_BASE + i) — как в bgl_specs.
@@ -2434,6 +2474,22 @@ impl FrameResources {
             BindGroupEntry {
                 binding: 24,
                 resource: BindingResource::TextureView(point_shadow_atlas_view),
+            },
+            BindGroupEntry {
+                binding: 26,
+                resource: apv_meta.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 27,
+                resource: apv_sh.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 28,
+                resource: BindingResource::TextureView(reflection_cubes),
+            },
+            BindGroupEntry {
+                binding: 29,
+                resource: reflection_params.as_entire_binding(),
             },
         ];
         for (i, s) in preset_samplers.iter().enumerate() {

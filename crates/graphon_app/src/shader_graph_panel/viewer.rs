@@ -274,6 +274,8 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::ShadowAtten
         | SgNodeKind::SpotAtten
         | SgNodeKind::PointShadowAtten
+        | SgNodeKind::SampleIrradiance
+        | SgNodeKind::SampleReflectionProbe
         | SgNodeKind::WorldFromDepth
         | SgNodeKind::ViewFromDepth
         | SgNodeKind::ProjectToUv

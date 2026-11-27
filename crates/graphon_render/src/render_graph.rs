@@ -719,6 +719,17 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "planar_reflection", "planar_reflect");
     r(&mut topo, "gbuffer", "planar_reflect", EdgeKind::SameFrame);
+    // Sample Reflection Probe в surface-графе: rolling capture идёт после
+    // gbuffer, поэтому opaque читает последний готовый cube-cache. Baked/
+    // custom слоты залиты prepare'ем и уже актуальны. Захват использует
+    // capture-safe dummy cube, поэтому обратной SameFrame-зависимости нет.
+    r(&mut topo, "gbuffer", "probe_cubes", EdgeKind::PrevFrame);
+    r(
+        &mut topo,
+        "planar_reflection",
+        "probe_cubes",
+        EdgeKind::PrevFrame,
+    );
     // Тени солнца в зеркале (Э4): мини-CSM зеркальной камеры. Списки
     // инстансов — свои CPU (prepare, write_buffer), буферы куллера не
     // читает — входная зависимость только общая геометрия кадра; пишет
@@ -997,6 +1008,7 @@ fn build_topology() -> Topology {
     r(&mut topo, "forward_lit", "depth", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "shadow_vis", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
+    r(&mut topo, "forward_lit", "probe_cubes", EdgeKind::SameFrame);
     w(&mut topo, "forward_lit", "gi_applied");
 
     // --- Стекло -------------------------------------------------------------

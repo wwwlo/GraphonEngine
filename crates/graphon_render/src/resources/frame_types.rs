@@ -865,6 +865,11 @@ pub struct FrameResources {
     pub(crate) probe_cube_tex: Texture,
     /// Вся цепочка целиком, dimension CubeArray — сэмплинг из gi_apply.
     pub(crate) probe_cube_view: TextureView,
+    /// Dummy-ресурсы capture-safe SG-группы: никакой feedback с записываемой
+    /// гранью, radiance reflection-ноды внутри захвата равен нулю.
+    pub(crate) probe_zero_cube_tex: Texture,
+    pub(crate) probe_zero_cube_view: TextureView,
+    pub(crate) probe_zero_params_buffer: Buffer,
     /// Общая глубина захвата (128²): грани рисуются по очереди, каждая
     /// со своим clear — одного depth-таргета достаточно.
     pub(crate) probe_depth: TextureView,
@@ -960,6 +965,9 @@ pub struct FrameResources {
     /// рекурсивного сэмпла таргета пасса). Биндится пассом planar reflection
     /// для SG-draw'ов; пересобирается вместе с geometry_sg_group.
     pub(crate) planar_geometry_sg_group: BindGroup,
+    /// Capture-safe копия для probe_capture: b28/b29 — dummy cube и нулевые
+    /// params, чтобы исключить sampled/attachment feedback.
+    pub(crate) capture_geometry_sg_group: BindGroup,
     /// Стекло SG-вариантов (SG8): страница параметров вторым offset'ом.
     pub(crate) glass_sg_group: BindGroup,
     pub(crate) cull_group: BindGroup,
@@ -1360,6 +1368,9 @@ pub(crate) struct FrameGroups {
     /// отражений): нулевые PlanarParams + белая 1×1 в b4/b5 — биндится
     /// пассом planar reflection для SG-draw'ов (нет feedback-рекурсии).
     pub(crate) planar_geometry_sg_group: BindGroup,
+    /// Capture-safe копия: reflection-ноды внутри probe_capture читают dummy
+    /// cube и нулевые params вместо cube-array, который пишет пасс.
+    pub(crate) capture_geometry_sg_group: BindGroup,
     /// Группа 1 теневых SG-пайплайнов (geometry_sg без теневого атласа) —
     /// строится в build_groups, т.к. биндит sg_env (как geometry_sg_group).
     pub(crate) shadow_sg_geom_group: BindGroup,

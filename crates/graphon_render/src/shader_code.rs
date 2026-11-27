@@ -165,6 +165,7 @@ enum Slot {
     Sampler,
     Tex2d,
     Tex2dArray,
+    TexCubeArray,
     TexDepth,
     /// `texture_storage_2d<rgba8unorm, write>` (chain_out compute-класса).
     StorageTexWrite,
@@ -178,6 +179,7 @@ impl Slot {
             Slot::Sampler => "sampler",
             Slot::Tex2d => "texture_2d<f32>",
             Slot::Tex2dArray => "texture_2d_array<f32>",
+            Slot::TexCubeArray => "texture_cube_array<f32>",
             Slot::TexDepth => "texture_depth_2d",
             Slot::StorageTexWrite => "texture_storage_2d<rgba8unorm, write>",
         }
@@ -256,6 +258,19 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 24, Slot::TexDepth),
             // Палитра прошлого кадра — скелетный velocity в vs_mesh_skinned.
             (1, 25, Slot::StorageRead),
+            // Ручной indirect: APV table/SH и reflection cube-array/params.
+            (
+                1,
+                26,
+                Slot::Uniform(Some(crate::probe::PROBE_TABLE_BYTES as u64)),
+            ),
+            (1, 27, Slot::StorageRead),
+            (1, 28, Slot::TexCubeArray),
+            (
+                1,
+                29,
+                Slot::Uniform(Some(crate::snapshot::MAX_REFLECTION_PROBES as u64 * 112)),
+            ),
             // Mesh blend (depth fade): копия prepass-глубины — группа 2
             // (bgl_fade) у surface gbuffer-пайплайнов; шаблон mesh.wgsl
             // объявляет её всегда (fs_gbuffer сэмплирует).
@@ -387,6 +402,13 @@ fn classify_global(module: &naga::Module, gv: &naga::GlobalVariable) -> Option<S
                 } else {
                     Slot::Tex2d
                 }),
+                (
+                    naga::ImageDimension::Cube,
+                    naga::ImageClass::Sampled {
+                        kind: naga::ScalarKind::Float,
+                        multi: false,
+                    },
+                ) if *arrayed => Some(Slot::TexCubeArray),
                 (naga::ImageDimension::D2, naga::ImageClass::Depth { multi: false }) => {
                     Some(Slot::TexDepth)
                 }

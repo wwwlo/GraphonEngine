@@ -536,6 +536,41 @@ fn round_trip_point_shadow_atten() {
     assert_eq!(sorted_norm(&src), sorted_norm(&back));
 }
 
+/// APV и reflection-пробы: оба инжект-блока срезаются префиксом, вызовы
+/// восстанавливаются своими нодами, регенерация совпадает с исходником.
+#[test]
+fn round_trip_irradiance_and_reflection_probe() {
+    let mut g = ShaderGraph::new_surface("пробы в графе");
+    g.nodes = vec![
+        n(0, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(1, 0.0, 0.0, SgNodeKind::SampleIrradiance),
+        n(2, 0.0, 0.0, SgNodeKind::SampleReflectionProbe),
+        n(3, 0.0, 0.0, SgNodeKind::Add),
+        n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+    ];
+    g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 0, 3), e(4, 0, 0, 5)];
+    let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
+    let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
+    let imported = match wgsl_to_graph(&src) {
+        Ok(g) => g,
+        Err(e) => panic!(
+            "{e}
+--- wgsl ---
+{src}"
+        ),
+    };
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::SampleIrradiance)));
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::SampleReflectionProbe)));
+    let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
+    assert_eq!(sorted_norm(&src), sorted_norm(&back));
+}
+
 /// Синтетический пост-граф с узлами SG13b/c (логика, свизлы, параметры)
 /// — то, чего нет в демо-ассетах.
 #[test]

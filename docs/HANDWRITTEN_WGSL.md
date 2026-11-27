@@ -104,7 +104,9 @@ Group(1) — свой BGL класса:
 
 ² динамический offset · ³ storage rgba8unorm, write. У Surface дополнительно
 b24 — атлас точечных теней, b25 — `prev_skin_mats` (палитра прошлого кадра
-для скелетного velocity). Полные таблицы с типами —
+для скелетного velocity), b26/b27 — APV table/SH для ручного diffuse GI,
+b28 — `texture_cube_array<f32>` reflection-проб, b29 — их uniform params
+(16 × 112 байт). Полные таблицы с типами —
 `shader_code::expected_binds`; declare-меньше допустимо (лейаут разрешает
 неиспользуемые), declare-лишнее — ошибка валидации.
 

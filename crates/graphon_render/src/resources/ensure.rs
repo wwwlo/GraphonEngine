@@ -53,6 +53,10 @@ impl FrameResources {
             &self.planar_reflect_view,
             &self.sg_preset_samplers,
             &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.probe_cube_view,
+            &self.probe_params_buffer,
         );
         // Зеркально-безопасная копия — см. rebuild_geometry_sg_group.
         self.planar_geometry_sg_group = Self::build_geometry_sg_group(
@@ -72,6 +76,32 @@ impl FrameResources {
             &self.planar_white_view,
             &self.sg_preset_samplers,
             &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.probe_cube_view,
+            &self.probe_params_buffer,
+        );
+        self.capture_geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
+            &self.sg_preset_samplers,
+            &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.probe_zero_cube_view,
+            &self.probe_zero_params_buffer,
         );
     }
 
@@ -173,6 +203,10 @@ impl FrameResources {
             &self.planar_reflect_view,
             &self.sg_preset_samplers,
             &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.probe_cube_view,
+            &self.probe_params_buffer,
         );
         // Зеркально-безопасная копия — в боке с боевой (тот же набор
         // буферов, отличие только в b4/b5: нули + белая 1×1).
@@ -193,6 +227,32 @@ impl FrameResources {
             &self.planar_white_view,
             &self.sg_preset_samplers,
             &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.probe_cube_view,
+            &self.probe_params_buffer,
+        );
+        self.capture_geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
+            &self.sg_preset_samplers,
+            &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.probe_zero_cube_view,
+            &self.probe_zero_params_buffer,
         );
         self.shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
             device,
@@ -352,6 +412,7 @@ impl FrameResources {
             &self.brdf_lut_view,
             "probe fwd light group",
         );
+        self.rebuild_geometry_sg_group(device);
     }
 
     /// Гарантирует вместимость cull-буфера и слотов теней (библиотека мешей
