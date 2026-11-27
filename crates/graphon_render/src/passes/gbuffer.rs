@@ -272,7 +272,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
 /// материала; 22 и 34–38 — позиции и тангент-базис: позиции считаются из
 /// интерполированного вариинга (глубинная реконструкция давала швы),
 /// TBN и локальной позиции в композите нет.
-fn override_mode(mode: u32) -> bool {
+pub(crate) fn override_mode(mode: u32) -> bool {
     matches!(mode, 22 | 27..=30 | 34..=38 | 39..=42 | 44..=45)
 }
 

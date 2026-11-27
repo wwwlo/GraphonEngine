@@ -27,7 +27,10 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
             || (panel_kind == SgKind::Function
                 && matches!(
                     k,
-                    SgNodeKind::SampleIrradiance | SgNodeKind::SampleReflectionProbe
+                    SgNodeKind::SampleIrradiance
+                        | SgNodeKind::SampleReflectionProbe
+                        | SgNodeKind::SampleScreenGi
+                        | SgNodeKind::SampleSsr
                 ))
             || !k.surface_only())
         && (panel_kind == SgKind::Glass || !k.glass_only())
@@ -411,12 +414,19 @@ mod tests {
         assert!(surface
             .iter()
             .any(|k| matches!(k, SgNodeKind::SampleReflectionProbe)));
+        assert!(surface
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::SampleScreenGi)));
+        assert!(surface.iter().any(|k| matches!(k, SgNodeKind::SampleSsr)));
         for kind in [SgKind::Glass, SgKind::Post, SgKind::Compute] {
             let cats = spawnable_categories(kind, &[], &[], &[], &[]);
             let all: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();
             assert!(!all.iter().any(|k| matches!(
                 k,
-                SgNodeKind::SampleIrradiance | SgNodeKind::SampleReflectionProbe
+                SgNodeKind::SampleIrradiance
+                    | SgNodeKind::SampleReflectionProbe
+                    | SgNodeKind::SampleScreenGi
+                    | SgNodeKind::SampleSsr
             )));
         }
         // Функция: вход/выход есть, «Вызов функции» — нет.
@@ -432,6 +442,12 @@ mod tests {
         assert!(function_nodes
             .iter()
             .any(|k| matches!(k, SgNodeKind::SampleReflectionProbe)));
+        assert!(function_nodes
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::SampleScreenGi)));
+        assert!(function_nodes
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::SampleSsr)));
         assert!(fns
             .iter()
             .any(|k| matches!(k, SgNodeKind::FunctionInput { .. })));

@@ -318,6 +318,13 @@ pub fn default_stages() -> Vec<Stage> {
             name: "gi_apply",
             run: crate::passes::gi::run_apply,
         },
+        // Поздний custom-lighting проход (план «GI/SSR-ноды поздним pass»):
+        // redraw deferred surface-графов с экранными нодами поверх готовых
+        // gi/ssr текущего кадра, replace в gi_applied. См. passes/custom_indirect.rs.
+        Stage {
+            name: "custom_indirect",
+            run: crate::passes::custom_indirect::run,
+        },
         // Forward-непрозрачное (2026-11-11): shading поверх gi_applied ДО
         // частиц — частицы остаются поверх опаки (инвариант deferred), туман
         // и TAA достаются штатно. См. passes/forward_lit.rs.

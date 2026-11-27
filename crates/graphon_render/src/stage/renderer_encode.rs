@@ -844,6 +844,7 @@ impl Renderer {
                     | "ssr"
                     | "gi_trace"
                     | "gi_apply"
+                    | "custom_indirect"
                     | "particles"
                     | "volumetric_fog"
                     | "forward_lit"

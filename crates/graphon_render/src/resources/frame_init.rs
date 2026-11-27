@@ -656,6 +656,7 @@ impl FrameResources {
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
+            bgl_sg_screen_indirect,
             bgl_probe_prefilter,
             bgl_pt,
             bgl_pt_filter,
@@ -1046,6 +1047,7 @@ impl FrameResources {
             bgl_ssr_acc,
             bgl_gi_trace,
             bgl_gi_apply,
+            bgl_sg_screen_indirect,
             bgl_cas,
             bgl_dlaa,
             bgl_smaa_weights,
@@ -1649,6 +1651,13 @@ impl FrameResources {
             entries: &bgl_gi_apply_entries(),
         });
 
+        // Поздний custom-indirect проход (стадия custom_indirect): группа 3
+        // late-пайплайна surface-графов с экранными GI/SSR-нодами.
+        let bgl_sg_screen_indirect = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl sg screen indirect"),
+            entries: &bgl_sg_screen_indirect_entries(),
+        });
+
         // Path tracer (фаза 5d): compute — accum read_write, HDR-таргет write,
         // прокси на слоте 9 (конвенция proxies.wgsl).
         let bgl_pt = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -1784,6 +1793,7 @@ impl FrameResources {
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
+            bgl_sg_screen_indirect,
             bgl_probe_prefilter,
             bgl_pt,
             bgl_pt_filter,

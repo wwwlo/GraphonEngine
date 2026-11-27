@@ -415,6 +415,8 @@ impl SgNodeKind {
             SgNodeKind::PointShadowAtten => "Тень точечного (атлас)",
             SgNodeKind::SampleIrradiance => "Sample Irradiance / Baked GI",
             SgNodeKind::SampleReflectionProbe => "Sample Reflection Probe",
+            SgNodeKind::SampleScreenGi => "Sample Screen GI",
+            SgNodeKind::SampleSsr => "Sample SSR",
             SgNodeKind::WorldFromDepth => "Мир из глубины",
             SgNodeKind::ViewFromDepth => "View из глубины",
             SgNodeKind::ProjectToUv => "Точка → UV",
@@ -751,6 +753,12 @@ impl SgNodeKind {
             }
             SgNodeKind::SampleReflectionProbe => {
                 "Сырой radiance reflection-проб объекта с учётом Blend/Off/Simple, box projection и roughness. BRDF/Fresnel применяйте в графе; для полностью ручного specular отключите SSR."
+            }
+            SgNodeKind::SampleScreenGi => {
+                "Экранный diffuse GI текущего кадра: сырой irradiance SSRTGI (без albedo). Материал получает поздний custom-indirect проход после gi_apply; в раннем gbuffer-проходе нода = 0 — подключайте аддитивно. При выключенном GI — чёрный."
+            }
+            SgNodeKind::SampleSsr => {
+                "Экранные отражения текущего кадра: накопленная SSR-дельта (готовый specular-вклад с движковым BRDF, не сырой radiance). Как Sample Screen GI: поздний проход, ранний = 0. При выключенном SSR — чёрный."
             }
             // ── Циклы ──
             SgNodeKind::RepeatInput { .. } => {
@@ -2113,6 +2121,11 @@ impl SgNodeKind {
                     default: "object.params.x",
                 },
             ],
+            SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr => &[SgPort {
+                name: "uv",
+                ty: SgType::Vec2,
+                default: "(in.pos.xy * frame.viewport.zw)",
+            }],
             SgNodeKind::WorldFromDepth | SgNodeKind::ViewFromDepth => &[
                 SgPort {
                     name: "uv",
@@ -2595,6 +2608,8 @@ impl SgNodeKind {
             | SgNodeKind::CameraPos
             | SgNodeKind::SampleIrradiance
             | SgNodeKind::SampleReflectionProbe
+            | SgNodeKind::SampleScreenGi
+            | SgNodeKind::SampleSsr
             | SgNodeKind::SkyDir => &[SgType::Vec3],
             SgNodeKind::NumPointLights
             | SgNodeKind::ShadowAtten
@@ -2730,6 +2745,8 @@ impl SgNodeKind {
                 | SgNodeKind::PointShadowAtten
                 | SgNodeKind::SampleIrradiance
                 | SgNodeKind::SampleReflectionProbe
+                | SgNodeKind::SampleScreenGi
+                | SgNodeKind::SampleSsr
                 | SgNodeKind::TangentNormalToWorld
                 | SgNodeKind::Dpdx
                 | SgNodeKind::Dpdy
@@ -2811,6 +2828,8 @@ impl SgNodeKind {
                 | SgNodeKind::VaryingIn { .. }
                 | SgNodeKind::SampleIrradiance
                 | SgNodeKind::SampleReflectionProbe
+                | SgNodeKind::SampleScreenGi
+                | SgNodeKind::SampleSsr
         )
     }
 
@@ -3697,6 +3716,8 @@ impl SgNodeKind {
                 "sg_sample_reflection_probe({}, {}, {}, {}, sg_reflection_probe_code(object.params6.w))",
                 ins[0], ins[1], ins[2], ins[3]
             ),
+            SgNodeKind::SampleScreenGi => format!("sg_sample_screen_gi({})", ins[0]),
+            SgNodeKind::SampleSsr => format!("sg_sample_ssr({})", ins[0]),
             SgNodeKind::PointLightByIndex => {
                 let idx = format!("u32(max({}, 0.0))", ins[0]);
                 match out {
@@ -4067,6 +4088,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::PointShadowAtten,
             || SgNodeKind::SampleIrradiance,
             || SgNodeKind::SampleReflectionProbe,
+            || SgNodeKind::SampleScreenGi,
+            || SgNodeKind::SampleSsr,
         ],
     ),
     // Единственная пользовательская форма цикла — Repeat-зона из двух нод.

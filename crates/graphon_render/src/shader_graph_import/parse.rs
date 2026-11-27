@@ -782,6 +782,16 @@ impl BlockParse {
         let def = self.fn_defs.get(base).ok_or(SgImportError::Inconsistent {
             reason: format!("функция «{base}» не найдена среди определений"),
         })?;
+        let hidden_params6w = args.len() == def.params.len() + 1
+            && args.last().is_some_and(|a| {
+                raw_is(a, "object.params6.w")
+                    || raw_is(a, crate::shader_graph::SG_FN_OBJECT_PARAMS6W)
+            });
+        let args = if hidden_params6w {
+            &args[..def.params.len()]
+        } else {
+            args
+        };
         if args.len() != def.params.len() {
             return Err(SgImportError::Inconsistent {
                 reason: format!(

@@ -32,6 +32,11 @@ pub(crate) struct RtGroups {
     /// GI apply — аналогично gi_trace_a/b.
     pub(crate) gi_apply_a: BindGroup,
     pub(crate) gi_apply_b: BindGroup,
+    /// Поздний custom-indirect проход (стадия custom_indirect): группа 3
+    /// late-пайплайна. b0 = rt.gi, b1 = ssr_delta выхода текущего кадра
+    /// [паритет 0 → B, паритет 1 → A], b2 = rt.depth.
+    pub(crate) sg_screen_indirect_a: BindGroup,
+    pub(crate) sg_screen_indirect_b: BindGroup,
     pub(crate) cas: BindGroup,
     /// CAS поверх выхода SMAA (читает rt.smaa_output вместо intermediate) —
     /// второй вариант группы; пасс выбирает по snapshot (SMAA вкл/выкл).
@@ -126,6 +131,7 @@ pub(crate) struct RtLayouts<'a> {
     pub(crate) ssr_acc: &'a BindGroupLayout,
     pub(crate) gi_trace: &'a BindGroupLayout,
     pub(crate) gi_apply: &'a BindGroupLayout,
+    pub(crate) sg_screen_indirect: &'a BindGroupLayout,
     pub(crate) cas: &'a BindGroupLayout,
     pub(crate) easu: &'a BindGroupLayout,
     pub(crate) rcas: &'a BindGroupLayout,
@@ -174,6 +180,17 @@ pub(crate) struct SurfacePlanarPipes {
     pub(crate) lit_skinned: RenderPipeline,
 }
 
+/// Поздний custom-indirect проход (стадия custom_indirect): те же модули
+/// fs_gbuffer, что у deferred-варианта, но с настоящими экранными GI/SSR
+/// (группа 3). Таргет — gi_applied (replace, только location 0 writable),
+/// глубина read-only LessEqual. Собирается жадно вместе с вариантом, но
+/// только для графов с экранными нодами (редкие); None — поздний проход
+/// такой граф не рисует (остаётся ранний direct-only цвет).
+pub(crate) struct SurfaceLatePipes {
+    pub(crate) pipe: RenderPipeline,
+    pub(crate) pipe_skinned: RenderPipeline,
+}
+
 pub(crate) struct SurfaceVariant {
     pub uid: u64,
     /// Хэш набора статических значений (SG11b): 0 — дефолты.
@@ -218,6 +235,9 @@ pub(crate) struct SurfaceVariant {
     pub planar: Option<SurfacePlanarPipes>,
     /// Маркер ленивой сборки зеркальных пайплайнов (как forward_attempted).
     pub planar_attempted: bool,
+    /// Поздний custom-indirect проход: Some только у deferred surface-графов
+    /// с экранными GI/SSR-нодами (graph_uses_screen_indirect).
+    pub late: Option<SurfaceLatePipes>,
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
     pub post: Option<RenderPipeline>,
     /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
@@ -394,6 +414,7 @@ pub struct FrameResources {
     pub(crate) bgl_ssr_acc: BindGroupLayout,
     pub(crate) bgl_gi_trace: BindGroupLayout,
     pub(crate) bgl_gi_apply: BindGroupLayout,
+    pub(crate) bgl_sg_screen_indirect: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
     pub(crate) bgl_dlaa: BindGroupLayout,
     pub(crate) bgl_smaa_weights: BindGroupLayout,
@@ -1087,6 +1108,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_gi_trace: BindGroupLayout,
     pub(crate) bgl_ssr_fallback: BindGroupLayout,
     pub(crate) bgl_gi_apply: BindGroupLayout,
+    pub(crate) bgl_sg_screen_indirect: BindGroupLayout,
     pub(crate) bgl_pt: BindGroupLayout,
     pub(crate) bgl_pt_filter: BindGroupLayout,
     pub(crate) bgl_pt_post: BindGroupLayout,

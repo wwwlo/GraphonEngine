@@ -571,6 +571,68 @@ fn round_trip_irradiance_and_reflection_probe() {
     assert_eq!(sorted_norm(&src), sorted_norm(&back));
 }
 
+/// Экранные GI/SSR: экспорт (ранний вариант с заглушками) импортируется
+/// обратно своими нодами, регенерация совпадает с исходником.
+#[test]
+fn round_trip_screen_indirect_nodes() {
+    let mut g = ShaderGraph::new_surface("экранный indirect");
+    g.nodes = vec![
+        n(0, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(1, 0.0, 0.0, SgNodeKind::SampleScreenGi),
+        n(2, 0.0, 0.0, SgNodeKind::SampleSsr),
+        n(3, 0.0, 0.0, SgNodeKind::Add),
+        n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+    ];
+    g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 0, 3), e(4, 0, 0, 5)];
+    let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
+    let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
+    let imported = match wgsl_to_graph(&src) {
+        Ok(g) => g,
+        Err(e) => panic!(
+            "{e}
+--- wgsl ---
+{src}"
+        ),
+    };
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::SampleScreenGi)));
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::SampleSsr)));
+    let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
+    assert_eq!(sorted_norm(&src), sorted_norm(&back));
+}
+
+/// Irradiance — самостоятельный Vec3-источник: одиночный свизл `.z` после
+/// импорта обязан остаться SplitVec3, а не деградировать в SplitVec4.
+#[test]
+fn round_trip_irradiance_preserves_vec3_output() {
+    let mut g = ShaderGraph::new_surface("только irradiance");
+    g.nodes = vec![
+        n(0, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(1, 0.0, 0.0, SgNodeKind::SampleIrradiance),
+        n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+        n(3, 0.0, 0.0, SgNodeKind::SplitVec3),
+    ];
+    g.edges = vec![e(1, 0, 0, 3), e(1, 0, 3, 0), e(3, 2, 0, 1), e(2, 0, 0, 5)];
+    let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
+    let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
+    let imported = wgsl_to_graph(&src).unwrap();
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|node| matches!(node.kind, SgNodeKind::SplitVec3)));
+    assert!(!imported
+        .nodes
+        .iter()
+        .any(|node| matches!(node.kind, SgNodeKind::SplitVec4)));
+    let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
+    assert_eq!(sorted_norm(&src), sorted_norm(&back));
+}
+
 /// Синтетический пост-граф с узлами SG13b/c (логика, свизлы, параметры)
 /// — то, чего нет в демо-ассетах.
 #[test]
@@ -1048,6 +1110,188 @@ fn sg19_function_roundtrip() {
         .edges
         .iter()
         .any(|e| e.from_node == call.id && e.to_node == out.id));
+}
+
+/// Reflection-проба в свёрнутом подграфе общей .gsf с двумя родителями:
+/// params6.w протягивается через DAG, а импорт не создаёт скрытый пин.
+#[test]
+fn reflection_probe_nested_dag_gsf_roundtrip() {
+    use crate::shader_graph::{validate_wgsl, FnMap, SgFnPin};
+
+    fn inputs() -> Vec<SgFnPin> {
+        [
+            ("world", "vec3f", "vec3f(0.0)"),
+            ("normal", "vec3f", "vec3f(0.0, 1.0, 0.0)"),
+            ("view", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+            ("roughness", "f32", "0.5"),
+        ]
+        .into_iter()
+        .map(|(name, ty, default)| SgFnPin {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.into(),
+        })
+        .collect()
+    }
+    fn output() -> SgFnPin {
+        SgFnPin {
+            name: "radiance".into(),
+            ty: "vec3f".into(),
+            default: String::new(),
+        }
+    }
+    fn reflection_gsf(name: &str, inner: Option<(u64, &str)>) -> ShaderGraph {
+        let pins = inputs();
+        let mut g = ShaderGraph::new_function(name);
+        g.nodes = pins
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                n(
+                    i as u64 + 1,
+                    0.0,
+                    0.0,
+                    SgNodeKind::FunctionInput {
+                        name: p.name.clone(),
+                        ty: p.ty.clone(),
+                        default: p.default.clone(),
+                    },
+                )
+            })
+            .collect();
+        let value_kind = match inner {
+            Some((uid, inner_name)) => SgNodeKind::FunctionCall {
+                name: inner_name.into(),
+                uid,
+                path: format!("shader_graphs/functions/{inner_name}.gsf"),
+                args: pins,
+                rets: vec![output()],
+            },
+            None => SgNodeKind::SampleReflectionProbe,
+        };
+        g.nodes.push(n(5, 0.0, 0.0, value_kind));
+        g.nodes.push(n(
+            6,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionOutput {
+                outputs: vec![output()],
+            },
+        ));
+        g.edges = (0..4u32).map(|p| e(u64::from(p) + 1, 0, 5, p)).collect();
+        g.edges.push(e(5, 0, 6, 0));
+        if inner.is_none() {
+            shader_graph::collapse(&mut g, &[5], "probe").expect("probe сворачивается");
+        }
+        g
+    }
+
+    let mut root = ShaderGraph::new_surface("вложенная reflection-функция");
+    root.nodes = vec![
+        n(0, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(
+            10,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionCall {
+                name: "reflection_outer".into(),
+                uid: 79,
+                path: "shader_graphs/functions/reflection_outer.gsf".into(),
+                args: inputs(),
+                rets: vec![output()],
+            },
+        ),
+        n(
+            11,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionCall {
+                name: "reflection_outer_b".into(),
+                uid: 80,
+                path: "shader_graphs/functions/reflection_outer_b.gsf".into(),
+                args: inputs(),
+                rets: vec![output()],
+            },
+        ),
+        n(12, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+        n(13, 0.0, 0.0, SgNodeKind::Add),
+        n(20, 0.0, 0.0, SgNodeKind::WorldPos),
+        n(21, 0.0, 0.0, SgNodeKind::Normal),
+        n(22, 0.0, 0.0, SgNodeKind::ViewDirection),
+        n(23, 0.0, 0.0, SgNodeKind::ObjectRoughness),
+    ];
+    root.edges = vec![
+        e(20, 0, 10, 0),
+        e(21, 0, 10, 1),
+        e(22, 0, 10, 2),
+        e(23, 0, 10, 3),
+        e(20, 0, 11, 0),
+        e(21, 0, 11, 1),
+        e(22, 0, 11, 2),
+        e(23, 0, 11, 3),
+        e(10, 0, 13, 0),
+        e(11, 0, 13, 1),
+        e(13, 0, 0, 3),
+        e(12, 0, 0, 5),
+    ];
+    let mut map = FnMap(std::collections::HashMap::new());
+    map.0.insert(
+        (
+            78,
+            "shader_graphs/functions/reflection_inner.gsf".to_string(),
+        ),
+        reflection_gsf("reflection_inner", None),
+    );
+    map.0.insert(
+        (
+            79,
+            "shader_graphs/functions/reflection_outer.gsf".to_string(),
+        ),
+        reflection_gsf("reflection_outer", Some((78, "reflection_inner"))),
+    );
+    map.0.insert(
+        (
+            80,
+            "shader_graphs/functions/reflection_outer_b.gsf".to_string(),
+        ),
+        reflection_gsf("reflection_outer_b", Some((78, "reflection_inner"))),
+    );
+    let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &root, &map).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert_eq!(
+        src.matches("sg_fn_reflection_inner(sg1_0, sg2_0, sg3_0, sg4_0, sg_object_params6w)")
+            .count(),
+        2,
+        "оба родителя передают скрытый параметр общему helper"
+    );
+    assert!(
+        src.contains("sg_fn_reflection_outer(sg20_0, sg21_0, sg22_0, sg23_0, object.params6.w)")
+    );
+    assert!(
+        src.contains("sg_fn_reflection_outer_b(sg20_0, sg21_0, sg22_0, sg23_0, object.params6.w)")
+    );
+
+    let (back, fns) = wgsl_to_graph_full(&src).unwrap();
+    assert_eq!(fns.len(), 3);
+    for f in &fns {
+        assert!(f.nodes.iter().all(|node| {
+            !matches!(&node.kind, SgNodeKind::FunctionInput { name, .. }
+                if name == shader_graph::SG_FN_OBJECT_PARAMS6W)
+        }));
+        assert!(f.nodes.iter().all(|node| {
+            !matches!(&node.kind, SgNodeKind::FunctionCall { args, .. } if args.len() != 4)
+        }));
+    }
+    let mut imported_map = FnMap(std::collections::HashMap::new());
+    for f in fns {
+        imported_map
+            .0
+            .insert((0, format!("fn:{}", f.name)), f.clone());
+    }
+    let regenerated =
+        fragment_source_export(crate::shader_graph::MESH_WGSL, &back, &imported_map).unwrap();
+    validate_wgsl(&regenerated).unwrap();
+    assert_eq!(sorted_norm(&src), sorted_norm(&regenerated));
 }
 
 /// Экспорт .wgsl (SG14c) с вызовами функций: тела fn едут в экспорт

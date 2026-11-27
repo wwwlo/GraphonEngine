@@ -2070,6 +2070,19 @@ pub enum SgNodeKind {
     /// box projection и LOD по roughness. BRDF/Fresnel применяет граф.
     /// Вне проб или при Off — чёрный. Только surface-фрагмент.
     SampleReflectionProbe,
+    /// Экранный diffuse GI (SSRTGI) текущего кадра: сырой irradiance из
+    /// ¼-буфера gi_trace (без albedo), depth-aware апсемпл. В deferred
+    /// gbuffer-фазе данных ещё нет — материал с этой нодой получает
+    /// дополнительный поздний custom-indirect проход после gi_apply;
+    /// ранний (gbuffer) вариант возвращает 0, поэтому вклад подключайте
+    /// аддитивно. При выключенном GI — чёрный. Только surface-фрагмент.
+    SampleScreenGi,
+    /// Экранные отражения текущего кадра: накопленная SSR-дельта (готовый
+    /// specular-вклад с движковым BRDF, НЕ сырой radiance). Как и
+    /// SampleScreenGi, честное значение существует только в позднем
+    /// custom-indirect проходе; ранний вариант — 0. При выключенном
+    /// SSR — чёрный. Только surface-фрагмент.
+    SampleSsr,
 
     // ── Хелперы движка (SG13e): вызовы готовых функций common.wgsl ──
     /// Мировая позиция пикселя по экранному uv и глубине — world_pos()

@@ -25,6 +25,7 @@ pub mod passes {
     pub mod blit;
     pub mod bloom;
     pub mod cull;
+    pub mod custom_indirect;
     pub mod decals;
     pub mod depth_pyramid;
     pub mod dlaa;
@@ -153,6 +154,7 @@ mod tests {
                 "ssr_accumulate",
                 "gi_trace",
                 "gi_apply",
+                "custom_indirect",
                 "forward_lit",
                 "particles",
                 "volumetric_fog",

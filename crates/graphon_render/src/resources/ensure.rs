@@ -1130,6 +1130,7 @@ impl FrameResources {
                 ssr_acc: &self.bgl_ssr_acc,
                 gi_trace: &self.bgl_gi_trace,
                 gi_apply: &self.bgl_gi_apply,
+                sg_screen_indirect: &self.bgl_sg_screen_indirect,
                 cas: &self.bgl_cas,
                 easu: &self.bgl_easu,
                 rcas: &self.bgl_rcas,
@@ -2516,7 +2517,32 @@ impl FrameResources {
         } else {
             None
         };
-        let variant = self.variant_with_pipelines(
+        // Поздний custom-indirect вариант (стадия custom_indirect): только
+        // графы с экранными GI/SSR-нодами. Ошибка late-компиляции не роняет
+        // основной вариант: остаётся ранний direct-only цвет (warn в лог).
+        let late_module = if graph.kind == SgKind::Surface
+            && shader_graph::graph_uses_screen_indirect(graph, fns)
+        {
+            match shader_graph::late_fragment_source_with(template, graph, statics, fns, custom) {
+                Ok(src) => match shader_graph::validate_wgsl(&src) {
+                    Ok(()) => Some(device.create_shader_module(ShaderModuleDescriptor {
+                        label: Some(&format!("{label} late indirect")),
+                        source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+                    })),
+                    Err(e) => {
+                        log::warn!("late-indirect вариант uid {uid}@{static_key:x}: {e}");
+                        None
+                    }
+                },
+                Err(e) => {
+                    log::warn!("late-indirect вариант uid {uid}@{static_key:x}: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut variant = self.variant_with_pipelines(
             device,
             graph.kind,
             uid,
@@ -2526,6 +2552,14 @@ impl FrameResources {
             shadow_module.as_ref(),
             graph.render_state,
         );
+        if let Some(m) = late_module {
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipes = self.build_late_sg_pipelines(device, &m, &label, graph.render_state);
+            match captured_validation_error(device, guard) {
+                Some(e) => log::warn!("late-indirect пайплайны uid {uid}@{static_key:x}: {e}"),
+                None => variant.late = Some(pipes),
+            }
+        }
         // Forward-путь непрозрачного материала (render_path=Forward) здесь
         // НЕ собирается (Э5 v2): вариант не видит флага рендер-пути, и жадная
         // сборка fill/lit пар для каждого surface-варианта заметна при
@@ -2598,6 +2632,7 @@ impl FrameResources {
             forward_attempted: false,
             planar: None,
             planar_attempted: false,
+            late: None,
             post: None,
             sky_bake: None,
             compute: None,
@@ -2668,6 +2703,7 @@ impl FrameResources {
                     forward_attempted: false,
                     planar: None,
                     planar_attempted: false,
+                    late: None,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -2694,6 +2730,7 @@ impl FrameResources {
                     forward_attempted: false,
                     planar: None,
                     planar_attempted: false,
+                    late: None,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -2717,6 +2754,7 @@ impl FrameResources {
                     forward_attempted: false,
                     planar: None,
                     planar_attempted: false,
+                    late: None,
                     post: Some(post),
                     sky_bake: None,
                     compute: None,
@@ -2740,6 +2778,7 @@ impl FrameResources {
                     forward_attempted: false,
                     planar: None,
                     planar_attempted: false,
+                    late: None,
                     post: None,
                     sky_bake: Some(sky_bake),
                     compute: None,
@@ -2763,6 +2802,7 @@ impl FrameResources {
                     forward_attempted: false,
                     planar: None,
                     planar_attempted: false,
+                    late: None,
                     post: None,
                     sky_bake: None,
                     compute: Some(compute),
@@ -2835,6 +2875,79 @@ impl FrameResources {
             })
         };
         (make("vs_mesh", false), make("vs_mesh_skinned", true))
+    }
+
+    /// Поздний custom-indirect проход (стадия custom_indirect): модуль тот
+    /// же fs_gbuffer (late-вариант с настоящими экранными GI/SSR), лейаут
+    /// [bgl_frame, bgl_geometry_sg, bgl_fade, bgl_sg_screen_indirect].
+    /// Отличия от gbuffer-пайплайна: пишется только location 0 (gi_applied,
+    /// replace), глубина read-only LessEqual — как у forward_lit: ранний
+    /// deferred-вариант уже записал точную глубину тем же vs/view_proj,
+    /// redraw проходит ровно по этим пикселям. Equal сознательно не
+    /// используется: он требует @invariant на vs, а тот меняет кадр на
+    /// части драйверов (бит-в-бит регрессия остальных сцен). Материал с
+    /// zwrite=false в rt.depth себя не записал → тест его отбросит,
+    /// останется ранний direct-only цвет (сознательный фолбэк).
+    pub(crate) fn build_late_sg_pipelines(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> crate::resources::SurfaceLatePipes {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[
+                Some(&self.bgl_frame),
+                Some(&self.bgl_geometry_sg),
+                Some(&self.bgl_fade),
+                Some(&self.bgl_sg_screen_indirect),
+            ],
+            immediate_size: 0,
+        });
+        let targets = gbuffer_late_target_states(self.normals_mode);
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let make = |entry: &str, skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&format!("{label} late indirect")),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(entry),
+                    buffers: if skinned {
+                        &skinned_buffers[..]
+                    } else {
+                        &static_buffers[..]
+                    },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs_gbuffer"),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: sg_cull_mode(state.cull),
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        crate::resources::SurfaceLatePipes {
+            pipe: make("vs_mesh", false),
+            pipe_skinned: make("vs_mesh_skinned", true),
+        }
     }
 
     /// Forward-пайплайны surface-варианта (пасс forward_lit, 2026-11-11):

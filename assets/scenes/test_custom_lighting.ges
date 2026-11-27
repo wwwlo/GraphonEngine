@@ -423,10 +423,10 @@ nodes:
       name: surface_0
       material:
         albedo:
-        - 0.8
-        - 0.8
-        - 0.8
-        roughness: 0.9
+        - 0.033104762
+        - 0.033104762
+        - 0.033104762
+        roughness: 0.0
         metalness: 0.0
         emissive: 0.0
         checker: false
@@ -437,9 +437,9 @@ nodes:
   kind: mesh
   transform:
     pos:
-    - 8.0
+    - 8.760036
     - 1.0
-    - 5.0
+    - 9.625887
   mesh:
     source:
       path: procedural:sphere

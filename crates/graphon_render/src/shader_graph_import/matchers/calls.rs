@@ -419,7 +419,7 @@ pub(crate) fn match_planar_let(
     Ok(true)
 }
 
-fn raw_is(r: &Rhs, path: &str) -> bool {
+pub(crate) fn raw_is(r: &Rhs, path: &str) -> bool {
     flatten_raw(r).as_deref() == Some(path)
 }
 
@@ -817,6 +817,8 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
         ("edge_fade", SgNodeKind::EdgeFade),
         ("point_light_falloff", SgNodeKind::PointLightFalloff),
         ("sg_sample_irradiance", SgNodeKind::SampleIrradiance),
+        ("sg_sample_screen_gi", SgNodeKind::SampleScreenGi),
+        ("sg_sample_ssr", SgNodeKind::SampleSsr),
         ("world_pos", SgNodeKind::WorldFromDepth),
         ("view_pos", SgNodeKind::ViewFromDepth),
         ("sky_radiance", SgNodeKind::SkyRadiance),
@@ -912,12 +914,14 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
             }
         }
     }
-    // Reflection-проба: pcode берётся из Object.params6.w и не является
-    // пользовательским пином; остальные четыре аргумента — входы ноды.
+    // Reflection-проба: pcode приходит из surface Object или скрытого
+    // параметра .gsf и не является пользовательским пином.
     if name == "sg_sample_reflection_probe"
         && args.len() == 5
         && matches!(&args[4], Rhs::Call(code, inner) if code == "sg_reflection_probe_code"
-            && inner.len() == 1 && raw_is(&inner[0], "object.params6.w"))
+            && inner.len() == 1
+            && (raw_is(&inner[0], "object.params6.w")
+                || raw_is(&inner[0], crate::shader_graph::SG_FN_OBJECT_PARAMS6W)))
     {
         let world = im.bind_slot(&args[0], "in.world", false)?;
         let normal = im.bind_slot(&args[1], "geom_n", false)?;
@@ -965,7 +969,10 @@ pub(crate) fn fixed_out(k: &SgNodeKind) -> Ty {
         | SgNodeKind::ViewFromDepth
         | SgNodeKind::SkyRadiance
         | SgNodeKind::FresnelSchlickVec
-        | SgNodeKind::Vignette => (false, 3),
+        | SgNodeKind::Vignette
+        | SgNodeKind::SampleIrradiance
+        | SgNodeKind::SampleScreenGi
+        | SgNodeKind::SampleSsr => (false, 3),
         _ => (false, 1),
     }
 }

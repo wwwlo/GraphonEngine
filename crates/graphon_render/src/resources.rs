@@ -331,6 +331,24 @@ fn gbuffer_target_states(mode: gbuffer_spec::NormalsMode) -> [Option<ColorTarget
     ]
 }
 
+/// Цели ПОЗДНЕГО custom-indirect прохода (стадия custom_indirect): та же
+/// MRT-подпись, что у gbuffer (fs_gbuffer без изменений), но пишется только
+/// location 0 — он биндится к gi_applied (replace всего custom-цвета).
+/// gbuffer0/1/2, velocity и mask read-only по write_mask: ранние данные
+/// кадра остаются нетронутыми, TAA/SSR/GI продолжают видеть исходный
+/// GBuffer. Глубина — read-only LessEqual в самом пайплайне.
+pub(crate) fn gbuffer_late_target_states(
+    mode: gbuffer_spec::NormalsMode,
+) -> [Option<ColorTargetState>; 6] {
+    let mut targets = gbuffer_target_states(mode);
+    for t in &mut targets[1..] {
+        if let Some(t) = t {
+            t.write_mask = ColorWrites::empty();
+        }
+    }
+    targets
+}
+
 /// Цели masked-заливки gbuffer (непрозрачный forward, пасс forward_lit):
 /// та же MRT-подпись пасса (форматы обязаны совпадать), но пишутся только
 /// velocity (TAA-репроекция) и mask (id-валидация истории); цветные таргеты

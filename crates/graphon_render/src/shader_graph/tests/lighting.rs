@@ -405,6 +405,272 @@ fn forward_point_shadow_group2_validates() {
     validate_wgsl(&fill).unwrap();
 }
 
+/// Экранные GI/SSR (поздний custom-indirect проход): ранний deferred-вариант
+/// получает заглушки = 0 и принудительный custom direct, late-вариант —
+/// настоящие биндинги группы 3; forward/shadow остаются на заглушках.
+#[test]
+fn screen_indirect_nodes_early_and_late() {
+    let mut g = ShaderGraph::new_surface("экранный indirect");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SampleScreenGi),
+        n(2, 0.0, 0.0, SgNodeKind::SampleSsr),
+        n(3, 0.0, 0.0, SgNodeKind::Add),
+        n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+    ];
+    g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1), e(3, 0, 4, 3), e(5, 0, 4, 5)];
+    assert!(graph_uses_screen_indirect(&g, &NoFnSource));
+
+    let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&early).unwrap();
+    assert!(early.contains("Экранные GI/SSR: ранняя фаза"));
+    assert!(early.contains("sg_sample_screen_gi((in.pos.xy * frame.viewport.zw))"));
+    assert!(early.contains("sg_sample_ssr((in.pos.xy * frame.viewport.zw))"));
+    assert!(!early.contains("var sg_gi_tex"));
+    assert!(!early.contains("var sg_ssr_delta"));
+    // Поздний проход заменяет весь цвет → движковой прямой свет не нужен,
+    // ранний direct-only цвет совпадает с пересчётом.
+    assert!(early.contains("let sg_shading_model = 1.0;"));
+
+    let late = late_fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&late).unwrap();
+    assert!(late.contains("@group(3) @binding(0) var sg_gi_tex"));
+    assert!(late.contains("@group(3) @binding(1) var sg_ssr_delta"));
+    assert!(late.contains("@group(3) @binding(2) var sg_screen_depth"));
+    assert!(!late.contains("Экранные GI/SSR: ранняя фаза"));
+    assert!(!late.contains("let sg_shading_model = 1.0;"));
+
+    let forward = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&forward).unwrap();
+    assert!(forward.contains("Экранные GI/SSR: ранняя фаза"));
+    assert!(!forward.contains("var sg_gi_tex"));
+
+    let shadow = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&shadow).unwrap();
+    assert!(shadow.contains("Экранные GI/SSR: ранняя фаза"));
+
+    let empty = ShaderGraph::new_surface("пустой");
+    assert!(!graph_uses_screen_indirect(&empty, &NoFnSource));
+    let empty_src = fragment_source(MESH_WGSL, Some(&empty)).unwrap();
+    assert!(!empty_src.contains("sg_sample_screen_gi"));
+    assert!(!empty_src.contains("sg_sample_ssr"));
+}
+
+/// Экранные ноды внутри .gsf: детект идёт через used_fn_bodies, декларации
+/// инжектятся в surface-хост (stubs early / decls late) один раз.
+#[test]
+fn screen_indirect_inside_gsf_detected() {
+    let output = SgFnPin {
+        name: "gi".into(),
+        ty: "vec3f".into(),
+        default: String::new(),
+    };
+    let input = SgFnPin {
+        name: "uv".into(),
+        ty: "vec2f".into(),
+        default: "vec2f(0.0)".into(),
+    };
+    let mut function = ShaderGraph::new_function("screen_gi_fn");
+    function.nodes = vec![
+        n(
+            10,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionInput {
+                name: input.name.clone(),
+                ty: input.ty.clone(),
+                default: input.default.clone(),
+            },
+        ),
+        n(1, 0.0, 0.0, SgNodeKind::SampleScreenGi),
+        n(
+            2,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionOutput {
+                outputs: vec![output.clone()],
+            },
+        ),
+    ];
+    function.edges = vec![e(10, 0, 1, 0), e(1, 0, 2, 0)];
+    let fns = super::functions::fn_map(vec![(
+        "shader_graphs/functions/screen_gi_fn.gsf",
+        89,
+        function,
+    )]);
+
+    let mut g = ShaderGraph::new_surface("вызов screen-gi функции");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(
+            2,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionCall {
+                name: "screen_gi_fn".into(),
+                uid: 89,
+                path: "shader_graphs/functions/screen_gi_fn.gsf".into(),
+                args: vec![input],
+                rets: vec![output],
+            },
+        ),
+        n(3, 0.0, 0.0, SgNodeKind::ScreenPosition),
+    ];
+    g.edges = vec![e(3, 0, 2, 0), e(2, 0, 1, 3)];
+    assert!(graph_uses_screen_indirect(&g, &fns));
+
+    let early = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fns,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&early).unwrap();
+    assert!(early.contains("Экранные GI/SSR: ранняя фаза"));
+    assert!(early.contains("let sg_shading_model = 1.0;"));
+
+    let late = late_fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fns,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&late).unwrap();
+    assert!(late.contains("@group(3) @binding(0) var sg_gi_tex"));
+}
+
+/// Болтающаяся (неподключённая) экранная нода НЕ меняет материал: ни force
+/// shading model, ни late-варианта; stubs инжектятся лишь для покрытия
+/// эмитимых тел (безвредны).
+#[test]
+fn screen_indirect_dangling_node_is_inert() {
+    let mut g = ShaderGraph::new_surface("болтающаяся нода");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SampleScreenGi),
+        n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+    ];
+    g.edges = vec![e(3, 0, 2, 5)];
+    assert!(!graph_uses_screen_indirect(&g, &NoFnSource));
+    let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&early).unwrap();
+    assert!(!early.contains("let sg_shading_model = 1.0;"));
+}
+
+/// Вызов .gsf с экранной нодой внутри collapsed-подграфа: детект обязан
+/// развернуть подграф (как кодоген), иначе decls не инжектятся и модуль
+/// падает на валидации.
+#[test]
+fn screen_indirect_inside_collapsed_subgraph() {
+    let output = SgFnPin {
+        name: "gi".into(),
+        ty: "vec3f".into(),
+        default: String::new(),
+    };
+    let input = SgFnPin {
+        name: "uv".into(),
+        ty: "vec2f".into(),
+        default: "vec2f(0.0)".into(),
+    };
+    let mut function = ShaderGraph::new_function("screen_gi_fn");
+    function.nodes = vec![
+        n(
+            10,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionInput {
+                name: input.name.clone(),
+                ty: input.ty.clone(),
+                default: input.default.clone(),
+            },
+        ),
+        n(1, 0.0, 0.0, SgNodeKind::SampleScreenGi),
+        n(
+            2,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionOutput {
+                outputs: vec![output.clone()],
+            },
+        ),
+    ];
+    function.edges = vec![e(10, 0, 1, 0), e(1, 0, 2, 0)];
+    let fns = super::functions::fn_map(vec![(
+        "shader_graphs/functions/screen_gi_fn.gsf",
+        89,
+        function,
+    )]);
+
+    let mut g = ShaderGraph::new_surface("вызов в подграфе");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(
+            2,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionCall {
+                name: "screen_gi_fn".into(),
+                uid: 89,
+                path: "shader_graphs/functions/screen_gi_fn.gsf".into(),
+                args: vec![input],
+                rets: vec![output],
+            },
+        ),
+        n(3, 0.0, 0.0, SgNodeKind::ScreenPosition),
+    ];
+    g.edges = vec![e(3, 0, 2, 0), e(2, 0, 1, 3)];
+    crate::shader_graph::collapse(&mut g, &[2], "подграф вызова").unwrap();
+    assert!(graph_uses_screen_indirect(&g, &fns));
+
+    let early = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fns,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&early).unwrap();
+    assert!(early.contains("Экранные GI/SSR: ранняя фаза"));
+
+    let late = late_fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fns,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&late).unwrap();
+    assert!(late.contains("@group(3) @binding(0) var sg_gi_tex"));
+}
+
 /// APV и reflection-пробы: per-graph инжект, полный surface/forward WGSL
 /// валиден, shadow-вариант не тащит ресурсы эмиссионной ветки.
 #[test]
@@ -463,25 +729,37 @@ fn irradiance_and_reflection_probe_nodes_validate() {
     assert!(!empty.contains("sg_reflection_"));
 }
 
-/// Нода в .gsf компилируется в контексте surface-потребителя: декларации
-/// APV инжектятся один раз вместе с телом функции.
+/// Ноды в .gsf компилируются в контексте surface-потребителя: декларации
+/// APV/probe инжектятся один раз, а per-object код reflection-пробы приходит
+/// скрытым аргументом функции вместо обращения к несуществующему `object`.
 #[test]
-fn irradiance_node_inside_gsf_uses_surface_host() {
+fn indirect_probe_nodes_inside_gsf_use_surface_host() {
     let output = SgFnPin {
-        name: "irradiance".into(),
+        name: "indirect".into(),
         ty: "vec3f".into(),
         default: String::new(),
     };
-    let mut function = ShaderGraph::new_function("apv_fn");
+    let input = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let inputs = vec![
+        input("world", "vec3f", "vec3f(0.0)"),
+        input("normal", "vec3f", "vec3f(0.0, 1.0, 0.0)"),
+        input("view", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+        input("roughness", "f32", "0.5"),
+    ];
+    let mut function = ShaderGraph::new_function("indirect_fn");
     function.nodes = vec![
         n(
             10,
             0.0,
             0.0,
             SgNodeKind::FunctionInput {
-                name: "world".into(),
-                ty: "vec3f".into(),
-                default: "vec3f(0.0)".into(),
+                name: inputs[0].name.clone(),
+                ty: inputs[0].ty.clone(),
+                default: inputs[0].default.clone(),
             },
         ),
         n(
@@ -489,12 +767,34 @@ fn irradiance_node_inside_gsf_uses_surface_host() {
             0.0,
             0.0,
             SgNodeKind::FunctionInput {
-                name: "normal".into(),
-                ty: "vec3f".into(),
-                default: "vec3f(0.0, 1.0, 0.0)".into(),
+                name: inputs[1].name.clone(),
+                ty: inputs[1].ty.clone(),
+                default: inputs[1].default.clone(),
+            },
+        ),
+        n(
+            12,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionInput {
+                name: inputs[2].name.clone(),
+                ty: inputs[2].ty.clone(),
+                default: inputs[2].default.clone(),
+            },
+        ),
+        n(
+            13,
+            0.0,
+            0.0,
+            SgNodeKind::FunctionInput {
+                name: inputs[3].name.clone(),
+                ty: inputs[3].ty.clone(),
+                default: inputs[3].default.clone(),
             },
         ),
         n(1, 0.0, 0.0, SgNodeKind::SampleIrradiance),
+        n(6, 0.0, 0.0, SgNodeKind::SampleReflectionProbe),
+        n(7, 0.0, 0.0, SgNodeKind::Add),
         n(
             2,
             0.0,
@@ -504,10 +804,24 @@ fn irradiance_node_inside_gsf_uses_surface_host() {
             },
         ),
     ];
-    function.edges = vec![e(10, 0, 1, 0), e(11, 0, 1, 1), e(1, 0, 2, 0)];
-    let fns = super::functions::fn_map(vec![("shader_graphs/functions/apv_fn.gsf", 88, function)]);
+    function.edges = vec![
+        e(10, 0, 1, 0),
+        e(11, 0, 1, 1),
+        e(10, 0, 6, 0),
+        e(11, 0, 6, 1),
+        e(12, 0, 6, 2),
+        e(13, 0, 6, 3),
+        e(1, 0, 7, 0),
+        e(6, 0, 7, 1),
+        e(7, 0, 2, 0),
+    ];
+    let fns = super::functions::fn_map(vec![(
+        "shader_graphs/functions/indirect_fn.gsf",
+        88,
+        function,
+    )]);
 
-    let mut g = ShaderGraph::new_surface("вызов APV-функции");
+    let mut g = ShaderGraph::new_surface("вызов indirect-функции");
     g.nodes = vec![
         n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         n(
@@ -515,29 +829,27 @@ fn irradiance_node_inside_gsf_uses_surface_host() {
             0.0,
             0.0,
             SgNodeKind::FunctionCall {
-                name: "apv_fn".into(),
+                name: "indirect_fn".into(),
                 uid: 88,
-                path: "shader_graphs/functions/apv_fn.gsf".into(),
-                args: vec![
-                    SgFnPin {
-                        name: "world".into(),
-                        ty: "vec3f".into(),
-                        default: "vec3f(0.0)".into(),
-                    },
-                    SgFnPin {
-                        name: "normal".into(),
-                        ty: "vec3f".into(),
-                        default: "vec3f(0.0, 1.0, 0.0)".into(),
-                    },
-                ],
+                path: "shader_graphs/functions/indirect_fn.gsf".into(),
+                args: inputs,
                 rets: vec![output],
             },
         ),
         n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
         n(4, 0.0, 0.0, SgNodeKind::WorldPos),
         n(5, 0.0, 0.0, SgNodeKind::Normal),
+        n(6, 0.0, 0.0, SgNodeKind::ViewDirection),
+        n(7, 0.0, 0.0, SgNodeKind::ObjectRoughness),
     ];
-    g.edges = vec![e(4, 0, 2, 0), e(5, 0, 2, 1), e(2, 0, 1, 3), e(3, 0, 1, 5)];
+    g.edges = vec![
+        e(4, 0, 2, 0),
+        e(5, 0, 2, 1),
+        e(6, 0, 2, 2),
+        e(7, 0, 2, 3),
+        e(2, 0, 1, 3),
+        e(3, 0, 1, 5),
+    ];
     let src = fragment_source_with(
         MESH_WGSL,
         &g,
@@ -547,9 +859,11 @@ fn irradiance_node_inside_gsf_uses_surface_host() {
     )
     .unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("fn sg_fn_apv_fn"));
+    assert!(src.contains("fn sg_fn_indirect_fn"));
     assert!(src.contains("@group(1) @binding(26) var<uniform> sg_apv_table"));
     assert!(src.contains("sg_sample_irradiance("));
+    assert!(src.contains("sg_reflection_probe_code(sg_object_params6w)"));
+    assert!(src.contains("sg_fn_indirect_fn(sg4_0, sg5_0, sg6_0, sg7_0, object.params6.w)"));
 }
 
 /// Обе ноды относятся только к surface: палитра использует тот же флаг,

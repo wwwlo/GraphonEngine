@@ -643,6 +643,7 @@ fn forward_pending_vis_scan() {
             forward_attempted: attempted,
             planar: None,
             planar_attempted: false,
+            late: None,
             post: None,
             sky_bake: None,
             compute: None,
@@ -710,6 +711,7 @@ fn planar_pending_vis_scan() {
             forward_attempted: false,
             planar: None,
             planar_attempted: attempted,
+            late: None,
             post: None,
             sky_bake: None,
             compute: None,
@@ -813,7 +815,8 @@ fn forward_fill_rebinds_fwd_light_per_draw() {
         .expect("за циклом следует блок SG2");
     let body = &src[loop_at..body_end];
     let live_sg_at = body.find("let live_sg").expect("live_sg-ветка в цикле");
-    let window = &body[live_sg_at..(live_sg_at + 600).min(body.len())];
+    let end = body.floor_char_boundary((live_sg_at + 600).min(body.len()));
+    let window = &body[live_sg_at..end];
     assert!(
         window.contains("fwd_light_group(parity)"),
         "live_sg-итерация обязана перебиндивать fwd_light на группу 1"

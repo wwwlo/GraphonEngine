@@ -1,5 +1,9 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// Скрытый параметр .gsf с per-object режимом reflection-проб. Object —
+/// аргумент surface entry point, поэтому значение протягивается от вызова.
+pub(crate) const SG_FN_OBJECT_PARAMS6W: &str = "sg_object_params6w";
 
 /// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
 pub fn sg_type_of_wgsl_public(ty: &str) -> SgType {
@@ -170,6 +174,7 @@ pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String
             &SgCustomParams::default(),
             false,
             1,
+            false,
         ),
     }
 }
@@ -184,7 +189,7 @@ pub fn fragment_source_with(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, false, 1)
+    generate_fragment(base, graph, statics, false, fns, custom, false, 1, false)
 }
 
 /// Вариант с явным индексом биндинг-группы графовых ресурсов: forward-пасс
@@ -198,7 +203,128 @@ pub fn fragment_source_with_group(
     custom: &SgCustomParams,
     group: u32,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, false, group)
+    generate_fragment(
+        base, graph, statics, false, fns, custom, false, group, false,
+    )
+}
+
+/// Поздний custom-indirect вариант (стадия custom_indirect, между gi_apply
+/// и forward_lit): тот же fs_gbuffer и MRT-подпись, но экранные GI/SSR-ноды
+/// читают настоящие текстуры текущего кадра из группы 3
+/// (bgl_sg_screen_indirect). Ранние варианты получают заглушки = 0.
+pub fn late_fragment_source_with(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+) -> Result<String, SgError> {
+    generate_fragment(base, graph, statics, false, fns, custom, false, 1, true)
+}
+
+/// Обратный DFS от выходных нод класса: ноды, реально участвующие в
+/// вычислении результата (болтающиеся на холсте — нет).
+fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
+    let is_output = |k: &SgNodeKind| {
+        matches!(
+            k,
+            SgNodeKind::SurfaceOutput
+                | SgNodeKind::GlassOutput
+                | SgNodeKind::PostOutput
+                | SgNodeKind::SkyOutput
+                | SgNodeKind::ComputeOutput
+                | SgNodeKind::VertexOutput
+                | SgNodeKind::FreeOutput { .. }
+                | SgNodeKind::FreeVertexOutput
+                | SgNodeKind::FunctionOutput { .. }
+        )
+    };
+    let mut seen = HashSet::new();
+    let mut stack: Vec<u64> = flat
+        .nodes
+        .iter()
+        .filter(|n| is_output(&n.kind))
+        .map(|n| n.id)
+        .collect();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        for e in flat.edges.iter().filter(|e| e.to_node == id) {
+            stack.push(e.from_node);
+        }
+    }
+    seen
+}
+
+/// Общий обход графа и вызываемых .gsf с разворачиванием подграфов на
+/// каждом шаге (как visit_graph у кодогена). `reachable_only`: true —
+/// только ноды, достижимые от выхода (болтающиеся не считаются); false —
+/// все ноды и все вызовы (для инжектов: тела fn_defs эмитятся все).
+fn screen_indirect_scan(graph: &ShaderGraph, fns: &dyn SgFnSource, reachable_only: bool) -> bool {
+    let is_screen =
+        |n: &SgNode| matches!(n.kind, SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr);
+    let Ok(flat) = crate::shader_graph::prepare_graph(graph) else {
+        return false;
+    };
+    let reachable = output_reachable(&flat);
+    let relevant = |id: u64| !reachable_only || reachable.contains(&id);
+    if flat.nodes.iter().any(|n| relevant(n.id) && is_screen(n)) {
+        return true;
+    }
+    let mut todo: Vec<(u64, String)> = flat
+        .nodes
+        .iter()
+        .filter(|n| relevant(n.id))
+        .filter_map(|n| match &n.kind {
+            SgNodeKind::FunctionCall { uid, path, .. } => Some((*uid, path.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some((uid, path)) = todo.pop() {
+        if !seen.insert((uid, path.clone())) {
+            continue;
+        }
+        let Some(g) = fns.resolve_fn(uid, &path) else {
+            continue;
+        };
+        let Ok(fg) = crate::shader_graph::prepare_graph(&g) else {
+            continue;
+        };
+        let fr = output_reachable(&fg);
+        let frel = |id: u64| !reachable_only || fr.contains(&id);
+        if fg.nodes.iter().any(|n| frel(n.id) && is_screen(n)) {
+            return true;
+        }
+        for n in &fg.nodes {
+            if frel(n.id) {
+                if let SgNodeKind::FunctionCall { uid, path, .. } = &n.kind {
+                    todo.push((*uid, path.clone()));
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Граф (или вызываемые им .gsf) содержит экранные GI/SSR-ноды, ДОСТИЖИМЫЕ
+/// от выхода. Такому графу нужен поздний custom-indirect вариант; ранний
+/// deferred-вариант принудительно становится custom-direct (shading model
+/// 1), чтобы его direct-only цвет совпадал с пересчётом в позднем проходе.
+/// Движковые SSR/GI на таких пикселях гасить НЕ нужно: поздний проход
+/// заменяет цвет целиком, а сами SSR/GI служат источниками для нод.
+/// Болтающаяся (неподключённая) нода сюда не входит — материал не меняется.
+pub fn graph_uses_screen_indirect(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
+    screen_indirect_scan(graph, fns, true)
+}
+
+/// Широкий детект для инжектов decls/stubs: любое вхождение ноды в граф
+/// или в вызываемые .gsf (тела fn_defs эмитятся все, включая недостижимые
+/// вызовы — им тоже нужны объявления функций). Для force shading model и
+/// late-варианта использовать узкий [`graph_uses_screen_indirect`].
+pub(crate) fn graph_has_screen_indirect_decls(graph: &ShaderGraph, fns: &dyn SgFnSource) -> bool {
+    screen_indirect_scan(graph, fns, false)
 }
 
 /// Теневой вариант фрагмента (per-графный срез альфы в тенях): тот же
@@ -215,7 +341,7 @@ pub fn shadow_fragment_source(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, true, 1)
+    generate_fragment(base, graph, statics, false, fns, custom, true, 1, false)
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
@@ -237,6 +363,7 @@ pub fn fragment_source_export(
         &SgCustomParams::default(),
         false,
         1,
+        false,
     )
 }
 
@@ -248,6 +375,8 @@ struct FnPlan {
     names: HashMap<(u64, String), String>,
     /// Тела в порядке эмиссии: (имя, uid, путь).
     order: Vec<(String, u64, String)>,
+    /// Функции, которым нужен скрытый params6.w: прямо или через вложенный вызов.
+    object_params6w: HashSet<String>,
 }
 
 fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, SgError> {
@@ -256,7 +385,34 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
     let mut used: BTreeSet<String> = BTreeSet::new();
     let mut stack: Vec<String> = Vec::new(); // пути в текущей цепочке — циклы
     visit_graph(root, fns, &mut names, &mut order, &mut used, &mut stack)?;
-    Ok(FnPlan { names, order })
+    // Порядок обнаружения — не топологический при общем helper под двумя
+    // родителями. Итерации до неподвижной точки покрывают произвольный DAG.
+    let mut object_params6w = HashSet::new();
+    loop {
+        let mut changed = false;
+        for (fname, uid, path) in order.iter().rev() {
+            let fg = fns
+                .resolve_fn(*uid, path)
+                .expect("plan_functions: тело уже разрешено при обходе");
+            let fg = prepare_graph(fg)?;
+            let needs_params = fg.nodes.iter().any(|n| {
+                matches!(n.kind, SgNodeKind::SampleReflectionProbe)
+                    || matches!(&n.kind, SgNodeKind::FunctionCall { uid, path, .. }
+                        if names.get(&(*uid, path.clone())).is_some_and(|child| object_params6w.contains(child)))
+            });
+            if needs_params {
+                changed |= object_params6w.insert(fname.clone());
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(FnPlan {
+        names,
+        order,
+        object_params6w,
+    })
 }
 
 /// Рекурсивный обход цепочки вызовов (планирование имён).
@@ -268,6 +424,10 @@ fn visit_graph(
     used: &mut BTreeSet<String>,
     stack: &mut Vec<String>,
 ) -> Result<(), SgError> {
+    // Планирование и эмиссия обязаны видеть одинаковый плоский граф:
+    // FunctionCall/probe могут находиться внутри свёрнутого подграфа.
+    let prepared = prepare_graph(g)?;
+    let g = &prepared;
     let mut calls: Vec<&SgNode> = g
         .nodes
         .iter()
@@ -376,6 +536,7 @@ fn visit_graph(
 struct CgEnv<'a> {
     statics: &'a BTreeMap<String, SgParamValue>,
     fn_names: &'a HashMap<(u64, String), String>,
+    fn_object_params6w: &'a HashSet<String>,
     custom: &'a SgCustomParams,
 }
 
@@ -402,6 +563,7 @@ fn fn_def(
         true,
         SgStage::Fragment,
         env.fn_names,
+        env.fn_object_params6w,
         env.custom,
         host,
         None,
@@ -443,6 +605,7 @@ fn fn_def(
         "out",
         "frame",
         "object",
+        SG_FN_OBJECT_PARAMS6W,
         "instance",
         "gid",
         "material_tex",
@@ -501,13 +664,16 @@ fn fn_def(
         }
         text.push_str("}\n\n");
     }
-    let sig: Vec<String> = args
+    let mut sig: Vec<String> = args
         .iter()
         .map(|a| match &a.kind {
             SgNodeKind::FunctionInput { name, ty, .. } => format!("{name}: {ty}"),
             _ => unreachable!(),
         })
         .collect();
+    if env.fn_object_params6w.contains(fname) {
+        sig.push(format!("{SG_FN_OBJECT_PARAMS6W}: f32"));
+    }
     // Волна .gsf-3: handle-типы (sampler/texture) в WGSL — только параметры,
     // не возвраты: честная ошибка вместо невнятной от naga.
     for p in outputs {
@@ -584,6 +750,9 @@ fn generate_fragment(
     // 2 — forward-путь (между frame и geometry_sg влезает световой набор
     // shading.wgsl, пасс forward_lit, 2026-11-11).
     group: u32,
+    // Поздний custom-indirect вариант: экранные GI/SSR читают группу 3;
+    // false — ранние варианты (заглушки = 0).
+    screen_indirect_late: bool,
 ) -> Result<String, SgError> {
     if graph.kind == SgKind::Function {
         return Err(SgError::BadFunction {
@@ -602,6 +771,7 @@ fn generate_fragment(
     let env = CgEnv {
         statics,
         fn_names: &plan.names,
+        fn_object_params6w: &plan.object_params6w,
         custom,
     };
     let mut fn_defs = String::new();
@@ -620,10 +790,16 @@ fn generate_fragment(
     // что внутри surface/vertex-блоков (детерминирован, id совпадают).
     let flat = crate::shader_graph::prepare_graph(graph)?;
     let varyings = collect_varyings(&flat)?;
+    // Экранные GI/SSR (custom_indirect): decls — по любому вхождению ноды
+    // (тела fn_defs эмитятся все), а принудительный custom direct и late-
+    // вариант — только по достижимым от выхода (болтающаяся нода материал
+    // не меняет). Ранний deferred-вариант — direct-only (ноды = 0).
+    let has_screen_indirect = graph_has_screen_indirect_decls(graph, fns);
+    let early_screen_indirect = graph_uses_screen_indirect(graph, fns) && !screen_indirect_late;
     let block = if shadow {
         shadow_block(graph, inline_consts, &env)?
     } else {
-        surface_block(graph, inline_consts, &env)?
+        surface_block_mode(graph, inline_consts, &env, false, early_screen_indirect)?
     };
     let mut out = String::with_capacity(base.len() + block.len() + fn_defs.len());
     out.push_str(&base[..begin]);
@@ -757,7 +933,7 @@ fn generate_fragment(
                 })
             }));
     let has_apv = !shadow
-        && (graph
+        && (flat
             .nodes
             .iter()
             .any(|n| matches!(n.kind, SgNodeKind::SampleIrradiance))
@@ -769,17 +945,11 @@ fn generate_fragment(
                 })
             }));
     let has_reflection_probe = !shadow
-        && (graph
+        && (flat
             .nodes
             .iter()
             .any(|n| matches!(n.kind, SgNodeKind::SampleReflectionProbe))
-            || plan.order.iter().any(|(_, uid, path)| {
-                fns.resolve_fn(*uid, path).is_some_and(|fg| {
-                    fg.nodes
-                        .iter()
-                        .any(|n| matches!(n.kind, SgNodeKind::SampleReflectionProbe))
-                })
-            }));
+            || !plan.object_params6w.is_empty());
     let has_env = graph.nodes.iter().any(|n| {
         matches!(
             n.kind,
@@ -830,6 +1000,7 @@ fn generate_fragment(
         || has_reflection_probe
         || has_env
         || has_planar
+        || has_screen_indirect
         || !fn_defs.is_empty()
         || !preset_decls.is_empty()
     {
@@ -873,6 +1044,16 @@ fn generate_fragment(
                 SG_PLANAR_DECLS
             };
             insert.push_str(&rebind(decls));
+        }
+        if has_screen_indirect {
+            // Группа 3 зашита в decls (late) либо отсутствует (stubs):
+            // rebind не применяется. До fn_defs — тела .gsf могут звать
+            // sg_sample_screen_gi/sg_sample_ssr.
+            if screen_indirect_late {
+                insert.push_str(SG_SCREEN_INDIRECT_DECLS);
+            } else {
+                insert.push_str(SG_SCREEN_INDIRECT_STUBS);
+            }
         }
         insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);
@@ -1050,7 +1231,7 @@ fn defaults_sidecar(graph: &ShaderGraph) -> Vec<(u64, String, String)> {
 /// Тело блока поверхности: под ним fs_gbuffer ждёт sg_albedo/sg_rough/
 /// sg_metal/sg_emissive. Отступ — как у кода fs_gbuffer (4 пробела).
 fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
-    surface_block_mode(graph, inline_consts, env, false)
+    surface_block_mode(graph, inline_consts, env, false, false)
 }
 
 /// Теневой блок: редукция до порта «Альфа» (обратный DFS от одного порта
@@ -1059,7 +1240,7 @@ fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Resul
 /// текстурный гейт среза: граф замещает текстуру слота), TBN-эпилог
 /// поверхности опущен (нормаль тени не нужна).
 fn shadow_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
-    surface_block_mode(graph, inline_consts, env, true)
+    surface_block_mode(graph, inline_consts, env, true, false)
 }
 
 fn surface_block_mode(
@@ -1067,6 +1248,10 @@ fn surface_block_mode(
     inline_consts: bool,
     env: &CgEnv,
     shadow: bool,
+    // Ранний deferred-вариант графа с экранными GI/SSR: принудительный
+    // custom direct (shading model 1) — поздний проход заменит весь цвет,
+    // поэтому движковой прямой свет не нужен.
+    force_custom_direct: bool,
 ) -> Result<String, SgError> {
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
     let graph = &crate::shader_graph::prepare_graph(graph)?;
@@ -1096,6 +1281,7 @@ fn surface_block_mode(
         inline_consts,
         SgStage::Fragment,
         env.fn_names,
+        env.fn_object_params6w,
         env.custom,
         graph.kind,
         prune_ports.as_deref(),
@@ -1128,7 +1314,11 @@ fn surface_block_mode(
     } else {
         let final_names = class_finals;
         for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
-            let expr = ctx.input_expr(out_id, port)?;
+            let expr = if force_custom_direct && *name == "sg_shading_model" {
+                "1.0".to_string()
+            } else {
+                ctx.input_expr(out_id, port)?
+            };
             lines.push(format!("    let {name} = {expr};"));
         }
     }
@@ -1402,6 +1592,10 @@ struct Codegen<'g> {
     /// Планировщик функций (SG19): (uid, путь) → имя `sg_fn_*`; None —
     /// граф без функций (vertex-блок), вызов там недостижим.
     fn_names: HashMap<(u64, String), String>,
+    /// Имена функций со скрытым параметром per-object reflection-проб.
+    fn_object_params6w: HashSet<String>,
+    /// Источник params6.w в текущей области: surface entry point или .gsf-аргумент.
+    object_params6w: &'static str,
     /// Поверхностный набор кастомных параметров кадра (42a): смещения слов
     /// ноды «Параметры поверхности» резолвятся по нему.
     custom: &'g SgCustomParams,
@@ -1621,6 +1815,7 @@ impl<'g> Codegen<'g> {
             inline_consts,
             stage,
             &HashMap::new(),
+            &HashSet::new(),
             custom,
             graph.kind,
             None,
@@ -1630,12 +1825,14 @@ impl<'g> Codegen<'g> {
     /// `prune_ports` — теневая редукция (shadow_fragment_source): обратный
     /// DFS от выхода траверсит только перечисленные порты корня (порт
     /// «Альфа») — блок графа считает только поддерево альфы.
+    #[allow(clippy::too_many_arguments)]
     fn new_with_fns(
         graph: &'g ShaderGraph,
         statics_checked: &BTreeMap<String, SgParamValue>,
         inline_consts: bool,
         stage: SgStage,
         fn_names: &HashMap<(u64, String), String>,
+        fn_object_params6w: &HashSet<String>,
         custom: &'g SgCustomParams,
         host: SgKind,
         prune_ports: Option<&[u32]>,
@@ -1659,6 +1856,7 @@ impl<'g> Codegen<'g> {
             loops,
             output_id,
             fn_names,
+            fn_object_params6w,
             custom,
             inline_consts,
             host,
@@ -1720,6 +1918,7 @@ impl<'g> Codegen<'g> {
             loops,
             output_id,
             &HashMap::new(),
+            &HashSet::new(),
             custom,
             inline_consts,
             graph.kind,
@@ -1740,6 +1939,7 @@ impl<'g> Codegen<'g> {
         loops: BTreeMap<u64, LoopInfo>,
         output_id: u64,
         fn_names: &HashMap<(u64, String), String>,
+        fn_object_params6w: &HashSet<String>,
         custom: &'g SgCustomParams,
         inline_consts: bool,
         host: SgKind,
@@ -1788,6 +1988,12 @@ impl<'g> Codegen<'g> {
             consts,
             compute: class == SgKind::Compute,
             fn_names: fn_names.clone(),
+            fn_object_params6w: fn_object_params6w.clone(),
+            object_params6w: if graph.kind == SgKind::Function {
+                SG_FN_OBJECT_PARAMS6W
+            } else {
+                "object.params6.w"
+            },
             custom,
             output_id,
         })
@@ -2596,6 +2802,10 @@ impl<'g> Codegen<'g> {
             ) && class != SgKind::Surface
             {
                 Some("APV и reflection-пробы доступны только surface-графам".to_string())
+            } else if matches!(kind, SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr)
+                && class != SgKind::Surface
+            {
+                Some("экранные GI/SSR доступны только surface-графам".to_string())
             } else if matches!(
                 kind,
                 SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }
@@ -3823,7 +4033,12 @@ impl<'g> Codegen<'g> {
                 expr
             });
         }
-        Ok(node.kind.expr(&ins, out_port, dominant))
+        let expr = node.kind.expr(&ins, out_port, dominant);
+        Ok(if matches!(node.kind, SgNodeKind::SampleReflectionProbe) {
+            expr.replace("object.params6.w", self.object_params6w)
+        } else {
+            expr
+        })
     }
 
     fn port_index(&self, id: u64, name: &str) -> usize {
@@ -3917,9 +4132,12 @@ impl<'g> Codegen<'g> {
                 node: id,
                 path: path.clone(),
             })?;
-        let mut argv = Vec::with_capacity(node.kind.inputs().len());
+        let mut argv = Vec::with_capacity(node.kind.inputs().len() + 1);
         for p in node.kind.inputs().iter() {
             argv.push(self.input_expr(id, p)?);
+        }
+        if self.fn_object_params6w.contains(fname) {
+            argv.push(self.object_params6w.to_string());
         }
         let call = format!("sg_fn_{fname}({})", argv.join(", "));
         Ok(if rets.len() > 1 {

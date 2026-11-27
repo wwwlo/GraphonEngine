@@ -211,8 +211,11 @@ pub(crate) fn extract_fn_defs(src: &str) -> (String, Vec<FnDef>) {
             let args: Vec<(String, String)> = split_top_commas(&rest[paren + 1..arrow])
                 .into_iter()
                 .filter_map(|a| {
-                    a.split_once(": ")
-                        .map(|(n, ty)| (n.trim().to_string(), ty.trim().to_string()))
+                    a.split_once(": ").and_then(|(n, ty)| {
+                        let n = n.trim();
+                        (n != crate::shader_graph::SG_FN_OBJECT_PARAMS6W)
+                            .then(|| (n.to_string(), ty.trim().to_string()))
+                    })
                 })
                 .collect();
             let Some(ret) = rest[arrow + 5..].strip_suffix(" {") else {
@@ -547,10 +550,13 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
             shader_graph::SG_REFLECTION_PROBE_DECLS,
             SG_ENV_DECLS,
             planar_decls,
+            // Экспорт — ранний вариант: экранные GI/SSR идут заглушками
+            // (late-вариант в .wgsl не экспортируется).
+            shader_graph::SG_SCREEN_INDIRECT_STUBS,
         ];
         let decls = sg_params_decls(kind, 1);
-        let mut pres: Vec<String> = Vec::with_capacity(128);
-        for mask in 0u8..64 {
+        let mut pres: Vec<String> = Vec::with_capacity(256);
+        for mask in 0u8..128 {
             let mut combo = String::new();
             for (i, b) in blocks.iter().enumerate() {
                 if mask & (1 << i) != 0 {

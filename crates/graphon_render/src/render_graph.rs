@@ -203,6 +203,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "ssr_accumulate" => ("Накопление SSR", PassCategory::Reflection),
         "gi_trace" => ("GI: трассировка ¼", PassCategory::Indirect),
         "gi_apply" => ("GI: применение", PassCategory::Indirect),
+        "custom_indirect" => ("Custom indirect (SG)", PassCategory::Indirect),
         "particles" => ("Частицы", PassCategory::Transparent),
         "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
         "forward_lit" => ("Forward (непрозрачный)", PassCategory::Transparent),
@@ -970,6 +971,15 @@ fn build_topology() -> Topology {
     r(&mut topo, "gi_apply", "ssr_acc", EdgeKind::SameFrame);
     r(&mut topo, "gi_apply", "probe_cubes", EdgeKind::SameFrame);
     w(&mut topo, "gi_apply", "gi_applied");
+
+    // --- Поздний custom-lighting (SG-ноды Sample Screen GI / SSR) ---------
+    // Читает готовые экранные данные кадра: gi (gi_trace), ssr_delta
+    // (ssr_accumulate), главную глубину (Equal-redraw) и gi_applied (Load);
+    // replace только location 0 — остальной GBuffer не трогается.
+    for res in ["gi", "ssr_delta", "depth", "gi_applied", "cull_list"] {
+        r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
+    }
+    w(&mut topo, "custom_indirect", "gi_applied");
 
     // --- Прозрачное и атмосфера ------------------------------------------------
     r(&mut topo, "particles", "depth", EdgeKind::SameFrame);

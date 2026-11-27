@@ -422,6 +422,70 @@ pub const SG_REFLECTION_PROBE_DECLS: &str = concat!(
     "}\n\n",
 );
 
+/// Экранные GI/SSR: заглушки РАННИХ вариантов (gbuffer/forward/shadow/
+/// planar/probe_capture). В этих фазах экранные текстуры текущего кадра
+/// ещё не существуют (или недоступны без feedback), поэтому нода возвращает
+/// 0 — ранний gbuffer-проход получается direct-only, а вклад экранного
+/// indirect подключается в графе аддитивно. Настоящие значения даёт только
+/// поздний custom-indirect проход (SG_SCREEN_INDIRECT_DECLS).
+pub const SG_SCREEN_INDIRECT_STUBS: &str = concat!(
+    "\n// Экранные GI/SSR: ранняя фаза — данных ещё нет, честный 0.\n",
+    "fn sg_sample_screen_gi(uv: vec2f) -> vec3f {\n",
+    "    return vec3f(0.0);\n",
+    "}\n\n",
+    "fn sg_sample_ssr(uv: vec2f) -> vec3f {\n",
+    "    return vec3f(0.0);\n",
+    "}\n\n",
+);
+
+/// Экранные GI/SSR: ПОЗДНИЙ custom-indirect проход (стадия custom_indirect,
+/// между gi_apply и forward_lit). Отдельная паритетная группа 3 пайплайна
+/// [frame, geometry_sg, fade, sg_screen_indirect]: b0 — ¼-буфер gi_trace (сырой
+/// irradiance, без albedo/AO/bossing), b1 — накопленная SSR-дельта текущего
+/// кадра (specular-вклад с движковым BRDF), b2 — главная глубина для
+/// depth-aware апсемпла. Группа отделена от geometry_sg, чтобы остальные
+/// пайплайны и их layout не менялись.
+pub const SG_SCREEN_INDIRECT_DECLS: &str = concat!(
+    "\n// Экранные GI/SSR: поздний custom-indirect проход (group 3).\n",
+    "@group(3) @binding(0) var sg_gi_tex: texture_2d<f32>;\n",
+    "@group(3) @binding(1) var sg_ssr_delta: texture_2d<f32>;\n",
+    "@group(3) @binding(2) var sg_screen_depth: texture_depth_2d;\n\n",
+    "// Depth-aware 3×3 апсемпл ¼-буфера GI: упрощённый gi_filter (только\n",
+    "// глубина — gbuffer1/ssao в поздней группе не биндятся). Возвращает\n",
+    "// сырой irradiance: albedo/AO/bossing применяет граф.\n",
+    "fn sg_sample_screen_gi(uv: vec2f) -> vec3f {\n",
+    "    let d_dims = vec2f(textureDimensions(sg_screen_depth));\n",
+    "    let depth = textureLoad(sg_screen_depth, vec2i(uv * d_dims), 0);\n",
+    "    if (depth >= 1.0) {\n",
+    "        return vec3f(0.0);\n",
+    "    }\n",
+    "    let z_c = linear_depth(depth);\n",
+    "    let texel = 1.0 / vec2f(textureDimensions(sg_gi_tex));\n",
+    "    var sum = vec3f(0.0);\n",
+    "    var total = 0.0;\n",
+    "    for (var j = -1; j <= 1; j++) {\n",
+    "        for (var i = -1; i <= 1; i++) {\n",
+    "            let tap_uv = clamp(uv + vec2f(f32(i), f32(j)) * texel, vec2f(0.0), vec2f(1.0));\n",
+    "            let tap = textureSampleLevel(sg_gi_tex, material_sampler, tap_uv, 0).rgb;\n",
+    "            let d_tap = textureLoad(sg_screen_depth, vec2i(tap_uv * d_dims), 0);\n",
+    "            let w = 1.0 - clamp(abs(linear_depth(d_tap) - z_c) / (0.15 * max(z_c, 0.5)), 0.0, 1.0);\n",
+    "            sum += tap * w;\n",
+    "            total += w;\n",
+    "        }\n",
+    "    }\n",
+    "    if (total < 0.01) {\n",
+    "        return textureSampleLevel(sg_gi_tex, material_sampler, uv, 0).rgb;\n",
+    "    }\n",
+    "    return sum / total;\n",
+    "}\n\n",
+    "// Накопленная SSR-дельта текущего кадра (паритетный ресурс): готовый\n",
+    "// specular-вклад с движковым BRDF, НЕ сырой radiance. При выключенном\n",
+    "// SSR дельта нулевая (copy-режим накопителя).\n",
+    "fn sg_sample_ssr(uv: vec2f) -> vec3f {\n",
+    "    return textureSampleLevel(sg_ssr_delta, material_sampler, uv, 0).rgb;\n",
+    "}\n\n",
+);
+
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
 /// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
 pub const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");

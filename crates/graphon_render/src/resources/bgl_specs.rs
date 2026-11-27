@@ -1886,6 +1886,19 @@ pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
         storage_ro_entry(11),
     ]
 }
+/// `bgl sg screen indirect` — поздний custom-indirect проход (стадия
+/// custom_indirect): группа 3 late-пайплайна [frame, geometry_sg, fade,
+/// sg_screen_indirect]. Отдельный layout, чтобы bgl_geometry_sg и прочие
+/// пайплайны не менялись. Паритетная группа (ssr_delta — выход накопителя
+/// текущего кадра): b0 — ¼-буфер gi_trace, b1 — ssr_delta, b2 — главная
+/// глубина (depth-aware апсемпл GI).
+pub(super) fn bgl_sg_screen_indirect_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // gi (¼, сырой irradiance)
+        color_tex_entry(1, true), // ssr_delta (накопленная дельта кадра)
+        depth_tex_entry(2),       // rt.depth
+    ]
+}
 /// `bgl ssr fallback` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
