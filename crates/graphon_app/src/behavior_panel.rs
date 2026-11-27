@@ -1310,18 +1310,13 @@ fn apply_arrange(
     let out = graphon_behavior::arrange::arrange(&work_sizes, &work_edges, ARRANGE_SEED);
     let new_center = mean_of(&out);
     let shift = [old_center[0] - new_center[0], old_center[1] - new_center[1]];
-    let placed: std::collections::HashMap<usize, egui::Pos2> = write_back
-        .iter()
-        .map(|&(arena_i, k)| {
-            (
-                arena_i,
-                egui::pos2(out[k][0] + shift[0], out[k][1] + shift[1]),
-            )
-        })
-        .collect();
+    let mut placed = vec![None; positions.len()];
+    for &(arena_i, k) in &write_back {
+        placed[arena_i] = Some(egui::pos2(out[k][0] + shift[0], out[k][1] + shift[1]));
+    }
     for (i, node) in panel.snarl.nodes_info_mut().enumerate() {
-        if let Some(&p) = placed.get(&i) {
-            node.pos = p;
+        if let Some(Some(p)) = placed.get(i) {
+            node.pos = *p;
         }
     }
 }
@@ -1335,20 +1330,24 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
     let snarl_id = ui.make_persistent_id("behavior_graph");
     // Тема: header_frame = node_frame (Frame::NONE) → margin нулевой.
     let spacing_y = ui.spacing().item_spacing.y;
-    // Геометрия ноды из temp-data snarl: (заголовок, ряды входов, ряды выходов).
-    let geom =
-        |idx: usize| -> Option<(f32, egui_snarl::ui::RowHeights, egui_snarl::ui::RowHeights)> {
-            let id = snarl_id.with(("snarl-node", egui_snarl::NodeId(idx)));
-            egui_snarl::ui::stored_node_rows(ui.ctx(), id)
-        };
+    // Геометрия ноды из temp-data snarl читается один раз на ноду, а не на
+    // каждый конец провода: NodeData содержит SmallVec высот строк.
+    let mut geometry: std::collections::HashMap<
+        usize,
+        Option<(f32, egui_snarl::ui::RowHeights, egui_snarl::ui::RowHeights)>,
+    > = std::collections::HashMap::new();
     // Локальный Y пина: заголовок + spacing + сумма внешних высот рядов до
     // пина + половина его ряда. Внешняя высота ряда в Coil (дефолт
     // node_layout панели) — max(in[k], out[k]).
-    let pin_y = |idx: usize, pin: usize, is_output: bool, open: bool| -> Option<f32> {
+    let mut pin_y = |idx: usize, pin: usize, is_output: bool, open: bool| -> Option<f32> {
         if !open {
             return None;
         }
-        let (header, in_rows, out_rows) = geom(idx)?;
+        let rows = geometry.entry(idx).or_insert_with(|| {
+            let id = snarl_id.with(("snarl-node", egui_snarl::NodeId(idx)));
+            egui_snarl::ui::stored_node_rows(ui.ctx(), id)
+        });
+        let (header, in_rows, out_rows) = rows.as_ref()?;
         let row_outer = |k: usize| -> f32 {
             in_rows
                 .get(k)
@@ -1357,7 +1356,7 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
                 .max(out_rows.get(k).copied().unwrap_or(0.0))
         };
         let _ = is_output;
-        let mut y = header + spacing_y;
+        let mut y = *header + spacing_y;
         for k in 0..pin {
             y += row_outer(k);
         }

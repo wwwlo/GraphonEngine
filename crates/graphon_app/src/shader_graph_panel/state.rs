@@ -189,9 +189,10 @@ pub(crate) fn insert_node_kind(
 
 /// Дополнить выделение парными половинами Repeat-зон в текущем виде.
 pub(crate) fn with_repeat_partners(snarl: &Snarl<SgNode>, ids: &[u64]) -> Vec<u64> {
-    let zones: std::collections::HashSet<u64> = ids
-        .iter()
-        .filter_map(|id| snarl.nodes().find(|node| node.id == *id))
+    let selected: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    let zones: std::collections::HashSet<u64> = snarl
+        .nodes()
+        .filter(|node| selected.contains(&node.id))
         .filter_map(|node| node.kind.repeat_zone())
         .collect();
     let mut out = ids.to_vec();

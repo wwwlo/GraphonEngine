@@ -1240,6 +1240,145 @@ fn arrange_changes_only_open_subgraph() {
     );
 }
 
+/// Пустая Repeat-зона не имеет проводов Input → … → Output: служебное ребро
+/// всё равно ставит границы слева направо и на одной строке. Повтор — no-op.
+#[test]
+fn arrange_repeat_empty_pair_stays_ordered_and_aligned() {
+    let mut panel = PanelState::default();
+    let pair = insert_node_kind(
+        &mut panel.snarl,
+        10,
+        egui::pos2(900.0, 500.0),
+        SgNodeKind::RepeatInput {
+            zone: 0,
+            accs: 1,
+            breakable: false,
+        },
+    );
+    panel.snarl.get_node_info_mut(pair[1]).unwrap().pos = egui::pos2(-400.0, -300.0);
+    let ctx = egui::Context::default();
+    let mut first = false;
+    let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+        first = arrange_panel(&mut panel, ui, None);
+    });
+    full.textures_delta.clear();
+    assert!(first);
+    let input = arrange_pos(&panel, pair[0]);
+    let output = arrange_pos(&panel, pair[1]);
+    assert!(input.x < output.x, "Input должен быть левее Output");
+    assert!(
+        (input.y - output.y).abs() < 1e-3,
+        "границы зоны на одной строке"
+    );
+    let after = arrange_positions(&panel);
+    let mut second = true;
+    let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+        second = arrange_panel(&mut panel, ui, None);
+    });
+    full.textures_delta.clear();
+    assert!(!second);
+    assert_eq!(after, arrange_positions(&panel));
+}
+
+/// Тело Repeat ранжируется обычными проводами между Input и Output; внешняя
+/// нода остаётся в графе и получает конечные координаты.
+#[test]
+fn arrange_repeat_body_between_boundaries() {
+    let mut panel = PanelState::default();
+    let pair = insert_node_kind(
+        &mut panel.snarl,
+        10,
+        egui::pos2(900.0, 500.0),
+        SgNodeKind::RepeatInput {
+            zone: 0,
+            accs: 1,
+            breakable: false,
+        },
+    );
+    panel.snarl.get_node_info_mut(pair[1]).unwrap().pos = egui::pos2(-400.0, -300.0);
+    let body = panel.snarl.insert_node(
+        egui::pos2(50.0, -800.0),
+        SgNode::new(20, [50.0, -800.0], SgNodeKind::Add),
+    );
+    let outside = panel.snarl.insert_node(
+        egui::pos2(1200.0, 700.0),
+        SgNode::new(
+            30,
+            [1200.0, 700.0],
+            SgNodeKind::ConstantScalar { value: 1.0 },
+        ),
+    );
+    assert!(panel.snarl.connect(
+        OutPinId {
+            node: pair[0],
+            output: 1,
+        },
+        InPinId {
+            node: body,
+            input: 0,
+        },
+    ));
+    assert!(panel.snarl.connect(
+        OutPinId {
+            node: body,
+            output: 0,
+        },
+        InPinId {
+            node: pair[1],
+            input: 0,
+        },
+    ));
+    let sizes = arrange_sizes(&panel);
+    let edges = arrange_edges(&panel);
+    assert!(apply_arrange(&mut panel, &sizes, &edges, None));
+    let input_x = arrange_pos(&panel, pair[0]).x;
+    let body_x = arrange_pos(&panel, body).x;
+    let output_x = arrange_pos(&panel, pair[1]).x;
+    assert!(input_x < body_x && body_x < output_x);
+    assert!(arrange_pos(&panel, outside).is_finite());
+    assert_eq!(panel.snarl.nodes().count(), 4);
+}
+
+/// Выделена только Repeat Input: arrange_panel достаёт Output через zone и
+/// двигает пару как единицу, не трогая невыделенную ноду.
+#[test]
+fn arrange_repeat_selection_includes_output() {
+    let mut panel = PanelState::default();
+    let pair = insert_node_kind(
+        &mut panel.snarl,
+        10,
+        egui::pos2(900.0, 500.0),
+        SgNodeKind::RepeatInput {
+            zone: 0,
+            accs: 1,
+            breakable: false,
+        },
+    );
+    panel.snarl.get_node_info_mut(pair[1]).unwrap().pos = egui::pos2(-400.0, -300.0);
+    let outside = panel.snarl.insert_node(
+        egui::pos2(1200.0, 700.0),
+        SgNode::new(
+            30,
+            [1200.0, 700.0],
+            SgNodeKind::ConstantScalar { value: 1.0 },
+        ),
+    );
+    let before_input = arrange_pos(&panel, pair[0]);
+    let before_output = arrange_pos(&panel, pair[1]);
+    let before_outside = arrange_pos(&panel, outside);
+    let ctx = egui::Context::default();
+    let mut changed = false;
+    let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+        changed = arrange_panel(&mut panel, ui, Some(std::slice::from_ref(&pair[0])));
+    });
+    full.textures_delta.clear();
+    assert!(changed);
+    assert_ne!(before_input, arrange_pos(&panel, pair[0]));
+    assert_ne!(before_output, arrange_pos(&panel, pair[1]));
+    assert_eq!(before_outside, arrange_pos(&panel, outside));
+    assert!(arrange_pos(&panel, pair[0]).x < arrange_pos(&panel, pair[1]).x);
+}
+
 /// Раскладка — отдельная undo-команда, а открытая панель и World реально
 /// перечитываются. Тот же путь проверяется для drill-down .gsf.
 #[test]

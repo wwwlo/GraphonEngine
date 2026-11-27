@@ -21,17 +21,19 @@ pub(crate) fn arrange_panel(
             .iter()
             .filter_map(|id| panel.snarl.get_node(*id).map(|node| node.id))
             .collect();
+        let mut by_id = HashMap::new();
+        for (nid, _, node) in panel.snarl.nodes_pos_ids() {
+            // Сохраняем первое совпадение, как у прежнего find().
+            by_id.entry(node.id).or_insert(nid);
+        }
         with_repeat_partners(&panel.snarl, &ids)
             .into_iter()
-            .filter_map(|id| {
-                panel
-                    .snarl
-                    .nodes_pos_ids()
-                    .find(|(_, _, node)| node.id == id)
-                    .map(|(nid, _, _)| nid)
-            })
+            .filter_map(|id| by_id.get(&id).copied())
             .collect()
     });
+    if expanded.as_ref().is_some_and(|ids| ids.len() < 2) {
+        return false;
+    }
     let subset = expanded.as_deref().or(subset);
     let sizes = arrange_node_sizes(panel, ui);
     let edges = arrange_edges(panel, ui);
@@ -143,9 +145,15 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
         .collect();
     let snarl_id = ui.make_persistent_id("shader_graph");
     let spacing_y = ui.spacing().item_spacing.y;
+    let node_rows: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let key = snarl_id.with(("snarl-node", id));
+            egui_snarl::ui::stored_node_rows(ui.ctx(), key)
+        })
+        .collect();
     let pin_y = |id: NodeId, pin: usize| -> Option<f32> {
-        let key = snarl_id.with(("snarl-node", id));
-        let (header, in_rows, out_rows) = egui_snarl::ui::stored_node_rows(ui.ctx(), key)?;
+        let (header, in_rows, out_rows) = node_rows.get(*compact.get(&id)? as usize)?.as_ref()?;
         let row_outer = |row: usize| {
             in_rows
                 .get(row)
@@ -153,7 +161,7 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
                 .unwrap_or(0.0)
                 .max(out_rows.get(row).copied().unwrap_or(0.0))
         };
-        let mut y = header + spacing_y;
+        let mut y = *header + spacing_y;
         for row in 0..pin {
             y += row_outer(row);
         }
@@ -161,7 +169,7 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
     };
     let mut wires: Vec<_> = panel.snarl.wires().collect();
     wires.sort_by_key(|(from, to)| (from.node.0, from.output, to.node.0, to.input));
-    wires
+    let mut edges: Vec<ArrangeEdge> = wires
         .into_iter()
         .filter_map(|(from, to)| {
             let shift = match (pin_y(from.node, from.output), pin_y(to.node, to.input)) {
@@ -174,7 +182,40 @@ fn arrange_edges(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeEdge> {
                 shift,
             })
         })
-        .collect()
+        .collect();
+
+    // У Repeat-пары может не быть явного провода между половинами (пустая
+    // зона). Служебное ребро фиксирует направление Input → Output и общий Y;
+    // тело всё равно ранжируется обычными проводами между этими границами.
+    // Реальные рёбра добавлены раньше: при совпадении пары их pin-shift важнее.
+    let outputs: HashMap<u64, NodeId> = panel
+        .snarl
+        .nodes_pos_ids()
+        .filter_map(|(id, _, node)| match node.kind {
+            SgNodeKind::RepeatOutput { zone, .. } => Some((zone, id)),
+            _ => None,
+        })
+        .collect();
+    let mut inputs: Vec<(u64, NodeId)> = panel
+        .snarl
+        .nodes_pos_ids()
+        .filter_map(|(id, _, node)| match node.kind {
+            SgNodeKind::RepeatInput { zone, .. } => Some((zone, id)),
+            _ => None,
+        })
+        .collect();
+    inputs.sort_by_key(|&(zone, id)| (zone, id.0));
+    for (zone, input) in inputs {
+        let Some(&output) = outputs.get(&zone) else {
+            continue;
+        };
+        edges.push(ArrangeEdge {
+            from: compact[&input],
+            to: compact[&output],
+            shift: 0.0,
+        });
+    }
+    edges
 }
 
 /// Измеренный размер предыдущего кадра важнее оценки: учитывает длинные

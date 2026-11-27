@@ -592,15 +592,7 @@ fn crossings_with_budget(
     sweep: usize,
 ) -> u64 {
     let (_lnodes, ledges, layers) = build_layers(nodes, edges, ranks);
-    let total: usize = layers.iter().map(Vec::len).sum();
-    let mut layer_of = vec![0usize; total];
-    for (i, layer) in layers.iter().enumerate() {
-        for &v in layer {
-            layer_of[v] = i;
-        }
-    }
-    let pos = order_layers_budget(&layers, &ledges, seed, restarts, sweep);
-    crossing_count(&layers, &pos, &ledges, &layer_of)
+    order_layers_budget(&layers, &ledges, seed, restarts, sweep).1
 }
 
 /// Нижняя топологическая граница ранга v (max предков + 1).
@@ -673,15 +665,21 @@ fn hot_nodes(nodes: &[ArrangeNode], edges: &[Edge], ranks: &[i32], seed: u64) ->
             layer_of[v] = i;
         }
     }
-    let pos = order_layers_budget(&layers, &ledges, seed, 4, 8);
+    let (pos, crossings) = order_layers_budget(&layers, &ledges, seed, 4, 8);
+    if crossings == 0 {
+        return Vec::new();
+    }
     let mut hot = vec![false; nodes.len()];
-    for li in 0..layers.len().saturating_sub(1) {
-        let mut pairs: Vec<(usize, usize, usize, usize)> = Vec::new();
-        for &(u, v, _) in &ledges {
-            if layer_of[u] == li && layer_of[v] == li + 1 {
-                pairs.push((pos[u], pos[v], u, v));
-            }
+    let mut by_layer: Vec<Vec<(usize, usize, usize, usize)>> = (0..layers.len().saturating_sub(1))
+        .map(|_| Vec::new())
+        .collect();
+    for &(u, v, _) in &ledges {
+        let li = layer_of[u];
+        if li + 1 < layers.len() && layer_of[v] == li + 1 {
+            by_layer[li].push((pos[u], pos[v], u, v));
         }
+    }
+    for pairs in &by_layer {
         for a in 0..pairs.len() {
             for b in (a + 1)..pairs.len() {
                 let (pa1, pv1, u1, v1) = pairs[a];
@@ -709,14 +707,15 @@ fn descend(
     allowed: &[usize],
     budget: &mut usize,
 ) -> (Vec<i32>, u64) {
+    let mut trial = ranks.clone();
     loop {
-        if *budget == 0 {
+        if *budget == 0 || cur == 0 {
             break;
         }
         let mut taken: Option<(usize, i32, u64)> = None;
         'scan: for &v in allowed {
             for cand in rank_candidates(edges, &ranks, v) {
-                let mut trial = ranks.clone();
+                trial.copy_from_slice(&ranks);
                 trial[v] = cand;
                 let c = crossings_with_budget(nodes, edges, &trial, seed, 4, 8);
                 *budget -= 1;
@@ -759,6 +758,15 @@ fn rerank_by_crossings(
     let all: Vec<usize> = (0..n).collect();
     let start = crossings_with_budget(nodes, edges, simplex, seed, 4, 8);
     budget -= 1;
+    if start == 0 {
+        return simplex.to_vec();
+    }
+    // Полный счёт симплекса нужен в конце независимо от траектории поиска.
+    // Вычисляем один раз; нулевой результат заранее исключает любое улучшение.
+    let simplex_full = crossings_with_budget(nodes, edges, simplex, seed, 16, SWEEP_ITERATIONS);
+    if simplex_full == 0 {
+        return simplex.to_vec();
+    }
     let (mut best, mut best_c) = descend(
         nodes,
         edges,
@@ -771,7 +779,7 @@ fn rerank_by_crossings(
     // Пинки по горячим нодам вокруг лучшего найденного оптимума.
     let mut rng = Rng(seed ^ 0x1CE5_EED);
     for _ in 0..PERTURBATIONS {
-        if budget == 0 {
+        if budget == 0 || best_c == 0 {
             break;
         }
         let hot = hot_nodes(nodes, edges, &best, seed);
@@ -797,14 +805,19 @@ fn rerank_by_crossings(
         }
     }
     // Добивка полным соседством: пинки могли открыть улучшения в «холодных»
-    // нодах, спуск по горячим их не увидел.
-    let (final_ranks, _) = descend(nodes, edges, seed, best.clone(), best_c, &all, &mut budget);
-    best = final_ranks;
+    // нодах, спуск по горячим их не увидел. Ноль уже является оптимумом.
+    if best_c > 0 {
+        let (final_ranks, final_c) =
+            descend(nodes, edges, seed, best.clone(), best_c, &all, &mut budget);
+        best = final_ranks;
+        best_c = final_c;
+    }
+    if best_c == 0 {
+        return best;
+    }
     // Подтверждение полным бюджетом: шум дешёвого оракула мог увести в
     // точку, где полное упорядочивание не лучше симплекса.
-    if crossings_with_budget(nodes, edges, &best, seed, 16, SWEEP_ITERATIONS)
-        < crossings_with_budget(nodes, edges, simplex, seed, 16, SWEEP_ITERATIONS)
-    {
+    if crossings_with_budget(nodes, edges, &best, seed, 16, SWEEP_ITERATIONS) < simplex_full {
         best
     } else {
         simplex.to_vec()
@@ -882,7 +895,7 @@ fn build_layers(
 // ---------------------------------------------------------------------------
 
 fn order_layers(layers: &[Vec<usize>], ledges: &[(usize, usize, f32)], seed: u64) -> Vec<usize> {
-    order_layers_budget(layers, ledges, seed, 16, SWEEP_ITERATIONS)
+    order_layers_budget(layers, ledges, seed, 16, SWEEP_ITERATIONS).0
 }
 
 /// order_layers с явным бюджетом: `restarts` запусков свипов по
@@ -896,7 +909,7 @@ fn order_layers_budget(
     seed: u64,
     restarts: usize,
     sweep_iters: usize,
-) -> Vec<usize> {
+) -> (Vec<usize>, u64) {
     let total = layers.iter().map(Vec::len).sum();
     let layer_of = {
         let mut v = vec![0usize; total];
@@ -957,6 +970,11 @@ fn order_layers_budget(
             }
         }
     }
+    // При нуле пересечений полировка не может заменить лучший порядок:
+    // обновление ниже строгое, поэтому возвращаем его без лишних проходов.
+    if best == 0 {
+        return (best_pos, best);
+    }
     // Финальная полировка лучшего порядка: transpose → sifting в обе
     // стороны → transpose.
     let mut pos = best_pos.clone();
@@ -966,10 +984,12 @@ fn order_layers_budget(
     sifting_pass(false, layers, &mut pos, &layer_of, &adj, &radj);
     transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
     transpose(layers, &mut pos, ledges, &layer_of, &adj, &radj);
-    if crossing_count(layers, &pos, ledges, &layer_of) < best {
+    let polished = crossing_count(layers, &pos, ledges, &layer_of);
+    if polished < best {
+        best = polished;
         best_pos = pos;
     }
-    best_pos
+    (best_pos, best)
 }
 
 /// Локальные соседние перестановки в слоях: меняем пару соседей, если это
@@ -993,8 +1013,7 @@ fn transpose(
             ordered.sort_by_key(|&v| pos[v]);
             for w in 0..ordered.len() - 1 {
                 let (a, b) = (ordered[w], ordered[w + 1]);
-                let cur = pair_layer_crossings(a, b, layers, layer_of, adj, radj, pos);
-                let swapped = pair_layer_crossings(b, a, layers, layer_of, adj, radj, pos);
+                let (cur, swapped) = pair_layer_crossings(a, b, layers, layer_of, adj, radj, pos);
                 if swapped < cur {
                     pos.swap(a, b);
                     ordered.swap(w, w + 1);
@@ -1009,7 +1028,7 @@ fn transpose(
 }
 
 /// Число пересечений рёбер `first` против рёбер `second` с соседними
-/// слоями (`first` слева от `second` в своём слое).
+/// слоями в текущем и обратном порядке (`first` слева от `second`).
 fn pair_layer_crossings(
     first: usize,
     second: usize,
@@ -1018,34 +1037,35 @@ fn pair_layer_crossings(
     adj: &[Vec<usize>],
     radj: &[Vec<usize>],
     pos: &[usize],
-) -> u64 {
-    let mut total = 0u64;
+) -> (u64, u64) {
+    let mut current = 0u64;
+    let mut equal = 0u64;
+    let mut pairs = 0u64;
     let li = layer_of[first];
     for nl in [li.wrapping_sub(1), li + 1] {
         if nl == li || nl >= layers.len() {
             continue;
         }
-        let mut pa = Vec::new();
-        let mut pb = Vec::new();
-        for &v in adj[first].iter().chain(radj[first].iter()) {
-            if layer_of[v] == nl {
-                pa.push(pos[v]);
+        for &a in adj[first].iter().chain(radj[first].iter()) {
+            if layer_of[a] != nl {
+                continue;
             }
-        }
-        for &v in adj[second].iter().chain(radj[second].iter()) {
-            if layer_of[v] == nl {
-                pb.push(pos[v]);
-            }
-        }
-        for &x in &pa {
-            for &y in &pb {
-                if x > y {
-                    total += 1;
+            for &b in adj[second].iter().chain(radj[second].iter()) {
+                if layer_of[b] != nl {
+                    continue;
+                }
+                pairs += 1;
+                if pos[a] > pos[b] {
+                    current += 1;
+                } else if pos[a] == pos[b] {
+                    equal += 1;
                 }
             }
         }
     }
-    total
+    // Для неравных позиций пересечение либо есть в текущем порядке, либо
+    // появляется после обмена; общая целевая позиция не пересекается никогда.
+    (current, pairs - current - equal)
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,11 +1077,9 @@ fn pair_layer_crossings(
 // (v опускается под w): |Nv|·|Nw| − 2·c_gt − eq, где Nv, Nw — позиции
 // соседей в зафиксированном слое, c_gt — пары (a ∈ Nv, b ∈ Nw) с a > b
 // до обмена, eq — пары с общей позицией (такие рёбра не пересекаются ни
-// в одном порядке). Стоимость прохода — O(Σ_k |L_k|² · d²); shortcut:
-// соседние позиции пересчитываются заново за O(d²) на шаг — при десятках
-// нод в слое редактора это миллионы операций на «Упорядочить», апгрейдить
-// при росте слоёв за сотню нод (префиксные суммы по позициям соседних
-// слоёв).
+// в одном порядке). Стоимость прохода — O(Σ_k |L_k|² · d²): позиции
+// соседей кэшируются один раз на обрабатываемый слой, дельта обмена
+// вычисляется за O(d²) на шаг.
 //
 // Просеивание двустороннее (GE): вклад ноды считается сразу против ОБОИХ
 // соседних слоёв — дельта обмена v и w складывается из левой и правой
@@ -1125,18 +1143,13 @@ fn side_delta(a: &[usize], b: &[usize]) -> i64 {
 /// Просеять ноду v через все позиции слоя; `order` — живой порядок слоя
 /// (без фиктивных выборок, просто текущая перестановка), `pos` — позиции
 /// всех нод в их слоях. При равенстве минимумов нода остаётся на месте.
-#[allow(clippy::too_many_arguments)]
 fn sift_node(
     v: usize,
     order: &mut Vec<usize>,
     pos: &mut [usize],
-    layer_of: &[usize],
-    adj: &[Vec<usize>],
-    radj: &[Vec<usize>],
-    li: usize,
-    layer_count: usize,
+    neighbors: &[(Vec<usize>, Vec<usize>)],
 ) {
-    let (lv, rv) = side_neighbors(v, li, layer_count, layer_of, adj, radj, pos);
+    let (lv, rv) = &neighbors[v];
     if lv.is_empty() && rv.is_empty() {
         // Рёбер к соседним слоям нет: вклад v постоянен, двигать бессмысленно.
         return;
@@ -1149,8 +1162,8 @@ fn sift_node(
     let mut cur = 0i64;
     let mut orig_cross = 0i64;
     for (j, &w) in order.iter().enumerate() {
-        let (lw, rw) = side_neighbors(w, li, layer_count, layer_of, adj, radj, pos);
-        cur += side_delta(&lv, &lw) + side_delta(&rv, &rw);
+        let (lw, rw) = &neighbors[w];
+        cur += side_delta(lv, lw) + side_delta(rv, rw);
         if j + 1 == orig {
             orig_cross = cur;
         }
@@ -1182,13 +1195,21 @@ fn sifting_pass(
     } else {
         (0..layers.len()).rev().collect()
     };
+    let mut neighbors: Vec<(Vec<usize>, Vec<usize>)> =
+        (0..pos.len()).map(|_| (Vec::new(), Vec::new())).collect();
     for li in range {
+        // Соседние слои неподвижны, пока просеивается текущий: позиции
+        // соседей каждой ноды вычисляются один раз на слой, а не на каждый
+        // пробный сдвиг.
+        for &v in &layers[li] {
+            neighbors[v] = side_neighbors(v, li, layers.len(), layer_of, adj, radj, pos);
+        }
         let mut order: Vec<usize> = layers[li].to_vec();
         order.sort_by_key(|&v| pos[v]);
         // Снимок множества: каждая нода слоя просеивается ровно раз,
         // порядок обхода — позиции на момент начала прохода по слою.
         for v in order.clone() {
-            sift_node(v, &mut order, pos, layer_of, adj, radj, li, layers.len());
+            sift_node(v, &mut order, pos, &neighbors);
         }
     }
 }
@@ -1289,13 +1310,17 @@ fn crossing_count(
     ledges: &[(usize, usize, f32)],
     layer_of: &[usize],
 ) -> u64 {
+    let mut by_layer: Vec<Vec<(usize, usize)>> = (0..layers.len().saturating_sub(1))
+        .map(|_| Vec::new())
+        .collect();
+    for &(u, v, _) in ledges {
+        let li = layer_of[u];
+        if li + 1 < layers.len() && layer_of[v] == li + 1 {
+            by_layer[li].push((pos[u], pos[v]));
+        }
+    }
     let mut total = 0u64;
-    for i in 0..layers.len().saturating_sub(1) {
-        let mut pairs: Vec<(usize, usize)> = ledges
-            .iter()
-            .filter(|&&(u, v, _)| layer_of[u] == i && layer_of[v] == i + 1)
-            .map(|&(u, v, _)| (pos[u], pos[v]))
-            .collect();
+    for (i, pairs) in by_layer.iter_mut().enumerate() {
         pairs.sort_unstable();
         // Число инверсий вторых координат = число пересечений.
         // Запрос строго меньше pv: равные pv — общая целевая нода, не пересечение.
@@ -2198,6 +2223,138 @@ mod tests {
                 after <= before,
                 "case {case}: rerank ухудшил {before}→{after}"
             );
+        }
+    }
+
+    fn position_hash(positions: &[[f32; 2]]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for position in positions {
+            for value in position {
+                hash ^= value.to_bits() as u64;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    fn reference_crossing_count(
+        layers: &[Vec<usize>],
+        pos: &[usize],
+        ledges: &[(usize, usize, f32)],
+        layer_of: &[usize],
+    ) -> u64 {
+        let mut total = 0u64;
+        for i in 0..layers.len().saturating_sub(1) {
+            let mut pairs: Vec<(usize, usize)> = ledges
+                .iter()
+                .filter(|&&(u, v, _)| layer_of[u] == i && layer_of[v] == i + 1)
+                .map(|&(u, v, _)| (pos[u], pos[v]))
+                .collect();
+            pairs.sort_unstable();
+            let mut bit = vec![0u64; layers[i + 1].len() + 1];
+            for (_, pv) in pairs.iter().rev() {
+                let mut j = *pv;
+                while j > 0 {
+                    total += bit[j];
+                    j -= j & j.wrapping_neg();
+                }
+                j = *pv + 1;
+                while j < bit.len() {
+                    bit[j] += 1;
+                    j += j & j.wrapping_neg();
+                }
+            }
+        }
+        total
+    }
+
+    #[test]
+    fn crossing_count_matches_reference_on_random_layered_graphs() {
+        let mut rng = Rng(0xB0C4_E7);
+        for case in 0..200 {
+            let layer_count = 2 + (rng.next() % 5) as usize;
+            let mut layers: Vec<Vec<usize>> = Vec::with_capacity(layer_count);
+            let mut layer_of = Vec::new();
+            for li in 0..layer_count {
+                let width = 1 + (rng.next() % 5) as usize;
+                let start = layer_of.len();
+                layers.push((start..start + width).collect());
+                layer_of.extend(std::iter::repeat_n(li, width));
+            }
+            let mut pos = vec![0; layer_of.len()];
+            for layer in &layers {
+                let mut order = layer.clone();
+                for i in (1..order.len()).rev() {
+                    let j = (rng.next() % (i + 1) as u64) as usize;
+                    order.swap(i, j);
+                }
+                for (slot, v) in order.into_iter().enumerate() {
+                    pos[v] = slot;
+                }
+            }
+            let mut ledges = Vec::new();
+            for _ in 0..40 {
+                let li = (rng.next() % (layer_count - 1) as u64) as usize;
+                let from = layers[li][(rng.next() % layers[li].len() as u64) as usize];
+                let to = layers[li + 1][(rng.next() % layers[li + 1].len() as u64) as usize];
+                ledges.push((from, to, 0.0));
+            }
+            assert_eq!(
+                crossing_count(&layers, &pos, &ledges, &layer_of),
+                reference_crossing_count(&layers, &pos, &ledges, &layer_of),
+                "case {case}"
+            );
+        }
+    }
+
+    fn perf_fixture(name: &str) -> (Vec<ArrangeNode>, Vec<ArrangeEdge>) {
+        let (n, edge_count) = if name == "tree" { (48, 47) } else { (24, 48) };
+        let nodes: Vec<_> = (0..n).map(|_| square(100.0, 40.0)).collect();
+        let mut rng = Rng(0x5EED_A11);
+        let mut pairs = Vec::new();
+        if name == "tree" {
+            pairs.extend((1..n).map(|v| (((v - 1) / 2) as u32, v as u32)));
+        } else {
+            while pairs.len() < edge_count {
+                let a = (rng.next() % n as u64) as u32;
+                let b = (rng.next() % n as u64) as u32;
+                if a != b {
+                    pairs.push((a, b));
+                }
+            }
+        }
+        (nodes, ae(&pairs))
+    }
+
+    #[test]
+    fn arrange_positions_match_golden_hashes() {
+        for (name, expected) in [
+            ("tree", 0x9335_4f6f_b123_1aa5),
+            ("crossed", 0x8b2e_878a_4d7d_d6e5),
+        ] {
+            let (nodes, edges) = perf_fixture(name);
+            assert_eq!(
+                position_hash(&arrange(&nodes, &edges, 42)),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn arrange_perf_probe() {
+        for name in ["tree", "crossed"] {
+            let (nodes, edges) = perf_fixture(name);
+            for iteration in 0..3 {
+                let started = std::time::Instant::now();
+                let positions = arrange(&nodes, &edges, 42);
+                eprintln!(
+                    "arrange_perf name={name} iteration={iteration} elapsed={:?} hash={:016x}",
+                    started.elapsed(),
+                    position_hash(&positions)
+                );
+            }
         }
     }
 }
