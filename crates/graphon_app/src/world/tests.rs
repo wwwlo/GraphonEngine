@@ -273,6 +273,16 @@ fn scatter_instances_have_derived_object_ids() {
     {
         assert_eq!(a.object_id, b.object_id, "id рассеянного инстанса стабилен");
     }
+
+    // Camera-cull не фильтрует общий snapshot: GI/тени получают тот же состав,
+    // а прыжок за near-плоскость меняет только маску, не derived ID.
+    let culled = world.extract(1.0, 50.0, 1000.0, 1001.0);
+    assert_eq!(culled.instances.len(), snap.instances.len());
+    assert_eq!(culled.camera_visibility.len(), culled.instances.len());
+    assert!(culled.camera_visibility.contains(&0));
+    for (a, b) in snap.instances.iter().zip(&culled.instances) {
+        assert_eq!(a.object_id, b.object_id);
+    }
 }
 
 /// Мультимеш-слой: точки с разными variant рисуются мешами своих

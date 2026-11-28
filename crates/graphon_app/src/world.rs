@@ -1477,6 +1477,9 @@ pub struct World {
     /// кадр нужен velocity/TAA, повторный extract того же кадра его не двигает.
     play_render_serial: u64,
     play_render_cache: std::cell::RefCell<PlayRenderCache>,
+    /// Постоянные модели и пространственные чанки grass/scatter; ключ
+    /// инвалидации включает фактические точки, настройки и transform хоста.
+    scatter_model_cache: std::cell::RefCell<extract::ScatterModelCache>,
     /// Ручной взгляд в Play: после первой дельты мыши скриптовые камеры
     /// (CameraLookAt) отдают только ПОЗИЦИЮ (следование за целью) —
     /// направление остаётся за мышью до выхода из Play, иначе follow-

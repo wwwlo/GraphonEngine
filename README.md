@@ -15,6 +15,24 @@ cargo run --release -p graphon_app
 При старте лог печатает адаптер/бэкенд и порядок стадий кадров (первые 10
 кадров), затем — FPS раз в секунду.
 
+## Документация
+
+- Старт: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)
+- Архитектура приложения: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+  потоки — [docs/THREADING.md](docs/THREADING.md)
+- Ассеты и форматы: [docs/ASSETS.md](docs/ASSETS.md)
+- Физика: [docs/PHYSICS.md](docs/PHYSICS.md), аудио: [docs/AUDIO.md](docs/AUDIO.md)
+- Поведение: [docs/BEHAVIOR_GRAPHS.md](docs/BEHAVIOR_GRAPHS.md), игровой и
+  редакторский UI: [docs/ui.md](docs/ui.md)
+- Рендер: [docs/RENDER_PIPELINE.md](docs/RENDER_PIPELINE.md),
+  [docs/RENDER_GRAPH.md](docs/RENDER_GRAPH.md),
+  [docs/SHADER_GRAPH.md](docs/SHADER_GRAPH.md),
+  [docs/HANDWRITTEN_WGSL.md](docs/HANDWRITTEN_WGSL.md)
+- Камеры: [docs/CAMERAS.md](docs/CAMERAS.md), хоткеи:
+  [docs/HOTKEYS.md](docs/HOTKEYS.md)
+- Сборка игры: [docs/BUILD.md](docs/BUILD.md), сейвы:
+  [docs/SAVES.md](docs/SAVES.md)
+
 ## Структура
 
 | Крейт | Роль |

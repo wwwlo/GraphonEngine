@@ -1,0 +1,403 @@
+# Ассеты и форматы
+
+Ассет-система GraphonEngine: дерево `assets/`, стабильный 64-битный `uid` у
+каждого ассета, sidecar-файл `<файл>.meta` как источник истины идентичности и
+отпечатка содержимого, runtime-формы в `.runtimes/**` и контентные форматы на
+YAML (`serde_yaml_ng`) либо нативных бинарных контейнерах. Сборка игры
+описана в [BUILD.md](BUILD.md); здесь — структура, идентичность, пути, обзор
+форматов и рабочие правила.
+
+## 1. Корень и разрешение путей
+
+Корень ассетов — строка `"assets"`, единая точка для реестра, базы и
+Content Browser: `crates/graphon_app/src/asset_ids.rs:37`,
+`crates/graphon_app/src/content_browser.rs:42`. Это путь **относительно
+текущего каталога процесса (CWD)**, а не от расположения exe.
+
+- **Редактор** работает с CWD = корень репозитория, значит `assets/` — это
+  `<repo>/assets`.
+- **Плеер** при старте переключает CWD на `<exe_dir>/data`
+  (`crates/graphon_app/src/app.rs:170-180`), поэтому `assets` = `data/assets`,
+  а `project.gproj`/`uids.map` читаются из `data/` без отдельного рефакторинга.
+
+Путь ассета внутри данных — строка с прямыми слэшами относительно `assets/`
+(«`meshes/crystal.gltf`», `crates/graphon_app/src/content_browser.rs:8-12`).
+На диске к ней прибавляется корень.
+
+| Место | База | Код |
+|---|---|---|
+| `GesRef.path` в `.ges`/`.gmat`/`.geb` | относительно `assets/` | `crates/graphon_app/src/scene/convert.rs:11-36` |
+| `GesRef.uid` | приоритетнее пути: uid → путь из реестра, путь — фолбэк с WARN | `crates/graphon_app/src/scene/convert.rs:18-36` |
+| Ключ текстуры/звука в библиотеке мира | `assets/<rel>` (префикс добавляется) | `crates/graphon_app/src/scene/convert.rs:96-105` |
+| `project.gproj` `start_scene`/`scenes` | относительно `assets/`; форма `assets/...` тоже принимается | `crates/graphon_app/src/project.rs:348-359`, `crates/graphon_app/src/build/collect.rs:190-196` |
+| Стартовая сцена по умолчанию | `assets/scenes/demo.ges` (с префиксом, от CWD) | `crates/graphon_app/src/scene/defs.rs:47` |
+| `GRAPHON_SCENE` | подменяет путь сцены (смоки/тесты) | `crates/graphon_app/src/world.rs:2881-2886` |
+| `GRAPHON_PROJECT` | подменяет путь `project.gproj` | `crates/graphon_app/src/world.rs:2872-2878` |
+
+Для ссылок на файлы, открываемых «по пути» (`.gmat`, `.gui`-фрагменты),
+используется `resolve_asset_path`: если путь существует от CWD — берётся он,
+иначе прибавляется корень ассетов (`crates/graphon_app/src/gltf.rs:238-250`).
+Поэтому в существующих `.gmat` встречаются обе формы —
+`path: assets/textures/tree/Anomaly_bark.png` и
+`path: textures/Sponza/texture_0_normal.png` (`assets/materials/tree/Anomaly_bark.gmat`,
+`assets/materials/Default.gmat`).
+
+Игровой UI и словари локализации читаются через `ui_assets_root()`
+(`crates/graphon_app/src/world/ui.rs:337-348`): в рантайме это тот же
+`"assets"`, в тестах — абсолютный `CARGO_MANIFEST_DIR/../../assets`, чтобы
+чужие `set_current_dir` не ломали UI-загрузки. `assets/`-префикс при join
+снимается (`crates/graphon_app/src/world/ui.rs:329-331`). Для UI-ассетов
+используйте `ui_assets_root()`, а не голый CWD.
+
+## 2. Структура `assets/`
+
+Каталоги — по типу контента (снимок на момент написания; счётчики — файлы без
+`.meta` и без `.runtimes`):
+
+| Каталог | Содержимое | Файлов |
+|---|---|---|
+| `scenes/` | `.ges`-сцены, включая smoke-фикстуры (`anim_smoke`, `planar_smoke`, `target_smoke`, …) | 30 |
+| `materials/` | `.gmat`, подпапки по источникам (`Sponza/`, `tree/`, `character/`, `terrains/`); извлечённые материалы `surface_N.gmat` | 149 |
+| `meshes/` | источники `.glb`/`.gltf`/`.blend`, нативные `.gem`, скелеты `.gskel`/`.gesk`, клипы `.gean`, префабы `.gesp` | 1106 |
+| `textures/` | `.png` и другие источники, HDRI (`HDRI/`, `.exr`), извлечённые текстуры | 120 |
+| `shader_graphs/` | `.gsg`, `examples/`, `functions/*.gsf` | 48 |
+| `behaviors/` | `.geb` визуальные скрипты | 16 |
+| `curves/` | `.gecv` кривые/градиенты частиц | 8 |
+| `probes/` | `.gepv` объёмы световых проб, `.gecube` кубмапы отражений | 6 |
+| `decals/` | `.gdm` материалы декалей | 2 |
+| `terrains/` | `demo_hills/` (тайлы `.gem` + `.ges`), `src/` (исходная карта высот) | 18 |
+| `ui/` | `.gui` документы; `ui/loc/` — словари локализации `*.yaml` (сейчас пусто) | 1 |
+| `prefabs/` | `.gesp` шаблоны объектов | 1 |
+| `fonts/` | `roboto-regular.ttf`, атлас `default.gtex` | 2 |
+| `Grass/` | легаси-папка источника SpeedTree: `.xml`, `.gem`, `.gmat`, `.gsg`, текстуры | 8 |
+| `test_opasity/` | тестовая сцена-набор с `tree.blend` и материалами (опечатка в имени — историческая) | 12 |
+| `anims/` | пусто (клипы живут как `.gean` рядом с мешами) | 0 |
+
+`.runtimes/` встречается внутри `meshes/`, `textures/`, `Grass/`,
+`terrains/`, `test_opasity/` — см. §7. В `assets/` также лежат служебные
+`*.meta` (≈1490) рядом с каждым ассетом.
+
+Вне игрового дерева есть ещё два «зеркала» путей:
+
+- `crates/graphon_app/assets/` — CWD-зеркало для тестов крейта (шрифты,
+  фикстуры `.gecv`/`.gmat`/`.gltf`, `player_icon.ico`, который `include_bytes!`
+  берёт от `CARGO_MANIFEST_DIR`, `crates/graphon_app/src/app.rs:180-188`).
+  Это не контент игры и не часть `assets/` редактора.
+- В корне репозитория лежат одиночные `ui/canvas.gui` и `Grass/*.gsg` —
+  вне корня ассетов они не сканируются и в реестр не попадают.
+
+Назначение корневых `ui/` и `Grass/` — легаси-артефакты до переноса контента
+в `assets/`; ссылок в коде на них не найдено.
+
+## 3. `.meta` и `uid`
+
+Идентичность ассета — sidecar `<файл>.meta` (например,
+`assets/scenes/demo.ges.meta`). Формат — YAML, читается/пишется
+`serde_yaml_ng`; структура — `MetaFile` (`crates/graphon_app/src/asset_ids.rs:335-357`).
+Все поля кроме `uid` — serde-default, поэтому старый `.meta` с одним `uid`
+остаётся валидным и добирает поля при первом скане
+(`crates/graphon_app/src/asset_ids.rs:1-20`).
+
+```yaml
+uid: 4731524517958483446      # обязательный; 0 = невалидная запись
+kind: Mesh                    # MetaKind: диагностика/фильтры, резолв по uid
+hash: 13415712519862144211    # FNV-1a содержимого
+size: 167111
+mtime: 1792594237             # секунды UNIX
+settings:                     # ImportSettings: scale/flip_uv_v/smooth_normals
+  smooth_normals: true
+runtime:                      # отпечатки конверсий (только для source-ассетов)
+  hash: 13415712519862144211
+  settings: 4859776309509187851
+  conv_gem: 10
+  glb: 1134698411266486467
+tex:                          # TextureSettings, если текстура импортировалась
+  preset: albedo
+material_mode: extract        # режим материалов glTF-импорта
+```
+
+- `uid` — splitmix64 от наносекунд/счётчика/pid (`crates/graphon_app/src/asset_ids.rs:504`),
+  коллизии практически исключены; загрузчик сцены всё равно ребиндит дубли.
+- Генерация/обновление: `refresh_meta` (`crates/graphon_app/src/asset_ids.rs:645`)
+  заводит `uid` при отсутствии `.meta`, дописывает `hash/size/mtime/kind` при
+  расхождении. Быстрый путь: если `mtime` и `size` совпали — файл не читается.
+- `ensure_uid` (`crates/graphon_app/src/asset_ids.rs:1005`) сначала смотрит в
+  `data/uids.map` плеера; если uid там есть — на диск ничего не пишется.
+- Запись атомарная, tmp+rename (`crates/graphon_app/src/asset_ids.rs:192-210`).
+  Чтение с ретраями, а при порче YAML uid вытаскивается из строки `uid:`
+  (`salvaged_uid`, `crates/graphon_app/src/asset_ids.rs:552-573`), чтобы не
+  сминтить новый идентификатор.
+- Под `cargo test` запись в живые `.meta` репозитория глушится; минт
+  отсутствующих мет не глушится (`crates/graphon_app/src/asset_ids.rs:156-190`).
+
+Тип ассета по расширению — `meta_kind_of` (`crates/graphon_app/src/asset_ids.rs:108-146`),
+параллельно Content Browser классифицирует файлы через
+`classify` (`crates/graphon_app/src/content_browser.rs:412-446`):
+
+| Расширения | `MetaKind` |
+|---|---|
+| `gltf` `glb` `blend` `gem` `xml` | Mesh |
+| `gesk` `gskel` | Skeleton |
+| `gean` | AnimationClip |
+| `png` `exr` `hdr` `jpg` `jpeg` `tga` | Texture |
+| `ges` / `gesp` | Scene / Prefab |
+| `wav` `ogg` `mp3` `flac` | Sound |
+| `gsg` / `gsf` | ShaderGraph / ShaderFunction |
+| `gmat` / `gdm` | Material / DecalMaterial |
+| `geb` / `gui` | BehaviorGraph / UiDocument |
+| `wgsl` | ShaderCode |
+| `gecv` / `geim` / `genav` / `gepv` / `gecube` / `genla` / `geam` | Curve / InputMap / NavMesh / LightProbeVolume / ReflectionProbeCubemap / NlaComposition / AnimMachine |
+
+Расширения, которых нет в списке (`.ttf`, `.gtex`, `.yaml`, `.bin`, `.ico`),
+ассетами не считаются: `.meta` им не заводится, в браузере/реестре их нет.
+
+Реестр `uid ↔ rel` — `AssetRegistry` (`crates/graphon_app/src/asset_ids.rs:1045`),
+rebuildable-кэш: скан дерева, `.runtimes` пропускается. База свежести
+`AssetDatabase` (`crates/graphon_app/src/asset_db.rs:32-50`) дополнительно
+копит `stale` — ассеты, чей контент разошёлся с записанным хэшем.
+
+**Правила.** `.meta` коммитится в git вместе с ассетом (≈1490 файлов под
+`assets/`, плюс тестовые фикстуры вне дерева). Не удаляйте и не
+перегенерируйте `.meta` «для чистоты»: новый
+`uid` разрывает ссылки сцен/`.gproj`/`.gmat`. Переименование и перемещение
+файла ссылки не ломают — uid переживает, устаревший путь даёт лишь WARN и
+фолбэк (`crates/graphon_app/src/asset_ids.rs:1-7`). Удаление ассета
+выполняйте через Content Browser: он снимает `.meta`, `.paint` и
+runtime-файлы по префиксу uid (`crates/graphon_app/src/content_browser/fs_ops.rs:196-235`).
+
+## 4. `project.gproj`
+
+Файл проекта в корне репозитория, рядом с `assets/`
+(`crates/graphon_app/src/project.rs:1-35`). Загрузка fail-safe: нет файла —
+дефолт с info-логом, битый — дефолт + текст ошибки в отчёт загрузки
+(`crates/graphon_app/src/project.rs:331-343`). Правки **write-through**, в
+undo-историю сцены не входят; дефолтные поля не пишутся
+(`crates/graphon_app/src/project.rs:324-326`, skip-атрибуты полей `:43-71`).
+
+| Поле | Смысл |
+|---|---|
+| `name` | имя проекта |
+| `start_scene` | `{uid, path}` стартовой сцены (`GesRef`, `crates/graphon_app/src/scene/defs.rs:2456-2460`) |
+| `scenes` | сцены билда, порядок = порядок в билде |
+| `layers` | 16 имён слоёв (`LAYER_COUNT`, `crates/graphon_app/src/project.rs:38`) |
+| `collision` | симметричная матрица 16×16; чтение OR-нормализует пары |
+| `tags` | словарь тегов для автодополнения (теги в `.ges` — свободные строки) |
+| `build` | `output_dir`, `version`, `player` (`PlayerCfg`) |
+| `audio` | `buses: [{name, gain, muted}]` — шины микшера |
+| `input_map` | rel-путь `.geim` от `assets/` (None — встроенный дефолт) |
+| `cursor`, `cursor_hotspot` | кастомный курсор игры (rel-путь PNG/`.gtex`, точка клика) |
+
+Текущий `project.gproj` использует `start_scene.path: scenes/main_menu.ges`
+(без префикса `assets/`) — обе формы валидны. `player.cfg` (режим окна,
+vsync, лимит FPS, автосейв) — не ассет, кладётся в билд из секции `build.player`
+при не-дефолтных полях; см. [BUILD.md](BUILD.md).
+
+## 5. Форматы
+
+Версии — константы в коде; читатели обычно терпимы к старым версиям,
+канонический писатель не пишет дефолтные поля.
+
+| Формат | Что это | Версия | Код / профильный док |
+|---|---|---|---|
+| `.ges` | сцена: ноды, настройки мира, камера, свет | `GES_VERSION = 1` | `crates/graphon_app/src/scene/defs.rs:53` |
+| `.gesp` | префаб: тот же `GesDocument`, свёрнутый шаблон | `GES_VERSION = 1` | `crates/graphon_app/src/importer.rs:1-8`, `crates/graphon_app/src/scene/defs.rs:1429-1433` |
+| `.gmat` | материал-ассет: шейдер + текстуры + PBR + параметры | `GMAT_VERSION = 1` | `crates/graphon_app/src/graphon_material.rs:34` |
+| `.gdm` | материал декали | `GDM_VERSION = 1` | `crates/graphon_app/src/graphon_material.rs:202` |
+| `.geb` | визуальный скрипт (behavior-граф) | `BG_VERSION = 2` | `crates/graphon_behavior/src/model.rs:12`; [BEHAVIOR_GRAPHS.md](BEHAVIOR_GRAPHS.md) |
+| `.gui` | документ игрового UI | `version: 1` (serde-дефолт) | `crates/graphon_ui/src/model.rs:33-53`; [ui.md](ui.md) |
+| `.gsg` | шейдер-граф → WGSL | `SG_VERSION = 2` | `crates/graphon_render/src/shader_graph/model.rs:9`; [SHADER_GRAPH.md](SHADER_GRAPH.md) |
+| `.gsf` | граф-функция (`kind: function`) | 2 (та же SG) | `crates/graphon_render/src/shader_graph/model.rs:516-519` |
+| `.gesave` | сейв рантайма | `GESAVE_VERSION = 1` | `crates/graphon_app/src/world/save_data.rs:14`; [SAVES.md](SAVES.md) |
+| `.geam` | анимационная машина: записи + переходы | `GEAM_VERSION = 1` | `crates/graphon_app/src/anim_machine.rs:16` |
+| `.gecv` | кривая/градиент (tag `kind: curve`) | без поля версии | `crates/graphon_app/src/curve.rs:18` |
+| `.geim` | карта ввода | `GEIM_VERSION = 1` | `crates/graphon_app/src/input_map.rs:20` |
+| `.genav` | запечённый навмеш | `GENAV_VERSION = 2` | `crates/graphon_app/src/nav/asset.rs:18` |
+| `.gepv` | объём световых проб (SH L2) | `GEPV_VERSION = 2` | `crates/graphon_app/src/probes/asset.rs:23` |
+| `.gecube` | кубмапа reflection-пробы | magic `GECUBE\0\1` | `crates/graphon_app/src/probes/cube.rs:13` |
+| `.genla` | NLA-композиция | `GENLA_VERSION = 4` | `crates/graphon_render/src/nla.rs:21` |
+| `.gem` | нативный меш (бинарный) | magic `GEM1`, v2 | `crates/graphon_render/src/gem.rs:13-20` |
+| `.gesk` | скелет + клипы (бинарный) | magic `GESK`, v1 | `crates/graphon_render/src/gem.rs:71-94` |
+| `.gskel` | скелет без клипов (формат `.gesk`, блок SKEL) | v1 | `crates/graphon_app/src/gem_convert.rs:500-524` |
+| `.gean` | набор клипов, привязка к скелету по имени | magic `GEAN`, v1 | `crates/graphon_render/src/gem.rs:98-112` |
+| `.gtex` | runtime-текстура (контейнер уровней) | `GTEX_VERSION = 1` | `crates/graphon_app/src/tex_codec.rs:17` |
+
+`.gepv`/`.genav`/`.geim`/`.geam`/`.gecv` — «файл = рантайм»: YAML читается
+непосредственно, отдельной конверсии нет (`crates/graphon_app/src/probes/asset.rs:1-12`,
+`crates/graphon_app/src/nav/asset.rs:1-12`, `crates/graphon_app/src/input_map.rs:1-9`).
+
+### `.ges` подробнее
+
+Корень документа — `GesDocument` с тремя секциями:
+`scene: {version, name}`, `settings`, `nodes`
+(`crates/graphon_app/src/scene/defs.rs:692-697`).
+
+- `settings` (`crates/graphon_app/src/scene/defs.rs:741-841`): `camera`, `sun`,
+  `ambient`, `audio`, `physics`, `fog`, `ssao`, `sao`, `occlusion`, `shadows`,
+  `sky_mode`/`sky_env`/`sky_graph`, `ui_doc`/`ui_lang`, `exposure`,
+  `probe_volumes`, `reflection_probes`, `custom_params`, `post_graphs`/
+  `post_params`, `compute_graphs`/`compute_params`.
+- `nodes` — дерево (`children`) с `id`, `name`, `kind`, `transform` и
+  payload-секциями: `mesh`, `light`, `decal`, `audio`, `particles`, `camera`,
+  `post_volume`, `fog_volume`, `reflection_probe`, `physics`, `ragdoll`,
+  `behavior_graph`, `canvas`, `instance`, `animation*`, `skeleton`, `tags`,
+  `layer`, `script_params`, `enabled` (`crates/graphon_app/src/scene/defs.rs:1287-1374`).
+- `kind` — `mesh | light | decal | audio | instance | particles | group |
+  camera | post_volume | fog_volume | reflection_probe`
+  (`crates/graphon_app/src/scene/defs.rs:1455-1487`).
+- Ссылки на ассеты — `{uid, path}` (`GesRef`,
+  `crates/graphon_app/src/scene/defs.rs:2456-2460`); uid выигрывает, путь —
+  фолбэк.
+- Версия: при несовпадении `scene.version` файл всё равно читается как
+  текущий с предупреждением в сводку загрузки
+  (`crates/graphon_app/src/scene/convert.rs:1069-1078`).
+- Сохранение — канонический YAML `to_ges_string` (diff-friendly),
+  `save_ges` создаёт родительский каталог
+  (`crates/graphon_app/src/scene/convert.rs:497-546`).
+
+### `.gmat` подробнее
+
+`GraphonMaterial` (`crates/graphon_app/src/graphon_material.rs:38-122`):
+`version`, `name`, `shader` (`.gsg`/`.wgsl`, None — дефолтная PBR),
+`texture`, `texture_normal`, `texture_mr` (G=roughness, B=metalness),
+`texture_emissive`, `texture_height`, `tess`, скаляры `albedo`, `roughness`,
+`metalness`, `emissive`, `transmission`, `sss_gain`, `ior`, флаги
+`checker`/`transparent`/`forward`/`alpha_hashed`, `alpha_cutoff`,
+`fade_distance`, `params` (оверрайды параметров графа), `custom_params`,
+`keywords`.
+
+Уровни применения: дефолты layout'а < значения материала < оверрайды объекта
+(`crates/graphon_app/src/graphon_material.rs:24-25`). Загрузка идёт через
+uid-реестр, чтобы переименование `.gsg` не ломало материал
+(`crates/graphon_app/src/world/graphs.rs:523-573`). Правка `.gmat` обновляет
+всех пользователей ассета.
+
+## 6. Внешние форматы и импорт
+
+Источник истины — source-файл; при импорте рядом конвертируется runtime-форма.
+
+| Источник | Результат | Код |
+|---|---|---|
+| `.gltf` / `.glb` | `.gem` (по мешу) + `.gesk` (скелет/клипы) в `.runtimes` | `crates/graphon_app/src/gem_convert.rs:1-17` |
+| `.blend` | GLB через установленный Blender (`GRAPHON_BLENDER_PATH`), затем `.gem`/`.gesk` | `crates/graphon_app/src/blend.rs:1-35` |
+| `.xml` (SpeedTree) | первоклассный `.gem` + текстуры + `.gmat` | `crates/graphon_app/src/asset_ids.rs:117` |
+| `.png` `.jpg` `.jpeg` `.tga` `.exr` `.hdr` | `.gtex` в `.runtimes` (пресет по постфиксу, мипы, POT, BC1/3/4/5) | `crates/graphon_app/src/texture_import.rs:18-33` |
+| `.wav` `.ogg` `.mp3` `.flac` | звук читается напрямую (symphonia) | `crates/graphon_app/src/asset_ids.rs:128-130` |
+| `.wgsl` | «Импорт как граф» → соседний `.gsg` | `crates/graphon_app/src/importer.rs:1522-1540` |
+
+`.obj` и `.fbx` движок не читает. FBX конвертируется в GLB снаружи —
+`scripts/survarium_fbx_to_glb.py` (Blender), затем импортируется штатно.
+
+Sidecar-файлы рядом с источником:
+
+- `<source>.paint` — покраска вершин (формат `graphon_render::paint`);
+  отпечаток в `.meta` (`runtime.paint`), правка устаревает конверсию.
+- `<stem>.anim.yaml` — события клипов, aim/look/IK-цепочки, root motion,
+  sync-группы, кривые; вшивается в `.gesk` при конверсии и переживает
+  реимпорт (`crates/graphon_app/src/gem_convert.rs:527-570`). Пример:
+  `assets/meshes/Анимация.anim.yaml`.
+- `.meta` живёт и у source, и у самостоятельных нативных ассетов (`.gem` в
+  `terrains/`, `.gean` рядом с мешами).
+
+## 7. `.runtimes/` и сборка (обзор)
+
+`.runtimes` — служебная папка рядом с источником, скрыта точкой и исключена
+из сканов, реестра, браузера и вотчера
+(`crates/graphon_app/src/asset_ids.rs:40-43`, `crates/graphon_app/src/asset_db.rs:62-66`).
+Раскладка — по старшему байту uid, имя файла начинается с uid:
+
+```
+assets/meshes/.runtimes/3a/3afa7a9e1fe2228e.glb                     # blender → GLB
+assets/meshes/.runtimes/3a/3afa7a9e1fe2228e_8a4f71b17a319aa1.gem    # uid_fnv1a(имя меша)
+assets/meshes/.runtimes/3a/3afa7a9e1fe2228e_c3c2f4d364d74e0e.gesk   # uid_fnv1a(скелета)
+assets/Grass/.runtimes/01/013872be34a63b8f.gtex                    # uid (текстура)
+```
+
+Имена строят `runtime_dir`/`runtime_gem_path`/`runtime_gesk_path`
+(`crates/graphon_app/src/gem_convert.rs:26-49`) и `runtime_gtex_path`
+(`crates/graphon_app/src/texture_import.rs:760-766`). Runtime-файлы
+**коммитятся в git** (≈210 файлов в индексе), поэтому сборка играбельного
+контента не требует Blender у каждого.
+
+Сборка (подробности — [BUILD.md](BUILD.md)):
+
+1. Сцены из `project.gproj` → `RefsIndex` → транзитивное замыкание
+   (`crates/graphon_app/src/build/collect.rs:51`).
+2. Источники в манифест **не** входят — вместо них runtime-формы: всё
+   `.runtimes/**` меша, `.gtex` текстуры, HDRI как есть
+   (`crates/graphon_app/src/build/collect.rs:1-8, 203-291`).
+3. Сборщик читает `.meta` и пишет единый `data/uids.map`
+   (YAML `entries: [{rel, uid}]`) (`crates/graphon_app/src/build/uids.rs:11-61`).
+4. `data/assets/**` получает runtime-формы **без** `.meta`; старые
+   `.meta`-хвосты вычищаются (`crates/graphon_app/src/build/package.rs:46-56, 134-150`).
+5. Плеер строит `AssetRegistry` из `uids.map` и **ничего не пишет на диск**
+   (read-only установка); при отсутствии карты — фолбэк на скан `.meta`
+   (`crates/graphon_app/src/world.rs:2846-2866`).
+
+В репозитории `uids.map` нет — это артефакт сборки. Не кладите его в `assets/`.
+
+## 8. Hot reload
+
+Вотчер `notify` рекурсивно следит за `assets/`, дебаунс 300 мс, пачка
+выгребается раз в кадр главного цикла
+(`crates/graphon_app/src/watcher.rs:1-24, 44-88`; вызов —
+`crates/graphon_app/src/app.rs:917-970`). Шум фильтруется: `.runtimes`,
+`.meta`, `.blend1` игнорируются, `.paint` мапится на source, папки и
+переименования дают полный рескан (`crates/graphon_app/src/watcher.rs:91-155`).
+
+Живой реимпорт — `World::reimport_asset` (`crates/graphon_app/src/world/assets.rs:291-385`):
+
+| Формат | Поведение |
+|---|---|
+| меши, текстуры, звук | подмена контента на месте, MeshId/слот/ключ стабильны |
+| `.gsg`, `.gsf` | перезагрузка графа; вариант перекомпилируется по `structure_key` |
+| `.gmat` | перезагрузка материала, пользователи обновляются следующим кадром |
+| `.gui` | пересборка рантайма, если документ активен/канвас/фрагмент (`crates/graphon_app/src/world/ui.rs:296-312`) |
+| `.wgsl` | регенерация соседнего `.gsg` (`regen_wgsl_graph_if_exists`, `crates/graphon_app/src/importer.rs:1688`) или перезагрузка рукописного шейдера |
+| `.gecv`, `.genla`, `.geam` | перезагрузка в библиотеку мира |
+| `.ges`, `.gesp`, `.geb`, `.geim` | только запись в базе; контент подхватывается при загрузке/перезапуске графа |
+
+Гвард от лишней работы: если хэш контента совпал с `.meta`, дорогая
+конверсия не запускается (`content_matches_meta`,
+`crates/graphon_app/src/world/assets.rs:411-418`). Структурное событие
+вызывает `rescan_assets` (`crates/graphon_app/src/world/assets.rs:266-274`).
+
+## 9. Правила и ловушки
+
+- **Не перегенерируйте `.meta`.** Удаление sidecar = новый uid = порванные
+  ссылки в сценах, `.gproj`, `.gmat`. Битый/старый `.meta` чините
+  точечно, uid сохраняйте.
+- **Не удаляйте ассеты файловым менеджером** без нужды: останутся `.meta` и
+  runtime-файлы. Штатный путь — Content Browser (чистит и то, и другое).
+- **Не пересохраняйте YAML массово ради форматирования.** Канонические
+  писатели (`to_ges_string`, `to_gmat_string`, `to_gproj_string`) дают
+  байт-стабильные диффы; ручной проход ломает их и шумит git.
+- **Не перенумеровывайте uid и не дублируйте ассеты «новой копией»** —
+  копия получит новый uid и станет отдельным ассетом; для вариантов
+  используйте материалы/оверрайды.
+- **Пути** — прямые слэши, относительно `assets/`. Абсолютные пути в
+  `.ges`/`.gmat` привязывают проект к машине.
+- **`.runtimes` коммитятся**, но не редактируются руками: пересоздаются
+  конверсией по `.meta`. В билд `.meta` не попадают (их заменяет `uids.map`).
+- **Сборка read-only:** в плеере `ensure_uid` не пишет на диск; код,
+  которому нужен uid, обязан работать через `uids.map` (`global_uid_of`,
+  `crates/graphon_app/src/asset_ids.rs:1005-1030`).
+- **Окончания строк.** `.gitattributes` пинит `eol=lf` для
+  `.ges`, `.gesp`, `.geb`, `.gsg`, `.ron`, `.wgsl`, а `.gem`/`.gesk` —
+  `-text` (бинарь). Остальные YAML-форматы (`.gmat`, `.gui`, `.gdm`,
+  `.geam`, `.gecv`, `.geim`, …) не перечислены: при `core.autocrlf=true`
+  рабочая копия может быть с CRLF, канонический писатель всегда пишет LF.
+  Загрузчики CRLF терпят (YAML), но хэш `.meta` от CRLF изменится и вызовет
+  ложный реимпорт — не коммитьте CRLF-варианты этих файлов.
+- **`.gtex` — бинарь без атрибута `-text`.** Сейчас git распознаёт его как
+  binary по NUL-байтам, но надёжнее не перекодировать файлы утилитами
+  «нормализации текста».
+- **Smoke-сцены** (`assets/scenes/*_smoke.ges`) — фикстуры smoke-bin'ов
+  (например, `planar_smoke.ges` в `crates/graphon_app/src/bin/planar_perf_smoke.rs:141`).
+  Не переименовывайте и не удаляйте: тесты/смоки ждут точные имена.
+- **Локализация UI**: словари — `assets/ui/loc/<lang>.yaml`, flat map
+  `ключ → строка`; отсутствующий файл — не ошибка, `@key` останутся ключами
+  с WARN на резолве (`crates/graphon_app/src/world/ui.rs:356-371`). Сейчас
+  каталог пуст.
+- **Импорт зависит от внешних инструментов**: `.blend` требует Blender
+  (иначе ошибка конверсии, сцена покажет предупреждение), FBX — внешний
+  скрипт. Не обещайте «родной» импорт этих форматов.

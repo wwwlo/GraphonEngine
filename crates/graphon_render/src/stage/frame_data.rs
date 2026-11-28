@@ -1336,7 +1336,8 @@ pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usi
 /// (render_path/alpha_mode — проброс настроек материала). Границы —
 /// из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО центра
 /// описывающей сферы меша, радиус × максимальный масштаб модели.
-pub(crate) fn build_instance_record(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_instance_record(
     instance: &InstanceSnapshot,
     library: &MeshLibrary,
     lod: u8,
@@ -1345,7 +1346,9 @@ pub(crate) fn build_instance_record(
     bounds_inflate: f32,
     // Стадия 2 цепной тесселяции активна в этом кадре (debug-вью 45).
     tess_stage2: bool,
-) -> Vec<f32> {
+    u: &mut Vec<f32>,
+) -> [f32; 4] {
+    let record_start = u.len();
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
         normal = Mat4::IDENTITY;
@@ -1365,7 +1368,6 @@ pub(crate) fn build_instance_record(
     // постоянный офсет), иначе выдавленные вершины моргали бы на границе
     // фрустума/Hi-Z.
     let radius = asset.bounds_radius * scale * 1.05 + bounds_inflate;
-    let mut u = Vec::with_capacity((crate::resources::INSTANCE_RECORD_SIZE / 4) as usize);
     u.extend_from_slice(&m.to_cols_array());
     u.extend_from_slice(&normal.to_cols_array());
     u.extend_from_slice(&instance.prev_model.to_cols_array());
@@ -1397,7 +1399,8 @@ pub(crate) fn build_instance_record(
         },
         if instance.cast_shadows { 1.0 } else { 0.0 },
     ]);
-    u.extend_from_slice(&[center.x, center.y, center.z, radius]);
+    let bounds = [center.x, center.y, center.z, radius];
+    u.extend_from_slice(&bounds);
     u.extend_from_slice(&[
         instance.mesh.0 as f32,
         // База палитры скиннинга (этап 13c): скин-шейдер берёт отсюда;
@@ -1470,8 +1473,11 @@ pub(crate) fn build_instance_record(
         // пишут его в mask биты 25..29 (0 Blend / 1 Off / 2+n Simple).
         f32::from_bits(instance.refl_probe as u32),
     ]);
-    debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
-    u
+    debug_assert_eq!(
+        (u.len() - record_start) * 4,
+        crate::resources::INSTANCE_RECORD_SIZE as usize
+    );
+    bounds
 }
 
 /// u32-хэш стабильного id объекта (splitmix64-финализация): ужимает u64 в
@@ -1498,14 +1504,16 @@ pub(crate) fn object_id_hash(id: u64) -> u32 {
 /// layout'а (42c/42d — per-instance значения из кадра). Хвост блока до
 /// кратности 16 Б — нули. u32-плоский массив: шейдер читает
 /// `sg_surface_params`/`sg_material_params` (зеркало *_params_decls).
-pub(crate) fn build_custom_param_blocks(
+pub(crate) fn write_custom_param_blocks(
     instances: &[InstanceSnapshot],
     frame: &crate::snapshot::SgCustomParamsFrame,
     instance_count: usize,
     surface: bool,
-) -> Vec<u32> {
+    out: &mut Vec<u32>,
+) {
     if instance_count == 0 {
-        return Vec::new();
+        out.clear();
+        return;
     }
     let words_per_block = frame.block_bytes_of(surface) as usize / 4;
     let set = frame.layout.set_of(surface);
@@ -1513,18 +1521,13 @@ pub(crate) fn build_custom_param_blocks(
     // (surface_params / цепочка .gsm + material_params); неполный/пустой
     // хвост — дефолты набора.
     let words_per_param = set.len();
-    let per_instance = if surface {
-        frame
-            .surface_values
-            .chunks(words_per_param.max(1))
-            .collect::<Vec<_>>()
+    let values = if surface {
+        &frame.surface_values
     } else {
-        frame
-            .material_values
-            .chunks(words_per_param.max(1))
-            .collect::<Vec<_>>()
+        &frame.material_values
     };
-    let mut out = Vec::with_capacity(instance_count * words_per_block);
+    out.clear();
+    out.reserve(instance_count * words_per_block);
     for (i, instance) in instances.iter().take(instance_count).enumerate() {
         let start = out.len();
         out.push(0); // object_id: id сущности не нужен нодам (см. план 42)
@@ -1532,9 +1535,9 @@ pub(crate) fn build_custom_param_blocks(
         out.push(i as u32);
         out.push(instance.section);
         for (w, p) in set.iter().enumerate() {
-            let value = per_instance
-                .get(i)
-                .and_then(|words| words.get(w).copied())
+            let value = values
+                .get(i * words_per_param + w)
+                .copied()
                 .unwrap_or_else(|| {
                     let defaults = if surface {
                         &frame.surface_defaults
@@ -1550,7 +1553,63 @@ pub(crate) fn build_custom_param_blocks(
         }
         out.resize(start + words_per_block, 0);
     }
-    out
+}
+
+/// Содержимое прокси нужно не только SSRTGI: SSR fallback, Webray и ряд
+/// debug-видов читают тот же BVH независимо от `gi_enabled`.
+pub(crate) fn needs_gi_proxies(snapshot: &RenderSnapshot) -> bool {
+    use crate::debug_view::DebugView as V;
+    let forced = matches!(snapshot.debug_view, V::GiProxy | V::Indirect | V::PathTrace)
+        || (!snapshot.probe_gi
+            && matches!(
+                snapshot.debug_view,
+                V::Gi | V::GiHits | V::GiRays | V::GiScene
+            ));
+    (snapshot.gi_enabled && !snapshot.probe_gi)
+        || snapshot.indirect_enabled
+        || snapshot.ssr_enabled
+        || forced
+}
+
+fn gi_key_mix(key: &mut u64, value: u64) {
+    *key ^= value;
+    *key = key.wrapping_mul(0x0000_0100_0000_01B3);
+}
+
+/// Ключ по всем полям, которые реально читает `build_gi_scene`. В частности,
+/// model хэшируется каждый кадр: Play-motion не увеличивает scene_version.
+pub(crate) fn gi_proxy_key(snapshot: &RenderSnapshot) -> u64 {
+    let mut key = 0xCBF2_9CE4_8422_2325u64;
+    gi_key_mix(&mut key, snapshot.scene_serial);
+    let count = snapshot.instances.len().min(MAX_INSTANCES);
+    gi_key_mix(&mut key, count as u64);
+    for instance in snapshot.instances.iter().take(count) {
+        if instance.sectioned && instance.section != 0 {
+            continue;
+        }
+        gi_key_mix(&mut key, instance.mesh.0 as u64);
+        for value in instance.model.to_cols_array() {
+            gi_key_mix(&mut key, value.to_bits() as u64);
+        }
+        let material = &instance.material;
+        gi_key_mix(&mut key, material.forward as u64);
+        for value in [
+            material.albedo.x,
+            material.albedo.y,
+            material.albedo.z,
+            material.metalness,
+            material.emissive_intensity,
+            material.transmission,
+            material.roughness,
+            material.ior,
+        ] {
+            gi_key_mix(&mut key, value.to_bits() as u64);
+        }
+        if instance.mesh != MeshId::SPHERE {
+            gi_key_mix(&mut key, snapshot.meshes.asset(instance.mesh).generation);
+        }
+    }
+    key
 }
 
 /// Сцена для GI-фолбэка и path-трассировщика (фаза 5): прокси + BVH +

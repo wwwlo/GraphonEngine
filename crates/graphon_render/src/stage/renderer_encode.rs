@@ -574,6 +574,15 @@ impl Renderer {
         let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut fwd_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut shadow_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        // Camera-only frustum + far-plane cull на тех же bounds, что пишет
+        // cs_cull. Тени уже собраны выше и не фильтруются. Planar и capture
+        // проб читают эти же бакеты другими камерами — там отсев отключаем.
+        let camera_cull = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
+            && !snapshot.planar.enabled
+            && self.resources.probe_capture_slot < 0;
+        let camera_frustum = camera_cull
+            .then(|| crate::passes::cull::Frustum::from_view_proj(snapshot.camera.view_proj));
+        let bucket_start = Instant::now();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
             // диапазон (секция, уровень).
@@ -618,6 +627,27 @@ impl Renderer {
                 };
                 shadow_buckets[idx].5.push(i as u32);
             }
+            if camera_cull {
+                let scatter_visibility = snapshot.camera_visibility.get(i).copied();
+                let outside = if inst.material.shader != 0
+                    && scatter_visibility.is_some_and(|visibility| visibility != u8::MAX)
+                {
+                    scatter_visibility == Some(0)
+                } else {
+                    self.frame_bounds.get(i).is_some_and(|bounds| {
+                        camera_frustum.as_ref().is_some_and(|frustum| {
+                            !frustum.contains_sphere(
+                                Vec3::from_array([bounds[0], bounds[1], bounds[2]]),
+                                bounds[3],
+                            )
+                        })
+                    })
+                };
+                if outside {
+                    self.last_prep_breakdown.graph_frustum_culled += 1;
+                    continue;
+                }
+            }
             if occluded_ids.contains(&inst.object_id) {
                 self.occl_skipped += 1;
                 continue; // окклюзирован — бакет не собираем, дро нет
@@ -658,6 +688,7 @@ impl Renderer {
             };
             list[idx].5.push(i as u32);
         }
+        self.last_prep_breakdown.graph_bucket_ms = bucket_start.elapsed().as_secs_f32() * 1000.0;
         if buckets.len() + glass_buckets.len() + fwd_buckets.len() > resources::MAX_GRAPH_DRAWS {
             log::warn!(
                 "граф-бакетов больше {} — кадр может быть обрез по слотам",
@@ -921,6 +952,20 @@ impl Renderer {
                 shadow_slot += 1;
             }
         }
+        self.last_prep_breakdown.graph_instances = self
+            .resources
+            .graph_draws
+            .iter()
+            .chain(self.resources.glass_graph_draws.iter())
+            .chain(self.resources.forward_graph_draws.iter())
+            .map(|draw| draw.count)
+            .sum();
+        self.last_prep_breakdown.shadow_graph_instances = self
+            .resources
+            .shadow_graph_draws
+            .iter()
+            .map(|draw| draw.count)
+            .sum();
         for (i, g) in snapshot
             .post_graphs
             .iter()

@@ -531,7 +531,9 @@ impl World {
                 Vec::new()
             };
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
+        let mut camera_visibility: Vec<u8> = Vec::new();
         let scatter_models = self.parallel_scatter_models(extract_threads);
+        let scatter_view_proj = proj * view;
         let render_models = self.play_render_models();
         let mut render_cache = self.play_render_cache.borrow_mut();
         if render_cache.serial != self.play_render_serial {
@@ -633,6 +635,7 @@ impl World {
                     morph_weights: o.instance.morph_weights.clone(),
                     refl_probe,
                 });
+                camera_visibility.push(u8::MAX);
                 let overrides = o.instance.surface_params.get(&section);
                 for (w, p) in custom_frame.layout.surface.iter().enumerate() {
                     let value = overrides
@@ -740,10 +743,13 @@ impl World {
             // переключает уровень всем скопом (Э6).
             if let Some(field) = &o.grass {
                 let models = scatter_models.get(&(i, GRASS_MODEL_LAYER));
+                let visibility = models
+                    .as_ref()
+                    .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                 for (pi, p) in field.points.iter().enumerate() {
                     let model = models.as_ref().map_or_else(
                         || grass_point_model(o.instance.transform, p, o.id, pi),
-                        |models| models[pi],
+                        |models| models.models[pi],
                     );
                     instance_snaps.push(InstanceSnapshot {
                         mesh: graphon_render::mesh::MeshId::BLADE,
@@ -760,6 +766,11 @@ impl World {
                         morph_weights: Vec::new(),
                         refl_probe: 0,
                     });
+                    camera_visibility.push(
+                        visibility
+                            .as_ref()
+                            .map_or(u8::MAX, |visibility| visibility[pi]),
+                    );
                     for (w, par) in custom_frame.layout.surface.iter().enumerate() {
                         surface_values.push(
                             graphon_render::shader_graph::SgCustomParams::pack_custom_value(
@@ -831,6 +842,9 @@ impl World {
                         })
                         .collect();
                     let models = scatter_models.get(&(i, li));
+                    let visibility = models
+                        .as_ref()
+                        .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                     for (pi, p) in layer.points.iter().enumerate() {
                         // Вариант из точки; битый индекс — первый вариант
                         // (легаси-точки с 0 и порча данных не гасят слой).
@@ -840,7 +854,7 @@ impl World {
                         let (mesh, type_material, type_transparent) = &variant_assets[vi];
                         let model = models.as_ref().map_or_else(
                             || scatter_point_model(o.instance.transform, p, t, o.id, li, pi),
-                            |models| models[pi],
+                            |models| models.models[pi],
                         );
                         instance_snaps.push(InstanceSnapshot {
                             mesh: *mesh,
@@ -862,6 +876,11 @@ impl World {
                             morph_weights: Vec::new(),
                             refl_probe: 0,
                         });
+                        camera_visibility.push(
+                            visibility
+                                .as_ref()
+                                .map_or(u8::MAX, |visibility| visibility[pi]),
+                        );
                         for (w, par) in custom_frame.layout.surface.iter().enumerate() {
                             surface_values.push(
                                 graphon_render::shader_graph::SgCustomParams::pack_custom_value(
@@ -883,6 +902,7 @@ impl World {
             }
         }
 
+        debug_assert_eq!(camera_visibility.len(), instance_snaps.len());
         let has_forward = instance_snaps.iter().any(|i| i.material.forward);
         // Mesh blend: мастер-выключатель зануляет fade_distance ДО подсчёта
         // has_fade и пакинга — выкл ≡ фичи нет (бит-в-бит), кэши резолва
@@ -921,6 +941,7 @@ impl World {
                 far,
             },
             instances: instance_snaps,
+            camera_visibility,
             skin_palette,
             particles_enabled: self.particles_enabled,
             // Игровой UI (Этап 1, docs/ui.md): испечённый кадр — рантайм
@@ -1185,96 +1206,371 @@ impl World {
     }
 
     /// Все большие grass/scatter чанки кадра выполняются в одном scope,
-    /// а не порождают потоки заново на каждое поле или слой.
+    /// а не порождают потоки заново на каждое поле или слой. Постоянный
+    /// кэш хранит модели и пространственные чанки между кадрами.
     fn parallel_scatter_models(
         &self,
         workers: usize,
-    ) -> std::collections::HashMap<(usize, usize), Vec<Mat4>> {
+    ) -> std::collections::HashMap<(usize, usize), Arc<ScatterModelSet>> {
         let mut output = std::collections::HashMap::new();
-        if workers <= 1 {
-            return output;
-        }
-        std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for (object_index, object) in self
-                .instances
-                .iter()
-                .enumerate()
-                .filter(|(_, object)| self.visible_in_editor(object.id))
-            {
-                let transform = object.instance.transform;
-                let object_id = object.id;
-                if let Some(field) = &object.grass {
-                    if field.points.len() >= 2048 {
-                        let total = field.points.len();
-                        let chunk = total.div_ceil(workers).max(1);
-                        for (chunk_index, points) in field.points.chunks(chunk).enumerate() {
-                            let start = chunk_index * chunk;
-                            handles.push(scope.spawn(move || {
-                                let models: Vec<Mat4> = points
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, point)| {
-                                        grass_point_model(
-                                            transform,
-                                            point,
-                                            object_id,
-                                            start + index,
-                                        )
-                                    })
-                                    .collect();
-                                (object_index, GRASS_MODEL_LAYER, start, total, models)
-                            }));
-                        }
+        let mut pending = Vec::new();
+        let mut used = std::collections::HashSet::new();
+        let mut cache = self.scatter_model_cache.borrow_mut();
+        for (object_index, object) in self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, object)| self.visible_in_editor(object.id))
+        {
+            if let Some(field) = &object.grass {
+                used.insert((object.id, GRASS_MODEL_LAYER));
+                let input_key = scatter_input_key(
+                    object.id,
+                    GRASS_MODEL_LAYER,
+                    object.instance.transform,
+                    &field.points,
+                    None,
+                    &self.meshes,
+                );
+                if let Some(entry) = cache
+                    .entries
+                    .get(&(object.id, GRASS_MODEL_LAYER))
+                    .filter(|entry| entry.input_key == input_key)
+                {
+                    output.insert((object_index, GRASS_MODEL_LAYER), entry.set.clone());
+                } else {
+                    pending.push((object_index, GRASS_MODEL_LAYER, input_key));
+                }
+            }
+            if let Some(host) = &object.scatter {
+                for (layer_index, layer) in host.layers.iter().enumerate() {
+                    let Some(kind) = host.types.get(layer.type_index) else {
+                        continue;
+                    };
+                    if kind.variants.is_empty() {
+                        continue;
+                    }
+                    used.insert((object.id, layer_index));
+                    let input_key = scatter_input_key(
+                        object.id,
+                        layer_index,
+                        object.instance.transform,
+                        &layer.points,
+                        Some(kind),
+                        &self.meshes,
+                    );
+                    if let Some(entry) = cache
+                        .entries
+                        .get(&(object.id, layer_index))
+                        .filter(|entry| entry.input_key == input_key)
+                    {
+                        output.insert((object_index, layer_index), entry.set.clone());
+                    } else {
+                        pending.push((object_index, layer_index, input_key));
                     }
                 }
-                if let Some(host) = &object.scatter {
-                    for (layer_index, layer) in host.layers.iter().enumerate() {
-                        let Some(kind) = host.types.get(layer.type_index) else {
-                            continue;
-                        };
-                        if layer.points.len() < 2048 {
-                            continue;
+            }
+        }
+
+        let mut computed: HashMap<(usize, usize), Vec<Mat4>> = HashMap::new();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for &(object_index, layer_index, _) in &pending {
+                let object = &self.instances[object_index];
+                let transform = object.instance.transform;
+                let object_id = object.id;
+                let (total, is_grass) = if layer_index == GRASS_MODEL_LAYER {
+                    (
+                        object.grass.as_ref().map_or(0, |field| field.points.len()),
+                        true,
+                    )
+                } else {
+                    let host = object.scatter.as_ref().expect("pending scatter host");
+                    (host.layers[layer_index].points.len(), false)
+                };
+                if workers <= 1 || total < 2048 {
+                    continue;
+                }
+                let chunk = total.div_ceil(workers).max(1);
+                for chunk_index in 0..total.div_ceil(chunk) {
+                    let start = chunk_index * chunk;
+                    let end = (start + chunk).min(total);
+                    handles.push(scope.spawn(move || {
+                        let mut models = Vec::with_capacity(end - start);
+                        if is_grass {
+                            let field = &object.grass.as_ref().expect("pending grass").points;
+                            for (index, point) in field[start..end].iter().enumerate() {
+                                models.push(grass_point_model(
+                                    transform,
+                                    point,
+                                    object_id,
+                                    start + index,
+                                ));
+                            }
+                        } else {
+                            let host = object.scatter.as_ref().expect("pending scatter host");
+                            let layer = &host.layers[layer_index];
+                            let kind = &host.types[layer.type_index];
+                            for (index, point) in layer.points[start..end].iter().enumerate() {
+                                models.push(scatter_point_model(
+                                    transform,
+                                    point,
+                                    kind,
+                                    object_id,
+                                    layer_index,
+                                    start + index,
+                                ));
+                            }
                         }
-                        let total = layer.points.len();
-                        let chunk = total.div_ceil(workers).max(1);
-                        for (chunk_index, points) in layer.points.chunks(chunk).enumerate() {
-                            let start = chunk_index * chunk;
-                            handles.push(scope.spawn(move || {
-                                let models: Vec<Mat4> = points
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, point)| {
-                                        scatter_point_model(
-                                            transform,
-                                            point,
-                                            kind,
-                                            object_id,
-                                            layer_index,
-                                            start + index,
-                                        )
-                                    })
-                                    .collect();
-                                (object_index, layer_index, start, total, models)
-                            }));
-                        }
-                    }
+                        (object_index, layer_index, start, total, models)
+                    }));
                 }
             }
             for handle in handles {
                 let (object_index, layer_index, start, total, models) =
                     handle.join().expect("extract worker");
-                let slots = output
+                let slots = computed
                     .entry((object_index, layer_index))
                     .or_insert_with(|| vec![Mat4::IDENTITY; total]);
                 slots[start..start + models.len()].clone_from_slice(&models);
             }
         });
+
+        for (object_index, layer_index, input_key) in pending {
+            let object = &self.instances[object_index];
+            let models = computed
+                .remove(&(object_index, layer_index))
+                .unwrap_or_else(|| {
+                    if layer_index == GRASS_MODEL_LAYER {
+                        let field = object.grass.as_ref().expect("pending grass");
+                        field
+                            .points
+                            .iter()
+                            .enumerate()
+                            .map(|(index, point)| {
+                                grass_point_model(
+                                    object.instance.transform,
+                                    point,
+                                    object.id,
+                                    index,
+                                )
+                            })
+                            .collect()
+                    } else {
+                        let host = object.scatter.as_ref().expect("pending scatter host");
+                        let layer = &host.layers[layer_index];
+                        let kind = &host.types[layer.type_index];
+                        layer
+                            .points
+                            .iter()
+                            .enumerate()
+                            .map(|(index, point)| {
+                                scatter_point_model(
+                                    object.instance.transform,
+                                    point,
+                                    kind,
+                                    object.id,
+                                    layer_index,
+                                    index,
+                                )
+                            })
+                            .collect()
+                    }
+                });
+            let set = Arc::new(if layer_index == GRASS_MODEL_LAYER {
+                let field = object.grass.as_ref().expect("pending grass");
+                build_scatter_model_set(&field.points, models, &self.meshes, |_| {
+                    graphon_render::mesh::MeshId::BLADE
+                })
+            } else {
+                let host = object.scatter.as_ref().expect("pending scatter host");
+                let layer = &host.layers[layer_index];
+                let kind = &host.types[layer.type_index];
+                build_scatter_model_set(&layer.points, models, &self.meshes, |point| {
+                    let raw = point.variant as usize;
+                    let variant = if raw < kind.variants.len() { raw } else { 0 };
+                    kind.variants[variant].mesh
+                })
+            });
+            cache.entries.insert(
+                (object.id, layer_index),
+                ScatterCacheEntry {
+                    input_key,
+                    set: set.clone(),
+                },
+            );
+            output.insert((object_index, layer_index), set);
+        }
+        // Удалённые/скрытые хосты не удерживают модели и bounds до пересоздания World.
+        cache.entries.retain(|key, _| used.contains(key));
         output
     }
 }
 
 const GRASS_MODEL_LAYER: usize = usize::MAX;
+const SCATTER_CHUNK_SIZE: f32 = 2.0;
+
+#[derive(Default)]
+pub(crate) struct ScatterModelCache {
+    entries: HashMap<(u64, usize), ScatterCacheEntry>,
+}
+
+struct ScatterCacheEntry {
+    input_key: u64,
+    set: Arc<ScatterModelSet>,
+}
+
+struct ScatterModelSet {
+    models: Vec<Mat4>,
+    point_bounds: Vec<[f32; 4]>,
+    chunks: Vec<ScatterChunk>,
+}
+
+struct ScatterChunk {
+    indices: Vec<u32>,
+    center: Vec3,
+    radius: f32,
+}
+
+fn scatter_key_mix(key: &mut u64, value: u64) {
+    *key ^= value;
+    *key = key.wrapping_mul(0x0000_0100_0000_01B3);
+}
+
+/// Ключ фактических входов моделей и chunk-bounds. Правки без `touch()` и
+/// Play-движение хоста инвалидируют кэш так же, как обычная редакторская правка.
+fn scatter_input_key(
+    object_id: u64,
+    layer: usize,
+    transform: Mat4,
+    points: &[crate::scene::GesGrassPoint],
+    kind: Option<&ScatterType>,
+    meshes: &MeshLibrary,
+) -> u64 {
+    let mut key = 0xCBF2_9CE4_8422_2325u64;
+    scatter_key_mix(&mut key, object_id);
+    scatter_key_mix(&mut key, layer as u64);
+    for value in transform.to_cols_array() {
+        scatter_key_mix(&mut key, value.to_bits() as u64);
+    }
+    if let Some(kind) = kind {
+        let settings = [
+            kind.scale_min.to_bits(),
+            kind.scale_max.to_bits(),
+            kind.rot_init[0].to_bits(),
+            kind.rot_init[1].to_bits(),
+            kind.rot_init[2].to_bits(),
+            kind.rot_range[0].to_bits(),
+            kind.rot_range[1].to_bits(),
+            kind.rot_range[2].to_bits(),
+            kind.align_to_normal as u32,
+            kind.z_offset_min.to_bits(),
+            kind.z_offset_max.to_bits(),
+        ];
+        for value in settings {
+            scatter_key_mix(&mut key, value as u64);
+        }
+        scatter_key_mix(&mut key, kind.variants.len() as u64);
+        for variant in &kind.variants {
+            scatter_key_mix(&mut key, variant.mesh.0 as u64);
+            scatter_key_mix(&mut key, meshes.asset(variant.mesh).generation);
+        }
+    } else {
+        scatter_key_mix(
+            &mut key,
+            meshes.asset(graphon_render::mesh::MeshId::BLADE).generation,
+        );
+    }
+    scatter_key_mix(&mut key, points.len() as u64);
+    for point in points {
+        for value in point
+            .pos
+            .into_iter()
+            .chain(point.normal)
+            .chain([point.scale])
+        {
+            scatter_key_mix(&mut key, value.to_bits() as u64);
+        }
+        scatter_key_mix(&mut key, point.variant as u64);
+    }
+    key
+}
+
+/// Модели остаются в исходном порядке; чанки хранят индексы, а не переставляют
+/// точки. Сфера чанка покрывает world-bounds всех его вариантов меша.
+fn build_scatter_model_set(
+    points: &[crate::scene::GesGrassPoint],
+    models: Vec<Mat4>,
+    meshes: &MeshLibrary,
+    mesh_of: impl Fn(&crate::scene::GesGrassPoint) -> graphon_render::mesh::MeshId,
+) -> ScatterModelSet {
+    debug_assert_eq!(points.len(), models.len());
+    let mut chunk_of: HashMap<(i32, i32, i32), usize> = HashMap::new();
+    let mut chunks: Vec<ScatterChunk> = Vec::new();
+    let mut bounds: Vec<(Vec3, Vec3)> = Vec::new();
+    let mut point_bounds = Vec::with_capacity(points.len());
+    for (index, (point, model)) in points.iter().zip(&models).enumerate() {
+        let cell = (Vec3::from_array(point.pos) / SCATTER_CHUNK_SIZE).floor();
+        let cell = (cell.x as i32, cell.y as i32, cell.z as i32);
+        let chunk_index = *chunk_of.entry(cell).or_insert_with(|| {
+            chunks.push(ScatterChunk {
+                indices: Vec::new(),
+                center: Vec3::ZERO,
+                radius: 0.0,
+            });
+            bounds.push((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
+            chunks.len() - 1
+        });
+        chunks[chunk_index].indices.push(index as u32);
+        let asset = meshes.asset(mesh_of(point));
+        let center = model.transform_point3(Vec3::from(asset.bounds_center));
+        let scale = model
+            .x_axis
+            .length()
+            .max(model.y_axis.length())
+            .max(model.z_axis.length());
+        let radius = asset.bounds_radius * scale * 1.05;
+        point_bounds.push([center.x, center.y, center.z, radius]);
+        let (min, max) = &mut bounds[chunk_index];
+        *min = min.min(center - Vec3::splat(radius));
+        *max = max.max(center + Vec3::splat(radius));
+    }
+    for (chunk, (min, max)) in chunks.iter_mut().zip(bounds) {
+        chunk.center = (min + max) * 0.5;
+        chunk.radius = (max - min).length() * 0.5;
+    }
+    chunks.sort_by_key(|chunk| chunk.indices.first().copied().unwrap_or(u32::MAX));
+    ScatterModelSet {
+        models,
+        point_bounds,
+        chunks,
+    }
+}
+
+/// Только camera-видимость: сначала отсекается чанк целиком, затем точки
+/// принятых чанков проверяются по кэшированным world-bounds. Индексы исходные.
+fn scatter_camera_visibility(set: &ScatterModelSet, view_proj: Mat4) -> Vec<u8> {
+    let mut visibility = vec![1u8; set.models.len()];
+    let frustum = graphon_render::passes::cull::Frustum::from_view_proj(view_proj);
+    for chunk in &set.chunks {
+        if !frustum.contains_sphere(chunk.center, chunk.radius) {
+            for &index in &chunk.indices {
+                visibility[index as usize] = 0;
+            }
+            continue;
+        }
+        for &index in &chunk.indices {
+            let bounds = set.point_bounds[index as usize];
+            if !frustum.contains_sphere(
+                Vec3::from_array([bounds[0], bounds[1], bounds[2]]),
+                bounds[3],
+            ) {
+                visibility[index as usize] = 0;
+            }
+        }
+    }
+    visibility
+}
 
 /// Число scoped workers для чистых чанков extract. По умолчанию прежний
 /// последовательный путь; общий бюджет ограничен четырьмя дополнительными
@@ -1456,6 +1752,73 @@ mod tests {
             .parallel_scatter_models(4)
             .remove(&(0, GRASS_MODEL_LAYER))
             .expect("grass models");
-        assert_eq!(actual, expected);
+        assert_eq!(actual.models, expected);
+        let cached = world
+            .parallel_scatter_models(4)
+            .remove(&(0, GRASS_MODEL_LAYER))
+            .expect("cached grass models");
+        assert!(
+            Arc::ptr_eq(&actual, &cached),
+            "неизменный слой переиспользован"
+        );
+
+        world.instances[0].grass.as_mut().unwrap().points[0].pos[0] += 1.0;
+        let rebuilt = world
+            .parallel_scatter_models(4)
+            .remove(&(0, GRASS_MODEL_LAYER))
+            .expect("rebuilt grass models");
+        assert!(
+            !Arc::ptr_eq(&actual, &rebuilt),
+            "правка точки инвалидирует кэш"
+        );
+        assert_ne!(rebuilt.models[0], actual.models[0]);
+
+        world.instances[0].instance.transform = Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0));
+        let moved = world
+            .parallel_scatter_models(4)
+            .remove(&(0, GRASS_MODEL_LAYER))
+            .expect("moved grass models");
+        assert!(
+            !Arc::ptr_eq(&rebuilt, &moved),
+            "transform хоста инвалидирует кэш"
+        );
+        assert_ne!(moved.models[1], rebuilt.models[1]);
+
+        world.instances.clear();
+        assert!(world.parallel_scatter_models(4).is_empty());
+        assert!(
+            world.scatter_model_cache.borrow().entries.is_empty(),
+            "удалённый хост освобождает cache entry"
+        );
+    }
+
+    #[test]
+    fn scatter_chunk_visibility_preserves_original_point_indices() {
+        let library = MeshLibrary::procedural();
+        let points = [
+            crate::scene::GesGrassPoint {
+                pos: [0.0, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            },
+            crate::scene::GesGrassPoint {
+                pos: [100.0, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            },
+        ];
+        let models = points
+            .iter()
+            .map(|point| Mat4::from_translation(Vec3::from_array(point.pos)))
+            .collect();
+        let set = build_scatter_model_set(&points, models, &library, |_| {
+            graphon_render::mesh::MeshId::CUBE
+        });
+        assert_eq!(set.chunks.len(), 2, "разнесённые точки — разные чанки");
+        let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.1, 50.0);
+        assert_eq!(scatter_camera_visibility(&set, proj * view), [1, 0]);
     }
 }

@@ -1043,6 +1043,7 @@ impl Renderer {
         snapshot: &RenderSnapshot,
         aspect: f32,
     ) {
+        self.last_prep_breakdown = Default::default();
         let cam = &snapshot.camera;
         let instance_count = snapshot.instances.len().min(MAX_INSTANCES);
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
@@ -1074,12 +1075,40 @@ impl Renderer {
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
         uploads.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
 
-        // Сцена для GI-фолбэка: прокси + BVH (фаза 5), буфер растёт при
-        // необходимости.
-        let gi_scene = build_gi_scene(snapshot);
-        let gi_bytes = (gi_scene.len() * 4) as u64;
-        self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
-        uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+        // Сцена для GI-фолбэка: прокси + BVH (фаза 5). Содержимое нужно
+        // только активным потребителям; неизменный набор не пересобирается.
+        let gi_needed = needs_gi_proxies(snapshot);
+        self.last_prep_breakdown.gi_proxy_needed = gi_needed;
+        self.last_prep_breakdown.gi_proxy_count = self.gi_proxy_cache.proxy_count;
+        self.last_prep_breakdown.gi_proxy_bytes = self.gi_proxy_cache.byte_len;
+        if gi_needed {
+            let key_start = Instant::now();
+            let key = gi_proxy_key(snapshot);
+            self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;
+            let cache_valid = self.gi_proxy_cache.key == Some(key)
+                && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
+            if !cache_valid {
+                let build_start = Instant::now();
+                let gi_scene = build_gi_scene(snapshot);
+                self.last_prep_breakdown.gi_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
+                let gi_bytes = (gi_scene.len() * 4) as u64;
+                let proxy_count = (gi_scene[0] + gi_scene[1]) as u32;
+                let upload_start = Instant::now();
+                self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
+                uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+                self.last_prep_breakdown.gi_upload_ms =
+                    upload_start.elapsed().as_secs_f32() * 1000.0;
+                self.gi_proxy_cache = super::renderer_service::GiProxyCache {
+                    key: Some(key),
+                    capacity: self.resources.gi_proxy_capacity,
+                    proxy_count,
+                    byte_len: gi_bytes,
+                };
+                self.last_prep_breakdown.gi_proxy_count = proxy_count;
+                self.last_prep_breakdown.gi_proxy_bytes = gi_bytes;
+                self.last_prep_breakdown.gi_proxy_rebuilt = true;
+            }
+        }
 
         // Запечённые объёмы световых проб (APV этап 2, мультивольюмы):
         // перезаливка при смене набора Arc'ов (запекание/загрузка сцены
@@ -1151,31 +1180,31 @@ impl Renderer {
         // prev_model не используем: он собственность velocity и в части
         // путей спавна мусорный (assets.rs писал Mat4::ZERO). Новый id —
         // moved: консервативно не тестируем свежий объект.
+        let instance_start = Instant::now();
         if self.prev_models.len() > 4 * MAX_INSTANCES as usize {
             self.prev_models.clear();
         }
-        let mut occl_moved = Vec::with_capacity(instance_count);
-        for instance in snapshot.instances.iter().take(instance_count) {
+        let mut instance_data = std::mem::take(&mut self.scratch_instance_data);
+        instance_data.clear();
+        instance_data.reserve(
+            instance_count
+                * (crate::resources::INSTANCE_RECORD_SIZE as usize / std::mem::size_of::<f32>()),
+        );
+        self.last_instance_ids.clear();
+        self.last_instance_ids.reserve(instance_count);
+        self.frame_bounds.clear();
+        self.frame_bounds.reserve(instance_count);
+        for (i, instance) in snapshot.instances.iter().enumerate().take(instance_count) {
             let moved = self.prev_models.get(&instance.object_id) != Some(&instance.model);
             self.prev_models.insert(instance.object_id, instance.model);
-            occl_moved.push(moved);
-        }
-        // Зеркало id для readback флагов окклюзии (пары позиционные).
-        self.last_instance_ids = snapshot
-            .instances
-            .iter()
-            .take(instance_count)
-            .map(|i| i.object_id)
-            .collect();
-        let mut instance_data = Vec::with_capacity(instance_count * 64);
-        for (i, instance) in snapshot.instances.iter().enumerate().take(instance_count) {
+            self.last_instance_ids.push(instance.object_id);
             let (lod, forced) = self.frame_lods.get(i).copied().unwrap_or((0, false));
-            let record = build_instance_record(
+            let bounds = write_instance_record(
                 instance,
                 &snapshot.meshes,
                 lod,
                 forced,
-                occl_moved[i],
+                moved,
                 self.tess_plan
                     .get(&instance.mesh)
                     .map(|e| e.inflate)
@@ -1184,8 +1213,9 @@ impl Renderer {
                     .tess_state(instance.mesh)
                     .map(|st| st.stage2_active)
                     .unwrap_or(false),
+                &mut instance_data,
             );
-            instance_data.extend_from_slice(&record);
+            self.frame_bounds.push(bounds);
         }
         if !instance_data.is_empty() {
             uploads.write_buffer(
@@ -1194,15 +1224,21 @@ impl Renderer {
                 frame_uniform_as_bytes(&instance_data),
             );
         }
+        self.last_prep_breakdown.instance_records_ms =
+            instance_start.elapsed().as_secs_f32() * 1000.0;
+        self.scratch_instance_data = instance_data;
 
         // Кастомные параметры поверхностей (42a): блок на инстанс-снапшот —
         // built-in (object_id, surface_index, instance, material_slot) +
         // значения layout'а. 42a/42b пишут дефолты всем; per-surface — 42c.
-        let surface_words = build_custom_param_blocks(
+        let custom_start = Instant::now();
+        let mut surface_words = std::mem::take(&mut self.scratch_surface_params);
+        write_custom_param_blocks(
             &snapshot.instances,
             &snapshot.custom_params,
             instance_count,
             true,
+            &mut surface_words,
         );
         if !surface_words.is_empty() {
             self.resources.ensure_surface_params_capacity(
@@ -1216,12 +1252,15 @@ impl Renderer {
                 cluster_bytes(&surface_words),
             );
         }
+        self.scratch_surface_params = surface_words;
         // Материальный набор (42b) — зеркально, b10.
-        let material_words = build_custom_param_blocks(
+        let mut material_words = std::mem::take(&mut self.scratch_material_params);
+        write_custom_param_blocks(
             &snapshot.instances,
             &snapshot.custom_params,
             instance_count,
             false,
+            &mut material_words,
         );
         if !material_words.is_empty() {
             self.resources.ensure_material_params_capacity(
@@ -1235,6 +1274,8 @@ impl Renderer {
                 cluster_bytes(&material_words),
             );
         }
+        self.last_prep_breakdown.custom_params_ms = custom_start.elapsed().as_secs_f32() * 1000.0;
+        self.scratch_material_params = material_words;
 
         // Палитры скиннинга: текущая поза и поза прошлого кадра в той же
         // skin_base-разметке. Вторая даёт честный velocity для SSR/TAA при

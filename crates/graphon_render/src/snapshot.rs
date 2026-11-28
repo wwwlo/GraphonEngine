@@ -896,6 +896,10 @@ pub struct RenderSnapshot {
     /// рендер держит второй массив без sRGB-декода.
     pub textures_data: Arc<TextureLibrary>,
     pub instances: Vec<InstanceSnapshot>,
+    /// Camera-only видимость scatter, параллельно `instances`: 0 — вне
+    /// frustum/far, 1 — внутри, 255 — решение оставить рендеру. Пустой список
+    /// означает 255 для всех. Тени/GI и дополнительные камеры её не читают.
+    pub camera_visibility: Vec<u8>,
     /// Палитра скиннинга кадра (этап 13c): плоский массив joint-матриц,
     /// блоки адресуются Object.info.y (= InstanceSnapshot.skin_base).
     pub skin_palette: Vec<Mat4>,

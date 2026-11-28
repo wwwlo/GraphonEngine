@@ -68,6 +68,7 @@ mod pt_scene_tests {
                 morph_weights: Vec::new(),
                 refl_probe: 0,
             }],
+            camera_visibility: Vec::new(),
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: true,
@@ -1104,6 +1105,105 @@ mod pt_scene_tests {
             "первая мат. тройка — сфера листвы (albedo=1, metal=0)"
         );
     }
+
+    #[test]
+    fn gi_proxy_predicate_covers_all_consumers() {
+        let mut snap = snap_with_cube(Mat4::IDENTITY);
+        snap.gi_enabled = false;
+        snap.indirect_enabled = false;
+        snap.ssr_enabled = false;
+        snap.probe_gi = false;
+        snap.debug_view = crate::debug_view::DebugView::Final;
+        assert!(!super::super::needs_gi_proxies(&snap));
+
+        for view in [
+            crate::debug_view::DebugView::Gi,
+            crate::debug_view::DebugView::GiHits,
+            crate::debug_view::DebugView::GiRays,
+            crate::debug_view::DebugView::GiScene,
+            crate::debug_view::DebugView::GiProxy,
+            crate::debug_view::DebugView::Indirect,
+            crate::debug_view::DebugView::PathTrace,
+        ] {
+            snap.debug_view = view;
+            assert!(super::super::needs_gi_proxies(&snap), "{view:?}");
+        }
+        snap.debug_view = crate::debug_view::DebugView::Final;
+        snap.gi_enabled = true;
+        assert!(super::super::needs_gi_proxies(&snap));
+        snap.probe_gi = true;
+        assert!(
+            !super::super::needs_gi_proxies(&snap),
+            "ProbeVolume не читает proxy-BVH"
+        );
+        snap.gi_enabled = false;
+        snap.ssr_enabled = true;
+        assert!(super::super::needs_gi_proxies(&snap));
+        snap.ssr_enabled = false;
+        snap.indirect_enabled = true;
+        assert!(super::super::needs_gi_proxies(&snap));
+    }
+
+    #[test]
+    fn gi_proxy_key_tracks_actual_content_not_scene_version() {
+        let base = snap_with_cube(Mat4::IDENTITY);
+        let mut same = snap_with_cube(Mat4::IDENTITY);
+        same.scene_serial = base.scene_serial;
+        same.meshes = base.meshes.clone();
+        assert_eq!(
+            super::super::gi_proxy_key(&base),
+            super::super::gi_proxy_key(&same)
+        );
+
+        let mut moved = snap_with_cube(Mat4::from_translation(Vec3::X));
+        moved.scene_serial = base.scene_serial;
+        moved.meshes = base.meshes.clone();
+        assert_ne!(
+            super::super::gi_proxy_key(&base),
+            super::super::gi_proxy_key(&moved),
+            "Play-motion меняет model без scene_version"
+        );
+        let mut material = snap_with_cube(Mat4::IDENTITY);
+        material.scene_serial = base.scene_serial;
+        material.meshes = base.meshes.clone();
+        material.instances[0].material.roughness = 0.25;
+        assert_ne!(
+            super::super::gi_proxy_key(&base),
+            super::super::gi_proxy_key(&material)
+        );
+
+        let mut mesh = snap_with_cube(Mat4::IDENTITY);
+        mesh.scene_serial = base.scene_serial;
+        let mut library = crate::mesh::MeshLibrary::procedural();
+        let cpu = library.asset(crate::mesh::MeshId::CUBE).cpu.clone();
+        library.replace_full(
+            crate::mesh::MeshId::CUBE,
+            cpu,
+            None,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        mesh.meshes = std::sync::Arc::new(library);
+        assert_ne!(
+            super::super::gi_proxy_key(&base),
+            super::super::gi_proxy_key(&mesh),
+            "generation ловит реимпорт на том же MeshId"
+        );
+
+        let mut velocity_only = snap_with_cube(Mat4::IDENTITY);
+        velocity_only.scene_serial = base.scene_serial;
+        velocity_only.meshes = base.meshes.clone();
+        velocity_only.instances[0].prev_model = Mat4::from_translation(Vec3::X);
+        velocity_only.instances[0].object_id = 999;
+        assert_eq!(
+            super::super::gi_proxy_key(&base),
+            super::super::gi_proxy_key(&velocity_only),
+            "prev_model/object_id не входят в proxy"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1160,7 +1260,8 @@ mod tests_41c {
         let mut second = plain();
         second.section = 2;
         let instances = vec![second, plain()];
-        let words = build_custom_param_blocks(&instances, &frame, 2, true);
+        let mut words = Vec::new();
+        write_custom_param_blocks(&instances, &frame, 2, true, &mut words);
         // Блок: 4 built-in + 2 параметра → 6 слов → 2 строки vec4 → 8 слов.
         assert_eq!(words.len(), 16);
         assert_eq!(
@@ -1188,7 +1289,8 @@ mod tests_41c {
         );
         // Материальный набор (42b): те же built-in, слова — из material;
         // 42d: первый инстанс — оверрайд из material_values, второй — дефолт.
-        let mat = build_custom_param_blocks(&instances, &frame, 2, false);
+        let mut mat = Vec::new();
+        write_custom_param_blocks(&instances, &frame, 2, false, &mut mat);
         assert_eq!(mat.len(), 16, "5 слов → 2 строки vec4 → 8 слов на блок");
         assert_eq!(
             &mat[0..6],
@@ -1207,8 +1309,11 @@ mod tests_41c {
             "второй инстанс без значения — материальный дефолт"
         );
         // Нет инстансов — нет записи в буфер (быстрый путь).
-        assert!(build_custom_param_blocks(&instances, &frame, 0, true).is_empty());
-        assert!(build_custom_param_blocks(&instances, &frame, 0, false).is_empty());
+        let mut empty = vec![u32::MAX];
+        write_custom_param_blocks(&instances, &frame, 0, true, &mut empty);
+        assert!(empty.is_empty());
+        write_custom_param_blocks(&instances, &frame, 0, false, &mut empty);
+        assert!(empty.is_empty());
     }
 
     /// Секции (41c): params2.z — «рисуется из CPU-бакетов» — взводится и
@@ -1238,7 +1343,9 @@ mod tests_41c {
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
         let read_params5_w = |r: &[f32]| r[48 + 4 * 7 + 3]; // … + params2/bounds/info/3..5 → w
         let build = |i: crate::snapshot::InstanceSnapshot| {
-            build_instance_record(&i, &library, 0, false, false, 0.0, false)
+            let mut record = Vec::new();
+            write_instance_record(&i, &library, 0, false, false, 0.0, false, &mut record);
+            record
         };
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
@@ -1276,7 +1383,9 @@ mod tests_41c {
         };
         let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
         let build = |i: crate::snapshot::InstanceSnapshot| {
-            build_instance_record(&i, &library, 0, false, false, 0.0, false)
+            let mut record = Vec::new();
+            write_instance_record(&i, &library, 0, false, false, 0.0, false, &mut record);
+            record
         };
         // Дефолт силы 1.0 — маска равна «Пропусканию» (прежний вид).
         assert_eq!(read_params2_x(&build(inst(0.4, 1.0))), 0.4);

@@ -120,5 +120,10 @@ cargo test -p graphon_render --lib shader_code::tests::repo_examples_validate
 - Сейвы: `docs/SAVES.md`.
 - Камеры/управление: `docs/CAMERAS.md`, `docs/HOTKEYS.md`.
 - Behavior-графы: `docs/BEHAVIOR_GRAPHS.md`.
+- Физика: `docs/PHYSICS.md`.
+- Аудио: `docs/AUDIO.md`.
+- Ассеты/форматы: `docs/ASSETS.md`.
+- Архитектура приложения: `docs/ARCHITECTURE.md`.
+- Старт-гайд: `docs/GETTING_STARTED.md`.
 
 Финальный отчёт должен быть коротким: суть изменения, изменённые файлы, выполненные команды и их результат, оставшиеся ограничения. Если тест не запускался или упал, прямо укажи это.

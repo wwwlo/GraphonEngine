@@ -12,7 +12,45 @@
 
 use crate::snapshot::MAX_INSTANCES;
 use crate::stage::{FrameContext, CULL_WORKGROUP};
-use glam::{Mat4, Vec3, Vec4Swizzles};
+use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
+
+/// Шесть нормализованных плоскостей Gribb–Hartmann, включая far. Нормали
+/// вычисляются один раз на камеру, поэтому радиус остаётся в мировых единицах.
+#[derive(Clone, Copy)]
+pub struct Frustum {
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    pub fn from_view_proj(vp: Mat4) -> Self {
+        let mut planes = [
+            vp.row(3) + vp.row(0),
+            vp.row(3) - vp.row(0),
+            vp.row(3) + vp.row(1),
+            vp.row(3) - vp.row(1),
+            vp.row(3) + vp.row(2),
+            vp.row(3) - vp.row(2),
+        ];
+        for plane in &mut planes {
+            let length = plane.truncate().length();
+            if length > 0.0 {
+                *plane /= length;
+            }
+        }
+        Self { planes }
+    }
+
+    pub fn contains_sphere(&self, center: Vec3, radius: f32) -> bool {
+        self.planes
+            .iter()
+            .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
+    }
+}
+
+/// Разовая проверка сферы; горячие циклы должны переиспользовать [`Frustum`].
+pub fn sphere_in_frustum(center: Vec3, radius: f32, vp: Mat4) -> bool {
+    Frustum::from_view_proj(vp).contains_sphere(center, radius)
+}
 
 /// Экранный покрытие сферы — результат `occlusion_rect`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,6 +155,29 @@ mod tests {
         let proj =
             glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), 1.0, 0.1, 100.0);
         proj * view
+    }
+
+    #[test]
+    fn sphere_frustum_includes_near_far_and_edge_contacts() {
+        let vp = cam_vp(60.0);
+        assert!(sphere_in_frustum(Vec3::ZERO, 0.5, vp));
+        assert!(!sphere_in_frustum(Vec3::new(0.0, 0.0, 6.0), 0.5, vp));
+        assert!(!sphere_in_frustum(Vec3::new(20.0, 0.0, 0.0), 0.5, vp));
+        assert!(!sphere_in_frustum(Vec3::new(0.0, 0.0, -200.0), 0.5, vp));
+        // Центр снаружи, но радиус пересекает боковую и дальнюю плоскости.
+        assert!(sphere_in_frustum(Vec3::new(3.5, 0.0, 0.0), 0.75, vp));
+        assert!(sphere_in_frustum(Vec3::new(0.0, 0.0, -95.5), 1.0, vp));
+    }
+
+    #[test]
+    fn sphere_frustum_supports_orthographic_camera() {
+        let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::orthographic(-2.0, 2.0, -2.0, 2.0, 0.1, 100.0);
+        let vp = proj * view;
+        assert!(sphere_in_frustum(Vec3::ZERO, 0.5, vp));
+        assert!(!sphere_in_frustum(Vec3::new(3.0, 0.0, 0.0), 0.5, vp));
+        assert!(sphere_in_frustum(Vec3::new(2.25, 0.0, 0.0), 0.5, vp));
+        assert!(!sphere_in_frustum(Vec3::new(0.0, 0.0, -200.0), 0.5, vp));
     }
 
     #[test]

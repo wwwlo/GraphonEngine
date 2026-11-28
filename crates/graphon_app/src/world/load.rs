@@ -420,6 +420,7 @@ impl World {
             play_fixed_previous: HashMap::new(),
             play_render_serial: 0,
             play_render_cache: Default::default(),
+            scatter_model_cache: Default::default(),
             play_cam_manual: false,
             emitters: scene.to_audio_emitters(),
             bg_sounds: Vec::new(),

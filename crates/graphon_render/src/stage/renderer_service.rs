@@ -1,6 +1,33 @@
 //! Renderer: конструктор, окклюзия, превью, отчёты, render (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
 
+/// Детализация CPU-подготовки для `scatter_perf_smoke`; не является настройкой
+/// рендера и не влияет на кадр.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrepBreakdown {
+    pub gi_key_ms: f32,
+    pub gi_build_ms: f32,
+    pub gi_upload_ms: f32,
+    pub instance_records_ms: f32,
+    pub custom_params_ms: f32,
+    pub gi_proxy_count: u32,
+    pub gi_proxy_bytes: u64,
+    pub gi_proxy_needed: bool,
+    pub gi_proxy_rebuilt: bool,
+    pub graph_frustum_culled: u32,
+    pub graph_instances: u32,
+    pub shadow_graph_instances: u32,
+    pub graph_bucket_ms: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct GiProxyCache {
+    pub(crate) key: Option<u64>,
+    pub(crate) capacity: u64,
+    pub(crate) proxy_count: u32,
+    pub(crate) byte_len: u64,
+}
+
 /// Рендерер: стадии, ресурсы и CPU-подготовка кадра.
 pub struct Renderer {
     pub(crate) stages: Vec<Stage>,
@@ -106,6 +133,11 @@ pub struct Renderer {
     /// object_id инстансов последнего кадра — зеркало записей instances
     /// buffer; пара к readback флагов окклюзии (сборка OcclusionFlags).
     pub(crate) last_instance_ids: Vec<u64>,
+    /// Переиспользуемые CPU-буферы записей кадра: без Vec на каждый инстанс
+    /// и без повторного выделения всего массива в установившемся кадре.
+    pub(crate) scratch_instance_data: Vec<f32>,
+    pub(crate) scratch_surface_params: Vec<u32>,
+    pub(crate) scratch_material_params: Vec<u32>,
     /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
     /// (колбэк map_async), ждущий подбора в service_occlusion_flags.
     pub(crate) occl_flags_inflight:
@@ -124,6 +156,9 @@ pub struct Renderer {
     /// Выбор уровня кадра (49e): параллель snapshot.instances — (уровень,
     /// принудительный). Один расчёт на кадр, до записей и бакетов.
     pub(crate) frame_lods: Vec<(u8, bool)>,
+    /// Мировые bounds из уже построенных instance records: CPU graph-cull
+    /// использует те же сферы, что GPU cull, без повторного расчёта.
+    pub(crate) frame_bounds: Vec<[f32; 4]>,
     /// План тесселяции кадра: меш → настройки (из материалов инстансов).
     /// Один расчёт в prepare до LOD/записей — границы инстансов раздуты,
     /// аргументы cull-слотов и бинд-группы учитывают тесселированный LOD0.
@@ -145,6 +180,10 @@ pub struct Renderer {
     /// CPU-подготовка последнего кадра (prep в render()) — в отчёт её
     /// вписывает take_frame_report.
     pub(crate) last_prep_ms: f32,
+    pub(crate) last_prep_breakdown: PrepBreakdown,
+    /// Содержимое GI-прокси уже записано в буфер текущей вместимости.
+    /// Ключ хэширует фактические входы, включая Play-трансформы.
+    pub(crate) gi_proxy_cache: GiProxyCache,
     /// GPU-таймер кадра (этап 3): Some только при поддержке устройством
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
@@ -290,11 +329,15 @@ impl Renderer {
             prev_models: std::collections::HashMap::new(),
             prev_skin_blocks: std::collections::HashMap::new(),
             last_instance_ids: Vec::new(),
+            scratch_instance_data: Vec::new(),
+            scratch_surface_params: Vec::new(),
+            scratch_material_params: Vec::new(),
             occl_flags_inflight: None,
             occl_stats_inflight: None,
             occl_flags_ready: None,
             occl_skipped: 0,
             frame_lods: Vec::new(),
+            frame_bounds: Vec::new(),
             tess_plan: std::collections::HashMap::new(),
             shadow_point_faces: 0,
             shadow_cascade_count: 0,
@@ -323,6 +366,8 @@ impl Renderer {
             compute_preview: None,
             pending_report: None,
             last_prep_ms: 0.0,
+            last_prep_breakdown: PrepBreakdown::default(),
+            gi_proxy_cache: GiProxyCache::default(),
             gpu_timer: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -339,6 +384,11 @@ impl Renderer {
         let mut report = self.pending_report.take()?;
         report.prep_ms = self.last_prep_ms;
         Some(report)
+    }
+
+    /// Пофазовая подготовка последнего кадра для performance-smoke.
+    pub fn prep_breakdown(&self) -> PrepBreakdown {
+        self.last_prep_breakdown
     }
 
     /// Откат состояния кадра, который не доехал до present (partial/aborted
@@ -358,6 +408,7 @@ impl Renderer {
         self.pyramid_valid = false;
         self.pt_prev_key = None;
         self.gi_prev_key = None;
+        self.gi_proxy_cache.key = None;
         self.ssr_acc_prev_key = None;
         self.fog_prev_key = None;
         // Следующий кадр обязан повторить scene-reset: серийник миров растёт
@@ -927,6 +978,7 @@ impl Renderer {
                 lod_override: None,
                 morph_weights: Vec::new(),
             }],
+            camera_visibility: Vec::new(),
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: false,

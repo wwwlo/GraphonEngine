@@ -287,41 +287,9 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // GI trace читает накопленный SSR — обе паритетные группы.
-        self.groups.gi_trace_a = Self::build_gi_trace_group(
-            device,
-            &self.bgl_gi_trace,
-            &self.rt.ssr_hist_b,
-            &self.rt,
-            &self.gi_proxy_buffer,
-            &self.linear_sampler,
-            &self.probe_meta_buffer,
-            &self.probe_sh_buffer,
-        );
-        self.groups.gi_trace_b = Self::build_gi_trace_group(
-            device,
-            &self.bgl_gi_trace,
-            &self.rt.ssr_hist_a,
-            &self.rt,
-            &self.gi_proxy_buffer,
-            &self.linear_sampler,
-            &self.probe_meta_buffer,
-            &self.probe_sh_buffer,
-        );
-        let (pt_a, pt_b) = Self::build_pt_groups(
-            device,
-            &self.bgl_pt,
-            &self.pt_accum_a,
-            &self.pt_accum_b,
-            &self.pt_sq_a,
-            &self.pt_sq_b,
-            &self.pt_sample,
-            &self.pt_filter_b,
-            &self.rt,
-            &self.gi_proxy_buffer,
-        );
-        self.groups.pt_a = pt_a;
-        self.groups.pt_b = pt_b;
+        // Буфер биндят GI trace, path tracer и SSR fallback. Пересобираем
+        // весь RT-набор, иначе SSR продолжает читать старый Buffer.
+        self.rebuild_rt_groups(device);
     }
 
     /// Гарантирует вместимость SH-буфера запечённых проб (APV этап 1):
