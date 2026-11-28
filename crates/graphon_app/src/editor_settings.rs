@@ -435,6 +435,9 @@ pub struct RenderPrefs {
     pub ssr_enabled: bool,
     #[serde(default = "default_true")]
     pub ssr_temporal_enabled: bool,
+    /// Порог roughness SSR/BVH-трассировки (0..1; выше — только env/probes).
+    #[serde(default = "default_ssr_roughness_threshold")]
+    pub ssr_roughness_threshold: f32,
     /// Reflection-пробы (Этап 4 плана «аналог HDRP»; дефолт ВЫКЛ —
     /// сцены без проб бит-в-бит прежние).
     #[serde(default)]
@@ -559,6 +562,10 @@ fn default_taa_history_alpha() -> f32 {
     graphon_render::stage::TAA_HISTORY_ALPHA
 }
 
+fn default_ssr_roughness_threshold() -> f32 {
+    graphon_render::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD
+}
+
 fn default_render_scale() -> f32 {
     1.0
 }
@@ -592,6 +599,7 @@ impl Default for RenderPrefs {
             glass_enabled: true,
             ssr_enabled: true,
             ssr_temporal_enabled: true,
+            ssr_roughness_threshold: default_ssr_roughness_threshold(),
             reflection_probes_enabled: false,
             env_spec_enabled: true,
             planar_reflections_enabled: false,
@@ -1035,6 +1043,11 @@ mod tests {
             "лимит кадров PT — константа, не 0.0"
         );
         assert_eq!(prefs.render_scale, 1.0, "масштаб кадра — натив, не 0.0");
+        assert_eq!(
+            prefs.ssr_roughness_threshold,
+            graphon_render::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
+            "старый YAML получает порог SSR 0.5"
+        );
         assert_eq!(
             prefs.gbuffer_normals, "rg16_oct",
             "режим нормалей GBuffer1 — дефолт RG16 float oct (переключён 11-18)"

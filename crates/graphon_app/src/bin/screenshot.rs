@@ -204,6 +204,14 @@ fn main() {
         if std::env::var("GRAPHON_SSR").as_deref() == Ok("0") {
             world.ssr_enabled = false;
         }
+        // A/B порога трассировки: 0.5 — дефолт, 1.0 — все roughness.
+        if let Ok(v) = std::env::var("GRAPHON_SSR_ROUGHNESS") {
+            if let Ok(v) = v.parse::<f32>() {
+                if v.is_finite() {
+                    world.ssr_roughness_threshold = v.clamp(0.0, 1.0);
+                }
+            }
+        }
         // A/B темпорального накопителя SSR (Этап 3 плана «аналог HDRP»).
         if std::env::var("GRAPHON_SSR_TEMPORAL").as_deref() == Ok("0") {
             world.ssr_temporal_enabled = false;

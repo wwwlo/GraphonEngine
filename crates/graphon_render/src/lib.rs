@@ -227,6 +227,10 @@ mod tests {
             ("taa.wgsl", include_str!("../../../shaders/taa.wgsl")),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
             (
+                "ssr_accumulate.wgsl",
+                include_str!("../../../shaders/ssr_accumulate.wgsl"),
+            ),
+            (
                 "gi_trace.wgsl",
                 include_str!("../../../shaders/gi_trace.wgsl"),
             ),

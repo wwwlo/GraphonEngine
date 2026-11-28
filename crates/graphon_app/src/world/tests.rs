@@ -4724,6 +4724,34 @@ fn render_prefs_vsync_and_max_fps() {
     }
 }
 
+/// Порог SSR едет через render-prefs, а файл с NaN/значениями вне 0..1
+/// клампится на границе доверия.
+#[test]
+fn render_prefs_ssr_roughness_threshold() {
+    let mut world = World::new();
+    world.apply_render_prefs(&crate::editor_settings::RenderPrefs {
+        ssr_roughness_threshold: 0.37,
+        ..crate::editor_settings::RenderPrefs::default()
+    });
+    assert_eq!(world.ssr_roughness_threshold, 0.37);
+    assert_eq!(world.render_prefs().ssr_roughness_threshold, 0.37);
+
+    for (raw, expected) in [
+        (-0.5, 0.0),
+        (1.5, 1.0),
+        (
+            f32::NAN,
+            graphon_render::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
+        ),
+    ] {
+        world.apply_render_prefs(&crate::editor_settings::RenderPrefs {
+            ssr_roughness_threshold: raw,
+            ..crate::editor_settings::RenderPrefs::default()
+        });
+        assert_eq!(world.ssr_roughness_threshold, expected);
+    }
+}
+
 /// Камерные жесты редактора (этап 8): колесо/панорама включают
 /// свободную камеру, наследуя ракурс; F-фокус ставит глаз на
 /// дистанцию из FOV (сфера вписывается в кадр) точно на линии

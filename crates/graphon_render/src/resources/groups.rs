@@ -1113,7 +1113,8 @@ impl FrameResources {
         // иначе слабый фильтр без валидации даёт шлейфы сцены, баг
         // 2026-11-24), b3 — чистая глубина (паритет velocity, идиома
         // репроекции fs_taa), b6 — light_buffer (сцена до SSR — база
-        // дельты и композита).
+        // дельты и композита), b7/b8/b9 — GBuffer0/1 и object id для
+        // edge-aware фильтра и variance-clamp истории.
         let ssr_acc_a = device.create_bind_group(&BindGroupDescriptor {
             label: Some("ssr accumulate group a→b"),
             layout: ssr_acc,
@@ -1145,6 +1146,18 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 6,
                     resource: tex(&rt.light_buffer),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.gbuffer0),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: tex(&rt.mask),
                 },
             ],
         });
@@ -1179,6 +1192,18 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 6,
                     resource: tex(&rt.light_buffer),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.gbuffer0),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: tex(&rt.mask),
                 },
             ],
         });
@@ -1873,6 +1898,11 @@ impl FrameResources {
                     // небо, Simple гасит только якорной пробой.
                     binding: 12,
                     resource: tex(&rt.mask),
+                },
+                BindGroupEntry {
+                    // Общий blue-noise тайл GGX/VNDF (паритет ssr.wgsl).
+                    binding: 13,
+                    resource: tex(blue_noise),
                 },
             ],
         });

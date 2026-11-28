@@ -440,14 +440,16 @@ fn main() {
     world.gi_accum_enabled = false;
     world.fog_enabled = false;
     world.env_spec_enabled = false;
+    // Смоук специально проверяет stochastic SSR на roughness 0.85: порог
+    // пользователя здесь снят, иначе дефолт 0.5 отключил бы сам тест.
+    world.ssr_roughness_threshold = 1.0;
     world.glass_enabled = false;
     world.bloom_enabled = false;
     world.dof_enabled = false;
     world.dlaa_enabled = false;
     world.flares_enabled = false;
     world.auto_exposure_enabled = false;
-    // A/B темпорального накопителя SSR (Этап 3 плана «аналог HDRP»):
-    // 0 — копия-режим ssr_accumulate (бит-паритет голого reflect Этапа 2).
+    // 0 — однокадровый 3×3-денойз без истории (A/B temporal vs single-frame).
     // До фазы 1: дрейф-метрики E1/E64 должны видеть выбранный режим.
     if std::env::var("GRAPHON_SSR_TEMPORAL").as_deref() == Ok("0") {
         world.ssr_temporal_enabled = false;

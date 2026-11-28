@@ -132,6 +132,14 @@ fn fs_ssr(in: VsOut) -> SsOut {
     let g0 = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0);
     let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
     let rough = g1_rough(g0, g1);
+    if (rough > frame.output.z) {
+        // Выше пользовательского порога трассировка полностью выключена.
+        // miss=1 отправляет пиксель в fallback, который оставит только
+        // префильтрованное окружение / reflection-пробы без BVH-лучей.
+        out.color = vec4f(color, 1.0);
+        out.miss = 1.0;
+        return out;
+    }
 
     let p_view = view_pos(in.uv, depth);
     let n_view = g1_normal(g1);

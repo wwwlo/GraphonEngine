@@ -305,7 +305,8 @@ pub fn default_stages() -> Vec<Stage> {
         // история ssr_delta) — полный кадр накапливать нельзя: слабый
         // фильтр без валидации давал шлейфы сцены (баг 2026-11-24);
         // потребителям пишется композит scene + дельта (ssr_hist).
-        // Копия-режим при сбросе/выключении — бит-паритет голого reflect.
+        // Temporal ограничен тремя сэмплами (alpha history = N); при
+        // выключенном накоплении — однокадровый 3×3-денойз без истории.
         Stage {
             name: "ssr_accumulate",
             run: crate::passes::ssr_accumulate::run,
@@ -486,6 +487,10 @@ pub(crate) const SSR_ACC_ALPHA: f32 = 0.1;
 /// Speed rejection накопителя SSR: α += vel_px·k (px/кадр, кламп 32 —
 /// паритет капа fs_taa). Быстрый пиксель быстрее забывает историю.
 pub(crate) const SSR_ACC_VEL_K: f32 = 0.15;
+/// Порог roughness, выше которого SSR/BVH-трассировка не выполняется:
+/// остаются префильтрованное окружение и reflection-пробы. 1.0 не отключает
+/// даже максимально шероховатые материалы.
+pub const DEFAULT_SSR_ROUGHNESS_THRESHOLD: f32 = 0.5;
 /// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
 pub(crate) const SHADOW_DEBUG_CASCADE_RADIUS: f32 = 20.0;
 /// Раскладка lights-uniform (этап 36): 16 f32 на огонь — vec4(position,
@@ -873,13 +878,19 @@ pub(crate) fn build_frame_uniform(
     // не-sRGB (10-битный Rgb10a2Unorm; encode в fs_blit/fs_rcas), 0 у sRGB8
     // (аппаратный sRGB-view кодирует при записи). y = кадр фототеста:
     // финальный блит пропускает бленд egui-оверлея — фото без панелей.
-    // z/w свободны: зеркальный клип ниже плоскости воды с Этапа 7 — oblique
+    // z = порог roughness трассировки SSR/BVH (выше — только env/probes).
+    // w свободен: зеркальный клип ниже плоскости воды с Этапа 7 — oblique
     // near-plane в проекции зеркальной камеры (discard mesh_forward удалён).
+    let ssr_roughness_threshold = if snapshot.ssr_roughness_threshold.is_finite() {
+        snapshot.ssr_roughness_threshold.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_SSR_ROUGHNESS_THRESHOLD
+    };
     v4(
         &mut u,
         if manual_srgb { 1.0 } else { 0.0 },
         if photo { 1.0 } else { 0.0 },
-        0.0,
+        ssr_roughness_threshold,
         0.0,
     );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);

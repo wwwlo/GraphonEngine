@@ -926,11 +926,13 @@ fn build_topology() -> Topology {
 
     // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»): читает
     // reflect (SSR + BVH-фолбэк выше), light_buffer (сцена до SSR — база
-    // дельты), глубину и velocity (репроекция, идиома fs_taa); накапливает
-    // только ДЕЛЬТУ отражения (ping-pong ssr_delta, PrevFrame-петля) и
+    // дельты), глубину и velocity (репроекция, идиома fs_taa), GBuffer0/1 и
+    // material mask (5/9-tap edge-aware денойз + variance-clamp истории);
+    // накапливает только ДЕЛЬТУ отражения (ping-pong ssr_delta, PrevFrame-петля) и
     // пишет композит scene + дельта в ssr_acc — потребители ниже читают
-    // ssr_acc всегда. Копия-режим (сброс/выкл) даёт бит-паритет голого
-    // reflect.
+    // ssr_acc всегда. Reset отдаёт текущий кадр с пространственным фильтром;
+    // temporal ограничен тремя сэмплами (alpha history = N), single-frame
+    // историю не читает.
     r(&mut topo, "ssr_accumulate", "reflect", EdgeKind::SameFrame);
     r(
         &mut topo,
@@ -938,8 +940,9 @@ fn build_topology() -> Topology {
         "light_buffer",
         EdgeKind::SameFrame,
     );
-    r(&mut topo, "ssr_accumulate", "depth", EdgeKind::SameFrame);
-    r(&mut topo, "ssr_accumulate", "velocity", EdgeKind::SameFrame);
+    for res in ["gbuffer0", "gbuffer1", "mask", "depth", "velocity"] {
+        r(&mut topo, "ssr_accumulate", res, EdgeKind::SameFrame);
+    }
     r(
         &mut topo,
         "ssr_accumulate",

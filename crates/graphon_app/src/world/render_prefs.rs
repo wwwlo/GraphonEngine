@@ -18,6 +18,7 @@ impl World {
             glass_enabled: self.glass_enabled,
             ssr_enabled: self.ssr_enabled,
             ssr_temporal_enabled: self.ssr_temporal_enabled,
+            ssr_roughness_threshold: self.ssr_roughness_threshold,
             reflection_probes_enabled: self.reflection_probes_enabled,
             env_spec_enabled: self.env_spec_enabled,
             planar_reflections_enabled: self.planar_reflections_enabled,
@@ -68,6 +69,11 @@ impl World {
         self.glass_enabled = prefs.glass_enabled;
         self.ssr_enabled = prefs.ssr_enabled;
         self.ssr_temporal_enabled = prefs.ssr_temporal_enabled;
+        self.ssr_roughness_threshold = if prefs.ssr_roughness_threshold.is_finite() {
+            prefs.ssr_roughness_threshold.clamp(0.0, 1.0)
+        } else {
+            graphon_render::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD
+        };
         self.reflection_probes_enabled = prefs.reflection_probes_enabled;
         self.env_spec_enabled = prefs.env_spec_enabled;
         self.planar_reflections_enabled = prefs.planar_reflections_enabled;

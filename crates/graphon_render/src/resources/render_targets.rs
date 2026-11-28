@@ -491,8 +491,10 @@ impl RenderTargets {
         let taa_b = make("taa b", gbuffer_spec::light_buffer_format());
         let ssr_hist_a = make("ssr accumulation a", gbuffer_spec::light_buffer_format());
         let ssr_hist_b = make("ssr accumulation b", gbuffer_spec::light_buffer_format());
-        let ssr_delta_a = make("ssr delta a", gbuffer_spec::light_buffer_format());
-        let ssr_delta_b = make("ssr delta b", gbuffer_spec::light_buffer_format());
+        // RGB дельты + alpha = число принятых кадров (1..3). RGBA16F нужен
+        // даже при R11G11B10 light_buffer: у него нет alpha для счётчика.
+        let ssr_delta_a = make("ssr delta a", TextureFormat::Rgba16Float);
+        let ssr_delta_b = make("ssr delta b", TextureFormat::Rgba16Float);
         let intermediate = make("intermediate", ldr);
         let post_a = make("post graph a", gbuffer_spec::light_buffer_format());
         let post_b = make("post graph b", gbuffer_spec::light_buffer_format());

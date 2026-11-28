@@ -531,6 +531,7 @@ impl World {
             fog_enabled: true,
             ssr_enabled: true,
             ssr_temporal_enabled: true,
+            ssr_roughness_threshold: graphon_render::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
             reflection_probes_enabled: false,
             env_spec_enabled: true,
             planar_reflections_enabled: false,

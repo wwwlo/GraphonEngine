@@ -111,7 +111,7 @@ impl TracePipelines {
 
         // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
         // reflect + light_buffer + история дельты → два таргета формата
-        // цепочки света: location 0 — дельта (история ssr_delta),
+        // цепочки света: location 0 — RGBA16F дельта (alpha = счётчик 1..3),
         // location 1 — композит scene + дельта (ssr_hist, потребители).
         let ssr_acc_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("ssr accumulate"),
@@ -125,7 +125,7 @@ impl TracePipelines {
                 entry_point: Some("fs_ssr_accumulate"),
                 targets: &[
                     Some(ColorTargetState {
-                        format: gbuffer_spec::light_buffer_format(),
+                        format: TextureFormat::Rgba16Float,
                         blend: None,
                         write_mask: ColorWrites::ALL,
                     }),

@@ -1745,7 +1745,8 @@ pub(super) fn bgl_ssr_entries() -> Vec<BindGroupLayoutEntry> {
 /// HDRP»): текущий reflect + история ДЕЛЬТЫ отражения (ping-pong
 /// ssr_delta) + velocity (репроекция, идиома fs_taa) + малый
 /// uniform-параметров (copy-режим, α, speed rejection) + light_buffer
-/// (сцена до SSR — база дельты и композита).
+/// (сцена до SSR — база дельты и композита) + GBuffer0/1 и material mask
+/// для 5-tap edge-aware фильтра текущей дельты и variance-clamp истории.
 pub(super) fn bgl_ssr_acc_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
         color_tex_entry(0, true), // current (reflect = scene + отражение)
@@ -1760,6 +1761,9 @@ pub(super) fn bgl_ssr_acc_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(4, true), // velocity (формат gbuffer_spec::VELOCITY_FORMAT)
         uniform_ro_entry(5),
         color_tex_entry(6, true), // scene_pre (light_buffer)
+        color_tex_entry(7, true), // gbuffer0: albedo + roughness (режимы 1/2)
+        color_tex_entry(8, true), // gbuffer1: normal + roughness (режим 0)
+        uint_tex_entry(9),        // material mask: object id для edge-stop
     ]
 }
 /// `bgl cas` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1988,6 +1992,8 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Blue-noise тайл GGX/VNDF — общий с основным SSR (b13).
+        compute_tex_entry(13, true),
     ]
 }
 /// Uniform-буфер на compute-стадии (параметры reflection-проб и др.).
@@ -2552,7 +2558,7 @@ mod tests {
         ("bgl_fog_scatter", 12),
         ("bgl_fog_apply", 5),
         ("bgl_ssr", 8),
-        ("bgl_ssr_acc", 7),
+        ("bgl_ssr_acc", 10),
         ("bgl_cas", 2),
         ("bgl_dlaa", 2),
         ("bgl_smaa_weights", 5),
@@ -2563,7 +2569,7 @@ mod tests {
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
         ("bgl_gi_trace", 8),
-        ("bgl_ssr_fallback", 13),
+        ("bgl_ssr_fallback", 14),
         ("bgl_gi_apply", 13),
         (
             "bgl_probe_prefilter",

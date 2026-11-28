@@ -8,12 +8,16 @@
 //! (SSR passthrough) — небесная репроекция не нужна; сцену фильтрует
 //! финальный TAA. Репроекция дельты по velocity (идиома fs_taa); blend
 //! α с speed rejection и NaN-guard'ом (паритет HDRP SSR_ACCUMULATE).
-//! Режим «копия» (params.x: сброс истории / выключенный накопитель /
-//! выключенный SSR) пишет дельту кадра и reflect неизменным — A/B
-//! GRAPHON_SSR_TEMPORAL=0 бит-в-бит прежняя картинка.
+//! Режимы: temporal — максимум три сэмпла (счётчик в alpha RGBA16F
+//! ssr_delta, α=1/N); single-frame — 3×3 фильтр без чтения истории,
+//! variance-adaptive сила и firefly clamp. Сброс отдаёт текущий кадр
+//! с пространственным фильтром. A/B: GRAPHON_SSR_SPATIAL=0 выключает
+//! весь пространственный фильтр.
 //! Два таргета: location 0 — дельта (ping-pong ssr_delta_a/b, история
 //! следующего кадра), location 1 — композит scene + дельта
 //! (ssr_hist_a/b — его читают gi_apply/gi_trace и дебаг-вью 48).
+//! Внутри того же прохода — 5/9-tap edge-aware фильтр свежей дельты и
+//! variance-clamp истории; отдельного полноэкранного денойз-пасса нет.
 
 use crate::stage::{FrameContext, CLEAR_BLACK};
 

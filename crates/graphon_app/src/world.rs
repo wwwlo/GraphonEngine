@@ -1656,6 +1656,9 @@ pub struct World {
     pub ssr_enabled: bool,
     /// Темпоральный накопитель SSR (план «аналог HDRP», Этап 3).
     pub ssr_temporal_enabled: bool,
+    /// Порог roughness, выше которого SSR/BVH-трассировка не выполняется;
+    /// остаются префильтрованное окружение и reflection-пробы.
+    pub ssr_roughness_threshold: f32,
     /// Reflection-пробы включены (тоггл панели «Конвейер»; дефолт ВЫКЛ).
     pub reflection_probes_enabled: bool,
     /// Спекулярный IBL окружения (план отражений, Этап 1): префильтр

@@ -964,6 +964,10 @@ pub struct RenderSnapshot {
     /// история от TAA (ssr_accumulate), копия-режим при выключении —
     /// бит-паритет голого reflect.
     pub ssr_temporal_enabled: bool,
+    /// Максимальная roughness для SSR/BVH-трассировки. Выше порога —
+    /// только префильтрованное окружение и reflection-пробы; 1.0 не
+    /// отключает даже максимально шероховатые материалы.
+    pub ssr_roughness_threshold: f32,
     /// Reflection-пробы кадра (план «аналог HDRP», Этап 4): список
     /// активных проб (рендер режет сверхку до MAX_REFLECTION_PROBES,
     /// слот cube-array = индекс). Вклад — остаток веса после SSR в

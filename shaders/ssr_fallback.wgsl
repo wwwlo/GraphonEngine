@@ -2,7 +2,8 @@
 //
 // 1) cs_compact: атомарная компакция — пиксели с маской промаха
 //    упаковываются в список (x | y<<16), счётчик — слово 0 буфера.
-// 2) cs_fallback: поток = элемент списка; отражённый луч трассируется по
+// 2) cs_fallback: поток = элемент списка; отражённый луч сэмплируется из
+//    той же GGX/VNDF-лобы по roughness, что в основном SSR, и трассируется по
 //    прокси-BVH сцены (общий трейсер в proxies.wgsl: земля-плоскость,
 //    сферы, OBB). Попадание, спроецированное в экран, читает LightBuffer
 //    (реальный зашейженный объект); ОФФСКРИН-попадание шейдится NEE
@@ -38,6 +39,9 @@
 // Маска GBuffer (R32U): код reflection-пробы объекта (биты 25..29, этап Г):
 // Off — небо не гасим, Simple — гасим только якорной пробой.
 @group(1) @binding(12) var g_mask: texture_2d<u32>;
+// Тот же blue-noise тайл 64², что у основного SSR: общий шумовой
+// паттерн вместо белого hash-шума упрощает пространственный денойз.
+@group(1) @binding(13) var blue_noise: texture_2d<f32>;
 
 // Зеркало ProbeParams из gi_apply.wgsl (7 vec4 на пробу; раскладка
 // упаковки — renderer_prepare.rs).
@@ -91,6 +95,38 @@ fn probe_influence_fb(world: vec3f, pcode: u32) -> f32 {
 
 // Зеркало ENV_SPEC_MIPS в env_spec_bake.wgsl/shading.wgsl.
 const ENV_SPEC_MIPS: f32 = 8.0;
+// Общий A/B с основным SSR: =0 возвращает прежний идеальный fallback,
+// поэтому GRAPHON_SSR_VNDF=0 сравнивает старый конвейер без гибрида путей.
+const SSR_VNDF: bool = true;
+
+// Зеркало sample_ggx_vndf из ssr.wgsl (Heitz 2018, изотропный GGX).
+// Fallback обязан продолжать ту же GGX-лобу, а не заменять промахи основного
+// марча идеальным зеркалом: иначе чёткий BVH/on-screen хит перекрывает roughness.
+fn sample_ggx_vndf(n: vec3f, v: vec3f, alpha: f32, xi: vec2f) -> vec3f {
+    let t = normalize(cross(
+        select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.999),
+        n,
+    ));
+    let b = cross(n, t);
+    let vl = vec3f(dot(v, t), dot(v, b), dot(v, n));
+    let vh = normalize(vec3f(alpha * vl.x, alpha * vl.y, vl.z));
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    let tt = select(
+        vec3f(1.0, 0.0, 0.0),
+        vec3f(-vh.y, vh.x, 0.0) * inverseSqrt(lensq),
+        lensq > 0.0,
+    );
+    let bb = cross(vh, tt);
+    let r = sqrt(xi.x);
+    let phi = 6.28318530718 * xi.y;
+    let t1 = r * cos(phi);
+    let t2 = r * sin(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let t2b = (1.0 - s) * sqrt(max(0.0, 1.0 - t1 * t1)) + s * t2;
+    let nh = t1 * tt + t2b * bb + sqrt(max(0.0, 1.0 - t1 * t1 - t2b * t2b)) * vh;
+    let hl = normalize(vec3f(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
+    return normalize(t * hl.x + b * hl.y + n * hl.z);
+}
 
 @compute @workgroup_size(64)
 fn cs_zero(@builtin(global_invocation_id) gid: vec3u) {
@@ -142,12 +178,30 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     // BVH, NEE и environment работают в мире — нормаль тоже переводим из view.
     let n = g1_normal_world(g1);
     let rough = g1_rough(g0, g1);
+    let trace_enabled = rough <= frame.output.z;
     let metal = g2.r;
     // F0 металла окрашивается альбедо — паритет с shading.wgsl.
     let f0 = mix(vec3f(0.04), g0.rgb, metal);
 
     let v = normalize(frame.camera_pos.xyz - world);
-    let r = reflect(-v, n);
+    let r_base = reflect(-v, n);
+    // Та же стохастическая GGX-лоба и тот же blue-noise паттерн, что в
+    // ssr.wgsl: α = rough², два тапа тайла + золотая фаза по кадрам.
+    // Сходимость и пространственный денойз обеспечивает ssr_accumulate.
+    let bn_uv = (vec2f(pix) + vec2f(0.5)) / 64.0;
+    let bn = vec2f(
+        textureSampleLevel(blue_noise, linear_sampler, bn_uv, 0.0).r,
+        textureSampleLevel(blue_noise, linear_sampler, bn_uv + vec2f(0.5, 0.31), 0.0).r,
+    );
+    let xi = vec2f(
+        fract(bn.x + frame.shadows.y * 0.61803398875),
+        fract(bn.y + frame.shadows.y * 0.38196601125),
+    );
+    let alpha = pow(max(rough, 0.045), 2.0);
+    let h = sample_ggx_vndf(n, v, alpha, xi);
+    let r_sample = normalize(reflect(-v, h));
+    let valid_dir = dot(n, r_sample) > 0.0;
+    let r = select(r_base, r_sample, trace_enabled && SSR_VNDF && valid_dir);
 
     // Небо-фолбэк: префильтр окружения из пасса env_spec — тот же радианс,
     // что у видимого неба (аналитика/HDRI/sky-граф, солнечный диск в бейке),
@@ -167,23 +221,27 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
 
     // Трасса по прокси-сцене (BVH + земля); попадание шейдится по месту
     // попадания (Этап 3): on-screen — LightBuffer, оффскрин — NEE.
-    let hit = hit_proxies(world + n * 0.02, r);
+    // Сэмпл под поверхностью не трассируем: остаётся префильтрованное небо,
+    // а не чёткий идеальный луч (такой сэмпл отсеивает и основной SSR).
     var reflection = sky_refl;
-    if (hit.t > 0.0) {
-        // Точка попадания — от СМЕЩЁННОГО начала луча (n·0.02 против acne).
-        let hit_point = world + n * 0.02 + r * hit.t;
-        let clip = frame.view_proj * vec4f(hit_point, 1.0);
-        if (clip.w > 0.0) {
-            let hc = clip.xy / clip.w;
-            let h_uv = vec2f(hc.x * 0.5 + 0.5, 0.5 - hc.y * 0.5);
-            if (h_uv.x >= 0.0 && h_uv.x <= 1.0 && h_uv.y >= 0.0 && h_uv.y <= 1.0) {
-                let radiance = textureSampleLevel(scene, linear_sampler, h_uv, 0.0).rgb;
-                reflection = radiance * edge_fade(h_uv, 6.0);
+    if (trace_enabled && (!SSR_VNDF || valid_dir)) {
+        let hit = hit_proxies(world + n * 0.02, r);
+        if (hit.t > 0.0) {
+            // Точка попадания — от СМЕЩЁННОГО начала луча (n·0.02 против acne).
+            let hit_point = world + n * 0.02 + r * hit.t;
+            let clip = frame.view_proj * vec4f(hit_point, 1.0);
+            if (clip.w > 0.0) {
+                let hc = clip.xy / clip.w;
+                let h_uv = vec2f(hc.x * 0.5 + 0.5, 0.5 - hc.y * 0.5);
+                if (h_uv.x >= 0.0 && h_uv.x <= 1.0 && h_uv.y >= 0.0 && h_uv.y <= 1.0) {
+                    let radiance = textureSampleLevel(scene, linear_sampler, h_uv, 0.0).rgb;
+                    reflection = radiance * edge_fade(h_uv, 6.0);
+                } else {
+                    reflection = proxy_direct_light(hit, hit_point);
+                }
             } else {
                 reflection = proxy_direct_light(hit, hit_point);
             }
-        } else {
-            reflection = proxy_direct_light(hit, hit_point);
         }
     }
 

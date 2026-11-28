@@ -1904,11 +1904,21 @@ impl FrameResources {
             );
         }
         let ssr_shader = shader(device, "ssr.wgsl", &ssr_src);
-        let ssr_acc_shader = shader(
-            device,
-            "ssr_accumulate.wgsl",
-            include_str!("../../../../shaders/ssr_accumulate.wgsl"),
-        );
+        // Лёгкий пространственный денойз и variance-clamp истории SSR.
+        // =0 — прежний temporal-only путь для A/B качества и GPU-замера.
+        let mut ssr_acc_src = include_str!("../../../../shaders/ssr_accumulate.wgsl").to_string();
+        if std::env::var("GRAPHON_SSR_SPATIAL").as_deref() == Ok("0") {
+            let replaced = ssr_acc_src.replace(
+                "const SSR_SPATIAL: bool = true;",
+                "const SSR_SPATIAL: bool = false;",
+            );
+            assert!(
+                replaced != ssr_acc_src,
+                "GRAPHON_SSR_SPATIAL=0: маркер SSR_SPATIAL не найден в ssr_accumulate.wgsl"
+            );
+            ssr_acc_src = replaced;
+        }
+        let ssr_acc_shader = shader(device, "ssr_accumulate.wgsl", &ssr_acc_src);
         let probe_prefilter_shader = shader(
             device,
             "probe_prefilter.wgsl",
@@ -2001,11 +2011,20 @@ impl FrameResources {
             "shadow_taa.wgsl",
             include_str!("../../../../shaders/shadow_taa.wgsl"),
         );
-        let ssr_fallback_shader = shader(
-            device,
-            "ssr_fallback.wgsl",
-            include_str!("../../../../shaders/ssr_fallback.wgsl"),
-        );
+        let mut ssr_fallback_src =
+            include_str!("../../../../shaders/ssr_fallback.wgsl").to_string();
+        if std::env::var("GRAPHON_SSR_VNDF").as_deref() == Ok("0") {
+            let replaced = ssr_fallback_src.replace(
+                "const SSR_VNDF: bool = true;",
+                "const SSR_VNDF: bool = false;",
+            );
+            assert!(
+                replaced != ssr_fallback_src,
+                "GRAPHON_SSR_VNDF=0: маркер SSR_VNDF не найден в ssr_fallback.wgsl"
+            );
+            ssr_fallback_src = replaced;
+        }
+        let ssr_fallback_shader = shader(device, "ssr_fallback.wgsl", &ssr_fallback_src);
         let pt_shader = shader(
             device,
             "pathtrace.wgsl",

@@ -826,6 +826,7 @@ impl Renderer {
             fog_enabled: false,
             ssr_enabled: false,
             ssr_temporal_enabled: false,
+            ssr_roughness_threshold: crate::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
             env_spec_enabled: false,
             planar: Default::default(),
             cas_enabled: false,

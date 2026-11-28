@@ -90,6 +90,7 @@ mod pt_scene_tests {
             fog_enabled: false,
             ssr_enabled: true,
             ssr_temporal_enabled: true,
+            ssr_roughness_threshold: crate::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
             env_spec_enabled: true,
             planar: Default::default(),
             cas_enabled: true,
@@ -678,6 +679,57 @@ mod pt_scene_tests {
         assert_eq!(off[idx], 0.0, "temporal выкл → кап истории 0");
         assert_eq!(off[idx + 3], 0.0, "temporal выкл → σ-тест выключен");
         assert_eq!(off[idx + 1], 0.0);
+    }
+
+    /// output.z — порог SSR/BVH-трассировки; существующий резерв uniform
+    /// используется без смены размера Frame, NaN возвращает дефолт 0.5.
+    #[test]
+    fn frame_uniform_ssr_roughness_threshold() {
+        let snap = snap_with_cube(Mat4::IDENTITY);
+        let csm = crate::csm::fit_cascades(
+            snap.camera.inv_view_proj,
+            Vec3::Y,
+            snap.camera.near,
+            snap.camera.far,
+            &crate::snapshot::ShadowSettings::default()
+                .validated()
+                .split_distances(),
+            2.0,
+            crate::snapshot::ShadowSettings::default().tile_size(),
+        );
+        for (raw, expected) in [
+            (0.37, 0.37),
+            (-0.5, 0.0),
+            (1.5, 1.0),
+            (f32::NAN, super::super::DEFAULT_SSR_ROUGHNESS_THRESHOLD),
+        ] {
+            let mut s = snap_with_cube(Mat4::IDENTITY);
+            s.ssr_roughness_threshold = raw;
+            let u = super::super::build_frame_uniform(
+                &s,
+                &csm,
+                0,
+                1.0,
+                &s.camera.view_proj,
+                &s.camera.inv_view_proj,
+                &s.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+            );
+            assert_eq!(u[u.len() - 2], expected, "output.z для {raw}");
+        }
     }
 
     /// gi_accum — последний vec4 uniform (после sky): x = вкл (SSRTGI

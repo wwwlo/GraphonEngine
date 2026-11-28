@@ -506,6 +506,160 @@ fn ssr_miss_reflections_use_world_normals() {
     );
 }
 
+/// Fallback не должен возвращать идеальное зеркало на промахах стохастического
+/// SSR: иначе его чёткий BVH/on-screen хит перекрывает GGX-размытие основного
+/// прохода. Оба пути используют VNDF с α = rough²; сэмпл под поверхностью
+/// остаётся на префильтрованном окружении, а не трассуется по зеркальному лучу.
+#[test]
+fn ssr_fallback_preserves_roughness_lobe() {
+    let primary = include_str!("../../../../shaders/ssr.wgsl");
+    let fallback = include_str!("../../../../shaders/ssr_fallback.wgsl");
+    for (path, src) in [("ssr.wgsl", primary), ("ssr_fallback.wgsl", fallback)] {
+        assert!(
+            src.contains("fn sample_ggx_vndf(n: vec3f, v: vec3f, alpha: f32, xi: vec2f)"),
+            "{path}: нужен общий по форме VNDF-сэмплер GGX"
+        );
+        assert!(
+            src.contains("let alpha = pow(max(rough, 0.045), 2.0);"),
+            "{path}: ширина лобы обязана следовать roughness (α = rough²)"
+        );
+        assert!(
+            src.contains("let h = sample_ggx_vndf(n"),
+            "{path}: отражённое направление обязано строиться из сэмпла полу-вектора"
+        );
+    }
+    assert!(
+        fallback.contains("let r_base = reflect(-v, n);")
+            && fallback.contains(
+                "let r = select(r_base, r_sample, trace_enabled && SSR_VNDF && valid_dir);"
+            )
+            && fallback.contains(
+                "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies"
+            ),
+        "fallback: идеальный луч допустим только для префильтрованного неба при невалидном сэмпле"
+    );
+    assert!(
+        fallback.contains("@group(1) @binding(13) var blue_noise")
+            && fallback.contains("let bn_uv = (vec2f(pix) + vec2f(0.5)) / 64.0;")
+            && fallback.contains("textureSampleLevel(blue_noise, linear_sampler, bn_uv")
+            && !fallback.contains("hash12(noise_p)"),
+        "fallback обязан использовать общий blue-noise паттерн, а не белый hash-шум"
+    );
+    let init = include_str!("frame_init.rs");
+    assert!(
+        init.contains("replaced != ssr_fallback_src"),
+        "GRAPHON_SSR_VNDF=0 обязан реально переключать и основной SSR, и fallback"
+    );
+}
+
+/// Пользовательский порог roughness выключает оба физических пути трассировки,
+/// но оставляет environment/probes: primary возвращает miss=1 до march/VNDF,
+/// fallback пропускает hit_proxies и сохраняет префильтрованное небо.
+#[test]
+fn ssr_roughness_threshold_gates_primary_and_fallback() {
+    let primary = include_str!("../../../../shaders/ssr.wgsl");
+    let gate = primary.find("if (rough > frame.output.z)").unwrap();
+    let march = primary.find("let p_view = view_pos").unwrap();
+    let vndf = primary.find("sample_ggx_vndf(n_view").unwrap();
+    assert!(
+        gate < march && gate < vndf && primary[gate..march].contains("out.miss = 1.0"),
+        "primary SSR: roughness-гейт обязан завершаться до march/VNDF с miss=1"
+    );
+
+    let fallback = include_str!("../../../../shaders/ssr_fallback.wgsl");
+    for marker in [
+        "let trace_enabled = rough <= frame.output.z;",
+        "let r = select(r_base, r_sample, trace_enabled && SSR_VNDF && valid_dir);",
+        "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies",
+        "let sky_prefilter = textureSampleLevel(",
+    ] {
+        assert!(fallback.contains(marker), "fallback: нет `{marker}`");
+    }
+}
+
+/// Лёгкий SSR-денойз: 5 тапов temporal / 9 тапов однокадрового режима внутри
+/// уже существующего пасса, только дельта отражения (не базовый цвет),
+/// геометрические edge-stop'ы и variance-clamp истории из тех же данных.
+#[test]
+fn ssr_spatial_denoise_is_bounded_and_edge_aware() {
+    let src = include_str!("../../../../shaders/ssr_accumulate.wgsl");
+    for marker in [
+        "let tap_count = select(5u, 9u, single_frame);",
+        "for (var i = 0u; i < tap_count; i++)",
+        "let w_depth =",
+        "let w_normal =",
+        "let w_rough =",
+        "if (d >= 1.0 || id != id_c)",
+        "rough_c < SSR_SPATIAL_ROUGH_MIN",
+        "q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y",
+        "out.value = mix(filtered_raw, mean, strength);",
+        "delta = textureLoad(current, q, 0).rgb - textureLoad(scene_pre, q, 0).rgb",
+        "accepted = clamp(",
+        "spatial.sigma * SSR_HISTORY_SIGMA",
+        "new_delta = mix(accepted, cur_delta, a);",
+    ] {
+        assert!(src.contains(marker), "ssr_accumulate: нет `{marker}`");
+    }
+    let reset = src.find("if (acc_params.x > 0.5)").unwrap();
+    let filter = src.find("spatial = filter_spatial_delta").unwrap();
+    assert!(
+        reset > filter,
+        "reset обязан использовать уже отфильтрованный текущий кадр"
+    );
+
+    let init = include_str!("frame_init.rs");
+    assert!(
+        init.contains("GRAPHON_SSR_SPATIAL")
+            && init.contains("const SSR_SPATIAL: bool = false;")
+            && init.contains("replaced != ssr_acc_src")
+            && src.contains("const SSR_SPATIAL: bool = true;"),
+        "A/B temporal-only обязан проверять фактическую замену маркера в шейдере"
+    );
+}
+
+/// Два режима денойза: temporal ограничен тремя сэмплами со счётчиком в
+/// alpha RGBA16F history; single-frame использует 3×3, variance-adaptive
+/// силу и firefly clamp без чтения истории.
+#[test]
+fn ssr_history_is_capped_and_single_frame_is_independent() {
+    let src = include_str!("../../../../shaders/ssr_accumulate.wgsl");
+    for marker in [
+        "const SSR_HISTORY_MAX_SAMPLES: f32 = 3.0;",
+        "floor(hist.a + 0.5)",
+        "min(history_samples + 1.0, SSR_HISTORY_MAX_SAMPLES)",
+        "let a = max(1.0 / next_samples, speed_alpha);",
+        "vec4f(new_delta, new_count)",
+        "let single_frame = acc_params.w > 0.5;",
+        "if (!single_frame",
+        "let variance_strength = smoothstep(0.08, 0.35, noise_ratio);",
+        "let median = lumas[invalid + (valid_count - 1u) / 2u];",
+        "let firefly_limit = 0.02 + SSR_FIREFLY_MEDIAN_GAIN * median;",
+        "strength = max(rough_strength, variance_strength);",
+        "filtered_raw = raw * min(1.0, firefly_limit / max(raw_luma, 1e-4));",
+    ] {
+        assert!(src.contains(marker), "ssr_accumulate: нет `{marker}`");
+    }
+    let prepare = include_str!("../stage/renderer_prepare.rs");
+    assert!(
+        prepare.contains("if snapshot.ssr_temporal_enabled"),
+        "acc_params.w обязан переключаться существующим флагом накопления"
+    );
+    let targets = include_str!("render_targets.rs");
+    let pipelines = include_str!("frame_init/pipelines_trace.rs");
+    assert!(
+        targets
+            .matches("ssr delta a\", TextureFormat::Rgba16Float")
+            .count()
+            == 1
+            && targets
+                .matches("ssr delta b\", TextureFormat::Rgba16Float")
+                .count()
+                == 1
+            && pipelines.contains("format: TextureFormat::Rgba16Float"),
+        "для alpha-счётчика нужна RGBA16F history (у R11G11B10 alpha нет)"
+    );
+}
+
 /// Код reflection-пробы объекта в mask (биты 25..29, этап Г плана
 /// «отражения объектами сцены»): константы в common.wgsl, запись в обоих
 /// писателях маски (gbuffer + masked-заливка forward), чтение в gi_apply

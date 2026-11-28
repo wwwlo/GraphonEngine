@@ -990,6 +990,7 @@ impl World {
             fog_enabled: self.fog_enabled,
             ssr_enabled: self.ssr_enabled,
             ssr_temporal_enabled: self.ssr_temporal_enabled,
+            ssr_roughness_threshold: self.ssr_roughness_threshold,
             // Ноды иерархии, видимые + по важности (Unity Importance;
             // при переполнении бюджета MAX_REFLECTION_PROBES рендер режет
             // хвост). Список посчитан выше — его же читает резолв якорей.

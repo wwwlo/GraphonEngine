@@ -426,16 +426,18 @@ impl Renderer {
         let ssr_acc_key = ssr_acc_scene_key(snapshot, snapshot.ssr_temporal_enabled, internal_size);
         let ssr_acc_reset = self.ssr_acc_prev_key != Some(ssr_acc_key);
         self.ssr_acc_prev_key = Some(ssr_acc_key);
-        // Параметры накопителя пишем каждый кадр: copy-режим при сбросе
-        // истории/выключенном накопителе/выключенном SSR (бит-паритет
-        // голого reflect — A/B GRAPHON_SSR_TEMPORAL=0), иначе бленд по α
-        // с speed rejection (коэффициенты — константы кадра, см. frame_data).
+        // x = сброс/выключенный SSR; w = однокадровый режим. При temporal
+        // история ограничена тремя сэмплами (α=1/N), при выключенном —
+        // только текущий 3×3-отфильтрованный кадр без чтения истории.
         let acc_params = [
-            (ssr_acc_reset || !snapshot.ssr_temporal_enabled || !snapshot.ssr_enabled) as u32
-                as f32,
+            (ssr_acc_reset || !snapshot.ssr_enabled) as u32 as f32,
             SSR_ACC_ALPHA,
             SSR_ACC_VEL_K,
-            0.0,
+            if snapshot.ssr_temporal_enabled {
+                0.0
+            } else {
+                1.0
+            },
         ];
         queue.write_buffer(
             &self.resources.ssr_acc_params,

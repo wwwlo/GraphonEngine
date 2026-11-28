@@ -85,7 +85,8 @@ struct Frame {
                           // блита (1 = свопчейн не-sRGB, Rgb10a2Unorm 10 бит;
                           // 0 = sRGB8 — аппаратный sRGB-view кодирует сам);
                           // y = кадр фототеста (финальный блит без оверлея UI);
-                          // zw — резерв
+                          // z = порог roughness трассировки SSR/BVH
+                          // (выше — только env/probes), w — резерв
 }
 
 struct PointLight {

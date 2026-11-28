@@ -975,12 +975,27 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "ssr" => {
             flag(ui, &mut world.ssr_enabled, "SSR");
             // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
-            // отдельная история от TAA (копия-режим при выключении —
-            // бит-паритет голого reflect).
-            flag(ui, &mut world.ssr_temporal_enabled, "Накопление");
+            // до трёх кадров; выключение включает однокадровый 3×3-денойз.
+            ui.checkbox(&mut world.ssr_temporal_enabled, "Накопление")
+                .on_hover_text(
+                    "Включено: temporal-денойз, максимум 3 кадра. Выключено: однокадровый 3×3-денойз с variance-adaptive силой и firefly clamp.",
+                );
+            // Своя строка (layout-guard №13): выше порога и screen-space,
+            // и BVH-трассировка полностью отключены, остаются env/probes.
+            ui.add(
+                egui::Slider::new(&mut world.ssr_roughness_threshold, 0.0..=1.0)
+                    .text("Порог roughness")
+                    .fixed_decimals(2),
+            )
+            .on_hover_text(
+                "Выше порога SSR и BVH-трассировка отключены. Остаются префильтрованное окружение и reflection-пробы. 1.0 — трассировать все материалы.",
+            );
         }
         "ssr_accumulate" => {
-            flag(ui, &mut world.ssr_temporal_enabled, "Накопление");
+            ui.checkbox(&mut world.ssr_temporal_enabled, "Накопление")
+                .on_hover_text(
+                    "Включено: temporal-денойз, максимум 3 кадра. Выключено: однокадровый 3×3-денойз с variance-adaptive силой и firefly clamp.",
+                );
         }
         "env_spec" => flag(ui, &mut world.env_spec_enabled, "IBL неба"),
         // Reflection-пробы (Этап 4 плана «аналог HDRP»): захват граней
@@ -1473,6 +1488,64 @@ mod tests {
             texts.iter().any(|t| t.contains("Накопление")),
             "строка ssr без чекбокса накопителя: {texts:?}"
         );
+    }
+
+    /// Порог SSR — слайдер на своей строке (layout-guard №13), видимый и в
+    /// доке, и в плавающем окне. Заодно фиксируем пользовательский дефолт.
+    #[test]
+    fn ssr_roughness_slider_renders_dock_and_floating() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        assert_eq!(world.ssr_roughness_threshold, 0.5);
+        let texts_of = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+            shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for size in [egui::vec2(1280.0, 720.0), egui::vec2(3840.0, 2160.0)] {
+            let input = || {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+                raw
+            };
+            let mut full = ctx.run_ui(input(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    pass_toggles(ui, &mut world, "ssr");
+                });
+            });
+            full.textures_delta.clear();
+            assert!(
+                texts_of(&full.shapes)
+                    .iter()
+                    .any(|t| t.contains("Порог roughness")),
+                "слайдер порога SSR пропал из dock {size:?}: {:?}",
+                texts_of(&full.shapes)
+            );
+            // Первый прогон плавающего окна — sizing-пасс.
+            let mut full = ctx.run_ui(input(), |ctx| {
+                egui::Window::new("SSR").show(ctx, |ui| {
+                    pass_toggles(ui, &mut world, "ssr");
+                });
+            });
+            full.textures_delta.clear();
+            full = ctx.run_ui(input(), |ctx| {
+                egui::Window::new("SSR").show(ctx, |ui| {
+                    pass_toggles(ui, &mut world, "ssr");
+                });
+            });
+            full.textures_delta.clear();
+            assert!(
+                texts_of(&full.shapes)
+                    .iter()
+                    .any(|t| t.contains("Порог roughness")),
+                "слайдер порога SSR пропал из floating {size:?}: {:?}",
+                texts_of(&full.shapes)
+            );
+        }
     }
 
     /// Строка тоггла probe_capture/probe_prefilter в панели (egui-layout-

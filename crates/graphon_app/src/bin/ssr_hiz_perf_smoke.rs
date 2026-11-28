@@ -35,15 +35,20 @@ const SANITY_MAX_MS: f32 = 10.0;
 /// Метка пасса в отчёте (note_pass в passes/ssr.rs).
 const PASS_LABEL: &str = "ssr";
 
-/// Среднее GPU-мс подпассов по префиксу метки («ssr» захватывает и
-/// «ssr zero/compact/fallback» — нужен точный первый сегмент).
-fn mean_pass_gpu_ms(reports: &[FrameReport], label: &str) -> Option<f32> {
+/// Среднее GPU-мс подпассов. В обычном режиме сравнивается первый сегмент
+/// метки («ssr» захватывает zero/compact/fallback/accumulate), в exact — вся.
+fn mean_pass_gpu_ms(reports: &[FrameReport], label: &str, exact: bool) -> Option<f32> {
     let mut sum = 0.0;
     let mut n = 0usize;
     for r in reports {
         for s in &r.stages {
             for (l, ms) in s.sub_passes.iter().zip(s.pass_gpu_ms.iter()) {
-                if l.split(' ').next() == Some(label) {
+                let matches = if exact {
+                    l == label
+                } else {
+                    l.split(' ').next() == Some(label)
+                };
+                if matches {
                     sum += ms;
                     n += 1;
                 }
@@ -167,7 +172,7 @@ fn main() {
     } else {
         "Hi-Z"
     };
-    let ssr_ms = match mean_pass_gpu_ms(tail, PASS_LABEL) {
+    let ssr_ms = match mean_pass_gpu_ms(tail, PASS_LABEL, false) {
         Some(v) => v,
         None => {
             eprintln!("пасс «{PASS_LABEL}» не найден ни в одном отчёте");
@@ -179,7 +184,10 @@ fn main() {
         WIDTH, HEIGHT
     );
     println!("  ssr GPU: {ssr_ms:.3} мс");
-    if let Some(fb) = mean_pass_gpu_ms(tail, "ssr fallback") {
+    if let Some(acc) = mean_pass_gpu_ms(tail, "ssr accumulate", true) {
+        println!("  ssr accumulate GPU: {acc:.3} мс");
+    }
+    if let Some(fb) = mean_pass_gpu_ms(tail, "ssr fallback", true) {
         println!("  ssr fallback GPU: {fb:.3} мс");
     }
     println!("  кадр GPU целиком: {:.2} мс", mean_total_gpu_ms(tail));

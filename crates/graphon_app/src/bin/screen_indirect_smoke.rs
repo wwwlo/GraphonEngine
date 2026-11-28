@@ -212,6 +212,8 @@ fn main() {
         GiMode::Off
     };
     world.ssr_enabled = enabled || kind.is_none();
+    // Тестируем Sample SSR на всей сцене, включая roughness 0.9 пола.
+    world.ssr_roughness_threshold = 1.0;
     world.env_spec_enabled = true;
     if let Some(kind) = kind {
         install_graph(&mut world, kind);
