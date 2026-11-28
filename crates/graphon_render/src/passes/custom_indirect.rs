@@ -6,9 +6,9 @@
 //! (Load + replace только location 0). Рисуются только deferred surface-
 //! графы с экранными нодами (Sample Screen GI / Sample SSR): их ранний
 //! gbuffer-вариант — direct-only (ноды = 0, shading model 1), здесь тот же
-//! fs_gbuffer пересчитывает граф с настоящими текстурами и ЗАМЕЩАЕТ цвет
-//! целиком, поэтому движковой GI/SSR на этих пикселях не учитывается дважды
-//! (он затирается, а сам служит источником нод).
+//! граф через fs_gbuffer_late пересчитывается с настоящими текстурами и
+//! ЗАМЕЩАЕТ цвет целиком, поэтому движковой GI/SSR на этих пикселях не
+//! учитывается дважды (он затирается, а сам служит источником нод).
 //!
 //! Глубина read-only LessEqual (как у forward_lit): ранний вариант уже
 //! записал точную глубину тем же vs/view_proj — redraw проходит ровно по
@@ -16,9 +16,9 @@
 //! меняет кадр на части драйверов (бит-в-бит регрессия остальных сцен).
 //! Материал с zwrite=false себя в depth не записал → тест его отбросит,
 //! останется ранний direct-only цвет (сознательный фолбэк). gbuffer0/1/2,
-//! velocity и mask не пишутся (write_mask пуст у late-пайплайна): TAA/SSR/GI
-//! идут по исходному GBuffer. Скип: PathTrace, material-override (gbuffer
-//! рисует debug-пайплайном), отсутствие late-бакетов.
+//! velocity и mask в пасс не прикрепляются: TAA/SSR/GI идут по исходному
+//! GBuffer. Скип: PathTrace, material-override (gbuffer рисует debug-пайплайном),
+//! отсутствие late-бакетов.
 
 use crate::stage::FrameContext;
 
@@ -66,17 +66,9 @@ pub fn run(ctx: &mut FrameContext) {
     let stamp = ctx.gpu_stamp("custom indirect");
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
-    // MRT-подпись fs_gbuffer обязана совпадать с пайплайном: location 0 —
-    // gi_applied (replace), остальные attachment'ы — исходные текстуры
-    // кадра с Load (write_mask пуст, они только читаются растеризатором).
-    let attachments = [
-        color(&rt.gi_applied_mips[0]),
-        color(&rt.gbuffer0),
-        color(&rt.gbuffer1),
-        color(&rt.gbuffer2),
-        color(&rt.velocity),
-        color(&rt.mask),
-    ];
+    // Отдельный fs_gbuffer_late и одно-целевой пайплайн: location 0 —
+    // gi_applied (replace). Исходный GBuffer в пасс не прикрепляется.
+    let attachments = [color(&rt.gi_applied_mips[0])];
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("custom indirect"),
         color_attachments: &attachments,

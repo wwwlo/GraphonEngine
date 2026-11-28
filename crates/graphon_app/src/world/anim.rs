@@ -91,20 +91,26 @@ impl World {
         if dt <= 0.0 {
             return;
         }
-        let mut cycles: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+        let mut cycles: std::collections::BTreeMap<&str, f32> = std::collections::BTreeMap::new();
+        // skin_of(mesh) — общий неизменяемый набор клипов/спейсов: повторные
+        // аниматоры того же MeshId дублируют тот же max, а не добавляют новый.
+        let mut scanned_meshes = std::collections::HashSet::new();
         for animator in &self.animators {
+            if !scanned_meshes.insert(animator.mesh) {
+                continue;
+            }
             let Some(skin) = self.meshes.skin_of(animator.mesh) else {
                 continue;
             };
             for clip in skin.clips.iter() {
                 if let Some(g) = &clip.sync_group {
-                    let entry = cycles.entry(g.clone()).or_insert(0.0);
+                    let entry = cycles.entry(g.as_str()).or_insert(0.0);
                     *entry = entry.max(clip.duration);
                 }
             }
             for space in skin.blend_spaces.iter() {
                 if let Some(g) = &space.sync_group {
-                    let entry = cycles.entry(g.clone()).or_insert(0.0);
+                    let entry = cycles.entry(g.as_str()).or_insert(0.0);
                     *entry = entry.max(space.duration(&skin.clips));
                 }
             }

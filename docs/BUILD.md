@@ -78,3 +78,17 @@ Play (как «Загрузить игру», только контент из �
 
 В редакторе Play смена сцены тоже работает; Stop возвращает редакторскую
 сцену (снимок держит сессия).
+
+## Native async compute (runtime, opt-in)
+
+`GRAPHON_ASYNC_COMPUTE=1` — **runtime-переменная окружения**, не настройка
+проекта и не поле `player.cfg`/`project.gproj`: в билд она не записывается.
+Default **off**; без флага плеер и редактор открывают прежнее одноочередное
+устройство. При флаге нужен Vulkan с отдельной compute-only семьёй и timeline
+semaphores; иначе процесс один раз предупреждает и работает sync-путём.
+Native-путь задействует только сегмент `ssao` (built-in GTAO или
+фиксированный `compute_graphs`); debug/не-Final вид и `free_compute`
+откатываются в один graphics submit. Shared-ресурсы, порядок submit и
+ограничения (нет GPU-таймингов compute-сегмента, нет map-колбэков на compute)
+описаны в [THREADING.md](THREADING.md). Выигрыш производительности без замера
+не заявляется.

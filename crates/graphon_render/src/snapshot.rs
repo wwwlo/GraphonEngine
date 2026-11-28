@@ -1210,6 +1210,9 @@ pub struct SgFrameGraph {
     pub params_page: [f32; crate::shader_graph::SG_PARAMS_PAGE_FLOATS],
     /// Значения статических параметров (SG11b): ключ варианта пайплайна.
     pub statics: std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+    /// Хэш структуры графа со статиками, функциями и запечёнными слоями;
+    /// для raw WGSL — хэш исходника. Считается один раз на cache miss в мире.
+    pub identity_hash: u64,
     /// Рукописный шейдер (SG16): Some — вариант компилируется из текста
     /// файла целиком (`graph.kind` выбирает семейство пайплайнов; параметров
     /// и статов у raw нет — страница нулей).

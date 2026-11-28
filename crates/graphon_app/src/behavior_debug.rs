@@ -23,6 +23,13 @@ pub struct BgDebugState {
 }
 
 impl BgDebugState {
+    /// Есть ли работа для ядерного отладчика на этом графе.
+    pub fn has_breakpoints(&self, uid: u64) -> bool {
+        self.breakpoints
+            .get(&uid)
+            .is_some_and(|list| !list.is_empty())
+    }
+
     /// Точки остановки графа (пусто — нет/нет ключа).
     pub fn breakpoints_of(&self, uid: u64) -> Vec<BgBreakpoint> {
         self.breakpoints.get(&uid).cloned().unwrap_or_default()
@@ -119,5 +126,21 @@ impl BgDebugState {
     /// подавлена ядром на следующий обычный тик (BgRuntime::skip_node).
     pub fn resume_step_over(&mut self) {
         self.halt = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BgDebugState;
+
+    #[test]
+    fn debugger_gate_follows_breakpoints_not_watches() {
+        let mut state = BgDebugState::default();
+        state.add_watch(7, "hp");
+        assert!(!state.has_breakpoints(7));
+        assert!(state.toggle_breakpoint(7, 3));
+        assert!(state.has_breakpoints(7));
+        assert!(!state.toggle_breakpoint(7, 3));
+        assert!(!state.has_breakpoints(7));
     }
 }

@@ -180,12 +180,12 @@ pub(crate) struct SurfacePlanarPipes {
     pub(crate) lit_skinned: RenderPipeline,
 }
 
-/// Поздний custom-indirect проход (стадия custom_indirect): те же модули
-/// fs_gbuffer, что у deferred-варианта, но с настоящими экранными GI/SSR
-/// (группа 3). Таргет — gi_applied (replace, только location 0 writable),
-/// глубина read-only LessEqual. Собирается жадно вместе с вариантом, но
-/// только для графов с экранными нодами (редкие); None — поздний проход
-/// такой граф не рисует (остаётся ранний direct-only цвет).
+/// Поздний custom-indirect проход (стадия custom_indirect): отдельный
+/// fs_gbuffer_late того же модуля с настоящими экранными GI/SSR (группа 3).
+/// Единственный таргет — gi_applied (replace), глубина read-only LessEqual.
+/// Собирается жадно вместе с вариантом, но только для графов с экранными
+/// нодами (редкие); None — поздний проход такой граф не рисует (остаётся
+/// ранний direct-only цвет).
 pub(crate) struct SurfaceLatePipes {
     pub(crate) pipe: RenderPipeline,
     pub(crate) pipe_skinned: RenderPipeline,
@@ -384,6 +384,13 @@ pub struct FrameResources {
     /// игры). Меняется через `ensure_gbuffer_normals_mode` — ребилд таргетов,
     /// gbuffer-семейства пайплайнов и SG-кешей (образец ensure_shadow_atlas).
     pub(crate) normals_mode: crate::passes::gbuffer::NormalsMode,
+    /// Поколение пересоздания RenderTargets по размеру (resize/смена scale).
+    /// Инкрементируется в `ensure_size`; рендерер сравнивает его и сбрасывает
+    /// историю кадра, даже если таргеты пересоздал `overlay_view` до encode.
+    pub(crate) rt_size_generation: u64,
+    /// Поколение пересоздания shared-таргетов (resize и смена normal-режима).
+    /// Native async compute инициализирует shared-набор заново при смене.
+    pub(crate) rt_shared_generation: u64,
     pub(crate) bgl_sky: BindGroupLayout,
     /// Бейк спекулярного IBL (env_spec_bake.wgsl): источник неба + мипы
     /// кубмапы storage + BRDF LUT storage. Хранится в FrameResources, т.к.

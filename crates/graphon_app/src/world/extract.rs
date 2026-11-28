@@ -280,15 +280,35 @@ impl World {
         // Палитра скиннинга кадра (этап 13d): блок joint-матриц на каждый
         // скин-инстанс, base — в skin_base инстанса. Аниматор отсутствует
         // (GRAPHON_ANIM=0) — бинд-поза из rest-позы скелета.
-        let mut skin_palette: Vec<Mat4> = Vec::new();
+        let palette_capacity = self
+            .instances
+            .iter()
+            .filter_map(|o| self.meshes.skin_of(o.instance.mesh))
+            .map(|skin| {
+                skin.skeleton
+                    .num_joints()
+                    .min(skin.skeleton.inverse_binds.len())
+            })
+            .sum();
+        let mut skin_palette: Vec<Mat4> = Vec::with_capacity(palette_capacity);
         let mut skin_bases = vec![0u32; self.instances.len()];
+        let mut animator_by_instance = vec![usize::MAX; self.instances.len()];
+        for (ai, animator) in self.animators.iter().enumerate() {
+            if let Some(slot) = animator_by_instance.get_mut(animator.instance) {
+                if *slot == usize::MAX {
+                    *slot = ai; // первый аниматор инстанса выигрывает, как у find
+                }
+            }
+        }
+        let mut rest_pose = Vec::new();
         for (i, o) in self.instances.iter().enumerate() {
             let Some(skin) = self.meshes.skin_of(o.instance.mesh) else {
                 continue;
             };
-            let block: Vec<Mat4>;
-            match self.animators.iter().find(|a| a.instance == i) {
-                Some(a) => {
+            skin_bases[i] = skin_palette.len() as u32;
+            match animator_by_instance[i] {
+                ai if ai != usize::MAX => {
+                    let a = &self.animators[ai];
                     // Скелет оценки: привязанный .gskel/.gesk при совпадении
                     // раскладки, иначе скелон скина (pick_skeleton). Поза,
                     // NLA-контекст и палитра обязаны жить в одном скелете.
@@ -332,16 +352,16 @@ impl World {
                         let w = self.ragdolls.get(&i).map(|rd| rd.blend).unwrap_or(1.0);
                         crate::world::ragdoll::blend_pose(&mut merged, rp, w);
                     }
-                    block = skel.skin_matrices(&merged);
+                    skel.skin_matrices_append(&merged, &mut skin_palette);
                 }
-                None => {
-                    let mut rest = skin.skeleton.rest_local.clone();
-                    rest.resize(skin.skeleton.num_joints(), Default::default());
-                    block = skin.skeleton.skin_matrices(&rest);
+                _ => {
+                    rest_pose.clear();
+                    rest_pose.extend_from_slice(&skin.skeleton.rest_local);
+                    rest_pose.resize(skin.skeleton.num_joints(), Default::default());
+                    skin.skeleton
+                        .skin_matrices_append(&rest_pose, &mut skin_palette);
                 }
             }
-            skin_bases[i] = skin_palette.len() as u32;
-            skin_palette.extend(block);
         }
 
         // Графы кадра (SG2/SG8): уникальные uid — запечённый клон + страница

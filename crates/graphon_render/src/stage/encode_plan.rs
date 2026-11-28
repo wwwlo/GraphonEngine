@@ -17,6 +17,429 @@ use super::*;
 /// и так связаны общим CPU-состоянием кадра.
 pub const MAX_ENCODE_THREADS: usize = 8;
 
+/// Очередь сегмента split-исполнения. v1 не создаёт отдельную compute-очередь:
+/// сегмент всё равно кодируется отдельным `CommandEncoder` и уходит в ту же
+/// graphics-очередь вызывающего (см. [`Renderer::render_batched_split`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentKind {
+    Graphics,
+    Compute,
+}
+
+/// Один сегмент split-кадра: абсолютный диапазон канонического списка стадий
+/// и предполагаемая очередь. Диапазоны аддитивны — `default_stages` не
+/// переупорядочивается.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameSegment {
+    pub kind: SegmentKind,
+    pub range: std::ops::Range<usize>,
+    pub label: &'static str,
+}
+
+/// Расписание split-энкода: D0 (graphics prefix) → debug → C0 (compute AO) →
+/// D1 (independent graphics) → D2 (tail). Отдельный debug-сегмент нужен,
+/// чтобы один submit в каноническом порядке мог проверить все сегменты:
+/// prefix, debug, compute, mid, tail.
+///
+/// Расписание не меняет живой путь: `render`/`render_batched` по-прежнему
+/// берут диапазоны из [`EncodePlan::new`]. Split-путь — только additive API
+/// [`Renderer::render_batched_split`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameSchedule {
+    pub segments: Vec<FrameSegment>,
+}
+
+impl FrameSchedule {
+    /// Расписание для канонического списка [`super::default_stages`] по его
+    /// именам. `None` — список не совпадает с ожидаемым (кастомные стадии,
+    /// отсутствующая/переставленная опорная стадия): вызывающий обязан
+    /// откатиться на legacy `render_batched`.
+    pub fn canonical(stage_names: &[&'static str]) -> Option<Self> {
+        fn at(names: &[&'static str], name: &str) -> Option<usize> {
+            names.iter().position(|n| *n == name)
+        }
+        let prefix_first = at(stage_names, "gpu_cull")?;
+        let prefix_last = at(stage_names, "depth_pyramid")?;
+        let debug_first = at(stage_names, "debug_wireframe")?;
+        let debug_last = at(stage_names, "debug_overdraw")?;
+        let compute_ao = at(stage_names, "ssao")?;
+        let mid_first = at(stage_names, "sao")?;
+        let mid_last = at(stage_names, "probe_prefilter")?;
+        let tail_first = at(stage_names, "deferred_light")?;
+        let tail_last = at(stage_names, "blit_to_swapchain")?;
+        // Опорные стадии обязаны идти в каноническом порядке; хвост —
+        // последняя стадия списка. Остальное проверит `is_contiguous`.
+        if prefix_first != 0
+            || tail_last + 1 != stage_names.len()
+            || prefix_first > prefix_last
+            || prefix_last >= debug_first
+            || debug_first > debug_last
+            || debug_last >= compute_ao
+            || compute_ao >= mid_first
+            || mid_first > mid_last
+            || mid_last >= tail_first
+        {
+            return None;
+        }
+        let schedule = FrameSchedule {
+            segments: vec![
+                FrameSegment {
+                    kind: SegmentKind::Graphics,
+                    range: prefix_first..prefix_last + 1,
+                    label: "graphics_prefix",
+                },
+                FrameSegment {
+                    kind: SegmentKind::Graphics,
+                    range: debug_first..debug_last + 1,
+                    label: "debug",
+                },
+                FrameSegment {
+                    kind: SegmentKind::Compute,
+                    range: compute_ao..compute_ao + 1,
+                    label: "compute_ssao",
+                },
+                FrameSegment {
+                    kind: SegmentKind::Graphics,
+                    range: mid_first..mid_last + 1,
+                    label: "graphics_mid",
+                },
+                FrameSegment {
+                    kind: SegmentKind::Graphics,
+                    range: tail_first..stage_names.len(),
+                    label: "graphics_tail",
+                },
+            ],
+        };
+        schedule
+            .is_contiguous(stage_names.len())
+            .then_some(schedule)
+    }
+
+    /// Сегменты идут подряд от 0 до `stage_count`, без пустых и разрывов.
+    pub fn is_contiguous(&self, stage_count: usize) -> bool {
+        let mut next = 0usize;
+        for segment in &self.segments {
+            if segment.range.start != next || segment.range.is_empty() {
+                return false;
+            }
+            next = segment.range.end;
+        }
+        next == stage_count
+    }
+
+    /// Диапазоны сегментов в каноническом порядке — вход для
+    /// [`EncodePlan::from_ranges`].
+    pub fn ranges(&self) -> Vec<std::ops::Range<usize>> {
+        self.segments.iter().map(|s| s.range.clone()).collect()
+    }
+
+    /// Число стадий, покрываемых расписанием (для проверок).
+    pub fn stage_count(&self) -> usize {
+        self.segments.last().map_or(0, |s| s.range.end)
+    }
+}
+
+/// Split-расписание для кадра: только канонический Final-вид. Debug-режимы
+/// меняют набор исполняемых стадий гейтами [`EncodePlan::skips`] (ssao/sao/
+/// shadow_taa/…), поэтому split v1 откатывается на проверенный sync
+/// `render_batched`. `None` — fallback.
+pub(crate) fn split_schedule_for(
+    debug_view: DebugView,
+    stage_names: &[&'static str],
+) -> Option<FrameSchedule> {
+    if debug_view != DebugView::Final {
+        return None;
+    }
+    FrameSchedule::canonical(stage_names)
+}
+
+/// Готовые буферы split-кадра. Поле `upload` (StagingBelt-буфер подготовки)
+/// всегда уходит первым; `scene` — graphics-сегменты в каноническом порядке.
+/// При fallback-пути (`segments` пуст, `fallback = true`) `scene` — вывод
+/// legacy `render_batched` как есть.
+///
+/// `compute` — отдельный compute-only CB native async пути. При обычном
+/// one-queue split/legacy он `None`, и `scene` содержит все сегменты (включая
+/// `compute_ssao`, закодированный в graphics-энкодер). Native-кадр кодирует
+/// compute-сегмент в `ComputeCommandEncoder`, поэтому `scene` содержит только
+/// graphics-сегменты, а `compute` — ssao; отправлять такой кадр обязан
+/// [`FrameCommands::submit`], а не `into_command_buffers`.
+pub struct FrameCommands {
+    pub upload: Option<CommandBuffer>,
+    pub scene: Vec<CommandBuffer>,
+    pub compute: Option<wgpu::ComputeCommandBuffer>,
+    pub segments: Vec<FrameSegment>,
+    pub fallback: bool,
+}
+
+impl FrameCommands {
+    /// Legacy/fallback-результат: диапазоны и порядок уже каноничны, но
+    /// сегментной метаинформации нет.
+    pub fn legacy(commands: Vec<CommandBuffer>) -> Self {
+        FrameCommands {
+            upload: None,
+            scene: commands,
+            compute: None,
+            segments: Vec::new(),
+            fallback: true,
+        }
+    }
+
+    /// Все graphics-буферы в точном порядке submit: upload → сегменты канона.
+    /// Только для кадров без отдельного compute CB; native-кадр обязан идти
+    /// через [`Self::submit`], иначе ssao потеряется.
+    pub fn into_command_buffers(mut self) -> Vec<CommandBuffer> {
+        debug_assert!(
+            self.compute.is_none(),
+            "compute CB нельзя терять: используйте FrameCommands::submit"
+        );
+        let mut out = Vec::with_capacity(self.scene.len() + usize::from(self.upload.is_some()));
+        if let Some(upload) = self.upload.take() {
+            out.push(upload);
+        }
+        out.extend(self.scene);
+        out
+    }
+
+    /// Число graphics-буферов при submit (upload + scene); compute CB считается
+    /// отдельно (`compute.is_some()`).
+    pub fn len(&self) -> usize {
+        self.scene.len() + usize::from(self.upload.is_some())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0 && self.compute.is_none()
+    }
+
+    /// Вывод содержит split-сегменты (не fallback/legacy).
+    pub fn is_split(&self) -> bool {
+        !self.segments.is_empty()
+    }
+
+    /// Кадр несёт отдельный compute CB (native async путь).
+    pub fn has_compute(&self) -> bool {
+        self.compute.is_some()
+    }
+}
+
+/// Метаданные отправки кадра. `graphics_first` — D0 (upload+prefix); `compute`
+/// — C0 после wait_for(F1); `graphics_mid` — D1 (debug+mid, без ожидания C0);
+/// `graphics_tail` — D2 (с неявным join по shared ssao).
+#[derive(Debug, Clone, Default)]
+pub struct FrameSubmissions {
+    pub graphics_first: Option<wgpu::SubmissionIndex>,
+    pub compute: Option<wgpu::SubmissionIndex>,
+    pub graphics_mid: Option<wgpu::SubmissionIndex>,
+    pub graphics_tail: Option<wgpu::SubmissionIndex>,
+    /// Сколько submit'ов реально сделано.
+    pub submits: usize,
+    /// true — был native-путь с выделенной compute-очередью.
+    pub native: bool,
+}
+
+/// Вид ошибки отправки кадра.
+#[derive(Debug)]
+pub enum FrameSubmitErrorKind {
+    /// Ошибка compute-очереди (shared/инициализация/валидация).
+    Compute(wgpu::ComputeSubmitError),
+    /// Кадр нельзя отправить корректно (compute CB без очереди или
+    /// неканоническое расписание): ничего не отправлено / compute не потерян.
+    Incomplete(String),
+}
+
+/// Ошибка native-submit.
+///
+/// `partial = true` — F1 (D0) уже ушёл, а C0 упал: D1/D2 НЕ отправлены, кадр
+/// неполный и его нельзя презентовать/фотографировать. Вызывающий обязан
+/// логировать честно и пропустить present; следующий кадр пойдёт заново.
+#[derive(Debug)]
+pub struct FrameSubmitError {
+    pub kind: FrameSubmitErrorKind,
+    pub partial: bool,
+    pub submissions: FrameSubmissions,
+}
+
+impl std::fmt::Display for FrameSubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.kind {
+            FrameSubmitErrorKind::Compute(error) => {
+                write!(f, "async compute submit: {error}")
+            }
+            FrameSubmitErrorKind::Incomplete(reason) => {
+                write!(f, "async frame submit: {reason}")
+            }
+        }?;
+        if self.partial {
+            write!(f, " (partial frame: D0 отправлен, D1/D2 нет)")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for FrameSubmitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.kind {
+            FrameSubmitErrorKind::Compute(error) => Some(error),
+            FrameSubmitErrorKind::Incomplete(_) => None,
+        }
+    }
+}
+
+/// Каноническое split-расписание native-кадра: ровно четыре graphics-сегмента
+/// в порядке prefix/debug/mid/tail вокруг единственного `compute_ssao`, и
+/// `scene` содержит ровно столько CB. Ошибка — documented `Incomplete`, без
+/// потери compute CB. Чистая функция: тестируется без GPU.
+fn canonical_native_layout(segments: &[FrameSegment], scene_len: usize) -> Result<(), String> {
+    let canonical = matches!(
+        segments
+            .iter()
+            .map(|s| (s.kind, s.label))
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [
+            (SegmentKind::Graphics, "graphics_prefix"),
+            (SegmentKind::Graphics, "debug"),
+            (SegmentKind::Compute, "compute_ssao"),
+            (SegmentKind::Graphics, "graphics_mid"),
+            (SegmentKind::Graphics, "graphics_tail"),
+        ]
+    );
+    let graphics_count = segments
+        .iter()
+        .filter(|s| s.kind == SegmentKind::Graphics)
+        .count();
+    if canonical && scene_len == graphics_count {
+        Ok(())
+    } else {
+        Err(format!(
+            "неканонический split для native: segments={} scene={scene_len}",
+            segments.len()
+        ))
+    }
+}
+
+impl FrameCommands {
+    /// Централизованная отправка кадра.
+    ///
+    /// - fallback / кадр без compute CB — прежний один `queue.submit`
+    ///   (upload → scene) без изменения порядка.
+    /// - native: D0 (upload+graphics_prefix) → F1; C0 (compute ssao)
+    ///   `wait_for(F1)` → F2; D1 (debug+graphics_mid) без ложного read-read
+    ///   ожидания; D2 (graphics_tail); join по shared `ssao` делает
+    ///   cross-queue tracker graphics-очереди.
+    ///
+    /// `compute` обязан быть тем же адаптером/устройством, что и `queue`.
+    pub fn submit(
+        self,
+        queue: &Queue,
+        compute: Option<&wgpu::ComputeQueue>,
+    ) -> Result<FrameSubmissions, FrameSubmitError> {
+        // Кадр без compute CB (fallback/one-queue split): ровно прежний один
+        // submit. `into_command_buffers` здесь безопасен — CB нет.
+        if self.compute.is_none() {
+            let index = queue.submit(self.into_command_buffers());
+            return Ok(FrameSubmissions {
+                graphics_first: Some(index),
+                submits: 1,
+                native: false,
+                ..Default::default()
+            });
+        }
+        // Compute CB есть — без очереди/канонического расписания отправить
+        // кадр нельзя: возвращаем ошибку, ничего не submit'им и НЕ теряем CB.
+        let Some(compute) = compute else {
+            return Err(FrameSubmitError {
+                kind: FrameSubmitErrorKind::Incomplete("compute CB без compute queue".to_string()),
+                partial: false,
+                submissions: FrameSubmissions::default(),
+            });
+        };
+        if !self.is_split() || self.fallback {
+            return Err(FrameSubmitError {
+                kind: FrameSubmitErrorKind::Incomplete(
+                    "compute CB без канонического split-расписания".to_string(),
+                ),
+                partial: false,
+                submissions: FrameSubmissions::default(),
+            });
+        }
+
+        let compute_cb = self.compute.as_ref().expect("compute CB проверен выше");
+        // Границы segments → группы CB. Каноническое расписание даёт ровно
+        // четыре graphics-сегмента; любой другой набор — documented ошибка,
+        // а не тихий один submit с потерянным compute CB.
+        if let Err(reason) = canonical_native_layout(&self.segments, self.scene.len()) {
+            return Err(FrameSubmitError {
+                kind: FrameSubmitErrorKind::Incomplete(reason),
+                partial: false,
+                submissions: FrameSubmissions::default(),
+            });
+        }
+
+        let mut scene = self.scene.into_iter();
+        let mut first = Vec::with_capacity(2);
+        if let Some(upload) = self.upload {
+            first.push(upload);
+        }
+        let mut debug_mid = Vec::with_capacity(2);
+        let mut tail = Vec::with_capacity(1);
+        for segment in &self.segments {
+            if segment.kind == SegmentKind::Compute {
+                continue;
+            }
+            let cb = scene.next().expect("graphics CB на graphics-сегмент");
+            match segment.label {
+                "graphics_prefix" => first.push(cb),
+                "debug" | "graphics_mid" => debug_mid.push(cb),
+                "graphics_tail" => tail.push(cb),
+                _ => unreachable!("канонический split проверен выше"),
+            }
+        }
+        debug_assert!(scene.next().is_none());
+
+        // D0: upload + graphics_prefix. Все queue.write_buffer кадра уже в
+        // pending writes этой graphics-очереди и уезжают вместе с D0 (до C0).
+        let f1 = queue.submit(first);
+        // C0: compute ssao. Явный префикс — F1; shared-ресурсы дополнительно
+        // дают автоматические cross-queue waits в core.
+        let compute_index = compute.submit(wgpu::ComputeSubmit {
+            command_buffers: &[compute_cb],
+            wait_for: std::slice::from_ref(&f1),
+        });
+        let f2 = match compute_index {
+            Ok(f2) => f2,
+            Err(error) => {
+                // D1/D2 НЕ отправляем: кадр частичный (только D0), present и
+                // фото недопустимы. Следующий кадр соберётся заново.
+                return Err(FrameSubmitError {
+                    kind: FrameSubmitErrorKind::Compute(error),
+                    partial: true,
+                    submissions: FrameSubmissions {
+                        graphics_first: Some(f1),
+                        compute: None,
+                        graphics_mid: None,
+                        graphics_tail: None,
+                        submits: 1,
+                        native: true,
+                    },
+                });
+            }
+        };
+        // C0 принят — завершаем graphics-часть: D1 не ждёт C0 (read-read
+        // легален после D0), D2 получает join по shared ssao автоматически.
+        let d1 = queue.submit(debug_mid);
+        let d2 = queue.submit(tail);
+        Ok(FrameSubmissions {
+            graphics_first: Some(f1),
+            compute: Some(f2),
+            graphics_mid: Some(d1),
+            graphics_tail: Some(d2),
+            submits: 4,
+            native: true,
+        })
+    }
+}
+
 /// Сколько диапазонов просит окружение (`GRAPHON_ENCODE_THREADS`, 1..=8).
 /// Мусор/0 — legacy (один CB). Читается раз на кадр.
 pub fn encode_threads_from_env() -> usize {
@@ -73,6 +496,18 @@ impl EncodePlan {
         parallel: bool,
     ) -> Self {
         let ranges = partition_stages(stage_names.len(), threads.clamp(1, MAX_ENCODE_THREADS));
+        Self::from_ranges(stage_names, debug_view, ranges, parallel)
+    }
+
+    /// План по готовым диапазонам (split-сегменты). CPU-гейты те же, что и
+    /// у [`Self::new`]; `parallel` для split v1 передаётся `false` — один
+    /// encoder на сегмент кодируется последовательно.
+    pub(crate) fn from_ranges(
+        stage_names: &[&'static str],
+        debug_view: DebugView,
+        ranges: Vec<std::ops::Range<usize>>,
+        parallel: bool,
+    ) -> Self {
         let mut skips = Vec::with_capacity(stage_names.len());
         // `GRAPHON_SG_SKIP` читаем один раз за кадр, не на стадию.
         let sg_skip = std::env::var("GRAPHON_SG_SKIP").ok();
@@ -190,6 +625,176 @@ mod tests {
     fn names(n: usize) -> Vec<&'static str> {
         let all: Vec<&'static str> = default_stages().iter().map(|s| s.name).collect();
         all.into_iter().take(n).collect()
+    }
+
+    fn canonical_names() -> Vec<&'static str> {
+        default_stages().iter().map(|s| s.name).collect()
+    }
+
+    /// Split-расписание покрывает каждую каноническую стадию ровно один раз
+    /// и идёт без разрывов/пересечений.
+    #[test]
+    fn split_schedule_covers_every_stage_once() {
+        let all = canonical_names();
+        let schedule = FrameSchedule::canonical(&all).expect("канонический список");
+        let mut indices: Vec<usize> = schedule.ranges().into_iter().flatten().collect();
+        indices.sort_unstable();
+        assert_eq!(indices, (0..all.len()).collect::<Vec<_>>());
+        assert_eq!(schedule.stage_count(), all.len());
+        assert!(schedule.is_contiguous(all.len()));
+        assert!(schedule.segments.iter().all(|s| !s.range.is_empty()));
+    }
+
+    /// Границы сегментов: prefix gpu_cull..depth_pyramid, отдельный debug,
+    /// compute только ssao, независимый mid и хвост до blit_to_swapchain.
+    #[test]
+    fn split_schedule_segment_boundaries_and_kinds() {
+        let all = canonical_names();
+        let at = |name: &str| {
+            all.iter()
+                .position(|n| *n == name)
+                .unwrap_or_else(|| panic!("нет стадии {name}"))
+        };
+        let schedule = FrameSchedule::canonical(&all).expect("канонический список");
+        let got: Vec<(SegmentKind, &'static str, std::ops::Range<usize>)> = schedule
+            .segments
+            .iter()
+            .map(|s| (s.kind, s.label, s.range.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    SegmentKind::Graphics,
+                    "graphics_prefix",
+                    0..at("depth_pyramid") + 1
+                ),
+                (
+                    SegmentKind::Graphics,
+                    "debug",
+                    at("debug_wireframe")..at("debug_overdraw") + 1
+                ),
+                (
+                    SegmentKind::Compute,
+                    "compute_ssao",
+                    at("ssao")..at("ssao") + 1
+                ),
+                (
+                    SegmentKind::Graphics,
+                    "graphics_mid",
+                    at("sao")..at("probe_prefilter") + 1
+                ),
+                (
+                    SegmentKind::Graphics,
+                    "graphics_tail",
+                    at("deferred_light")..all.len()
+                ),
+            ]
+        );
+        // Compute-сегмент — ровно ssao, без соседних стадий.
+        let compute = schedule
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentKind::Compute)
+            .expect("compute-сегмент");
+        assert_eq!(compute.range, at("ssao")..at("ssao") + 1);
+    }
+
+    /// Кастомный/неполный список стадий не получает split-расписание —
+    /// вызывающий откатывается на legacy render_batched.
+    #[test]
+    fn split_schedule_rejects_non_canonical_lists() {
+        assert!(FrameSchedule::canonical(&[]).is_none());
+        let all = canonical_names();
+        assert!(FrameSchedule::canonical(&all[..all.len() - 1]).is_none());
+        let mut reordered = all.clone();
+        let i = reordered.iter().position(|n| *n == "ssao").expect("ssao");
+        reordered.swap(i, i + 1);
+        assert!(FrameSchedule::canonical(&reordered).is_none());
+    }
+
+    /// Отчёты сегментов сливаются по абсолютным индексам стадий: каждая
+    /// стадия получает запись своего сегмента, без сдвига.
+    #[test]
+    fn segmented_reports_merge_by_absolute_stage_index() {
+        let all = canonical_names();
+        let schedule = FrameSchedule::canonical(&all).expect("канонический список");
+        let mut full = crate::render_graph::FrameReport::new(0, 1.0, all.len());
+        for segment in &schedule.segments {
+            let mut part = crate::render_graph::FrameReport::new(0, 1.0, all.len());
+            for i in segment.range.clone() {
+                part.begin_stage(i);
+                part.note_pass(format!("stage-{i}"));
+                part.end_stage(i as f32);
+            }
+            full.merge_range(&part, segment.range.clone());
+        }
+        for i in 0..all.len() {
+            let stage = full.stage(i).expect("стадия отчёта");
+            assert_eq!(stage.sub_passes, vec![format!("stage-{i}")], "стадия {i}");
+            assert!((stage.cpu_ms - i as f32).abs() < f32::EPSILON);
+        }
+        // Средний сегмент не исполнял чужие стадии: отчёт диапазона содержит
+        // записи только своего абсолютного интервала.
+        let mid = schedule
+            .segments
+            .iter()
+            .find(|s| s.label == "graphics_mid")
+            .expect("mid");
+        let mut part = crate::render_graph::FrameReport::new(0, 1.0, all.len());
+        for i in mid.range.clone() {
+            part.begin_stage(i);
+            part.note_pass("mid");
+        }
+        for i in 0..all.len() {
+            let expected = mid.range.contains(&i);
+            let has_mid = part
+                .stage(i)
+                .map(|s| s.sub_passes.iter().any(|p| p == "mid"))
+                .unwrap_or(false);
+            assert_eq!(has_mid, expected, "mid-отчёт не должен трогать стадию {i}");
+            assert!(
+                full.stage(i).is_some_and(|s| !s.sub_passes.is_empty()),
+                "полный отчёт потерял стадию {i}"
+            );
+        }
+    }
+
+    /// Split v1 годится только для Final: debug-режимы гейтят стадии, кадр
+    /// обязан уйти в legacy render_batched.
+    #[test]
+    fn split_schedule_requires_final_debug_view() {
+        let all = canonical_names();
+        assert!(split_schedule_for(DebugView::Final, &all).is_some());
+        for view in [
+            DebugView::Wireframe,
+            DebugView::Ssao,
+            DebugView::OverdrawOpaque,
+            DebugView::LightComplexity,
+        ] {
+            assert!(
+                split_schedule_for(view, &all).is_none(),
+                "{view:?} не должен идти split-путём"
+            );
+        }
+    }
+
+    /// Аддитивность: старый план по-прежнему один диапазон на весь канон, а
+    /// `default_stages` не переставлен split-расписанием.
+    #[test]
+    fn split_schedule_is_additive_to_legacy_plan() {
+        let all = canonical_names();
+        assert_eq!(all.first().copied(), Some("gpu_cull"));
+        assert_eq!(all.last().copied(), Some("blit_to_swapchain"));
+        let plan = EncodePlan::new(&all, DebugView::Final, 1, false);
+        assert_eq!(plan.ranges, vec![0..all.len()]);
+        assert_eq!(plan.len(), 1);
+        assert!(!plan.parallel);
+        let schedule = FrameSchedule::canonical(&all).expect("канонический список");
+        assert_eq!(
+            schedule.ranges().into_iter().flatten().collect::<Vec<_>>(),
+            (0..all.len()).collect::<Vec<_>>()
+        );
     }
 
     /// Legacy-план: один диапазон на все стадии.
@@ -335,5 +940,41 @@ mod tests {
         assert_sync::<crate::gpu_timer::GpuTimerFrame<'static>>();
         assert_sync::<RangeSideEffects>();
         assert_sync::<EncodePlan>();
+    }
+
+    /// Native-submit принимает только каноническую раскладку graphics-CB;
+    /// всё остальное — documented `Incomplete` (без потери compute CB и без
+    /// debug-паники).
+    #[test]
+    fn native_layout_accepts_canonical_and_rejects_others() {
+        let seg = |kind, start, end, label| FrameSegment {
+            kind,
+            range: start..end,
+            label,
+        };
+        let canonical = vec![
+            seg(SegmentKind::Graphics, 0, 14, "graphics_prefix"),
+            seg(SegmentKind::Graphics, 14, 16, "debug"),
+            seg(SegmentKind::Compute, 16, 17, "compute_ssao"),
+            seg(SegmentKind::Graphics, 17, 22, "graphics_mid"),
+            seg(SegmentKind::Graphics, 22, 55, "graphics_tail"),
+        ];
+        assert!(canonical_native_layout(&canonical, 4).is_ok());
+
+        // Не хватает graphics-CB (count mismatch).
+        assert!(canonical_native_layout(&canonical, 3).is_err());
+        // Compute-сегмент потерян/переставлен.
+        let mut wrong_kind = canonical.clone();
+        wrong_kind[2].kind = SegmentKind::Graphics;
+        assert!(canonical_native_layout(&wrong_kind, 5).is_err());
+        let mut reordered = canonical.clone();
+        reordered.swap(0, 1);
+        assert!(canonical_native_layout(&reordered, 4).is_err());
+        // Неизвестная метка.
+        let mut wrong_label = canonical.clone();
+        wrong_label[0].label = "import";
+        assert!(canonical_native_layout(&wrong_label, 4).is_err());
+        // Неполный/пустой кадр.
+        assert!(canonical_native_layout(&[], 0).is_err());
     }
 }

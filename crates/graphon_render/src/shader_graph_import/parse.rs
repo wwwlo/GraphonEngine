@@ -340,6 +340,11 @@ impl BlockParse {
                 i += 1;
                 continue;
             }
+            // Ветвление: var sg{id}_0: T; + if/else.
+            if t.starts_with("var sg") && t.contains("_0: ") {
+                i = self.parse_branch(&lines, i)?;
+                continue;
+            }
             if t.starts_with("var sg") && t.contains("_acc") && t.contains(" = ") {
                 i = self.parse_loop(&lines, i)?;
                 continue;
@@ -418,6 +423,11 @@ impl BlockParse {
             self.line = i + 1;
             if t.is_empty() {
                 i += 1;
+                continue;
+            }
+            // Ветвление: var sg{id}_0: T; + if/else.
+            if t.starts_with("var sg") && t.contains("_0: ") {
+                i = self.parse_branch(&lines, i)?;
                 continue;
             }
             if t.starts_with("var sg") && t.contains("_acc") && t.contains(" = ") {
@@ -852,6 +862,11 @@ impl BlockParse {
                 i += 1;
                 continue;
             }
+            // Ветвление: var sg{id}_0: T; + if/else.
+            if t.starts_with("var sg") && t.contains("_0: ") {
+                i = self.parse_branch(&lines, i)?;
+                continue;
+            }
             if t.starts_with("var sg") && t.contains("_acc") && t.contains(" = ") {
                 i = self.parse_loop(&lines, i)?;
                 continue;
@@ -1008,6 +1023,157 @@ impl BlockParse {
         Ok(g)
     }
 
+    /// Ветвление (if/else), эмитированное кодогеном:
+    /// `var sg{id}_0: T;` + `if (cond) { …; sg{id}_0 = then; } else
+    /// { …; sg{id}_0 = else; }`. Возвращает индекс строки после `}`.
+    pub(crate) fn parse_branch(
+        &mut self,
+        lines: &[&str],
+        start: usize,
+    ) -> Result<usize, SgImportError> {
+        let t = lines[start].trim_start();
+        let Some(rest) = t.strip_prefix("var sg") else {
+            return self.err(t.to_string());
+        };
+        let Some((id_str, tail)) = rest.split_once("_0: ") else {
+            return self.err(t.to_string());
+        };
+        let id: u64 = id_str.parse().map_err(|_| SgImportError::Inconsistent {
+            reason: format!("var «{t}»"),
+        })?;
+        let Some(ty_name) = tail.strip_suffix(';') else {
+            return self.err(t.to_string());
+        };
+        // Условие.
+        let if_line = lines.get(start + 1).ok_or(SgImportError::Inconsistent {
+            reason: "обрыв ветвления: нет if".into(),
+        })?;
+        let if_line = if_line.trim_start();
+        self.line = start + 2;
+        let Some(cond_src) = if_line
+            .strip_prefix("if (")
+            .and_then(|s| s.strip_suffix(") {"))
+        else {
+            return self.err(if_line.to_string());
+        };
+        let cond_rhs = parse_rhs(cond_src).map_err(|e| SgImportError::UnsupportedConstruct {
+            line: self.line,
+            text: format!("{cond_src} — {e}"),
+        })?;
+        // then-ветка.
+        let (then_rhs, after_then) = self.parse_branch_arm(lines, start + 2, id)?;
+        let Some(else_line) = lines.get(after_then) else {
+            return Err(SgImportError::Inconsistent {
+                reason: "обрыв ветвления: нет else".into(),
+            });
+        };
+        if else_line.trim() != "} else {" {
+            self.line = after_then + 1;
+            return self.err(else_line.to_string());
+        }
+        // else-ветка.
+        let (else_rhs, after_else) = self.parse_branch_arm(lines, after_then + 1, id)?;
+        let Some(close) = lines.get(after_else) else {
+            return Err(SgImportError::Inconsistent {
+                reason: "обрыв ветвления: нет закрывающей }".into(),
+            });
+        };
+        if close.trim() != "}" {
+            self.line = after_else + 1;
+            return self.err(close.to_string());
+        }
+        // Ширина выхода — доминанта then/else; сверяем с объявленным типом.
+        // Коэрсию vecNf(x, 0.0…) кодогена снимаем: ширина берётся у
+        // источника, регенерация соберёт ту же обёртку.
+        let then_rhs = unwrap_vec_coerce(then_rhs);
+        let else_rhs = unwrap_vec_coerce(else_rhs);
+        let (then_bool, then_w) = self.slot_ty(&then_rhs);
+        let (else_bool, else_w) = self.slot_ty(&else_rhs);
+        if then_bool || else_bool {
+            return Err(SgImportError::Inconsistent {
+                reason: "ветвление с булевой веткой не выражается: ветки — float".into(),
+            });
+        }
+        let width = then_w.max(else_w);
+        self.outs.insert((id, 0), (false, width));
+        let declared = ty_name
+            .strip_prefix("vec")
+            .and_then(|s| s.chars().next())
+            .and_then(|c| c.to_digit(10))
+            .map(|d| d as u8);
+        let want = match declared {
+            Some(d) => d,
+            None if ty_name == "f32" => 1,
+            _ => width,
+        };
+        if want != width {
+            return Err(SgImportError::Inconsistent {
+                reason: format!(
+                    "ветвление {id}: объявлен {ty_name}, доминанта веток — ширина {width}"
+                ),
+            });
+        }
+        let cond = self.bind_slot(&cond_rhs, "false", true)?;
+        let then_port = self.bind_slot(&then_rhs, "0.0", false)?;
+        let else_port = self.bind_slot(&else_rhs, "0.0", false)?;
+        self.nodes
+            .push((id, SgNodeKind::Branch, vec![cond, then_port, else_port]));
+        Ok(after_else + 1)
+    }
+
+    /// Строки одной ветки: let'ы нод, вложенные циклы и ветвления, финальное
+    /// присваивание `sg{id}_0 = …;`.
+    fn parse_branch_arm(
+        &mut self,
+        lines: &[&str],
+        mut i: usize,
+        id: u64,
+    ) -> Result<(Rhs, usize), SgImportError> {
+        loop {
+            let Some(l) = lines.get(i) else {
+                return Err(SgImportError::Inconsistent {
+                    reason: "обрыв ветки".into(),
+                });
+            };
+            let t = l.trim_start();
+            self.line = i + 1;
+            if t.is_empty() || t.starts_with("//") {
+                i += 1;
+                continue;
+            }
+            if t.starts_with("var sg") && t.contains("_acc") && t.contains(" = ") {
+                i = self.parse_loop(lines, i)?;
+                continue;
+            }
+            if t.starts_with("var sg") && t.contains("_0: ") {
+                i = self.parse_branch(lines, i)?;
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("let ") {
+                let Some((lhs, rhs_src)) = rest.split_once(" = ") else {
+                    return self.err(t.to_string());
+                };
+                let Some(rhs_src) = rhs_src.strip_suffix(';') else {
+                    return self.err(t.to_string());
+                };
+                self.parse_let(lhs, rhs_src)?;
+                i += 1;
+                continue;
+            }
+            if let Some(rhs_src) = t
+                .strip_prefix(&format!("sg{id}_0 = "))
+                .and_then(|s| s.strip_suffix(';'))
+            {
+                let rhs = parse_rhs(rhs_src).map_err(|e| SgImportError::UnsupportedConstruct {
+                    line: self.line,
+                    text: format!("{rhs_src} — {e}"),
+                })?;
+                return Ok((rhs, i + 1));
+            }
+            return self.err(t.to_string());
+        }
+    }
+
     /// Блок цикла (SG12; каналы/prev/cont — SG25). Возвращает индекс строки
     /// ПОСЛЕ закрывающих let'ов.
     pub(crate) fn parse_loop(
@@ -1151,6 +1317,12 @@ impl BlockParse {
                     );
                 breakable = true;
                 i += 1;
+                continue;
+            }
+            // Ветвление в теле цикла: var sg{id}_0: T; + if/else —
+            // рекурсия съедает блок целиком (как parse_block).
+            if t.starts_with("var sg") && t.contains("_0: ") {
+                i = self.parse_branch(lines, i)?;
                 continue;
             }
             // Вложенный Loop (SG12-v2): строка var sg{inner}_acc… = INIT; —
@@ -1506,6 +1678,22 @@ impl BlockParse {
 }
 
 /// sg{id}_{порт} → (id, порт).
+/// Снять коэрсию `vecNf(x[, 0.0…])` (сужение/расширение ширины кодогена):
+/// ветвление хранит исходное значение, обёртку восстановит эмиссия.
+fn unwrap_vec_coerce(r: Rhs) -> Rhs {
+    if let Rhs::Ctor(name, args) = &r {
+        if name.starts_with("vec") && args.len() > 1 {
+            let zeros = args[1..]
+                .iter()
+                .all(|a| matches!(a, Rhs::Lit(v) if v.as_str() == "0.0"));
+            if zeros && matches!(&args[0], Rhs::Ref(..) | Rhs::Call(..)) {
+                return args[0].clone();
+            }
+        }
+    }
+    r
+}
+
 pub(crate) fn parse_sg_ref(s: &str) -> Option<(u64, u32)> {
     let idx = s.strip_prefix("sg")?;
     let (a, b) = idx.split_once('_')?;

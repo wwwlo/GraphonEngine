@@ -1022,6 +1022,8 @@ impl FrameResources {
             bgl_light,
             bgl_forward_light,
             normals_mode,
+            rt_size_generation: 0,
+            rt_shared_generation: 0,
             bgl_sky,
             bgl_env_spec,
             bgl_composite,
@@ -2325,9 +2327,20 @@ impl FrameResources {
             ..
         } = layouts.clone();
         // --- Uniform-буферы и группы --------------------------------------
-        let frame_buffer = uniform_buffer(device, "frame uniform", FRAME_UNIFORM_SIZE);
-        let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
-        let post_params_buffer = uniform_buffer(device, "post params", POST_PARAMS_SIZE);
+        // Native async compute: буферы, которые читает compute-стек (frame/
+        // lights/post_params/graph_params), создаются CONCURRENT-shared.
+        // На обычном устройстве shared=false — прежние EXCLUSIVE-буферы.
+        let async_shared = graphon_gfx::device_has_async_compute(device);
+        let frame_buffer =
+            uniform_buffer_with_sharing(device, "frame uniform", FRAME_UNIFORM_SIZE, async_shared);
+        let lights_buffer = uniform_buffer_with_sharing(
+            device,
+            "lights uniform",
+            LIGHTS_UNIFORM_SIZE,
+            async_shared,
+        );
+        let post_params_buffer =
+            uniform_buffer_with_sharing(device, "post params", POST_PARAMS_SIZE, async_shared);
         let fog_volumes_buffer = uniform_buffer(device, "fog volumes", FOG_VOLUMES_UNIFORM_SIZE);
         let fog_params_buffer = uniform_buffer(device, "fog params", FOG_PARAMS_UNIFORM_SIZE);
         // Состояние автоэкспозиции (adapted живёт между кадрами; ресайз не
@@ -2406,12 +2419,16 @@ impl FrameResources {
             mapped_at_creation: false,
         });
         // Параметры графов (SG8): страницы uniform, размер статичен.
-        let graph_params_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("sg graph params"),
-            size: (SG_PARAMS_PAGES * crate::shader_graph::SG_PARAMS_PAGE_FLOATS * 4) as u64,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let graph_params_buffer = graphon_gfx::create_buffer_with_sharing(
+            device,
+            &BufferDescriptor {
+                label: Some("sg graph params"),
+                size: (SG_PARAMS_PAGES * crate::shader_graph::SG_PARAMS_PAGE_FLOATS * 4) as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+            async_shared,
+        );
         // Cull-буфер: счётчики + indirect-аргументы + списки видимых.
         // INDIRECT — draw_indexed_indirect читает аргументы отсюда же.
         // Раскладка зависит от числа мешей — растёт через ensure_cull_capacity.

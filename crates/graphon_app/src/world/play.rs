@@ -453,20 +453,22 @@ impl World {
         // Частицы (этап 17): матрицы эмиттеров (attach-хозяин × локальный
         // offset), базис камеры кадра — и шаг симуляции в кадр снапшота.
         // Флаг выключает и симуляцию, и рендер (кадр пуст).
-        self.particle_frame = if self.particles_enabled {
+        if self.particles_enabled {
             let matrices = self.particle_matrices();
             let view = self.view_basis();
-            self.particle_sim.update(
+            self.particle_sim.update_into(
                 &self.particles,
                 &matrices,
                 view,
                 &self.textures,
                 &self.curves,
                 dt,
-            )
+                &mut self.particle_frame,
+            );
         } else {
-            Default::default()
-        };
+            self.particle_frame.records.clear();
+            self.particle_frame.draws.clear();
+        }
         // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
         self.play_bg_before_physics(dt);
         // Ragdoll: снимок аним-поз костей кадра для переноса импульса при
@@ -1892,16 +1894,13 @@ impl World {
             // borrow: entry вынимается — tick требует &mut World целиком.
             let mut entry = self.play_bg.remove(idx);
             matched = true;
-            // Определения отладчика на тик: точки остановки/watch графа
-            // (по uid плана; None — план без uid, тесты/внутренняя компиляция).
+            // Точки остановки графа по uid плана; watch-окно читает живой
+            // runtime отдельно и не клонируется в тик.
             let dbg_state = &self.behavior_debug;
-            let debug = if entry.plan.plan_uid != 0 {
-                let uid = entry.plan.plan_uid;
-                let bps = dbg_state.breakpoints_of(uid);
-                let watches = dbg_state.watches_of(uid);
+            let uid = entry.plan.plan_uid;
+            let debug = if uid != 0 && dbg_state.has_breakpoints(uid) {
                 Some(crate::behavior_graph::BgDebugger {
-                    breakpoints: bps,
-                    watches,
+                    breakpoints: dbg_state.breakpoints_of(uid),
                 })
             } else {
                 None

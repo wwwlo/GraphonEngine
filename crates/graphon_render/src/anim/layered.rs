@@ -883,7 +883,8 @@ impl LayeredAnimator {
         out_skin: &mut Vec<Mat4>,
     ) {
         let merged = self.local_pose(clips, spaces, skeleton);
-        *out_skin = skeleton.skin_matrices(&merged);
+        out_skin.clear();
+        skeleton.skin_matrices_append(&merged, out_skin);
     }
 
     /// Локальная поза после слияния слоёв и поз-модификаторов, без палитры:

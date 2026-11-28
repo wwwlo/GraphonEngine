@@ -59,13 +59,36 @@ impl Skeleton {
     }
 
     /// Палитра скиннинга: `skin = model · inverse_bind` (бинд-поза даёт
-    /// единичную палитру — меш без анимации выглядит как авторский).
+    /// единичную палитру: меш без анимации выглядит как авторский).
     pub fn skin_matrices(&self, local: &[LocalTransform]) -> Vec<Mat4> {
-        self.model_pose(local)
-            .iter()
+        let mut out = Vec::with_capacity(local.len().min(self.num_joints()));
+        self.skin_matrices_append(local, &mut out);
+        out
+    }
+
+    /// Дописывает палитру без промежуточного `model_pose` Vec. До умножения
+    /// на inverse binds в свежем хвосте лежат model-матрицы, поэтому родители
+    /// остаются доступны детям в исходном топологическом порядке.
+    pub fn skin_matrices_append(&self, local: &[LocalTransform], out: &mut Vec<Mat4>) {
+        let start = out.len();
+        let models = local.len().min(self.num_joints());
+        out.reserve(models);
+        for (i, l) in local.iter().enumerate().take(models) {
+            let local_mat = Mat4::from_scale_rotation_translation(l.s, l.r, l.t);
+            let model = match self.parents[i] {
+                p if p >= 0 => out[start + p as usize] * local_mat,
+                _ => local_mat,
+            };
+            out.push(model);
+        }
+        let skins = models.min(self.inverse_binds.len());
+        for (m, ib) in out[start..start + skins]
+            .iter_mut()
             .zip(&self.inverse_binds)
-            .map(|(m, ib)| m * ib)
-            .collect()
+        {
+            *m = *m * ib;
+        }
+        out.truncate(start + skins);
     }
 
     /// Индекс джойнта по имени ноды glTF.

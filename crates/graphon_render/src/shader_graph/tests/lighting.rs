@@ -446,6 +446,10 @@ fn screen_indirect_nodes_early_and_late() {
     assert!(late.contains("@group(3) @binding(2) var sg_screen_depth"));
     assert!(!late.contains("Экранные GI/SSR: ранняя фаза"));
     assert!(!late.contains("let sg_shading_model = 1.0;"));
+    assert!(late.contains(
+        "fn fs_gbuffer_late(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> @location(0) vec4f"
+    ));
+    assert!(late.contains("return vec4f(surface.emissive, 1.0);"));
 
     let forward = fragment_source_with_group(
         MESH_FORWARD_WGSL,

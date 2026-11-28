@@ -279,6 +279,20 @@ impl GpuTimer {
         self.used.store(0, Ordering::Relaxed);
     }
 
+    /// Отмена кадра, чей resolve/CB так и не был отправлен (partial/aborted
+    /// native submit). Возвращает зарезервированный staging-слот и сбрасывает
+    /// курсор пар: следующая карта не должна читать незаписанный буфер и
+    /// присваивать stale GPU-мс.
+    pub fn abort_frame(&mut self) {
+        if self.map_armed.take().is_some() {
+            // finish_frame уже переключил slot — возвращаем его.
+            self.slot = 1 - self.slot;
+            self.map_used = 0;
+            self.map_keys = None;
+        }
+        self.used.store(0, Ordering::Relaxed);
+    }
+
     /// После submit'а кадра (рендер-поток): resolve копии уже в очереди —
     /// стартуем map_async; в опросе устройства догоняем колбэк.
     pub fn begin_map(&mut self) {

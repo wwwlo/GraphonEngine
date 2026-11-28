@@ -14,8 +14,7 @@ use wgpu::{
 /// Статик, а не поле Gfx: устройство живёт в рендер-потоке, а читает флаг UI.
 /// Три состояния: Unknown — Gfx ещё не создавался (смоуки/тесты без Gfx) —
 /// панель оставляет текущие флаги нетронутыми.
-static TIMESTAMP_QUERY_STATE: std::sync::atomic::AtomicU8 =
-    std::sync::atomic::AtomicU8::new(0);
+static TIMESTAMP_QUERY_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Состояние поддержки GPU-таймстампов (см. статик выше).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,7 +89,13 @@ impl OutputDepth {
 /// wgpu; sRGB-варианта у него нет, поэтому гамма кодируется вручную в
 /// шейдерах пост-стека (encode/decode вокруг target_format-таргетов).
 pub fn pick_output_format(depth: OutputDepth, formats: &[TextureFormat]) -> TextureFormat {
-    let srgb8 = || formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(formats[0]);
+    let srgb8 = || {
+        formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .unwrap_or(formats[0])
+    };
     match depth {
         OutputDepth::Srgb8 => srgb8(),
         OutputDepth::Auto | OutputDepth::TenBit => formats
@@ -109,9 +114,12 @@ pub fn pick_output_format(depth: OutputDepth, formats: &[TextureFormat]) -> Text
 /// `graphon_render::passes::gbuffer::init_light_buffer_format`.
 pub fn pick_light_buffer_format(adapter: &wgpu::Adapter) -> TextureFormat {
     let f = adapter.get_texture_format_features(TextureFormat::Rg11b10Ufloat);
-    let ok = f.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+    let ok = f
+        .allowed_usages
+        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
         && f.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
-        && f.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+        && f.flags
+            .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
     if ok {
         TextureFormat::Rg11b10Ufloat
     } else {
@@ -136,6 +144,56 @@ pub struct Gfx {
     /// R11G11B10 или RGBA16F. Рендер-поток передаёт его в
     /// graphon_render при init (до первого Renderer::new).
     pub light_buffer_format: TextureFormat,
+    /// Opt-in выделенная compute-очередь (native async compute). `Some` только
+    /// если `GRAPHON_ASYNC_COMPUTE=1` и адаптер дал отдельную compute-only
+    /// семью с timeline semaphores; иначе `None` и поведение прежнее.
+    pub compute_queue: Option<wgpu::ComputeQueue>,
+    /// `GRAPHON_ASYNC_COMPUTE=1` был запрошен, но адаптер не дал отдельную
+    /// compute-семью — вызывающий один раз предупреждает и работает sync.
+    pub async_compute_unavailable: bool,
+}
+
+/// Включён ли opt-in async compute (`GRAPHON_ASYNC_COMPUTE=1`, default off).
+/// Единственный переключатель: глобального backend-флага нет.
+pub fn async_compute_requested() -> bool {
+    std::env::var("GRAPHON_ASYNC_COMPUTE").as_deref() == Ok("1")
+}
+
+/// true — устройство открыто с выделенной compute-очередью. Ресурсы,
+/// которые читает/пишет и graphics-, и compute-очередь, обязаны создаваться
+/// через `create_*_shared`; на обычном устройстве те же хелперы сохраняют
+/// EXCLUSIVE-поведение (`create_texture`/`create_buffer`).
+pub fn device_has_async_compute(device: &Device) -> bool {
+    device.compute_queue().is_some()
+}
+
+/// `create_texture_shared` при `shared`, иначе обычный `create_texture`.
+/// Один helper для ресурсов, переживающих ресайз: путь EXCLUSIVE не меняется.
+#[must_use]
+pub fn create_texture_with_sharing(
+    device: &Device,
+    desc: &wgpu::TextureDescriptor<'_>,
+    shared: bool,
+) -> Texture {
+    if shared {
+        device.create_texture_shared(desc)
+    } else {
+        device.create_texture(desc)
+    }
+}
+
+/// `create_buffer_shared` при `shared`, иначе обычный `create_buffer`.
+#[must_use]
+pub fn create_buffer_with_sharing(
+    device: &Device,
+    desc: &wgpu::BufferDescriptor<'_>,
+    shared: bool,
+) -> wgpu::Buffer {
+    if shared {
+        device.create_buffer_shared(desc)
+    } else {
+        device.create_buffer(desc)
+    }
 }
 
 /// Варианты вертикальной синхронизации (настройка «Синхронизация» редактора).
@@ -280,13 +338,25 @@ impl Gfx {
         {
             required_features |= wgpu::Features::RG11B10UFLOAT_RENDERABLE;
         }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        // Opt-in native async compute: только явный флаг и реальная
+        // dedicated compute-семья. Без флага — прежний request_device и
+        // побайтно прежнее устройство; глобального backend-переключателя нет.
+        let descriptor = wgpu::DeviceDescriptor {
             label: Some("graphon device"),
             required_features,
             required_limits: desktop_limits(&adapter),
             ..Default::default()
-        }))
+        };
+        let async_requested = async_compute_requested();
+        let async_supported = adapter.async_compute_supported();
+        let (device, queue) = if async_requested && async_supported {
+            pollster::block_on(adapter.request_device_async_compute(&descriptor))
+        } else {
+            pollster::block_on(adapter.request_device(&descriptor))
+        }
         .expect("не удалось создать логическое устройство");
+        let compute_queue = device.compute_queue();
+        let async_compute_unavailable = async_requested && compute_queue.is_none();
 
         let caps = surface.get_capabilities(&adapter);
         let format = pick_output_format(output_depth, &caps.formats);
@@ -314,6 +384,8 @@ impl Gfx {
             present_modes: caps.present_modes,
             formats: caps.formats,
             light_buffer_format: pick_light_buffer_format(&adapter),
+            compute_queue,
+            async_compute_unavailable,
         }
     }
 
@@ -468,10 +540,7 @@ mod tests {
             TextureFormat::Bgra8UnormSrgb
         );
 
-        let with10 = [
-            TextureFormat::Bgra8UnormSrgb,
-            TextureFormat::Rgb10a2Unorm,
-        ];
+        let with10 = [TextureFormat::Bgra8UnormSrgb, TextureFormat::Rgb10a2Unorm];
         assert_eq!(
             pick_output_format(OutputDepth::Auto, &with10),
             TextureFormat::Rgb10a2Unorm

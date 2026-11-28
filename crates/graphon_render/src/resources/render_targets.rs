@@ -234,6 +234,9 @@ pub struct RenderTargets {
     /// Пирамида глубины (этап 34b, debug DepthPyramid): R32Float mip-цепочка
     /// (r16float — не storage-формат), сид из главной глубины + max 2×2.
     pub depth_pyramid: TextureView,
+    /// Текстура пирамиды: нужна native async compute для явного перевода
+    /// общего read-only layout'а (RESOURCE) перед fan-out.
+    pub depth_pyramid_tex: Texture,
     /// Пер-уровневые view пирамиды: reads[i] — чтение уровня i (даунсемпл и
     /// композит), writes[i] — storage-запись уровня i.
     pub depth_pyramid_reads: Vec<TextureView>,
@@ -265,6 +268,11 @@ impl RenderTargets {
         normals_mode: gbuffer_spec::NormalsMode,
     ) -> Self {
         let gbuf_formats = gbuffer_spec::gbuffer_formats(normals_mode);
+        // Native async compute (GRAPHON_ASYNC_COMPUTE=1): только таргеты,
+        // которые читает/пишет выделенная compute-очередь (GTAO и фиксированный
+        // стек SG), создаются CONCURRENT-shared. На обычном устройстве флаг
+        // false — те же вызовы дают прежний EXCLUSIVE create_texture.
+        let async_shared = graphon_gfx::device_has_async_compute(device);
         // LDR-цепочка (intermediate/smaa_output/sharpened/upscaled): sRGB
         // кодируется вручную в шейдерах — таргеты в НЕ-sRGB формате
         // (ldr_format_of), иначе аппаратный sRGB-view задвоил бы энкод.
@@ -337,12 +345,13 @@ impl RenderTargets {
         // GBuffer1 напрямую: нужна ручка текстуры для дампа нормалей.
         // Формат зависит от режима кодирования нормалей (normals_mode):
         // Rgba8Unorm | Rg16Unorm | Rgb10A2Unorm.
-        let (gbuffer1_tex, gbuffer1) = rt_texture(
+        let (gbuffer1_tex, gbuffer1) = rt_texture_with_sharing(
             device,
             "gbuffer1",
             gbuf_formats[1],
             internal,
             TextureUsages::COPY_SRC,
+            async_shared,
         );
         readback_cell.borrow_mut().push((
             "gbuffer1".into(),
@@ -386,12 +395,15 @@ impl RenderTargets {
         // Глубина создаётся напрямую (не через make): нужна ручка текстуры
         // для дампа/CPU-реплея, а make отдаёт только view. Живёт в поле
         // depth_tex, keep_alive не нужен.
-        let (depth_tex, depth) = rt_texture(
+        let (depth_tex, depth) = rt_texture_with_sharing(
             device,
             "depth",
             gbuffer_spec::DEPTH_FORMAT,
             internal,
             TextureUsages::COPY_SRC,
+            // Фиксированный стек compute-графов биндит rt.depth (SG15):
+            // C0 читает его после записи graphics prefix D0.
+            async_shared,
         );
         readback_cell.borrow_mut().push((
             "depth".into(),
@@ -401,12 +413,13 @@ impl RenderTargets {
         ));
         // Глубина со стеклом (glass-depth): копия opaque-глубины (приёмник
         // COPY_DST) — glass_depth-пасс дорисовывает стекло LessEqual.
-        let (depth_merged_tex, depth_merged) = rt_texture(
+        let (depth_merged_tex, depth_merged) = rt_texture_with_sharing(
             device,
             "depth merged",
             gbuffer_spec::DEPTH_FORMAT,
             internal,
             TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
+            async_shared,
         );
         readback_cell.borrow_mut().push((
             "depth merged".into(),
@@ -429,12 +442,13 @@ impl RenderTargets {
         // Текстуры копятся в defer_keep: замыкание make_at держит mutable
         // borrow keep_alive до последнего вызова.
         let mut defer_keep = Vec::with_capacity(3);
-        let (ssao_tex, ssao) = rt_texture(
+        let (ssao_tex, ssao) = rt_texture_with_sharing(
             device,
             "ssao",
             TextureFormat::Rgba8Unorm,
             internal,
             TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+            async_shared,
         );
         readback_cell.borrow_mut().push((
             "ssao".into(),
@@ -443,31 +457,34 @@ impl RenderTargets {
             internal,
         ));
         defer_keep.push(ssao_tex);
-        let (ao_raw_tex, ao_raw) = rt_texture(
+        let (ao_raw_tex, ao_raw) = rt_texture_with_sharing(
             device,
             "ao raw",
             TextureFormat::Rgba8Unorm,
             internal,
             TextureUsages::STORAGE_BINDING,
+            async_shared,
         );
         defer_keep.push(ao_raw_tex);
-        let (ao_hist_tex, ao_hist) = rt_texture(
+        let (ao_hist_tex, ao_hist) = rt_texture_with_sharing(
             device,
             "ao hist",
             TextureFormat::Rgba8Unorm,
             internal,
             TextureUsages::STORAGE_BINDING,
+            async_shared,
         );
         defer_keep.push(ao_hist_tex);
         // Цепочка стека compute-графов (SG15): storage-запись + чтение
         // следующим графом (chain_in — textureLoad).
         let sg_chain_tex: [Texture; 2] = std::array::from_fn(|i| {
-            let (tex, _view) = rt_texture(
+            let (tex, _view) = rt_texture_with_sharing(
                 device,
                 &format!("sg chain {i}"),
                 TextureFormat::Rgba8Unorm,
                 internal,
                 TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                async_shared,
             );
             tex
         });
@@ -680,21 +697,33 @@ impl RenderTargets {
         // меньше 4 — композит читает мип 3 без проверки размера окна.
         let depth_pyramid_levels =
             (u32::BITS - (internal.0.min(internal.1).max(1) - 1).leading_zeros()).max(4);
-        let (depth_pyramid, depth_pyramid_reads, depth_pyramid_writes) = {
-            let tex = device.create_texture(&TextureDescriptor {
-                label: Some("depth pyramid"),
-                size: Extent3d {
-                    width: internal.0.max(1),
-                    height: internal.1.max(1),
-                    depth_or_array_layers: 1,
+        let (depth_pyramid, depth_pyramid_reads, depth_pyramid_writes, depth_pyramid_tex) = {
+            let tex = graphon_gfx::create_texture_with_sharing(
+                device,
+                &TextureDescriptor {
+                    label: Some("depth pyramid"),
+                    size: Extent3d {
+                        width: internal.0.max(1),
+                        height: internal.1.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: depth_pyramid_levels,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::R32Float,
+                    // COPY_DST — не для копий, а чтобы core выбрал BufferCopy
+                    // инициализацию: без него формат поддерживает
+                    // RENDER_ATTACHMENT и core добавляет COLOR_TARGET, из-за
+                    // чего compute-очередь не может инициализировать пирамиду
+                    // (нужен graphics render-pass clear). STORAGE-запись
+                    // остаётся основным путём.
+                    usage: TextureUsages::STORAGE_BINDING
+                        | TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_DST,
+                    view_formats: &[],
                 },
-                mip_level_count: depth_pyramid_levels,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::R32Float,
-                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+                async_shared,
+            );
             let mip_view = |level: u32, usage: TextureUsages| {
                 tex.create_view(&TextureViewDescriptor {
                     label: Some("depth pyramid mip"),
@@ -717,8 +746,8 @@ impl RenderTargets {
                     .map(|l| mip_view(l, TextureUsages::STORAGE_BINDING))
                     .collect(),
             );
-            keep_alive.push(tex);
-            views
+            keep_alive.push(tex.clone());
+            (views.0, views.1, views.2, tex)
         };
         let mut this = Self {
             size: internal,
@@ -775,6 +804,7 @@ impl RenderTargets {
             bloom_up,
             flares,
             depth_pyramid,
+            depth_pyramid_tex,
             depth_pyramid_reads,
             depth_pyramid_writes,
             depth_pyramid_levels,

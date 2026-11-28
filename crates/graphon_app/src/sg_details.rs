@@ -1262,6 +1262,11 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
+                SgNodeKind::Branch => {
+                    ui.weak(
+                        "Ленивое if/else: then при истинном cond, иначе else. Общие предки и условие вычисляются до ветвления; V1 — без discard/сайд-эффектов и матриц.",
+                    );
+                }
                 _ => {
                     ui.weak("нет свойств");
                 }

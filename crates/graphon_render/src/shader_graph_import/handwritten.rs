@@ -31,7 +31,7 @@ pub fn handwritten_to_graph(
             continue;
         }
         // Тело фрагмента — раньше общего «fn » (это тоже fn).
-        if t.starts_with("fn fs_gbuffer") || t.starts_with("fn fs_post") {
+        if t.starts_with("fn fs_gbuffer(") || t.starts_with("fn fs_post(") {
             let (_, body) = collect_block_body(&lines, i);
             fs_body = Some((i + 1, body));
             i = skip_block(&lines, i, "{", "}");

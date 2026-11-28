@@ -324,6 +324,7 @@ impl SgNodeKind {
             SgNodeKind::Acos => "Арккосинус",
             SgNodeKind::Compare { .. } => "Сравнить",
             SgNodeKind::Select => "Выбрать (select)",
+            SgNodeKind::Branch => "Ветвление (if/else)",
             SgNodeKind::And => "И",
             SgNodeKind::Or => "Или",
             SgNodeKind::Not => "Не",
@@ -704,6 +705,7 @@ impl SgNodeKind {
                 "Сравнение двух значений по выбранному режиму (>, <, =…)."
             }
             SgNodeKind::Select => "Выбирает A или B по булеву условию.",
+            SgNodeKind::Branch => "Ленивое if/else: рантайм считает только выбранную ветку (общие предки и условие — до ветвления).",
             SgNodeKind::And => "Логическое И: true, только если оба true.",
             SgNodeKind::Or => "Логическое ИЛИ: true, если хотя бы один true.",
             SgNodeKind::Not => "Логическое НЕ: инвертирует булево значение.",
@@ -1537,6 +1539,23 @@ impl SgNodeKind {
                     name: "cond",
                     ty: SgType::Bool,
                     default: "false",
+                },
+            ],
+            SgNodeKind::Branch => &[
+                SgPort {
+                    name: "cond",
+                    ty: SgType::Bool,
+                    default: "false",
+                },
+                SgPort {
+                    name: "then",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "else",
+                    ty: SgType::Scalar,
+                    default: "0.0",
                 },
             ],
             SgNodeKind::And | SgNodeKind::Or => &[
@@ -2638,6 +2657,9 @@ impl SgNodeKind {
             | SgNodeKind::Not
             | SgNodeKind::Any
             | SgNodeKind::All => &[SgType::Bool],
+            // Ветвление (if/else): плейсхолдер-скаляр; реальная ширина —
+            // доминанта then/else в Codegen::out_type.
+            SgNodeKind::Branch => &[SgType::Scalar],
             // (out — полиморфный, реальный тип в Codegen::out_type; SG25:
             // порты цикла — динамические, в outputs() выше).
             SgNodeKind::PointLightByIndex => &[
@@ -4024,6 +4046,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
         &[
             || SgNodeKind::Compare { op: SgCmp::Less },
             || SgNodeKind::Select,
+            || SgNodeKind::Branch,
             || SgNodeKind::And,
             || SgNodeKind::Or,
             || SgNodeKind::Not,

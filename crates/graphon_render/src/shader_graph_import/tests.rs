@@ -1829,3 +1829,136 @@ fn repo_fn_map() -> crate::shader_graph::FnMap {
     }
     crate::shader_graph::FnMap(map)
 }
+
+/// Ветвление (if/else): генераторный `var sg{id}_0` + if/else + присваивания
+/// импортируется обратно в ноду Branch; регенерация байт-в-байт после
+/// нормализации (вложенная форма — в общем repo-round-trip и asset-тесте).
+#[test]
+fn branch_surface_roundtrip() {
+    use crate::shader_graph::{SgMipMode, SgNormalSpace, SgTexType};
+    let mut g = ShaderGraph::new_surface("branch rt");
+    g.nodes = vec![
+        sgn(
+            1,
+            SgNodeKind::SampleTexture {
+                mip: SgMipMode::Standard,
+                ty: SgTexType::Default,
+                space: SgNormalSpace::Tangent,
+            },
+        ),
+        sgn(
+            2,
+            SgNodeKind::SampleTexture {
+                mip: SgMipMode::Lod,
+                ty: SgTexType::Default,
+                space: SgNormalSpace::Tangent,
+            },
+        ),
+        sgn(3, SgNodeKind::ConstantScalar { value: 0.0 }),
+        sgn(4, SgNodeKind::Time),
+        sgn(5, SgNodeKind::ConstantScalar { value: 0.5 }),
+        sgn(6, SgNodeKind::Compare { op: SgCmp::Less }),
+        sgn(7, SgNodeKind::Branch),
+        sgn(8, SgNodeKind::SurfaceOutput),
+    ];
+    g.edges = vec![
+        sge(1, 0, 7, 1),
+        sge(2, 0, 7, 2),
+        sge(3, 0, 2, 2),
+        sge(4, 0, 6, 0),
+        sge(5, 0, 6, 1),
+        sge(6, 0, 7, 0),
+        sge(7, 0, 8, 0),
+    ];
+    let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
+    let src = fragment_source_export(tpl, &g, &crate::shader_graph::NoFnSource).unwrap();
+    let imported = wgsl_to_graph(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::Branch)));
+    let back = fragment_source_export(tpl, &imported, &crate::shader_graph::NoFnSource).unwrap();
+    assert_eq!(sorted_norm(&src), sorted_norm(&back));
+}
+
+fn sgn(id: u64, kind: SgNodeKind) -> SgNode {
+    SgNode::new(id, [0.0, 0.0], kind)
+}
+
+fn sge(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
+    SgEdge {
+        from_node,
+        from_port,
+        to_node,
+        to_port,
+    }
+}
+
+/// Ветвление внутри тела RepeatCore: parse_loop распознаёт
+/// `var sg{id}_0: T;` и восстанавливает Branch; регенерация байт-в-байт.
+#[test]
+fn branch_inside_loop_roundtrip() {
+    use crate::shader_graph::{SgFold, SgMipMode, SgNormalSpace, SgTexType};
+    let mut g = ShaderGraph::new_surface("branch in loop rt");
+    g.nodes = vec![
+        sgn(1, SgNodeKind::Time),
+        sgn(3, SgNodeKind::ConstantScalar { value: 0.5 }),
+        sgn(4, SgNodeKind::Compare { op: SgCmp::Less }),
+        sgn(
+            5,
+            SgNodeKind::SampleTexture {
+                mip: SgMipMode::Standard,
+                ty: SgTexType::Default,
+                space: SgNormalSpace::Tangent,
+            },
+        ),
+        sgn(
+            6,
+            SgNodeKind::ConstantColor {
+                value: [0.0, 0.0, 1.0],
+            },
+        ),
+        sgn(7, SgNodeKind::Branch),
+        sgn(8, SgNodeKind::ConstantScalar { value: 3.0 }),
+        sgn(
+            30,
+            SgNodeKind::ConstantColor {
+                value: [0.0, 0.0, 0.0],
+            },
+        ),
+        sgn(
+            31,
+            SgNodeKind::RepeatCore {
+                fold: SgFold::Add,
+                accs: 1,
+                breakable: false,
+            },
+        ),
+        sgn(9, SgNodeKind::SurfaceOutput),
+    ];
+    g.edges = vec![
+        sge(1, 0, 4, 0),
+        sge(3, 0, 4, 1),
+        sge(4, 0, 7, 0),
+        sge(5, 0, 7, 1),
+        sge(6, 0, 7, 2),
+        sge(8, 0, 31, 0),
+        sge(30, 0, 31, 1),
+        sge(7, 0, 31, 2),
+        sge(31, 0, 9, 0),
+    ];
+    let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
+    let src = fragment_source_export(tpl, &g, &crate::shader_graph::NoFnSource).unwrap();
+    let imported = wgsl_to_graph(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::Branch)));
+    // Наружу RepeatCore не выходит: публичная форма — Repeat Input/Output.
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::RepeatInput { .. })));
+    let back = fragment_source_export(tpl, &imported, &crate::shader_graph::NoFnSource).unwrap();
+    assert_eq!(sorted_norm(&src), sorted_norm(&back));
+}

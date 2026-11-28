@@ -13,6 +13,8 @@ pub struct ShaderCodeAsset {
     pub kind: graphon_render::SgKind,
     /// Текст файла целиком (уходит в снапшот кадра).
     pub source: String,
+    /// FNV-1a исходника; считается один раз при загрузке/горячей замене.
+    pub identity_hash: u64,
     /// rel-ключ ассета («shader_graphs/x.wgsl») — сохранение сцены.
     pub rel: String,
 }
@@ -407,6 +409,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
+        self.invalidate_sg_identity_cache();
         self.touch();
         let g = self.shader_graphs[&uid].clone();
         self.autoload_fn_deps(&g, path);
@@ -456,6 +459,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             uid,
             ShaderCodeAsset {
                 kind,
+                identity_hash: graphon_render::hash::fnv1a(source.as_bytes()),
                 rel: graph_rel_key(path),
                 source,
             },
@@ -749,6 +753,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         );
         self.shader_function_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
+        self.invalidate_sg_identity_cache();
         self.touch();
         // Вложенные цепочки (.gsf→.gsf): тело, которое мы только что
         // вставили, может само ссылаться на недостающие. Вставка ДО скана
@@ -952,6 +957,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
+        self.invalidate_sg_identity_cache();
         self.touch();
         let g = self.shader_graphs[&uid].clone();
         self.autoload_fn_deps(&g, path);
@@ -1055,6 +1061,7 @@ impl World {
         // оверрайдов у них нет — страница нулей.
         let mut seen: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
         let mut seen_codes: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let fns = std::cell::OnceCell::new();
         for (uid, overrides) in reqs {
             if uid == 0 {
                 continue;
@@ -1067,6 +1074,7 @@ impl World {
                         params_key: 0,
                         params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
                         statics: BTreeMap::new(),
+                        identity_hash: code.identity_hash,
                         code: Some(code.source.clone().into_boxed_str()),
                     });
                 }
@@ -1135,6 +1143,7 @@ impl World {
             }
             out.push(graphon_render::SgFrameGraph {
                 uid,
+                identity_hash: self.sg_identity_hash(uid, statics_key, &baked, &statics, &fns),
                 graph: baked,
                 params_key,
                 params_page,
@@ -1143,6 +1152,42 @@ impl World {
             });
         }
         out
+    }
+
+    /// Identity-хэш варианта вычисляется на app-стороне только при смене
+    /// структуры. Рендер сравнивает готовое число с хэшем живого пайплайна.
+    fn sg_identity_hash(
+        &self,
+        uid: u64,
+        statics_key: u64,
+        baked: &graphon_render::ShaderGraph,
+        statics: &BTreeMap<String, SgParamValue>,
+        fns: &std::cell::OnceCell<Vec<graphon_render::snapshot::SgFnGraph>>,
+    ) -> u64 {
+        let key = (
+            uid,
+            statics_key,
+            self.sg_graph_revision,
+            self.textures.len(),
+            self.textures_data.len(),
+            self.sg_envs.borrow().layers.len(),
+        );
+        if let Some(hash) = self.sg_identity_cache.borrow().get(&key) {
+            return *hash;
+        }
+        let fns = fns.get_or_init(|| self.fn_frame_entries());
+        let hash = graphon_render::hash::fnv1a(
+            baked
+                .structure_key_with(statics, &graphon_render::snapshot::FrameFnSource(fns))
+                .as_bytes(),
+        );
+        let mut cache = self.sg_identity_cache.borrow_mut();
+        // При переполнении сохраняем уже горячие записи: полный clear заставлял
+        // большие сцены пересчитывать почти весь кадр на каждом extract.
+        if cache.len() < 512 {
+            cache.insert(key, hash);
+        }
+        hash
     }
 
     /// Запечённый клон графа (SG7a): ConstantTexture → BakedTexture{слой}
@@ -1630,6 +1675,134 @@ mod sg16_tests {
         assert!(!world.graph_applies(c, false));
     }
 
+    #[test]
+    fn sg_identity_cache_reuses_and_invalidates_structure() {
+        let t = TempInst::new("identity_cache");
+        let mut world = empty_world();
+        let uid = world.load_shader_graph(&t.gsg).unwrap();
+        let first = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+        let cache_len = world.sg_identity_cache.borrow().len();
+        let second = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+        assert_eq!(first[0].identity_hash, second[0].identity_hash);
+        assert_eq!(world.sg_identity_cache.borrow().len(), cache_len);
+
+        let fns = world.fn_frame_entries();
+        let expected = graphon_render::hash::fnv1a(
+            first[0]
+                .graph
+                .structure_key_with(
+                    &first[0].statics,
+                    &graphon_render::snapshot::FrameFnSource(&fns),
+                )
+                .as_bytes(),
+        );
+        assert_eq!(first[0].identity_hash, expected);
+
+        let mut dynamic = BTreeMap::new();
+        dynamic.insert(
+            "tint".to_string(),
+            graphon_render::shader_graph::SgParamValue::Scalar(0.9),
+        );
+        let changed_values = world.sg_frame_entries(std::iter::once((uid, dynamic)));
+        assert_eq!(first[0].identity_hash, changed_values[0].identity_hash);
+        assert_ne!(first[0].params_key, changed_values[0].params_key);
+
+        let mut edited = world.shader_graphs[&uid].clone();
+        edited.nodes.push(graphon_render::SgNode::new(
+            99,
+            [0.0, 0.0],
+            graphon_render::SgNodeKind::ConstantScalar { value: 2.0 },
+        ));
+        world
+            .store_shader_graph(&t.gsg, &edited.to_gsg_string().unwrap())
+            .unwrap();
+        let after_edit = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+        assert_ne!(first[0].identity_hash, after_edit[0].identity_hash);
+    }
+
+    #[test]
+    fn sg_identity_cache_overflow_keeps_hot_entries() {
+        let t = TempInst::new("identity_full");
+        let mut world = empty_world();
+        let uid = world.load_shader_graph(&t.gsg).unwrap();
+        let env_len = world.sg_envs.borrow().layers.len();
+        let key = |static_key| {
+            (
+                uid,
+                static_key,
+                world.sg_graph_revision,
+                world.textures.len(),
+                world.textures_data.len(),
+                env_len,
+            )
+        };
+        world.sg_identity_cache.borrow_mut().insert(key(0), 123);
+        for static_key in 1..512 {
+            world
+                .sg_identity_cache
+                .borrow_mut()
+                .insert(key(static_key), static_key);
+        }
+        let baked = world.bake_graph(&world.shader_graphs[&uid]);
+        let statics = BTreeMap::new();
+        world.sg_identity_hash(uid, 999, &baked, &statics, &std::cell::OnceCell::new());
+        assert_eq!(world.sg_identity_cache.borrow().len(), 512);
+        assert_eq!(world.sg_identity_cache.borrow().get(&key(0)), Some(&123));
+        assert!(!world.sg_identity_cache.borrow().contains_key(&key(999)));
+    }
+
+    #[test]
+    fn sg_identity_cache_tracks_function_body() {
+        use graphon_render::shader_graph::{SgFnPin, SgNodeKind};
+        let t = TempInst::new("identity_fn");
+        let mut world = empty_world();
+        let fn_path = t.root.join("tint.gsf").to_string_lossy().replace('\\', "/");
+        let mut function = graphon_render::ShaderGraph::new_function("tint");
+        function.nodes.push(graphon_render::SgNode::new(
+            2,
+            [0.0, 0.0],
+            SgNodeKind::ConstantColor { value: [1.0; 3] },
+        ));
+        std::fs::write(&fn_path, function.to_gsg_string().unwrap()).unwrap();
+        let fn_uid = world
+            .store_shader_function(&fn_path, &function.to_gsg_string().unwrap())
+            .unwrap();
+
+        let mut caller = graphon_render::ShaderGraph::new_surface("caller");
+        caller.nodes.push(graphon_render::SgNode::new(
+            2,
+            [0.0, 0.0],
+            SgNodeKind::FunctionCall {
+                name: "tint".into(),
+                uid: fn_uid,
+                path: fn_path.clone(),
+                args: Vec::new(),
+                rets: vec![SgFnPin {
+                    name: "out".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        caller.edges.push(graphon_render::shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        let uid = world
+            .store_shader_graph(&t.gsg, &caller.to_gsg_string().unwrap())
+            .unwrap();
+        let before = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+
+        function.nodes[1].kind = SgNodeKind::ConstantColor { value: [0.5; 3] };
+        world
+            .store_shader_function(&fn_path, &function.to_gsg_string().unwrap())
+            .unwrap();
+        let after = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+        assert_ne!(before[0].identity_hash, after[0].identity_hash);
+    }
+
     /// Материал с uid рукописного шейдера (как после DnD): extract даёт
     /// raw-запись кадра, чужой класс инстанс не зануляет.
     /// NB: путь шейдера в .ges при загрузке сцены не резолвится (старое
@@ -1648,6 +1821,18 @@ mod sg16_tests {
         assert!(entries[0].code.is_some(), "источник — текст файла");
         assert_eq!(entries[0].graph.kind, graphon_render::SgKind::Surface);
         assert_eq!(entries[0].params_key, 0, "параметров у raw нет");
+        assert_eq!(
+            entries[0].identity_hash,
+            graphon_render::hash::fnv1a(graphon_render::STARTER_SURFACE.as_bytes())
+        );
+        std::fs::write(
+            &t.path,
+            format!("{}\n// identity reload\n", graphon_render::STARTER_SURFACE),
+        )
+        .unwrap();
+        world.load_shader_code(&t.path).unwrap();
+        let reloaded = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
+        assert_ne!(entries[0].identity_hash, reloaded[0].identity_hash);
     }
 
     /// Keywords (.gmat, аналог [Toggle]/multi_compile): имена статических

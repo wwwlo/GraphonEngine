@@ -2152,3 +2152,77 @@ fn layered_curves_carry_layer() {
     assert_eq!(fired[0].name, "хитбокс");
     assert!((fired[0].value - 0.5).abs() < TOL);
 }
+
+#[test]
+fn skin_matrices_append_matches_model_pose_and_keeps_prefix() {
+    let skel = two_joint_skeleton();
+    let local = vec![
+        LocalTransform {
+            t: vec3(1.0, 2.0, 3.0),
+            ..Default::default()
+        },
+        LocalTransform {
+            r: Quat::from_rotation_z(0.4),
+            ..Default::default()
+        },
+        LocalTransform::default(),
+    ];
+    for (joints, binds) in [(1, 2), (2, 2), (3, 2), (3, 1)] {
+        let mut s = skel.clone();
+        s.inverse_binds.truncate(binds);
+        let local = &local[..joints];
+        let expected: Vec<Mat4> = s
+            .model_pose(local)
+            .iter()
+            .zip(&s.inverse_binds)
+            .map(|(m, ib)| m * ib)
+            .collect();
+        let prefix = Mat4::from_translation(vec3(9.0, 8.0, 7.0));
+        let mut out = vec![prefix];
+        s.skin_matrices_append(local, &mut out);
+        assert_eq!(out[0], prefix);
+        assert_eq!(out.len(), expected.len() + 1);
+        for (actual, expected) in out[1..].iter().zip(expected) {
+            assert!(actual.abs_diff_eq(expected, TOL));
+        }
+    }
+}
+
+#[test]
+fn binary_key_search_matches_linear_reference_with_duplicates() {
+    fn linear_step(times: &[f32], t: f32) -> usize {
+        let mut i = 0;
+        while i + 1 < times.len() && times[i + 1] <= t {
+            i += 1;
+        }
+        i
+    }
+    fn linear_segment(times: &[f32], t: f32) -> (usize, f32) {
+        if t <= times[0] {
+            return (0, 0.0);
+        }
+        let last = times.len() - 1;
+        if last == 0 {
+            return (0, 0.0);
+        }
+        if t >= times[last] {
+            return (last - 1, 1.0);
+        }
+        let mut i = 0;
+        while i + 2 < times.len() && times[i + 1] <= t {
+            i += 1;
+        }
+        let span = times[i + 1] - times[i];
+        let alpha = if span > 1e-9 {
+            (t - times[i]) / span
+        } else {
+            0.0
+        };
+        (i, alpha.clamp(0.0, 1.0))
+    }
+    let times = [0.0, 0.5, 0.5, 1.0];
+    for t in [-1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0] {
+        assert_eq!(step_index(&times, t), linear_step(&times, t), "t={t}");
+        assert_eq!(key_segment(&times, t), linear_segment(&times, t), "t={t}");
+    }
+}

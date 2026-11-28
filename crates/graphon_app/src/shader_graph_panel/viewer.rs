@@ -210,6 +210,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         // Логика — кирпич.
         SgNodeKind::Compare { .. }
         | SgNodeKind::Select
+        | SgNodeKind::Branch
         | SgNodeKind::And
         | SgNodeKind::Or
         | SgNodeKind::Not

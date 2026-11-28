@@ -49,10 +49,10 @@ pub(crate) fn match_texture_sample(
     let Rhs::Call(name, args) = r else {
         return Ok(None);
     };
-    if name != "textureSample" || args.len() != 4 {
-        return Ok(None);
+    if name == "textureSample" && args.len() == 4 {
+        return Ok(Some(texture_family(im, args, 0)?));
     }
-    Ok(Some(texture_family(im, args, 0)?))
+    Ok(match_material_mip(im, name, args, 2)?)
 }
 
 /// Свизлы поверх вызовов/ссылок: сэмплы (rgb/a), textureSampleLevel,
@@ -62,6 +62,24 @@ pub(crate) fn match_comp(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
         return Ok(None);
     };
     if let Rhs::Call(name, args) = &**e {
+        // Материальный сэмпл с явным LOD/Bias/Gradient (5/6 аргументов):
+        // мип-режим — часть ноды (SG14 branch/asset round-trip).
+        if matches!(
+            name.as_str(),
+            "textureSampleLevel" | "textureSampleBias" | "textureSampleGrad"
+        ) && args.len() >= 5
+            && args[0].render() == "material_tex"
+        {
+            let out_port = match mask.as_str() {
+                "rgb" => 0u32,
+                "a" => 1,
+                "r" => 3,
+                "g" => 4,
+                "b" => 5,
+                _ => return im.err(format!("свизл «{mask}» у сэмпла")),
+            };
+            return Ok(match_material_mip(im, name, args, out_port)?);
+        }
         if name == "textureSample" && args.len() == 4 {
             let out_port = match mask.as_str() {
                 "rgb" => 0u32,
@@ -234,13 +252,65 @@ pub(crate) fn texture_family(
     args: &[Rhs],
     out_port: u32,
 ) -> Result<Matched, SgImportError> {
+    texture_family_mip(
+        im,
+        args,
+        out_port,
+        crate::shader_graph::SgMipMode::Standard,
+        &[],
+    )
+}
+
+/// `textureSampleLevel/Bias/Grad(material_tex, …)` — материальный сэмпл с
+/// явным мип-режимом. `extra` — порты мип-режима (lod | bias | ddx,ddy).
+fn match_material_mip(
+    im: &mut BlockParse,
+    name: &str,
+    args: &[Rhs],
+    out_port: u32,
+) -> Result<Option<Matched>, SgImportError> {
+    use crate::shader_graph::SgMipMode;
+    let (mip, need) = match name {
+        "textureSampleLevel" => (SgMipMode::Lod, 5),
+        "textureSampleBias" => (SgMipMode::Bias, 5),
+        "textureSampleGrad" => (SgMipMode::Gradient, 6),
+        _ => return Ok(None),
+    };
+    if args.len() != need || args[0].render() != "material_tex" {
+        return Ok(None);
+    }
+    Ok(Some(texture_family_mip(
+        im,
+        args,
+        out_port,
+        mip,
+        &args[4..],
+    )?))
+}
+
+/// Общая часть `texture_family` с мип-режимом и его портами.
+fn texture_family_mip(
+    im: &mut BlockParse,
+    args: &[Rhs],
+    out_port: u32,
+    mip: crate::shader_graph::SgMipMode,
+    extra: &[Rhs],
+) -> Result<Matched, SgImportError> {
     let uv = im.bind_slot(&args[2], "in.uv", false)?;
     let layer = &args[3];
     // Сэмплер (SG28): имя в коде — пресет хинта / clamp-вариант / общий.
     let (clamp, hint) = sampler_of_name(&args[1].render());
+    let mut mip_extra: Vec<PortVal> = Vec::new();
+    if mip != crate::shader_graph::SgMipMode::Standard {
+        // Порт «sampler» (1) не подключён — Free; дальше порты мип-режима.
+        mip_extra.push(PortVal::Free);
+        for e in extra {
+            mip_extra.push(im.bind_slot(e, "0.0", false)?);
+        }
+    }
     let kind = if layer.render() == "i32((object.info.w + 0.5))" {
         SgNodeKind::SampleTexture {
-            mip: Default::default(),
+            mip,
             ty: Default::default(),
             space: Default::default(),
         }
@@ -260,13 +330,14 @@ pub(crate) fn texture_family(
                                 }
                                 let kind = SgNodeKind::ParamTexture {
                                     name: param_name(slot),
-                                    // Мип-режим теряется при импорте — Standard.
                                     clamp,
-                                    mip: Default::default(),
+                                    mip,
                                 };
+                                let mut ports = vec![uv];
+                                ports.extend(mip_extra.clone());
                                 return Ok(Matched {
                                     kind,
-                                    in_ports: vec![uv],
+                                    in_ports: ports,
                                     out_port,
                                     out_ty: if out_port == 0 {
                                         (false, 3)
@@ -284,10 +355,12 @@ pub(crate) fn texture_family(
     } else if matches!(layer, Rhs::Raw(_)) || matches!(layer, Rhs::Ref(..)) {
         let bound = im.bind_slot(layer, "0", false)?;
         return Ok(Matched {
-            kind: SgNodeKind::SampleTextureLayer {
-                mip: Default::default(),
+            kind: SgNodeKind::SampleTextureLayer { mip },
+            in_ports: {
+                let mut ports = vec![uv, bound];
+                ports.extend(mip_extra.clone());
+                ports
             },
-            in_ports: vec![uv, bound],
             out_port,
             out_ty: if out_port == 0 {
                 (false, 3)
@@ -303,9 +376,9 @@ pub(crate) fn texture_family(
             SgNodeKind::ConstantTexture {
                 path: String::new(),
                 clamp,
-                mip: Default::default(),
+                mip,
                 sampler: hint,
-                // Тип/пространство при обратном импорте теряются (как mip).
+                // Тип/пространство при обратном импорте теряются.
                 ty: Default::default(),
                 space: Default::default(),
             }
@@ -313,7 +386,7 @@ pub(crate) fn texture_family(
             SgNodeKind::BakedTexture {
                 layer: layer_num,
                 clamp,
-                mip: Default::default(),
+                mip,
                 sampler: hint,
                 ty: Default::default(),
                 space: Default::default(),
@@ -322,9 +395,11 @@ pub(crate) fn texture_family(
     } else {
         return im.err(layer.render());
     };
+    let mut in_ports = vec![uv];
+    in_ports.extend(mip_extra);
     Ok(Matched {
         kind,
-        in_ports: vec![uv],
+        in_ports,
         out_port,
         out_ty: if out_port == 0 {
             (false, 3)

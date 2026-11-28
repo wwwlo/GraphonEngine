@@ -885,6 +885,10 @@ impl FrameResources {
                 full,
                 self.normals_mode,
             );
+            // Поколения: overlay_view может пересоздать таргеты до encode —
+            // рендерер обязан увидеть смену и сбросить историю/shared-init.
+            self.rt_size_generation = self.rt_size_generation.wrapping_add(1);
+            self.rt_shared_generation = self.rt_shared_generation.wrapping_add(1);
             // Свежий ui_overlay пуст — one-shot clear по флагу не нужен.
             self.ui_overlay_content = false;
             self.rebuild_post_groups(device);
@@ -1212,15 +1216,21 @@ impl FrameResources {
             mode
         );
         self.normals_mode = mode;
+        // gbuffer1 пересоздан — shared-набор native async compute требует
+        // повторной инициализации (и пирамида глубины будет занулена init'ом).
+        self.rt_shared_generation = self.rt_shared_generation.wrapping_add(1);
         let formats = gbuffer_spec::gbuffer_formats(mode);
         let internal = self.rt.size;
-        // gbuffer1: текстура + вью + readback-миниатюра.
-        let (tex, view) = rt_texture(
+        // gbuffer1: текстура + вью + readback-миниатюра. Sharing обязан
+        // совпасть с RenderTargets::new — иначе async compute-очередь не
+        // сможет читать пересозданный таргет.
+        let (tex, view) = rt_texture_with_sharing(
             device,
             "gbuffer1",
             formats[1],
             internal,
             TextureUsages::COPY_SRC,
+            graphon_gfx::device_has_async_compute(device),
         );
         self.rt.gbuffer1_tex = tex.clone();
         self.rt.gbuffer1 = view;
@@ -1282,15 +1292,13 @@ impl FrameResources {
             // Ключ варианта — (uid, стат-хэш). Рукописный код (SG16): хэш
             // текста файла — правка .wgsl сама перекомпилирует вариант.
             let (static_key, hash) = match &fg.code {
-                Some(code) => (0, fnv1a(code.as_ref())),
+                Some(_) => (0, fg.identity_hash),
                 None => {
                     let sk = crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics);
                     // Хэш layout'а кастомных параметров (42a/42b) — в ХЭШ
                     // варианта (смена layout = перекомпиляция), не в ключ
                     // регистрации: инстанс ищет вариант по чистому стат-ключу.
-                    let h = fnv1a(&fg.graph.structure_key_with(&fg.statics, &fn_source))
-                        ^ custom.layout_hash();
-                    (sk, h)
+                    (sk, fg.identity_hash ^ custom.layout_hash())
                 }
             };
             let cache_key = (fg.uid, static_key);
@@ -2878,10 +2886,10 @@ impl FrameResources {
     }
 
     /// Поздний custom-indirect проход (стадия custom_indirect): модуль тот
-    /// же fs_gbuffer (late-вариант с настоящими экранными GI/SSR), лейаут
+    /// же, entry fs_gbuffer_late с единственной целью gi_applied (late-вариант
+    /// с настоящими экранными GI/SSR), лейаут
     /// [bgl_frame, bgl_geometry_sg, bgl_fade, bgl_sg_screen_indirect].
-    /// Отличия от gbuffer-пайплайна: пишется только location 0 (gi_applied,
-    /// replace), глубина read-only LessEqual — как у forward_lit: ранний
+    /// Глубина read-only LessEqual — как у forward_lit: ранний
     /// deferred-вариант уже записал точную глубину тем же vs/view_proj,
     /// redraw проходит ровно по этим пикселям. Equal сознательно не
     /// используется: он требует @invariant на vs, а тот меняет кадр на
@@ -2905,7 +2913,7 @@ impl FrameResources {
             ],
             immediate_size: 0,
         });
-        let targets = gbuffer_late_target_states(self.normals_mode);
+        let targets = gbuffer_late_target_states();
         let static_buffers = [Some(vertex_layout())];
         let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
         let make = |entry: &str, skinned: bool| {
@@ -2924,7 +2932,7 @@ impl FrameResources {
                 },
                 fragment: Some(FragmentState {
                     module,
-                    entry_point: Some("fs_gbuffer"),
+                    entry_point: Some("fs_gbuffer_late"),
                     targets: &targets,
                     compilation_options: Default::default(),
                 }),

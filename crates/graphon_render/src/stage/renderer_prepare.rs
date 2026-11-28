@@ -103,6 +103,7 @@ impl Renderer {
         &mut self,
         device: &Device,
         queue: &Queue,
+        uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
         internal_size: (u32, u32),
         target_size: (u32, u32),
@@ -113,6 +114,7 @@ impl Renderer {
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
         let view_proj = self.write_frame_uniforms(
             queue,
+            uploads,
             snapshot,
             internal_size,
             target_size,
@@ -317,10 +319,10 @@ impl Renderer {
                     params[s2slot + 9] = st.index_count as f32;
                 }
             }
-            queue.write_buffer(&self.resources.tess_params_buffer, 0, f32_bytes(&params));
+            uploads.write_buffer(&self.resources.tess_params_buffer, 0, f32_bytes(&params));
         }
         self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
-        self.upload_scene_assets(device, queue, snapshot, aspect);
+        self.upload_scene_assets(device, queue, uploads, snapshot, aspect);
         // Бинд-группы тесселяции: ensure_meshes (внутри upload_scene_assets)
         // пересоздал GPU-буферы при реимпорте — группы пересобираем по
         // поколению/версии view data-массива (см. rebuild_tess_group).
@@ -344,7 +346,7 @@ impl Renderer {
                 data.push(f32::from_bits(decal.mr_layer));
                 data.push(f32::from_bits(decal.blend));
             }
-            queue.write_buffer(
+            uploads.write_buffer(
                 self.resources.decal_storage(),
                 0,
                 frame_uniform_as_bytes(&data),
@@ -353,7 +355,7 @@ impl Renderer {
 
         for cascade in 0..csm.len() {
             if let Some(c) = csm.get(cascade) {
-                queue.write_buffer(
+                uploads.write_buffer(
                     self.resources.shadow_vp(cascade).1,
                     0,
                     frame_uniform_as_bytes(&c.view_proj.to_cols_array()),
@@ -369,6 +371,7 @@ impl Renderer {
     fn write_frame_uniforms(
         &mut self,
         queue: &Queue,
+        uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
         internal_size: (u32, u32),
         target_size: (u32, u32),
@@ -439,7 +442,7 @@ impl Renderer {
                 1.0
             },
         ];
-        queue.write_buffer(
+        uploads.write_buffer(
             &self.resources.ssr_acc_params,
             0,
             frame_uniform_as_bytes(&acc_params),
@@ -497,7 +500,7 @@ impl Renderer {
                 frame_uniform_as_bytes(&frame_uniform),
             );
         }
-        queue.write_buffer(
+        uploads.write_buffer(
             &self.resources.frame_buffer,
             0,
             frame_uniform_as_bytes(&frame_uniform),
@@ -586,7 +589,7 @@ impl Renderer {
                 false,
                 Some(&mcam),
             );
-            queue.write_buffer(
+            uploads.write_buffer(
                 &self.resources.planar_frame_buffer,
                 0,
                 frame_uniform_as_bytes(&mirror_uniform),
@@ -601,7 +604,7 @@ impl Renderer {
             params[17] = 1.0;
             params[18] = 1.0 / size.0 as f32;
             params[19] = 1.0 / size.1 as f32;
-            queue.write_buffer(
+            uploads.write_buffer(
                 &self.resources.planar_params_buffer,
                 0,
                 frame_uniform_as_bytes(&params),
@@ -611,7 +614,7 @@ impl Renderer {
             // свой буфер, куллер зеркальный объём не обрабатывает).
             if !mirror_csm.is_empty() {
                 for (i, c) in mirror_csm.iter().enumerate() {
-                    queue.write_buffer(
+                    uploads.write_buffer(
                         &self.resources.planar_shadow_vp_buffer,
                         i as u64 * crate::resources::UNIFORM_SLOT_BYTES,
                         frame_uniform_as_bytes(&c.view_proj.to_cols_array()),
@@ -659,15 +662,15 @@ impl Renderer {
                     args[m as usize * 32..m as usize * 32 + 4]
                         .copy_from_slice(&index_count.to_le_bytes());
                 }
-                queue.write_buffer(&self.resources.planar_shadow_sel, 0, &sel);
-                queue.write_buffer(&self.resources.planar_shadow_list, 0, &lists);
-                queue.write_buffer(&self.resources.planar_shadow_args, 0, &args);
+                uploads.write_buffer(&self.resources.planar_shadow_sel, 0, &sel);
+                uploads.write_buffer(&self.resources.planar_shadow_list, 0, &lists);
+                uploads.write_buffer(&self.resources.planar_shadow_args, 0, &args);
             }
         } else {
             // ВЫключенный пасс — нода обязана давать чёрный: без записи
             // буфер держит протухший enabled=1 (последний включённый
             // кадр) и вода показывала бы замороженное отражение.
-            queue.write_buffer(
+            uploads.write_buffer(
                 &self.resources.planar_params_buffer,
                 0,
                 frame_uniform_as_bytes(&[0.0f32; 24]),
@@ -748,7 +751,7 @@ impl Renderer {
                         false,
                         Some(&cam),
                     );
-                    queue.write_buffer(
+                    uploads.write_buffer(
                         &self.resources.probe_frame_buffers[face],
                         0,
                         frame_uniform_as_bytes(&u),
@@ -797,7 +800,7 @@ impl Renderer {
                     }
                 }
             }
-            queue.write_buffer(
+            uploads.write_buffer(
                 &self.resources.probe_params_buffer,
                 0,
                 frame_uniform_as_bytes(&params),
@@ -827,7 +830,7 @@ impl Renderer {
         // кадра (& 1023, точность f32 в золотой фазе не деградирует), фаза
         // золотого сечения сдвигает blue-noise маску покадрово — теневой
         // TAA усредняет её в полутень.
-        queue.write_buffer(
+        uploads.write_buffer(
             &self.resources.shadow_time_buffer,
             0,
             frame_uniform_as_bytes(&[snapshot.time_s, (self.frame_index % 1024) as f32, 0.0, 0.0]),
@@ -883,7 +886,7 @@ impl Renderer {
                 super::scene_keys::frame_uniform_as_bytes(&lights_uniform),
             );
         }
-        queue.write_buffer(
+        uploads.write_buffer(
             &self.resources.lights_buffer,
             0,
             frame_uniform_as_bytes(&lights_uniform),
@@ -901,7 +904,7 @@ impl Renderer {
                 .len()
                 .min(crate::snapshot::MAX_FOG_VOLUMES),
         );
-        queue.write_buffer(
+        uploads.write_buffer(
             &self.resources.post_params_buffer,
             0,
             frame_uniform_as_bytes(&post_params),
@@ -925,7 +928,7 @@ impl Renderer {
             volumes_uniform[base + 4..base + 8]
                 .copy_from_slice(&[fv.tint.x, fv.tint.y, fv.tint.z, fv.density]);
         }
-        queue.write_buffer(
+        uploads.write_buffer(
             &self.resources.fog_volumes_buffer,
             0,
             frame_uniform_as_bytes(&volumes_uniform),
@@ -1020,7 +1023,7 @@ impl Renderer {
             0.0,
             0.0,
         ]);
-        queue.write_buffer(
+        uploads.write_buffer(
             &self.resources.fog_params_buffer,
             0,
             frame_uniform_as_bytes(&fog_params),
@@ -1036,6 +1039,7 @@ impl Renderer {
         &mut self,
         device: &Device,
         queue: &Queue,
+        uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
         aspect: f32,
     ) {
@@ -1068,14 +1072,14 @@ impl Renderer {
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
-        queue.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
+        uploads.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
 
         // Сцена для GI-фолбэка: прокси + BVH (фаза 5), буфер растёт при
         // необходимости.
         let gi_scene = build_gi_scene(snapshot);
         let gi_bytes = (gi_scene.len() * 4) as u64;
         self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
-        queue.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+        uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
 
         // Запечённые объёмы световых проб (APV этап 2, мультивольюмы):
         // перезаливка при смене набора Arc'ов (запекание/загрузка сцены
@@ -1112,7 +1116,7 @@ impl Renderer {
                 for d in &probe_list {
                     atlas.extend_from_slice(&d.sh);
                 }
-                queue.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&atlas));
+                uploads.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&atlas));
             }
             let mut meta = vec![
                 0.0f32;
@@ -1136,7 +1140,7 @@ impl Renderer {
                 meta[base + 12] = sh_offset as f32;
                 sh_offset += d.sh.len();
             }
-            queue.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
+            uploads.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
             self.prev_probes = probe_list.into_iter().cloned().collect();
         }
 
@@ -1184,7 +1188,7 @@ impl Renderer {
             instance_data.extend_from_slice(&record);
         }
         if !instance_data.is_empty() {
-            queue.write_buffer(
+            uploads.write_buffer(
                 self.resources.instances_buffer(),
                 0,
                 frame_uniform_as_bytes(&instance_data),
@@ -1206,7 +1210,7 @@ impl Renderer {
                 instance_count as u64,
                 snapshot.custom_params.block_bytes_of(true),
             );
-            queue.write_buffer(
+            uploads.write_buffer(
                 &self.resources.sg_surface_params_buffer,
                 0,
                 cluster_bytes(&surface_words),
@@ -1225,7 +1229,7 @@ impl Renderer {
                 instance_count as u64,
                 snapshot.custom_params.block_bytes_of(false),
             );
-            queue.write_buffer(
+            uploads.write_buffer(
                 &self.resources.sg_material_params_buffer,
                 0,
                 cluster_bytes(&material_words),
@@ -1251,8 +1255,8 @@ impl Renderer {
             }
             self.resources
                 .ensure_skin_capacity(device, snapshot.skin_palette.len() as u64);
-            queue.write_buffer(&self.resources.skin_palette_buffer, 0, f32_bytes(&flat));
-            queue.write_buffer(
+            uploads.write_buffer(&self.resources.skin_palette_buffer, 0, f32_bytes(&flat));
+            uploads.write_buffer(
                 &self.resources.prev_skin_palette_buffer,
                 0,
                 f32_bytes(&prev_flat),
@@ -1268,7 +1272,7 @@ impl Renderer {
         if particle_records > 0 {
             self.resources
                 .ensure_particle_capacity(device, particle_records);
-            queue.write_buffer(
+            uploads.write_buffer(
                 self.resources.particle_buffer(),
                 0,
                 f32_bytes(&snapshot.particles.records),
@@ -1285,7 +1289,7 @@ impl Renderer {
                 params[i * 4 + 1] = d.soft;
                 params[i * 4 + 2] = if d.additive { 1.0 } else { 0.0 };
             }
-            queue.write_buffer(
+            uploads.write_buffer(
                 self.resources.particle_params_buffer(),
                 0,
                 f32_bytes(&params),
@@ -1302,7 +1306,7 @@ impl Renderer {
             self.resources
                 .ensure_grid_capacity(device, lines.len() as u64);
             self.resources.grid_vertex_count = (lines.len() / 6) as u32;
-            queue.write_buffer(&self.resources.grid_vertex_buffer, 0, f32_bytes(&lines));
+            uploads.write_buffer(&self.resources.grid_vertex_buffer, 0, f32_bytes(&lines));
         }
 
         // Вспышка поверхности (клик в «Поверхностях»): вершины льются один
@@ -1318,7 +1322,7 @@ impl Renderer {
             if addr != self.resources.surface_flash_verts_uploaded {
                 self.resources
                     .ensure_surface_flash_capacity(device, flash.verts.len() as u64);
-                queue.write_buffer(
+                uploads.write_buffer(
                     &self.resources.surface_flash_vertex_buffer,
                     0,
                     f32_bytes(&flash.verts),
@@ -1328,7 +1332,7 @@ impl Renderer {
             let mut uniform = Vec::with_capacity(20);
             uniform.extend_from_slice(&flash.model.to_cols_array());
             uniform.extend_from_slice(&flash.color);
-            queue.write_buffer(
+            uploads.write_buffer(
                 &self.resources.surface_flash_uniform_buffer,
                 0,
                 f32_bytes(&uniform),

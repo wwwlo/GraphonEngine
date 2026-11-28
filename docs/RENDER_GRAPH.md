@@ -68,3 +68,7 @@ feedback-петли предыдущего кадра пунктирными д�
 - Тайминги — CPU-мс стадий и GPU-мс по явным парам timestamp query
   (`sub_pass_pairs`): copy/uninstrumented пасс имеет `None` и не сдвигает
   соседние замеры. GPU-значения приходят readback'ом с лагом в кадр.
+- Native async compute (`GRAPHON_ASYNC_COMPUTE=1`, opt-in) не меняет
+  топологию панели: `ssao` остаётся одной стадией с абсолютным индексом,
+  отчёт сливается как при split-энкоде. GPU-пар для compute-сегмента в v1 нет
+  (query-set graphics-семьи), поэтому у `ssao` остаётся CPU-мс.

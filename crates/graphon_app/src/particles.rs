@@ -100,16 +100,27 @@ impl Default for MinMaxCurve {
 /// меньше двух ключей — константа). Сортировка ДО clamp: clamp паникует
 /// на min>max, а ключи из рук могут идти в любом порядке.
 fn eval_keys(keys: &[CurveKey], t: f32) -> f32 {
+    if keys
+        .windows(2)
+        .all(|w| w[0].0.total_cmp(&w[1].0) != std::cmp::Ordering::Greater)
+    {
+        return eval_sorted_keys(keys, t);
+    }
+    let mut sorted: Vec<CurveKey> = keys.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    eval_sorted_keys(&sorted, t)
+}
+
+/// Кусочно-линейная оценка по уже отсортированным ключам.
+fn eval_sorted_keys(keys: &[CurveKey], t: f32) -> f32 {
     if keys.is_empty() {
         return 0.0;
     }
     if keys.len() == 1 {
         return keys[0].1;
     }
-    let mut sorted: Vec<CurveKey> = keys.to_vec();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let t = t.clamp(sorted[0].0, sorted[sorted.len() - 1].0);
-    for w in sorted.windows(2) {
+    let t = t.clamp(keys[0].0, keys[keys.len() - 1].0);
+    for w in keys.windows(2) {
         let (k0, k1) = (w[0], w[1]);
         if t <= k1.0 {
             let span = (k1.0 - k0.0).max(1e-6);
@@ -117,7 +128,7 @@ fn eval_keys(keys: &[CurveKey], t: f32) -> f32 {
             return k0.1 + (k1.1 - k0.1) * f;
         }
     }
-    sorted[sorted.len() - 1].1
+    keys[keys.len() - 1].1
 }
 
 /// Ключ градиента цвета: t 0..1, rgba в линейном пространстве.
@@ -143,27 +154,43 @@ pub struct ColorGradient {
 
 impl ColorGradient {
     pub fn eval(&self, t: f32) -> [f32; 4] {
-        match self.keys.len() {
-            0 => [1.0; 4],
-            1 => self.keys[0].color,
-            _ => {
-                let mut sorted = self.keys.clone();
-                sorted.sort_by(|a, b| a.t.total_cmp(&b.t));
-                let t = t.clamp(sorted[0].t, sorted[sorted.len() - 1].t);
-                for w in sorted.windows(2) {
-                    let (k0, k1) = (w[0], w[1]);
-                    if t <= k1.t {
-                        let span = (k1.t - k0.t).max(1e-6);
-                        let f = ((t - k0.t) / span).clamp(0.0, 1.0);
-                        let mut out = [0.0; 4];
-                        for c in 0..4 {
-                            out[c] = k0.color[c] + (k1.color[c] - k0.color[c]) * f;
-                        }
-                        return out;
+        eval_gradient_keys(&self.keys, t)
+    }
+}
+
+fn eval_gradient_keys(keys: &[GradientKey], t: f32) -> [f32; 4] {
+    if keys
+        .windows(2)
+        .all(|w| w[0].t.total_cmp(&w[1].t) != std::cmp::Ordering::Greater)
+    {
+        return eval_sorted_gradient_keys(keys, t);
+    }
+    let mut sorted = keys.to_vec();
+    sorted.sort_by(|a, b| a.t.total_cmp(&b.t));
+    eval_sorted_gradient_keys(&sorted, t)
+}
+
+fn eval_sorted_gradient_keys(keys: &[GradientKey], t: f32) -> [f32; 4] {
+    match keys.len() {
+        0 => [1.0; 4],
+        1 => keys[0].color,
+        _ => {
+            let t = t.clamp(keys[0].t, keys[keys.len() - 1].t);
+            for w in keys.windows(2) {
+                let (k0, k1) = (w[0], w[1]);
+                if t <= k1.t {
+                    let span = (k1.t - k0.t).max(1e-6);
+                    let f = ((t - k0.t) / span).clamp(0.0, 1.0);
+                    let mut out = [0.0; 4];
+                    for ((slot, start), end) in
+                        out.iter_mut().zip(k0.color.iter()).zip(k1.color.iter())
+                    {
+                        *slot = start + (end - start) * f;
                     }
+                    return out;
                 }
-                sorted[sorted.len() - 1].color
             }
+            keys[keys.len() - 1].color
         }
     }
 }
@@ -318,7 +345,7 @@ impl GradientParam {
                 Some(crate::curve::CurveAsset::Gradient { gradient }) => gradient.eval(t),
                 _ => [1.0; 4],
             },
-            Self::Legacy { keys } => ColorGradient { keys: keys.clone() }.eval(t),
+            Self::Legacy { keys } => eval_gradient_keys(keys, t),
         }
     }
 
@@ -758,6 +785,10 @@ struct SystemState {
     rng: Rng,
     /// Параметры, с которыми создан пул (смена capacity — пересоздание).
     capacity: u32,
+    /// Scratch alpha-сортировки; ёмкость живёт вместе с системой.
+    sort_order: Vec<usize>,
+    sort_depth: Vec<f32>,
+    sort_records: Vec<f32>,
 }
 
 impl SystemState {
@@ -770,6 +801,9 @@ impl SystemState {
             free: capacity,
             rng: Rng::new(seed),
             capacity,
+            sort_order: Vec::new(),
+            sort_depth: Vec::new(),
+            sort_records: Vec::new(),
         }
     }
 }
@@ -850,6 +884,24 @@ impl ParticleSimulator {
         dt: f32,
     ) -> ParticleFrame {
         let mut frame = ParticleFrame::default();
+        self.update_into(nodes, matrices, view, textures, curves, dt, &mut frame);
+        frame
+    }
+
+    /// Шаг в уже существующий кадр: буферы записей сохраняют ёмкость.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_into(
+        &mut self,
+        nodes: &[crate::world::ParticlesNode],
+        matrices: &[glam::Mat4],
+        view: ViewBasis,
+        textures: &graphon_render::textures::TextureLibrary,
+        curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
+        dt: f32,
+        frame: &mut ParticleFrame,
+    ) {
+        frame.records.clear();
+        frame.draws.clear();
         for (i, node) in nodes.iter().enumerate() {
             let state = self
                 .states
@@ -882,7 +934,6 @@ impl ParticleSimulator {
                 soft: p.soft,
             });
         }
-        frame
     }
 
     /// Один шаг системы: спавн, интеграция, записи кадра. Возвращает число
@@ -982,21 +1033,26 @@ impl ParticleSimulator {
         // важен, сортировка лишняя). Сортируем уже записанные f32-блоки.
         if p.blend == ParticleBlend::Alpha && alive > 1 {
             let stride = PARTICLE_RECORD_FLOATS;
-            let start = out.len() - alive as usize * stride;
-            let mut order: Vec<usize> = (0..alive as usize).collect();
-            order.sort_by(|&a, &b| {
-                let pa = Vec3::from_slice(&out[start + a * stride..start + a * stride + 3]);
-                let pb = Vec3::from_slice(&out[start + b * stride..start + b * stride + 3]);
-                let da = (pa - view.eye).dot(view.forward);
-                let db = (pb - view.eye).dot(view.forward);
-                db.total_cmp(&da)
-            });
-            let mut sorted = vec![0.0f32; alive as usize * stride];
-            for (dst, src) in order.iter().enumerate() {
-                sorted[dst * stride..(dst + 1) * stride]
+            let alive = alive as usize;
+            let start = out.len() - alive * stride;
+            state.sort_order.clear();
+            state.sort_order.extend(0..alive);
+            state.sort_depth.clear();
+            state.sort_depth.reserve(alive);
+            for i in 0..alive {
+                let pos = Vec3::from_slice(&out[start + i * stride..start + i * stride + 3]);
+                state.sort_depth.push((pos - view.eye).dot(view.forward));
+            }
+            let depths = &state.sort_depth;
+            state
+                .sort_order
+                .sort_by(|&a, &b| depths[b].total_cmp(&depths[a]));
+            state.sort_records.resize(alive * stride, 0.0);
+            for (dst, src) in state.sort_order.iter().enumerate() {
+                state.sort_records[dst * stride..(dst + 1) * stride]
                     .copy_from_slice(&out[start + src * stride..start + (src + 1) * stride]);
             }
-            out[start..start + sorted.len()].copy_from_slice(&sorted);
+            out[start..].copy_from_slice(&state.sort_records);
         }
         alive
     }
@@ -1141,6 +1197,17 @@ mod tests {
         };
         assert_eq!(messy.eval(0.0, 0.0), 1.0);
         assert_eq!(messy.eval(1.0, 0.0), 0.25);
+        let duplicate = [
+            CurveKey(1.0, 3.0),
+            CurveKey(0.0, 1.0),
+            CurveKey(0.5, 2.0),
+            CurveKey(0.5, 4.0),
+        ];
+        let mut sorted = duplicate;
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(eval_keys(&duplicate, t), eval_sorted_keys(&sorted, t));
+        }
     }
 
     /// «Между двумя кривыми»: r выбирается один раз — на середине
@@ -1190,6 +1257,26 @@ mod tests {
         assert!((mid[0] - 0.5).abs() < TOL);
         assert!((mid[1] - 0.5).abs() < TOL);
         assert!((mid[3] - 0.5).abs() < TOL, "альфа интерполируется");
+    }
+
+    #[test]
+    fn legacy_gradient_matches_unsorted_color_gradient() {
+        let keys = vec![
+            GradientKey {
+                t: 1.0,
+                color: [0.0, 1.0, 0.0, 0.0],
+            },
+            GradientKey {
+                t: 0.0,
+                color: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let gradient = ColorGradient { keys: keys.clone() };
+        let legacy = GradientParam::Legacy { keys };
+        let curves = std::collections::HashMap::new();
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(legacy.eval(t, &curves), gradient.eval(t));
+        }
     }
 
     /// Стартовый цвет: «между двумя» миксует по r частицы.
@@ -1322,6 +1409,7 @@ mod tests {
         let textures = graphon_render::textures::TextureLibrary::with_white_layer();
         let mut a = ParticleSimulator::default();
         let mut b = ParticleSimulator::default();
+        let mut reused = ParticleFrame::default();
         let mut dt_total = 0.0;
         for _ in 0..30 {
             let no_curves = std::collections::HashMap::new();
@@ -1333,15 +1421,18 @@ mod tests {
                 &no_curves,
                 1.0 / 60.0,
             );
-            let fb = b.update(
+            reused.records.push(f32::NAN); // update_into обязан очистить хвост
+            b.update_into(
                 std::slice::from_ref(&node),
                 &matrices,
                 view,
                 &textures,
                 &no_curves,
                 1.0 / 60.0,
+                &mut reused,
             );
-            assert_eq!(fa.records, fb.records, "кадры идентичны");
+            assert_eq!(fa.records, reused.records, "кадры идентичны");
+            assert_eq!(fa.draws.len(), reused.draws.len());
             dt_total += 1.0 / 60.0;
         }
         assert!(dt_total > 0.4, "симуляция прогнала полсекунды");

@@ -371,6 +371,35 @@ fn hashed_alpha_threshold_is_interleaved_gradient() {
     );
 }
 
+/// Поздний custom-indirect не тащит исходный GBuffer ради write_mask=empty:
+/// отдельный entry и pipeline/pass имеют ровно одну цель gi_applied.
+#[test]
+fn custom_indirect_late_has_single_color_target() {
+    let targets = super::gbuffer_late_target_states();
+    assert_eq!(targets.len(), 1);
+    let target = targets[0].as_ref().unwrap();
+    assert_eq!(target.format, crate::passes::gbuffer::light_buffer_format());
+    assert_eq!(target.write_mask, ColorWrites::ALL);
+
+    let mesh = crate::shader_graph::MESH_WGSL;
+    assert!(mesh.contains(
+        "fn fs_gbuffer_late(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> @location(0) vec4f"
+    ));
+    let pass = include_str!("../passes/custom_indirect.rs");
+    assert!(pass.contains("let attachments = [color(&rt.gi_applied_mips[0])];"));
+    assert!(!pass.contains("color(&rt.gbuffer0)"));
+    assert!(!pass.contains("color(&rt.velocity)"));
+    assert!(!pass.contains("color(&rt.mask)"));
+
+    let ensure = include_str!("ensure.rs");
+    let start = ensure
+        .find("pub(crate) fn build_late_sg_pipelines")
+        .expect("late pipeline builder");
+    let late = &ensure[start..];
+    assert!(late.contains("let targets = gbuffer_late_target_states();"));
+    assert!(late.contains("entry_point: Some(\"fs_gbuffer_late\")"));
+}
+
 /// Э2 (v2 forward_lit): masked-заливка forward-региона пишет gbuffer1
 /// (нормаль view, кодировка по режиму) — иначе GTAO/normal-offset марша теней/
 /// TAA-валидация читают на forward-пикселях ФОНОВУЮ нормаль (глубина верная
@@ -940,6 +969,27 @@ fn forward_pipes_compile_lazily_not_in_variant_compile() {
     assert!(
         src.contains("fn ensure_forward_pipes"),
         "ленивая сборка живёт в ensure_forward_pipes"
+    );
+}
+
+#[test]
+fn surface_variant_hot_path_uses_precomputed_identity() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/resources/ensure.rs"),
+    )
+    .expect("ensure.rs рядом с крейтом");
+    let start = src
+        .find("pub fn ensure_surface_variants")
+        .expect("ensure_surface_variants в ensure.rs");
+    let end = src[start..]
+        .find("pub fn ensure_forward_pipes")
+        .map(|i| start + i)
+        .expect("ensure_forward_pipes следует после ensure_surface_variants");
+    let body = &src[start..end];
+    assert!(body.contains("fg.identity_hash"));
+    assert!(
+        !body.contains("structure_key_with"),
+        "канонизация SG-графа не должна повторяться на каждом кадре"
     );
 }
 

@@ -35,8 +35,8 @@
 // (стадия fade_depth_copy; fade-меши в prepass discard'ятся — см.
 // fs_prepass) — источник scene-z для mesh_blend_fade. Отдельная группа
 // (bgl_fade), а не +1 в bgl_frame/bgl_geometry: лимит sampled textures
-// считается по лейауту, а geometry-групп сотни. Использует только
-// fs_gbuffer — prepass-пайплайн (fs_prepass) биндинг не требует.
+// считается по лейауту, а geometry-групп сотни. Используют fs_gbuffer и
+// fs_gbuffer_late через общий sg_surface — prepass (fs_prepass) не требует.
 @group(2) @binding(0) var fade_depth: texture_depth_2d;
 
 // Смещение на регион меша своего дро задаёт динамический offset биндинга.
@@ -228,8 +228,17 @@ fn alpha_cut(object: Object, sg_alpha: f32, world: vec3f) {
     }
 }
 
-@fragment
-fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
+struct SgSurfaceVals {
+    albedo: vec3f,
+    rough: f32,
+    metal: f32,
+    emissive: vec3f,
+    n_view: vec3f,
+    shading_model: f32,
+    translucency: f32,
+};
+
+fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     let object = instances[in.obj];
     // Двусторонние поверхности (ткань, листва): куллинга в пайплайнах нет,
     // бэкфейс разворачивает нормаль к зрителю и шейдится как лицевая
@@ -276,16 +285,40 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     // (при fade_distance = 0 множитель ровно 1.0 — бит-паритет).
     alpha_cut(object, sg_alpha * mesh_blend_fade(object, in.pos), in.world);
 
+    var surface: SgSurfaceVals;
+    surface.albedo = sg_albedo;
+    surface.rough = sg_rough;
+    surface.metal = sg_metal;
+    surface.emissive = sg_emissive;
+    surface.n_view = n_view;
+    surface.shading_model = sg_shading_model;
+    surface.translucency = sg_translucency;
+    return surface;
+}
+
+// Поздний custom-indirect: тот же граф и alpha-cut, но единственная цель —
+// gi_applied. Не собираем неиспользуемые GBuffer/velocity/mask.
+@fragment
+fn fs_gbuffer_late(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+    let surface = sg_surface(in, ff);
+    return vec4f(surface.emissive, 1.0);
+}
+
+@fragment
+fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
+    let surface = sg_surface(in, ff);
+    let object = instances[in.obj];
+
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
     let ndc_now = in.clip_now.xy / in.clip_now.w;
     let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
 
     var out: GBufferOut;
-    out.light = vec4f(sg_emissive, 1.0);
-    let rough = clamp(sg_rough, 0.045, 1.0);
+    out.light = vec4f(surface.emissive, 1.0);
+    let rough = clamp(surface.rough, 0.045, 1.0);
     // g0.a: в режиме 0 зарезервирован под запечённый AO (1.0); в режимах
     // RG16/RGB10A2 у GBuffer1 нет канала под шероховатость — она здесь.
-    out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));
+    out.gbuffer0 = vec4f(surface.albedo, select(1.0, rough, frame.normals.x > 0.5));
     // Нормаль: oct квантуется в RGBA8 (~0.9° у полюса) — на гладких
     // поверхностях с медленным полем нормалей узкий лоб GGX (rough ≤ 0.5)
     // прорисовывает ячейки квантования полигональными ступенями. Дизер
@@ -293,16 +326,16 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     // квантования превращает ступени в мелкий шум — тот же приём, что у
     // HDRP/Decima для 8-битных нормалей. Режимы 16/10-бит (настройки
     // редактора): запас, при котором бэндинг перестаёт быть предметом.
-    out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);
+    out.gbuffer1 = pack_gbuffer1(surface.n_view, rough, in.pos.xy);
     // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
     // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
     // Канал a — просвечивание (листва): маска SSS для backlight-термина
     // light.wgsl.
     out.gbuffer2 = vec4f(
-        clamp(sg_metal, 0.0, 1.0),
+        clamp(surface.metal, 0.0, 1.0),
         0.04,
-        clamp(sg_shading_model * 0.5, 0.0, 1.0),
-        clamp(sg_translucency, 0.0, 1.0),
+        clamp(surface.shading_model * 0.5, 0.0, 1.0),
+        clamp(surface.translucency, 0.0, 1.0),
     );
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     // Material Mask (R32U): бит 0 — пост-эффекты (декали), бит 30 — hashed

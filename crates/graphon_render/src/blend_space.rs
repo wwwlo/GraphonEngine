@@ -65,33 +65,41 @@ impl BlendSpace {
     /// Веса сэмплов для точки параметров (нормированная сумма = 1). Нет
     /// сэмплов — пусто.
     pub fn solve(&self, p: [f32; 2]) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.solve_into(p, &mut out);
+        out
+    }
+
+    /// Вариант горячего пути: переиспользует буфер весов активного спейса.
+    pub fn solve_into(&self, p: [f32; 2], out: &mut Vec<f32>) {
+        out.clear();
         if self.samples.is_empty() {
-            return Vec::new();
+            return;
         }
+        out.resize(self.samples.len(), 0.0);
         if self.axes.len() <= 1 {
-            self.solve_1d(p[0])
+            self.solve_1d_into(p[0], out);
         } else {
-            self.solve_2d(p)
+            self.solve_2d_into(p, out);
         }
     }
 
     /// 1D: два ближайших сэмпла по оси 0, обратная lerp; кламп за краями.
-    fn solve_1d(&self, x: f32) -> Vec<f32> {
+    fn solve_1d_into(&self, x: f32, w: &mut [f32]) {
         let mut order: Vec<usize> = (0..self.samples.len()).collect();
         order.sort_by(|&a, &b| {
             self.samples[a].values[0]
                 .partial_cmp(&self.samples[b].values[0])
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        let mut w = vec![0.0; self.samples.len()];
         if x <= self.samples[order[0]].values[0] {
             w[order[0]] = 1.0;
-            return w;
+            return;
         }
         let last = *order.last().unwrap();
         if x >= self.samples[last].values[0] {
             w[last] = 1.0;
-            return w;
+            return;
         }
         // Первый отрезок [v[i], v[i+1]], содержащий x.
         for pair in order.windows(2) {
@@ -103,15 +111,15 @@ impl BlendSpace {
                 break;
             }
         }
-        w
     }
 
     /// 2D: барицентрики по троек сэмплов (грубый перебор); точка вне всех
     /// треугольников — ближайший сэмпл.
-    fn solve_2d(&self, p: [f32; 2]) -> Vec<f32> {
+    fn solve_2d_into(&self, p: [f32; 2], out: &mut [f32]) {
         let n = self.samples.len();
         if n == 1 {
-            return vec![1.0];
+            out[0] = 1.0;
+            return;
         }
         if n == 2 {
             // Отрезок: обратная lerp по проекции.
@@ -124,7 +132,9 @@ impl BlendSpace {
             } else {
                 0.5
             };
-            return vec![1.0 - t, t];
+            out[0] = 1.0 - t;
+            out[1] = t;
+            return;
         }
         // Перебор троек: первый треугольник, содержащий точку (включая
         // границы), даёт барицентрические веса.
@@ -137,11 +147,10 @@ impl BlendSpace {
                         &self.samples[k].values,
                         p,
                     ) {
-                        let mut out = vec![0.0; n];
                         out[i] = w[0];
                         out[j] = w[1];
                         out[k] = w[2];
-                        return out;
+                        return;
                     }
                 }
             }
@@ -156,9 +165,7 @@ impl BlendSpace {
                 best_d = d;
             }
         }
-        let mut out = vec![0.0; n];
         out[best] = 1.0;
-        out
     }
 }
 
@@ -218,6 +225,17 @@ mod tests {
         assert_eq!(a.len(), b.len());
         for (x, y) in a.iter().zip(b) {
             assert!((x - y).abs() < 1e-3, "{a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn solve_into_reuses_dirty_output_and_matches_solve() {
+        let s = space_1d(&[0.0, 100.0, 200.0]);
+        let mut out = vec![9.0; 7];
+        for x in [-10.0, 0.0, 50.0, 150.0, 200.0, 300.0] {
+            let expected = s.solve([x, 0.0]);
+            s.solve_into([x, 0.0], &mut out);
+            assert_eq!(out, expected);
         }
     }
 

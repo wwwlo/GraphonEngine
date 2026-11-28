@@ -130,7 +130,9 @@ pub(crate) fn scan_sg_refs(expr: &str) -> Vec<u64> {
     out
 }
 
-/// Слат скаляра к векторному типу: WGSL не плюёт типы в `+`/`-` сам.
+/// Приведение входа к целевому типу: скаляр реплицируется (`vecNf(x)`),
+/// float-векторы разной ширины коэрсятся (`vec4f(v, 0.0)` / `v.xyz`).
+/// `vec4f(vec3f)` — невалидный WGSL, поэтому ширины не «сплатом единицы».
 pub(super) fn splat(expr: &str, from: SgType, to: SgType) -> String {
     if from == to {
         return expr.to_string();
@@ -141,7 +143,15 @@ pub(super) fn splat(expr: &str, from: SgType, to: SgType) -> String {
     if from == SgType::Matrix4 || to == SgType::Matrix4 {
         return expr.to_string();
     }
-    format!("{}({})", to.wgsl_name(), expr)
+    // Скаляр на векторном входе — репликация компонента (semantics splat).
+    if from == SgType::Scalar && !to.is_bool() {
+        return format!("{}({expr})", to.wgsl_name());
+    }
+    // Float-векторы разной ширины: паддинг/срез (coerce_vector), не каст.
+    if !from.is_bool() && !to.is_bool() && from.width() > 0 && to.width() > 0 {
+        return coerce_vector(expr, from, to);
+    }
+    format!("{}({expr})", to.wgsl_name())
 }
 
 /// Неявная конвертация float-векторов разной ширины (панель пускает такие
@@ -209,8 +219,8 @@ pub fn fragment_source_with_group(
 }
 
 /// Поздний custom-indirect вариант (стадия custom_indirect, между gi_apply
-/// и forward_lit): тот же fs_gbuffer и MRT-подпись, но экранные GI/SSR-ноды
-/// читают настоящие текстуры текущего кадра из группы 3
+/// и forward_lit): отдельный fs_gbuffer_late с одним цветовым выходом;
+/// экранные GI/SSR-ноды читают настоящие текстуры текущего кадра из группы 3
 /// (bgl_sg_screen_indirect). Ранние варианты получают заглушки = 0.
 pub fn late_fragment_source_with(
     base: &str,
@@ -1456,7 +1466,7 @@ fn emit_body<'g>(
         .iter()
         .copied()
         // Узлы тела цикла (SG12) эмитятся внутри for-блока своего Loop.
-        .filter(|&id| !ctx.is_loop_body_node(&id) && ctx.deps_ready(id, &emitted))
+        .filter(|&id| !ctx.is_scoped_node(&id) && ctx.deps_ready(id, &emitted))
         .collect();
     while let Some(&id) = ready.iter().next() {
         ready.remove(&id);
@@ -1473,6 +1483,14 @@ fn emit_body<'g>(
                         emitted.insert(*n);
                     }
                 }
+            }
+        } else if matches!(node.kind, SgNodeKind::Branch) {
+            // Ветвление (if/else): var выходного типа + if/else с
+            // присваиваниями; exclusive-узлы эмитятся внутри своих блоков.
+            lines.extend(ctx.branch_lines(id, "    ")?);
+            let info = &ctx.branches[&id];
+            for n in info.then_region.iter().chain(info.else_region.iter()) {
+                emitted.insert(*n);
             }
         } else if matches!(node.kind, SgNodeKind::FunctionCall { .. }) {
             lines.extend(ctx.fn_call_lines(id, "    ")?);
@@ -1515,22 +1533,37 @@ fn emit_body<'g>(
             // же dependent'ом — уже эмитенное не переэмиссится.
             if ctx.reachable.contains(&dep)
                 && !emitted.contains(&dep)
-                && !ctx.is_loop_body_node(&dep)
+                && !ctx.is_scoped_node(&dep)
                 && ctx.deps_ready(dep, &emitted)
             {
                 ready.insert(dep);
             }
         }
+        // Управляющие ноды (цикл/ветвление) зависят от external-узлов,
+        // которые могут питать их области не напрямую: после любой эмиссии
+        // перепроверяем готовность ещё не эмитенных управляющих нод.
+        for &ctrl in ctx.reachable.iter() {
+            if emitted.contains(&ctrl) || ctx.is_scoped_node(&ctrl) {
+                continue;
+            }
+            if matches!(
+                ctx.node(ctrl).kind,
+                SgNodeKind::RepeatCore { .. } | SgNodeKind::Branch
+            ) && ctx.deps_ready(ctrl, &emitted)
+            {
+                ready.insert(ctrl);
+            }
+        }
     }
-    // Kahn выдал не всё достижимое множество → остаток зациклен.
-    if emitted.len() != ctx.reachable.len() {
-        let stuck = ctx
-            .reachable
-            .iter()
-            .find(|id| !emitted.contains(*id))
-            .copied()
-            .unwrap();
-        return Err(SgError::Cycle { node: stuck });
+    // Kahn выдал не всё достижимое множество → остаток зациклен. Узлы
+    // областей циклов/веток эмитятся их блоками — верхний Кана их не
+    // нумерует; управляющие ноды при этом обязаны быть эмитены.
+    if let Some(stuck) = ctx
+        .reachable
+        .iter()
+        .find(|id| !emitted.contains(*id) && !ctx.is_scoped_node(id))
+    {
+        return Err(SgError::Cycle { node: *stuck });
     }
     Ok(lines)
 }
@@ -1540,6 +1573,7 @@ fn emit_body<'g>(
 /// до цикла). Содержит plain-предков портов body/cont и УЗЛЫ ВЛОЖЕННЫХ
 /// циклов (обход останавливается на их границе — их тела живут в собственных
 /// регионах, SG12-v2). Регионы циклов не пересекаются.
+#[derive(Clone)]
 struct LoopInfo {
     /// Узлы прямой области видимости (plain-предки body/cont; SG25 — все
     /// каналы + предикат cont) + узлы вложенных циклов.
@@ -1550,6 +1584,22 @@ struct LoopInfo {
     /// Каналы prev с реальными потребителями в теле (SG25): только для них
     /// эмитятся let'ы начала итерации.
     prev_used: BTreeSet<u32>,
+}
+
+/// Области ветвления `SgNodeKind::Branch`: then- и else-ветки — отдельные
+/// области видимости, эмитятся внутри блоков if/else. Общие предки и
+/// условие в области не входят (эмитятся до ветвления). Вложенные
+/// управляющие ноды входят в область, но их внутренности — свои области.
+#[derive(Clone)]
+struct BranchInfo {
+    /// Узлы, эмитящиеся внутри then-блока (plain-предки then + вложенные
+    /// управляющие ноды с их предпосылками; тела/ветки — собственные области).
+    then_region: BTreeSet<u64>,
+    /// То же для else-блока.
+    else_region: BTreeSet<u64>,
+    /// Внешние зависимости обеих веток и условия: должны быть эмитены до
+    /// ветвления. Ветка ждёт их в Кана (deps_ready / branch_arm_ready).
+    external: BTreeSet<u64>,
 }
 
 /// Стадия кодогенерации (SG18b): фрагментный выход класса графа или
@@ -1570,6 +1620,8 @@ struct Codegen<'g> {
     dependents: HashMap<u64, Vec<u64>>,
     /// Регионы циклов Loop (SG12) по id цикла.
     loops: BTreeMap<u64, LoopInfo>,
+    /// Области ветвления Branch (if/else) по id ноды.
+    branches: BTreeMap<u64, BranchInfo>,
     /// ДИНАМИЧЕСКИЕ параметры в порядке uniform-страницы: сортировка по
     /// имени (слот = кумулятивная сумма строк предыдущих; массивы 42f
     /// занимают count подряд). Статические в страницу не входят.
@@ -1843,7 +1895,7 @@ impl<'g> Codegen<'g> {
         let incoming = graph.incoming();
         let reachable =
             Self::collect_reachable(&nodes, &incoming, output_id, &statics, prune_ports)?;
-        let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
+        let (dependents, loops, branches) = Self::build_topo(&nodes, &incoming, &reachable)?;
         Self::check_reachable(graph, &nodes, &reachable, &params, stage, host)?;
         Self::assemble(
             graph,
@@ -1854,6 +1906,7 @@ impl<'g> Codegen<'g> {
             reachable,
             dependents,
             loops,
+            branches,
             output_id,
             fn_names,
             fn_object_params6w,
@@ -1897,7 +1950,7 @@ impl<'g> Codegen<'g> {
                 None,
             )?);
         }
-        let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
+        let (dependents, loops, branches) = Self::build_topo(&nodes, &incoming, &reachable)?;
         Self::check_reachable(
             graph,
             &nodes,
@@ -1916,6 +1969,7 @@ impl<'g> Codegen<'g> {
             reachable,
             dependents,
             loops,
+            branches,
             output_id,
             &HashMap::new(),
             &HashSet::new(),
@@ -1937,6 +1991,7 @@ impl<'g> Codegen<'g> {
         reachable: BTreeSet<u64>,
         dependents: HashMap<u64, Vec<u64>>,
         loops: BTreeMap<u64, LoopInfo>,
+        branches: BTreeMap<u64, BranchInfo>,
         output_id: u64,
         fn_names: &HashMap<(u64, String), String>,
         fn_object_params6w: &HashSet<String>,
@@ -1975,12 +2030,13 @@ impl<'g> Codegen<'g> {
             .iter()
             .filter_map(|p| p.sampler.map(|h| (p.name.clone(), h)))
             .collect();
-        Ok(Codegen {
+        let cg = Codegen {
             nodes,
             incoming,
             reachable,
             dependents,
             loops,
+            branches,
             params,
             statics,
             sampler_hints,
@@ -1996,7 +2052,9 @@ impl<'g> Codegen<'g> {
             },
             custom,
             output_id,
-        })
+        };
+        cg.validate_branches()?;
+        Ok(cg)
     }
 
     /// Таблица динамических параметров (uniform-страница, сортировка по
@@ -2255,7 +2313,14 @@ impl<'g> Codegen<'g> {
         nodes: &BTreeMap<u64, &'g SgNode>,
         incoming: &HashMap<(u64, u32), SgEdge>,
         reachable: &BTreeSet<u64>,
-    ) -> Result<(HashMap<u64, Vec<u64>>, BTreeMap<u64, LoopInfo>), SgError> {
+    ) -> Result<
+        (
+            HashMap<u64, Vec<u64>>,
+            BTreeMap<u64, LoopInfo>,
+            BTreeMap<u64, BranchInfo>,
+        ),
+        SgError,
+    > {
         // Обратные списки для Кана (только по достижимым).
         let mut dependents: HashMap<u64, Vec<u64>> = HashMap::new();
         for &id in reachable {
@@ -2326,6 +2391,18 @@ impl<'g> Codegen<'g> {
                         }
                         // Тело цикла живёт в собственном регионе — входы
                         // не обходятся.
+                        continue;
+                    }
+                    // Ветвление внутри тела: сама нода эмитится в теле цикла,
+                    // но её ветки — собственные области (branch_lines).
+                    // Обходим только условие: оно обязано быть вычислено до
+                    // if, в том же for-блоке (иначе чтение index/prev ветки
+                    // попадёт вне скоупа).
+                    if matches!(nodes[&id].kind, SgNodeKind::Branch) {
+                        region.insert(id);
+                        if let Some(e) = incoming.get(&(id, 0)) {
+                            stack.push((e.from_node, e.from_port));
+                        }
                         continue;
                     }
                     if !region.insert(id) {
@@ -2553,6 +2630,17 @@ impl<'g> Codegen<'g> {
                             }
                         }
                     }
+                } else if matches!(nodes[&x].kind, SgNodeKind::Branch) {
+                    // Ветвление: до if нужен только cond; then/else живут
+                    // в собственных областях (эмитятся branch_lines).
+                    if let Some(e) = incoming.get(&(x, 0)) {
+                        if e.from_node != x
+                            && e.from_node != lid
+                            && !info.region.contains(&e.from_node)
+                        {
+                            ext.insert(e.from_node);
+                        }
+                    }
                 } else {
                     for (p, _) in nodes[&x].kind.inputs().iter().enumerate() {
                         if let Some(e) = incoming.get(&(x, p as u32)) {
@@ -2568,6 +2656,42 @@ impl<'g> Codegen<'g> {
         for (lid, ext) in rebuilt {
             loops.get_mut(&lid).unwrap().external = ext;
         }
+        // ─── Ветвление (if/else): области then/else ─────────────────────
+        let mut branches = build_branches(&nodes, &incoming, &reachable, &loops, &dependents);
+        // Условие/общие предки веток, эмитимые внутри области ветки, могут
+        // зависеть от узлов вне объемлющего цикла: транзитивно протягиваем
+        // external веток в внешние Repeat/branch-скоупы (иначе use-before-
+        // declare: цикл эмитится раньше общего предка с большим id).
+        propagate_scope_externals(&mut loops, &mut branches);
+        // Выход области ветки наружу невозможен: let/var объявлены в блоке
+        // if/else. Узлы с внешними потребителями уже подняты из области
+        // (hoist), поэтому здесь ловятся только настоящие утечки через
+        // вложенные области.
+        let raw_branch_arms: BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)> = branches
+            .iter()
+            .map(|(&b, info)| (b, (info.then_region.clone(), info.else_region.clone())))
+            .collect();
+        for (&bid, info) in &branches {
+            for region in [&info.then_region, &info.else_region] {
+                for &id in region {
+                    for &dep in dependents.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
+                        if dep == bid
+                            || region.contains(&dep)
+                            || control_internals_contains(region, dep, &loops, &raw_branch_arms, 0)
+                        {
+                            continue;
+                        }
+                        return Err(SgError::BranchBodyLeak {
+                            node: id,
+                            branch_node: bid,
+                        });
+                    }
+                }
+            }
+        }
+        // Узел региона цикла не потребляется снаружи области видимости:
+        // областью считается и вложенная ветка/цикл, чья управляющая нода
+        // в регионе (их тела эмитятся внутри).
         // Позиции потребителей выходов: index/prev читаются только ВНУТРИ
         // области видимости цикла (собственный регион или транзитивно
         // вложенный — let'ы предка в скоупе тела, SG12-v2), out — только
@@ -2587,7 +2711,7 @@ impl<'g> Codegen<'g> {
                     if e2.from_node != lid {
                         continue;
                     }
-                    let inside = sg_strict_inside(&loops, lid, id);
+                    let inside = sg_strict_inside(&loops, &raw_branch_arms, lid, id);
                     if e2.from_port < index_port && (inside || id == lid) {
                         return Err(SgError::LoopOutLeak {
                             node: id,
@@ -2615,7 +2739,7 @@ impl<'g> Codegen<'g> {
         for (&lid, info) in &loops {
             for &id in &info.region {
                 for &dep in dependents.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
-                    if dep == lid || sg_strict_inside(&loops, lid, dep) {
+                    if dep == lid || sg_strict_inside(&loops, &raw_branch_arms, lid, dep) {
                         continue;
                     }
                     return Err(SgError::LoopBodyLeak {
@@ -2644,7 +2768,7 @@ impl<'g> Codegen<'g> {
                 }
             }
         }
-        Ok((dependents, loops))
+        Ok((dependents, loops, branches))
     }
 
     /// Константы не проходят через out_expr (без let) — конечность
@@ -2826,6 +2950,13 @@ impl<'g> Codegen<'g> {
                 // биндят geometry-sg группа (b4/b5) и glass-группы (b7/b8);
                 // post/compute/sky/free слотов не имеют.
                 Some("планарное отражение доступно surface- и glass-графам".to_string())
+            } else if class == SgKind::Free && matches!(kind, SgNodeKind::Branch) {
+                // Universal-эмиттер свободных графов много-стейтментных
+                // конструкций не знает: честная ошибка вместо пустого WGSL.
+                Some(
+                    "ветвление (if/else) не выражается в свободном графе — используй шаблонный класс или ноду Select"
+                        .to_string(),
+                )
             } else if kind.sky_only() && graph.kind != SgKind::Sky {
                 Some("направление неба доступно только sky-графам".to_string())
             } else if matches!(kind, SgNodeKind::CustomExpr { .. })
@@ -3192,10 +3323,15 @@ impl<'g> Codegen<'g> {
         *self.nodes.get(&id).expect("node: узел графа")
     }
 
-    /// Узел принадлежит телу какого-нибудь Loop (эмитится внутри for-блока,
-    /// в общий топ-порядок не попадает).
-    fn is_loop_body_node(&self, id: &u64) -> bool {
+    /// Узел принадлежит области видимости управляющей ноды (тело цикла или
+    /// ветка if/else): эмитится внутри её блока, в общий топ-порядок не
+    /// попадает.
+    fn is_scoped_node(&self, id: &u64) -> bool {
         self.loops.values().any(|info| info.region.contains(id))
+            || self
+                .branches
+                .values()
+                .any(|info| info.then_region.contains(id) || info.else_region.contains(id))
     }
 
     /// Зависимости узла (источники подключённых рёбер) в достижимом множестве.
@@ -3228,6 +3364,15 @@ impl<'g> Codegen<'g> {
                 }
             }
             return info.external.iter().all(|d| done.contains(d));
+        }
+        // Ветвление (if/else): ждём условие и общие/внешние зависимости;
+        // узлы веток эмитятся внутри блока branch_lines.
+        if matches!(kind, SgNodeKind::Branch) {
+            let info = &self.branches[&id];
+            return info
+                .external
+                .iter()
+                .all(|d| !self.reachable.contains(d) || done.contains(d));
         }
         let dead = dead_switch_ports(kind, &self.statics);
         let edges_ok = kind.inputs().iter().enumerate().all(|(port_idx, _)| {
@@ -3323,6 +3468,15 @@ impl<'g> Codegen<'g> {
                 for (i, p) in node.kind.inputs().iter().enumerate().take(2) {
                     w = w.max(self.input_type(id, i as u32, p).width());
                 }
+                SgType::from_width(w)
+            }
+            // Ветвление (if/else): выход — доминанта then/else, как у Select.
+            SgNodeKind::Branch => {
+                let ins = node.kind.inputs();
+                let w = self
+                    .input_type(id, 1, &ins[1])
+                    .width()
+                    .max(self.input_type(id, 2, &ins[2]).width());
                 SgType::from_width(w)
             }
             // SG26c: детекторы NaN/∞ — bool той же ширины, что вход.
@@ -3537,6 +3691,9 @@ impl<'g> Codegen<'g> {
                         &self.node(id).kind,
                         SgNodeKind::RepeatCore { .. } if port.name != "count"
                     )
+                    // Ветвление: then/else — любой float (доминанта в
+                    // branch_lines), cond проверяется там же строго.
+                    || matches!(&self.node(id).kind, SgNodeKind::Branch)
                     // Рерут проводит любой тип (хэндлы тоже) — строгий
                     // порт за ним.
                     || matches!(&self.node(id).kind, SgNodeKind::Reroute)
@@ -3873,7 +4030,11 @@ impl<'g> Codegen<'g> {
         if matches!(&node.kind, SgNodeKind::Reroute) {
             return Ok(self.input_expr(id, &node.kind.inputs()[0])?);
         }
-        if matches!(&node.kind, SgNodeKind::RepeatCore { .. }) {
+        if matches!(
+            &node.kind,
+            SgNodeKind::RepeatCore { .. } | SgNodeKind::Branch
+        ) {
+            // Много-стейтментная эмиссия (loop_lines / branch_lines).
             return Ok(String::new());
         }
         // Размер кадра (SG13d) — классозависим (SG15): compute-шаблон
@@ -4272,6 +4433,473 @@ impl<'g> Codegen<'g> {
     /// (deps_ready цикла их ждёт), поэтому в теле доступны по имени.
     /// Вложенный Loop (SG12-v2) — рекурсия с отступом глубже; имена WGSL
     /// уникальны по id ноды на любой глубине.
+    /// Эмиссия ветвления (if/else): `var sg{id}_0: T;` + if/else с
+    /// присваиваниями. Exclusive-узлы веток эмитятся внутри своих блоков
+    /// локальным Кана; общие предки и условие уже в скоупе (external).
+    fn branch_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
+        let body_indent = format!("{indent}    ");
+        let info = &self.branches[&id];
+        let node = self.node(id);
+        if node.kind.output_count() != 1 {
+            return Err(SgError::BadBranch {
+                node: id,
+                reason: "у ветвления ровно один выход".into(),
+            });
+        }
+        let ins = node.kind.inputs();
+        // cond — строгий скалярный bool (векторный select — нода Select).
+        let cond_ty = self.input_type(id, 0, &ins[0]);
+        if cond_ty != SgType::Bool {
+            return Err(SgError::BadBranch {
+                node: id,
+                reason: format!(
+                    "условие «cond» должно быть скалярным bool, приходит {}",
+                    cond_ty
+                ),
+            });
+        }
+        let then_t = self.input_type(id, 1, &ins[1]);
+        let else_t = self.input_type(id, 2, &ins[2]);
+        for (name, ty) in [("then", then_t), ("else", else_t)] {
+            if ty.is_bool() || ty.width() == 0 {
+                return Err(SgError::BadBranch {
+                    node: id,
+                    reason: format!("ветка «{name}» должна быть float-значением, приходит {ty} (bool/матрицы/handle в V1 не поддерживаются)"),
+                });
+            }
+        }
+        let dom = SgType::from_width(then_t.width().max(else_t.width()));
+        let cond = self.input_expr(id, &ins[0])?;
+        let then_expr = splat(&self.input_expr(id, &ins[1])?, then_t, dom);
+        let else_expr = splat(&self.input_expr(id, &ins[2])?, else_t, dom);
+
+        let mut lines = Vec::new();
+        lines.push(format!("{indent}var sg{id}_0: {};", dom.wgsl_name()));
+        lines.push(format!("{indent}if ({cond}) {{"));
+        self.push_arm_lines(id, &info.then_region, &body_indent, &mut lines)?;
+        lines.push(format!("{body_indent}sg{id}_0 = {then_expr};"));
+        lines.push(format!("{indent}}} else {{"));
+        self.push_arm_lines(id, &info.else_region, &body_indent, &mut lines)?;
+        lines.push(format!("{body_indent}sg{id}_0 = {else_expr};"));
+        lines.push(format!("{indent}}}"));
+        Ok(lines)
+    }
+
+    /// Узлы одной ветки в локальном Кана (порядок детерминирован — по id).
+    /// Вложенные циклы/ветвления эмитятся рекурсией.
+    fn push_arm_lines(
+        &self,
+        owner: u64,
+        region: &BTreeSet<u64>,
+        indent: &str,
+        lines: &mut Vec<String>,
+    ) -> Result<(), SgError> {
+        let mut done: BTreeSet<u64> = BTreeSet::new();
+        let mut order: Vec<u64> = Vec::with_capacity(region.len());
+        let mut ready: BTreeSet<u64> = region
+            .iter()
+            .copied()
+            .filter(|&nid| self.branch_arm_ready(nid, owner, region, &done))
+            .collect();
+        while let Some(&nid) = ready.iter().next() {
+            ready.remove(&nid);
+            order.push(nid);
+            done.insert(nid);
+            for &d in region {
+                if !done.contains(&d) && self.branch_arm_ready(d, owner, region, &done) {
+                    ready.insert(d);
+                }
+            }
+        }
+        if order.len() != region.len() {
+            let stuck = region
+                .iter()
+                .find(|nid| !done.contains(*nid))
+                .copied()
+                .unwrap();
+            return Err(SgError::Cycle { node: stuck });
+        }
+        for nid in order {
+            let rn = self.node(nid);
+            if matches!(rn.kind, SgNodeKind::RepeatCore { .. }) {
+                lines.extend(self.loop_lines(nid, indent)?);
+                continue;
+            }
+            if matches!(rn.kind, SgNodeKind::Branch) {
+                lines.extend(self.branch_lines(nid, indent)?);
+                continue;
+            }
+            if matches!(rn.kind, SgNodeKind::FunctionCall { .. }) {
+                lines.extend(self.fn_call_lines(nid, indent)?);
+                continue;
+            }
+            if matches!(rn.kind, SgNodeKind::SamplerState { .. }) {
+                continue;
+            }
+            if matches!(rn.kind, SgNodeKind::CustomExpr { .. }) {
+                lines.extend(self.custom_lines(nid, indent)?);
+                continue;
+            }
+            if matches!(rn.kind, SgNodeKind::ScreenProbe { .. }) {
+                lines.extend(self.screen_probe_lines(nid, indent)?);
+                continue;
+            }
+            if matches!(rn.kind, SgNodeKind::PlanarReflection) {
+                lines.extend(self.planar_lines(nid, indent)?);
+                continue;
+            }
+            for out_port in 0..rn.kind.outputs().len() {
+                if matches!(self.out_type(nid, out_port as u32), SgType::Texture2DArray) {
+                    continue;
+                }
+                let expr = self.out_expr(nid, out_port)?;
+                lines.push(format!("{indent}let sg{nid}_{out_port} = {expr};"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Готовность узла при эмиссии ветки owner. Источники вне ветки уже
+    /// эмитены до `if`; источники внутри — ждут `done`. Чтение выхода самой
+    /// ветки внутри её блока — цикл/утечка (честный Cycle).
+    fn branch_arm_ready(
+        &self,
+        nid: u64,
+        owner: u64,
+        region: &BTreeSet<u64>,
+        done: &BTreeSet<u64>,
+    ) -> bool {
+        let kind = &self.nodes[&nid].kind;
+        let wait = |src: u64| -> bool {
+            if src == owner {
+                return false;
+            }
+            !region.contains(&src) || done.contains(&src)
+        };
+        if let SgNodeKind::RepeatCore {
+            accs, breakable, ..
+        } = kind
+        {
+            let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+            for port in std::iter::once(0u32)
+                .chain((0..n).map(|k| 1 + 2 * k))
+                .chain(if *breakable { vec![1 + 2 * n] } else { vec![] })
+            {
+                if let Some(e) = self.incoming.get(&(nid, port)) {
+                    if !wait(e.from_node) {
+                        return false;
+                    }
+                }
+            }
+            // Источники тела вне региона цикла (в т.ч. exclusive-узлы
+            // ветки) обязаны быть эмитены до for — иначе let тела
+            // окажется вне скоупа.
+            return self.loops[&nid]
+                .external
+                .iter()
+                .all(|&d| d != owner && (!region.contains(&d) || done.contains(&d)));
+        }
+        if matches!(kind, SgNodeKind::Branch) {
+            let info = &self.branches[&nid];
+            return info.external.iter().all(|&d| wait(d));
+        }
+        kind.inputs()
+            .iter()
+            .enumerate()
+            .all(|(p, _)| match self.incoming.get(&(nid, p as u32)) {
+                Some(e) => wait(e.from_node),
+                None => true,
+            })
+    }
+
+    /// Валидация ветвления: типы + uniformity. naga 30 не проверяет
+    /// uniformity фрагментных производных/неявных сэмплов, поэтому в ветке
+    /// с неоднородным условием запрещены implicit-LOD sample, dpdx/dpdy/
+    /// fwidth, барьеры compute и всё, что от них зависит в этой же области.
+    /// Общие (поднятые до ветвления) сэмплы допустимы: они вычисляются в
+    /// однородном control flow.
+    fn validate_branches(&self) -> Result<(), SgError> {
+        if self.branches.is_empty() {
+            return Ok(());
+        }
+        let mut prov: HashMap<u64, bool> = HashMap::new();
+        let mut visiting: BTreeSet<u64> = BTreeSet::new();
+        for &bid in self.branches.keys() {
+            let node = self.node(bid);
+            let ins = node.kind.inputs();
+            if node.kind.output_count() != 1 {
+                return Err(SgError::BadBranch {
+                    node: bid,
+                    reason: "у ветвления ровно один выход".into(),
+                });
+            }
+            let cond_ty = self.input_type(bid, 0, &ins[0]);
+            if cond_ty != SgType::Bool {
+                return Err(SgError::BadBranch {
+                    node: bid,
+                    reason: format!(
+                        "условие «cond» должно быть скалярным bool, приходит {cond_ty}"
+                    ),
+                });
+            }
+            for (name, port) in [("then", 1usize), ("else", 2usize)] {
+                let ty = self.input_type(bid, port as u32, &ins[port]);
+                if ty.is_bool() || ty.width() == 0 {
+                    return Err(SgError::BadBranch {
+                        node: bid,
+                        reason: format!("ветка «{name}» должна быть float-значением, приходит {ty} (bool/матрицы/handle в V1 не поддерживаются)"),
+                    });
+                }
+            }
+        }
+        let mut branch_nonuniform: HashMap<u64, bool> = HashMap::new();
+        let bids: Vec<u64> = self.branches.keys().copied().collect();
+        for &bid in &bids {
+            let nonuniform = self.branch_nonuniform(
+                bid,
+                &bids,
+                &mut prov,
+                &mut visiting,
+                &mut branch_nonuniform,
+            );
+            let info = &self.branches[&bid];
+            for region in [&info.then_region, &info.else_region] {
+                let scope = self.scope_nodes(region);
+                // Сайд-эффекты V1 не поддерживаются ни в одной ветке.
+                for &nid in &scope {
+                    if is_branch_side_effect(&self.node(nid).kind) {
+                        return Err(SgError::BranchFlowForbidden {
+                            node: nid,
+                            branch_node: bid,
+                            reason: "сайд-эффекты (discard/запись/атомик/барьер) внутри ветвления в V1 не поддерживаются".into(),
+                        });
+                    }
+                }
+                if !nonuniform {
+                    continue;
+                }
+                // Тела .gsf не анализируются на uniformity в V1: вызов в
+                // неоднородной ветке мог бы утащить implicit-сэмпл
+                // (triplanar.gsf) мимо проверки — консервативно запрещаем.
+                for &nid in &scope {
+                    if matches!(self.node(nid).kind, SgNodeKind::FunctionCall { .. }) {
+                        return Err(SgError::BranchFlowForbidden {
+                            node: nid,
+                            branch_node: bid,
+                            reason: "вызов .gsf в ветке с неоднородным условием не проверяется на uniformity в V1 (используй ноду с явным LOD или вынеси вызов до ветвления)".into(),
+                        });
+                    }
+                }
+                // Taint: зависимость по данным внутри области от
+                // недопустимого узла — тоже недопустима.
+                let mut tainted: BTreeSet<u64> = BTreeSet::new();
+                let mut queue: Vec<u64> = scope
+                    .iter()
+                    .copied()
+                    .filter(|&nid| is_branch_flow_sensitive(&self.node(nid).kind))
+                    .collect();
+                for &nid in &scope {
+                    if is_branch_flow_sensitive(&self.node(nid).kind) {
+                        tainted.insert(nid);
+                    }
+                }
+                while let Some(nid) = queue.pop() {
+                    for &dep in self.dependents(nid) {
+                        if scope.contains(&dep) && tainted.insert(dep) && !queue.contains(&dep) {
+                            queue.push(dep);
+                        }
+                    }
+                }
+                for &nid in &scope {
+                    if !tainted.contains(&nid) {
+                        continue;
+                    }
+                    let kind = &self.node(nid).kind;
+                    let reason = if is_branch_flow_sensitive(kind) {
+                        if matches!(
+                            kind,
+                            SgNodeKind::Dpdx
+                                | SgNodeKind::Dpdy
+                                | SgNodeKind::Fwidth
+                                | SgNodeKind::Ellipse
+                                | SgNodeKind::RoundedRect
+                                | SgNodeKind::Polygon
+                        ) {
+                            "неявная производная (dpdx/dpdy/fwidth: форма/антиалиасинг) в ветке с неоднородным условием".to_string()
+                        } else if matches!(kind, SgNodeKind::TangentNormalToWorld) {
+                            "значение зависит от varying'ов (нормаль TBN) в ветке с неоднородным условием".to_string()
+                        } else if matches!(kind, SgNodeKind::WorkgroupBarrier) {
+                            "барьер compute в ветке с неоднородным условием".to_string()
+                        } else {
+                            "неявный textureSample/Bias в ветке с неоднородным условием (используй явный LOD, Gradient или textureLoad)".to_string()
+                        }
+                    } else {
+                        "значение зависит от производной/неявного сэмпла в ветке с неоднородным условием".to_string()
+                    };
+                    return Err(SgError::BranchFlowForbidden {
+                        node: nid,
+                        branch_node: bid,
+                        reason,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Неоднородность ветки: неоднородное условие или вложенность в ветку
+    /// с неоднородным условием.
+    fn branch_nonuniform(
+        &self,
+        bid: u64,
+        ids: &[u64],
+        prov: &mut HashMap<u64, bool>,
+        visiting: &mut BTreeSet<u64>,
+        memo: &mut HashMap<u64, bool>,
+    ) -> bool {
+        if let Some(&v) = memo.get(&bid) {
+            return v;
+        }
+        let cond_uniform = match self.incoming.get(&(bid, 0)) {
+            Some(e) => self.provenance_uniform(e.from_node, prov, visiting),
+            None => true,
+        };
+        let mut nonuniform = !cond_uniform;
+        if !nonuniform {
+            for &other in ids {
+                if other == bid {
+                    continue;
+                }
+                let info = &self.branches[&other];
+                if info.then_region.contains(&bid)
+                    || info.else_region.contains(&bid)
+                    || self.scope_nodes(&info.then_region).contains(&bid)
+                    || self.scope_nodes(&info.else_region).contains(&bid)
+                {
+                    if self.branch_nonuniform(other, ids, prov, visiting, memo) {
+                        nonuniform = true;
+                        break;
+                    }
+                }
+            }
+        }
+        memo.insert(bid, nonuniform);
+        nonuniform
+    }
+
+    /// Все узлы области вместе с внутренностями вложенных управляющих нод
+    /// (тела циклов, ветки вложенных Branch).
+    fn scope_nodes(&self, region: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let mut out: BTreeSet<u64> = region.clone();
+        let mut stack: Vec<u64> = region.iter().copied().collect();
+        while let Some(nid) = stack.pop() {
+            if let Some(info) = self.loops.get(&nid) {
+                for &n in &info.region {
+                    if out.insert(n) {
+                        stack.push(n);
+                    }
+                }
+            }
+            if let Some(info) = self.branches.get(&nid) {
+                for n in info.then_region.iter().chain(info.else_region.iter()) {
+                    if out.insert(*n) {
+                        stack.push(*n);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Однородность значения узла (консервативно): uniform-параметры,
+    /// константы, frame/object uniform и чистые операции — uniform;
+    /// varyings, текстуры-сэмплы, экран, кастомный WGSL и неизвестные
+    /// вызовы — nonuniform.
+    fn provenance_uniform(
+        &self,
+        id: u64,
+        memo: &mut HashMap<u64, bool>,
+        visiting: &mut BTreeSet<u64>,
+    ) -> bool {
+        if let Some(&v) = memo.get(&id) {
+            return v;
+        }
+        if !visiting.insert(id) {
+            // Цикл (prev/index): считаем uniform — неоднородность даст
+            // ветка/сэмпл в теле, если он есть.
+            return true;
+        }
+        let kind = &self.node(id).kind;
+        let uniform = if sg_inherently_nonuniform(kind) {
+            false
+        } else {
+            let decls = kind.inputs();
+            let mut ports: Vec<u32> = (0..decls.len() as u32).collect();
+            match kind {
+                SgNodeKind::StaticSwitch { name } => {
+                    let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
+                    ports = vec![if on { 0 } else { 1 }];
+                }
+                SgNodeKind::EnumSwitch { name, cases } => {
+                    if cases.is_empty() {
+                        ports.clear();
+                    } else {
+                        let v = self.statics.get(name).copied().unwrap_or(0.0);
+                        ports = vec![(v as i64).clamp(0, cases.len() as i64 - 1) as u32];
+                    }
+                }
+                _ => {}
+            }
+            let mut ok = ports
+                .into_iter()
+                .all(|p| match self.incoming.get(&(id, p)) {
+                    Some(e) => self.edge_source_uniform(*e, memo, visiting),
+                    // Неподключённый порт — его дефолт-выражение: `in.uv`/
+                    // `geom_n`/`object.*` — varying (неоднородно), литерал/
+                    // frame/params — uniform.
+                    None => branch_default_uniform(&decls[p as usize].default),
+                });
+            if ok {
+                for expr in self.nodes[&id].defaults.values() {
+                    if !branch_default_uniform(expr) {
+                        ok = false;
+                    }
+                    for dep in scan_sg_refs(expr) {
+                        if self.nodes.contains_key(&dep)
+                            && !self.provenance_uniform(dep, memo, visiting)
+                        {
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            ok
+        };
+        visiting.remove(&id);
+        memo.insert(id, uniform);
+        uniform
+    }
+
+    /// Однородность значения на ребре. Индекс цикла uniform, если uniform
+    /// счётчик (итерация — целое по всем пикселям), независимо от тела.
+    fn edge_source_uniform(
+        &self,
+        e: SgEdge,
+        memo: &mut HashMap<u64, bool>,
+        visiting: &mut BTreeSet<u64>,
+    ) -> bool {
+        if let SgNodeKind::RepeatCore { accs, .. } = &self.nodes[&e.from_node].kind {
+            let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+            if e.from_port == n {
+                return match self.incoming.get(&(e.from_node, 0)) {
+                    Some(ce) => self.provenance_uniform(ce.from_node, memo, visiting),
+                    None => true,
+                };
+            }
+        }
+        self.provenance_uniform(e.from_node, memo, visiting)
+    }
+
     fn loop_lines(&self, id: u64, indent: &str) -> Result<Vec<String>, SgError> {
         let body_indent = format!("{indent}    ");
         let info = &self.loops[&id];
@@ -4398,6 +5026,11 @@ impl<'g> Codegen<'g> {
                 lines.extend(self.loop_lines(*nid, &body_indent)?);
                 continue;
             }
+            // Ветвление в теле цикла: var + if/else, как в emit_body.
+            if matches!(rn.kind, SgNodeKind::Branch) {
+                lines.extend(self.branch_lines(*nid, &body_indent)?);
+                continue;
+            }
             // FunctionCall (SG19) в теле цикла: многострочный вызов
             // (temp-структура при нескольких выходах), как у emit_body.
             if matches!(rn.kind, SgNodeKind::FunctionCall { .. }) {
@@ -4412,6 +5045,17 @@ impl<'g> Codegen<'g> {
             // Custom WGSL в теле цикла: стейтменты дословно, как у emit_body.
             if matches!(rn.kind, SgNodeKind::CustomExpr { .. }) {
                 lines.extend(self.custom_lines(*nid, &body_indent)?);
+                continue;
+            }
+            // Проба экрана и планарное отражение — много-стейтментные
+            // (let uv/ok/color), как в emit_body: expression-путь дал бы
+            // `let = ;`.
+            if matches!(rn.kind, SgNodeKind::ScreenProbe { .. }) {
+                lines.extend(self.screen_probe_lines(*nid, &body_indent)?);
+                continue;
+            }
+            if matches!(rn.kind, SgNodeKind::PlanarReflection) {
+                lines.extend(self.planar_lines(*nid, &body_indent)?);
                 continue;
             }
             for out_port in 0..rn.kind.outputs().len() {
@@ -4492,6 +5136,13 @@ impl<'g> Codegen<'g> {
                 .iter()
                 .all(|d| *d == owner || !owner_region.contains(d) || done.contains(d));
         }
+        if matches!(kind, SgNodeKind::Branch) {
+            let info = &self.branches[&nid];
+            return info
+                .external
+                .iter()
+                .all(|d| *d == owner || !owner_region.contains(d) || done.contains(d));
+        }
         kind.inputs()
             .iter()
             .enumerate()
@@ -4502,6 +5153,623 @@ impl<'g> Codegen<'g> {
                 _ => true,
             })
     }
+}
+
+/// Дефолт неподключённого порта: обращения к varying'ам/объектным
+/// интерполяторам неоднородны по пикселю, литералы/frame/params — uniform.
+fn branch_default_uniform(expr: &str) -> bool {
+    let compact = expr.replace(' ', "");
+    !(compact.contains("in.")
+        || compact.contains("geom_")
+        || compact.contains("object.")
+        || compact.contains("vs_"))
+}
+
+/// Узел сам недопустим в неоднородной ветке: неявный sample/Bias,
+/// производная или барьер compute (naga 30 uniformity не проверяет).
+fn is_branch_flow_sensitive(kind: &SgNodeKind) -> bool {
+    if matches!(
+        kind,
+        SgNodeKind::Dpdx
+            | SgNodeKind::Dpdy
+            | SgNodeKind::Fwidth
+            | SgNodeKind::WorkgroupBarrier
+            // Формы/антиалиасинг (SG45) считают fwidth внутри хелперов
+            // (ellipse/rounded_rect/polygon) — неявная производная.
+            | SgNodeKind::Ellipse
+            | SgNodeKind::RoundedRect
+            | SgNodeKind::Polygon
+            // TangentNormalToWorld читает varying'и (geom_n/in.tangent) —
+            // значение по пикселю; в неоднородной ветке не проверяется.
+            | SgNodeKind::TangentNormalToWorld
+    ) {
+        return true;
+    }
+    let sampling = matches!(
+        kind,
+        SgNodeKind::SampleTexture { .. }
+            | SgNodeKind::SampleTextureLayer { .. }
+            | SgNodeKind::ConstantTexture { .. }
+            | SgNodeKind::BakedTexture { .. }
+            | SgNodeKind::SampleNormal { .. }
+            | SgNodeKind::NormalFromHeight { .. }
+            | SgNodeKind::ParamTexture { .. }
+            | SgNodeKind::TriplanarTexture { .. }
+            | SgNodeKind::TriplanarBaked { .. }
+            | SgNodeKind::SampleCubemap { .. }
+            | SgNodeKind::BakedCubemap { .. }
+    );
+    sampling
+        && matches!(
+            kind.mip_mode(),
+            crate::shader_graph::SgMipMode::Standard | crate::shader_graph::SgMipMode::Bias
+        )
+}
+
+/// Сайд-эффекты/непроверяемый код: V1-ветвление их не поддерживает.
+fn is_branch_side_effect(kind: &SgNodeKind) -> bool {
+    matches!(
+        kind,
+        SgNodeKind::Discard
+            | SgNodeKind::FreeStore { .. }
+            | SgNodeKind::Atomic { .. }
+            | SgNodeKind::WorkgroupBarrier
+            | SgNodeKind::VaryingOut { .. }
+            | SgNodeKind::CustomExpr { .. }
+    )
+}
+
+/// Консервативный источник nonuniform-значений: varyings, текстуры-сэмплы,
+/// экран, object-varying/кастомные буферы и неизвестный WGSL.
+fn sg_inherently_nonuniform(kind: &SgNodeKind) -> bool {
+    use SgNodeKind::*;
+    matches!(
+        kind,
+        // Varyings и vertex-входы.
+        Uv | WorldPos
+            | Normal
+            | LocalPosition
+            | TangentWorld
+            | VertexColor
+            | VertexPosition
+            | VertexNormal
+            | VertexTangent
+            | VaryingIn { .. }
+            // Нормаль из TBN вершинных тангентов (varying'и).
+            | TangentNormalToWorld
+            // Формы (SG45): fwidth/антиалиасинг по пикселю.
+            | Ellipse
+            | RoundedRect
+            | Polygon
+            // Экранная геометрия и пробы.
+            | ScreenPosition
+            | ViewDirection
+            | BitangentWorld
+            | ScreenProbe { .. }
+            | PlanarReflection
+            | DepthFade
+            // Текстуры/сэмплы (значение по пикселю).
+            | SampleTexture { .. }
+            | SampleTextureLayer { .. }
+            | ConstantTexture { .. }
+            | BakedTexture { .. }
+            | TriplanarTexture { .. }
+            | TriplanarBaked { .. }
+            | SampleCubemap { .. }
+            | BakedCubemap { .. }
+            | SampleNormal { .. }
+            | NormalFromHeight { .. }
+            | ParamTexture { .. }
+            | SampleObject
+            | SceneColor
+            | SceneDepth
+            | SampleTextureLevel
+            | TextureLoad
+            | PixelCoord
+            | DepthLoad
+            | Gbuffer1Load
+            | PyramidLoad
+            | ChainLoad
+            // Object-varying буферы кастомных параметров.
+            | SurfaceParameters { .. }
+            | MaterialParameters { .. }
+            // Неизвестный/кастомный WGSL.
+            | CustomExpr { .. }
+            | FunctionCall { .. }
+            | FunctionInput { .. }
+            | FunctionOutput { .. }
+            | FreeIn { .. }
+            | FreeGlobal { .. }
+            | FreeCall { .. }
+            | FreeAccess { .. }
+            | WorkgroupVar { .. }
+            | Atomic { .. }
+            // Экранные/световые чтения по пикселю.
+            | SkyDir
+            | LinearDepth
+            | WorldFromDepth
+            | ViewFromDepth
+            | ProjectToUv
+            | EdgeFade
+            | ShadowAtten
+            | SpotAtten
+            | PointShadowAtten
+            | SampleIrradiance
+            | SampleReflectionProbe
+            | SampleScreenGi
+            | SampleSsr
+    )
+}
+
+/// Узел внутри области (прямо или во внутренностях вложенных управляющих
+/// нод).
+fn scope_contains(
+    region: &BTreeSet<u64>,
+    node: u64,
+    loops: &BTreeMap<u64, LoopInfo>,
+    raw: &BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)>,
+) -> bool {
+    region.contains(&node) || control_internals_contains(region, node, loops, raw, 0)
+}
+
+/// Протянуть external веток в объемлющие циклы и ветки (fixpoint): узел,
+/// нужный ветке внутри цикла/ветки, но лежащий вне её блока, обязан быть
+/// эмитен до управляющей ноды. Симметрично внешние узлы циклов внутри ветки
+/// попадают в external ветки. Регионы не меняются — только ожидания Кана.
+fn propagate_scope_externals(
+    loops: &mut BTreeMap<u64, LoopInfo>,
+    branches: &mut BTreeMap<u64, BranchInfo>,
+) {
+    let mut l = loops.clone();
+    let mut b = branches.clone();
+    let raw_of = |b: &BTreeMap<u64, BranchInfo>| -> BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)> {
+        b.iter()
+            .map(|(&id, info)| (id, (info.then_region.clone(), info.else_region.clone())))
+            .collect()
+    };
+    for _ in 0..(l.len() + b.len() + 1) {
+        let raw = raw_of(&b);
+        let mut add_loops: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        let mut add_branches: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        for (&lid, info) in &l {
+            for (&bid, bi) in &b {
+                if bid == lid || !scope_contains(&info.region, bid, &l, &raw) {
+                    continue;
+                }
+                for &d in &bi.external {
+                    if d != lid && !scope_contains(&info.region, d, &l, &raw) {
+                        add_loops.entry(lid).or_default().insert(d);
+                    }
+                }
+            }
+        }
+        for (&bid, bi) in &b {
+            for (&lid, li) in &l {
+                let in_arm = scope_contains(&bi.then_region, lid, &l, &raw)
+                    || scope_contains(&bi.else_region, lid, &l, &raw);
+                if !in_arm {
+                    continue;
+                }
+                for &d in &li.external {
+                    if d != bid
+                        && !scope_contains(&bi.then_region, d, &l, &raw)
+                        && !scope_contains(&bi.else_region, d, &l, &raw)
+                    {
+                        add_branches.entry(bid).or_default().insert(d);
+                    }
+                }
+            }
+        }
+        let mut changed = false;
+        for (lid, add) in add_loops {
+            if let Some(info) = l.get_mut(&lid) {
+                for d in add {
+                    changed |= info.external.insert(d);
+                }
+            }
+        }
+        for (bid, add) in add_branches {
+            if let Some(info) = b.get_mut(&bid) {
+                for d in add {
+                    changed |= info.external.insert(d);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    *loops = l;
+    *branches = b;
+}
+
+// ─── Области ветвления Branch (if/else) ──────────────────────────────────
+
+/// Источники, которые управляющая нода читает ДО своего блока (и которые
+/// обязаны быть вычислены в объемлющем скоупе): у цикла — count/init/cont,
+/// у ветвления — условие. Для обычной ноды — все входы.
+fn branch_prelude_sources(
+    nodes: &BTreeMap<u64, &SgNode>,
+    incoming: &HashMap<(u64, u32), SgEdge>,
+    id: u64,
+) -> Vec<u64> {
+    let kind = &nodes[&id].kind;
+    let ports: Vec<u32> = match kind {
+        SgNodeKind::RepeatCore {
+            accs, breakable, ..
+        } => {
+            let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
+            std::iter::once(0u32)
+                .chain((0..n).map(|k| 1 + 2 * k))
+                .chain(if *breakable { vec![1 + 2 * n] } else { vec![] })
+                .collect()
+        }
+        SgNodeKind::Branch => vec![0],
+        _ => (0..kind.inputs().len() as u32).collect(),
+    };
+    let mut out: Vec<u64> = ports
+        .into_iter()
+        .filter_map(|p| incoming.get(&(id, p)).map(|e| e.from_node))
+        .collect();
+    // Переопределения дефолтов пинов (SG19c) — тоже зависимости скоупа.
+    for expr in nodes[&id].defaults.values() {
+        out.extend(
+            scan_sg_refs(expr)
+                .into_iter()
+                .filter(|d| nodes.contains_key(d)),
+        );
+    }
+    out
+}
+
+/// Ветка bid вложена в цикл lid: цикл эмитится снаружи ветвления, его
+/// index/prev доступны в скоупе блока — повторно в область не входит.
+fn loop_encloses(loops: &BTreeMap<u64, LoopInfo>, lid: u64, bid: u64) -> bool {
+    loops
+        .get(&lid)
+        .is_some_and(|info| info.region.contains(&bid) || sg_in_scope(loops, lid, bid))
+}
+
+/// Замыкание предков ветки: plain-узлы + управляющие ноды с их
+/// предпосылками; тела циклов и ветки вложенных Branch — собственные области.
+fn branch_arm_closure(
+    bid: u64,
+    root: Option<u64>,
+    nodes: &BTreeMap<u64, &SgNode>,
+    incoming: &HashMap<(u64, u32), SgEdge>,
+    reachable: &BTreeSet<u64>,
+    loops: &BTreeMap<u64, LoopInfo>,
+    enclosing_branches: &BTreeSet<u64>,
+) -> BTreeSet<u64> {
+    let mut region = BTreeSet::new();
+    let Some(root) = root else {
+        return region;
+    };
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if id == bid || !reachable.contains(&id) || !nodes.contains_key(&id) {
+            continue;
+        }
+        // Объемлющий цикл/ветвление эмитятся раньше — их выходы в скоупе.
+        if matches!(nodes[&id].kind, SgNodeKind::RepeatCore { .. }) && loop_encloses(loops, id, bid)
+        {
+            continue;
+        }
+        if matches!(nodes[&id].kind, SgNodeKind::Branch) && enclosing_branches.contains(&id) {
+            continue;
+        }
+        if !region.insert(id) {
+            continue;
+        }
+        stack.extend(branch_prelude_sources(nodes, incoming, id));
+    }
+    region
+}
+
+/// Узел внутри внутренностей управляющей ноды control (тела цикла, веток
+/// вложенного Branch) — рекурсивно. `raw` — области ДО поднятия внешних
+/// потребителей (пере-приближение безопасно: не мешает поднятию, но
+/// сохраняет узлы, читаемые вложенными блоками).
+fn internals_contains(
+    control: u64,
+    node: u64,
+    loops: &BTreeMap<u64, LoopInfo>,
+    raw: &BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)>,
+    depth: usize,
+) -> bool {
+    if depth > loops.len() + raw.len() + 8 {
+        return false;
+    }
+    if let Some(info) = loops.get(&control) {
+        if info.region.contains(&node) {
+            return true;
+        }
+        return info
+            .region
+            .iter()
+            .any(|&c| internals_contains(c, node, loops, raw, depth + 1));
+    }
+    if let Some((then, els)) = raw.get(&control) {
+        for set in [then, els] {
+            if set.contains(&node) {
+                return true;
+            }
+            if set
+                .iter()
+                .any(|&c| internals_contains(c, node, loops, raw, depth + 1))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Узел внутри внутренностей ХОТЯ БЫ одной управляющей ноды из области.
+fn control_internals_contains(
+    region: &BTreeSet<u64>,
+    node: u64,
+    loops: &BTreeMap<u64, LoopInfo>,
+    raw: &BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)>,
+    depth: usize,
+) -> bool {
+    region
+        .iter()
+        .any(|&c| internals_contains(c, node, loops, raw, depth))
+}
+
+/// Кого ветка bid содержит (forward-достижимость от её входов then/else,
+/// с остановкой на самой ветке): нужно, чтобы не принять объемлющий Branch
+/// за вложенный и не эмитить его повторно внутри ветки.
+fn enclosing_branch_map(
+    branch_ids: &[u64],
+    incoming: &HashMap<(u64, u32), SgEdge>,
+    dependents: &HashMap<u64, Vec<u64>>,
+) -> BTreeMap<u64, BTreeSet<u64>> {
+    let mut out: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    for &owner in branch_ids {
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
+        let mut stack: Vec<u64> = [1u32, 2]
+            .into_iter()
+            .filter_map(|p| incoming.get(&(owner, p)).map(|e| e.from_node))
+            .collect();
+        while let Some(id) = stack.pop() {
+            if id == owner || !seen.insert(id) {
+                continue;
+            }
+            for &dep in dependents.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
+                if dep != owner {
+                    stack.push(dep);
+                }
+            }
+        }
+        for &bid in branch_ids {
+            if bid != owner && seen.contains(&bid) {
+                out.entry(bid).or_default().insert(owner);
+            }
+        }
+    }
+    out
+}
+
+/// Построить области Branch: условия и общие предки — до ветвления,
+/// эксклюзивные предки — внутри своего блока. Узлы области с внешними
+/// потребителями поднимаются (эмитятся до ветвления), чтобы не оставлять
+/// `let` вне скоупа; настоящие утечки ловит вызывающий пост-проход.
+fn build_branches(
+    nodes: &BTreeMap<u64, &SgNode>,
+    incoming: &HashMap<(u64, u32), SgEdge>,
+    reachable: &BTreeSet<u64>,
+    loops: &BTreeMap<u64, LoopInfo>,
+    dependents: &HashMap<u64, Vec<u64>>,
+) -> BTreeMap<u64, BranchInfo> {
+    let branch_ids: Vec<u64> = reachable
+        .iter()
+        .copied()
+        .filter(|&id| matches!(nodes[&id].kind, SgNodeKind::Branch))
+        .collect();
+    if branch_ids.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut enclosing = enclosing_branch_map(&branch_ids, incoming, dependents);
+    // Транзитивное замыкание: B3 в ветке B2, B2 в ветке B1 — B3 обязан
+    // вычесть и области B1 (иначе узел B1-ветки эмитится повторно).
+    loop {
+        let mut changed = false;
+        for &bid in &branch_ids {
+            let current: Vec<u64> = enclosing
+                .get(&bid)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            for c in current {
+                if let Some(up) = enclosing.get(&c).cloned() {
+                    for d in up {
+                        if d != bid && enclosing.entry(bid).or_default().insert(d) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let empty = BTreeSet::new();
+    // 1) Сырые замыкания и кандидаты.
+    let mut raw: BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)> = BTreeMap::new();
+    for &bid in &branch_ids {
+        let enc = enclosing.get(&bid).unwrap_or(&empty);
+        let then = branch_arm_closure(
+            bid,
+            incoming.get(&(bid, 1)).map(|e| e.from_node),
+            nodes,
+            incoming,
+            reachable,
+            loops,
+            enc,
+        );
+        let els = branch_arm_closure(
+            bid,
+            incoming.get(&(bid, 2)).map(|e| e.from_node),
+            nodes,
+            incoming,
+            reachable,
+            loops,
+            enc,
+        );
+        let cond = branch_arm_closure(
+            bid,
+            incoming.get(&(bid, 0)).map(|e| e.from_node),
+            nodes,
+            incoming,
+            reachable,
+            loops,
+            enc,
+        );
+        let shared: BTreeSet<u64> = then.intersection(&els).copied().collect();
+        let then_c: BTreeSet<u64> = then
+            .difference(&shared)
+            .filter(|n| !cond.contains(n))
+            .copied()
+            .collect();
+        let else_c: BTreeSet<u64> = els
+            .difference(&shared)
+            .filter(|n| !cond.contains(n))
+            .copied()
+            .collect();
+        raw.insert(bid, (then_c, else_c));
+    }
+    // 2) Поднятие узлов с внешними потребителями (fixpoint — поднятый узел
+    // делает внешним и своего предка).
+    let hoist = |bid: u64, set: &mut BTreeSet<u64>| loop {
+        let remove: Vec<u64> = set
+            .iter()
+            .copied()
+            .filter(|&x| {
+                dependents
+                    .get(&x)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|&d| {
+                        d != bid
+                            && d != x
+                            && !set.contains(&d)
+                            && !control_internals_contains(set, d, loops, &raw, 0)
+                    })
+            })
+            .collect();
+        if remove.is_empty() {
+            return;
+        }
+        for x in remove {
+            set.remove(&x);
+        }
+    };
+    let mut final_sets: BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)> = BTreeMap::new();
+    for &bid in &branch_ids {
+        let (mut then, mut els) = raw[&bid].clone();
+        hoist(bid, &mut then);
+        hoist(bid, &mut els);
+        final_sets.insert(bid, (then, els));
+    }
+    // 2a) Дедупликация с объемлющими областями: узел, уже эмитенный в
+    // объемлющем цикле/ветвлении, внутри вложенной ветки не повторяется.
+    let mut order: Vec<u64> = branch_ids.clone();
+    order.sort_by_key(|b| enclosing.get(b).map_or(0, |s| s.len()));
+    for &bid in &order {
+        let (mut then, mut els) = final_sets.remove(&bid).expect("области ветки");
+        if let Some(encs) = enclosing.get(&bid) {
+            for c in encs {
+                if let Some((ct, ce)) = final_sets.get(c) {
+                    then.retain(|n| !ct.contains(n) && !ce.contains(n));
+                    els.retain(|n| !ct.contains(n) && !ce.contains(n));
+                }
+            }
+        }
+        for (&lid, info) in loops.iter() {
+            if loop_encloses(loops, lid, bid) {
+                then.retain(|n| !info.region.contains(n));
+                els.retain(|n| !info.region.contains(n));
+            }
+        }
+        hoist(bid, &mut then);
+        hoist(bid, &mut els);
+        final_sets.insert(bid, (then, els));
+    }
+    // 3) Внешние зависимости: условие, корни веток вне областей, все
+    // предпосылки узлов областей, не попавшие в область.
+    let mut out: BTreeMap<u64, BranchInfo> = BTreeMap::new();
+    for &bid in &branch_ids {
+        let (then, els) = final_sets[&bid].clone();
+        let mut external: BTreeSet<u64> = BTreeSet::new();
+        for (port, region) in [(0u32, &then), (1u32, &then), (2u32, &els)] {
+            if let Some(e) = incoming.get(&(bid, port)) {
+                if e.from_node != bid && !region.contains(&e.from_node) {
+                    external.insert(e.from_node);
+                }
+            }
+        }
+        for region in [&then, &els] {
+            for &id in region {
+                let mut deps = branch_prelude_sources(nodes, incoming, id);
+                // Цикл внутри ветки: его тело и внешние зависимости читаются
+                // внутри for-блока, но их источники вне области ветки
+                // обязаны быть эмитены ДО if (порядок Кана).
+                if matches!(nodes[&id].kind, SgNodeKind::RepeatCore { .. }) {
+                    if let Some(info) = loops.get(&id) {
+                        deps.extend(info.external.iter().copied());
+                    }
+                }
+                for src in deps {
+                    if src != bid
+                        && !region.contains(&src)
+                        && !els.contains(&src)
+                        && !then.contains(&src)
+                    {
+                        external.insert(src);
+                    }
+                }
+            }
+        }
+        out.insert(
+            bid,
+            BranchInfo {
+                then_region: then,
+                else_region: els,
+                external,
+            },
+        );
+    }
+    // 3a) Внешние зависимости вложенных веток — тоже нужны до объемлющего
+    // if (внутренний branch_lines ждёт их как уже эмитенные). Глубокие —
+    // первыми.
+    let mut depth_order: Vec<u64> = branch_ids.clone();
+    depth_order.sort_by_key(|b| std::cmp::Reverse(enclosing.get(b).map_or(0, |s| s.len())));
+    for &bid in &depth_order {
+        let nested: Vec<u64> = {
+            let info = &out[&bid];
+            info.then_region
+                .iter()
+                .chain(info.else_region.iter())
+                .copied()
+                .filter(|n| out.get(n).is_some())
+                .collect()
+        };
+        for c in nested {
+            let ci = out[&c].clone();
+            let info = out.get_mut(&bid).unwrap();
+            for d in ci.external {
+                if !info.then_region.contains(&d) && !info.else_region.contains(&d) {
+                    info.external.insert(d);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Цикл nested в области видимости цикла owner (SG12-v2): узел nested —
@@ -4529,17 +5797,31 @@ fn sg_in_scope(loops: &BTreeMap<u64, LoopInfo>, owner: u64, nested: u64) -> bool
 /// for-блока) или внутри блока любого цикла, вложенного в lid. Предки и
 /// соседи по скоупу сюда не входят — их let'ы объявлены вне блока. Глубина
 /// ограничена числом циклов (зацикливание членства — см. sg_in_scope).
-fn sg_strict_inside(loops: &BTreeMap<u64, LoopInfo>, lid: u64, nid: u64) -> bool {
-    fn rec(loops: &BTreeMap<u64, LoopInfo>, lid: u64, nid: u64, depth: usize) -> bool {
-        if depth > loops.len() {
+fn sg_strict_inside(
+    loops: &BTreeMap<u64, LoopInfo>,
+    branches: &BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)>,
+    lid: u64,
+    nid: u64,
+) -> bool {
+    fn rec(
+        loops: &BTreeMap<u64, LoopInfo>,
+        branches: &BTreeMap<u64, (BTreeSet<u64>, BTreeSet<u64>)>,
+        lid: u64,
+        nid: u64,
+        depth: usize,
+    ) -> bool {
+        if depth > loops.len() + branches.len() + 8 {
             return false;
         }
         loops[&lid].region.contains(&nid)
+            || control_internals_contains(&loops[&lid].region, nid, loops, branches, 0)
             || loops.iter().any(|(&m, _)| {
-                m != lid && loops[&lid].region.contains(&m) && rec(loops, m, nid, depth + 1)
+                m != lid
+                    && loops[&lid].region.contains(&m)
+                    && rec(loops, branches, m, nid, depth + 1)
             })
     }
-    rec(loops, lid, nid, 0)
+    rec(loops, branches, lid, nid, 0)
 }
 
 /// Валидация маски свизла (SG13c): 1–4 символа xyzw, каждый индекс внутри

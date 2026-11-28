@@ -41,8 +41,8 @@ settings:
       feedback: 0.35
       damping: 0.3
   fog:
-    density: 0.002
-    height_falloff: 0.6
+    density: 0.0035
+    height_falloff: 0.47
     wind:
     - 0.0
     - 0.0
@@ -105299,7 +105299,7 @@ nodes:
   transform:
     pos:
     - 97.45718
-    - 3.7248905
+    - 3.7290084
     - -75.87943
     scale:
     - 0.9999996
@@ -105631,13 +105631,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.10769892
-    rot_y: 0.011538335
+    rot_x: 0.10769893
+    rot_y: 0.011538337
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.99999714
+    - 0.999997
   mesh:
     source:
       path: procedural:cube

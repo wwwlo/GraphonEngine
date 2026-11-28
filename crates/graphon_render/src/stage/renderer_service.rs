@@ -49,6 +49,15 @@ pub struct Renderer {
     /// ложный отсев) и до конца первого render(). Сбрасывается при ресайзе
     /// (ensure_size вернул true), ставится в хвост render().
     pub(crate) pyramid_valid: bool,
+    /// Shared-таргеты native async compute инициализированы для поколения
+    /// `FrameResources::rt_shared_generation` (one-time graphics clear).
+    /// Смена поколения (resize, в т.ч. через `overlay_view`, или normal-режим)
+    /// требует повторной инициализации.
+    pub(crate) shared_ready_generation: Option<u64>,
+    /// Поколение размера RT прошлого кадра: resize через `overlay_view`
+    /// пересоздаёт таргеты до encode, поэтому смотрим счётчик, а не возврат
+    /// `ensure_size`.
+    pub(crate) last_size_generation: u64,
     /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
     pub(crate) prev_csm: Option<[Mat4; 4]>,
     /// Ключ кадра для reset накопления path tracer'а: камера + режим.
@@ -140,6 +149,9 @@ pub struct Renderer {
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
     pub(crate) gpu_timer: Option<crate::gpu_timer::GpuTimer>,
+    /// Opt-in кольцо мелких staging-uploads (`GRAPHON_UPLOAD_BELT=1`).
+    /// Используется только в render_batched; legacy render пишет через Queue.
+    pub(crate) upload_belt: Option<wgpu::util::StagingBelt>,
 }
 
 /// Свет шар-превью материалов: подобран на глаз под эталонную сцену
@@ -295,6 +307,8 @@ impl Renderer {
             prev_cam_far: None,
             prev_camera_fwd: None,
             pyramid_valid: false,
+            shared_ready_generation: None,
+            last_size_generation: 0,
             prev_csm: None,
             pt_prev_key: None,
             ssr_acc_prev_key: None,
@@ -313,6 +327,8 @@ impl Renderer {
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
                 .then(|| crate::gpu_timer::GpuTimer::new(device)),
+            upload_belt: (std::env::var("GRAPHON_UPLOAD_BELT").as_deref() == Ok("1"))
+                .then(|| wgpu::util::StagingBelt::new(device.clone(), UPLOAD_BELT_CHUNK_BYTES)),
         }
     }
 
@@ -323,6 +339,40 @@ impl Renderer {
         let mut report = self.pending_report.take()?;
         report.prep_ms = self.last_prep_ms;
         Some(report)
+    }
+
+    /// Откат состояния кадра, который не доехал до present (partial/aborted
+    /// native submit). Кадр не считается исполненным: `frame_index`
+    /// откатывается, история TAA/CSM/PT/GI/SSR/тумана и пирамида глубины
+    /// инвалидируются, невзведённый gpu-timer слот освобождается. Ресурсы
+    /// (включая shared-инициализацию) не трогаются: следующий кадр
+    /// пересоберёт их сам.
+    pub fn abort_frame(&mut self) {
+        self.frame_index = self.frame_index.saturating_sub(1);
+        self.prev_view_proj = None;
+        self.prev_skin_blocks.clear();
+        self.prev_csm = None;
+        self.prev_cam_near = None;
+        self.prev_cam_far = None;
+        self.prev_camera_fwd = None;
+        self.pyramid_valid = false;
+        self.pt_prev_key = None;
+        self.gi_prev_key = None;
+        self.ssr_acc_prev_key = None;
+        self.fog_prev_key = None;
+        // Следующий кадр обязан повторить scene-reset: серийник миров растёт
+        // от 0, поэтому заведомо несовпадающее значение гарантирует
+        // `scene_changed == true` в encode_frame (сброс истории сцены и
+        // point-shadow атласа прежнего мира).
+        self.prev_scene_serial = u64::MAX;
+        if let Some(timer) = self.gpu_timer.as_mut() {
+            timer.abort_frame();
+        }
+    }
+
+    /// Диагностика кольца для upload_belt_smoke: active/closed/free chunks.
+    pub fn upload_belt_debug(&self) -> Option<String> {
+        self.upload_belt.as_ref().map(|belt| format!("{belt:?}"))
     }
 
     /// Вью egui-оверлея UI (sRGB8, полного размера): рендер-поток рисует в
@@ -953,7 +1003,12 @@ impl Renderer {
                 graph: graph.clone(),
                 params_key,
                 params_page,
-                statics,
+                statics: statics.clone(),
+                identity_hash: crate::hash::fnv1a(
+                    graph
+                        .structure_key_with(&statics, &crate::shader_graph::NoFnSource)
+                        .as_bytes(),
+                ),
                 code: None,
             }],
             post_graphs: Vec::new(),
@@ -988,8 +1043,20 @@ impl Renderer {
     ) -> CommandBuffer {
         let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
         let plan = EncodePlan::new(&stage_names, snapshot.debug_view, 1, false);
-        let mut commands =
-            self.encode_frame(device, queue, snapshot, target, target_size, photo, &plan);
+        let mut commands = self
+            .encode_frame(
+                device,
+                queue,
+                snapshot,
+                target,
+                target_size,
+                photo,
+                &plan,
+                false,
+                None,
+                None,
+            )
+            .into_command_buffers();
         debug_assert_eq!(commands.len(), 1, "legacy render всегда один CB");
         commands.pop().expect("ровно один буфер кадра")
     }
@@ -1002,6 +1069,8 @@ impl Renderer {
     /// кодируются scoped-воркерами (по умолчанию выкл: N>1 — последовательный
     /// multi-CB). GPU-хвост таймера (resolve/copy) — в последнем буфере;
     /// `begin_map` — после submit у владельца ([`Self::service_gpu_timer`]).
+    /// При `GRAPHON_UPLOAD_BELT=1` первый CB может быть staging-upload CB;
+    /// остальные scene CB сохраняют канонический порядок за ним.
     pub fn render_batched(
         &mut self,
         device: &Device,
@@ -1018,7 +1087,137 @@ impl Renderer {
             encode_threads_from_env(),
             parallel_encode_from_env(),
         );
-        self.encode_frame(device, queue, snapshot, target, target_size, photo, &plan)
+        self.encode_frame(
+            device,
+            queue,
+            snapshot,
+            target,
+            target_size,
+            photo,
+            &plan,
+            self.upload_belt.is_some(),
+            None,
+            None,
+        )
+        .into_command_buffers()
+    }
+
+    /// Split-энкод кадра: графический prefix (gpu_cull..depth_pyramid),
+    /// отдельный debug-сегмент, compute ssao, независимый mid
+    /// (sao..probe_prefilter) и хвост (deferred_light..blit_to_swapchain).
+    ///
+    /// v1 — исполнение на ОДНОЙ graphics-очереди: каждый сегмент кодируется
+    /// своим `CommandEncoder`/CB, вызывающий отправляет
+    /// [`FrameCommands::into_command_buffers`] одним `queue.submit` — порядок
+    /// сегментов канонический, поэтому результат эквивалентен одному CB.
+    /// Отдельной compute-очереди нет (сегмент лишь помечен
+    /// [`SegmentKind::Compute`]). Upload-belt CB, если он есть, всегда первый.
+    ///
+    /// Гейты (debug-вид, отсутствие канонических стадий) откатывают кадр на
+    /// legacy [`Self::render_batched`] — `FrameCommands::fallback` = true.
+    pub fn render_batched_split(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        target_size: (u32, u32),
+        photo: bool,
+    ) -> FrameCommands {
+        let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
+        // Debug-режимы меняют набор исполняемых стадий гейтами в EncodePlan;
+        // split v1 проверен только на Final — падать в проверенный sync путь.
+        let Some(schedule) = split_schedule_for(snapshot.debug_view, &stage_names) else {
+            return FrameCommands::legacy(self.render_batched(
+                device,
+                queue,
+                snapshot,
+                target,
+                target_size,
+                photo,
+            ));
+        };
+        debug_assert!(schedule.is_contiguous(self.stages.len()));
+        let plan =
+            EncodePlan::from_ranges(&stage_names, snapshot.debug_view, schedule.ranges(), false);
+        self.encode_frame(
+            device,
+            queue,
+            snapshot,
+            target,
+            target_size,
+            photo,
+            &plan,
+            self.upload_belt.is_some(),
+            Some(&schedule),
+            None,
+        )
+    }
+
+    /// Split-энкод с native async compute: тот же канонический split, но
+    /// сегмент `ssao` кодируется в `ComputeCommandEncoder` выделенной
+    /// очереди и возвращается отдельно ([`FrameCommands::compute`]).
+    ///
+    /// `compute = None` — обычный one-queue [`Self::render_batched_split`].
+    /// Консервативные fallback'и (v1):
+    /// - `snapshot.debug_view != Final` или неканонический список стадий;
+    /// - любой `snapshot.free_compute` (свободный стек вытесняет встроенный
+    ///   GTAO целиком — native-путь его v1 не гоняет);
+    /// тогда кадр идёт legacy [`Self::render_batched`] одним graphics submit.
+    /// Встроенный GTAO и фиксированный стек `compute_graphs` разрешены.
+    ///
+    /// Вызывающий обязан отправлять результат через [`FrameCommands::submit`]
+    /// (F1 → C0 wait_for F1 → D1 → D2), а не `into_command_buffers`.
+    pub fn render_batched_split_async(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        target_size: (u32, u32),
+        photo: bool,
+        compute: Option<&wgpu::ComputeQueue>,
+    ) -> FrameCommands {
+        let Some(compute) = compute else {
+            return self.render_batched_split(device, queue, snapshot, target, target_size, photo);
+        };
+        // Свободный compute-стек v1 не поддерживается native-путём.
+        if !snapshot.free_compute.is_empty() {
+            return FrameCommands::legacy(self.render_batched(
+                device,
+                queue,
+                snapshot,
+                target,
+                target_size,
+                photo,
+            ));
+        }
+        let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
+        let Some(schedule) = split_schedule_for(snapshot.debug_view, &stage_names) else {
+            return FrameCommands::legacy(self.render_batched(
+                device,
+                queue,
+                snapshot,
+                target,
+                target_size,
+                photo,
+            ));
+        };
+        debug_assert!(schedule.is_contiguous(self.stages.len()));
+        let plan =
+            EncodePlan::from_ranges(&stage_names, snapshot.debug_view, schedule.ranges(), false);
+        self.encode_frame(
+            device,
+            queue,
+            snapshot,
+            target,
+            target_size,
+            photo,
+            &plan,
+            self.upload_belt.is_some(),
+            Some(&schedule),
+            Some(compute),
+        )
     }
 
     /// Общая часть [`Self::render`]/[`Self::render_batched`]: CPU-подготовка
@@ -1034,7 +1233,10 @@ impl Renderer {
         target_size: (u32, u32),
         photo: bool,
         plan: &EncodePlan,
-    ) -> Vec<CommandBuffer> {
+        use_upload_belt: bool,
+        schedule: Option<&FrameSchedule>,
+        compute: Option<&wgpu::ComputeQueue>,
+    ) -> FrameCommands {
         // Внутренний размер кадра: рендерим в scaled таргетах, blit (фаза 5)
         // выводит в свопчейн — < 1: FSR1 EASU+RCAS (апскейл); = 1: passthrough;
         // > 1: brute-force SSAA (даунсэмпл, вариант против зерна hashed alpha).
@@ -1051,14 +1253,15 @@ impl Renderer {
             ((target_size.1 as f32) * scale) as u32,
         );
         let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
-        if self
-            .resources
-            .ensure_size(device, internal_size, target_size)
-        {
-            // Пирамида глубины пересоздана (resize/смена scale) — первый
-            // кадр после неё окклюзионный тест cs_cull пропускает (мусор
-            // вместо глубин). История TAA другого разрешения невалидна —
-            // кадр начинается как первый (velocity/история пустые).
+        self.resources
+            .ensure_size(device, internal_size, target_size);
+        // Смотрим ПОКОЛЕНИЕ, а не возврат ensure_size: render-поток зовёт
+        // overlay_view до encode, и таргеты могли быть пересозданы там.
+        // Пирамида глубины пересоздана — первый кадр после неё окклюзионный
+        // тест cs_cull пропускает; история TAA другого разрешения невалидна.
+        let size_generation = self.resources.rt_size_generation();
+        if self.last_size_generation != size_generation {
+            self.last_size_generation = size_generation;
             self.pyramid_valid = false;
             self.prev_view_proj = None;
             self.prev_skin_blocks.clear();
@@ -1087,6 +1290,18 @@ impl Renderer {
             .unwrap_or(snapshot.normals_mode);
         self.resources
             .ensure_gbuffer_normals_mode(device, normals_mode);
+        // Native async compute: общие shared-таргеты обязаны быть
+        // инициализированы ДО энкода compute CB, иначе compute-submit несёт
+        // init-action и core требует graphics render-pass clear. Поколение
+        // ловит и resize через overlay_view, и смену normal-режима.
+        let shared_generation = self.resources.rt_shared_generation();
+        if compute.is_some() && self.shared_ready_generation != Some(shared_generation) {
+            super::renderer_encode::init_shared_targets(device, queue, &self.resources.rt);
+            self.shared_ready_generation = Some(shared_generation);
+            // init зануляет depth_pyramid (BufferCopy) — прежняя пирамида
+            // невалидна до пересборки стадией depth_pyramid в этом кадре.
+            self.pyramid_valid = false;
+        }
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
             log::warn!(
                 "инстансов {} > пула {MAX_INSTANCES}, лишние обрезаны",
@@ -1136,15 +1351,26 @@ impl Renderer {
             self.prev_csm = None;
         }
         self.prev_shadow_key = shadow_key;
+        let mut upload_belt = if use_upload_belt {
+            self.upload_belt.take()
+        } else {
+            None
+        };
+        let mut uploads = FrameUploads::new(device, queue, upload_belt.as_mut());
         let view_proj = self.prepare_frame_uniforms(
             device,
             queue,
+            &mut uploads,
             snapshot,
             internal_size,
             target_size,
             &csm,
             photo,
         );
+        let (upload_command, upload_stats) = uploads.finish();
+        if use_upload_belt {
+            self.upload_belt = upload_belt;
+        }
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
         self.last_prep_ms = prep_ms;
 
@@ -1155,7 +1381,7 @@ impl Renderer {
         if let Some(timer) = &mut self.gpu_timer {
             timer.ensure_period(queue);
         }
-        let commands = self.encode_frame_ranges(
+        let encoded = self.encode_frame_ranges(
             device,
             queue,
             snapshot,
@@ -1164,7 +1390,28 @@ impl Renderer {
             scale,
             scene_changed,
             plan,
+            schedule,
+            compute,
         );
+        let commands = encoded.graphics;
+        let compute_cb = encoded.compute;
+        if let Some(report) = self.pending_report.as_mut() {
+            report.upload_belt_writes = upload_stats.belt_writes;
+            report.upload_belt_bytes = upload_stats.belt_bytes;
+            report.upload_direct_writes = upload_stats.direct_writes;
+            report.upload_direct_bytes = upload_stats.direct_bytes;
+        }
+        let segments = schedule.map(|s| s.segments.clone()).unwrap_or_default();
+        if let Some(schedule) = schedule {
+            // Split v1: последовательный план, ровно один CB на graphics-сегмент.
+            // Native async: compute-сегмент вынесен в отдельный compute CB.
+            let expected = schedule.segments.len() - usize::from(compute_cb.is_some());
+            debug_assert_eq!(
+                commands.len(),
+                expected,
+                "split: graphics CB на каждый graphics-сегмент канонического порядка"
+            );
+        }
         // Периодический расклад кадра: CPU-подготовка (там write_buffer,
         // который может блокироваться на занятой очереди) против стадий.
         if self.frame_index % 120 == 0 {
@@ -1173,6 +1420,16 @@ impl Renderer {
                 "frame {}: cpu-подготовка (write_buffer) {prep_ms:.2} ms, весь render() {total_ms:.2} ms",
                 self.frame_index
             );
+            if use_upload_belt {
+                log::info!(
+                    "upload belt prepare: {} записей/{} Б, direct {} записей/{} Б, chunk {} Б",
+                    upload_stats.belt_writes,
+                    upload_stats.belt_bytes,
+                    upload_stats.direct_writes,
+                    upload_stats.direct_bytes,
+                    UPLOAD_BELT_CHUNK_BYTES
+                );
+            }
         }
 
         self.frame_index += 1;
@@ -1194,6 +1451,15 @@ impl Renderer {
             }
             self.prev_csm = Some(mats);
         }
-        commands
+        FrameCommands {
+            // Upload belt CB, если он есть, обязан идти до всех сцен-CB —
+            // структура FrameCommands гарантирует это в into_command_buffers
+            // и в submit (D0).
+            upload: upload_command,
+            scene: commands,
+            compute: compute_cb,
+            segments,
+            fallback: false,
+        }
     }
 }

@@ -121,25 +121,268 @@ impl RangeEncoder<'_> {
         );
         (encoder.finish(), report, effects)
     }
+
+    /// Native async compute: один compute-сегмент (`ssao`) кодируется в
+    /// `ComputeCommandEncoder`. Пасс тот же, что в sync-пути
+    /// ([`crate::passes::sg_compute::run`]), поэтому GTAO/фиксированный стек SG
+    /// не дублируются. Query-set graphics-очереди сюда не ставится (v1):
+    /// `gpu_timer = None`, пассы отчёта остаются без GPU-мс, прямые замеры
+    /// стадии (CPU) не меняются; абсолютный индекс стадии сохраняется.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_compute_range(
+        &self,
+        plan: &EncodePlan,
+        range: std::ops::Range<usize>,
+        compute: &wgpu::ComputeQueue,
+        queue: &wgpu::Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        internal_size: (u32, u32),
+        render_scale: f32,
+        scene_changed: bool,
+        label: &str,
+    ) -> (
+        wgpu::ComputeCommandBuffer,
+        crate::render_graph::FrameReport,
+        RangeSideEffects,
+    ) {
+        let mut encoder =
+            compute.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        // Тот же RESOURCE-layout, что выставлен в конце D0: read-read с D1
+        // безопасен только при совпадающих состояниях.
+        stabilize_shared_read_layouts(&mut encoder, &self.resources.rt);
+        let mut ctx = FrameContext::<wgpu::ComputeCommandEncoder> {
+            encoder: &mut encoder,
+            resources: self.resources,
+            side_effects: RangeSideEffects::default(),
+            snapshot,
+            queue,
+            target,
+            target_size: internal_size,
+            render_scale,
+            frame_index: self.frame_index,
+            shadow_point_faces: self.shadow_point_faces,
+            shadow_cascade_count: self.shadow_cascade_count,
+            scene_changed,
+            report: crate::render_graph::FrameReport::new(
+                self.frame_index,
+                render_scale,
+                self.stages.len(),
+            ),
+            // v1: без graphics query set/timestamps на compute-очереди —
+            // query-set принадлежит graphics-семье.
+            gpu_timer: None,
+        };
+        for stage_idx in range {
+            let stage = &self.stages[stage_idx];
+            ctx.report.begin_stage(stage_idx);
+            if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
+                ctx.report.note_skip(reason);
+                continue;
+            }
+            debug_assert_eq!(
+                stage.name, "ssao",
+                "compute-сегмент канона — только ssao, иначе нужен отдельный путь"
+            );
+            let started = Instant::now();
+            crate::passes::sg_compute::run(&mut ctx);
+            let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
+            ctx.report.end_stage(stage_ms);
+            if self.frame_index < LOG_FIRST_FRAMES {
+                log::info!(
+                    "frame {}: stage {} (compute queue) — {:.3} ms",
+                    self.frame_index,
+                    stage.name,
+                    stage_ms
+                );
+            }
+        }
+        let report = std::mem::take(&mut ctx.report);
+        let effects = std::mem::take(&mut ctx.side_effects);
+        (encoder.finish(), report, effects)
+    }
+}
+
+/// Один закодированный диапазон: graphics CB (sync/one-queue путь) или
+/// compute CB native async пути. Вариант хранит отчёт/эффекты в общем
+/// каноническом порядке диапазонов.
+enum EncodedRange {
+    Graphics(
+        CommandBuffer,
+        crate::render_graph::FrameReport,
+        RangeSideEffects,
+    ),
+    Compute(
+        wgpu::ComputeCommandBuffer,
+        crate::render_graph::FrameReport,
+        RangeSideEffects,
+    ),
+}
+
+impl EncodedRange {
+    fn report(&self) -> &crate::render_graph::FrameReport {
+        match self {
+            EncodedRange::Graphics(_, report, _) | EncodedRange::Compute(_, report, _) => report,
+        }
+    }
+
+    fn effects(&self) -> &RangeSideEffects {
+        match self {
+            EncodedRange::Graphics(_, _, effects) | EncodedRange::Compute(_, _, effects) => effects,
+        }
+    }
+}
+
+/// Результат энкода кадра: graphics CB в каноническом порядке и (только native
+/// async путь) отдельный compute CB сегмента ssao.
+pub(crate) struct EncodedFrame {
+    pub graphics: Vec<CommandBuffer>,
+    pub compute: Option<wgpu::ComputeCommandBuffer>,
 }
 
 /// Ключи пассов кадра по номеру пары: суммы диапазонных отчётов в
 /// каноническом порядке. Хранятся вместе с resolve — следующий кадр
 /// подберёт мс по логическому пассу.
 fn frame_pass_keys(
-    encoded: &[(
-        CommandBuffer,
-        crate::render_graph::FrameReport,
-        RangeSideEffects,
-    )],
+    encoded: &[EncodedRange],
     ranges: &[std::ops::Range<usize>],
 ) -> Vec<crate::render_graph::PassKey> {
     let mut pairs = Vec::new();
-    for ((_, report, _), range) in encoded.iter().zip(ranges.iter()) {
+    for (encoded, range) in encoded.iter().zip(ranges.iter()) {
         debug_assert!(!range.is_empty());
-        pairs.extend(report.pair_keys());
+        pairs.extend(encoded.report().pair_keys());
     }
     crate::render_graph::keys_by_pair(pairs)
+}
+
+/// Явный стабильный read-only layout общих shared-входов compute-стека.
+///
+/// Native async compute: C0 и D1 читают depth_merged/gbuffer1/depth_pyramid/
+/// depth одновременно после D0. Оба энкодера обязаны перевести их в ОДИН
+/// layout (`RESOURCE`), иначе трекер мог бы выбрать GENERAL на одной очереди и
+/// SHADER_READ_ONLY на другой — невалидный read-read race. Вызывается в конце
+/// D0 (graphics prefix) и в начале C0.
+/// One-time graphics clear shared-таргетов native async compute.
+///
+/// Такие RENDER_ATTACHMENT-таргеты (gbuffer1/depth/depth_merged и storage-AO)
+/// при создании имеют clear-mode `RenderPass`: compute-очередь не может их
+/// инициализировать. Clear обязан уйти на graphics-очередь ДО энкода compute
+/// CB, иначе CB запишет init-action и compute-submit будет отклонён.
+pub(crate) fn init_shared_targets(
+    device: &Device,
+    queue: &Queue,
+    rt: &crate::resources::RenderTargets,
+) {
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("graphon async shared init"),
+    });
+    for view in [
+        &rt.gbuffer1,
+        &rt.ssao,
+        &rt.ao_raw,
+        &rt.ao_hist,
+        &rt.sg_chain[0],
+        &rt.sg_chain[1],
+    ] {
+        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("graphon async shared init color"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+    for view in [&rt.depth, &rt.depth_merged] {
+        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("graphon async shared init depth"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+    // Пирамида глубины: R32Float storage-таргет с COPY_DST инициализируется
+    // через BufferCopy. Без предварительной инициализации compute CB записал
+    // бы init-action и при submit занулил бы уже записанную D0-пирамиду либо
+    // был бы отклонён. Заливаем все мипы нулями нулевым буфером (wgpu-буферы
+    // zero-initialized), один раз на ресайз.
+    let mut zero_size = 4u64;
+    for level in 0..rt.depth_pyramid_levels {
+        let w = (rt.size.0 >> level).max(1) as u64;
+        let h = (rt.size.1 >> level).max(1) as u64;
+        let row = (w * 4).div_ceil(256) * 256;
+        zero_size = zero_size.max(row * h);
+    }
+    let zero = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("graphon async shared init zero"),
+        size: zero_size,
+        usage: wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    for level in 0..rt.depth_pyramid_levels {
+        let w = (rt.size.0 >> level).max(1);
+        let h = (rt.size.1 >> level).max(1);
+        let row = (u64::from(w) * 4).div_ceil(256) * 256;
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &zero,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &rt.depth_pyramid_tex,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    queue.submit([encoder.finish()]);
+}
+
+fn stabilize_shared_read_layouts<E: ComputeEncoder>(
+    encoder: &mut E,
+    rt: &crate::resources::RenderTargets,
+) {
+    let textures = [
+        &rt.depth_merged_tex,
+        &rt.gbuffer1_tex,
+        &rt.depth_pyramid_tex,
+        &rt.depth_tex,
+    ];
+    encoder.transition_resources(
+        std::iter::empty::<wgpu::BufferTransition<&wgpu::Buffer>>(),
+        textures.into_iter().map(|texture| wgpu::TextureTransition {
+            texture,
+            selector: None,
+            state: wgpu::TextureUses::RESOURCE,
+        }),
+    );
 }
 
 impl Renderer {
@@ -932,6 +1175,10 @@ impl Renderer {
     /// применяются здесь в каноническом порядке; отчёты сливаются по
     /// индексу стадии; хвост GPU-таймера (resolve/copy) уходит в последний
     /// буфер кадра (`begin_map` — после submit, у владельца).
+    ///
+    /// `compute: Some(_)` — native async путь: сегмент [`SegmentKind::Compute`]
+    /// (ssao) кодируется в `ComputeCommandEncoder` и возвращается отдельно в
+    /// [`EncodedFrame::compute`]; остальные диапазоны — обычные graphics CB.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_frame_ranges(
         &mut self,
@@ -943,23 +1190,33 @@ impl Renderer {
         render_scale: f32,
         scene_changed: bool,
         plan: &EncodePlan,
-    ) -> Vec<CommandBuffer> {
+        schedule: Option<&FrameSchedule>,
+        compute: Option<&wgpu::ComputeQueue>,
+    ) -> EncodedFrame {
         // Число граней считает та же чистая функция, что и CPU-запись кадра;
         // пассы читают его из FrameContext (одинаково во всех диапазонах).
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
         let gpu_active = self.gpu_timer.is_some() && crate::gpu_timer::gpu_timing_enabled();
         let last = plan.len().saturating_sub(1);
+        // Индекс compute-сегмента в plan.ranges (split-план строится ровно по
+        // сегментам расписания). Без compute-очереди/расписания — None.
+        let compute_range = match (compute, schedule) {
+            (Some(_), Some(schedule)) => schedule
+                .segments
+                .iter()
+                .position(|s| s.kind == SegmentKind::Compute),
+            _ => None,
+        };
 
-        let mut encoded: Vec<(
-            CommandBuffer,
-            crate::render_graph::FrameReport,
-            RangeSideEffects,
-        )> = Vec::with_capacity(plan.len());
+        let mut encoded: Vec<EncodedRange> = Vec::with_capacity(plan.len());
         // Таймерный хвост отдельным буфером — только у параллельного энкода:
         // курсор пар финален лишь после join всех диапазонов.
         let mut timer_tail: Option<CommandBuffer> = None;
 
         if plan.parallel {
+            // Native compute-сегмент несовместим с параллельным планом:
+            // split-путь всегда sequential (parallel=false).
+            debug_assert!(compute_range.is_none());
             let ranges = &plan.ranges;
             let results: Vec<_> = {
                 let renderer = self.range_encoder(gpu_active);
@@ -1012,7 +1269,10 @@ impl Renderer {
                     out
                 })
             };
-            encoded = results;
+            encoded = results
+                .into_iter()
+                .map(|(cb, report, effects)| EncodedRange::Graphics(cb, report, effects))
+                .collect();
             if gpu_active && self.gpu_timer.as_ref().is_some_and(|t| t.used_slots() > 0) {
                 let keys = frame_pass_keys(&encoded, &plan.ranges);
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1026,6 +1286,26 @@ impl Renderer {
         } else {
             let mut pair_keys: crate::render_graph::PassPairKeys = Vec::new();
             for (i, range) in plan.ranges.iter().enumerate() {
+                // Native compute-сегмент: отдельный ComputeCommandEncoder.
+                if Some(i) == compute_range {
+                    let (cb, report, effects) =
+                        self.range_encoder(gpu_active).encode_compute_range(
+                            plan,
+                            range.clone(),
+                            compute.expect("compute_range без compute queue"),
+                            queue,
+                            snapshot,
+                            target,
+                            internal_size,
+                            render_scale,
+                            scene_changed,
+                            &format!("graphon frame compute range {i}"),
+                        );
+                    // v1: у compute-пассов нет graphics query-пар, поэтому в
+                    // pair_keys ничего не добавляем.
+                    encoded.push(EncodedRange::Compute(cb, report, effects));
+                    continue;
+                }
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some(&format!("graphon frame range {i}")),
                 });
@@ -1040,6 +1320,11 @@ impl Renderer {
                     render_scale,
                     scene_changed,
                 );
+                // D0 (graphics prefix) пишет shared-входы; в конце переводим
+                // их в тот же RESOURCE, что выставит C0 — до fan-out.
+                if compute_range.is_some() && i == 0 {
+                    stabilize_shared_read_layouts(&mut encoder, &self.resources.rt);
+                }
                 if gpu_active {
                     pair_keys.extend(report.pair_keys());
                 }
@@ -1053,7 +1338,7 @@ impl Renderer {
                         timer.finish_frame(&mut encoder, keys);
                     }
                 }
-                encoded.push((encoder.finish(), report, effects));
+                encoded.push(EncodedRange::Graphics(encoder.finish(), report, effects));
             }
         }
 
@@ -1065,12 +1350,12 @@ impl Renderer {
             render_scale,
             self.stages.len(),
         );
-        for (range, (_, range_report, _)) in plan.ranges.iter().zip(encoded.iter()) {
-            report.merge_range(range_report, range.clone());
+        for (range, encoded) in plan.ranges.iter().zip(encoded.iter()) {
+            report.merge_range(encoded.report(), range.clone());
         }
         // Эффекты диапазонов — в каноническом порядке (list concat + последний
         // одиночный писатель), применяются после join всех диапазонов.
-        let effects = FrameSideEffects::merge(encoded.iter().map(|(_, _, e)| e));
+        let effects = FrameSideEffects::merge(encoded.iter().map(|e| e.effects()));
         for id in effects.tess_done {
             if let Some(st) = self.resources.tess_state_mut(id) {
                 st.pending = false;
@@ -1098,11 +1383,21 @@ impl Renderer {
         }
         self.pending_report = Some(report);
 
-        let mut out: Vec<CommandBuffer> = encoded.into_iter().map(|(cb, _, _)| cb).collect();
-        if let Some(tail) = timer_tail {
-            out.push(tail);
+        let mut graphics: Vec<CommandBuffer> = Vec::with_capacity(encoded.len());
+        let mut compute_cb = None;
+        for range in encoded {
+            match range {
+                EncodedRange::Graphics(cb, _, _) => graphics.push(cb),
+                EncodedRange::Compute(cb, _, _) => compute_cb = Some(cb),
+            }
         }
-        out
+        if let Some(tail) = timer_tail {
+            graphics.push(tail);
+        }
+        EncodedFrame {
+            graphics,
+            compute: compute_cb,
+        }
     }
 
     /// Текущий номер кадра (для логов снаружи).

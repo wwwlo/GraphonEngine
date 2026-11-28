@@ -10,6 +10,7 @@ use winit::window::Window;
 
 use graphon_gfx::{Gfx, OutputDepth, VSync};
 use graphon_render::mesh::MeshId;
+use graphon_render::stage::FrameCommands;
 use graphon_render::{RenderSnapshot, Renderer};
 
 use crate::content_browser::{PreviewStore, SgComputePreviewRequest, SgPreviewRequest};
@@ -757,6 +758,11 @@ fn run(
         gfx.adapter_info.device_type,
         gfx.adapter_info.backend
     );
+    if let Some(_compute) = gfx.compute_queue.as_ref() {
+        log::info!("async compute: выделенная compute-очередь включена (opt-in)");
+    } else if gfx.async_compute_unavailable {
+        log::warn!("GRAPHON_ASYNC_COMPUTE=1: адаптер не дал выделенную compute-семью — sync-путь");
+    }
 
     let mut fps = (Instant::now(), 0u64);
     let (mut encode_ms, mut encode_n) = (0.0f32, 0u64);
@@ -1009,14 +1015,30 @@ fn run(
         // Фото — кадр без бленда оверлея (frame.output.y): фототесты
         // получают чистую картинку без панелей. Показанный кадр в этот
         // раз пропускает UI на один кадр — незаметно (фото редки).
-        let commands = renderer.render_batched(
-            &gfx.device,
-            &gfx.queue,
-            &snapshot,
-            &target,
-            size,
-            photo.is_some(),
-        );
+        let commands = if gfx.compute_queue.is_some() {
+            // Native async compute (opt-in): split-энкод, ssao — в выделенной
+            // compute-очереди. Гейты (debug/free_compute) откатывают кадр в
+            // legacy одним submit внутри самого рендерера.
+            renderer.render_batched_split_async(
+                &gfx.device,
+                &gfx.queue,
+                &snapshot,
+                &target,
+                size,
+                photo.is_some(),
+                gfx.compute_queue.as_ref(),
+            )
+        } else {
+            // Без флага/очереди — прежний one-queue render_batched и один submit.
+            FrameCommands::legacy(renderer.render_batched(
+                &gfx.device,
+                &gfx.queue,
+                &snapshot,
+                &target,
+                size,
+                photo.is_some(),
+            ))
+        };
         let encode_frame_ms = t0.elapsed().as_secs_f32() * 1e3;
         encode_ms += encode_frame_ms;
         encode_n += 1;
@@ -1025,16 +1047,48 @@ fn run(
         // дозапишем и опубликуем целиком.
         let mut pending_report = renderer.take_frame_report();
         let t_submit = Instant::now();
-        // Один submit на кадр: диапазоны стадий (этап 4) уже идут в
-        // каноническом порядке — очередь исполняет их так же, как один CB.
-        gfx.queue.submit(commands);
+        // Централизованная отправка: fallback/one-queue — ровно один submit
+        // (upload → scene); native — D0 → C0(wait_for F1) → D1 → D2, join по
+        // shared ssao. Ошибка compute-очереди логируется честно: graphics-часть
+        // кадра уже отправлена и кадр обязан завершиться.
+        let submit_ok = match commands.submit(&gfx.queue, gfx.compute_queue.as_ref()) {
+            Ok(submissions) => {
+                if submissions.native {
+                    log::debug!(
+                        "async compute submit: submits={} F1={:?} C0={:?} D1={:?} D2={:?}",
+                        submissions.submits,
+                        submissions.graphics_first,
+                        submissions.compute,
+                        submissions.graphics_mid,
+                        submissions.graphics_tail
+                    );
+                }
+                true
+            }
+            Err(error) => {
+                // Partial frame (D0 ушёл, C0 упал) или невалидный native-кадр:
+                // present/фото запрещены, иначе на экран уйдёт кадр без AO.
+                // Откатываем историю кадра (frame_index/prev_*/reset keys,
+                // timer arm), чтобы recovery не дал ghosting и stale GPU-мс.
+                log::error!("{error}");
+                renderer.abort_frame();
+                if gfx.compute_queue.take().is_some() {
+                    log::error!(
+                        "async compute отключён до перезапуска: дальнейшие кадры — sync fallback"
+                    );
+                }
+                false
+            }
+        };
         let submit_ms = t_submit.elapsed().as_secs_f32() * 1e3;
         let mut readback_wait_ms = 0.0;
         // Бейк reflection-пробы: слой куба захвачен и префильтрован этим
         // кадром — readback и ответ заказчику (редкий синхронный, как
-        // capture_png).
+        // capture_png). На неполном кадре запрос остаётся на следующий.
         let t_readback = Instant::now();
-        renderer.service_probe_bake(&gfx.device, &gfx.queue);
+        if submit_ok {
+            renderer.service_probe_bake(&gfx.device, &gfx.queue);
+        }
         readback_wait_ms += t_readback.elapsed().as_secs_f32() * 1e3;
         // GPU-таймер: resolve кадра в очереди — стартуем маппинг staging
         // и поднимаем готовые тайминги прошлого кадра (этап 3).
@@ -1052,22 +1106,30 @@ fn run(
             log::debug!("окклюзия: отсечено {n} инстансов");
         }
         // Миниатюра ресурса для панели «Конвейер» (RG-d): copy ставится сразу,
-        // map/decode подбираются следующими кадрами без блокировки.
-        crate::rt_preview::service(&gfx, &renderer, &rt_preview);
+        // map/decode подбираются следующими кадрами без блокировки. На
+        // неполном кадре таргеты неполные — пропускаем.
+        if submit_ok {
+            crate::rt_preview::service(&gfx, &renderer, &rt_preview);
+        }
         // Фото — копия показанного кадра (финальный композит с CAS).
         // Копия обязана уйти в очередь до present: после present
         // текстура свопчейна невалидна. Оверлей в кадре фото подавлен
         // флагом frame.output.y — фототесты получают чистый кадр без панелей.
+        // Неполный кадр не фотографируем: запрос возвращается в очередь.
         if let Some(path) = photo {
-            let encoding = SwapEncoding::of(gfx.surface_format());
-            pending_photos.push(start_photo(
-                &gfx.device,
-                &gfx.queue,
-                &frame.texture,
-                size,
-                encoding,
-                path,
-            ));
+            if submit_ok {
+                let encoding = SwapEncoding::of(gfx.surface_format());
+                pending_photos.push(start_photo(
+                    &gfx.device,
+                    &gfx.queue,
+                    &frame.texture,
+                    size,
+                    encoding,
+                    path,
+                ));
+            } else {
+                deferred_photos.push_front(path);
+            }
         }
         // Окно могло свернуться, пока кадр кодировался: present на
         // иконном окне блокируется DXGI-окклюзией и восстановлением
@@ -1075,7 +1137,7 @@ fn run(
         // Такой кадр отбрасываем — следующий пройдёт через проверку
         // минимизации в начале цикла.
         let t_present = Instant::now();
-        if window.is_minimized() != Some(true) {
+        if submit_ok && window.is_minimized() != Some(true) {
             gfx.queue.present(frame);
             pacing.on_present();
         }
@@ -1177,7 +1239,8 @@ fn run(
 
         // Профайлер: дозапись кадровых CPU-таймингов и публикация отчёта
         // целиком (до этого момента ячейка пуста — UI ждёт полный отчёт).
-        if let Some(mut report) = pending_report.take() {
+        // Несданный кадр не публикуем: слот сохраняет прошлый успешный отчёт.
+        if let Some(mut report) = pending_report.take().filter(|_| submit_ok) {
             let present_wait_ms = match (pacing.last_present, pacing.wait_end) {
                 (Some(last), Some(end)) => (end - last).as_secs_f32() * 1e3,
                 _ => 0.0,

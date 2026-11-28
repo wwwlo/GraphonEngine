@@ -56,9 +56,71 @@ impl FrameSideEffects {
     }
 }
 
+/// Минимальный интерфейс энкодера, общий для sync-пути (`wgpu::CommandEncoder`)
+/// и native async compute (`wgpu::ComputeCommandEncoder`). Позволяет гонять один
+/// и тот же built-in GTAO / фиксированный стек SG через оба типа энкодера без
+/// дублирования пассов.
+pub trait ComputeEncoder {
+    fn begin_compute_pass<'encoder>(
+        &'encoder mut self,
+        desc: &wgpu::ComputePassDescriptor<'_>,
+    ) -> wgpu::ComputePass<'encoder>;
+
+    /// Явный перевод состояний ресурсов (тот же контракт, что у
+    /// [`wgpu::CommandEncoder::transition_resources`]). Нужен native async
+    /// пути, чтобы C0 и D1 видели одинаковый read-only layout.
+    fn transition_resources<'a>(
+        &mut self,
+        buffer_transitions: impl Iterator<Item = wgpu::BufferTransition<&'a wgpu::Buffer>>,
+        texture_transitions: impl Iterator<Item = wgpu::TextureTransition<&'a wgpu::Texture>>,
+    );
+}
+
+impl ComputeEncoder for CommandEncoder {
+    fn begin_compute_pass<'encoder>(
+        &'encoder mut self,
+        desc: &wgpu::ComputePassDescriptor<'_>,
+    ) -> wgpu::ComputePass<'encoder> {
+        CommandEncoder::begin_compute_pass(self, desc)
+    }
+
+    fn transition_resources<'a>(
+        &mut self,
+        buffer_transitions: impl Iterator<Item = wgpu::BufferTransition<&'a wgpu::Buffer>>,
+        texture_transitions: impl Iterator<Item = wgpu::TextureTransition<&'a wgpu::Texture>>,
+    ) {
+        CommandEncoder::transition_resources(self, buffer_transitions, texture_transitions);
+    }
+}
+
+impl ComputeEncoder for wgpu::ComputeCommandEncoder {
+    fn begin_compute_pass<'encoder>(
+        &'encoder mut self,
+        desc: &wgpu::ComputePassDescriptor<'_>,
+    ) -> wgpu::ComputePass<'encoder> {
+        wgpu::ComputeCommandEncoder::begin_compute_pass(self, desc)
+    }
+
+    fn transition_resources<'a>(
+        &mut self,
+        buffer_transitions: impl Iterator<Item = wgpu::BufferTransition<&'a wgpu::Buffer>>,
+        texture_transitions: impl Iterator<Item = wgpu::TextureTransition<&'a wgpu::Texture>>,
+    ) {
+        wgpu::ComputeCommandEncoder::transition_resources(
+            self,
+            buffer_transitions,
+            texture_transitions,
+        );
+    }
+}
+
 /// Всё, что пассу может понадобиться в кадре.
-pub struct FrameContext<'a> {
-    pub encoder: &'a mut CommandEncoder,
+///
+/// `E` — тип энкодера: по умолчанию `wgpu::CommandEncoder` (все графические
+/// пассы и прежние сигнатуры `&mut FrameContext` не меняются); compute-сегмент
+/// native async пути использует `FrameContext<ComputeCommandEncoder>`.
+pub struct FrameContext<'a, E = CommandEncoder> {
+    pub encoder: &'a mut E,
     /// Ресурсы кадра — только для чтения: при параллельном энкоде диапазоны
     /// стадий делят один `FrameResources`. Мутации — через
     /// [`RangeSideEffects`] (применяются владельцем после join).
@@ -93,7 +155,7 @@ pub struct FrameContext<'a> {
     pub gpu_timer: Option<crate::gpu_timer::GpuTimerFrame<'a>>,
 }
 
-impl FrameContext<'_> {
+impl<E> FrameContext<'_, E> {
     /// Отметка GPU-пасса стадии без пары таймстампов (copy/uninstrumented
     /// метка). Instrumented-пассы метят сами `gpu_stamp`/`gpu_stamp_compute`.
     pub fn note_pass(&mut self, label: impl Into<String>) {
@@ -106,7 +168,7 @@ impl FrameContext<'_> {
     }
 }
 
-impl<'a> FrameContext<'a> {
+impl<'a, E> FrameContext<'a, E> {
     /// Свободная пара query-слотов кадра (индекс пары = `last_pass_ms`):
     /// &self — двигается только атомарный курсор таймера, заимствование
     /// ресурсов ctx у вызывающего не конфликтует; параллельные диапазоны

@@ -773,7 +773,7 @@ impl AnimationController {
                 },
                 params[1],
             ];
-            s.sample_weights = bs.solve(p);
+            bs.solve_into(p, &mut s.sample_weights);
             if weight <= 1e-4 || sync_jump {
                 continue;
             }
@@ -836,7 +836,8 @@ impl AnimationController {
         out_skin: &mut Vec<Mat4>,
     ) {
         let local = self.evaluate_local(clips, spaces, skeleton.num_joints());
-        *out_skin = skeleton.skin_matrices(&local);
+        out_skin.clear();
+        skeleton.skin_matrices_append(&local, out_skin);
     }
 
     /// Локальная поза стека (без палитры): rest + нормированная сумма

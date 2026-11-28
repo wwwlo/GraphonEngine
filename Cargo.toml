@@ -20,6 +20,11 @@ license = "MIT"
 # GE-патчем Unity-выделения (метки «GE:» в vendor/egui-snarl/src/ui.rs).
 [patch.crates-io]
 egui-snarl = { path = "vendor/egui-snarl" }
+# GE native async compute (Vulkan-first): dedicated compute queue + timeline
+# semaphores + opt-in CONCURRENT resources. Версии остаются строго 30.0.1.
+wgpu = { path = "vendor/wgpu" }
+wgpu-core = { path = "vendor/wgpu-core" }
+wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [profile.dev]
 opt-level = 1

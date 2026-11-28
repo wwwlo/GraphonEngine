@@ -2,6 +2,16 @@
 use super::*;
 
 impl FrameResources {
+    /// Поколение пересоздания RenderTargets по размеру (resize/scale).
+    pub fn rt_size_generation(&self) -> u64 {
+        self.rt_size_generation
+    }
+
+    /// Поколение пересоздания shared-таргетов (resize или normal-режим).
+    pub fn rt_shared_generation(&self) -> u64 {
+        self.rt_shared_generation
+    }
+
     pub fn frame_group(&self) -> &BindGroup {
         &self.frame_group
     }

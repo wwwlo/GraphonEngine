@@ -36,6 +36,9 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         && (panel_kind == SgKind::Glass || !k.glass_only())
         && !(panel_kind == SgKind::Glass
             && matches!(k, SgNodeKind::VertexTangent | SgNodeKind::VertexColor))
+        // Ветвление — конструкция шаблонного кодогена; universal-эмиттер
+        // свободных графов её не выражает (free_source вернёт ошибку).
+        && !(panel_kind == SgKind::Free && matches!(k, SgNodeKind::Branch))
 }
 
 /// Снапшот пинов кастомных параметров (42a/42b): имена/типы layout'а

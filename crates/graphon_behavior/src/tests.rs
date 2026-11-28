@@ -130,6 +130,53 @@ fn compile_resolves_defs_and_tables() {
 }
 
 #[test]
+fn plan_indexes_nodes_and_event_positions() {
+    let plan = plan_of(
+        vec![
+            n(7, "on-update", 0.0, 0.0, &[]),
+            n(
+                3,
+                "log",
+                0.0,
+                0.0,
+                &[("text", BgParamValue::Str("x".into()))],
+            ),
+            n(9, "on-start", 0.0, 0.0, &[]),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(plan.node(3).map(|node| node.kind.as_str()), Some("log"));
+    assert!(plan.node(99).is_none());
+    assert_eq!(plan.event_nodes, vec![0, 2]);
+    assert_eq!(plan.clone().node(7).unwrap().id, 7);
+
+    let duplicate = plan_of(
+        vec![
+            n(
+                7,
+                "log",
+                0.0,
+                0.0,
+                &[("text", BgParamValue::Str("first".into()))],
+            ),
+            n(
+                7,
+                "log",
+                0.0,
+                0.0,
+                &[("text", BgParamValue::Str("second".into()))],
+            ),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(
+        duplicate.node(7).and_then(|node| node.params.get("text")),
+        Some(&BgParamValue::Str("first".into())),
+        "lookup сохраняет first-wins исходного BehaviorGraph::node"
+    );
+}
+
+#[test]
 fn compile_rejects_unknown_kind() {
     let mut g = BehaviorGraph::new("чужой вид");
     g.nodes = vec![n(1, "no-such-node", 0.0, 0.0, &[])];
@@ -563,7 +610,7 @@ fn trace_writes_journal_and_pins() {
 
 // ─── Отладчик: точки остановки, продолжения, стек ───────────────────────
 
-use crate::runtime::{BgBreakpoint, BgDebugger, BgResumeMode, BgWatchEntry};
+use crate::runtime::{BgBreakpoint, BgDebugger, BgResumeMode};
 
 /// Фрейм с определениями отладчика (точки остановки/watch).
 fn frame_dbg<'a>(play_time: f32, input: &'a FakeInput, dbg: &'a BgDebugger) -> BgFrame<'a> {
@@ -595,7 +642,6 @@ fn breakpoint_halts_before_node_and_resume_continues() {
             var: String::new(),
             value: BgValue::F32(0.0),
         }],
-        watches: vec![],
     };
     tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert!(rt.suspend.is_some(), "точка остановки не сработала");
@@ -632,7 +678,6 @@ fn conditional_breakpoint_waits_for_value() {
             var: "x".to_string(),
             value: BgValue::F32(0.0),
         }],
-        watches: vec![],
     };
     tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert!(rt.suspend.is_some(), "условная точка (x==0) не сработала");
@@ -644,7 +689,6 @@ fn conditional_breakpoint_waits_for_value() {
             var: "x".to_string(),
             value: BgValue::F32(5.0),
         }],
-        watches: vec![],
     };
     tick(
         &mut host,
@@ -676,7 +720,6 @@ fn step_over_disables_breakpoint_for_one_tick() {
             var: String::new(),
             value: BgValue::F32(0.0),
         }],
-        watches: vec![],
     };
     // Тик 1: точка ловит set-var до исполнения — halt.
     tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
@@ -714,28 +757,6 @@ fn step_over_disables_breakpoint_for_one_tick() {
         &frame_dbg(3.0 / 60.0, &input, &dbg),
     );
     assert!(rt.suspend.is_some(), "точка не вернулась после шага");
-}
-
-#[test]
-fn watch_def_passes_through_frame() {
-    let g = graph_add_to_var();
-    let plan = compile_core(&g).unwrap();
-    let mut rt = BgRuntime::from_graph(&plan.graph);
-    let mut host = FakeHost::default();
-    let input = FakeInput {
-        down: false,
-        pressed: false,
-    };
-    let dbg = BgDebugger {
-        breakpoints: vec![],
-        watches: vec![BgWatchEntry {
-            name: "x".to_string(),
-        }],
-    };
-    // Без точек остановки — обычный проход, watch не мешает.
-    tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
-    assert_eq!(rt.get_var(&plan, "x"), 3.0);
-    assert!(rt.suspend.is_none());
 }
 
 #[test]
@@ -797,7 +818,6 @@ fn breakpoint_on_rungraph_saves_call_sub_resume() {
             var: String::new(),
             value: BgValue::F32(0.0),
         }],
-        watches: vec![],
     };
     tick(&mut host, 7, &plan, &mut rt, &frame_dbg(0.0, &input, &dbg));
     assert!(rt.suspend.is_some(), "точка на RunGraph не сработала");

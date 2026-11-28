@@ -35,11 +35,13 @@ impl BehaviorGraph {
         // bake — предрасчёт дефа (кеш узла); резолв сигнатур (динамические
         // порты) — по резолверу.
         let mut node_defs: HashMap<u64, Arc<dyn BgNodeDef>> = HashMap::new();
+        let mut node_index: HashMap<u64, usize> = HashMap::new();
+        let mut event_nodes: Vec<usize> = Vec::new();
         let mut baked: HashMap<u64, Arc<dyn Any + Send + Sync>> = HashMap::new();
         let mut persistent: Vec<u64> = Vec::new();
         let mut dyn_ports: HashMap<u64, GraphSignature> = HashMap::new();
         let mut schedule = BgSchedule::Frame;
-        for n in &self.nodes {
+        for (node_index_in_graph, n) in self.nodes.iter().enumerate() {
             let Some(def) = registry.get(&n.kind) else {
                 return Err(BgError::UnknownKind {
                     node: n.id,
@@ -74,6 +76,10 @@ impl BehaviorGraph {
             }
             if let Some(sig) = def.resolve_signature(n, res) {
                 dyn_ports.insert(n.id, sig);
+            }
+            node_index.entry(n.id).or_insert(node_index_in_graph);
+            if def.is_event() {
+                event_nodes.push(node_index_in_graph);
             }
             node_defs.insert(n.id, def);
         }
@@ -242,6 +248,8 @@ impl BehaviorGraph {
             graph: self.clone(),
             schedule,
             node_defs,
+            node_index,
+            event_nodes,
             baked,
             persistent,
             dyn_ports,
@@ -484,6 +492,10 @@ pub struct BgPlan {
     pub schedule: BgSchedule,
     /// Деф каждого узла (kind_id реестра), выровнено по id узлов.
     pub node_defs: HashMap<u64, Arc<dyn BgNodeDef>>,
+    /// id узла → позиция в graph.nodes; first-wins, как у BehaviorGraph::node.
+    pub(crate) node_index: HashMap<u64, usize>,
+    /// Позиции событийных узлов: tick не сканирует весь граф.
+    pub(crate) event_nodes: Vec<usize>,
     /// Кеш предрасчёта дефов ([`BgNodeDef::bake`]): id узла → типизированный
     /// результат; деф забирает через [`crate::cx::ExecCx::baked`].
     pub baked: HashMap<u64, Arc<dyn Any + Send + Sync>>,
@@ -508,12 +520,23 @@ pub struct BgPlan {
     pub plan_uid: u64,
 }
 
+impl BgPlan {
+    /// Узел по id за O(1); при дубликатах id сохраняется первый узел графа.
+    pub fn node(&self, id: u64) -> Option<&BgNode> {
+        self.node_index
+            .get(&id)
+            .and_then(|index| self.graph.nodes.get(*index))
+    }
+}
+
 impl Clone for BgPlan {
     fn clone(&self) -> Self {
         BgPlan {
             graph: self.graph.clone(),
             schedule: self.schedule,
             node_defs: self.node_defs.clone(),
+            node_index: self.node_index.clone(),
+            event_nodes: self.event_nodes.clone(),
             baked: self.baked.clone(),
             persistent: self.persistent.clone(),
             dyn_ports: self.dyn_ports.clone(),
@@ -530,6 +553,7 @@ impl fmt::Debug for BgPlan {
         f.debug_struct("BgPlan")
             .field("graph", &self.graph)
             .field("node_defs", &self.node_defs.len())
+            .field("event_nodes", &self.event_nodes)
             .field("baked", &self.baked.len())
             .field("persistent", &self.persistent)
             .field("dyn_ports", &self.dyn_ports.len())

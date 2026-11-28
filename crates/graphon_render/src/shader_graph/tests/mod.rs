@@ -18,6 +18,7 @@ fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
 }
 
 mod basics;
+mod branch;
 mod custom_expr;
 mod functions;
 mod golden;

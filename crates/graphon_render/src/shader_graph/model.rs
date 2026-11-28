@@ -1792,6 +1792,15 @@ pub enum SgNodeKind {
     /// select(a, b, cond): cond — bool (скаляр или вектор ширины выхода);
     /// a/b — float одной ширины (скаляры сплатятся).
     Select,
+    /// Ленивое ветвление (if/else) в рантайме: cond — строгий скалярный bool,
+    /// then/else — float-значения; выход — один, доминирующей ширины (как
+    /// Select). Кодоген эмитит `var sg{id}_0` + if/else с присваиваниями:
+    /// вычисление невыбранной ветки рантаймом пропускается. Общие предки
+    /// веток и условие поднимаются; эксклюзивные узлы эмитятся внутри своей
+    /// ветки. V1: без discard/сайд-эффектов, матриц и хэндлов; внутри
+    /// неоднородного условия запрещены неявные производные/sample (naga 30
+    /// не проверяет uniformity — это делает кодоген).
+    Branch,
     /// Логическое И (bool-входы одной ширины, скаляр-сплат).
     And,
     /// Логическое ИЛИ.
@@ -3932,6 +3941,22 @@ pub enum SgError {
     /// FunctionCall, Free — через `free_source`. Ошибка вместо паники:
     /// класс приходит из ассета, а не из кода.
     NoTemplate { kind: SgKind, reason: String },
+    /// Ветвление (if/else) некорректно: не скалярный bool в cond, bool/
+    /// матрица/handle в then/else, несколько выходов и т.п. V1-ограничения
+    /// фиксируются здесь, а не мусорным WGSL для naga.
+    BadBranch { node: u64, reason: String },
+    /// Значение, вычисленное внутри ветки if/else, прочитано вне её
+    /// (или вне вложенной области): его `let`/`var` живёт только в блоке.
+    BranchBodyLeak { node: u64, branch_node: u64 },
+    /// В ветке с неоднородным условием недопустим узел: неявный
+    /// `textureSample`/Bias, производные `dpdx/dpdy/fwidth`, барьер compute —
+    /// naga 30 не проверяет uniformity, это делает кодоген. Сюда же —
+    /// сайд-эффекты, которые V1-ветвление не поддерживает.
+    BranchFlowForbidden {
+        node: u64,
+        branch_node: u64,
+        reason: String,
+    },
 }
 
 impl fmt::Display for SgError {
@@ -4028,6 +4053,18 @@ impl fmt::Display for SgError {
                 write!(f, "узел {node}: функция: {reason}")
             }
             SgError::NoTemplate { kind, reason } => write!(f, "класс {kind:?}: {reason}"),
+            SgError::BadBranch { node, reason } => {
+                write!(f, "ветвление (узел {node}): {reason}")
+            }
+            SgError::BranchBodyLeak { node, branch_node } => write!(
+                f,
+                "узел {node} вычислен внутри ветки узла {branch_node} и прочитан снаружи — перенеси вычисление до ветвления или внутрь той же ветки"
+            ),
+            SgError::BranchFlowForbidden {
+                node,
+                branch_node,
+                reason,
+            } => write!(f, "узел {node} в ветке узла {branch_node}: {reason}"),
         }
     }
 }

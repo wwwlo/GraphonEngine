@@ -73,6 +73,7 @@ impl World {
         // Кэши резолва материалов/параметров описывают прежний состав мира.
         self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();
+        self.invalidate_sg_identity_cache();
 
         // Сущности: дописываем с ремапом ссылок на библиотеки.
         let base_instances = self.instances.len();

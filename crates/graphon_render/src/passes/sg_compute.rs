@@ -10,13 +10,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::stage::FrameContext;
+use crate::stage::{ComputeEncoder, FrameContext};
 
 const WORKGROUP: u32 = 8;
 
 static FALLBACK_WARNED: AtomicBool = AtomicBool::new(false);
 
-pub fn run(ctx: &mut FrameContext) {
+/// Стадия `ssao` целиком переиспользуется compute-сегментом native async
+/// пути: единственное отличие — тип энкодера (`ComputeEncoder`).
+pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
     // Свободный стек (SG21d): пайплайны собраны ensure_free_compute; битый
     // шаг там выпадает весь (пустой вектор = откат ниже).
     if !ctx.snapshot.free_compute.is_empty() {
@@ -86,7 +88,7 @@ pub fn run(ctx: &mut FrameContext) {
 
 /// Пайплайны живых вариантов стека в порядке снапшота; None — хоть один
 /// бит (весь стек атомарно заменяется built-in GTAO).
-fn stack_pipelines(ctx: &FrameContext) -> Option<Vec<wgpu::ComputePipeline>> {
+fn stack_pipelines<E>(ctx: &FrameContext<'_, E>) -> Option<Vec<wgpu::ComputePipeline>> {
     let mut out = Vec::with_capacity(ctx.snapshot.compute_graphs.len());
     for g in &ctx.snapshot.compute_graphs {
         let v = ctx

@@ -173,12 +173,22 @@ fn exposure_buffer_mapped_init(buffer: &Buffer) {
 }
 
 fn uniform_buffer(device: &Device, label: &str, size: u64) -> Buffer {
-    device.create_buffer(&BufferDescriptor {
-        label: Some(label),
-        size,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
+    uniform_buffer_with_sharing(device, label, size, false)
+}
+
+/// Uniform-буфер с opt-in CONCURRENT sharing (async compute): на обычном
+/// устройстве байт-в-байт прежний `create_buffer`.
+fn uniform_buffer_with_sharing(device: &Device, label: &str, size: u64, shared: bool) -> Buffer {
+    graphon_gfx::create_buffer_with_sharing(
+        device,
+        &BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        },
+        shared,
+    )
 }
 
 fn rt_texture(
@@ -188,20 +198,38 @@ fn rt_texture(
     size: (u32, u32),
     extra_usage: TextureUsages,
 ) -> (Texture, TextureView) {
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some(label),
-        size: Extent3d {
-            width: size.0.max(1),
-            height: size.1.max(1),
-            depth_or_array_layers: 1,
+    rt_texture_with_sharing(device, label, format, size, extra_usage, false)
+}
+
+/// `rt_texture` с opt-in CONCURRENT sharing. `shared=false` — прежний
+/// `create_texture` (EXCLUSIVE); true — только для таргетов, которые читает
+/// или пишет async compute-очередь.
+fn rt_texture_with_sharing(
+    device: &Device,
+    label: &str,
+    format: TextureFormat,
+    size: (u32, u32),
+    extra_usage: TextureUsages,
+    shared: bool,
+) -> (Texture, TextureView) {
+    let texture = graphon_gfx::create_texture_with_sharing(
+        device,
+        &TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | extra_usage,
+            view_formats: &[],
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | extra_usage,
-        view_formats: &[],
-    });
+        shared,
+    );
     let view = texture.create_view(&TextureViewDescriptor::default());
     (texture, view)
 }
@@ -331,22 +359,16 @@ fn gbuffer_target_states(mode: gbuffer_spec::NormalsMode) -> [Option<ColorTarget
     ]
 }
 
-/// Цели ПОЗДНЕГО custom-indirect прохода (стадия custom_indirect): та же
-/// MRT-подпись, что у gbuffer (fs_gbuffer без изменений), но пишется только
-/// location 0 — он биндится к gi_applied (replace всего custom-цвета).
-/// gbuffer0/1/2, velocity и mask read-only по write_mask: ранние данные
-/// кадра остаются нетронутыми, TAA/SSR/GI продолжают видеть исходный
-/// GBuffer. Глубина — read-only LessEqual в самом пайплайне.
-pub(crate) fn gbuffer_late_target_states(
-    mode: gbuffer_spec::NormalsMode,
-) -> [Option<ColorTargetState>; 6] {
-    let mut targets = gbuffer_target_states(mode);
-    for t in &mut targets[1..] {
-        if let Some(t) = t {
-            t.write_mask = ColorWrites::empty();
-        }
-    }
-    targets
+/// Цель ПОЗДНЕГО custom-indirect прохода (стадия custom_indirect): отдельный
+/// fs_gbuffer_late пишет только gi_applied (replace всего custom-цвета).
+/// Исходные gbuffer0/1/2, velocity и mask в пасс не прикрепляются: их данные
+/// остаются нетронутыми для TAA/SSR/GI. Глубина — read-only LessEqual.
+pub(crate) fn gbuffer_late_target_states() -> [Option<ColorTargetState>; 1] {
+    [Some(ColorTargetState {
+        format: gbuffer_spec::light_buffer_format(),
+        blend: None,
+        write_mask: ColorWrites::ALL,
+    })]
 }
 
 /// Цели masked-заливки gbuffer (непрозрачный forward, пасс forward_lit):

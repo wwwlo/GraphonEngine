@@ -252,7 +252,7 @@ pub fn eval_out(
     node: u64,
     port: u32,
 ) -> Option<BgValue> {
-    let n = plan.graph.node(node)?;
+    let n = plan.node(node)?;
     let def = plan.node_defs.get(&node)?;
     let mut cx = EvalCx {
         host,

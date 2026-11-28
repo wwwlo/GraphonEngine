@@ -70,15 +70,14 @@ pub enum BgResume {
     },
 }
 
-/// Состояние точек остановки и watch-окна для одного инстанса графа.
+/// Точки остановки для одного инстанса графа. Watch-окно читает живой
+/// runtime отдельно и не требует копирования своих записей в каждый тик.
 /// Панель редактора владеет определениями (переживают кадры); мир на тик
 /// прокидывает ссылку в ядро через [`BgFrame`].
 #[derive(Clone, Debug, Default)]
 pub struct BgDebugger {
     /// Точки остановки этого инстанса (главный граф).
     pub breakpoints: Vec<BgBreakpoint>,
-    /// Watch-записи (имена переменных графа).
-    pub watches: Vec<BgWatchEntry>,
 }
 
 /// Записанная закладка: точка остановки сработала — мир остановил симуляцию
@@ -549,7 +548,7 @@ pub fn tick(
             trace: frame.trace,
             debug: None,
         };
-    match resume {
+        match resume {
             BgResume::WalkFrom {
                 from_node,
                 from_port,
@@ -632,7 +631,7 @@ pub fn tick(
     // раз в кадр здесь — независимо от того, исполнится ли сама нода
     // вызова в этом кадре. Вложенность ограничена тем же depth-guard.
     for id in &plan.persistent {
-        let (Some(def), Some(node)) = (plan.node_defs.get(id), plan.graph.node(*id)) else {
+        let (Some(def), Some(node)) = (plan.node_defs.get(id), plan.node(*id)) else {
             continue;
         };
         def.tick_persistent(node, host, self_id, rt, frame);
@@ -641,7 +640,8 @@ pub fn tick(
     let mut activations: Vec<(u64, u32)> = Vec::new();
     if !rt.started {
         rt.started = true;
-        for n in &plan.graph.nodes {
+        for &node_index in &plan.event_nodes {
+            let n = &plan.graph.nodes[node_index];
             let Some(def) = plan.node_defs.get(&n.id) else {
                 continue;
             };
@@ -650,7 +650,8 @@ pub fn tick(
             }
         }
     }
-    for n in &plan.graph.nodes {
+    for &node_index in &plan.event_nodes {
+        let n = &plan.graph.nodes[node_index];
         let Some(def) = plan.node_defs.get(&n.id) else {
             continue;
         };
@@ -776,7 +777,8 @@ fn tick_sub_once(
     let mut activations: Vec<(u64, u32)> = Vec::new();
     if !rt.started {
         rt.started = true;
-        for n in &plan.graph.nodes {
+        for &node_index in &plan.event_nodes {
+            let n = &plan.graph.nodes[node_index];
             let Some(def) = plan.node_defs.get(&n.id) else {
                 continue;
             };
@@ -785,7 +787,8 @@ fn tick_sub_once(
             }
         }
     }
-    for n in &plan.graph.nodes {
+    for &node_index in &plan.event_nodes {
+        let n = &plan.graph.nodes[node_index];
         let Some(def) = plan.node_defs.get(&n.id) else {
             continue;
         };
@@ -879,7 +882,7 @@ pub(crate) fn exec_node(cx: &mut ExecCx, node_id: u64) {
         return;
     }
     let plan = cx.plan;
-    let Some(node) = plan.graph.node(node_id) else {
+    let Some(node) = plan.node(node_id) else {
         return;
     };
     if cx.frame.trace {
@@ -955,7 +958,11 @@ pub(crate) fn exec_node(cx: &mut ExecCx, node_id: u64) {
                         node: node_id,
                         persistent,
                         path: path.to_string(),
-                        name: cx.host.behavior_plan(&path).map(|p| p.graph.name.clone()).unwrap_or_default(),
+                        name: cx
+                            .host
+                            .behavior_plan(&path)
+                            .map(|p| p.graph.name.clone())
+                            .unwrap_or_default(),
                         params,
                     },
                     mode: BgResumeMode::Continue,

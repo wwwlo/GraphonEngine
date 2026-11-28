@@ -509,6 +509,22 @@ impl Evaluator<'_> {
                 }
                 Val::vec(w, out).into()
             }
+            // Ветвление (if/else): для превью — та же семантика, что у Select
+            // (ленивость на CPU-миниатюре не наблюдаема).
+            SgNodeKind::Branch => {
+                let (c, a, b) = (
+                    self.input(node_id, 0, px, depth)?,
+                    self.input(node_id, 1, px, depth)?,
+                    self.input(node_id, 2, px, depth)?,
+                );
+                let w = a.w.max(b.w).max(c.w);
+                let (a, b, c) = (a.splat_to(w), b.splat_to(w), c.splat_to(w));
+                let mut out = [0.0; 4];
+                for i in 0..w {
+                    out[i] = if c.f[i] >= 0.5 { a.f[i] } else { b.f[i] };
+                }
+                Val::vec(w, out).into()
+            }
             SgNodeKind::Dot => {
                 let (a, b) = (self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?);
                 let w = a.w.max(b.w);
@@ -1098,6 +1114,7 @@ pub(crate) fn previewable(kind: &SgNodeKind) -> bool {
             | Fwidth
             | Luminance
             | Select
+            | Branch
             | And
             | Or
             | Not

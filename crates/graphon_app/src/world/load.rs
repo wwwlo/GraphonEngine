@@ -454,6 +454,8 @@ impl World {
             last_view_source: std::cell::Cell::new((false, None)),
             warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
             sg_param_cache: std::cell::RefCell::new(HashMap::new()),
+            sg_graph_revision: 0,
+            sg_identity_cache: std::cell::RefCell::new(HashMap::new()),
             particle_frame: crate::particles::ParticleFrame::default(),
             audio: scene.audio_settings(),
             time_s: 0.0,

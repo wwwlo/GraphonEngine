@@ -4,11 +4,13 @@
 //! rt.ssao). Потребители (deferred_light, композит mode 3, gi_apply) читают
 //! rt.ssao как раньше; остаточный шум давит TAA.
 
-use crate::stage::FrameContext;
+use crate::stage::{ComputeEncoder, FrameContext};
 
 const WORKGROUP: u32 = 8;
 
-pub fn run(ctx: &mut FrameContext) {
+/// Один и тот же GTAO-стек кодируется и в graphics-энкодер (sync-путь), и в
+/// ComputeCommandEncoder (native async compute): интерфейс — [`ComputeEncoder`].
+pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
     let (w, h) = ctx.target_size;
     let (gw, gh) = (w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP));
 

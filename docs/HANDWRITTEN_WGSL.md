@@ -148,6 +148,12 @@ b28 — `texture_cube_array<f32>` reflection-проб, b29 — их uniform para
    четвёрками (иначе проверка размера не пропустит).
 10. compute: `workgroupBarrier` только в uniform flow; дискепанс
     `textureSampleLevel(…, 0.0)` вместо `textureSample` вне фрагмента.
+11. naga 30 НЕ проверяет uniformity фрагментных производных/неявных LOD:
+    `textureSample`/`textureSampleBias`/`dpdx`/`dpdy`/`fwidth` нельзя
+    ставить под неоднородный `if`/`switch` вручную. Для шейдер-графов это
+    проверяет кодоген ноды `Branch` (`SgError::BranchFlowForbidden`); в
+    рукописном WGSL следи сам — безусловный сэмпл до ветвления либо явный
+    `textureSampleLevel`/`textureSampleGrad`/`textureLoad`.
 
 ## 8. Бюджет производительности (из практики движка)
 

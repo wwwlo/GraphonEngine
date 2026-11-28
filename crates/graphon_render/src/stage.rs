@@ -30,8 +30,13 @@ mod renderer_service;
 mod scene_keys;
 #[cfg(test)]
 mod tests;
+mod upload_ring;
 
 pub(crate) use encode_plan::*;
+pub use encode_plan::{
+    FrameCommands, FrameSchedule, FrameSegment, FrameSubmissions, FrameSubmitError,
+    FrameSubmitErrorKind, SegmentKind,
+};
 pub use frame_data::*;
 pub(crate) use frame_data::*;
 pub use renderer_service::Renderer;
@@ -39,3 +44,4 @@ pub(crate) use renderer_service::{
     PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE,
 };
 pub(crate) use scene_keys::*;
+pub(crate) use upload_ring::*;

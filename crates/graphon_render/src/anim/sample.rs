@@ -193,11 +193,7 @@ pub fn clip_morphs_at(clip: &Clip, t: f32) -> Vec<f32> {
 
 /// Индекс ключа для Step: последний ключ с временем <= t (первый за краем).
 pub(crate) fn step_index(times: &[f32], t: f32) -> usize {
-    let mut i = 0;
-    while i + 1 < times.len() && times[i + 1] <= t {
-        i += 1;
-    }
-    i
+    times.partition_point(|time| *time <= t).saturating_sub(1)
 }
 
 /// Сегмент ключей под t: (индекс ключа, доля внутри сегмента 0..1).
@@ -214,12 +210,12 @@ pub(crate) fn key_segment(times: &[f32], t: f32) -> (usize, f32) {
     if t >= times[last] {
         return (last - 1, 1.0);
     }
-    // Линейный поиск: каналов и ключей в клипе — десятки, сортировка
-    // не требуется (glTF хранит времена по возрастанию).
-    let mut i = 0;
-    while i + 2 < times.len() && times[i + 1] <= t {
-        i += 1;
-    }
+    // glTF хранит времена по возрастанию; partition_point сохраняет правило
+    // «последний ключ <= t» также при дубликатах времён.
+    let i = times
+        .partition_point(|time| *time <= t)
+        .saturating_sub(1)
+        .min(last - 1);
     let span = times[i + 1] - times[i];
     let alpha = if span > 1e-9 {
         (t - times[i]) / span

@@ -1549,6 +1549,10 @@ pub struct World {
             ),
         >,
     >,
+    /// Версия структурного SG-контента (графы и функции) и кэш identity-хэшей.
+    /// Длины texture/data/env-библиотек входят в ключ: bake зашивает их слои.
+    sg_graph_revision: u64,
+    sg_identity_cache: std::cell::RefCell<HashMap<(u64, u64, u64, usize, usize, usize), u64>>,
     /// Готовый кадр частиц последнего шага update() (extract читает его;
     /// пауза замораживает кадр вместе с остальной симуляцией).
     particle_frame: crate::particles::ParticleFrame,
@@ -2952,6 +2956,13 @@ impl World {
     /// редактора подключит счётчик к сбросу PT/GI-накопления.
     pub fn touch(&mut self) {
         self.scene_version = self.scene_version.wrapping_add(1);
+    }
+
+    /// Структурные SG-правки редки: сбрасываем только identity-кэш, не страницы
+    /// динамических параметров и не остальной render-state.
+    fn invalidate_sg_identity_cache(&mut self) {
+        self.sg_graph_revision = self.sg_graph_revision.wrapping_add(1);
+        self.sg_identity_cache.borrow_mut().clear();
     }
 
     /// Материализация поверхностных материалов (41b): у каждой поверхности
