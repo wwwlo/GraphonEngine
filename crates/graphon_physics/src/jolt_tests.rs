@@ -6,6 +6,7 @@
 use glam::{Mat4, Quat, Vec3};
 
 use crate::jolt_world::PhysicsWorldJolt;
+use crate::replay::ReplayWorld;
 use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, ContactEventKind, JointKind};
 
 const DT: f32 = 1.0 / 60.0;
@@ -901,6 +902,62 @@ fn jolt_determinism_two_runs_match() {
         assert_eq!(ia, ib, "порядок тел совпадает");
         assert_eq!(*pa, *pb, "позы бит-в-бит: id {ia}");
     }
+}
+
+/// Многопоточный фасад (этап 3): тот же мир через `set_threads` даёт
+/// бит-в-бит тот же `state_hash` после 300 фиксированных шагов, что и
+/// serial-прогон. Пул реально включается (threads() > 1, доступен
+/// через фасад), но острова независимы — результат не меняется.
+#[test]
+fn jolt_facade_threads_match_single_state_hash() {
+    let run = |threads: usize| {
+        let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+        world.set_threads(threads);
+        assert_eq!(world.threads(), threads, "фасад выставляет число потоков");
+        world.add_body(1, &BodyParams::default(), floor(10.0));
+        for (i, (x, z)) in [(0.0f32, 0.0f32), (0.3, 0.1), (-0.2, 0.4), (0.1, -0.3)]
+            .iter()
+            .enumerate()
+        {
+            world.add_body(
+                10 + i as u64,
+                &dyn_params(ColliderKind::Box),
+                Mat4::from_translation(Vec3::new(*x, 1.5 + i as f32, *z)),
+            );
+        }
+        for _ in 0..300 {
+            world.step(DT);
+        }
+        world.state_hash()
+    };
+    let single = run(1);
+    let mt = run(4);
+    assert_eq!(single, mt, "300 шагов: ST и MT (4 потока) бит-в-бит");
+}
+
+/// Реплей-делегат (этап 3): `ReplayWorld::set_threads` меняет конфигурацию
+/// исполнения, но НЕ пишет её в оп-лог — поток не часть состояния
+/// симуляции и не должен влиять на воспроизведение `.grpl`.
+#[test]
+fn jolt_replay_set_threads_is_not_recorded() {
+    let mut world = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+    let before = world.ops().len();
+    world.set_threads(4);
+    assert_eq!(
+        world.ops().len(),
+        before,
+        "конфигурация потоков не в оп-логе"
+    );
+    assert_eq!(world.threads(), 4, "делегат доходит до ядра");
+    world.step(DT);
+    assert_eq!(
+        world.ops().last(),
+        Some(&crate::replay::Op::Step {
+            dt: DT,
+            hash: world.state_hash()
+        }),
+        "оп-лог по-прежнему только симуляционные опы"
+    );
 }
 
 /// Тримеш бокса (центр, полуразмеры): 8 вершин / 12 треугольников.

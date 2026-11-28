@@ -84,9 +84,8 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("сетка пуста");
         return;
     }
-    ctx.note_pass("editor grid");
+    let stamp = ctx.gpu_stamp("editor grid");
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("editor grid"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

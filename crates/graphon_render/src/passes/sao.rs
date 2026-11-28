@@ -11,8 +11,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("SAO выключен");
         return;
     }
-    let stamp = ctx.gpu_stamp();
-    ctx.note_pass("sao main".to_string());
+    let stamp = ctx.gpu_stamp("sao main");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -23,8 +22,7 @@ pub fn run(ctx: &mut FrameContext) {
         CLEAR_BLACK,
         stamp,
     );
-    ctx.note_pass("sao blur v".to_string());
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("sao blur v".to_string());
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -35,8 +33,7 @@ pub fn run(ctx: &mut FrameContext) {
         CLEAR_BLACK,
         stamp,
     );
-    ctx.note_pass("sao blur h".to_string());
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("sao blur h".to_string());
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

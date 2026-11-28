@@ -6,10 +6,65 @@ pub const CULL_WORKGROUP: u32 = 64;
 /// Число кадров, для которых печатается построчный лог стадий.
 pub(crate) const LOG_FIRST_FRAMES: u64 = 10;
 
+/// Сайд-эффекты одного диапазона стадий (этап 4: параллельный энкод).
+/// Пассы пишут сюда вместо мутации `FrameResources` (ресурсы в кадре общие
+/// и только для чтения); владелец применяет накопленное после join в
+/// каноническом порядке диапазонов — ровно один раз за кадр.
+#[derive(Default)]
+pub struct RangeSideEffects {
+    /// Меши, чей Static-слой тесселяции залит в буферы этим диапазоном:
+    /// после join снимаем `pending` (стадия dynamic-режима pending не
+    /// трогает, но снятие идемпотентно).
+    pub(crate) tess_done: Vec<MeshId>,
+    /// Новый хэш параметров неба (env_spec): перебейк в следующем кадре
+    /// пропустится, пока небо не изменится.
+    pub(crate) env_spec_hash: Option<u64>,
+    /// Новое состояние «в overlay-таргете есть контент» (стадия ui_overlay):
+    /// без него кадр без UI не погасил бы протухшее меню.
+    pub(crate) ui_overlay_content: Option<bool>,
+}
+
+/// Итог сайл-эффектов всех диапазонов кадра, свёрнутый в каноническом
+/// порядке. Владелец применяет его к `FrameResources` ровно один раз после
+/// join — независимо от того, сколько диапазонов и в каком порядке кодировались.
+#[derive(Default)]
+pub struct FrameSideEffects {
+    /// Меши, чей Static-слой тесселяции залит кадром (порядок диапазонов).
+    pub(crate) tess_done: Vec<MeshId>,
+    /// Хэш параметров неба от стадии env_spec (она одна в кадре).
+    pub(crate) env_spec_hash: Option<u64>,
+    /// Состояние overlay-таргета от стадии ui_overlay (она одна в кадре).
+    pub(crate) ui_overlay_content: Option<bool>,
+}
+
+impl FrameSideEffects {
+    /// Свернуть эффекты диапазонов в каноническом порядке: список мешей
+    /// конкатенируется (порядок диапазонов сохраняется), одиночные поля берут
+    /// последнее непустое значение (поздний диапазон — единственный писатель).
+    pub fn merge<'a>(parts: impl IntoIterator<Item = &'a RangeSideEffects>) -> Self {
+        let mut out = FrameSideEffects::default();
+        for part in parts {
+            out.tess_done.extend(part.tess_done.iter().copied());
+            if part.env_spec_hash.is_some() {
+                out.env_spec_hash = part.env_spec_hash;
+            }
+            if part.ui_overlay_content.is_some() {
+                out.ui_overlay_content = part.ui_overlay_content;
+            }
+        }
+        out
+    }
+}
+
 /// Всё, что пассу может понадобиться в кадре.
 pub struct FrameContext<'a> {
     pub encoder: &'a mut CommandEncoder,
-    pub resources: &'a mut FrameResources,
+    /// Ресурсы кадра — только для чтения: при параллельном энкоде диапазоны
+    /// стадий делят один `FrameResources`. Мутации — через
+    /// [`RangeSideEffects`] (применяются владельцем после join).
+    pub resources: &'a FrameResources,
+    /// Сайд-эффекты диапазона (см. [`RangeSideEffects`]).
+    pub(crate) side_effects: RangeSideEffects,
     pub snapshot: &'a RenderSnapshot,
     /// Очередь устройства: пасс ui_overlay пишет дельты атласа и VB/IB
     /// (write_texture/write_buffer вне render-pass'а).
@@ -39,7 +94,8 @@ pub struct FrameContext<'a> {
 }
 
 impl FrameContext<'_> {
-    /// Отметка GPU-пасса стадии (label = label render/compute-пасса).
+    /// Отметка GPU-пасса стадии без пары таймстампов (copy/uninstrumented
+    /// метка). Instrumented-пассы метят сами `gpu_stamp`/`gpu_stamp_compute`.
     pub fn note_pass(&mut self, label: impl Into<String>) {
         self.report.note_pass(label);
     }
@@ -51,39 +107,51 @@ impl FrameContext<'_> {
 }
 
 impl<'a> FrameContext<'a> {
-    /// Таймстампы render-пасса (этап 3): следующая пара слотов общего
-    /// query-set кадра для `timestamp_writes` дескриптора пасса. None —
-    /// тайминги выключены, не поддержаны устройством или слоты кончились
-    /// (пасс идёт без тайминга). Порядок вызовов = порядок `note_pass` —
-    /// по нему GPU-мс спариваются со стадиями отчёта. Возвращаемый
-    /// lifetime — 'a контекста (ссылка на query-set), а не &mut self: так
-    /// следующий за вызовом код может заново занимать поля ctx.
-    pub fn gpu_stamp(&self) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    /// Свободная пара query-слотов кадра (индекс пары = `last_pass_ms`):
+    /// &self — двигается только атомарный курсор таймера, заимствование
+    /// ресурсов ctx у вызывающего не конфликтует; параллельные диапазоны
+    /// стадий берут пары из общего курсора. None — тайминги выключены, не
+    /// поддержаны устройством или слоты кадра кончились.
+    fn take_gpu_pair(&self) -> Option<(u32, &'a wgpu::QuerySet)> {
         let timer = self.gpu_timer.as_ref()?;
-        let idx = timer.cursor.get();
-        if idx + 2 > timer.capacity {
-            return None;
-        }
-        timer.cursor.set(idx + 2);
+        let pair = crate::gpu_timer::alloc_pair(timer.cursor, timer.capacity)?;
+        Some((pair, timer.query_set))
+    }
+
+    /// Таймстампы render-пасса (этап 3): следующая пара слотов общего
+    /// query-set кадра для `timestamp_writes` дескриптора пасса. `label` —
+    /// метка пасса в отчёте: метод сам пишет её в `sub_passes` и привязывает
+    /// пару слотов к ней (`note_pass_gpu`), в том числе когда тайминга нет
+    /// (None — пасс всё равно в отчёте, но без GPU-мс). Порядок вызовов на
+    /// привязку больше не влияет. Возвращаемая ссылка живёт 'a контекста
+    /// (query-set), а не заимствование &mut self — заимствование self
+    /// кончается на вызове, дальнейший код снова занимает поля ctx.
+    pub fn gpu_stamp(
+        &mut self,
+        label: impl Into<String>,
+    ) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+        let pair = self.take_gpu_pair();
+        self.report.note_pass_gpu(label, pair.map(|(pair, _)| pair));
+        let (pair, query_set) = pair?;
         Some(wgpu::RenderPassTimestampWrites {
-            query_set: timer.query_set,
-            beginning_of_pass_write_index: Some(idx),
-            end_of_pass_write_index: Some(idx + 1),
+            query_set,
+            beginning_of_pass_write_index: Some(pair * 2),
+            end_of_pass_write_index: Some(pair * 2 + 1),
         })
     }
 
     /// То же для compute-пасса (тип таймстампов в wgpu 30 раздельный).
-    pub fn gpu_stamp_compute(&self) -> Option<wgpu::ComputePassTimestampWrites<'a>> {
-        let timer = self.gpu_timer.as_ref()?;
-        let idx = timer.cursor.get();
-        if idx + 2 > timer.capacity {
-            return None;
-        }
-        timer.cursor.set(idx + 2);
+    pub fn gpu_stamp_compute(
+        &mut self,
+        label: impl Into<String>,
+    ) -> Option<wgpu::ComputePassTimestampWrites<'a>> {
+        let pair = self.take_gpu_pair();
+        self.report.note_pass_gpu(label, pair.map(|(pair, _)| pair));
+        let (pair, query_set) = pair?;
         Some(wgpu::ComputePassTimestampWrites {
-            query_set: timer.query_set,
-            beginning_of_pass_write_index: Some(idx),
-            end_of_pass_write_index: Some(idx + 1),
+            query_set,
+            beginning_of_pass_write_index: Some(pair * 2),
+            end_of_pass_write_index: Some(pair * 2 + 1),
         })
     }
 }

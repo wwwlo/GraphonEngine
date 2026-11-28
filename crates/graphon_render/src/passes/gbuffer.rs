@@ -152,9 +152,8 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
         ctx.note_skip("выкл тогглом / нет opaque / material-override");
         return;
     }
-    ctx.note_pass("depth_prepass");
+    let stamp = ctx.gpu_stamp("depth_prepass");
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("depth_prepass"),
         color_attachments: &[],
@@ -311,10 +310,9 @@ fn set_mesh_buffers<'a>(
 
 /// Заполнение GBuffer списком `Opaque`.
 pub fn run(ctx: &mut FrameContext) {
-    ctx.note_pass("gbuffer");
+    let stamp = ctx.gpu_stamp("gbuffer");
     let rt = &ctx.resources.rt;
     let overriding = override_mode(ctx.snapshot.debug_view.mode());
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("gbuffer"),
         color_attachments: &[

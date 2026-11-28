@@ -20,6 +20,7 @@ use crate::resources::{
 };
 use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
+mod encode_plan;
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
 // === этап R6: механический вынос без изменения логики ===
 mod frame_data;
@@ -30,8 +31,8 @@ mod scene_keys;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use encode_plan::*;
 pub use frame_data::*;
-pub(crate) use frame_data::*;
 pub(crate) use frame_data::*;
 pub use renderer_service::Renderer;
 pub(crate) use renderer_service::{

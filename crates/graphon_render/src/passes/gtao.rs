@@ -13,9 +13,8 @@ pub fn run(ctx: &mut FrameContext) {
     let (gw, gh) = (w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP));
 
     // Интеграл видимости: Algorithm 1 GTAO → ao_raw.
-    ctx.note_pass("gtao main");
     {
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute("gtao main");
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -28,9 +27,8 @@ pub fn run(ctx: &mut FrameContext) {
         pass.dispatch_workgroups(gw, gh, 1);
     }
     // Денойз 1 (промежуточный beta): ao_raw → ao_hist.
-    ctx.note_pass("gtao denoise");
     {
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute("gtao denoise");
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -43,9 +41,8 @@ pub fn run(ctx: &mut FrameContext) {
         pass.dispatch_workgroups(gw, gh, 1);
     }
     // Денойз 2 (финальный beta): ao_hist → rt.ssao.
-    ctx.note_pass("gtao denoise final");
     {
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute("gtao denoise final");
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {

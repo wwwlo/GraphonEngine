@@ -22,9 +22,8 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("режим не Wireframe");
         return;
     }
-    ctx.note_pass("debug wireframe");
+    let stamp = ctx.gpu_stamp("debug wireframe");
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("debug wireframe"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

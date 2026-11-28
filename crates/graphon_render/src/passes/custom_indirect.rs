@@ -63,10 +63,9 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("нет графов с экранными GI/SSR-нодами");
         return;
     }
-    ctx.note_pass("custom indirect");
+    let stamp = ctx.gpu_stamp("custom indirect");
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     // MRT-подпись fs_gbuffer обязана совпадать с пайплайном: location 0 —
     // gi_applied (replace), остальные attachment'ы — исходные текстуры
     // кадра с Load (write_mask пуст, они только читаются растеризатором).

@@ -18,10 +18,9 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 // ломает цепочку.
 
 pub fn run_trace(ctx: &mut FrameContext) {
-    ctx.note_pass("gi trace");
+    let stamp = ctx.gpu_stamp("gi trace");
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -53,10 +52,9 @@ pub fn run_trace(ctx: &mut FrameContext) {
 }
 
 pub fn run_apply(ctx: &mut FrameContext) {
-    ctx.note_pass("gi apply");
+    let stamp = ctx.gpu_stamp("gi apply");
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

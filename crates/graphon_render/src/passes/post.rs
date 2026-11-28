@@ -51,10 +51,8 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
         // в цепочке пишет выход TAA прямо, промежуточные — ping-pong.
         let last = i + 1 == chain.len();
         let readback = last && chain.len() == 1;
-        ctx.note_pass(format!("shader post {i}"));
-        if readback {
-            ctx.note_pass("shader post readback");
-        }
+        // Стамп до заимствований ресурсов: dst_view/pipeline держат &ctx.
+        let stamp = ctx.gpu_stamp(format!("shader post {i}"));
         let taa_out = ctx.resources.taa_out_view(parity);
         let dst_view = if !last {
             if i % 2 == 0 {
@@ -70,7 +68,6 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 
         let variant = ctx.resources.surface_variant(*vi);
         let pipeline = variant.post.as_ref().expect("post-вариант без пайплайна");
-        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shader post"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -104,7 +101,8 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 
         if readback {
             // post_a → выход TAA штатным блитом (bgl_blit: src+сэмплер).
-            let stamp = ctx.gpu_stamp();
+            let stamp = ctx.gpu_stamp("shader post readback");
+            let taa_out = ctx.resources.taa_out_view(parity);
             fullscreen_draw(
                 ctx.encoder,
                 &ctx.resources,
@@ -123,8 +121,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 /// (Material Mask) / debug views. Источник HDR — выход TAA текущего паритета.
 pub fn run_composite(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
-    ctx.note_pass("post composite");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("post composite");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -141,8 +138,7 @@ pub fn run_composite(ctx: &mut FrameContext) {
 /// При выключенном CAS strength=0 в uniform — passthrough. SMAA включён —
 /// читает smaa_output вместо intermediate (второй вариант CAS-группы).
 pub fn run_cas(ctx: &mut FrameContext) {
-    ctx.note_pass("cas sharpen");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("cas sharpen");
     let smaa_on = ctx.snapshot.post.smaa_threshold != 0.0;
     fullscreen_draw(
         ctx.encoder,

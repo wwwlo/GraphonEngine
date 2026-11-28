@@ -67,6 +67,19 @@ impl PhysicsWorldJolt {
         self.sys.set_layer_masks(masks);
     }
 
+    /// Число рабочих потоков ядра (0/1 — последовательный режим).
+    /// Значение больше 1 включает параллельные narrow phase и островной
+    /// солвер; результат бит-в-бит тот же (острова независимы), что и у
+    /// одного потока.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.sys.set_threads(threads);
+    }
+
+    /// Текущее число потоков ядра (0 — не задано, последовательный режим).
+    pub fn threads(&self) -> usize {
+        self.sys.threads()
+    }
+
     pub fn gravity(&self) -> Vec3 {
         self.sys.gravity()
     }

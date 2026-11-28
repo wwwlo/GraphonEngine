@@ -36,9 +36,8 @@ pub fn run(ctx: &mut FrameContext) {
         // temporal-накопитель (cs_resolve → pt_display + история).
         // Два отдельных compute-пасса: pt_raw пишется в первом и читается во
         // втором — в одной области видимости wgpu запретил бы такие usages.
-        ctx.note_pass("pathtrace trace");
         {
-            let stamp = ctx.gpu_stamp_compute();
+            let stamp = ctx.gpu_stamp_compute("pathtrace trace");
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -54,9 +53,8 @@ pub fn run(ctx: &mut FrameContext) {
         // шагами 1/2/4/8 при включённом флаге, одна identity-копия (sample→b)
         // при выключенном — resolve в обоих случаях читает filter_b. σ-вес
         // читает историю того же паритета, что и resolve.
-        ctx.note_pass("pathtrace filter");
         {
-            let stamp = ctx.gpu_stamp_compute();
+            let stamp = ctx.gpu_stamp_compute("pathtrace filter");
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -80,9 +78,8 @@ pub fn run(ctx: &mut FrameContext) {
                 c.dispatch_workgroups(groups.0, groups.1, 1);
             }
         }
-        ctx.note_pass("pathtrace resolve");
         {
-            let stamp = ctx.gpu_stamp_compute();
+            let stamp = ctx.gpu_stamp_compute("pathtrace resolve");
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -99,8 +96,7 @@ pub fn run(ctx: &mut FrameContext) {
         // включённом денойзе: композит/indirect_apply по тому же флагу
         // читают pol_b вместо pt_display.
         if ctx.snapshot.pt_denoise_enabled {
-            ctx.note_pass("pathtrace post");
-            let stamp = ctx.gpu_stamp_compute();
+            let stamp = ctx.gpu_stamp_compute("pathtrace post");
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {

@@ -1,18 +1,20 @@
 //! GPU-таймер кадра (план «Профайлер», этап 3): таймстампы пассов через
 //! общий query-set кадра, resolve в буфер, чтение на следующем кадре.
 //!
-//! Слоты query-set выдаются парами (begin/end) в порядке создания пассов —
-//! тот же порядок, что у `FrameContext::note_pass`, по нему GPU-мс спариваются
-//! со стадиями CPU-отчёта. Стоимость нулевая, пока [`gpu_timing_enabled`]
-//! false: пассы пишут `timestamp_writes: None` (см. `FrameContext::gpu_stamp`).
+//! Слоты query-set выдаются парами (begin/end) в порядке создания пассов.
+//! Привязка пары к пассу отчёта — явная: `FrameContext::gpu_stamp(label)` сам
+//! пишет метку и номер пары в отчёт (`StageReport::sub_pass_pairs`), поэтому
+//! copy/uninstrumented пассы и переполнение слотов не сдвигают чужие замеры.
+//! Индекс пары в [`GpuTimer::last_pass_ms`] равен `query_slot / 2`.
+//! Стоимость нулевая, пока [`gpu_timing_enabled`] false: пассы пишут
+//! `timestamp_writes: None` (см. `FrameContext::gpu_stamp`).
 //!
 //! Чтение — двухкадровая схема без блокировки рендер-потока: кадр N
 //! resolve'ит query-set и копирует его в staging внутри своего encoder'а;
 //! кадр N+1 стартует map_async (колбэк — в опросе устройства), и как только
 //! данные готовы, тики конвертируются в мс через `get_timestamp_period`.
 
-use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use wgpu::{CommandEncoder, Device, QuerySet, Queue};
@@ -35,16 +37,38 @@ pub fn gpu_timing_enabled() -> bool {
 /// с запасом на теневые каскады/пирамиду; сверх — пассы без тайминга.
 const MAX_PASSES: u32 = 128;
 
+/// Атомарная раздача пар query-слотов (этап 4): диапазоны стадий кодируются
+/// параллельно, каждый берёт следующую пару begin/end. Пара всегда явная —
+/// отчёт привязывает её к пассу (`sub_pass_pairs`), порядок раздачи на
+/// привязку не влияет. Возвращает индекс пары (`query_slot / 2`) или None,
+/// если слоты кадра исчерпаны. Relaxed достаточно: нужна лишь уникальность
+/// индексов, а не порядок относительно других данных.
+pub fn alloc_pair(cursor: &AtomicU32, capacity: u32) -> Option<u32> {
+    let mut idx = cursor.load(Ordering::Relaxed);
+    loop {
+        if idx + 2 > capacity {
+            return None;
+        }
+        match cursor.compare_exchange_weak(idx, idx + 2, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Some(idx / 2),
+            Err(actual) => idx = actual,
+        }
+    }
+}
+
 /// Доступ пассов к query-set кадра: живёт в `FrameContext`, заполняется
-/// `encode_stages` только когда таймер активен. Счётчик — Cell: пассы
-/// берут слоты через `FrameContext::gpu_stamp(&self)`, не конфликтуя с
-/// заимствованиями ресурсов ctx (пайплайны/группы держат &ctx).
+/// `encode_stages` только когда таймер активен. Счётчик — атомарный: пассы
+/// берут слоты через `FrameContext::gpu_stamp` (сам пишет метку и пару в
+/// отчёт), не конфликтуя с заимствованиями ресурсов ctx; параллельные
+/// диапазоны стадий делят один курсор.
+#[derive(Clone, Copy)]
 pub struct GpuTimerFrame<'a> {
     /// Общий query-set кадра (пары слотов begin/end).
     pub query_set: &'a QuerySet,
     /// Следующий свободный слот (чётный: begin; нечётный: end).
-    pub cursor: &'a Cell<u32>,
-    /// Число query-слотов (включая end-слоты): переполнение — без тайминга.
+    pub cursor: &'a AtomicU32,
+    /// Число query-слотов (включая end-слоты): переполнение — пасс без
+    /// тайминга (в отчёте пара None).
     pub capacity: u32,
 }
 
@@ -88,17 +112,29 @@ pub struct GpuTimer {
     /// Слот с висящим map_async (и его приёмник статуса).
     mapped_slot: Option<usize>,
     map_rx: Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
+    /// Логические ключи пассов кадра, чей resolve ждёт маппинга (индекс =
+    /// пара). Readback относится к ПРОШЛОМУ кадру — ключи хранятся вместе с
+    /// ним, и мс подбираются по логическому пассу, а не по номеру пары
+    /// (этап 4: атомарный курсор, параллельный энкод).
+    map_keys: Option<Vec<crate::render_graph::PassKey>>,
     /// Период таймера устройства, нс на тик.
     period_ns: f32,
     /// Период уже прочитан с очереди (ensure_period).
     period_set: bool,
-    /// Слоты, занятые текущим кадром.
-    used: Cell<u32>,
+    /// Слоты, занятые текущим кадром (атомарно: диапазоны стадий кадра
+    /// могут кодироваться параллельно).
+    used: AtomicU32,
     /// Слоты кадра, чей resolve ждёт маппинга (used обнуляется в конце
     /// кадра — разбор идёт по этой копии).
     map_used: u32,
-    /// Мс по пассам последнего разобранного кадра (порядок = порядок stamp).
+    /// Мс по пассам последнего разобранного кадра (индекс = пара слотов,
+    /// т.е. `query_slot / 2`). Пары принадлежат тому кадру; отчёт следующего
+    /// кадра подбирает их по `last_pass_keys`.
     pub last_pass_ms: Vec<f32>,
+    /// Логические ключи пассов последнего разобранного кадра параллельно
+    /// `last_pass_ms` (индекс = пара). Смена гейтов/параллельного порядка
+    /// между кадрами не сдвигает чужие замеры.
+    pub last_pass_keys: Vec<crate::render_graph::PassKey>,
 }
 
 impl GpuTimer {
@@ -139,11 +175,13 @@ impl GpuTimer {
             map_armed: None,
             mapped_slot: None,
             map_rx: None,
+            map_keys: None,
             period_ns: 1.0,
             period_set: false,
-            used: Cell::new(0),
+            used: AtomicU32::new(0),
             map_used: 0,
             last_pass_ms: Vec::new(),
+            last_pass_keys: Vec::new(),
         }
     }
 
@@ -188,6 +226,9 @@ impl GpuTimer {
             self.staging[slot].unmap();
         }
         self.last_pass_ms = parsed;
+        // Ключи идут парой к мс: readback относится к кадру, чей resolve
+        // копировал эти ключи (см. finish_frame).
+        self.last_pass_keys = self.map_keys.take().unwrap_or_default();
     }
 
     /// Раздача слотов пассам (через `FrameContext::gpu_stamp`). &self:
@@ -200,19 +241,32 @@ impl GpuTimer {
         }
     }
 
+    /// Сколько query-слотов кадр уже занял (par: пасс брал пару). Курсор
+    /// атомарный — читается после join диапазонов стадий.
+    pub fn used_slots(&self) -> u32 {
+        self.used.load(Ordering::Relaxed)
+    }
+
     /// Конец кадра (в `encode_stages`, encoder ещё жив): resolve занятых
     /// слотов и копия в свободный staging-слот. Маппинг — НЕ здесь: буфер
     /// ещё будет использован этим же submit'ом (wgpu штрафует map_async
     /// до submit'а), см. [`Self::begin_map`]. Оба слота заняты — кадр без
     /// GPU-таймингов (корректность не страдает).
-    pub fn finish_frame(&mut self, encoder: &mut CommandEncoder) {
-        let used = self.used.get();
+    /// `keys` — логические ключи пассов кадра (индекс = пара): хранятся
+    /// вместе с копией до разбора, чтобы следующий кадр подобрал мс по
+    /// стадии+метке+вхождению, а не по номеру пары.
+    pub fn finish_frame(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        keys: Vec<crate::render_graph::PassKey>,
+    ) {
+        let used = self.used.load(Ordering::Relaxed);
         if used == 0 {
             return;
         }
         if self.map_armed.is_some() || self.mapped_slot.is_some() {
             // Слот кандидат занят: ждём подъёма прошлых.
-            self.used.set(0);
+            self.used.store(0, Ordering::Relaxed);
             return;
         }
         let slot = self.slot;
@@ -220,8 +274,9 @@ impl GpuTimer {
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.staging[slot], 0, used as u64 * 8);
         self.map_armed = Some(slot);
         self.map_used = used;
+        self.map_keys = Some(keys);
         self.slot = 1 - self.slot;
-        self.used.set(0);
+        self.used.store(0, Ordering::Relaxed);
     }
 
     /// После submit'а кадра (рендер-поток): resolve копии уже в очереди —
@@ -274,5 +329,48 @@ mod tests {
         set_gpu_timing(true);
         assert!(gpu_timing_enabled());
         set_gpu_timing(false);
+    }
+
+    /// Атомарная раздача пар (этап 4): курсор общий для диапазонов стадий,
+    /// пары уникальны, слоты исчерпываются ровно по capacity.
+    #[test]
+    fn pair_allocator_is_atomic_and_unique() {
+        let cursor = AtomicU32::new(0);
+        let capacity = 64; // 32 пары
+        let mut got: Vec<u32> = (0..16)
+            .filter_map(|_| alloc_pair(&cursor, capacity))
+            .collect();
+        assert_eq!(got.len(), 16);
+        assert_eq!(cursor.load(Ordering::Relaxed), 32);
+        // Ещё 16 пар — ровно до capacity; отказ не двигает курсор,
+        // поэтому resolve никогда не выйдет за границы query-set.
+        got.extend((0..16).filter_map(|_| alloc_pair(&cursor, capacity)));
+        assert_eq!(got.len(), 32);
+        assert!(alloc_pair(&cursor, capacity).is_none());
+        assert_eq!(cursor.load(Ordering::Relaxed), capacity);
+        got.sort_unstable();
+        got.dedup();
+        assert_eq!(got, (0..32).collect::<Vec<u32>>());
+    }
+
+    /// Параллельные диапазоны делят курсор без гонок: каждая пара встречается
+    /// ровно один раз; порядок раздачи между кадрами не важен, потому что
+    /// мс подбираются по логическому ключу пасса (см. render_graph).
+    #[test]
+    fn pair_allocator_under_threads_is_unique() {
+        let cursor = AtomicU32::new(0);
+        let pairs: Vec<Vec<u32>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| (0..16).filter_map(|_| alloc_pair(&cursor, 128)).collect()))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut all: Vec<u32> = pairs.into_iter().flatten().collect();
+        let total = all.len();
+        assert_eq!(total, 64, "все пары выданы");
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 64, "пары уникальны между потоками");
+        assert_eq!(all, (0..64).collect::<Vec<u32>>());
     }
 }

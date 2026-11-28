@@ -882,6 +882,49 @@ pub fn load_texture_at(
     Ok(decode_for_library(&image))
 }
 
+/// Готов ли существующий runtime `.gtex` к чтению без пересборки и записи
+/// `.meta`. Нужен фоновым декодерам: единственный писатель конверсии остаётся
+/// на главном потоке.
+pub fn texture_runtime_ready(resolved: &Path) -> bool {
+    if !resolved.is_file() {
+        return true;
+    }
+    runtime_settings(resolved).is_some_and(|(record, settings, gtex)| {
+        record.hash.is_some() && tex_runtime_fresh(&record, &settings, &gtex)
+    })
+}
+
+/// Read-only вариант загрузки для фоновых миниатюр. В отличие от
+/// [`load_texture_at`], никогда не вызывает `ensure_gtex`: устаревший runtime
+/// возвращает ошибку, а главный поток выполняет обычный импорт.
+pub fn load_texture_at_runtime(
+    resolved: &Path,
+) -> Result<(Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>), String> {
+    if !resolved.is_file() {
+        return load_texture_at(resolved);
+    }
+    let (record, settings, gtex_path) =
+        runtime_settings(resolved).ok_or_else(|| format!("{resolved:?}: .meta отсутствует"))?;
+    if record.hash.is_none() || !tex_runtime_fresh(&record, &settings, &gtex_path) {
+        return Err(format!("{resolved:?}: runtime .gtex требует пересборки"));
+    }
+    let image =
+        tex_codec::read_gtex(&gtex_path).ok_or_else(|| format!("{gtex_path:?}: битый .gtex"))?;
+    Ok(decode_for_library(&image))
+}
+
+fn runtime_settings(resolved: &Path) -> Option<(asset_ids::MetaRecord, TextureSettings, PathBuf)> {
+    let record = asset_ids::read_meta(resolved)?;
+    let file_name = resolved.file_name()?.to_str()?.to_string();
+    let ext = resolved.extension()?.to_str()?.to_string();
+    let settings = record
+        .tex
+        .clone()
+        .unwrap_or_else(|| default_settings_for(&file_name, &ext));
+    let gtex = runtime_gtex_path(resolved, record.uid);
+    Some((record, settings, gtex))
+}
+
 fn decode_for_library(image: &GtexImage) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
     let idx = image
         .levels

@@ -24,6 +24,10 @@ pub struct FrameSample {
     pub frame_index: u64,
     /// Полный интервал кадра главного цикла (UI), мс.
     pub dt_ms: f32,
+    /// Обновление мира на главном потоке, мс.
+    pub update_ms: f32,
+    /// Extract-снапшот мира на главном потоке, мс.
+    pub extract_ms: f32,
     /// Длительность `EditorUi::build` этого кадра, мс.
     pub ui_ms: f32,
     /// Кодирование кадра рендер-потоком (`Renderer::render`), мс.
@@ -34,7 +38,11 @@ pub struct FrameSample {
     pub prep_ms: f32,
     /// Пауза конвейера между кадрами (ожидание пейсера/кадра), мс.
     pub present_wait_ms: f32,
-    /// Хвост кадра: submit сцены + оверлей UI + present, мс.
+    /// Синхронные preview/readback-пути рендер-потока, мс.
+    pub readback_wait_ms: f32,
+    /// Present свопчейна, мс.
+    pub present_ms: f32,
+    /// Постановка command buffer сцены в GPU-очередь, мс.
     pub submit_ms: f32,
     /// Суммарная занятость GPU (сумма своих пассов по стадиям), мс.
     /// Этап 3 (таймстампы): 0.0, пока тайминги не приехали.
@@ -53,10 +61,14 @@ impl FrameSample {
         let mut sample = FrameSample {
             frame_index: report.frame_index,
             dt_ms,
+            update_ms: report.update_ms,
+            extract_ms: report.extract_ms,
             ui_ms,
             encode_ms: report.encode_ms,
             prep_ms: report.prep_ms,
             present_wait_ms: report.present_wait_ms,
+            readback_wait_ms: report.readback_wait_ms,
+            present_ms: report.present_ms,
             submit_ms: report.submit_ms,
             gpu_ms: 0.0,
             stage_ms: [0.0; MAX_STAGES],
@@ -439,7 +451,8 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
             (panel.show_ui, panel.show_encode, panel.show_present_wait);
         legend(ui, show_wait, COLOR_WAIT, "ожидание");
         legend(ui, show_encode, COLOR_ENCODE, "encode");
-        legend(ui, true, COLOR_SUBMIT, "submit");
+        legend(ui, true, COLOR_WAIT, "readback");
+        legend(ui, true, COLOR_SUBMIT, "submit/present");
         legend(ui, show_ui_row, COLOR_UI, "UI");
         if panel.gpu_timing {
             legend(ui, true, COLOR_GPU, "GPU");
@@ -469,7 +482,7 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
 
 /// Сумма включённых рядов сэмпла (для масштаба структуры кадра).
 fn row_sum(s: &FrameSample, panel: &PanelState) -> f32 {
-    let mut sum = s.submit_ms;
+    let mut sum = s.submit_ms + s.readback_wait_ms + s.present_ms;
     if panel.show_ui {
         sum += s.ui_ms;
     }
@@ -541,10 +554,12 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     for (i, s) in samples.iter().enumerate() {
         let x = rect.right() - (n - i) as f32 * slot + (slot - bar_w) * 0.5;
         let mut y = rect.bottom();
-        let rows: [(bool, f32, egui::Color32); 5] = [
+        let rows: [(bool, f32, egui::Color32); 7] = [
             (panel.show_present_wait, s.present_wait_ms, COLOR_WAIT),
             (panel.show_encode, s.encode_ms, COLOR_ENCODE),
+            (true, s.readback_wait_ms, COLOR_WAIT),
             (true, s.submit_ms, COLOR_SUBMIT),
+            (true, s.present_ms, COLOR_SUBMIT),
             (panel.show_ui, s.ui_ms, COLOR_UI),
             (panel.gpu_timing, s.gpu_ms, COLOR_GPU),
         ];
@@ -603,6 +618,8 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
             return;
         };
         ui.label(format!("кадр {}", s.frame_index));
+        ui.label(format!("update: {:.2} мс", s.update_ms));
+        ui.label(format!("extract: {:.2} мс", s.extract_ms));
         if hover_wait {
             ui.label(format!("ожидание: {:.2} мс", s.present_wait_ms));
         }
@@ -610,13 +627,15 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
             ui.label(format!("encode: {:.2} мс", s.encode_ms));
         }
         ui.label(format!("submit: {:.2} мс", s.submit_ms));
+        ui.label(format!("readback: {:.2} мс", s.readback_wait_ms));
+        ui.label(format!("present: {:.2} мс", s.present_ms));
         if hover_ui {
             ui.label(format!("UI: {:.2} мс", s.ui_ms));
         }
         if hover_gpu {
             ui.label(format!("GPU: {:.2} мс", s.gpu_ms));
         }
-        let mut sum = s.submit_ms;
+        let mut sum = s.submit_ms + s.readback_wait_ms + s.present_ms;
         if hover_wait {
             sum += s.present_wait_ms;
         }
@@ -916,8 +935,9 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
 /// конвейера: индекс стадии = индекс пасса; у сэмплов короче топологии — 0.
 pub fn csv_of(history: &ProfilerHistory) -> String {
     let topo = graphon_render::render_graph::topology();
-    let mut out =
-        String::from("frame;dt_ms;ui_ms;encode_ms;prep_ms;present_wait_ms;submit_ms;gpu_ms");
+    let mut out = String::from(
+        "frame;dt_ms;update_ms;extract_ms;ui_ms;encode_ms;prep_ms;readback_wait_ms;present_ms;present_wait_ms;submit_ms;gpu_ms",
+    );
     for pass in &topo.passes {
         out.push_str(";st_");
         out.push_str(pass.name);
@@ -930,12 +950,16 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     out.push('\n');
     for s in history.iter() {
         out.push_str(&format!(
-            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}",
+            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}",
             s.frame_index,
             s.dt_ms,
+            s.update_ms,
+            s.extract_ms,
             s.ui_ms,
             s.encode_ms,
             s.prep_ms,
+            s.readback_wait_ms,
+            s.present_ms,
             s.present_wait_ms,
             s.submit_ms,
             s.gpu_ms
@@ -1065,7 +1089,10 @@ mod tests {
     #[test]
     fn sample_carries_gpu_ms() {
         let mut report = report_with_stages(5, &[1.0, 2.0, 4.0]);
-        // У каждой стадии один пасс — три слота, хвост readback не читается.
+        for (index, stage) in report.stages.iter_mut().enumerate() {
+            stage.sub_pass_pairs[0] = Some(index as u32);
+        }
+        // У каждой стадии один пасс — три явные query-пары.
         report.assign_gpu_ms(&[0.5, 1.5, 2.5]);
         let sample = FrameSample::from_report(&report, 16.0, 1.0);
         assert!((sample.stage_gpu_ms[0] - 0.5).abs() < 1e-6);
@@ -1110,13 +1137,19 @@ mod tests {
     fn sample_from_report_fields() {
         let mut report = report_with_stages(9, &[0.5, 1.5, 2.0]);
         report.prep_ms = 3.3;
+        report.set_main_timing(0.7, 0.8);
+        report.set_tail_timing(0.9, 1.1);
         let sample = FrameSample::from_report(&report, 16.7, 2.5);
         assert_eq!(sample.frame_index, 9);
         assert!((sample.dt_ms - 16.7).abs() < 1e-6);
+        assert!((sample.update_ms - 0.7).abs() < 1e-6);
+        assert!((sample.extract_ms - 0.8).abs() < 1e-6);
         assert!((sample.ui_ms - 2.5).abs() < 1e-6);
         assert!((sample.encode_ms - 2.0).abs() < 1e-6);
         assert!((sample.prep_ms - 3.3).abs() < 1e-6);
         assert!((sample.present_wait_ms - 3.0).abs() < 1e-6);
+        assert!((sample.readback_wait_ms - 0.9).abs() < 1e-6);
+        assert!((sample.present_ms - 1.1).abs() < 1e-6);
         assert!((sample.submit_ms - 0.5).abs() < 1e-6);
         assert_eq!(sample.stage_count, 3);
         assert!((sample.stage_ms[1] - 1.5).abs() < 1e-6);
@@ -1276,6 +1309,8 @@ mod tests {
             "Σ CPU",
             "История",
             "Бюджет",
+            "readback",
+            "submit/present",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -1303,6 +1338,8 @@ mod tests {
             "Стадии (CPU, последний кадр)",
             "dt 21.00", // разбивка просматриваемого кадра
             "gpu_cull",
+            "readback",
+            "submit/present",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -1361,13 +1398,17 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         let header: Vec<&str> = lines[0].split(';').collect();
         assert_eq!(
-            &header[..8],
+            &header[..12],
             &[
                 "frame",
                 "dt_ms",
+                "update_ms",
+                "extract_ms",
                 "ui_ms",
                 "encode_ms",
                 "prep_ms",
+                "readback_wait_ms",
+                "present_ms",
                 "present_wait_ms",
                 "submit_ms",
                 "gpu_ms",
@@ -1377,13 +1418,13 @@ mod tests {
         let topo = graphon_render::render_graph::topology();
         assert_eq!(
             header.len(),
-            8 + topo.passes.len() * 2,
+            12 + topo.passes.len() * 2,
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
-            assert_eq!(header[8 + i], format!("st_{}", pass.name));
+            assert_eq!(header[12 + i], format!("st_{}", pass.name));
             assert_eq!(
-                header[8 + topo.passes.len() + i],
+                header[12 + topo.passes.len() + i],
                 format!("st_{}_gpu", pass.name)
             );
         }
@@ -1393,9 +1434,9 @@ mod tests {
         assert_eq!(first[0], "7");
         assert!((first[1].parse::<f32>().unwrap() - 16.5).abs() < 1e-3);
         // Стадия 0 сэмпла 7 — 1.0 мс CPU (report_with_stages пишет по индексам).
-        assert!((first[8].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
+        assert!((first[12].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
         assert!(
-            (first[9].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
+            (first[13].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
             "стадии вне stage_count — 0"
         );
         assert!(lines[2].starts_with("8;"));

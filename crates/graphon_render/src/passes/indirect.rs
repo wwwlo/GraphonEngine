@@ -12,8 +12,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
-    ctx.note_pass("indirect apply");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("indirect apply");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

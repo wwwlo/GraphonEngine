@@ -21,6 +21,131 @@ use crate::mesh::{vertex_layout, GpuMesh};
 /// Сторона превью — согласована с тайлом сетки браузера (128² RGBA).
 pub const PREVIEW_SIZE: u32 = 128;
 
+/// Неблокирующий readback превью: staging-буфер copy_texture_to_buffer и
+/// приёмник статуса map_async. Copy уходит в очередь сразу после рендера
+/// превью, map_async — после submit; блокирующий poll(wait_indefinitely)
+/// живому кадровому циклу не нужен — результат подбирает
+/// [`Self::try_take`] на последующих кадрах (вызывающий предварительно
+/// гоняет колбэки одним `device.poll(PollType::Poll)`). Ошибка map/маппинга
+/// отдаётся как Err: вызывающий очищает слот, зависания нет.
+pub struct PreviewReadback {
+    buffer: Buffer,
+    rx: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    row_bytes: usize,
+    size: [u32; 2],
+}
+
+impl PreviewReadback {
+    /// Копия квадратной текстуры в staging, submit и map_async (без ожидания).
+    pub fn start(device: &Device, queue: &Queue, texture: &Texture, size: u32) -> Self {
+        Self::start_rect(device, queue, texture, (size, size))
+    }
+
+    /// Прямоугольный вариант для фото: строка copy выравнивается на 256 Б,
+    /// фактический шаг возвращает [`Self::row_bytes`].
+    pub fn start_rect(device: &Device, queue: &Queue, texture: &Texture, size: (u32, u32)) -> Self {
+        let row_bytes = ((size.0 as usize * 4) + 255) / 256 * 256;
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("preview readback"),
+            size: (row_bytes * size.1 as usize) as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes as u32),
+                    rows_per_image: None,
+                },
+            },
+            Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        Self {
+            buffer,
+            rx,
+            row_bytes,
+            size: [size.0, size.1],
+        }
+    }
+
+    pub fn row_bytes(&self) -> usize {
+        self.row_bytes
+    }
+
+    /// Размер готового кадра (RGBA8, `[w, h]`).
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// Неблокирующий подбор готового маппинга. `None` — ещё в полёте;
+    /// `Some(Err)` — map/маппинг отказал (вызывающий очищает слот).
+    /// Колбэки map_async поднимает `device.poll(PollType::Poll)` у
+    /// вызывающего — на все in-flight слоты кадра хватает одного poll'а.
+    pub fn try_take(&mut self) -> Option<Result<Vec<u8>, String>> {
+        match self.rx.try_recv() {
+            Ok(Ok(())) => Some(self.take_mapped()),
+            Ok(Err(error)) => Some(Err(format!("превью: map: {error}"))),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("превью: map-колбэк отключён".into()))
+            }
+        }
+    }
+
+    /// Блокирующий вариант для прежних синхронных callers (smoke/зонд):
+    /// poll(wait_indefinitely) + ожидание колбэка.
+    pub fn wait(mut self, device: &Device) -> Result<Vec<u8>, String> {
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("превью: poll: {e}"))?;
+        match self.rx.recv() {
+            Ok(Ok(())) => self.take_mapped(),
+            Ok(Err(error)) => Err(format!("превью: map: {error}")),
+            Err(_) => Err("превью: map-колбэк отключён".into()),
+        }
+    }
+
+    /// Копия замапленных байт и unmap; строки уже выровнены.
+    fn take_mapped(&mut self) -> Result<Vec<u8>, String> {
+        let data = self
+            .buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("превью: view: {e}"))?;
+        let bytes = data.to_vec();
+        drop(data);
+        self.buffer.unmap();
+        let expected = self.row_bytes * self.size[1] as usize;
+        if bytes.len() < expected {
+            return Err(format!(
+                "превью: readback {} Б вместо {expected}",
+                bytes.len()
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
 /// Пайплайн + цели превью. Создаётся лениво при первом запросе.
 pub struct Preview {
     pipeline: RenderPipeline,
@@ -147,6 +272,7 @@ impl Preview {
 
     /// Рендер меша и выгрузка кадра (RGBA8, PREVIEW_SIZE²). Блокирует
     /// вызывающий поток на readback — вызывать с ограничением на кадр.
+    /// Живой рендер-поток использует [`Self::render_async`].
     pub fn render(
         &self,
         device: &Device,
@@ -155,6 +281,22 @@ impl Preview {
         center: [f32; 3],
         radius: f32,
     ) -> Vec<u8> {
+        self.render_async(device, queue, mesh, center, radius)
+            .wait(device)
+            .expect("readback превью")
+    }
+
+    /// Рендер меша в цель превью и запуск неблокирующего readback: copy
+    /// уходит в очередь сразу после рендера, map_async — после submit;
+    /// результат подбирается [`PreviewReadback::try_take`] следующими кадрами.
+    pub fn render_async(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        mesh: &GpuMesh,
+        center: [f32; 3],
+        radius: f32,
+    ) -> PreviewReadback {
         // Орбит-камера: возвышение 28°, азимут 40°, дистанция 2.6 радиуса —
         // модель целиком в кадре при FOV 45°.
         let radius = radius.max(1e-3);
@@ -221,49 +363,8 @@ impl Preview {
         }
         queue.submit([encoder.finish()]);
 
-        // Readback: строка 128×4 = 512 Б — кратна требуемым 256 Б.
-        let row = (PREVIEW_SIZE * 4) as usize;
-        let readback = device.create_buffer(&BufferDescriptor {
-            label: Some("preview readback"),
-            size: (row * PREVIEW_SIZE as usize) as u64,
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            TexelCopyTextureInfo {
-                texture: &self.color.0,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: TextureAspect::All,
-            },
-            TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row as u32),
-                    rows_per_image: None,
-                },
-            },
-            Extent3d {
-                width: PREVIEW_SIZE,
-                height: PREVIEW_SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                tx.send(result).expect("приёмник жив");
-            });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
-        rx.recv().expect("map callback").expect("map failed");
-        let data = readback.slice(..).get_mapped_range().expect("map failed");
-        // Строки уже выровнены (512 Б) — копия без снятия выравнивания.
-        data.to_vec()
+        // Readback неблокирующий: copy сразу после рендера превью,
+        // map_async после submit, подбор — следующими кадрами.
+        PreviewReadback::start(device, queue, &self.color.0, PREVIEW_SIZE)
     }
 }

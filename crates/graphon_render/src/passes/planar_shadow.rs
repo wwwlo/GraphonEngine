@@ -45,13 +45,12 @@ pub fn run(ctx: &mut FrameContext) {
         out
     };
     for cascade in 0..crate::resources::PLANAR_SHADOW_CASCADES {
-        ctx.note_pass(format!("planar shadow cascade {cascade}"));
+        let stamp = ctx.gpu_stamp(format!("planar shadow cascade {cascade}"));
         let load = if cascade == 0 {
             wgpu::LoadOp::Clear(1.0)
         } else {
             wgpu::LoadOp::Load
         };
-        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("planar shadow cascade"),
             color_attachments: &[],

@@ -160,6 +160,14 @@ impl ReplayWorld {
         self.ops.push(op);
     }
 
+    /// Число потоков ядра — конфигурация исполнения, а НЕ состояние
+    /// симуляции: в оп-лог не пишется (поток не влияет на результат
+    /// бит-в-бит), делегируется напрямую. `threads()` доступен через
+    /// `Deref`.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.inner.set_threads(threads);
+    }
+
     pub fn add_body(&mut self, id: u64, params: &BodyParams, transform: Mat4) {
         self.record(Op::AddBody {
             id,

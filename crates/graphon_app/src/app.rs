@@ -736,6 +736,7 @@ impl App {
         self.last_frame = now;
         // Play: ввод подаётся ДО update — поведения (FPS-контроллер) и
         // физика тикают этим же кадром.
+        let update_start = Instant::now();
         if self.world.playing {
             // Карта ввода: смена назначения в project.gproj (окно «Проект»)
             // или внешняя правка .geim → пересборка эффективной карты.
@@ -824,6 +825,7 @@ impl App {
         // с фиксированным dt — независимо от реального времени кадра.
         let sim_dt = if self.world.paused { STEP_DT } else { dt };
         self.world.update(sim_dt);
+        let update_ms = update_start.elapsed().as_secs_f32() * 1e3;
 
         // Заголовок (сцена · тип сборки) переставляется сам при смене
         // строки — в том числе когда Play переключают кликом по ленте.
@@ -1063,7 +1065,9 @@ impl App {
         if let Ok(mut slot) = self.occlusion_slot.lock() {
             self.world.occlusion_flags = slot.take();
         }
+        let extract_start = Instant::now();
         let mut snapshot = self.world.extract(aspect, vfov, vnear, vfar);
+        let extract_ms = extract_start.elapsed().as_secs_f32() * 1e3;
         // Выделение редактора живёт в EditorSession — в снапшот на кадр.
         // Мультиподсветка (этап 25c): якорь + все выделенные объекты
         // (пустышки/камеры не рендерятся — хулла у них нет).
@@ -1186,6 +1190,8 @@ impl App {
             }
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
+                update_ms,
+                extract_ms,
                 photo,
                 ui,
                 previews: preview_requests,

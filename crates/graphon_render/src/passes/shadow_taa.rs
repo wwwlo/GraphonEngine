@@ -28,8 +28,7 @@ pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
 
     // 1. Сырой марч видимости.
-    ctx.note_pass("shadow march");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("shadow march");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -44,8 +43,7 @@ pub fn run(ctx: &mut FrameContext) {
     // 1b. Пространственный blur (PCSS-шум до накопления): сепарабельный
     // H/V ping-pong vis→tmp→vis — накопление ниже читает vis как раньше.
     if ctx.snapshot.shadows.blur_enabled {
-        ctx.note_pass("shadow blur h");
-        let stamp = ctx.gpu_stamp();
+        let stamp = ctx.gpu_stamp("shadow blur h");
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -56,8 +54,7 @@ pub fn run(ctx: &mut FrameContext) {
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
             stamp,
         );
-        ctx.note_pass("shadow blur v");
-        let stamp = ctx.gpu_stamp();
+        let stamp = ctx.gpu_stamp("shadow blur v");
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -71,13 +68,12 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // 2. Накопление: история prev → свежая история (пари чередует A/B).
-    ctx.note_pass("shadow taa");
+    let stamp = ctx.gpu_stamp("shadow taa");
     let out_view = if parity % 2 == 0 {
         &ctx.resources.rt.shadow_hist_a
     } else {
         &ctx.resources.rt.shadow_hist_b
     };
-    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

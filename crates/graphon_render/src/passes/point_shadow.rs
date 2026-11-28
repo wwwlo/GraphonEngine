@@ -24,8 +24,8 @@ pub fn run(ctx: &mut FrameContext) {
         // атлас живёт в диагностике «Конвейера» — гасим одним пустым пассом
         // (Clear игнорирует вьюпорт, как в первом пассе ниже).
         if ctx.scene_changed {
-            let stamp = ctx.gpu_stamp();
-            ctx.note_pass("point shadow clear");
+            // Сброс атласа (Clear) — отдельный пасс отчёта со своей парой.
+            let stamp = ctx.gpu_stamp("point shadow clear");
             let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("point shadow atlas clear"),
                 color_attachments: &[],
@@ -51,7 +51,7 @@ pub fn run(ctx: &mut FrameContext) {
     let section_base = ctx.resources.frame_shadow_slots().0.to_vec();
     let tile = POINT_SHADOW_TILE as f32;
     for face in 0..face_count {
-        ctx.note_pass(format!("point shadow face {face}"));
+        let stamp = ctx.gpu_stamp(format!("point shadow face {face}"));
         // Первый пасс чистит ВЕСЬ атлас (Clear игнорирует вьюпорт), остальные
         // догружают свои тайлы поверх — паттерн shadow_csm.
         let load = if face == 0 {
@@ -59,7 +59,6 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             wgpu::LoadOp::Load
         };
-        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("point shadow face"),
             color_attachments: &[],

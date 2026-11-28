@@ -22,8 +22,7 @@ pub fn run(ctx: &mut FrameContext) {
     // apply[parity] читает только что записанный том.
     let parity = (ctx.frame_index % 2) as u32;
     let grid = ctx.resources.fog_grid;
-    ctx.note_pass("fog scatter");
-    let stamp = ctx.gpu_stamp_compute();
+    let stamp = ctx.gpu_stamp_compute("fog scatter");
     let mut compute = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -40,8 +39,7 @@ pub fn run(ctx: &mut FrameContext) {
 }
 
 fn fog_apply(ctx: &mut FrameContext, parity: u32) {
-    ctx.note_pass("fog apply");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("fog apply");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

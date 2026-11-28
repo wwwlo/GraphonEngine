@@ -551,7 +551,7 @@ pub(crate) fn assign_texture_to_decal(
     log::info!("текстура «{tex_rel}» → слот {gdm_slot} материала «{mat_rel}»");
 }
 
-/// Миниатюра PNG (ленивый decode + GPU-текстура, оба кэшируются по rel).
+/// Миниатюра PNG (read-only decode в фоне + GPU-текстура на главном).
 pub(crate) fn texture_thumb(
     ui: &mut egui::Ui,
     session: &mut EditorSession,
@@ -560,21 +560,31 @@ pub(crate) fn texture_thumb(
     if let Some(handle) = session.browser.thumbs.get(rel) {
         return Some(handle.clone());
     }
+    if session.browser.thumb_pending.contains(rel) {
+        return None;
+    }
     let image = match session.browser.thumb_images.get(rel) {
         Some(cached) => cached.clone(),
         None => {
-            // Превью из runtime-.gtex (как видит движок), не из source.
-            let decoded = crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
-                .ok()
-                .map(|(rgba, w, h, _)| {
-                    let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
-                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
-                });
-            session
-                .browser
-                .thumb_images
-                .insert(rel.to_string(), decoded.clone());
-            decoded
+            let resolved = crate::gltf::resolve_asset_path(&format!("{ROOT}/{rel}"));
+            if resolved.is_file() && !crate::texture_import::texture_runtime_ready(&resolved) {
+                // Конверсия и `.meta` остаются на главном потоке. В steady-state
+                // сюда не попадаем: worker читает только готовый runtime.
+                let decoded = crate::texture_import::load_texture_at(&resolved).ok().map(
+                    |(rgba, w, h, _)| {
+                        let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
+                        egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
+                    },
+                );
+                session
+                    .browser
+                    .thumb_images
+                    .insert(rel.to_string(), decoded.clone());
+                decoded
+            } else {
+                session.browser.request_thumb(rel, resolved);
+                None
+            }
         }
     }?;
     let handle =

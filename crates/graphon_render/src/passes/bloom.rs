@@ -16,9 +16,9 @@ pub fn run_down(ctx: &mut FrameContext) {
     }
     let parity = (ctx.frame_index % 2) as usize;
     for i in 0..BLOOM_DOWN_LEVELS {
-        ctx.note_pass(format!("bloom down {i}"));
-    }
-    for i in 0..BLOOM_DOWN_LEVELS {
+        // Метка пасса и его пара таймстампов — одной строкой (см.
+        // FrameContext::gpu_stamp), порядок note_pass больше не важен.
+        let stamp = ctx.gpu_stamp(format!("bloom down {i}"));
         // Уровень 0 читает выход TAA по паритету (как композит), далее —
         // предыдущий мип.
         let target = &ctx.resources.rt.bloom_down[i];
@@ -30,7 +30,6 @@ pub fn run_down(ctx: &mut FrameContext) {
         } else {
             &ctx.resources.bloom_down_pipeline
         };
-        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -52,11 +51,8 @@ pub fn run_up(ctx: &mut FrameContext) {
     // up[0] = tent(d4)+d3 … up[последний] = tent(u1)+d0; композит читает
     // последний (½-res).
     for j in 0..BLOOM_UP_LEVELS {
-        ctx.note_pass(format!("bloom up {j}"));
-    }
-    for j in 0..BLOOM_UP_LEVELS {
+        let stamp = ctx.gpu_stamp(format!("bloom up {j}"));
         let target = &ctx.resources.rt.bloom_up[j];
-        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,

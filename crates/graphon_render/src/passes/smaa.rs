@@ -12,8 +12,7 @@ pub fn run_edge(ctx: &mut FrameContext) {
         ctx.note_skip("SMAA выключен (threshold = 0)");
         return;
     }
-    ctx.note_pass("smaa edge");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("smaa edge");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -35,8 +34,7 @@ pub fn run_weights(ctx: &mut FrameContext) {
         ctx.note_skip("SMAA: LUT не залиты (первый кадр)");
         return;
     }
-    ctx.note_pass("smaa weights");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("smaa weights");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -54,8 +52,7 @@ pub fn run_blend(ctx: &mut FrameContext) {
         ctx.note_skip("SMAA выключен (threshold = 0)");
         return;
     }
-    ctx.note_pass("smaa blend");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("smaa blend");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

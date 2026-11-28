@@ -260,6 +260,7 @@ impl World {
 
     /// Extract-снапшот: единственное, что уходит в рендер (урок Bevy).
     pub fn extract(&self, aspect_ratio: f32, fov_deg: f32, near: f32, far: f32) -> RenderSnapshot {
+        let extract_threads = extract_thread_count();
         let (position, view, proj) = self.camera(aspect_ratio, fov_deg, near, far);
 
         // Смена источника вида (35c): редакторская ↔ смотреть через камеру ↔
@@ -510,6 +511,7 @@ impl World {
                 Vec::new()
             };
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
+        let scatter_models = self.parallel_scatter_models(extract_threads);
         let render_models = self.play_render_models();
         let mut render_cache = self.play_render_cache.borrow_mut();
         if render_cache.serial != self.play_render_serial {
@@ -717,8 +719,12 @@ impl World {
             // LOD (49c) decorrelated по кустам — большая плантация не
             // переключает уровень всем скопом (Э6).
             if let Some(field) = &o.grass {
+                let models = scatter_models.get(&(i, GRASS_MODEL_LAYER));
                 for (pi, p) in field.points.iter().enumerate() {
-                    let model = grass_point_model(o.instance.transform, p, o.id, pi);
+                    let model = models.as_ref().map_or_else(
+                        || grass_point_model(o.instance.transform, p, o.id, pi),
+                        |models| models[pi],
+                    );
                     instance_snaps.push(InstanceSnapshot {
                         mesh: graphon_render::mesh::MeshId::BLADE,
                         model,
@@ -804,6 +810,7 @@ impl World {
                             (v.mesh, m, transp)
                         })
                         .collect();
+                    let models = scatter_models.get(&(i, li));
                     for (pi, p) in layer.points.iter().enumerate() {
                         // Вариант из точки; битый индекс — первый вариант
                         // (легаси-точки с 0 и порча данных не гасят слой).
@@ -811,7 +818,10 @@ impl World {
                         let raw = p.variant as usize;
                         let vi = if raw < len { raw } else { 0 };
                         let (mesh, type_material, type_transparent) = &variant_assets[vi];
-                        let model = scatter_point_model(o.instance.transform, p, t, o.id, li, pi);
+                        let model = models.as_ref().map_or_else(
+                            || scatter_point_model(o.instance.transform, p, t, o.id, li, pi),
+                            |models| models[pi],
+                        );
                         instance_snaps.push(InstanceSnapshot {
                             mesh: *mesh,
                             model,
@@ -1153,6 +1163,108 @@ impl World {
             },
         }
     }
+
+    /// Все большие grass/scatter чанки кадра выполняются в одном scope,
+    /// а не порождают потоки заново на каждое поле или слой.
+    fn parallel_scatter_models(
+        &self,
+        workers: usize,
+    ) -> std::collections::HashMap<(usize, usize), Vec<Mat4>> {
+        let mut output = std::collections::HashMap::new();
+        if workers <= 1 {
+            return output;
+        }
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (object_index, object) in self
+                .instances
+                .iter()
+                .enumerate()
+                .filter(|(_, object)| self.visible_in_editor(object.id))
+            {
+                let transform = object.instance.transform;
+                let object_id = object.id;
+                if let Some(field) = &object.grass {
+                    if field.points.len() >= 2048 {
+                        let total = field.points.len();
+                        let chunk = total.div_ceil(workers).max(1);
+                        for (chunk_index, points) in field.points.chunks(chunk).enumerate() {
+                            let start = chunk_index * chunk;
+                            handles.push(scope.spawn(move || {
+                                let models: Vec<Mat4> = points
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, point)| {
+                                        grass_point_model(
+                                            transform,
+                                            point,
+                                            object_id,
+                                            start + index,
+                                        )
+                                    })
+                                    .collect();
+                                (object_index, GRASS_MODEL_LAYER, start, total, models)
+                            }));
+                        }
+                    }
+                }
+                if let Some(host) = &object.scatter {
+                    for (layer_index, layer) in host.layers.iter().enumerate() {
+                        let Some(kind) = host.types.get(layer.type_index) else {
+                            continue;
+                        };
+                        if layer.points.len() < 2048 {
+                            continue;
+                        }
+                        let total = layer.points.len();
+                        let chunk = total.div_ceil(workers).max(1);
+                        for (chunk_index, points) in layer.points.chunks(chunk).enumerate() {
+                            let start = chunk_index * chunk;
+                            handles.push(scope.spawn(move || {
+                                let models: Vec<Mat4> = points
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, point)| {
+                                        scatter_point_model(
+                                            transform,
+                                            point,
+                                            kind,
+                                            object_id,
+                                            layer_index,
+                                            start + index,
+                                        )
+                                    })
+                                    .collect();
+                                (object_index, layer_index, start, total, models)
+                            }));
+                        }
+                    }
+                }
+            }
+            for handle in handles {
+                let (object_index, layer_index, start, total, models) =
+                    handle.join().expect("extract worker");
+                let slots = output
+                    .entry((object_index, layer_index))
+                    .or_insert_with(|| vec![Mat4::IDENTITY; total]);
+                slots[start..start + models.len()].clone_from_slice(&models);
+            }
+        });
+        output
+    }
+}
+
+const GRASS_MODEL_LAYER: usize = usize::MAX;
+
+/// Число scoped workers для чистых чанков extract. По умолчанию прежний
+/// последовательный путь; общий бюджет ограничен четырьмя дополнительными
+/// потоками, чтобы main/render/background не oversubscribe'или CPU.
+fn extract_thread_count() -> usize {
+    std::env::var("GRAPHON_EXTRACT_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .map(|n| n.clamp(1, 4))
+        .unwrap_or(1)
 }
 
 /// Мировая матрица куста по точке поля (Э1, расселение): трансформ
@@ -1257,4 +1369,73 @@ fn scatter_point_model(
         * Mat4::from_translation(world_p - host_pos)
         * Mat4::from_quat(spin * align * init * random)
         * Mat4::from_scale(Vec3::splat(scale.max(1e-4)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_scatter_models_match_serial_order_and_values() {
+        let mut world = World::new();
+        world.instances.push(WorldObject {
+            id: crate::scene::new_scene_id(),
+            name: "grass-test".into(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            instance: MeshInstance {
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: Mat4::IDENTITY,
+                prev_transform: Mat4::IDENTITY,
+                material: Default::default(),
+                transparent: false,
+                cast_shadows: true,
+                lod_override: None,
+                sg_params: Default::default(),
+                surface_mats: Default::default(),
+                surface_params: Default::default(),
+                material_params: Default::default(),
+                material_asset: 0,
+                morph_weights: Vec::new(),
+                reflection_probes: Default::default(),
+                reflection_probe_anchor: 0,
+            },
+            physics: None,
+            ragdoll: false,
+            behavior_graph: Vec::new(),
+            canvas: None,
+            script_params: Default::default(),
+            enabled: true,
+            tags: Vec::new(),
+            layer: 0,
+            grass: None,
+            scatter: None,
+        });
+        let points: Vec<crate::scene::GesGrassPoint> = (0..4096)
+            .map(|index| crate::scene::GesGrassPoint {
+                pos: [index as f32 * 0.01, 0.0, index as f32 * 0.02],
+                normal: [0.0, 1.0, 0.0],
+                scale: 0.0,
+                variant: 0,
+            })
+            .collect();
+        let (object_id, transform) = {
+            let object = &mut world.instances[0];
+            let ids = (object.id, object.instance.transform);
+            object.grass = Some(crate::scene::GesGrassField {
+                points: points.clone(),
+            });
+            ids
+        };
+        let expected: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(index, point)| grass_point_model(transform, point, object_id, index))
+            .collect();
+        let actual = world
+            .parallel_scatter_models(4)
+            .remove(&(0, GRASS_MODEL_LAYER))
+            .expect("grass models");
+        assert_eq!(actual, expected);
+    }
 }

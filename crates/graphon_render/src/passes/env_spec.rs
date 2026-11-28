@@ -73,14 +73,15 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
     // Хэш фиксируем до диспетчей: совпадение дальше — обычный пропуск.
-    ctx.resources.env_spec_hash = hash;
+    // Запись — через сайд-эффекты диапазона (ресурсы в энкоде только для
+    // чтения, этап 4); владелец применит после join.
+    ctx.side_effects.env_spec_hash = Some(hash);
     if !ctx.snapshot.env_spec_enabled {
         ctx.note_skip("env spec выключен");
         return;
     }
-    ctx.note_pass("env spec bake");
     {
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute("env spec bake");
         let mut c = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -99,7 +100,9 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
     {
-        let stamp = ctx.gpu_stamp_compute();
+        // Второй диспетч бейка (split-sum BRDF LUT) — отдельный пасс отчёта
+        // со своей парой; имена прежних меток не меняются.
+        let stamp = ctx.gpu_stamp_compute("env spec brdf lut");
         let mut c = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {

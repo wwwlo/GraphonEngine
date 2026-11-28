@@ -17,8 +17,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("нет мешей с тесселяцией");
         return;
     }
-    ctx.note_pass("tessellate");
-    let stamp = ctx.gpu_stamp_compute();
+    let stamp = ctx.gpu_stamp_compute("tessellate");
     // Стадии — в РАЗНЫХ compute-пассах: wgpu не гарантирует видимость записей
     // стадии 1 внутри того же пасса для чтения стадией 2 (одна память под
     // разными группами) — отдельный пасс даёт полный барьер.
@@ -84,8 +83,8 @@ pub fn run(ctx: &mut FrameContext) {
         }
     }
     for (id, _, _) in jobs {
-        if let Some(st) = ctx.resources.tess_state_mut(id) {
-            st.pending = false;
-        }
+        // `pending` снимает владелец после join диапазонов (ресурсы кадра в
+        // энкоде только для чтения — этап 4, параллельный энкод).
+        ctx.side_effects.tess_done.push(id);
     }
 }

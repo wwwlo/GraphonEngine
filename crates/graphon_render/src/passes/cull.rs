@@ -94,8 +94,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
-    ctx.note_pass("cull frustum");
-    let stamp = ctx.gpu_stamp_compute();
+    let stamp = ctx.gpu_stamp_compute("cull frustum");
     let mut c = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {

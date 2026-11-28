@@ -18,9 +18,8 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("вспышки нет");
         return;
     }
-    ctx.note_pass("surface flash");
+    let stamp = ctx.gpu_stamp("surface flash");
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("surface flash"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

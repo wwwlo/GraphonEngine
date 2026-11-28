@@ -646,6 +646,12 @@ pub struct Browser {
     tree_dirs: Vec<String>,
     /// Декодированные миниатюры PNG (rel → None = файл не читается).
     thumb_images: HashMap<String, Option<egui::ColorImage>>,
+    /// Read-only decode на фоновом worker; запускается при первой миниатюре.
+    thumb_executor: Option<crate::background::BackgroundExecutor>,
+    /// Поколение каждого rel: ответ до invalidate отбрасывается.
+    thumb_generations: HashMap<String, u64>,
+    /// Уже отправленные rel: пока worker занят, виджет не читает `.meta`.
+    thumb_pending: HashSet<String>,
     /// GPU-текстуры миниатюр (создаются лениво, живут до закрытия панели).
     /// Паблик для инвалидации превью графов из панели (SG7d).
     pub thumbs: HashMap<String, egui::TextureHandle>,
@@ -784,6 +790,63 @@ impl Browser {
         self.navigate(rel);
     }
 
+    /// Поставить read-only decode миниатюры в фон. Повтор того же поколения
+    /// дедуплицируется executor'ом, запись `.meta` сюда не попадает.
+    pub(crate) fn request_thumb(&mut self, rel: &str, resolved: PathBuf) {
+        if !self.thumb_pending.insert(rel.to_string()) {
+            return;
+        }
+        let generation = self.thumb_generations.get(rel).copied().unwrap_or(0);
+        let key = crate::background::TaskKey::new("texture-thumb", rel, generation);
+        let executor = self
+            .thumb_executor
+            .get_or_insert_with(|| crate::background::BackgroundExecutor::new(1, 64));
+        let result = executor.try_submit(key, move |_| {
+            let decoded = crate::texture_import::load_texture_at_runtime(&resolved)
+                .ok()
+                .map(|(rgba, w, h, _)| {
+                    let (bytes, tw, th) = fs_ops::downsample_rgba(&rgba, w, h, 128);
+                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
+                });
+            decoded
+        });
+        if matches!(
+            result,
+            Err(crate::background::SubmitError::QueueFull)
+                | Err(crate::background::SubmitError::Shutdown)
+        ) {
+            self.thumb_pending.remove(rel);
+        }
+    }
+
+    /// Применить готовые миниатюры на главном потоке. Ответ старого
+    /// поколения не может вернуться в кэш после invalidate.
+    pub(crate) fn poll_thumbs(&mut self) {
+        let Some(executor) = &self.thumb_executor else {
+            return;
+        };
+        for completion in executor.drain_ready() {
+            if !completion.is_current() {
+                continue;
+            }
+            let generation = completion.key.generation;
+            let rel = completion.key.id.clone();
+            if self.thumb_generations.get(&rel).copied().unwrap_or(0) != generation {
+                continue;
+            }
+            self.thumb_pending.remove(&rel);
+            match completion.downcast::<Option<egui::ColorImage>>() {
+                Ok(image) => {
+                    self.thumb_images.insert(rel, image);
+                }
+                Err(error) => {
+                    log::warn!("фоновая миниатюра {rel}: {error:?}");
+                    self.thumb_images.insert(rel, None);
+                }
+            }
+        }
+    }
+
     /// Полная инвалидация кэшей (кнопка «Обновить», импорт, вотчер).
     pub fn invalidate(&mut self) {
         self.listing = None;
@@ -797,6 +860,17 @@ impl Browser {
     pub fn invalidate_asset(&mut self, rel: &str) {
         self.listing = None;
         self.mesh_names.remove(rel);
+        let generation = self.thumb_generations.get(rel).copied().unwrap_or(0);
+        if let Some(executor) = &self.thumb_executor {
+            executor.cancel(&crate::background::TaskKey::new(
+                "texture-thumb",
+                rel,
+                generation,
+            ));
+        }
+        self.thumb_generations
+            .insert(rel.to_string(), generation.wrapping_add(1));
+        self.thumb_pending.remove(rel);
         self.thumb_images.remove(rel);
         let mesh_prefix = format!("file:{rel}");
         let keys: Vec<String> = self
@@ -1079,6 +1153,9 @@ pub fn browser_docked_ui(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) -> Option<egui::Rect> {
+    if session.browser.open && session.browser.docked {
+        session.browser.poll_thumbs();
+    }
     let rect = crate::editor::docked_window_ui(
         &BROWSER_SPEC,
         ui,
@@ -1105,6 +1182,7 @@ pub fn browser_float_ui(
     if !(session.browser.open && !session.browser.docked) {
         return;
     }
+    session.browser.poll_thumbs();
     session.browser.ensure_listing();
     const CB_TITLE: &str = "Ассеты";
     let saved = session.float_rect_of(CB_TITLE);

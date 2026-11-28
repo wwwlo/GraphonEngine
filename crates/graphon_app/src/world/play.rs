@@ -1442,6 +1442,11 @@ impl World {
         // Реплей (В2-12): обёртка с записью оп-лога ввода — на стопе дамп
         // в artifacts/replay/last.grpl (проигрывание: examples/replay.rs).
         let mut phys = graphon_physics::ReplayWorld::new(self.physics_gravity);
+        // Многопоточность ядра (этап 3): конфигурация исполнения — один раз
+        // на мир Play, в оп-лог реплея не пишется (поток не меняет результат
+        // бит-в-бит). GRAPHON_PHYS_THREADS: нет/0/1 — serial (без MT workers),
+        // N — клампится в 2..4.
+        phys.set_threads(physics_threads_from_env());
         // Слои коллизий (ПР3): матрица проекта — строки в битмаски ядра;
         // касты и контакты Play её уважают.
         phys.set_layer_masks(self.project.layer_bitmasks());
@@ -3546,6 +3551,21 @@ fn capture_nla_pins(
                 pb.pins.remove(&strip.name);
             }
         }
+    }
+}
+
+/// Число потоков физического ядра из `GRAPHON_PHYS_THREADS` (этап 3).
+/// Нет переменной или пустое/нечисловое значение — 1 (serial). Значения
+/// 0/1 — тоже serial (без MT workers). N > 1 клампится в 2..4: больше
+/// четырёх островных воркеров на типовых сценах Play прибыли не дают.
+fn physics_threads_from_env() -> usize {
+    match std::env::var("GRAPHON_PHYS_THREADS") {
+        Ok(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 1 => n.clamp(2, 4),
+            Ok(_) => 1,
+            Err(_) => 1,
+        },
+        Err(_) => 1,
     }
 }
 

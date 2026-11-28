@@ -11,9 +11,8 @@ pub fn run(ctx: &mut FrameContext) {
     let (w, h) = ctx.target_size;
 
     // Сид: главная глубина (texture_depth_2d) → уровень 0.
-    ctx.note_pass("depth pyramid seed");
     {
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute("depth pyramid seed");
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -29,8 +28,7 @@ pub fn run(ctx: &mut FrameContext) {
     for level in 1..ctx.resources.depth_pyramid_levels() {
         let lw = (w >> level).max(1);
         let lh = (h >> level).max(1);
-        ctx.note_pass(format!("depth pyramid downsample {level}"));
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute(format!("depth pyramid downsample {level}"));
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {

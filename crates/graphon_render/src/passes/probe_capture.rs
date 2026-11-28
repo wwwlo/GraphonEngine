@@ -26,8 +26,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("не Final-вид");
         return;
     }
-    ctx.note_pass("probe capture");
-    let mut stamp = ctx.gpu_stamp();
+    let mut stamp = ctx.gpu_stamp("probe capture");
     let (geometry, _) = ctx.resources.geometry(0, 0);
     for face in 0..6usize {
         // 1) Захват грани во временный таргет жёсткой правой камерой

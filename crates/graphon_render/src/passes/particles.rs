@@ -44,13 +44,12 @@ pub fn run(ctx: &mut FrameContext) {
         if batch.is_empty() {
             continue;
         }
-        ctx.note_pass(if additive {
+        let stamp = ctx.gpu_stamp(if additive {
             "particles additive"
         } else {
             "particles alpha"
         });
         let rt = &ctx.resources.rt;
-        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if additive {
                 "particles additive"

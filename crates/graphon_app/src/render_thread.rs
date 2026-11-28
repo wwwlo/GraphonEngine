@@ -12,9 +12,7 @@ use graphon_gfx::{Gfx, OutputDepth, VSync};
 use graphon_render::mesh::MeshId;
 use graphon_render::{RenderSnapshot, Renderer};
 
-use crate::content_browser::{
-    PreviewStore, SgComputePreviewRequest, SgPreviewRequest, PREVIEW_SIZE,
-};
+use crate::content_browser::{PreviewStore, SgComputePreviewRequest, SgPreviewRequest};
 use crate::editor::UiFrame;
 
 /// Запрос GPU-бейка канваса дизайнера `.gui` (волна 4.13): панель шлёт
@@ -53,6 +51,9 @@ pub enum Job {
     /// другие обрабатываются ≤2 за кадр.
     Frame {
         snapshot: Box<RenderSnapshot>,
+        /// Замеры фаз главного потока для FrameReport.
+        update_ms: f32,
+        extract_ms: f32,
         photo: Option<std::path::PathBuf>,
         ui: Option<UiFrame>,
         previews: Vec<(u32, String)>,
@@ -157,6 +158,8 @@ enum Pending<S> {
     },
     Frame {
         snapshot: S,
+        update_ms: f32,
+        extract_ms: f32,
         photo: Option<std::path::PathBuf>,
         ui: Option<UiFrame>,
         previews: Vec<(u32, String)>,
@@ -183,6 +186,8 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
         Job::Exit => Pending::Exit,
         Job::Frame {
             snapshot,
+            update_ms,
+            extract_ms,
             photo,
             ui,
             previews,
@@ -192,6 +197,8 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             probe_bake,
         } => Pending::Frame {
             snapshot,
+            update_ms,
+            extract_ms,
             photo,
             ui,
             previews,
@@ -206,6 +213,8 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
 /// Кадр в разобранном виде (поля [`Job::Frame`]).
 struct FrameJob<S> {
     snapshot: S,
+    update_ms: f32,
+    extract_ms: f32,
     photo: Option<std::path::PathBuf>,
     ui: Option<UiFrame>,
     previews: Vec<(u32, String)>,
@@ -221,6 +230,113 @@ struct Batch<S> {
     render_settings: Option<(VSync, OutputDepth, f32)>,
     frame: Option<FrameJob<S>>,
     exit: bool,
+}
+
+/// Новых превью каждого типа (mesh/SG-материал/compute) за кадр.
+const PREVIEWS_PER_FRAME: usize = 2;
+/// Потолок одновременных readback одного типа: пока слот N дочитывается,
+/// следующий кадр ставит копию в другой — длинного простоя нет, а очередь
+/// GPU-работы не растёт.
+const PREVIEW_INFLIGHT_MAX: usize = 2;
+
+/// Carry-over очередь запросов превью. `VecDeque`, а не `Vec`: прежний
+/// обход `iter().take(2)` терял третью и далее цель SG/compute до прихода
+/// следующего кадра, а при непрерывном потоке запросов — навсегда.
+/// Голова снимается не больше [`PREVIEWS_PER_FRAME`] за кадр, остаток ждёт
+/// следующего. Ключ — имя меша / «sgpreview:{uid}»: повтор того же ключа
+/// не дублируется.
+struct PreviewQueue<T> {
+    pending: std::collections::VecDeque<(String, T)>,
+}
+
+impl<T> PreviewQueue<T> {
+    fn new() -> Self {
+        Self {
+            pending: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Кладёт запрос в хвост, если ключа нет ни в очереди, ни в `taken`
+    /// (готов в PreviewStore или уже в полёте).
+    fn push(&mut self, key: String, req: T, taken: impl Fn(&str) -> bool) {
+        if self.pending.iter().any(|(k, _)| *k == key) || taken(&key) {
+            return;
+        }
+        self.pending.push_back((key, req));
+    }
+
+    fn pop(&mut self) -> Option<(String, T)> {
+        self.pending.pop_front()
+    }
+
+    #[cfg(test)]
+    fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+/// Очередь + in-flight readback одного типа превью.
+struct PreviewState<T> {
+    queue: PreviewQueue<T>,
+    inflight: Vec<(String, graphon_render::preview::PreviewReadback)>,
+}
+
+impl<T> PreviewState<T> {
+    fn new() -> Self {
+        Self {
+            queue: PreviewQueue::new(),
+            inflight: Vec::new(),
+        }
+    }
+}
+
+/// Ключ уже готов в PreviewStore.
+fn preview_ready(store: &PreviewStore, key: &str) -> bool {
+    crate::content_browser::previews_lock(store).contains_key(key)
+}
+
+/// Подбор готовых readback одного типа (колбэки map_async подняты одним
+/// `device.poll(Poll)` вызывающего). Успех публикуется в PreviewStore,
+/// ошибка map — слот очищается: зависания и вечно занятого слота нет.
+fn collect_previews(
+    inflight: &mut Vec<(String, graphon_render::preview::PreviewReadback)>,
+    store: &PreviewStore,
+) {
+    let mut i = 0;
+    while i < inflight.len() {
+        match inflight[i].1.try_take() {
+            None => i += 1,
+            Some(Ok(rgba)) => {
+                let (key, readback) = inflight.swap_remove(i);
+                let [w, h] = readback.size();
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                crate::content_browser::previews_lock(store).insert(key, image);
+            }
+            Some(Err(reason)) => {
+                let (key, _) = inflight.swap_remove(i);
+                log::warn!("превью «{key}»: {reason}");
+            }
+        }
+    }
+}
+
+/// Ставит до [`PREVIEWS_PER_FRAME`] новых превью, пока in-flight не упёрся
+/// в [`PREVIEW_INFLIGHT_MAX`]. `start` = None — запрос отброшен (ошибка
+/// рендера/невалидный id); повтор придёт с новым ключом.
+fn start_previews<T>(
+    queue: &mut PreviewQueue<T>,
+    inflight: &mut Vec<(String, graphon_render::preview::PreviewReadback)>,
+    mut start: impl FnMut(&T) -> Option<graphon_render::preview::PreviewReadback>,
+) {
+    let mut started = 0;
+    while started < PREVIEWS_PER_FRAME && inflight.len() < PREVIEW_INFLIGHT_MAX {
+        let Some((key, req)) = queue.pop() else { break };
+        if let Some(readback) = start(&req) {
+            inflight.push((key, readback));
+            started += 1;
+        }
+    }
 }
 
 /// Схлопывает накопившиеся задания: ресайзы — в последний (промежуточные
@@ -251,6 +367,8 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
             }
             Pending::Frame {
                 snapshot,
+                update_ms,
+                extract_ms,
                 photo,
                 ui,
                 previews,
@@ -262,6 +380,8 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                 batch.frame = Some(match batch.frame.take() {
                     None => FrameJob {
                         snapshot,
+                        update_ms,
+                        extract_ms,
                         photo,
                         ui,
                         previews,
@@ -272,6 +392,8 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                     },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
+                        prev.update_ms = update_ms;
+                        prev.extract_ms = extract_ms;
                         prev.photo = prev.photo.or(photo);
                         // Бейк дизайнера — от свежего кадра; пустой запрос
                         // (панель не просила) не затирает живой.
@@ -619,6 +741,15 @@ fn run(
     // панели через ответ запроса).
     let mut ui_designer = graphon_render::ui_designer::UiDesignerBaker::new(&gfx.device);
     let mut ui_designer_tex: Option<egui::TextureId> = None;
+    // Превью Content Browser: carry-over очереди + неблокирующий readback.
+    // Запросы, не влезшие в кадр, ждут следующего (хвост SG/compute не
+    // теряется), готовые map-результаты подбираются через try_recv.
+    let mut mesh_previews = PreviewState::<(u32, String)>::new();
+    let mut sg_previews = PreviewState::<SgPreviewRequest>::new();
+    let mut sg_compute_previews = PreviewState::<SgComputePreviewRequest>::new();
+    let mut pending_photos = Vec::new();
+    let mut deferred_photos = std::collections::VecDeque::new();
+    let mut png_writer = crate::photo::PngWriter::new();
 
     log::info!(
         "рендер-поток: GPU {} ({:?}), backend {:?}",
@@ -664,7 +795,7 @@ fn run(
                 }
                 continue;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return, // отправитель умер
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break, // отправитель умер
         };
         // Дренируем накопившееся без блокировки: при драге окна в канале
         // копятся ресайзы и устаревшие кадры — достаточно самого свежего.
@@ -690,7 +821,7 @@ fn run(
                     ui.textures_delta.clear();
                 }
             }
-            return;
+            break;
         }
         if let Some((w, h)) = batch.resize {
             gfx.resize(w, h);
@@ -791,6 +922,8 @@ fn run(
         };
         let FrameJob {
             snapshot,
+            update_ms,
+            extract_ms,
             photo,
             ui,
             previews: requests,
@@ -855,13 +988,28 @@ fn run(
             clear_overlay(&gfx, &overlay);
         }
 
+        // Очередь фото ограничена отдельно от in-flight: переполнение не
+        // выбрасывает снимок и не выключает editor overlay зря.
+        if let Some(path) = photo {
+            if deferred_photos.len() < 16 {
+                deferred_photos.push_back(path);
+            } else {
+                log::warn!("фото отклонено: очередь запросов переполнена");
+            }
+        }
+        let photo = if pending_photos.len() < PHOTO_INFLIGHT_MAX {
+            deferred_photos.pop_front()
+        } else {
+            None
+        };
+
         // Аспект извлечён на главном потоке от размера окна — он
         // масштаб-инвариантен (внутренние таргеты той же пропорции).
         let t0 = Instant::now();
         // Фото — кадр без бленда оверлея (frame.output.y): фототесты
         // получают чистую картинку без панелей. Показанный кадр в этот
         // раз пропускает UI на один кадр — незаметно (фото редки).
-        let commands = renderer.render(
+        let commands = renderer.render_batched(
             &gfx.device,
             &gfx.queue,
             &snapshot,
@@ -877,16 +1025,22 @@ fn run(
         // дозапишем и опубликуем целиком.
         let mut pending_report = renderer.take_frame_report();
         let t_submit = Instant::now();
-        gfx.queue.submit(Some(commands));
+        // Один submit на кадр: диапазоны стадий (этап 4) уже идут в
+        // каноническом порядке — очередь исполняет их так же, как один CB.
+        gfx.queue.submit(commands);
+        let submit_ms = t_submit.elapsed().as_secs_f32() * 1e3;
+        let mut readback_wait_ms = 0.0;
         // Бейк reflection-пробы: слой куба захвачен и префильтрован этим
         // кадром — readback и ответ заказчику (редкий синхронный, как
         // capture_png).
+        let t_readback = Instant::now();
         renderer.service_probe_bake(&gfx.device, &gfx.queue);
+        readback_wait_ms += t_readback.elapsed().as_secs_f32() * 1e3;
         // GPU-таймер: resolve кадра в очереди — стартуем маппинг staging
         // и поднимаем готовые тайминги прошлого кадра (этап 3).
         renderer.service_gpu_timer(&gfx.device);
         // Окклюзия: readback флагов (неблокирующий, паттерн таймера).
-        renderer.service_occlusion_flags(&gfx.device, &gfx.queue);
+        renderer.service_occlusion_flags(&gfx.device, &gfx.queue, snapshot.occlusion.enabled);
         // Окклюзия: раз в секунду стартуем readback статистики, готовое
         // подбирают последующие кадры (неблокирующе — см.
         // service_occlusion_stats) и уходят в лог (окно «Консоль»).
@@ -897,9 +1051,8 @@ fn run(
         if let Some(n) = renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due) {
             log::debug!("окклюзия: отсечено {n} инстансов");
         }
-        // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
-        // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов
-        // нет и вызов бесплатен.
+        // Миниатюра ресурса для панели «Конвейер» (RG-d): copy ставится сразу,
+        // map/decode подбираются следующими кадрами без блокировки.
         crate::rt_preview::service(&gfx, &renderer, &rt_preview);
         // Фото — копия показанного кадра (финальный композит с CAS).
         // Копия обязана уйти в очередь до present: после present
@@ -907,52 +1060,74 @@ fn run(
         // флагом frame.output.y — фототесты получают чистый кадр без панелей.
         if let Some(path) = photo {
             let encoding = SwapEncoding::of(gfx.surface_format());
-            capture_png(
+            pending_photos.push(start_photo(
                 &gfx.device,
                 &gfx.queue,
                 &frame.texture,
                 size,
                 encoding,
-                &path,
-            );
+                path,
+            ));
         }
         // Окно могло свернуться, пока кадр кодировался: present на
         // иконном окне блокируется DXGI-окклюзией и восстановлением
         // окна не отпускается (кадры замирали до реального ресайза).
         // Такой кадр отбрасываем — следующий пройдёт через проверку
         // минимизации в начале цикла.
+        let t_present = Instant::now();
         if window.is_minimized() != Some(true) {
             gfx.queue.present(frame);
             pacing.on_present();
         }
-        // Хвост кадра (submit сцены + present) — для профайлера.
-        let submit_ms = t_submit.elapsed().as_secs_f32() * 1e3;
+        let present_ms = t_present.elapsed().as_secs_f32() * 1e3;
 
-        // 3D-превью мешей Content Browser (этап 9c): не более двух
-        // за кадр — readback синхронный, очередь (≤ мешей в сцене)
-        // исчерпывается за несколько кадров без рывков темпа.
-        for (id, name) in requests.iter().take(2) {
-            let ready = previews.lock().unwrap().contains_key(name);
-            if ready {
-                continue;
-            }
-            if let Some(rgba) =
-                renderer.render_preview(&gfx.device, &gfx.queue, &snapshot.meshes, MeshId(*id))
-            {
-                let image =
-                    egui::ColorImage::from_rgba_unmultiplied([PREVIEW_SIZE, PREVIEW_SIZE], &rgba);
-                previews.lock().unwrap().insert(name.clone(), image);
-            }
+        // Превью Content Browser (меш/материал-шар/compute): неблокирующе.
+        // Copy и map_async запущены предыдущими кадрами — сперва подбираем
+        // готовое (один poll(Poll) на все слоты) и публикуем в PreviewStore;
+        // затем ставим не больше PREVIEWS_PER_FRAME НОВЫХ каждого типа из
+        // carry-over очереди, пока in-flight не упёрся в потолок. Хвост
+        // очереди (третья и далее цель) переезжает на следующий кадр.
+        let _ = gfx.device.poll(wgpu::PollType::Poll);
+        collect_photos(&mut pending_photos, &mut png_writer);
+        collect_previews(&mut mesh_previews.inflight, &previews);
+        collect_previews(&mut sg_previews.inflight, &previews);
+        collect_previews(&mut sg_compute_previews.inflight, &previews);
+
+        let taken = |key: &str| {
+            preview_ready(&previews, key)
+                || mesh_previews.inflight.iter().any(|(k, _)| k == key)
+                || sg_previews.inflight.iter().any(|(k, _)| k == key)
+                || sg_compute_previews.inflight.iter().any(|(k, _)| k == key)
+        };
+        for (id, name) in requests {
+            mesh_previews.queue.push(name.clone(), (id, name), taken);
+        }
+        for req in sg_requests {
+            sg_previews.queue.push(req.key.clone(), req, taken);
+        }
+        for req in sg_compute_requests {
+            sg_compute_previews.queue.push(req.key.clone(), req, taken);
         }
 
-        // Превью материал-шаров (SG7d): те же ≤2 за кадр, ключ
-        // «sgpreview:{uid}»; граф запечён на главном потоке.
-        for req in sg_requests.iter().take(2) {
-            let ready = previews.lock().unwrap().contains_key(&req.key);
-            if ready {
-                continue;
-            }
-            if let Some(rgba) = renderer.render_material_preview(
+        // 3D-превью мешей (этап 9c): рендер + copy + map_async; результат
+        // подберёт следующий кадр — poll(wait_indefinitely) в цикле нет.
+        start_previews(
+            &mut mesh_previews.queue,
+            &mut mesh_previews.inflight,
+            |(id, _)| {
+                renderer.render_preview_async(
+                    &gfx.device,
+                    &gfx.queue,
+                    &snapshot.meshes,
+                    MeshId(*id),
+                )
+            },
+        );
+
+        // Превью материал-шаров (SG7d): ключ «sgpreview:{uid}»; граф запечён
+        // на главном потоке.
+        start_previews(&mut sg_previews.queue, &mut sg_previews.inflight, |req| {
+            renderer.render_material_preview_async(
                 &gfx.device,
                 &gfx.queue,
                 req.uid,
@@ -971,41 +1146,29 @@ fn run(
                 },
                 &req.overrides,
                 req.mesh,
-            ) {
-                let image =
-                    egui::ColorImage::from_rgba_unmultiplied([PREVIEW_SIZE, PREVIEW_SIZE], &rgba);
-                previews.lock().unwrap().insert(req.key.clone(), image);
-            }
-        }
+            )
+        });
 
-        // Превью compute-графов (П.2): dispatch в 256², ≤2 за кадр.
-        // Отказ (движковые ресурсы) — в лог, ключ остаётся pending:
-        // ретрай бессмыслен, пока граф не изменится (новый хэш-ключ).
-        for req in sg_compute_requests.iter().take(2) {
-            let ready = previews.lock().unwrap().contains_key(&req.key);
-            if ready {
-                continue;
-            }
-            match renderer.render_compute_preview(
+        // Превью compute-графов (П.2): dispatch в 256². Отказ (движковые
+        // ресурсы) — в лог, ключ отброшен: ретрай бессмыслен, пока граф не
+        // изменится (новый хэш-ключ).
+        start_previews(
+            &mut sg_compute_previews.queue,
+            &mut sg_compute_previews.inflight,
+            |req| match renderer.render_compute_preview_async(
                 &gfx.device,
                 &gfx.queue,
                 &req.graph,
                 &snapshot.textures,
                 &snapshot.textures_data,
             ) {
-                Ok(rgba) => {
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [
-                            graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize,
-                            graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize,
-                        ],
-                        &rgba,
-                    );
-                    previews.lock().unwrap().insert(req.key.clone(), image);
+                Ok(readback) => Some(readback),
+                Err(reason) => {
+                    log::info!("превью compute {}: {reason}", req.uid);
+                    None
                 }
-                Err(reason) => log::info!("превью compute {}: {reason}", req.uid),
-            }
-        }
+            },
+        );
 
         // Пейсер «½ частоты» / лимитер FPS: пауза до целевого слота
         // перед заказом следующего кадра — главный поток тоже ждёт
@@ -1020,15 +1183,16 @@ fn run(
                 _ => 0.0,
             };
             report.set_frame_timing(encode_frame_ms, present_wait_ms, submit_ms);
+            report.set_main_timing(update_ms, extract_ms);
+            report.set_tail_timing(readback_wait_ms, present_ms);
             if let Ok(mut slot) = report_slot.lock() {
                 *slot = Some(report);
             }
         }
-        // Флаги окклюзии: readback поднялся — публикуем для extract.
-        if let Some(flags) = renderer.occlusion_flags() {
-            if let Ok(mut slot) = occlusion_slot.lock() {
-                *slot = Some(flags);
-            }
+        // Флаги окклюзии: readback поднялся — публикуем для extract. При
+        // выключенной окклюзии слот тоже очищается, иначе вернутся старые id.
+        if let Ok(mut slot) = occlusion_slot.lock() {
+            *slot = renderer.occlusion_flags();
         }
 
         // Кадр на экране — можно готовить следующий: темп кадра
@@ -1047,6 +1211,7 @@ fn run(
             (encode_ms, encode_n) = (0.0, 0);
         }
     }
+    finish_photos(&gfx.device, pending_photos, &mut png_writer);
 }
 
 /// Применение дельт текстур UI (upload set, free) без отрисовки. Обязано
@@ -1208,107 +1373,129 @@ fn unpack_rgb10a2_row(src: &[u8], dst: &mut [u8]) {
     }
 }
 
-/// Захват кадра в PNG (фототест теней): копия текстуры свопчейна в буфер,
-/// выгрузка на CPU и запись файла. Блокирует рендер-поток на время сохранения
-/// — фото редки (клавиши P/T), пропуск одного кадра не виден.
-fn capture_png(
+const PHOTO_INFLIGHT_MAX: usize = 4;
+
+struct PendingPhoto {
+    path: std::path::PathBuf,
+    encoding: SwapEncoding,
+    readback: graphon_render::preview::PreviewReadback,
+}
+
+/// Copy показанного кадра запускается до present; map и PNG-запись ждут
+/// следующие кадры, поэтому рендер-поток не останавливается на readback.
+fn start_photo(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     size: (u32, u32),
     encoding: SwapEncoding,
-    path: &std::path::Path,
-) {
-    let (w, h) = (size.0 as usize, size.1 as usize);
-    let row = w * 4;
-    // Строки COPY-буфера выровнены на 256 байт (ширина окна произвольная).
-    let bpr = (row + 255) / 256 * 256;
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("photo readback"),
-        size: (bpr * h) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bpr as u32),
-                rows_per_image: None,
-            },
-        },
-        wgpu::Extent3d {
-            width: size.0,
-            height: size.1,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            tx.send(result).expect("приёмник жив");
-        });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("poll");
-    rx.recv().expect("map callback").expect("map failed");
-    let data = readback.slice(..).get_mapped_range().expect("map failed");
+    path: std::path::PathBuf,
+) -> PendingPhoto {
+    PendingPhoto {
+        path,
+        encoding,
+        readback: graphon_render::preview::PreviewReadback::start_rect(
+            device, queue, texture, size,
+        ),
+    }
+}
 
-    // Снятие выравнивания строк + приведение к RGBA8 по формату свопчейна.
+fn decode_photo(
+    encoding: SwapEncoding,
+    size: [u32; 2],
+    bytes_per_row: usize,
+    data: &[u8],
+) -> Result<Vec<u8>, String> {
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let row = w * 4;
+    let needed = bytes_per_row * h.saturating_sub(1) + row;
+    if data.len() < needed {
+        return Err(format!(
+            "фото: короткий readback: {} < {needed}",
+            data.len()
+        ));
+    }
     let mut rgba = vec![0u8; row * h];
     match encoding {
         SwapEncoding::Bgra => {
-            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
+            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bytes_per_row)) {
                 dst.copy_from_slice(&src[..row]);
             }
-            drop(data);
-            readback.unmap();
             for px in rgba.chunks_exact_mut(4) {
                 px.swap(0, 2);
             }
         }
         SwapEncoding::Rgba => {
-            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
+            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bytes_per_row)) {
                 dst.copy_from_slice(&src[..row]);
             }
-            drop(data);
-            readback.unmap();
         }
         SwapEncoding::Rgb10a2 => {
-            // 10-битный формат: та же 4-байтовая ячейка — копия построчно
-            // работает, пиксели распаковываем в RGBA8.
             let mut packed = vec![0u8; row];
-            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bpr)) {
+            for (dst, src) in rgba.chunks_exact_mut(row).zip(data.chunks(bytes_per_row)) {
                 packed.copy_from_slice(&src[..row]);
                 unpack_rgb10a2_row(&packed, dst);
             }
-            drop(data);
-            readback.unmap();
         }
     }
+    Ok(rgba)
+}
 
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+fn publish_photo(
+    pending: PendingPhoto,
+    result: Result<Vec<u8>, String>,
+    writer: &mut crate::photo::PngWriter,
+) {
+    let PendingPhoto {
+        path,
+        encoding,
+        readback,
+    } = pending;
+    let size = readback.size();
+    let result = result.and_then(|data| decode_photo(encoding, size, readback.row_bytes(), &data));
+    match result {
+        Ok(rgba) => writer.submit(path, size[0], size[1], rgba),
+        Err(error) => log::warn!("{error}"),
     }
-    let file = std::fs::File::create(path).expect("создать фото");
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header()
-        .expect("png header")
-        .write_image_data(&rgba)
-        .expect("png данные");
-    log::info!("фото: {}", path.display());
+}
+
+fn collect_photos(photos: &mut Vec<PendingPhoto>, writer: &mut crate::photo::PngWriter) {
+    let mut index = 0;
+    while index < photos.len() {
+        let result = photos[index].readback.try_take();
+        if let Some(result) = result {
+            let pending = photos.remove(index);
+            publish_photo(pending, result, writer);
+        } else {
+            index += 1;
+        }
+    }
+}
+
+/// Последний кадр мог только поставить фото в очередь. При остановке разрешаем
+/// редкое ожидание map, чтобы принятый снимок не потерялся; PngWriter затем
+/// дожидается файловых задач в порядке FIFO.
+fn finish_photos(
+    device: &wgpu::Device,
+    photos: Vec<PendingPhoto>,
+    writer: &mut crate::photo::PngWriter,
+) {
+    for pending in photos {
+        let PendingPhoto {
+            path,
+            encoding,
+            readback,
+        } = pending;
+        let size = readback.size();
+        let bytes_per_row = readback.row_bytes();
+        let result = readback
+            .wait(device)
+            .and_then(|data| decode_photo(encoding, size, bytes_per_row, &data));
+        match result {
+            Ok(rgba) => writer.submit(path, size[0], size[1], rgba),
+            Err(error) => log::warn!("{error}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1361,6 +1548,8 @@ mod tests {
     fn fr(snapshot: i32, photo: Option<&str>, ui: bool, previews: &[(u32, &str)]) -> Pending<i32> {
         Pending::Frame {
             snapshot,
+            update_ms: snapshot as f32,
+            extract_ms: snapshot as f32 + 0.5,
             photo: photo.map(std::path::PathBuf::from),
             ui: ui.then_some(UiFrame {
                 pixels_per_point: 1.0,
@@ -1424,6 +1613,7 @@ mod tests {
         );
         let f = batch.frame.expect("кадр");
         assert_eq!(f.snapshot, 2);
+        assert_eq!((f.update_ms, f.extract_ms), (2.0, 2.5));
         // Фото редкое — не теряется при слиянии.
         assert_eq!(f.photo.as_deref(), Some(std::path::Path::new("a.png")));
         // Панель скрыли: примитивы погашены, но дельты выживают — их
@@ -1493,5 +1683,54 @@ mod tests {
         );
         assert_eq!(batch.resize, Some((10, 10)));
         assert!(batch.frame.is_none());
+    }
+
+    /// Carry-over: запросы сверх двух за кадр не теряются. Прежний
+    /// `iter().take(2)` оставлял SG/compute-хвост необработанным до
+    /// следующего запроса (а при непрерывном потоке — навсегда).
+    #[test]
+    fn preview_queue_carries_tail_across_frames() {
+        let mut q = PreviewQueue::<u32>::new();
+        for i in 0..5 {
+            q.push(format!("k{i}"), i, |_| false);
+        }
+        assert_eq!(q.pending_len(), 5);
+
+        let first: Vec<u32> = (0..PREVIEWS_PER_FRAME)
+            .filter_map(|_| q.pop().map(|(_, v)| v))
+            .collect();
+        assert_eq!(first, vec![0, 1]);
+        assert_eq!(q.pending_len(), 3, "хвост ждёт следующего кадра");
+
+        let second: Vec<u32> = (0..PREVIEWS_PER_FRAME)
+            .filter_map(|_| q.pop().map(|(_, v)| v))
+            .collect();
+        assert_eq!(second, vec![2, 3]);
+        assert_eq!(q.pop().map(|(_, v)| v), Some(4));
+        assert!(q.pop().is_none());
+    }
+
+    /// Дедуп по ключу и отсев уже готовых/полётных запросов.
+    #[test]
+    fn preview_queue_dedups_and_skips_taken() {
+        let mut q = PreviewQueue::<u32>::new();
+        q.push("a".into(), 1, |_| false);
+        q.push("a".into(), 1, |_| false);
+        assert_eq!(q.pending_len(), 1, "повтор того же ключа не дублируется");
+        // «b» уже готов (в PreviewStore или в полёте) — не ставим.
+        q.push("b".into(), 2, |k| k == "b");
+        assert_eq!(q.pending_len(), 1);
+        assert_eq!(q.pop(), Some(("a".to_string(), 1)));
+    }
+
+    /// Снятая голова не переставляется: `pop` отдаёт запросы в порядке
+    /// прихода, ключ едет вместе с запросом (публикация по нему).
+    #[test]
+    fn preview_queue_preserves_fifo_with_keys() {
+        let mut q = PreviewQueue::<(u64, &'static str)>::new();
+        q.push("sgpreview:7".into(), (7, "a"), |_| false);
+        q.push("sgpreview:3".into(), (3, "b"), |_| false);
+        assert_eq!(q.pop(), Some(("sgpreview:7".to_string(), (7, "a"))));
+        assert_eq!(q.pop(), Some(("sgpreview:3".to_string(), (3, "b"))));
     }
 }

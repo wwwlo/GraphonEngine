@@ -11,8 +11,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
-    ctx.note_pass("lens flares");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("lens flares");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

@@ -11,8 +11,7 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     if (0.999..=1.001).contains(&ctx.render_scale) {
-        ctx.note_pass("blit passthrough");
-        let stamp = ctx.gpu_stamp();
+        let stamp = ctx.gpu_stamp("blit passthrough");
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -28,9 +27,8 @@ pub fn run(ctx: &mut FrameContext) {
 
     if ctx.render_scale > 1.001 {
         // Brute-force SSAA: билинейный даунсэмпл в полный размер...
-        ctx.note_pass("ssaa downsample");
         {
-            let stamp = ctx.gpu_stamp();
+            let stamp = ctx.gpu_stamp("ssaa downsample");
             fullscreen_draw(
                 ctx.encoder,
                 &ctx.resources,
@@ -44,9 +42,8 @@ pub fn run(ctx: &mut FrameContext) {
         }
     } else {
         // FSR: EASU в upscaled полного размера...
-        ctx.note_pass("fsr easu");
         {
-            let stamp = ctx.gpu_stamp();
+            let stamp = ctx.gpu_stamp("fsr easu");
             fullscreen_draw(
                 ctx.encoder,
                 &ctx.resources,
@@ -61,8 +58,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // ...затем RCAS в свопчейн.
-    ctx.note_pass("fsr rcas");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("fsr rcas");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

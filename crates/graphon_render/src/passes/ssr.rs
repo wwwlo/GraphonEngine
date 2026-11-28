@@ -17,9 +17,8 @@ const SSR_FLAT_WG: u32 = 8;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
-    ctx.note_pass("ssr");
     {
-        let stamp = ctx.gpu_stamp();
+        let stamp = ctx.gpu_stamp("ssr");
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ssr"),
             color_attachments: &[
@@ -53,13 +52,18 @@ pub fn run(ctx: &mut FrameContext) {
         pass.draw(0..3, 0..1);
     }
 
+    // Passthrough уже записал scene в reflect; при выключенном SSR список
+    // промахов пуст, поэтому zero/compact/fallback — мёртвая работа.
+    if !ctx.snapshot.ssr_enabled {
+        return;
+    }
+
     let (tw, th) = ctx.target_size;
     let (gw, gh) = (tw.div_ceil(SSR_FLAT_WG), th.div_ceil(SSR_FLAT_WG));
 
     // Обнуление счётчика списка.
-    ctx.note_pass("ssr zero");
     {
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute("ssr zero");
         let mut c = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -73,9 +77,8 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // Компакция промахов.
-    ctx.note_pass("ssr compact");
     {
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute("ssr compact");
         let mut c = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -89,8 +92,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // BVH-фолбэк только для промахов.
-    ctx.note_pass("ssr fallback");
-    let stamp = ctx.gpu_stamp_compute();
+    let stamp = ctx.gpu_stamp_compute("ssr fallback");
     let mut c = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {

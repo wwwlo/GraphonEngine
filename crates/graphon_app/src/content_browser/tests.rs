@@ -836,6 +836,65 @@ impl Drop for TempDir {
     }
 }
 
+#[test]
+fn thumb_queue_decodes_ready_runtime_on_main_apply() {
+    let tmp = TempDir::new("thumb_queue");
+    let source = tmp.0.join("tiny.png");
+    let rgba = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+    ];
+    let file = std::fs::File::create(&source).unwrap();
+    let mut encoder = png::Encoder::new(file, 2, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&rgba)
+        .unwrap();
+    crate::texture_import::ensure_gtex(&source).unwrap();
+    let (expected_rgba, w, h, _) = crate::texture_import::load_texture_at(&source).unwrap();
+    let (expected_bytes, tw, th) = downsample_rgba(&expected_rgba, w, h, 128);
+    let expected =
+        egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &expected_bytes);
+
+    let mut browser = Browser::default();
+    browser.request_thumb("tiny.png", source);
+    for _ in 0..1000 {
+        browser.poll_thumbs();
+        if let Some(Some(image)) = browser.thumb_images.get("tiny.png") {
+            assert_eq!(image.size, [128, 128]);
+            assert_eq!(image.pixels, expected.pixels);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("фоновая миниатюра не появилась");
+}
+
+#[test]
+fn invalidate_asset_rejects_previous_thumb_generation() {
+    let tmp = TempDir::new("thumb_generation");
+    let source = tmp.0.join("tiny.png");
+    let file = std::fs::File::create(&source).unwrap();
+    let mut encoder = png::Encoder::new(file, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[1, 2, 3, 255])
+        .unwrap();
+    crate::texture_import::ensure_gtex(&source).unwrap();
+
+    let mut browser = Browser::default();
+    browser.request_thumb("tiny.png", source);
+    browser.invalidate_asset("tiny.png");
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    browser.poll_thumbs();
+    assert!(!browser.thumb_images.contains_key("tiny.png"));
+}
+
 /// Классификация: ассеты узнаваются, служебные файлы скрыты.
 #[test]
 fn classify_by_extension() {

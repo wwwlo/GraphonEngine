@@ -14,8 +14,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
-    ctx.note_pass("shadow cull");
-    let stamp = ctx.gpu_stamp_compute();
+    let stamp = ctx.gpu_stamp_compute("shadow cull");
     let mut c = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {

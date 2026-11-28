@@ -23,10 +23,9 @@ use crate::stage::{FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
-    ctx.note_pass("ssr accumulate");
+    let stamp = ctx.gpu_stamp("ssr accumulate");
     let delta_out = ctx.resources.ssr_acc_delta_out_view(parity);
     let color_out = ctx.resources.ssr_acc_out_view(parity);
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("ssr accumulate"),
         color_attachments: &[

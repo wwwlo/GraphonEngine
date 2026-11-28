@@ -22,13 +22,12 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
     // 1) Копия сцены (fogged уже готов) — вход сэмплирования стекла.
-    ctx.note_pass("scene color copy");
+    // Метки мип-копий идут без таймстампов: только сводка стадии.
+    let stamp = ctx.gpu_stamp("scene color copy");
     ctx.note_pass("scene color mips");
     ctx.note_pass("gi applied mips");
-    ctx.note_pass("glass forward");
     let rt = &ctx.resources.rt;
     {
-        let stamp = ctx.gpu_stamp();
         let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene color copy"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -86,7 +85,8 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // 2) Стекло по trans-спискам куллинга (indirect на меш).
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("glass forward");
+    let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("glass forward"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

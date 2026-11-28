@@ -11,6 +11,7 @@
 //! чтение предыдущего кадра (ping-pong истории TAA/теней/PT-глубины):
 //! цикл для раскладки размыкается, в панели рисуется дугой «назад».
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Сорт ребра топологии.
@@ -1236,24 +1237,69 @@ pub struct StageReport {
     /// GPU-пассы стадии в порядке записи (`note_pass`), с повторами
     /// («shadow cascade» ×4, «bloom down 0..4»).
     pub sub_passes: Vec<String>,
+    /// Пара query-слотов GPU-таймера параллельно `sub_passes`: явная привязка
+    /// GPU-пасса к паре (begin/end) своего пасса, а не позиция в общем списке.
+    /// None — пасс без таймстампа: copy/uninstrumented метка, тайминги
+    /// выключены или слоты кадра кончились.
+    pub sub_pass_pairs: Vec<Option<u32>>,
     /// CPU-время стадии (замер в `encode_stages`).
     pub cpu_ms: f32,
-    /// GPU-время стадии, мс (сумма по своим пассам; таймстампы прошлого
-    /// кадра, спаривание по порядку записи; 0 — тайминги выключены/нет).
+    /// GPU-время стадии, мс (сумма по парам своих пассов; таймстампы
+    /// прошлого кадра; 0 — тайминги выключены/нет).
     pub gpu_ms: f32,
     /// GPU-мс по пассам (параллельно `sub_passes`): детализация клика
     /// в панели «Профайлер».
     pub pass_gpu_ms: Vec<f32>,
 }
 
+/// Логическая идентичность GPU-пасса кадра (этап 4). Пары query-слотов
+/// выдаёт атомарный курсор и они меняются от кадра к кадру (параллельный
+/// энкод раздаёт их вне канонического порядка), поэтому мс читаются из
+/// readback ПРОШЛОГО кадра и подбираются по этой идентичности, а не по
+/// текущему номеру пары.
+#[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
+pub struct PassKey {
+    /// Индекс стадии в каноническом списке.
+    pub stage: usize,
+    /// Метка пасса (`sub_passes`).
+    pub label: String,
+    /// Вхождение метки внутри стадии (кэскады теней, мипы bloom).
+    pub occurrence: u32,
+}
+
+/// Ключи пассов отчёта с их парами query-слотов: `(пара, ключ)`. Пары —
+/// запись текущего кадра; чтение прошлого кадра идёт по ключу.
+pub type PassPairKeys = Vec<(u32, PassKey)>;
+
+/// Плотный вектор ключей по номеру пары (индекс = `pair`), с заглушками в
+/// незанятых слотах. Пары кадра выдаются из 0 шагом 2, дыр не бывает.
+pub fn keys_by_pair(pairs: PassPairKeys) -> Vec<PassKey> {
+    let len = pairs
+        .iter()
+        .map(|(pair, _)| *pair as usize + 1)
+        .max()
+        .unwrap_or(0);
+    let mut out = vec![PassKey::default(); len];
+    for (pair, key) in pairs {
+        if let Some(slot) = out.get_mut(pair as usize) {
+            *slot = key;
+        }
+    }
+    out
+}
+
 /// Отчёт исполнения кадра: собирается в [`crate::stage::encode_stages`]
-/// пассами через [`crate::FrameContext::note_pass`]/`note_skip`; кадровые
-/// CPU-тайминги дозаписывает рендер-поток после present
-/// ([`FrameReport::set_frame_timing`]).
+/// пассами через [`crate::FrameContext::note_pass`]/`note_skip` (пары
+/// таймстампов пишет `gpu_stamp`); кадровые CPU-тайминги дозаписывает
+/// рендер-поток после present ([`FrameReport::set_frame_timing`]).
 #[derive(Default, Clone)]
 pub struct FrameReport {
     pub frame_index: u64,
     pub render_scale: f32,
+    /// `play_update` + `World::update` на главном потоке, мс.
+    pub update_ms: f32,
+    /// `World::extract` на главном потоке, мс.
+    pub extract_ms: f32,
     /// Полное кодирование кадра (`Renderer::render`), мс.
     pub encode_ms: f32,
     /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
@@ -1263,7 +1309,12 @@ pub struct FrameReport {
     /// пейсера (предпросмотры/подготовка + сон пейсера + ожидание кадра от
     /// главного потока), мс.
     pub present_wait_ms: f32,
-    /// Хвост кадра после encode: submit сцены + оверлей UI + present, мс.
+    /// Синхронные preview/readback-пути (ожидание map + связанный copy/decode),
+    /// мс. Неблокирующие timer/occlusion сюда не входят.
+    pub readback_wait_ms: f32,
+    /// `Queue::present` и фиксация момента present, мс.
+    pub present_ms: f32,
+    /// Постановка command buffer сцены в очередь, мс.
     pub submit_ms: f32,
     /// Параллельно стадиям конвейера.
     pub stages: Vec<StageReport>,
@@ -1276,15 +1327,21 @@ impl FrameReport {
         FrameReport {
             frame_index,
             render_scale,
+            update_ms: 0.0,
+            extract_ms: 0.0,
             encode_ms: 0.0,
             prep_ms: 0.0,
             present_wait_ms: 0.0,
+            readback_wait_ms: 0.0,
+            present_ms: 0.0,
             submit_ms: 0.0,
             stages: vec![StageReport::default(); stage_count],
             cursor: 0,
         }
     }
 
+    /// Пустой отчёт (тесты/сброс). В кадре диапазоны берут `mem::take`.
+    #[cfg(test)]
     pub(crate) fn empty() -> Self {
         FrameReport::default()
     }
@@ -1305,13 +1362,22 @@ impl FrameReport {
         }
     }
 
-    /// GPU-пасс стадии (метка = label render/compute-пасса в кадре).
+    /// GPU-пасс стадии без пары таймстампов (copy/uninstrumented метка).
     pub fn note_pass(&mut self, label: impl Into<String>) {
+        self.note_pass_gpu(label, None);
+    }
+
+    /// GPU-пасс стадии с парой query-слотов GPU-таймера: `pair` — индекс пары
+    /// в `GpuTimer::last_pass_ms` (None — без тайминга). Пары шлёт
+    /// [`crate::FrameContext::gpu_stamp`]/`gpu_stamp_compute`; отчёт
+    /// привязывает время к пассу по ней, а не по порядку записи.
+    pub(crate) fn note_pass_gpu(&mut self, label: impl Into<String>, pair: Option<u32>) {
         let Some(stage) = self.stages.get_mut(self.cursor) else {
             return;
         };
         stage.ran = true;
         stage.sub_passes.push(label.into());
+        stage.sub_pass_pairs.push(pair);
     }
 
     /// Фиксирует CPU-время стадии после `run`.
@@ -1324,25 +1390,99 @@ impl FrameReport {
         }
     }
 
+    /// Слияние отчёта диапазона стадий (этап 4: параллельный энкод).
+    /// Диапазонный отчёт индексируется абсолютными номерами стадий —
+    /// переносятся записи `range`, остальные остаются как есть. Канонический
+    /// порядок задаёт вызывающий (последовательные вызовы по возрастанию).
+    pub fn merge_range(&mut self, other: &FrameReport, range: std::ops::Range<usize>) {
+        let end = range.end.min(self.stages.len()).min(other.stages.len());
+        let start = range.start.min(end);
+        for i in start..end {
+            self.stages[i] = other.stages[i].clone();
+        }
+    }
+
     /// Отчёт стадии (None — индекс вне таблицы).
     pub fn stage(&self, index: usize) -> Option<&StageReport> {
         self.stages.get(index)
     }
 
-    /// Распределение GPU-мс по стадиям отчёта (этап 3): спаривание по
-    /// порядку записи — `sub_passes` стадии и таймстампы шли одним
-    /// порядком. Слоты кончились / стадия без пассов — по min, без паники.
+    /// Распределение GPU-мс по пассам стадий: каждый пасс берёт время своей
+    /// пары query-слотов (`sub_pass_pairs`), а не позицию в общем списке —
+    /// copy/uninstrumented пассы не сдвигают чужие замеры. Пасс без пары или
+    /// пара вне прочитанного readback'а — 0, без паники.
+    ///
+    /// ВНИМАНИЕ: пары — запись ТЕКУЩЕГО кадра, а readback — прошлого; для
+    /// живого кадра используйте [`Self::assign_gpu_ms_by_key`]. Метод
+    /// оставлен для тестов/ручных отчётов, где пары заведомо согласованы.
     pub fn assign_gpu_ms(&mut self, last_pass_ms: &[f32]) {
-        let mut idx = 0usize;
         for stage in self.stages.iter_mut() {
-            let avail = last_pass_ms.len().saturating_sub(idx);
-            let n = stage.sub_passes.len().min(avail);
             stage.pass_gpu_ms.clear();
             stage
                 .pass_gpu_ms
-                .extend_from_slice(&last_pass_ms[idx..idx + n]);
+                .extend(stage.sub_pass_pairs.iter().map(|pair| {
+                    pair.and_then(|p| last_pass_ms.get(p as usize))
+                        .copied()
+                        .unwrap_or(0.0)
+                }));
+            // Пассы с note_pass (без пары) получают нули: длина pass_gpu_ms
+            // остаётся параллельной sub_passes.
+            stage.pass_gpu_ms.resize(stage.sub_passes.len(), 0.0);
             stage.gpu_ms = stage.pass_gpu_ms.iter().sum();
-            idx += n;
+        }
+    }
+
+    /// Логические ключи пассов отчёта с текущими парами query-слотов.
+    /// Сохраняются вместе с resolve кадра: следующий кадр подберёт мс по
+    /// [`PassKey`], а не по номеру пары.
+    pub fn pair_keys(&self) -> PassPairKeys {
+        let mut out = Vec::new();
+        for (stage_idx, stage) in self.stages.iter().enumerate() {
+            let mut seen: HashMap<&str, u32> = HashMap::new();
+            for (label, pair) in stage.sub_passes.iter().zip(stage.sub_pass_pairs.iter()) {
+                let occurrence = seen.entry(label.as_str()).or_insert(0);
+                let key = PassKey {
+                    stage: stage_idx,
+                    label: label.clone(),
+                    occurrence: *occurrence,
+                };
+                *occurrence += 1;
+                if let Some(pair) = pair {
+                    out.push((*pair, key));
+                }
+            }
+        }
+        out
+    }
+
+    /// Заполнение GPU-мс по логическому совпадению с предыдущим кадром:
+    /// `last_pass_ms[i]` — время пары `i` прошлого кадра, `last_keys[i]` —
+    /// ключ этой пары. Гейты/порядок раздачи пар между кадрами могут
+    /// меняться (стадия пропущена, параллельный энкод выдал пары иначе) —
+    /// совпадение ищется по `(стадия, метка, вхождение)`. Пасс без пары в
+    /// прошлом кадре — 0 мс, без сдвига чужих замеров.
+    pub fn assign_gpu_ms_by_key(&mut self, last_pass_ms: &[f32], last_keys: &[PassKey]) {
+        let mut prev: HashMap<&PassKey, f32> = HashMap::with_capacity(last_pass_ms.len());
+        for (i, ms) in last_pass_ms.iter().enumerate() {
+            if let Some(key) = last_keys.get(i) {
+                prev.insert(key, *ms);
+            }
+        }
+        for (stage_idx, stage) in self.stages.iter_mut().enumerate() {
+            let mut seen: HashMap<&str, u32> = HashMap::new();
+            let mut times = Vec::with_capacity(stage.sub_passes.len());
+            for label in &stage.sub_passes {
+                let occurrence = seen.entry(label.as_str()).or_insert(0);
+                let key = PassKey {
+                    stage: stage_idx,
+                    label: label.clone(),
+                    occurrence: *occurrence,
+                };
+                *occurrence += 1;
+                times.push(prev.get(&key).copied().unwrap_or(0.0));
+            }
+            stage.pass_gpu_ms = times;
+            stage.gpu_ms = stage.pass_gpu_ms.iter().sum();
         }
     }
 
@@ -1352,6 +1492,16 @@ impl FrameReport {
         self.encode_ms = encode_ms;
         self.present_wait_ms = present_wait_ms;
         self.submit_ms = submit_ms;
+    }
+
+    pub fn set_main_timing(&mut self, update_ms: f32, extract_ms: f32) {
+        self.update_ms = update_ms;
+        self.extract_ms = extract_ms;
+    }
+
+    pub fn set_tail_timing(&mut self, readback_wait_ms: f32, present_ms: f32) {
+        self.readback_wait_ms = readback_wait_ms;
+        self.present_ms = present_ms;
     }
 }
 
@@ -1476,16 +1626,17 @@ mod tests {
         assert_eq!(report.frame_index, 7);
     }
 
-    /// Агрегация GPU-мс по стадиям: спаривание по порядку записи; слоты
-    /// кончились — хвост стадий нулевой; стадия без пассов — пропуск.
+    /// Агрегация GPU-мс по стадиям: пасс берёт время своей пары слотов;
+    /// стадия без пассов — пропуск; пары соседних стадий не сдвигаются.
     #[test]
     fn assign_gpu_ms_pairs_by_pass_order() {
         let mut report = FrameReport::new(1, 1.0, 4);
-        // Стадия 0: 2 пасса, стадия 1: 1, стадия 2: 0 (skip), стадия 3: 3.
-        for (i, n) in [2usize, 1, 0, 3].iter().enumerate() {
+        // Стадия 0: 2 пасса (пары 0,1), стадия 1: 1 (пара 2), стадия 2: 0
+        // (skip), стадия 3: 3 (пары 3,4,5).
+        for (i, pairs) in [(0usize, vec![0u32, 1]), (1, vec![2]), (3, vec![3, 4, 5])] {
             report.begin_stage(i);
-            for k in 0..*n {
-                report.note_pass(format!("p{i}_{k}"));
+            for (k, pair) in pairs.into_iter().enumerate() {
+                report.note_pass_gpu(format!("p{i}_{k}"), Some(pair));
             }
             report.end_stage(0.1);
         }
@@ -1503,15 +1654,59 @@ mod tests {
         // Обрезанный readback (3 слота на 6 пассов): хвост нулевой, паники нет.
         let mut cut = FrameReport::new(2, 1.0, 1);
         cut.begin_stage(0);
-        for _ in 0..6 {
-            cut.note_pass("p");
+        for pair in 0..6 {
+            cut.note_pass_gpu("p", Some(pair));
         }
         cut.end_stage(0.1);
         cut.assign_gpu_ms(&[1.0, 2.0, 4.0]);
         assert!((cut.stage(0).unwrap().gpu_ms - 7.0).abs() < 1e-6);
+        assert_eq!(
+            cut.stage(0).unwrap().pass_gpu_ms,
+            vec![1.0, 2.0, 4.0, 0.0, 0.0, 0.0]
+        );
         // Пустой разбор: все нули, без паники.
         cut.assign_gpu_ms(&[]);
         assert_eq!(cut.stage(0).unwrap().gpu_ms, 0.0);
+    }
+
+    /// Явная привязка пар: пассы без таймстампа (copy/uninstrumented и
+    /// переполнение слотов) не сдвигают чужие замеры; пары вне capacity
+    /// readback'а дают 0; время пары не обязано расти по порядку записи.
+    #[test]
+    fn assign_gpu_ms_uses_explicit_pairs() {
+        let mut report = FrameReport::new(4, 1.0, 3);
+        // Стадия 0: copy-пасс без пары, затем instrumented пасс с парой 1
+        // (порядок пар не совпадает с порядком записи).
+        report.begin_stage(0);
+        report.note_pass("scene color copy");
+        report.note_pass_gpu("glass forward", Some(1));
+        report.end_stage(0.2);
+        // Стадия 1: пасс вне capacity readback'а (пара 7 из 4 слотов).
+        report.begin_stage(1);
+        report.note_pass_gpu("ssr", Some(7));
+        report.end_stage(0.1);
+        // Стадия 2: три пасса, у среднего слоты кончились (None).
+        report.begin_stage(2);
+        report.note_pass_gpu("planar shadow cascade 0", Some(0));
+        report.note_pass_gpu("planar shadow cascade 1", None);
+        report.note_pass_gpu("planar shadow cascade 2", Some(2));
+        report.end_stage(0.3);
+        // Читаются только слоты 0..4 кадра: пары 0,1,2,3.
+        let ms = [0.5f32, 1.5, 2.5, 3.5];
+        report.assign_gpu_ms(&ms);
+        let s0 = report.stage(0).unwrap();
+        assert_eq!(s0.sub_pass_pairs, vec![None, Some(1)]);
+        assert_eq!(s0.pass_gpu_ms, vec![0.0, 1.5]);
+        assert!((s0.gpu_ms - 1.5).abs() < 1e-6);
+        let s1 = report.stage(1).unwrap();
+        assert_eq!(s1.pass_gpu_ms, vec![0.0]);
+        assert_eq!(s1.gpu_ms, 0.0);
+        let s2 = report.stage(2).unwrap();
+        assert_eq!(s2.pass_gpu_ms, vec![0.5, 0.0, 2.5]);
+        assert!((s2.gpu_ms - 3.0).abs() < 1e-6);
+        // Имена пассов для perf-smoke не изменились.
+        assert_eq!(s1.sub_passes, vec!["ssr"]);
+        assert_eq!(s2.sub_passes[0], "planar shadow cascade 0");
     }
 
     /// Ячейка отчёта пересекает границу потоков (рендер пишет, UI читает).
@@ -1519,6 +1714,128 @@ mod tests {
     fn report_slot_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<ReportSlot>();
+    }
+
+    /// Readback прошлого кадра индексируется его парами, а текущий кадр мог
+    /// получить пары в другом порядке (атомарный курсор/параллельный энкод):
+    /// мс подбираются по логическому пассу, а не по номеру пары.
+    #[test]
+    fn gpu_ms_follow_logical_pass_not_current_pair() {
+        let mut prev = FrameReport::new(0, 1.0, 4);
+        prev.begin_stage(2);
+        prev.note_pass_gpu("ssr", Some(0));
+        prev.end_stage(0.0);
+        prev.begin_stage(3);
+        prev.note_pass_gpu("bloom down 0", Some(1));
+        prev.end_stage(0.0);
+        let ms = [2.0f32, 5.0];
+        let keys = keys_by_pair(prev.pair_keys());
+        assert_eq!(
+            keys,
+            vec![
+                PassKey {
+                    stage: 2,
+                    label: "ssr".into(),
+                    occurrence: 0
+                },
+                PassKey {
+                    stage: 3,
+                    label: "bloom down 0".into(),
+                    occurrence: 0
+                },
+            ]
+        );
+
+        // Текущий кадр: ssr получил пару 1, bloom — пару 0 (курсор раздал
+        // иначе), taa включился и пары не получил (слоты исчерпаны).
+        let mut cur = FrameReport::new(1, 1.0, 4);
+        cur.begin_stage(3);
+        cur.note_pass_gpu("bloom down 0", Some(0));
+        cur.end_stage(0.0);
+        cur.begin_stage(2);
+        cur.note_pass_gpu("ssr", Some(1));
+        cur.end_stage(0.0);
+        cur.begin_stage(0);
+        cur.note_pass_gpu("taa", None);
+        cur.end_stage(0.0);
+
+        cur.assign_gpu_ms_by_key(&ms, &keys);
+        assert!((cur.stage(0).unwrap().gpu_ms - 0.0).abs() < 1e-6);
+        assert!((cur.stage(2).unwrap().gpu_ms - 2.0).abs() < 1e-6);
+        assert!((cur.stage(3).unwrap().gpu_ms - 5.0).abs() < 1e-6);
+        // Пара 1 текущего кадра — не ssr в прошлом кадре: старая привязка
+        // по паре дала бы ssr 5.0 мс (чужой bloom).
+        assert!((cur.stage(2).unwrap().gpu_ms - 5.0).abs() > 1e-6);
+    }
+
+    /// Смена гейтов между кадрами: стадия, пропущенная в прошлом кадре, не
+    /// забирает чужие мс, а вернувшись — получает свои по вхождению метки.
+    #[test]
+    fn gpu_ms_survive_gate_changes_and_occurrence() {
+        // Прошлый кадр: ssao пропущен (skip, пассов нет), bloom_down дал две
+        // метки-мипа с парами 0 и 1.
+        let mut prev = FrameReport::new(0, 1.0, 3);
+        prev.begin_stage(1);
+        prev.note_skip("ssao выключен");
+        prev.begin_stage(2);
+        prev.note_pass_gpu("bloom down 0", Some(0));
+        prev.note_pass_gpu("bloom down 1", Some(1));
+        prev.end_stage(0.0);
+        let ms = [4.0f32, 6.0];
+        let keys = keys_by_pair(prev.pair_keys());
+
+        // Текущий кадр: ssao включился и занял пару 0, мипы bloom получили
+        // пары 1 и 2 (сдвиг из-за включённой стадии).
+        let mut cur = FrameReport::new(1, 1.0, 3);
+        cur.begin_stage(1);
+        cur.note_pass_gpu("ssao", Some(0));
+        cur.end_stage(0.0);
+        cur.begin_stage(2);
+        cur.note_pass_gpu("bloom down 0", Some(1));
+        cur.note_pass_gpu("bloom down 1", Some(2));
+        cur.end_stage(0.0);
+        cur.assign_gpu_ms_by_key(&ms, &keys);
+        assert_eq!(cur.stage(1).unwrap().gpu_ms, 0.0, "новый пасс без истории");
+        assert_eq!(
+            cur.stage(2).unwrap().pass_gpu_ms,
+            vec![4.0, 6.0],
+            "мипы сопоставлены по вхождению, а не по номеру пары"
+        );
+        assert!((cur.stage(2).unwrap().gpu_ms - 10.0).abs() < 1e-6);
+    }
+
+    /// Слияние отчётов диапазонов (этап 4): стадии переносятся по индексу,
+    /// пропуски/пассы/CPU-мс сохраняются, кадровые поля диапазона не важны.
+    #[test]
+    fn merge_range_keeps_stage_index_layout() {
+        let mut full = FrameReport::new(9, 1.0, 5);
+        // Диапазон 0: стадии 0..2.
+        let mut r0 = FrameReport::new(9, 1.0, 5);
+        r0.begin_stage(0);
+        r0.note_pass_gpu("gpu_cull", Some(0));
+        r0.end_stage(0.5);
+        r0.begin_stage(1);
+        r0.note_skip("нет солнца");
+        // Диапазон 1: стадии 3..5 (стадия 2 не кодировалась этим диапазоном).
+        let mut r1 = FrameReport::new(9, 1.0, 5);
+        r1.begin_stage(3);
+        r1.note_pass_gpu("taa", Some(1));
+        r1.end_stage(0.25);
+        for (rep, range) in [(&r0, 0..2usize), (&r1, 3..5)] {
+            full.merge_range(rep, range);
+        }
+        assert!(full.stage(0).unwrap().ran);
+        assert_eq!(full.stage(0).unwrap().sub_pass_pairs, vec![Some(0)]);
+        assert_eq!(full.stage(1).unwrap().skip, Some("нет солнца"));
+        assert!(!full.stage(1).unwrap().ran);
+        // Стадия 2 вне диапазонов — осталась пустой, не затёрта.
+        assert!(!full.stage(2).unwrap().ran);
+        assert!(full.stage(2).unwrap().sub_passes.is_empty());
+        assert!((full.stage(3).unwrap().cpu_ms - 0.25).abs() < 1e-6);
+        assert_eq!(full.stage(3).unwrap().sub_passes, vec!["taa"]);
+        // Слияние вне границ не паникует.
+        full.merge_range(&r1, 4..999);
+        assert_eq!(full.frame_index, 9);
     }
 
     /// Кадровые тайминги (профайлер): дозапись рендер-потоком переживает    /// клон в историю UI; пустой отчёт — нулевые тайминги без паники.

@@ -14,8 +14,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
-    ctx.note_pass("eye adaptation");
-    let stamp = ctx.gpu_stamp_compute();
+    let stamp = ctx.gpu_stamp_compute("eye adaptation");
     let mut pass = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {

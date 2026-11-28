@@ -54,9 +54,9 @@ feedback-петли предыдущего кадра пунктирными д�
   на egui Painter, карточки.
 - `rt_preview.rs` — общий стор «запрос → ColorImage»: панель просит,
   рендер-поток после сабмита кадра копирует таргет (COPY_SRC у таргетов,
-  `RenderTargets::readback` — реестр ручек) в staging-буфер и декодирует.
-  Порядок map_async → poll(wait) — как у readback превью мешей, иначе recv
-  блокируется навсегда.
+  `RenderTargets::readback` — реестр ручек) в staging-буфер. Copy уходит сразу,
+  `map_async` и декод подбираются следующими кадрами через `poll(Poll)` без
+  остановки render-потока; один in-flight на панель, троттлинг 0.5 с.
 - `GRAPHON_SETTINGS=off` детерминирует смок: `artifacts/rendergraph_ui_smoke.ps1`
   (PrintWindow → `artifacts/rendergraph_ui_smoke.png`).
 
@@ -65,4 +65,6 @@ feedback-петли предыдущего кадра пунктирными д�
 - Панель — наблюдатель: не редактирует граф и не создаёт новых настроек/undo.
 - Миниатюра — только у выбранного ресурса, целая текстура копируется целиком
   (декод прореживает до 256px на стороне отрисовки).
-- Тайминги — CPU-мс стадий; GPU timestamp queries не подключены.
+- Тайминги — CPU-мс стадий и GPU-мс по явным парам timestamp query
+  (`sub_pass_pairs`): copy/uninstrumented пасс имеет `None` и не сдвигает
+  соседние замеры. GPU-значения приходят readback'ом с лагом в кадр.

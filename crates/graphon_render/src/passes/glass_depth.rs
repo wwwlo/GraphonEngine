@@ -46,9 +46,8 @@ pub fn run(ctx: &mut FrameContext) {
 
     // 2) Прозрачные в merged-глубину (Load = opaque глубина, LessEqual:
     //    стекло ближе перекрывает, дальше отсекается).
-    ctx.note_pass("glass depth");
+    let stamp = ctx.gpu_stamp("glass depth");
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("glass depth"),
         color_attachments: &[],

@@ -12,7 +12,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
-    ctx.note_pass("decals");
+    let stamp = ctx.gpu_stamp("decals");
     let rt = &ctx.resources.rt;
     // Копии прежних каналов GBuffer: шейдер декалей смешивает их с новыми
     // значениями по флагам. LightBuffer/velocity/mask не копируются —
@@ -35,7 +35,6 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
 
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("decals"),
         color_attachments: &[
@@ -96,10 +95,9 @@ pub fn run(ctx: &mut FrameContext) {
         ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            }),
+            // Пайплайн тестирует, но не пишет глубину: read-only attachment
+            // не создаёт ложный WAW со следующими читателями rt.depth.
+            depth_ops: None,
             stencil_ops: None,
         }),
         timestamp_writes: stamp,

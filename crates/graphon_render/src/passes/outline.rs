@@ -18,12 +18,11 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
         ctx.note_skip("нет выделения");
         return;
     }
-    ctx.note_pass("editor outline");
+    let stamp = ctx.gpu_stamp("editor outline");
     let rt = &ctx.resources.rt;
 
     // --- Шаг 1: маска выделения ------------------------------------------
     {
-        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("editor selection mask"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -89,7 +88,10 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
 
     // --- Шаг 2: контур маски → fogged --------------------------------------
     {
-        let stamp = ctx.gpu_stamp();
+        // Метка edge-пасса: стадия держит два instrumented-пасса (маска +
+        // контур), каждый со своей парой таймстампов.
+        let stamp = ctx.gpu_stamp("editor outline edge");
+        let rt = &ctx.resources.rt;
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("editor outline edge"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

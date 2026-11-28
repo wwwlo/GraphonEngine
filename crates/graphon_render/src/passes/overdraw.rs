@@ -19,7 +19,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("режим не Overdraw");
         return;
     }
-    ctx.note_pass("debug overdraw");
+    let stamp = ctx.gpu_stamp("debug overdraw");
     let (region, opaque_pipeline, skinned_pipeline) = match ctx.snapshot.debug_view {
         DebugView::OverdrawOpaque => (
             CullRegion::Opaque,
@@ -35,7 +35,6 @@ pub fn run(ctx: &mut FrameContext) {
     };
 
     let rt = &ctx.resources.rt;
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("debug overdraw"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

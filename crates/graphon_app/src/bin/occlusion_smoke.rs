@@ -122,7 +122,7 @@ fn render_one(
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
-    renderer.service_occlusion_flags(device, queue);
+    renderer.service_occlusion_flags(device, queue, true);
     let n = renderer.occlusion_stats(device, queue).unwrap_or(0);
     (n, renderer.occlusion_skipped())
 }

@@ -13,8 +13,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
     let parity = (ctx.frame_index % 2) as u32;
     {
-        ctx.note_pass("dof");
-        let stamp = ctx.gpu_stamp();
+        let stamp = ctx.gpu_stamp("dof");
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -27,9 +26,8 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
     // Readback: post_a → выход TAA (штатный блит bgl_blit).
-    ctx.note_pass("dof readback");
+    let stamp = ctx.gpu_stamp("dof readback");
     let taa_out = ctx.resources.taa_out_view(parity);
-    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

@@ -34,8 +34,7 @@ pub fn run(ctx: &mut FrameContext) {
                     (p.group1.clone(), p.workgroup)
                 };
                 let (gw, gh) = (w.div_ceil(wg[0].max(1)), h.div_ceil(wg[1].max(1)));
-                ctx.note_pass(format!("sg free compute {i}"));
-                let stamp = ctx.gpu_stamp_compute();
+                let stamp = ctx.gpu_stamp_compute(format!("sg free compute {i}"));
                 let mut pass = ctx
                     .encoder
                     .begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -68,8 +67,7 @@ pub fn run(ctx: &mut FrameContext) {
     let last = steps.len() - 1;
     for (i, pipeline) in steps.iter().enumerate() {
         let is_last = i == last;
-        ctx.note_pass(format!("sg compute stack {i}"));
-        let stamp = ctx.gpu_stamp_compute();
+        let stamp = ctx.gpu_stamp_compute(format!("sg compute stack {i}"));
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {

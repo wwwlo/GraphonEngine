@@ -38,8 +38,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("не Final-вид");
         return;
     }
-    ctx.note_pass("planar reflection");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("planar reflection");
     {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("planar reflection"),

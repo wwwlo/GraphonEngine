@@ -13,13 +13,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Несошедшийся граф отсеян в ensure_free_light — здесь Option не
     // встречается вместе с битым пайплайном.
     if ctx.resources.sg_free_light.is_some() {
-        ctx.note_pass("deferred light (sg free)");
+        let stamp = ctx.gpu_stamp("deferred light (sg free)");
         let free = ctx
             .resources
             .sg_free_light
             .as_ref()
             .expect("проверено выше");
-        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             ctx.resources,
@@ -32,8 +31,7 @@ pub fn run(ctx: &mut FrameContext) {
         );
         return;
     }
-    ctx.note_pass("deferred light");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("deferred light");
     fullscreen_draw(
         ctx.encoder,
         ctx.resources,

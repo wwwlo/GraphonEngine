@@ -7,13 +7,23 @@
 //! покрыты тестами (f16, выравнивание строк, тонмап-диапазон).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage};
 
 /// Интервал между readback'ами (два в секунду хватает для превью).
 pub const THROTTLE: Duration = Duration::from_millis(500);
+
+struct Inflight {
+    requested_label: String,
+    source_label: String,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    bytes_per_row: u32,
+    buffer: wgpu::Buffer,
+    rx: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
 
 /// Общий стор миниатюр. Живёт в `App`, клоны — у рендер-потока и панели.
 #[derive(Default)]
@@ -24,6 +34,8 @@ pub struct RtPreview {
     result: Mutex<HashMap<String, ColorImage>>,
     /// Последний обслуженный запрос (троттлинг на стороне рендера).
     last_served: Mutex<Option<Instant>>,
+    /// Копия уже отправлена; map и декод завершатся без остановки кадра.
+    inflight: Mutex<Option<Inflight>>,
 }
 
 impl RtPreview {
@@ -245,26 +257,69 @@ pub fn decimate(image: ColorImage, max_side: u32) -> ColorImage {
     ColorImage::new([(w + step - 1) / step, (h + step - 1) / step], pixels)
 }
 
-/// Обслуживание запроса миниатюры на рендер-потоке (RG-d): копия таргета в
-/// staging-буфер, декод, стор. Блокирующий readback — как у превью мешей
-/// (прецедент render_preview), троттлинг 0.5 с держит цену копеечной.
+/// Обслуживание запроса миниатюры на рендер-потоке (RG-d). Copy отправляется
+/// сразу, пока источник относится к нужному кадру; map и декод подбираются на
+/// следующих кадрах через неблокирующий `poll(Poll)`.
 pub fn service(gfx: &graphon_gfx::Gfx, renderer: &graphon_render::Renderer, rt: &RtPreview) {
     use wgpu::TextureAspect;
 
-    let Some(mut label) = rt.take_due_request() else {
+    let _ = gfx.device.poll(wgpu::PollType::Poll);
+    let mut slot = rt.inflight.lock().unwrap();
+    if slot.is_some() {
+        let result = slot.as_ref().expect("inflight checked").rx.try_recv();
+        match result {
+            Ok(Ok(())) => {
+                let flight = slot.take().expect("inflight checked");
+                drop(slot);
+                let image = flight
+                    .buffer
+                    .slice(..)
+                    .get_mapped_range()
+                    .ok()
+                    .and_then(|data| {
+                        let image = decode(flight.format, flight.size, flight.bytes_per_row, &data);
+                        drop(data);
+                        image
+                    })
+                    .map(|image| decimate(image, 256));
+                flight.buffer.unmap();
+                if let Some(image) = image {
+                    if flight.requested_label != flight.source_label {
+                        rt.store(flight.source_label.clone(), image.clone());
+                    }
+                    rt.store(flight.requested_label.clone(), image);
+                }
+            }
+            Ok(Err(error)) => {
+                log::warn!("readback миниатюры ресурса: {error}");
+                slot.take();
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                log::warn!("readback миниатюры ресурса: callback отключён");
+                slot.take();
+            }
+        }
+        return;
+    }
+    drop(slot);
+
+    let Some(requested_label) = rt.take_due_request() else {
         return;
     };
     // taa_out — паритет: выход кадра пишется в taa_b на чётных кадрах
     // (taa_out_view); рендер уже увеличил счётчик, кадр = frame_index - 1.
-    if label == "taa_out" {
+    let source_label = if requested_label == "taa_out" {
         let n = renderer.frame_index().wrapping_sub(1);
-        label = if n % 2 == 0 {
+        if n % 2 == 0 {
             "taa b".into()
         } else {
             "taa a".into()
-        };
-    }
-    let Some((texture, format, size)) = renderer.readback_source(&label) else {
+        }
+    } else {
+        requested_label.clone()
+    };
+    let Some((texture, format, size)) = renderer.readback_source(&source_label) else {
         return;
     };
     let Some(bpp) = bytes_per_pixel(format) else {
@@ -304,32 +359,19 @@ pub fn service(gfx: &graphon_gfx::Gfx, renderer: &graphon_render::Renderer, rt: 
         },
     );
     gfx.queue.submit([encoder.finish()]);
-    // Порядок как у readback превью (stage.rs): map_async ДО poll —
-    // колбэк срабатывает в опросе, иначе recv блокируется навсегда.
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).ok();
     });
-    if gfx
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .is_err()
-    {
-        return;
-    }
-    if rx.recv().is_err() {
-        return;
-    }
-    let Ok(data) = buffer.slice(..).get_mapped_range() else {
-        return;
-    };
-    let Some(mut image) = decode(format, size, bpr, &data) else {
-        return;
-    };
-    drop(data);
-    buffer.unmap();
-    image = decimate(image, 256);
-    rt.store(label, image);
+    *rt.inflight.lock().unwrap() = Some(Inflight {
+        requested_label,
+        source_label,
+        format,
+        size,
+        bytes_per_row: bpr,
+        buffer,
+        rx,
+    });
 }
 
 #[cfg(test)]

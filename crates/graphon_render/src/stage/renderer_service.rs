@@ -100,13 +100,13 @@ pub struct Renderer {
     /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
     /// (колбэк map_async), ждущий подбора в service_occlusion_flags.
     pub(crate) occl_flags_inflight:
-        Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+        Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicU8>)>,
     /// Readback статистики окклюзии (слово [0] occl_stats, лог раз в секунду):
     /// staging в полёте + флаг готовности. Тот же неблокирующий паттерн,
     /// что у флагов, — блокирующий poll(wait_indefinitely) жрал до пары
     /// GPU-кадров хвоста кадра (рывок темпа раз в секунду).
     pub(crate) occl_stats_inflight:
-        Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+        Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicU8>)>,
     /// Последние готовые флаги окклюзии (для extract/отчёта).
     pub(crate) occl_flags_ready: Option<std::sync::Arc<crate::render_graph::OcclusionFlags>>,
     /// Число инстансов, выкинутых из CPU-бакетов флагами окклюзии в последнем
@@ -390,10 +390,15 @@ impl Renderer {
     ) -> Option<u32> {
         let _ = device.poll(wgpu::PollType::Poll);
         if let Some((_, done)) = &self.occl_stats_inflight {
-            if done.load(std::sync::atomic::Ordering::Acquire) {
+            let state = done.load(std::sync::atomic::Ordering::Acquire);
+            if state != 0 {
                 let (staging, _) = self.occl_stats_inflight.take().expect("inflight");
-                let data = staging.slice(..).get_mapped_range().ok()?;
-                return Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+                if state == 1 {
+                    let data = staging.slice(..).get_mapped_range().ok()?;
+                    return Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+                }
+                log::warn!("readback статистики окклюзии отменён после ошибки map");
+                return None;
             }
         }
         if start && self.occl_stats_inflight.is_none() {
@@ -406,14 +411,15 @@ impl Renderer {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 4);
             queue.submit([encoder.finish()]);
-            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
             let done_cb = std::sync::Arc::clone(&done);
             staging
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
-                    if result.is_ok() {
-                        done_cb.store(true, std::sync::atomic::Ordering::Release);
-                    }
+                    done_cb.store(
+                        if result.is_ok() { 1 } else { 2 },
+                        std::sync::atomic::Ordering::Release,
+                    );
                 });
             self.occl_stats_inflight = Some((staging, done));
         }
@@ -426,8 +432,13 @@ impl Renderer {
     pub fn collect_occlusion_flags(&mut self, device: &Device) {
         let _ = device.poll(wgpu::PollType::Poll);
         if let Some((_, done)) = &self.occl_flags_inflight {
-            if done.load(std::sync::atomic::Ordering::Acquire) {
+            let state = done.load(std::sync::atomic::Ordering::Acquire);
+            if state != 0 {
                 let (staging, _) = self.occl_flags_inflight.take().expect("inflight");
+                if state != 1 {
+                    log::warn!("readback флагов окклюзии отменён после ошибки map");
+                    return;
+                }
                 let flags = staging.slice(..).get_mapped_range().ok().map(|data| {
                     data.chunks_exact(4)
                         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
@@ -446,9 +457,16 @@ impl Renderer {
 
     /// Сервис readback флагов окклюзии — вызывается рендер-потоком после
     /// submit'а кадра (рядом с service_gpu_timer): подбирает готовый
-    /// маппинг и, если полёта нет, запускает новый copy+map (16 КБ, дёшево).
-    pub fn service_occlusion_flags(&mut self, device: &Device, queue: &Queue) {
+    /// маппинг и, если `start` (окклюзия включена) и полёта нет, запускает
+    /// новый copy+map (64 КБ). При выключенной окклюзии только дренирует старый.
+    pub fn service_occlusion_flags(&mut self, device: &Device, queue: &Queue, start: bool) {
         self.collect_occlusion_flags(device);
+        if !start {
+            // После повторного включения старые id/флаги другой камеры не
+            // должны выкидывать геометрию: первый кадр идёт без отсева.
+            self.occl_flags_ready = None;
+            return;
+        }
         if self.occl_flags_inflight.is_none() {
             let staging = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("occlusion flags readback"),
@@ -465,14 +483,15 @@ impl Renderer {
                 MAX_INSTANCES as u64 * 4,
             );
             queue.submit([encoder.finish()]);
-            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
             let done_cb = std::sync::Arc::clone(&done);
             staging
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
-                    if result.is_ok() {
-                        done_cb.store(true, std::sync::atomic::Ordering::Release);
-                    }
+                    done_cb.store(
+                        if result.is_ok() { 1 } else { 2 },
+                        std::sync::atomic::Ordering::Release,
+                    );
                 });
             self.occl_flags_inflight = Some((staging, done));
         }
@@ -618,7 +637,8 @@ impl Renderer {
 
     /// Превью меша для Content Browser (этап 9c): рендер в оффскрин 128²
     /// и выгрузка RGBA8. Блокирует на readback — рендер-поток ограничивает
-    /// число запросов за кадр. None — id вне библиотеки.
+    /// число запросов за кадр. None — id вне библиотеки. Живой рендер-поток
+    /// использует [`Self::render_preview_async`].
     pub fn render_preview(
         &mut self,
         device: &Device,
@@ -626,6 +646,19 @@ impl Renderer {
         library: &MeshLibrary,
         id: MeshId,
     ) -> Option<Vec<u8>> {
+        let readback = self.render_preview_async(device, queue, library, id)?;
+        Some(readback.wait(device).expect("readback превью"))
+    }
+
+    /// Превью меша без блокировки: рендер + copy + map_async, результат
+    /// подбирается [`crate::preview::PreviewReadback::try_take`] позднее.
+    pub fn render_preview_async(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        library: &MeshLibrary,
+        id: MeshId,
+    ) -> Option<crate::preview::PreviewReadback> {
         if id.0 as usize >= library.len() {
             return None;
         }
@@ -639,7 +672,7 @@ impl Renderer {
                 self.preview.as_ref().unwrap()
             }
         };
-        Some(preview.render(device, queue, gpu, asset.bounds_center, asset.bounds_radius))
+        Some(preview.render_async(device, queue, gpu, asset.bounds_center, asset.bounds_radius))
     }
 
     /// Превью compute-графа (П.2): dispatch в storage-цель 256², блит в
@@ -653,6 +686,20 @@ impl Renderer {
         textures: &std::sync::Arc<crate::textures::TextureLibrary>,
         textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
     ) -> Result<Vec<u8>, String> {
+        self.render_compute_preview_async(device, queue, graph, textures, textures_data)?
+            .wait(device)
+    }
+
+    /// Превью compute-графа без блокировки: dispatch, блит, copy и
+    /// map_async; результат подбирается позднее.
+    pub fn render_compute_preview_async(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        graph: &crate::shader_graph::ShaderGraph,
+        textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
+    ) -> Result<crate::preview::PreviewReadback, String> {
         let preview = match self.compute_preview.as_ref() {
             Some(p) => p,
             None => {
@@ -660,7 +707,7 @@ impl Renderer {
                 self.compute_preview.as_ref().expect("только что вставлен")
             }
         };
-        preview.render(
+        preview.render_async(
             device,
             queue,
             graph,
@@ -677,6 +724,7 @@ impl Renderer {
     /// подмешались бы — мини-Renderer переиспользуется). Меши — процедурная
     /// библиотека (одна сфера, без заливки файловых ассетов), текстуры —
     /// библиотека снапшота (запечённые слои SG7a валидны).
+    #[allow(clippy::too_many_arguments)]
     pub fn render_material_preview(
         &mut self,
         device: &Device,
@@ -689,6 +737,36 @@ impl Renderer {
         params: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
         mesh: crate::mesh::MeshId,
     ) -> Option<Vec<u8>> {
+        let readback = self.render_material_preview_async(
+            device,
+            queue,
+            uid,
+            graph,
+            textures,
+            textures_data,
+            resolve,
+            params,
+            mesh,
+        )?;
+        readback.wait(device).ok()
+    }
+
+    /// Превью материал-шара без блокировки: рендер мини-кадра, copy и
+    /// map_async; результат подбирается [`crate::preview::PreviewReadback`]
+    /// позднее на рендер-потоке. См. [`Self::render_material_preview`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_material_preview_async(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uid: u64,
+        graph: &crate::shader_graph::ShaderGraph,
+        textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
+        resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
+        params: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        mesh: crate::mesh::MeshId,
+    ) -> Option<crate::preview::PreviewReadback> {
         use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot};
 
         const SIZE: u32 = crate::preview::PREVIEW_SIZE;
@@ -884,53 +962,21 @@ impl Renderer {
         let commands = renderer.render(device, queue, &snapshot, target_view, (SIZE, SIZE), false);
         queue.submit(Some(commands));
 
-        // Readback 128² RGBA8: строка 512 Б — кратна требуемым 256 Б.
-        let row = (SIZE * 4) as usize;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sg preview readback"),
-            size: (row * SIZE as usize) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row as u32),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width: SIZE,
-                height: SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                tx.send(result).expect("приёмник жив");
-            });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
-        rx.recv().expect("map callback").ok()?;
-        let data = readback.slice(..).get_mapped_range().ok()?;
-        Some(data.to_vec())
+        // Readback неблокирующий: copy 128² RGBA8 (строка 512 Б кратна
+        // требуемым 256 Б) ставится сразу, map_async — после submit;
+        // подбор — позднее на рендер-потоке.
+        Some(crate::preview::PreviewReadback::start(
+            device, queue, target, SIZE,
+        ))
     }
 
     /// Прогоняет все стадии и возвращает командный буфер кадра.
     /// Вызывающий делает submit и present.
+    ///
+    /// Legacy-путь (smoke, превью, тесты): всегда один последовательный
+    /// командный буфер, `GRAPHON_ENCODE_THREADS` здесь не учитывается.
+    /// Multi-CB и scoped workers доступны через [`Self::render_batched`];
+    /// живой цикл и `profiler_smoke` используют именно его.
     pub fn render(
         &mut self,
         device: &Device,
@@ -940,6 +986,55 @@ impl Renderer {
         target_size: (u32, u32),
         photo: bool,
     ) -> CommandBuffer {
+        let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
+        let plan = EncodePlan::new(&stage_names, snapshot.debug_view, 1, false);
+        let mut commands =
+            self.encode_frame(device, queue, snapshot, target, target_size, photo, &plan);
+        debug_assert_eq!(commands.len(), 1, "legacy render всегда один CB");
+        commands.pop().expect("ровно один буфер кадра")
+    }
+
+    /// Прогоняет стадии кадра и возвращает буферы для ОДНОГО `queue.submit`
+    /// в каноническом порядке (этап 4: multi-CB энкод).
+    ///
+    /// `GRAPHON_ENCODE_THREADS=N` — N непрерывных диапазонов стадий
+    /// (1 = один буфер, legacy); `GRAPHON_PARALLEL_ENCODE=1` — диапазоны
+    /// кодируются scoped-воркерами (по умолчанию выкл: N>1 — последовательный
+    /// multi-CB). GPU-хвост таймера (resolve/copy) — в последнем буфере;
+    /// `begin_map` — после submit у владельца ([`Self::service_gpu_timer`]).
+    pub fn render_batched(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        target_size: (u32, u32),
+        photo: bool,
+    ) -> Vec<CommandBuffer> {
+        let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
+        let plan = EncodePlan::new(
+            &stage_names,
+            snapshot.debug_view,
+            encode_threads_from_env(),
+            parallel_encode_from_env(),
+        );
+        self.encode_frame(device, queue, snapshot, target, target_size, photo, &plan)
+    }
+
+    /// Общая часть [`Self::render`]/[`Self::render_batched`]: CPU-подготовка
+    /// кадра (ensure_*, uniforms, cull-данные), энкод диапазонов по плану и
+    /// обновление истории рендерера. Возвращает буферы канонического порядка.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_frame(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        target_size: (u32, u32),
+        photo: bool,
+        plan: &EncodePlan,
+    ) -> Vec<CommandBuffer> {
         // Внутренний размер кадра: рендерим в scaled таргетах, blit (фаза 5)
         // выводит в свопчейн — < 1: FSR1 EASU+RCAS (апскейл); = 1: passthrough;
         // > 1: brute-force SSAA (даунсэмпл, вариант против зерна hashed alpha).
@@ -1060,17 +1155,15 @@ impl Renderer {
         if let Some(timer) = &mut self.gpu_timer {
             timer.ensure_period(queue);
         }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("graphon frame"),
-        });
-        self.encode_stages(
+        let commands = self.encode_frame_ranges(
+            device,
+            queue,
             snapshot,
             target,
             internal_size,
             scale,
-            &mut encoder,
-            queue,
             scene_changed,
+            plan,
         );
         // Периодический расклад кадра: CPU-подготовка (там write_buffer,
         // который может блокироваться на занятой очереди) против стадий.
@@ -1089,7 +1182,7 @@ impl Renderer {
         self.prev_cam_far = Some(snapshot.camera.far);
         // z-столбец view-матрицы — назад камеры в мировых осях.
         self.prev_camera_fwd = Some((-snapshot.camera.view.z_axis.truncate()).normalize());
-        // Стадия depth_pyramid в этом командном буфере обновит пирамиду —
+        // Стадия depth_pyramid в этом кадре обновит пирамиду —
         // со следующего кадра окклюзионный тест cs_cull ей может пользоваться.
         self.pyramid_valid = true;
         if !csm.is_empty() {
@@ -1101,6 +1194,6 @@ impl Renderer {
             }
             self.prev_csm = Some(mats);
         }
-        encoder.finish()
+        commands
     }
 }

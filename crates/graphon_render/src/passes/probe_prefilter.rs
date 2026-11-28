@@ -12,8 +12,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("probes выключены/нет проб");
         return;
     }
-    ctx.note_pass("probe prefilter");
-    let stamp = ctx.gpu_stamp_compute();
+    let stamp = ctx.gpu_stamp_compute("probe prefilter");
     {
         let mut c = ctx
             .encoder

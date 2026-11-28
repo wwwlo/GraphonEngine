@@ -60,7 +60,7 @@ pub fn run_bake(ctx: &mut FrameContext) {
         ctx.note_skip("sky-граф: вариант не скомпилирован");
         return;
     };
-    ctx.note_pass("sky graph bake");
+    let stamp = ctx.gpu_stamp("sky graph bake");
     // Бейк создаётся в prepare (ensure_sky_bake) раньше любого кадра с
     // графом — здесь он есть безусловно.
     let bake_view = ctx
@@ -72,7 +72,6 @@ pub fn run_bake(ctx: &mut FrameContext) {
         .sky_bake
         .as_ref()
         .expect("sky-вариант без пайплайна");
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("sky graph bake"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -102,8 +101,7 @@ pub fn run_bake(ctx: &mut FrameContext) {
 }
 
 pub fn run(ctx: &mut FrameContext) {
-    ctx.note_pass("sky");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("sky");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

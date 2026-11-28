@@ -8,9 +8,8 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
-    ctx.note_pass("taa");
+    let stamp = ctx.gpu_stamp("taa");
     let out = ctx.resources.taa_out_view(parity);
-    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

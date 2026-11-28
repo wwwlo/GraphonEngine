@@ -14,8 +14,8 @@ use wgpu::{
     BufferUsages, ColorTargetState, ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor,
     Device, Extent3d, FragmentState, LoadOp, MultisampleState, Operations, PrimitiveState, Queue,
     RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
-    ShaderSource, StoreOp, TexelCopyBufferInfo, TexelCopyTextureInfo, Texture, TextureAspect,
-    TextureFormat, TextureUsages, TextureView, TextureViewDescriptor, VertexState,
+    ShaderSource, StoreOp, Texture, TextureFormat, TextureUsages, TextureView,
+    TextureViewDescriptor, VertexState,
 };
 
 use crate::resources::FrameResources;
@@ -116,6 +116,7 @@ impl ComputePreview {
 
     /// Dispatch графа → sRGB-цель → readback (RGBA8, 256²). Блокирует
     /// вызывающий поток — как материал-шар, не чаще пары вызовов за кадр.
+    /// Живой рендер-поток использует [`Self::render_async`].
     pub fn render(
         &self,
         device: &Device,
@@ -125,6 +126,22 @@ impl ComputePreview {
         textures: &std::sync::Arc<crate::textures::TextureLibrary>,
         textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
     ) -> Result<Vec<u8>, String> {
+        self.render_async(device, queue, graph, frame, textures, textures_data)?
+            .wait(device)
+    }
+
+    /// Dispatch и блит → sRGB-цель, затем неблокирующий readback: copy
+    /// уходит сразу после блита, map_async — после submit; результат
+    /// подбирается [`crate::preview::PreviewReadback::try_take`].
+    pub fn render_async(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        graph: &ShaderGraph,
+        frame: &mut FrameResources,
+        textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
+    ) -> Result<crate::preview::PreviewReadback, String> {
         let resolved = resolve_preview_resources(graph)?;
         let src = crate::shader_graph_universal::free_source(graph, &[])?;
         if graph.entry_workgroup[0] == 0 {
@@ -272,7 +289,12 @@ impl ComputePreview {
             rpass.draw(0..3, 0..1);
         }
         queue.submit([encoder.finish()]);
-        readback_srgb(device, queue, &srgb)
+        Ok(crate::preview::PreviewReadback::start(
+            device,
+            queue,
+            &srgb,
+            COMPUTE_PREVIEW_SIZE,
+        ))
     }
 }
 
@@ -468,54 +490,6 @@ fn blit_target(device: &Device) -> Texture {
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
     })
-}
-
-/// Синхронный readback sRGB-цели (как в preview.rs: map + poll).
-fn readback_srgb(device: &Device, queue: &Queue, source: &Texture) -> Result<Vec<u8>, String> {
-    let row = (COMPUTE_PREVIEW_SIZE * 4) as usize;
-    let readback = device.create_buffer(&BufferDescriptor {
-        label: Some("compute preview readback"),
-        size: (row * COMPUTE_PREVIEW_SIZE as usize) as u64,
-        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        TexelCopyTextureInfo {
-            texture: source,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: TextureAspect::All,
-        },
-        TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row as u32),
-                rows_per_image: None,
-            },
-        },
-        Extent3d {
-            width: COMPUTE_PREVIEW_SIZE,
-            height: COMPUTE_PREVIEW_SIZE,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            tx.send(result).expect("приёмник жив");
-        });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| format!("превью: poll: {e}"))?;
-    rx.recv()
-        .expect("map callback")
-        .map_err(|e| format!("превью: map: {e}"))?;
-    let data = readback.slice(..).get_mapped_range().expect("map failed");
-    Ok(data.to_vec())
 }
 
 #[cfg(test)]

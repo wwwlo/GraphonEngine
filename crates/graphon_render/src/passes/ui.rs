@@ -71,8 +71,7 @@ pub fn run(ctx: &mut FrameContext) {
     match overlay_action(ctx.snapshot.ui.as_ref(), ctx.resources.ui_overlay_content) {
         UiOverlayAction::Skip(reason) => ctx.note_skip(reason),
         UiOverlayAction::ClearStale => {
-            ctx.note_pass("ui overlay clear");
-            let stamp = ctx.gpu_stamp();
+            let stamp = ctx.gpu_stamp("ui overlay clear");
             let target = ctx.resources.rt.ui_overlay.clone();
             let pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui overlay clear"),
@@ -91,7 +90,7 @@ pub fn run(ctx: &mut FrameContext) {
                 multiview_mask: None,
             });
             drop(pass);
-            ctx.resources.ui_overlay_content = false;
+            ctx.side_effects.ui_overlay_content = Some(false);
         }
         UiOverlayAction::Draw => {
             let frame = ctx.snapshot.ui.as_ref().expect("Draw только с кадром UI");
@@ -111,7 +110,7 @@ pub fn run(ctx: &mut FrameContext) {
                 &vb,
                 &ib,
             ) {
-                ctx.resources.ui_overlay_content = true;
+                ctx.side_effects.ui_overlay_content = Some(true);
             }
         }
     }
@@ -147,7 +146,7 @@ fn run_into(
         );
         return false;
     }
-    ctx.note_pass(label);
+    let stamp = ctx.gpu_stamp(label);
 
     // Дельты атласа: глифы/спрайты, растеризованные рантаймом с прошлого
     // применения. write_texture — очередная запись, к render-pass'у не
@@ -203,7 +202,6 @@ fn run_into(
     };
     ctx.queue.write_buffer(index_buffer, 0, idx_bytes);
 
-    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

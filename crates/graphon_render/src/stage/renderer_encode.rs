@@ -1,6 +1,147 @@
 //! Renderer: cull-данные графов, энкод стадий, геттеры таргетов (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
 
+/// Срез рендерера для одного диапазона стадий (этап 4). Все поля `Sync`:
+/// параллельный энкод делит его между scoped-воркерами. Мутации ресурсов
+/// кадра запрещены — пассы копят их в [`RangeSideEffects`].
+pub(crate) struct RangeEncoder<'a> {
+    stages: &'a [Stage],
+    resources: &'a FrameResources,
+    frame_index: u64,
+    shadow_point_faces: usize,
+    shadow_cascade_count: usize,
+    /// Query-set и атомарный курсор пар кадра (None — тайминги выключены).
+    gpu_timer: Option<crate::gpu_timer::GpuTimerFrame<'a>>,
+}
+
+impl RangeEncoder<'_> {
+    /// Кодирование одного непрерывного диапазона стадий в энкодер.
+    ///
+    /// `plan.skips` уже содержит CPU-гейты (debug-режимы, GRAPHON_SG_SKIP),
+    /// посчитанные один раз в [`EncodePlan`]. Возвращает отчёт диапазона
+    /// (стадии индексируются абсолютно — слияние по индексу стадии) и
+    /// накопленные сайд-эффекты.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_stage_range(
+        &self,
+        plan: &EncodePlan,
+        range: std::ops::Range<usize>,
+        encoder: &mut CommandEncoder,
+        queue: &wgpu::Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        internal_size: (u32, u32),
+        render_scale: f32,
+        scene_changed: bool,
+    ) -> (crate::render_graph::FrameReport, RangeSideEffects) {
+        let mut ctx = FrameContext {
+            encoder,
+            resources: self.resources,
+            side_effects: RangeSideEffects::default(),
+            snapshot,
+            queue,
+            target,
+            target_size: internal_size,
+            render_scale,
+            frame_index: self.frame_index,
+            shadow_point_faces: self.shadow_point_faces,
+            shadow_cascade_count: self.shadow_cascade_count,
+            scene_changed,
+            report: crate::render_graph::FrameReport::new(
+                self.frame_index,
+                render_scale,
+                self.stages.len(),
+            ),
+            gpu_timer: self.gpu_timer,
+        };
+
+        for stage_idx in range {
+            let stage = &self.stages[stage_idx];
+            ctx.report.begin_stage(stage_idx);
+            if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
+                ctx.report.note_skip(reason);
+                continue;
+            }
+            let started = Instant::now();
+            (stage.run)(&mut ctx);
+            let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
+            ctx.report.end_stage(stage_ms);
+            if self.frame_index < LOG_FIRST_FRAMES {
+                log::info!(
+                    "frame {}: stage {} — {:.3} ms",
+                    self.frame_index,
+                    stage.name,
+                    stage_ms
+                );
+            }
+        }
+
+        // Отчёт и сайд-эффекты — владельцу диапазона: отчёты сливаются по
+        // индексу стадии, эффекты применяются после join в каноническом
+        // порядке диапазонов.
+        let report = std::mem::take(&mut ctx.report);
+        let side_effects = std::mem::take(&mut ctx.side_effects);
+        (report, side_effects)
+    }
+
+    /// Один диапазон стадий → готовый [`CommandBuffer`], отчёт и эффекты.
+    /// Без хвоста GPU-таймера: resolve читает финальный курсор пар, поэтому
+    /// кодируется в последнем буфере кадра (последовательный путь) либо
+    /// отдельным tail-буфером (параллельный).
+    #[allow(clippy::too_many_arguments)]
+    fn encode_range_into_buffer(
+        &self,
+        plan: &EncodePlan,
+        range: std::ops::Range<usize>,
+        device: &Device,
+        queue: &wgpu::Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        internal_size: (u32, u32),
+        render_scale: f32,
+        scene_changed: bool,
+        label: &str,
+    ) -> (
+        CommandBuffer,
+        crate::render_graph::FrameReport,
+        RangeSideEffects,
+    ) {
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let (report, effects) = self.encode_stage_range(
+            plan,
+            range,
+            &mut encoder,
+            queue,
+            snapshot,
+            target,
+            internal_size,
+            render_scale,
+            scene_changed,
+        );
+        (encoder.finish(), report, effects)
+    }
+}
+
+/// Ключи пассов кадра по номеру пары: суммы диапазонных отчётов в
+/// каноническом порядке. Хранятся вместе с resolve — следующий кадр
+/// подберёт мс по логическому пассу.
+fn frame_pass_keys(
+    encoded: &[(
+        CommandBuffer,
+        crate::render_graph::FrameReport,
+        RangeSideEffects,
+    )],
+    ranges: &[std::ops::Range<usize>],
+) -> Vec<crate::render_graph::PassKey> {
+    let mut pairs = Vec::new();
+    for ((_, report, _), range) in encoded.iter().zip(ranges.iter()) {
+        debug_assert!(!range.is_empty());
+        pairs.extend(report.pair_keys());
+    }
+    crate::render_graph::keys_by_pair(pairs)
+}
+
 impl Renderer {
     /// Cull-буфер кадра: заголовок + indirect-аргументы, шейдер-графы
     /// (варианты SG2, бакеты SG8, страницы параметров) и слоты фильтра
@@ -768,171 +909,200 @@ impl Renderer {
             .set_frame_shadow_slots(section_base, total_slots as u64);
     }
 
-    /// Кодирование стадий кадра (self.stages) в командный буфер.
-    pub(crate) fn encode_stages(
-        &mut self,
-        snapshot: &RenderSnapshot,
-        target: &TextureView,
-        internal_size: (u32, u32),
-        render_scale: f32,
-        encoder: &mut CommandEncoder,
-        queue: &wgpu::Queue,
-        scene_changed: bool,
-    ) {
-        // Число граней считает та же чистая функция, что и CPU-запись кадра.
-        self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
-        // GPU-таймер (этап 3): активен только при поддержке устройства
-        // (поле Some) и включённой галке «Профайлера». Слоты кадра
-        // раздаются пассам через ctx.gpu_stamp() в порядке создания.
-        let gpu_active = self.gpu_timer.is_some() && crate::gpu_timer::gpu_timing_enabled();
-        let mut ctx = FrameContext {
-            encoder,
-            resources: &mut self.resources,
-            snapshot,
-            queue,
-            target,
-            target_size: internal_size,
-            render_scale,
+    /// Неизменяемый срез рендерера для кодирования диапазона стадий (этап 4):
+    /// всё, что нужно пассам, кроме частей, не являющихся `Sync` (в `GpuTimer`
+    /// живёт `mpsc::Receiver`). Диапазоны делят срез по ссылке.
+    pub(crate) fn range_encoder(&self, gpu_active: bool) -> RangeEncoder<'_> {
+        RangeEncoder {
+            stages: &self.stages,
+            resources: &self.resources,
             frame_index: self.frame_index,
             shadow_point_faces: self.shadow_point_faces,
             shadow_cascade_count: self.shadow_cascade_count,
-            scene_changed,
-            report: crate::render_graph::FrameReport::new(
-                self.frame_index,
-                render_scale,
-                self.stages.len(),
-            ),
             gpu_timer: if gpu_active {
                 self.gpu_timer.as_ref().map(|t| t.frame_view())
             } else {
                 None
             },
-        };
+        }
+    }
 
-        for (stage_idx, stage) in self.stages.iter().enumerate() {
-            ctx.report.begin_stage(stage_idx);
-            // Debug-гейтинг (этапы 34b/34c/34f): light_complexity показывает
-            // сырой счёт источников из deferred_light, override-режимы
-            // (материал 27–30 и позиции 22/34–38) — атрибут, записанный
-            // gbuffer-пассом прямо в LightBuffer (позиции — из
-            // интерполированного вариинга: глубинная реконструкция
-            // давала швы). Стадиям, пишущим в LightBuffer и его наследников
-            // (вплоть до TAA), делать нечего; композит читает light_buffer
-            // напрямую (bgl_composite b20).
-            if matches!(
-                snapshot.debug_view,
-                DebugView::LightComplexity
-                    | DebugView::WorldPos
-                    | DebugView::NormalWorld
-                    | DebugView::NormalTangent
-                    | DebugView::Texcoord0
-                    | DebugView::Emission
-                    | DebugView::PosCameraWorld
-                    | DebugView::PosObject
-                    | DebugView::PosView
-                    | DebugView::PosAbsWorld
-                    | DebugView::TangentBasis
-                    | DebugView::Tessellated
-                    | DebugView::TessStage2
-                    | DebugView::Wireframe
-                    | DebugView::OverdrawOpaque
-                    | DebugView::OverdrawTransparent
-            ) && matches!(
-                stage.name,
-                "indirect_apply"
-                    | "sky"
-                    | "ssr"
-                    | "gi_trace"
-                    | "gi_apply"
-                    | "custom_indirect"
-                    | "particles"
-                    | "volumetric_fog"
-                    | "forward_lit"
-                    | "forward_transparent"
-                    | "editor_grid"
-                    | "editor_outline"
-                    | "taa"
-                    | "path_trace"
-                    | "shader_post"
-                    | "dof"
-                    | "bloom_down"
-                    | "bloom_up"
-                    | "exposure"
-                    | "lens_flares"
-            ) {
-                ctx.report.note_skip("debug-режим: стадия не участвует");
-                continue;
-            }
-            // Wireframe (34d): LightBuffer уже нарисован линиями — и
-            // подготовительные стадии (глубина готова после gbuffer), и
-            // свет ему не нужны. Overdraw (34e): LightBuffer — счётчик
-            // слоёв, геометрию рисует сам пасс (даже gbuffer не нужен).
-            if matches!(
-                snapshot.debug_view,
-                DebugView::Wireframe | DebugView::OverdrawOpaque | DebugView::OverdrawTransparent
-            ) && matches!(
-                stage.name,
-                "decals" | "ssao" | "sao" | "shadow_taa" | "deferred_light"
-            ) {
-                ctx.report.note_skip("debug-режим: стадия не участвует");
-                continue;
-            }
-            if matches!(
-                snapshot.debug_view,
-                DebugView::OverdrawOpaque | DebugView::OverdrawTransparent
-            ) && stage.name == "gbuffer"
-            {
-                ctx.report.note_skip("debug-режим: стадия не участвует");
-                continue;
-            }
-            // Диагностика (41c): GRAPHON_SG_SKIP=dof,bloom_down,... — пропуск стадий.
-            if let Ok(skip) = std::env::var("GRAPHON_SG_SKIP") {
-                if skip.split(',').any(|n| n.trim() == stage.name) {
-                    ctx.report.note_skip("41c: стадия отключена вручную");
-                    continue;
+    /// Кодирование кадра по плану: N диапазонов стадий, один submit у
+    /// вызывающего — буферы в каноническом порядке. Сайд-эффекты диапазонов
+    /// применяются здесь в каноническом порядке; отчёты сливаются по
+    /// индексу стадии; хвост GPU-таймера (resolve/copy) уходит в последний
+    /// буфер кадра (`begin_map` — после submit, у владельца).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_frame_ranges(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        internal_size: (u32, u32),
+        render_scale: f32,
+        scene_changed: bool,
+        plan: &EncodePlan,
+    ) -> Vec<CommandBuffer> {
+        // Число граней считает та же чистая функция, что и CPU-запись кадра;
+        // пассы читают его из FrameContext (одинаково во всех диапазонах).
+        self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
+        let gpu_active = self.gpu_timer.is_some() && crate::gpu_timer::gpu_timing_enabled();
+        let last = plan.len().saturating_sub(1);
+
+        let mut encoded: Vec<(
+            CommandBuffer,
+            crate::render_graph::FrameReport,
+            RangeSideEffects,
+        )> = Vec::with_capacity(plan.len());
+        // Таймерный хвост отдельным буфером — только у параллельного энкода:
+        // курсор пар финален лишь после join всех диапазонов.
+        let mut timer_tail: Option<CommandBuffer> = None;
+
+        if plan.parallel {
+            let ranges = &plan.ranges;
+            let results: Vec<_> = {
+                let renderer = self.range_encoder(gpu_active);
+                let view = &renderer;
+                std::thread::scope(|scope| {
+                    // Первый диапазон кодирует сам рендер-поток — он не простаивает.
+                    let mut handles = Vec::with_capacity(ranges.len().saturating_sub(1));
+                    for (i, range) in ranges.iter().enumerate().skip(1) {
+                        let range = range.clone();
+                        handles.push(scope.spawn(move || {
+                            let label = format!("graphon frame range {i}");
+                            view.encode_range_into_buffer(
+                                plan,
+                                range,
+                                device,
+                                queue,
+                                snapshot,
+                                target,
+                                internal_size,
+                                render_scale,
+                                scene_changed,
+                                &label,
+                            )
+                        }));
+                    }
+                    let mut out = Vec::with_capacity(ranges.len());
+                    if let Some(first) = ranges.first() {
+                        out.push(renderer.encode_range_into_buffer(
+                            plan,
+                            first.clone(),
+                            device,
+                            queue,
+                            snapshot,
+                            target,
+                            internal_size,
+                            render_scale,
+                            scene_changed,
+                            "graphon frame range 0",
+                        ));
+                    }
+                    // Panic воркера всплывает здесь: частичного submit не будет
+                    // (submit делает вызывающий после возврата всех буферов).
+                    for handle in handles {
+                        out.push(
+                            handle
+                                .join()
+                                .expect("энкод диапазона стадий паникнул — кадр не отправлен"),
+                        );
+                    }
+                    out
+                })
+            };
+            encoded = results;
+            if gpu_active && self.gpu_timer.as_ref().is_some_and(|t| t.used_slots() > 0) {
+                let keys = frame_pass_keys(&encoded, &plan.ranges);
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("graphon frame timer tail"),
+                });
+                if let Some(timer) = self.gpu_timer.as_mut() {
+                    timer.finish_frame(&mut encoder, keys);
                 }
+                timer_tail = Some(encoder.finish());
             }
-            let started = Instant::now();
-            (stage.run)(&mut ctx);
-            let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
-            ctx.report.end_stage(stage_ms);
-            if self.frame_index < LOG_FIRST_FRAMES {
-                log::info!(
-                    "frame {}: stage {} — {:.3} ms",
-                    self.frame_index,
-                    stage.name,
-                    stage_ms
+        } else {
+            let mut pair_keys: crate::render_graph::PassPairKeys = Vec::new();
+            for (i, range) in plan.ranges.iter().enumerate() {
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some(&format!("graphon frame range {i}")),
+                });
+                let (report, effects) = self.range_encoder(gpu_active).encode_stage_range(
+                    plan,
+                    range.clone(),
+                    &mut encoder,
+                    queue,
+                    snapshot,
+                    target,
+                    internal_size,
+                    render_scale,
+                    scene_changed,
                 );
+                if gpu_active {
+                    pair_keys.extend(report.pair_keys());
+                }
+                // Хвост таймера — в последнем буфере кадра: последовательный
+                // путь гарантирует, что курсор пар уже финален, а ключи всех
+                // диапазонов собраны.
+                if gpu_active && i == last {
+                    if let Some(timer) = self.gpu_timer.as_mut() {
+                        let keys =
+                            crate::render_graph::keys_by_pair(std::mem::take(&mut pair_keys));
+                        timer.finish_frame(&mut encoder, keys);
+                    }
+                }
+                encoded.push((encoder.finish(), report, effects));
             }
         }
 
-        // Отчёт кадра — владельцу Renderer'а (рендер-поток): тот дозапишет
-        // тайминги хвоста и сам опубликует в ячейку UI-потока уже готовым.
-        // Ранее публиковали отсюда, до set_frame_timing, — UI-поток успевал
-        // склонировать отчёт с нулевыми encode/submit (призраки профайлера).
-        // Реентерабельный мини-Renderer превью просто перезаписывает свой.
-        let mut report =
-            std::mem::replace(&mut ctx.report, crate::render_graph::FrameReport::empty());
+        // Канонический порядок: слияние отчётов по индексу стадии и
+        // применение накопленных эффектов (tess pending, env_spec_hash,
+        // ui_overlay_content) — ровно один раз за кадр.
+        let mut report = crate::render_graph::FrameReport::new(
+            self.frame_index,
+            render_scale,
+            self.stages.len(),
+        );
+        for (range, (_, range_report, _)) in plan.ranges.iter().zip(encoded.iter()) {
+            report.merge_range(range_report, range.clone());
+        }
+        // Эффекты диапазонов — в каноническом порядке (list concat + последний
+        // одиночный писатель), применяются после join всех диапазонов.
+        let effects = FrameSideEffects::merge(encoded.iter().map(|(_, _, e)| e));
+        for id in effects.tess_done {
+            if let Some(st) = self.resources.tess_state_mut(id) {
+                st.pending = false;
+            }
+        }
+        if let Some(hash) = effects.env_spec_hash {
+            self.resources.env_spec_hash = hash;
+        }
+        if let Some(content) = effects.ui_overlay_content {
+            self.resources.ui_overlay_content = content;
+        }
 
-        // GPU-тайминги прошлого кадра → стадии отчёта (спаривание по
-        // порядку записи); resolve текущего кадра в encoder (маппинг — на
-        // следующем кадре).
-        let last_pass_ms: &[f32] = self
+        // GPU-тайминги → пассы отчёта. Readback относится к ПРОШЛОМУ кадру, а
+        // пары текущего кадра выданы атомарным курсором (порядок мог
+        // измениться, гейты — сработать иначе), поэтому сопоставление идёт по
+        // логическому пассу (стадия + метка + вхождение), а не по номеру пары.
+        // Resolve текущего кадра уже в последнем буфере кадра.
+        let (last_pass_ms, last_keys): (&[f32], &[crate::render_graph::PassKey]) = self
             .gpu_timer
             .as_ref()
-            .map(|t| t.last_pass_ms.as_slice())
-            .unwrap_or(&[]);
+            .map(|t| (t.last_pass_ms.as_slice(), t.last_pass_keys.as_slice()))
+            .unwrap_or((&[], &[]));
         if gpu_active && !last_pass_ms.is_empty() {
-            report.assign_gpu_ms(last_pass_ms);
+            report.assign_gpu_ms_by_key(last_pass_ms, last_keys);
         }
-        if gpu_active {
-            if let Some(timer) = self.gpu_timer.as_mut() {
-                timer.finish_frame(encoder);
-            }
-        }
-        // Дальше ctx не используется — заимствования self (resources и
-        // gpu_timer) мертвы, таймерный хвост кадра идёт напрямую.
         self.pending_report = Some(report);
+
+        let mut out: Vec<CommandBuffer> = encoded.into_iter().map(|(cb, _, _)| cb).collect();
+        if let Some(tail) = timer_tail {
+            out.push(tail);
+        }
+        out
     }
 
     /// Текущий номер кадра (для логов снаружи).

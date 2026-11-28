@@ -117,7 +117,7 @@ pub fn run(ctx: &mut FrameContext) {
     let mesh_count = ctx.snapshot.meshes.len();
     // Число каскадов кадра (настройка 1..4; ставится рядом с compute_csm).
     for cascade in 0..ctx.shadow_cascade_count {
-        ctx.note_pass(format!("shadow cascade {cascade}"));
+        let stamp = ctx.gpu_stamp(format!("shadow cascade {cascade}"));
         let (vp_group, _) = ctx.resources.shadow_vp(cascade);
         // Clear игнорирует scissor и чистит ВЕСЬ атлас: чистит только первый
         // каскад, остальные догружаются поверх (Load).
@@ -126,7 +126,6 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             wgpu::LoadOp::Load
         };
-        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow cascade"),
             color_attachments: &[],

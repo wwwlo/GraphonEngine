@@ -11,8 +11,7 @@ pub fn run_edge(ctx: &mut FrameContext) {
         ctx.note_skip("DLAA выключен (strength = 0)");
         return;
     }
-    ctx.note_pass("dlaa edge");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("dlaa edge");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -30,8 +29,7 @@ pub fn run_fuse(ctx: &mut FrameContext) {
         ctx.note_skip("DLAA выключен (strength = 0)");
         return;
     }
-    ctx.note_pass("dlaa fuse");
-    let stamp = ctx.gpu_stamp();
+    let stamp = ctx.gpu_stamp("dlaa fuse");
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
