@@ -1330,6 +1330,51 @@ pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usi
     level
 }
 
+/// Все покадровые решения для записи инстанса вычислены заранее на потоке-
+/// владельце Renderer. Сама упаковка не читает и не меняет историю кадра.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct InstanceRecordInput {
+    pub lod: u8,
+    pub forced: bool,
+    pub moved: bool,
+    pub bounds_inflate: f32,
+    pub tess_stage2: bool,
+}
+
+/// Упаковка записей в исходном порядке прямо в переиспользуемые буферы.
+/// При неизменной длине resize не заполняет их повторно: writers перезаписывают
+/// каждое слово, поэтому ежекадровый memset перед упаковкой не нужен.
+pub(crate) fn write_instance_records(
+    instances: &[InstanceSnapshot],
+    library: &MeshLibrary,
+    inputs: &[InstanceRecordInput],
+    out: &mut Vec<f32>,
+    bounds_out: &mut Vec<[f32; 4]>,
+) {
+    assert_eq!(instances.len(), inputs.len());
+    let record_floats =
+        crate::resources::INSTANCE_RECORD_SIZE as usize / std::mem::size_of::<f32>();
+    out.resize(instances.len() * record_floats, 0.0);
+    bounds_out.resize(instances.len(), [0.0; 4]);
+    for (((instance, input), record), bounds) in instances
+        .iter()
+        .zip(inputs)
+        .zip(out.chunks_exact_mut(record_floats))
+        .zip(bounds_out)
+    {
+        *bounds = write_instance_record(
+            instance,
+            library,
+            input.lod,
+            input.forced,
+            input.moved,
+            input.bounds_inflate,
+            input.tess_stage2,
+            record,
+        );
+    }
+}
+
 /// Запись инстанса в storage-буфер (336 байт, зеркалит Object в cull/mesh
 /// шейдерах): model, normal_mat, prev_model, albedo, params, params2,
 /// bounds, info, params3, params4, params5 (флаг moved окклюзии), params6
@@ -1346,9 +1391,20 @@ pub(crate) fn write_instance_record(
     bounds_inflate: f32,
     // Стадия 2 цепной тесселяции активна в этом кадре (debug-вью 45).
     tess_stage2: bool,
-    u: &mut Vec<f32>,
+    u: &mut [f32],
 ) -> [f32; 4] {
-    let record_start = u.len();
+    assert_eq!(
+        u.len() * std::mem::size_of::<f32>(),
+        crate::resources::INSTANCE_RECORD_SIZE as usize
+    );
+    let mut cursor = 0usize;
+    macro_rules! push {
+        ($values:expr) => {{
+            let values: &[f32] = $values;
+            u[cursor..cursor + values.len()].copy_from_slice(values);
+            cursor += values.len();
+        }};
+    }
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
         normal = Mat4::IDENTITY;
@@ -1368,16 +1424,16 @@ pub(crate) fn write_instance_record(
     // постоянный офсет), иначе выдавленные вершины моргали бы на границе
     // фрустума/Hi-Z.
     let radius = asset.bounds_radius * scale * 1.05 + bounds_inflate;
-    u.extend_from_slice(&m.to_cols_array());
-    u.extend_from_slice(&normal.to_cols_array());
-    u.extend_from_slice(&instance.prev_model.to_cols_array());
-    u.extend_from_slice(&[
+    push!(&m.to_cols_array());
+    push!(&normal.to_cols_array());
+    push!(&instance.prev_model.to_cols_array());
+    push!(&[
         instance.material.albedo.x,
         instance.material.albedo.y,
         instance.material.albedo.z,
         1.0,
     ]);
-    u.extend_from_slice(&[
+    push!(&[
         instance.material.roughness,
         instance.material.metalness,
         instance.material.emissive_intensity,
@@ -1389,7 +1445,7 @@ pub(crate) fn write_instance_record(
     // cs_shadow_cull пропускает прочих. x — маска SSS: «Пропускание» ×
     // «Сила просвета»; на GPU её читает только backlight в light.wgsl
     // (webray берёт transmission из снапсота, стекло не задето).
-    u.extend_from_slice(&[
+    push!(&[
         instance.material.transmission * instance.material.sss_gain,
         instance.material.ior,
         if instance.material.shader != 0 || instance.sectioned {
@@ -1400,8 +1456,8 @@ pub(crate) fn write_instance_record(
         if instance.cast_shadows { 1.0 } else { 0.0 },
     ]);
     let bounds = [center.x, center.y, center.z, radius];
-    u.extend_from_slice(&bounds);
-    u.extend_from_slice(&[
+    push!(&bounds);
+    push!(&[
         instance.mesh.0 as f32,
         // База палитры скиннинга (этап 13c): скин-шейдер берёт отсюда;
         // 0 у нескиновых безвреден — они идут статичным пайплайном.
@@ -1412,7 +1468,7 @@ pub(crate) fn write_instance_record(
     // Слои карт (44b): normal/MR — data-массив (линейный), emissive —
     // material-массив (sRGB). Ноль = карты нет. w — порог среза альфы
     // (листва): 0 = выключен, discard в GBuffer/тенях.
-    u.extend_from_slice(&[
+    push!(&[
         instance.material.texture_normal as f32,
         instance.material.texture_mr as f32,
         instance.material.texture_emissive as f32,
@@ -1424,7 +1480,7 @@ pub(crate) fn write_instance_record(
     // принудительного уровня (debug-вью); w — хэш стабильного id объекта
     // (битовый паттерн f32): pathtracer валидирует историю накопителя по
     // нему (silhouette-ghost — глубина/нормаль у контуров проходят, id нет).
-    u.extend_from_slice(&[
+    push!(&[
         instance.section as f32,
         lod as f32,
         if forced { 1.0 } else { 0.0 },
@@ -1443,7 +1499,7 @@ pub(crate) fn write_instance_record(
     } else {
         0.0
     };
-    u.extend_from_slice(&[
+    push!(&[
         if moved { 1.0 } else { 0.0 },
         tess_flag,
         if tess_stage2 { 1.0 } else { 0.0 },
@@ -1461,7 +1517,7 @@ pub(crate) fn write_instance_record(
     // fade-инстанс исключается из prepass — fs_prepass discard, gbuffer
     // сэмплирует копию prepass-глубины fade_depth). Источник значений — узел
     // материала объекта (дефолт 0/0/0 = прежнее поведение).
-    u.extend_from_slice(&[
+    push!(&[
         if instance.material.forward { 1.0 } else { 0.0 },
         if instance.material.alpha_hashed {
             1.0
@@ -1473,10 +1529,7 @@ pub(crate) fn write_instance_record(
         // пишут его в mask биты 25..29 (0 Blend / 1 Off / 2+n Simple).
         f32::from_bits(instance.refl_probe as u32),
     ]);
-    debug_assert_eq!(
-        (u.len() - record_start) * 4,
-        crate::resources::INSTANCE_RECORD_SIZE as usize
-    );
+    debug_assert_eq!(cursor, u.len());
     bounds
 }
 

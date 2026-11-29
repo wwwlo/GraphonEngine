@@ -1,5 +1,10 @@
 //! A/B upload-ring: живой render_batched путь, одинаковый кадр с belt on/off.
+//! `GRAPHON_UPLOAD_SMOKE_SCENE=assets/scenes/test_terrain.ges` включает проверку
+//! крупных uploads и сравнение числа chunks между drained-чекпоинтами.
 
+use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
+use graphon_app::editor_settings::SceneCameraPrefs;
+use graphon_app::scene::SceneData;
 use graphon_app::world::World;
 use graphon_render::Renderer;
 
@@ -34,7 +39,7 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
-fn timing_stats(samples: &mut Vec<f32>) -> (f32, f32, f32) {
+fn timing_stats(samples: &mut [f32]) -> (f32, f32, f32) {
     if samples.is_empty() {
         return (0.0, 0.0, 0.0);
     }
@@ -60,7 +65,7 @@ fn chunk_total(debug: &str) -> usize {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let belt = std::env::var("GRAPHON_UPLOAD_BELT").as_deref() == Ok("1");
+    let scene_path = std::env::var("GRAPHON_UPLOAD_SMOKE_SCENE").ok();
     let frames: u32 = std::env::var("GRAPHON_UPLOAD_SMOKE_FRAMES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -82,6 +87,7 @@ fn main() {
 
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
+    let belt = renderer.upload_belt_debug().is_some();
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("upload belt target"),
         size: wgpu::Extent3d {
@@ -104,13 +110,33 @@ fn main() {
         mapped_at_creation: false,
     });
 
-    let mut world = World::new();
+    let mut world = if let Some(path) = scene_path.as_deref() {
+        let registry = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+        let text = std::fs::read_to_string(path).expect("scene read");
+        let scene = SceneData::from_ges_str(&text, &registry).expect("scene parse");
+        let mut world = World::from_scene_in(&scene, &registry);
+        world.apply_editor_camera_prefs(&SceneCameraPrefs {
+            free_cam: true,
+            pos: [98.57809, 1.8020581, -61.08343],
+            yaw: -1.4080228,
+            pitch: 0.13101357,
+            orbit_radius: 281.6,
+            orbit_height: 153.6,
+            orbit_target: [0.0; 3],
+            orbit_yaw: 0.0,
+        });
+        world
+    } else {
+        World::new()
+    };
     world.set_demo_time(1.15);
     world.update(1.0 / 60.0);
     let mut prep_samples = Vec::new();
     let mut encode_samples = Vec::new();
     let mut belt_writes = 0u64;
+    let mut belt_bytes = 0u64;
     let mut direct_writes = 0u64;
+    let mut direct_large_writes = 0u64;
     for i in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         let started = std::time::Instant::now();
@@ -129,12 +155,48 @@ fn main() {
         }
         if let Some(report) = renderer.take_frame_report() {
             belt_writes += u64::from(report.upload_belt_writes);
+            belt_bytes += report.upload_belt_bytes;
             direct_writes += u64::from(report.upload_direct_writes);
+            direct_large_writes += u64::from(report.upload_direct_large_writes);
             if i >= 8 {
                 prep_samples.push(report.prep_ms);
             }
         }
         let _ = device.poll(wgpu::PollType::Poll);
+    }
+
+    // Во время map-callback chunks не числятся ни в active/closed/free. Поэтому
+    // сравниваем полный набор только после drain, до и после steady-кадров.
+    let mut chunks_stable = false;
+    let before = belt.then(|| {
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        chunk_total(&renderer.upload_belt_debug().expect("belt"))
+    });
+    for _ in 0..8 {
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let commands = renderer.render_batched(
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
+        queue.submit(commands);
+        let _ = device.poll(wgpu::PollType::Poll);
+    }
+    if let Some(before) = before {
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let after = chunk_total(&renderer.upload_belt_debug().expect("belt"));
+        chunks_stable = before == after;
+        assert!(
+            chunks_stable,
+            "steady-кадры продолжили выделять chunks: {before} → {after}"
+        );
     }
 
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -171,11 +233,17 @@ fn main() {
     let bytes = readback.slice(..).get_mapped_range().expect("map").to_vec();
     readback.unmap();
 
-    let mode = if belt { "on" } else { "off" };
+    let mode = if !belt {
+        "off"
+    } else if std::env::var("GRAPHON_UPLOAD_BELT").as_deref() == Ok("large") {
+        "on_large"
+    } else {
+        "on_all"
+    };
     let path = std::path::PathBuf::from(format!("artifacts/upload_belt_{mode}.png"));
     write_png(&path, &bytes);
     if belt {
-        assert!(belt_writes > 0, "GRAPHON_UPLOAD_BELT=1 превратился в no-op");
+        assert!(belt_writes > 0, "belt включён, но записей через него нет");
     } else {
         assert_eq!(belt_writes, 0, "belt выключен, записей через него нет");
     }
@@ -183,15 +251,30 @@ fn main() {
         .upload_belt_debug()
         .unwrap_or_else(|| "StagingBelt(off)".into());
     if belt {
+        if scene_path.is_some() {
+            assert!(
+                belt_bytes >= 1024 * 1024,
+                "крупная сцена не создала belt-uploads: {belt_bytes}"
+            );
+            assert_eq!(
+                direct_large_writes, 0,
+                "крупные записи всё ещё идут через direct"
+            );
+        }
         assert!(
-            chunk_total(&chunks) <= 4,
-            "chunks не возвращаются в кольцо: {chunks}"
+            chunks_stable,
+            "набор chunks изменился между drained-чекпоинтами"
+        );
+    } else if scene_path.is_some() {
+        assert!(
+            direct_large_writes > 0,
+            "крупная сцена не проверяет direct-путь"
         );
     }
     let (prep_mean, prep_p50, prep_p95) = timing_stats(&mut prep_samples);
     let (encode_mean, encode_p50, encode_p95) = timing_stats(&mut encode_samples);
     println!(
-        "RESULT belt={mode} frames={frames} hash128={} belt_writes={belt_writes} direct_writes={direct_writes} prep_mean={prep_mean:.4} prep_p50={prep_p50:.4} prep_p95={prep_p95:.4} encode_mean={encode_mean:.4} encode_p50={encode_p50:.4} encode_p95={encode_p95:.4} chunks={chunks} path={}",
+        "RESULT belt={mode} frames={frames} hash128={} belt_writes={belt_writes} belt_bytes={belt_bytes} direct_writes={direct_writes} direct_large_writes={direct_large_writes} chunks_stable={chunks_stable} prep_mean={prep_mean:.4} prep_p50={prep_p50:.4} prep_p95={prep_p95:.4} encode_mean={encode_mean:.4} encode_p50={encode_p50:.4} encode_p95={encode_p95:.4} chunks={chunks} path={}",
         hash128_hex(&bytes),
         path.display()
     );

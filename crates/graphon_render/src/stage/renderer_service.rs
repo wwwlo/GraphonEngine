@@ -5,10 +5,14 @@ use super::*;
 /// рендера и не влияет на кадр.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PrepBreakdown {
+    pub frame_uniforms_ms: f32,
+    pub scene_assets_ms: f32,
+    pub cull_data_ms: f32,
     pub gi_key_ms: f32,
     pub gi_build_ms: f32,
     pub gi_upload_ms: f32,
     pub instance_records_ms: f32,
+    pub instance_pack_ms: f32,
     pub custom_params_ms: f32,
     pub gi_proxy_count: u32,
     pub gi_proxy_bytes: u64,
@@ -18,6 +22,18 @@ pub struct PrepBreakdown {
     pub graph_instances: u32,
     pub shadow_graph_instances: u32,
     pub graph_bucket_ms: f32,
+}
+
+/// Внешние интервалы encode последнего кадра для performance-smoke. В отличие
+/// от суммы `StageReport::cpu_ms`, `stages_wall_ms` включает overhead диапазонов.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EncodeBreakdown {
+    pub setup_ms: f32,
+    pub csm_ms: f32,
+    pub prepare_uniforms_ms: f32,
+    pub upload_finish_ms: f32,
+    pub stages_wall_ms: f32,
+    pub tail_ms: f32,
 }
 
 #[derive(Default)]
@@ -136,6 +152,7 @@ pub struct Renderer {
     /// Переиспользуемые CPU-буферы записей кадра: без Vec на каждый инстанс
     /// и без повторного выделения всего массива в установившемся кадре.
     pub(crate) scratch_instance_data: Vec<f32>,
+    pub(crate) scratch_record_inputs: Vec<super::frame_data::InstanceRecordInput>,
     pub(crate) scratch_surface_params: Vec<u32>,
     pub(crate) scratch_material_params: Vec<u32>,
     /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
@@ -181,6 +198,7 @@ pub struct Renderer {
     /// вписывает take_frame_report.
     pub(crate) last_prep_ms: f32,
     pub(crate) last_prep_breakdown: PrepBreakdown,
+    pub(crate) last_encode_breakdown: EncodeBreakdown,
     /// Содержимое GI-прокси уже записано в буфер текущей вместимости.
     /// Ключ хэширует фактические входы, включая Play-трансформы.
     pub(crate) gi_proxy_cache: GiProxyCache,
@@ -188,9 +206,12 @@ pub struct Renderer {
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
     pub(crate) gpu_timer: Option<crate::gpu_timer::GpuTimer>,
-    /// Opt-in кольцо мелких staging-uploads (`GRAPHON_UPLOAD_BELT=1`).
+    /// Кольцо крупных staging-uploads для render_batched. Включено по умолчанию;
+    /// `GRAPHON_UPLOAD_BELT=0` сохраняет direct-write для A/B и отката.
     /// Используется только в render_batched; legacy render пишет через Queue.
     pub(crate) upload_belt: Option<wgpu::util::StagingBelt>,
+    /// `GRAPHON_UPLOAD_BELT=large` ограничивает belt крупными записями для A/B.
+    pub(crate) upload_belt_all_writes: bool,
 }
 
 /// Свет шар-превью материалов: подобран на глаз под эталонную сцену
@@ -330,6 +351,7 @@ impl Renderer {
             prev_skin_blocks: std::collections::HashMap::new(),
             last_instance_ids: Vec::new(),
             scratch_instance_data: Vec::new(),
+            scratch_record_inputs: Vec::new(),
             scratch_surface_params: Vec::new(),
             scratch_material_params: Vec::new(),
             occl_flags_inflight: None,
@@ -367,13 +389,15 @@ impl Renderer {
             pending_report: None,
             last_prep_ms: 0.0,
             last_prep_breakdown: PrepBreakdown::default(),
+            last_encode_breakdown: EncodeBreakdown::default(),
             gi_proxy_cache: GiProxyCache::default(),
             gpu_timer: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
                 .then(|| crate::gpu_timer::GpuTimer::new(device)),
-            upload_belt: (std::env::var("GRAPHON_UPLOAD_BELT").as_deref() == Ok("1"))
+            upload_belt: (std::env::var("GRAPHON_UPLOAD_BELT").as_deref() != Ok("0"))
                 .then(|| wgpu::util::StagingBelt::new(device.clone(), UPLOAD_BELT_CHUNK_BYTES)),
+            upload_belt_all_writes: std::env::var("GRAPHON_UPLOAD_BELT").as_deref() != Ok("large"),
         }
     }
 
@@ -389,6 +413,11 @@ impl Renderer {
     /// Пофазовая подготовка последнего кадра для performance-smoke.
     pub fn prep_breakdown(&self) -> PrepBreakdown {
         self.last_prep_breakdown
+    }
+
+    /// Внешние интервалы encode последнего кадра для performance-smoke.
+    pub fn encode_breakdown(&self) -> EncodeBreakdown {
+        self.last_encode_breakdown
     }
 
     /// Откат состояния кадра, который не доехал до present (partial/aborted
@@ -421,9 +450,14 @@ impl Renderer {
         }
     }
 
-    /// Диагностика кольца для upload_belt_smoke: active/closed/free chunks.
-    pub fn upload_belt_debug(&self) -> Option<String> {
-        self.upload_belt.as_ref().map(|belt| format!("{belt:?}"))
+    /// Диагностика кольца для upload_belt_smoke: подбирает готовые chunks и
+    /// возвращает active/closed/free. Для полного учёта in-flight chunks вызывающий
+    /// предварительно делает блокирующий `device.poll` после submit.
+    pub fn upload_belt_debug(&mut self) -> Option<String> {
+        self.upload_belt.as_mut().map(|belt| {
+            belt.recall();
+            format!("{belt:?}")
+        })
     }
 
     /// Вью egui-оверлея UI (sRGB8, полного размера): рендер-поток рисует в
@@ -1289,6 +1323,8 @@ impl Renderer {
         schedule: Option<&FrameSchedule>,
         compute: Option<&wgpu::ComputeQueue>,
     ) -> FrameCommands {
+        let encode_start = Instant::now();
+        self.last_encode_breakdown = EncodeBreakdown::default();
         // Внутренний размер кадра: рендерим в scaled таргетах, blit (фаза 5)
         // выводит в свопчейн — < 1: FSR1 EASU+RCAS (апскейл); = 1: passthrough;
         // > 1: brute-force SSAA (даунсэмпл, вариант против зерна hashed alpha).
@@ -1381,8 +1417,11 @@ impl Renderer {
         self.prev_scene_serial = snapshot.scene_serial;
 
         // --- CPU-подготовка uniform'ов -----------------------------------
+        self.last_encode_breakdown.setup_ms = encode_start.elapsed().as_secs_f32() * 1000.0;
         let t_frame = Instant::now();
+        let csm_start = Instant::now();
         let csm = Self::compute_csm(snapshot);
+        self.last_encode_breakdown.csm_ms = csm_start.elapsed().as_secs_f32() * 1000.0;
         self.shadow_cascade_count = csm.len();
         // Смена числа каскадов/дальности/сплитов/разрешения атласа
         // перестраивает раскладку атласа: prev_csm прошлого кадра описывает
@@ -1408,7 +1447,13 @@ impl Renderer {
         } else {
             None
         };
-        let mut uploads = FrameUploads::new(device, queue, upload_belt.as_mut());
+        let mut uploads = FrameUploads::new(
+            device,
+            queue,
+            upload_belt.as_mut(),
+            self.upload_belt_all_writes,
+        );
+        let prepare_start = Instant::now();
         let view_proj = self.prepare_frame_uniforms(
             device,
             queue,
@@ -1419,7 +1464,12 @@ impl Renderer {
             &csm,
             photo,
         );
+        self.last_encode_breakdown.prepare_uniforms_ms =
+            prepare_start.elapsed().as_secs_f32() * 1000.0;
+        let upload_finish_start = Instant::now();
         let (upload_command, upload_stats) = uploads.finish();
+        self.last_encode_breakdown.upload_finish_ms =
+            upload_finish_start.elapsed().as_secs_f32() * 1000.0;
         if use_upload_belt {
             self.upload_belt = upload_belt;
         }
@@ -1427,6 +1477,7 @@ impl Renderer {
         self.last_prep_ms = prep_ms;
 
         // --- Стадии --------------------------------------------------------
+        let stages_start = Instant::now();
         // GPU-таймер (этап 3): дочитываем период таймера с очереди
         // (Renderer::new без queue). Подъём готовых таймингов и маппинг
         // resolve'а — в service_gpu_timer, после submit'а кадра.
@@ -1445,6 +1496,8 @@ impl Renderer {
             schedule,
             compute,
         );
+        self.last_encode_breakdown.stages_wall_ms = stages_start.elapsed().as_secs_f32() * 1000.0;
+        let tail_start = Instant::now();
         let commands = encoded.graphics;
         let compute_cb = encoded.compute;
         if let Some(report) = self.pending_report.as_mut() {
@@ -1452,6 +1505,7 @@ impl Renderer {
             report.upload_belt_bytes = upload_stats.belt_bytes;
             report.upload_direct_writes = upload_stats.direct_writes;
             report.upload_direct_bytes = upload_stats.direct_bytes;
+            report.upload_direct_large_writes = upload_stats.direct_large_writes;
         }
         let segments = schedule.map(|s| s.segments.clone()).unwrap_or_default();
         if let Some(schedule) = schedule {
@@ -1474,11 +1528,12 @@ impl Renderer {
             );
             if use_upload_belt {
                 log::info!(
-                    "upload belt prepare: {} записей/{} Б, direct {} записей/{} Б, chunk {} Б",
+                    "upload belt prepare: {} записей/{} Б, direct {} записей/{} Б (крупных {}), chunk {} Б",
                     upload_stats.belt_writes,
                     upload_stats.belt_bytes,
                     upload_stats.direct_writes,
                     upload_stats.direct_bytes,
+                    upload_stats.direct_large_writes,
                     UPLOAD_BELT_CHUNK_BYTES
                 );
             }
@@ -1503,6 +1558,7 @@ impl Renderer {
             }
             self.prev_csm = Some(mats);
         }
+        self.last_encode_breakdown.tail_ms = tail_start.elapsed().as_secs_f32() * 1000.0;
         FrameCommands {
             // Upload belt CB, если он есть, обязан идти до всех сцен-CB —
             // структура FrameCommands гарантирует это в into_command_buffers

@@ -29,6 +29,43 @@ GPU timestamp привязан к отчётному пассу через `Stag
 а не по номеру пары: смена гейтов или параллельного порядка не сдвигает чужие
 замеры. Пары остаются явными в `sub_pass_pairs` для записи.
 
+### Диагностика внешней interference в scatter-smoke
+
+`GRAPHON_SCATTER_OS_LOG=1` включает компактный покадровый лог без обязательного
+дампа всех стадий. `GRAPHON_SCATTER_ENCODE_LOG=full` можно добавить для прежнего
+полного `STAGE`/`PASS`-вывода. Оба режима предназначены для диагностики, а не для
+чистых benchmark-замеров: печать и WinAPI-счётчики сами вносят небольшой overhead.
+
+- `CPU encode_user_q/encode_kernel_q` — user/kernel-время текущего потока по
+  `GetThreadTimes`. На проверенной Windows 10 эти значения квантуются с шагом
+  15,625 мс даже после `timeBeginPeriod(1)`, поэтому поля `*_offcpu_coarse` годятся
+  только как грубый признак на длинных спайках, а не для анализа обычных кадров.
+  `submit_*` и `poll_*` измеряются так же, `encode_cycles` — высокоточный счётчик
+  через `QueryThreadCycleTime`. `unsupported` означает недоступность, а не ноль.
+  Это время именно текущего render-потока: scoped encode-workers в него не входят.
+- `ENCODE_PARTS` раскладывает старый остаток `encode − prep − Σ stage CPU` на
+  `setup`, `csm`, `prepare`, `upload_finish`, `stages_wall`, `tail` и небольшой
+  `untracked` вне `encode_frame` (построение плана/упаковка CB).
+- `PREP_PARTS` разделяет `prepare` на `frame_uniforms`, `scene_assets`, `cull_data`
+  и остаток (SMAA/tess/LOD/декали). Старые вложенные GI/instance/custom/graph
+  таймеры сохранены и не суммируются с этими внешними интервалами.
+- `OS` снимается не чаще чем раз в 250 мс: `system_busy` — занятость всех логических CPU,
+  `graphon_cores`/`brave_cores` — CPU-потребление процесса в единицах полностью
+  занятого ядра (`1.0` = один логический CPU), `brave_processes` — число процессов
+  `brave.exe`. `thread_wall/user/kernel/offcpu` относятся к этому же окну
+  текущего потока и усредняют квантование `GetThreadTimes` на длинном интервале.
+  Фактическая длительность записана в `thread_wall_ms`: после неудачного сэмпла
+  следующее окно может быть длиннее 250 мс, абсолютные мс сравнивать с её учётом.
+  В CSV последний сэмпл повторяется с его `os_timestamp_ms`, поэтому соседние
+  кадры ссылаются на один и тот же интервал измерения.
+
+Чтение спайка: wall и оконный `thread_offcpu` растут при плоских user+kernel — поток вытесняется
+или ждёт; растёт kernel — время проводится в syscall/драйвере; растут user и
+cycles — увеличилась собственная CPU-работа; растёт `poll` при плоском encode —
+подозрение на GPU/queue back-pressure. Для GPU power-state отдельно полезен
+внешний read-only `nvidia-smi --query-gpu=pstate,clocks.sm,utilization.gpu`;
+headless GPU-timestamp не заменяет наблюдение за состоянием драйвера.
+
 ## Readback
 
 Общий `PreviewReadback` выполняет copy сразу после рендера превью, затем
@@ -79,6 +116,12 @@ GPU timestamp привязан к отчётному пассу через `Stag
   Чанковый frustum/far-cull заполняет отдельную camera-visibility маску,
   не удаляя инстансы из общего snapshot: тени и GI сохраняют полный набор.
 
+Параллельный prepare instance records не внедрён: A/B 2026-11-28 на
+`test_terrain.ges` не показал устойчивого p50/p95 выигрыша ни для двух, ни для
+четырёх ежекадровых scoped workers. Последовательный путь пишет записи прямо
+в переиспользуемые срезы без промежуточных Vec и лишнего зануления; повторять
+эксперимент стоит только с persistent workers или иным доказанным hotspot.
+
 ## Параллельный encode (этап 4)
 
 - `GRAPHON_ENCODE_THREADS=N` (1..8, default 1) — кадр кодируется в N
@@ -115,19 +158,45 @@ GPU timestamp привязан к отчётному пассу через `Stag
   `StoreOp::Discard` для него по-прежнему запрещён. Объединение теневых
   пассов и reorder fog/AO/path trace/post не внедрены: сначала нужны begin/end
   GPU-интервалы и доказанный выигрыш, сумма `gpu_ms` или число CB его не заменяет.
-- `GRAPHON_UPLOAD_BELT=1` (default off) собирает мелкие выровненные записи
-  `renderer_prepare` в `wgpu::util::StagingBelt` (chunk 64 КиБ, до 64 КиБ на
-  запись и 256 КиБ на кадр). Крупные/неподходящие записи и превышение budget
-  идут через прежний `queue.write_buffer`; записи самих стадий остаются прямыми
-  и не входят в счётчики `upload_direct_*` отчёта. Маршрут каждого destination
-  фиксируется на кадр, поэтому direct/belt записи одного буфера не переупорядочиваются. Upload CB ставится перед scene CB одного
-  `queue.submit`; `finish_and_recall_on_submit` вызывается до `encoder.finish`,
-  chunks возвращаются штатным `device.poll`. Legacy `Renderer::render` остаётся
-  one-CB/direct-write, parallel ranges в belt не ходят. Это staging-ring, а не
-  дублирование destination/cull/indirect буферов; `upload_belt_smoke` даёт A/B.
-- Ring per-frame destination buffers по-прежнему не внедрены: замеры не
-  показали необходимый простой/critical path. Per-frame `write_buffer`
-  остаётся прямым либо через `StagingBelt`.
+- `GRAPHON_UPLOAD_BELT` управляет `wgpu::util::StagingBelt`: по умолчанию в него
+  идут все выровненные записи `renderer_prepare`, включая
+  cull/graph/shadow-данные; `large` оставляет только записи крупнее 64 КиБ для
+  A/B, `0` — полный direct-write откат. Базовый chunk 4 МиБ, чтобы типичный кадр
+  не дробился
+  на отдельные oversized-буферы. Прежнего budget 256 КиБ на кадр больше нет:
+  oversized-chunk создаётся под крупную запись и переиспользуется после
+  завершения submit, поэтому steady-state не аллоцирует staging заново на каждый
+  `write_buffer`. Память кольца определяется high-water набором одновременно
+  занятых uploads; невыровненные записи остаются прямыми.
+  Записи самих стадий/UI по-прежнему прямые и не входят в счётчики
+  `upload_direct_*`; `upload_direct_large_writes` отдельно считает прямые записи
+  prepare крупнее 64 КиБ. Маршрут destination может повышаться Direct → Belt
+  при поздней крупной записи, но не наоборот: pending direct предшествуют upload
+  CB, поэтому порядок записей одного буфера сохраняется. Upload CB ставится
+  перед scene CB одного `queue.submit`; `finish_and_recall_on_submit` вызывается
+  до `encoder.finish`, chunks возвращаются штатным `device.poll`; при Incomplete
+  upload CB отправляется отдельно, чтобы не потерять chunks вместе с отменённым
+  scene/compute кадром. Legacy
+  `Renderer::render` остаётся one-CB/direct-write, parallel ranges в belt не
+  ходят. Это staging-ring, а не дублирование destination/cull/indirect буферов.
+  `upload_belt_smoke` даёт PNG-hash A/B; с
+  `GRAPHON_UPLOAD_SMOKE_SCENE=assets/scenes/test_terrain.ges` также проверяет
+  крупные belt-записи, нулевой large-direct и одинаковое число chunks между
+  drained-чекпоинтами до/после steady-кадров.
+- Ring per-frame destination buffers по-прежнему не внедрены: необходимый
+  critical path находился в staging-аллокациях `Queue::write_buffer`, которые
+  закрывает `StagingBelt`, а не в дублировании destination.
+
+  A/B 2026-11-29, DEBUG, `test_terrain.ges`, 100 measured/20 warmup кадров,
+  Brave открыт, деградация подтверждена direct-контролем: `full` encode p50 изменился с
+  31,9–33,1 до 8,8–9,6 мс, prepare — с 22,8–23,2 до 5,0–5,6 мс;
+  `no_scatter` encode p50 — с 26,2–27,0 до 3,6–3,7 мс. Belt переносит около
+  5,23 МБ/кадр в `full`, large-direct во всех вариантах равен нулю. Large-only
+  оставляет мелкие direct-записи и под внешней деградацией не устраняет спайк,
+  поэтому default включает все выровненные записи. Без внешней деградации
+  ускорение не обещается: отдельные прогоны показали небольшой проигрыш belt.
+  `upload_belt_smoke` on/off дал одинаковый PNG hash
+  `452ed20603087fe9adeb283d9284c877` и стабильный набор chunks между drain'ами.
 
 ## Native async compute (opt-in)
 

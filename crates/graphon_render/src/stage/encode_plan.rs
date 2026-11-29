@@ -319,6 +319,22 @@ fn canonical_native_layout(segments: &[FrameSegment], scene_len: usize) -> Resul
 }
 
 impl FrameCommands {
+    fn incomplete(self, queue: &Queue, reason: String) -> FrameSubmitError {
+        // Belt chunks привязаны к submit upload CB. Даже отменённый кадр обязан
+        // отправить его отдельно, иначе весь staging-набор будет выделен заново.
+        let mut submissions = FrameSubmissions::default();
+        if let Some(upload) = self.upload {
+            let index = queue.submit([upload]);
+            submissions.graphics_first = Some(index);
+            submissions.submits = 1;
+        }
+        FrameSubmitError {
+            kind: FrameSubmitErrorKind::Incomplete(reason),
+            partial: false,
+            submissions,
+        }
+    }
+
     /// Централизованная отправка кадра.
     ///
     /// - fallback / кадр без compute CB — прежний один `queue.submit`
@@ -346,22 +362,15 @@ impl FrameCommands {
             });
         }
         // Compute CB есть — без очереди/канонического расписания отправить
-        // кадр нельзя: возвращаем ошибку, ничего не submit'им и НЕ теряем CB.
+        // кадр нельзя: submit'им только upload для возврата belt chunks.
         let Some(compute) = compute else {
-            return Err(FrameSubmitError {
-                kind: FrameSubmitErrorKind::Incomplete("compute CB без compute queue".to_string()),
-                partial: false,
-                submissions: FrameSubmissions::default(),
-            });
+            return Err(self.incomplete(queue, "compute CB без compute queue".to_string()));
         };
         if !self.is_split() || self.fallback {
-            return Err(FrameSubmitError {
-                kind: FrameSubmitErrorKind::Incomplete(
-                    "compute CB без канонического split-расписания".to_string(),
-                ),
-                partial: false,
-                submissions: FrameSubmissions::default(),
-            });
+            return Err(self.incomplete(
+                queue,
+                "compute CB без канонического split-расписания".to_string(),
+            ));
         }
 
         let compute_cb = self.compute.as_ref().expect("compute CB проверен выше");
@@ -369,11 +378,7 @@ impl FrameCommands {
         // четыре graphics-сегмента; любой другой набор — documented ошибка,
         // а не тихий один submit с потерянным compute CB.
         if let Err(reason) = canonical_native_layout(&self.segments, self.scene.len()) {
-            return Err(FrameSubmitError {
-                kind: FrameSubmitErrorKind::Incomplete(reason),
-                partial: false,
-                submissions: FrameSubmissions::default(),
-            });
+            return Err(self.incomplete(queue, reason));
         }
 
         let mut scene = self.scene.into_iter();

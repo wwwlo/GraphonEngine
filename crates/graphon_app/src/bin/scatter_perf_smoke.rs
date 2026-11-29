@@ -6,10 +6,19 @@
 //! `GRAPHON_SCATTER_PERF_FRAMES=100` (default), `..._WARMUP=20`,
 //! `GRAPHON_SCATTER_PERF_TAG=after`, `GRAPHON_GPU_TIMING=1`. Первый полный
 //! сценарий дополнительно измеряется с `GRAPHON_SCATTER_CULL=0` для A/B.
+//! `GRAPHON_SCATTER_ENCODE_LOG=1` пишет покадровые PREP/STAGE/PASS для всех
+//! вариантов; значение `full` (или имя другого варианта) ограничивает лог им.
+//! `GRAPHON_SCATTER_OS_LOG=1` добавляет thread user/kernel/off-CPU, cycles,
+//! poll и редкие сэмплы системной/Brave-нагрузки без обязательного STAGE-дампа.
+
+#[path = "scatter_perf_smoke/os_diagnostics.rs"]
+mod os_diagnostics;
 
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
+
+use os_diagnostics::{Diagnostics as OsDiagnostics, OsLoad};
 
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::editor_settings::SceneCameraPrefs;
@@ -63,14 +72,40 @@ struct Sample {
     encode_ms: f32,
     prep_ms: f32,
     submit_ms: f32,
+    poll_ms: f32,
     gpu_ms: f32,
+    encode_user_ms: f32,
+    encode_kernel_ms: f32,
+    encode_offcpu_ms: f32,
+    encode_cycles: Option<u64>,
+    submit_cpu_ms: f32,
+    submit_offcpu_ms: f32,
+    poll_cpu_ms: f32,
+    poll_offcpu_ms: f32,
+    cpu_supported: bool,
+    os_diagnostics: bool,
+    os_supported: bool,
+    os: Option<OsLoad>,
+    encode_setup_ms: f32,
+    csm_ms: f32,
+    prepare_uniforms_ms: f32,
+    upload_finish_ms: f32,
+    stages_wall_ms: f32,
+    encode_tail_ms: f32,
+    frame_uniforms_ms: f32,
+    scene_assets_ms: f32,
+    cull_data_ms: f32,
     gi_key_ms: f32,
     gi_build_ms: f32,
     gi_upload_ms: f32,
     instance_records_ms: f32,
+    instance_pack_ms: f32,
     custom_params_ms: f32,
     direct_writes: u32,
     direct_bytes: u64,
+    direct_large_writes: u32,
+    belt_writes: u32,
+    belt_bytes: u64,
     gi_proxy_count: u32,
     gi_proxy_bytes: u64,
     gi_proxy_needed: bool,
@@ -123,6 +158,141 @@ fn percentile(samples: &[Sample], fraction: f32, value: impl Fn(&Sample) -> f32)
 }
 
 #[allow(clippy::too_many_arguments)]
+fn encode_debug_log(
+    variant: &str,
+    camera: &str,
+    frame: usize,
+    report: &graphon_render::FrameReport,
+    prep: graphon_render::stage::PrepBreakdown,
+    sample: &Sample,
+    stage_names: &[&str],
+    full_stages: bool,
+) -> String {
+    let mut out = String::with_capacity(8192);
+    let stages_cpu: f32 = report.stages.iter().map(|stage| stage.cpu_ms).sum();
+    let untracked = sample.encode_ms
+        - sample.encode_setup_ms
+        - sample.prep_ms
+        - sample.stages_wall_ms
+        - sample.encode_tail_ms;
+    writeln!(
+        out,
+        "ENCODE variant={variant} camera={camera} frame={frame} total={:.3} update={:.3} extract={:.3} prep={:.3} stages_cpu={stages_cpu:.3} other={:.3} submit={:.3} poll={:.3} gpu={:.3} belt={}/{}B direct={}/{}B large_direct={}",
+        sample.encode_ms,
+        sample.update_ms,
+        sample.extract_ms,
+        sample.prep_ms,
+        sample.encode_ms - sample.prep_ms - stages_cpu,
+        sample.submit_ms,
+        sample.poll_ms,
+        sample.gpu_ms,
+        report.upload_belt_writes,
+        report.upload_belt_bytes,
+        report.upload_direct_writes,
+        report.upload_direct_bytes,
+        report.upload_direct_large_writes,
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "  ENCODE_PARTS setup={:.3} csm={:.3} prepare={:.3} upload_finish={:.3} stages_wall={:.3} tail={:.3} untracked={untracked:.3}",
+        sample.encode_setup_ms,
+        sample.csm_ms,
+        sample.prepare_uniforms_ms,
+        sample.upload_finish_ms,
+        sample.stages_wall_ms,
+        sample.encode_tail_ms,
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "  PREP gi_key={:.3} gi_build={:.3} gi_upload={:.3} records={:.3} pack={:.3} custom={:.3} graph_bucket={:.3} gi_proxy={} needed={} rebuilt={}",
+        prep.gi_key_ms,
+        prep.gi_build_ms,
+        prep.gi_upload_ms,
+        prep.instance_records_ms,
+        prep.instance_pack_ms,
+        prep.custom_params_ms,
+        prep.graph_bucket_ms,
+        prep.gi_proxy_count,
+        prep.gi_proxy_needed,
+        prep.gi_proxy_rebuilt,
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "  PREP_PARTS frame_uniforms={:.3} scene_assets={:.3} cull_data={:.3} other={:.3}",
+        prep.frame_uniforms_ms,
+        prep.scene_assets_ms,
+        prep.cull_data_ms,
+        sample.prepare_uniforms_ms
+            - prep.frame_uniforms_ms
+            - prep.scene_assets_ms
+            - prep.cull_data_ms,
+    )
+    .unwrap();
+    if sample.os_diagnostics {
+        if sample.cpu_supported {
+            let cycles = sample
+                .encode_cycles
+                .map(|cycles| cycles.to_string())
+                .unwrap_or_else(|| "unsupported".into());
+            writeln!(
+                out,
+                "  CPU encode_user_q={:.3} encode_kernel_q={:.3} encode_offcpu_coarse={:.3} encode_cycles={cycles} submit_cpu_q={:.3} submit_offcpu_coarse={:.3} poll_cpu_q={:.3} poll_offcpu_coarse={:.3}",
+                sample.encode_user_ms,
+                sample.encode_kernel_ms,
+                sample.encode_offcpu_ms,
+                sample.submit_cpu_ms,
+                sample.submit_offcpu_ms,
+                sample.poll_cpu_ms,
+                sample.poll_offcpu_ms,
+            )
+            .unwrap();
+        } else {
+            writeln!(out, "  CPU unsupported").unwrap();
+        }
+        if let Some(os) = sample.os {
+            writeln!(
+                out,
+                "  OS t={}ms system_busy={:.1}% graphon_cores={:.3} brave_cores={:.3} brave_processes={} thread_wall={:.3} thread_user={:.3} thread_kernel={:.3} thread_offcpu={:.3}",
+                os.timestamp_ms,
+                os.system_busy_pct,
+                os.graphon_cores,
+                os.brave_cores,
+                os.brave_processes,
+                os.thread_wall_ms,
+                os.thread_user_ms,
+                os.thread_kernel_ms,
+                os.thread_offcpu_ms,
+            )
+            .unwrap();
+        } else if sample.os_supported {
+            writeln!(out, "  OS pending").unwrap();
+        } else {
+            writeln!(out, "  OS unsupported").unwrap();
+        }
+    }
+    if full_stages {
+        for (index, stage) in report.stages.iter().enumerate() {
+            let name = stage_names.get(index).copied().unwrap_or("unknown");
+            let status = stage.skip.unwrap_or(if stage.ran { "run" } else { "idle" });
+            writeln!(
+                out,
+                "  STAGE {index:02} {name} cpu={:.3} gpu={:.3} status={status}",
+                stage.cpu_ms, stage.gpu_ms,
+            )
+            .unwrap();
+            for (pass_index, label) in stage.sub_passes.iter().enumerate() {
+                let gpu = stage.pass_gpu_ms.get(pass_index).copied().unwrap_or(0.0);
+                writeln!(out, "    PASS {label} gpu={gpu:.3}").unwrap();
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_frame(
     world: &mut World,
     device: &wgpu::Device,
@@ -130,6 +300,8 @@ fn render_frame(
     renderer: &mut Renderer,
     view: &wgpu::TextureView,
     stage_names: &[&str],
+    diagnostics: &mut OsDiagnostics,
+    log_context: Option<(&str, &str, usize, bool)>,
 ) -> (Sample, usize, usize) {
     let update_start = Instant::now();
     world.update(1.0 / 60.0);
@@ -149,17 +321,27 @@ fn render_frame(
         })
         .count();
     let encode_start = Instant::now();
+    let encode_timer = diagnostics.thread_timer(true);
     let commands = renderer.render_batched(device, queue, &snapshot, view, (WIDTH, HEIGHT), false);
     let encode_ms = encode_start.elapsed().as_secs_f32() * 1000.0;
+    let encode_cpu = encode_timer.finish();
     let submit_start = Instant::now();
+    let submit_timer = diagnostics.thread_timer(false);
     queue.submit(commands);
     let submit_ms = submit_start.elapsed().as_secs_f32() * 1000.0;
+    let submit_cpu = submit_timer.finish();
     renderer.service_gpu_timer(device);
+    let poll_start = Instant::now();
+    let poll_timer = diagnostics.thread_timer(false);
     let _ = device.poll(wgpu::PollType::Poll);
+    let poll_ms = poll_start.elapsed().as_secs_f32() * 1000.0;
+    let poll_cpu = poll_timer.finish();
+    let os = diagnostics.sample();
     let mut report = renderer.take_frame_report().expect("frame report");
     report.set_main_timing(update_ms, extract_ms);
     report.set_frame_timing(encode_ms, 0.0, submit_ms);
     let prep = renderer.prep_breakdown();
+    let encode = renderer.encode_breakdown();
     let stage = |name: &str| {
         stage_names
             .iter()
@@ -168,37 +350,75 @@ fn render_frame(
     };
     let shadow = stage("shadow_csm");
     let gbuffer = stage("gbuffer");
-    (
-        Sample {
-            update_ms,
-            extract_ms,
-            encode_ms,
-            prep_ms: report.prep_ms,
-            submit_ms,
-            gpu_ms: report.stages.iter().map(|stage| stage.gpu_ms).sum(),
-            gi_key_ms: prep.gi_key_ms,
-            gi_build_ms: prep.gi_build_ms,
-            gi_upload_ms: prep.gi_upload_ms,
-            instance_records_ms: prep.instance_records_ms,
-            custom_params_ms: prep.custom_params_ms,
-            direct_writes: report.upload_direct_writes,
-            direct_bytes: report.upload_direct_bytes,
-            gi_proxy_count: prep.gi_proxy_count,
-            gi_proxy_bytes: prep.gi_proxy_bytes,
-            gi_proxy_needed: prep.gi_proxy_needed,
-            gi_proxy_rebuilt: prep.gi_proxy_rebuilt,
-            graph_frustum_culled: prep.graph_frustum_culled,
-            graph_instances: prep.graph_instances,
-            shadow_graph_instances: prep.shadow_graph_instances,
-            graph_bucket_ms: prep.graph_bucket_ms,
-            shadow_cpu_ms: shadow.map_or(0.0, |stage| stage.cpu_ms),
-            shadow_gpu_ms: shadow.map_or(0.0, |stage| stage.gpu_ms),
-            gbuffer_cpu_ms: gbuffer.map_or(0.0, |stage| stage.cpu_ms),
-            gbuffer_gpu_ms: gbuffer.map_or(0.0, |stage| stage.gpu_ms),
-        },
-        instances,
-        grass,
-    )
+    let sample = Sample {
+        update_ms,
+        extract_ms,
+        encode_ms,
+        prep_ms: report.prep_ms,
+        submit_ms,
+        poll_ms,
+        gpu_ms: report.stages.iter().map(|stage| stage.gpu_ms).sum(),
+        encode_user_ms: encode_cpu.user_ms,
+        encode_kernel_ms: encode_cpu.kernel_ms,
+        encode_offcpu_ms: encode_cpu.offcpu_ms(encode_ms),
+        encode_cycles: encode_cpu.cycles,
+        submit_cpu_ms: submit_cpu.cpu_ms(),
+        submit_offcpu_ms: submit_cpu.offcpu_ms(submit_ms),
+        poll_cpu_ms: poll_cpu.cpu_ms(),
+        poll_offcpu_ms: poll_cpu.offcpu_ms(poll_ms),
+        cpu_supported: encode_cpu.supported && submit_cpu.supported && poll_cpu.supported,
+        os_diagnostics: diagnostics.enabled(),
+        os_supported: cfg!(windows),
+        os,
+        encode_setup_ms: encode.setup_ms,
+        csm_ms: encode.csm_ms,
+        prepare_uniforms_ms: encode.prepare_uniforms_ms,
+        upload_finish_ms: encode.upload_finish_ms,
+        stages_wall_ms: encode.stages_wall_ms,
+        encode_tail_ms: encode.tail_ms,
+        frame_uniforms_ms: prep.frame_uniforms_ms,
+        scene_assets_ms: prep.scene_assets_ms,
+        cull_data_ms: prep.cull_data_ms,
+        gi_key_ms: prep.gi_key_ms,
+        gi_build_ms: prep.gi_build_ms,
+        gi_upload_ms: prep.gi_upload_ms,
+        instance_records_ms: prep.instance_records_ms,
+        instance_pack_ms: prep.instance_pack_ms,
+        custom_params_ms: prep.custom_params_ms,
+        direct_writes: report.upload_direct_writes,
+        direct_bytes: report.upload_direct_bytes,
+        direct_large_writes: report.upload_direct_large_writes,
+        belt_writes: report.upload_belt_writes,
+        belt_bytes: report.upload_belt_bytes,
+        gi_proxy_count: prep.gi_proxy_count,
+        gi_proxy_bytes: prep.gi_proxy_bytes,
+        gi_proxy_needed: prep.gi_proxy_needed,
+        gi_proxy_rebuilt: prep.gi_proxy_rebuilt,
+        graph_frustum_culled: prep.graph_frustum_culled,
+        graph_instances: prep.graph_instances,
+        shadow_graph_instances: prep.shadow_graph_instances,
+        graph_bucket_ms: prep.graph_bucket_ms,
+        shadow_cpu_ms: shadow.map_or(0.0, |stage| stage.cpu_ms),
+        shadow_gpu_ms: shadow.map_or(0.0, |stage| stage.gpu_ms),
+        gbuffer_cpu_ms: gbuffer.map_or(0.0, |stage| stage.cpu_ms),
+        gbuffer_gpu_ms: gbuffer.map_or(0.0, |stage| stage.gpu_ms),
+    };
+    if let Some((variant, camera, frame, full_stages)) = log_context {
+        print!(
+            "{}",
+            encode_debug_log(
+                variant,
+                camera,
+                frame,
+                &report,
+                prep,
+                &sample,
+                stage_names,
+                full_stages,
+            )
+        );
+    }
+    (sample, instances, grass)
 }
 
 fn main() {
@@ -212,6 +432,11 @@ fn main() {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(20);
+    let encode_log = std::env::var("GRAPHON_SCATTER_ENCODE_LOG")
+        .ok()
+        .filter(|value| !value.is_empty() && value != "0");
+    let os_log = std::env::var("GRAPHON_SCATTER_OS_LOG").as_deref() == Ok("1");
+    let mut diagnostics = OsDiagnostics::new(os_log);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -292,6 +517,8 @@ fn main() {
                     &mut renderer,
                     &view,
                     &stage_names,
+                    &mut diagnostics,
+                    None,
                 );
             }
             let mut samples = Vec::with_capacity(measured_frames);
@@ -313,6 +540,14 @@ fn main() {
                         ..*a
                     });
                 }
+                let detailed_log =
+                    encode_log.as_deref() == Some("1") || encode_log.as_deref() == Some(variant);
+                let log_context = (detailed_log || os_log).then_some((
+                    variant,
+                    camera.as_str(),
+                    frame,
+                    detailed_log,
+                ));
                 let (sample, current_instances, current_grass) = render_frame(
                     &mut world,
                     &device,
@@ -320,6 +555,8 @@ fn main() {
                     &mut renderer,
                     &view,
                     &stage_names,
+                    &mut diagnostics,
+                    log_context,
                 );
                 instances = current_instances;
                 grass = current_grass;
@@ -329,14 +566,67 @@ fn main() {
                 .iter()
                 .filter(|sample| sample.gi_proxy_rebuilt)
                 .count();
+            if encode_log.as_deref() == Some("1")
+                || encode_log.as_deref() == Some(variant)
+                || os_log
+            {
+                let encode_p95 = percentile(&samples, 0.95, |sample| sample.encode_ms);
+                for (frame, sample) in samples.iter().enumerate() {
+                    if sample.encode_ms >= encode_p95 {
+                        if os_log {
+                            println!(
+                                "ENCODE_P95 variant={variant} camera={camera} frame={frame} encode={:.3} threshold={encode_p95:.3} cpu_q={:.3} offcpu_coarse={:.3} poll={:.3}",
+                                sample.encode_ms,
+                                sample.encode_user_ms + sample.encode_kernel_ms,
+                                sample.encode_offcpu_ms,
+                                sample.poll_ms,
+                            );
+                        } else {
+                            println!(
+                                "ENCODE_P95 variant={variant} camera={camera} frame={frame} encode={:.3} threshold={encode_p95:.3}",
+                                sample.encode_ms,
+                            );
+                        }
+                    }
+                }
+            }
             println!(
-                "SUMMARY {variant} {camera}: instances={instances} grass={grass} encode p50={:.3}/p95={:.3} ms, prep p50={:.3}/p95={:.3}, extract p50={:.3}, GI rebuilds={rebuilds}",
+                "SUMMARY {variant} {camera}: instances={instances} grass={grass} encode p50={:.3}/p95={:.3} ms, prep p50={:.3}/p95={:.3}, pack p50={:.3}/p95={:.3}, extract p50={:.3}, GI rebuilds={rebuilds}",
                 percentile(&samples, 0.50, |sample| sample.encode_ms),
                 percentile(&samples, 0.95, |sample| sample.encode_ms),
                 percentile(&samples, 0.50, |sample| sample.prep_ms),
                 percentile(&samples, 0.95, |sample| sample.prep_ms),
+                percentile(&samples, 0.50, |sample| sample.instance_pack_ms),
+                percentile(&samples, 0.95, |sample| sample.instance_pack_ms),
                 percentile(&samples, 0.50, |sample| sample.extract_ms),
             );
+            println!(
+                "SUMMARY_UPLOAD {variant} {camera}: belt_writes_p50={} belt_bytes_p50={} direct_large_max={} chunks={}",
+                percentile(&samples, 0.50, |sample| sample.belt_writes as f32) as u32,
+                percentile(&samples, 0.50, |sample| sample.belt_bytes as f32) as u64,
+                samples
+                    .iter()
+                    .map(|sample| sample.direct_large_writes)
+                    .max()
+                    .unwrap_or(0),
+                renderer
+                    .upload_belt_debug()
+                    .unwrap_or_else(|| "StagingBelt(off)".into()),
+            );
+            if os_log {
+                println!(
+                    "SUMMARY_CPU {variant} {camera}: encode_cpu_q p50={:.3}/p95={:.3}, encode_offcpu_coarse p95={:.3}, poll p50={:.3}/p95={:.3}",
+                    percentile(&samples, 0.50, |sample| {
+                        sample.encode_user_ms + sample.encode_kernel_ms
+                    }),
+                    percentile(&samples, 0.95, |sample| {
+                        sample.encode_user_ms + sample.encode_kernel_ms
+                    }),
+                    percentile(&samples, 0.95, |sample| sample.encode_offcpu_ms),
+                    percentile(&samples, 0.50, |sample| sample.poll_ms),
+                    percentile(&samples, 0.95, |sample| sample.poll_ms),
+                );
+            }
             runs.push(Run {
                 variant,
                 camera,
@@ -352,13 +642,13 @@ fn main() {
     let tag = std::env::var("GRAPHON_SCATTER_PERF_TAG").unwrap_or_else(|_| "latest".into());
     let csv_path = out.join(format!("scatter_perf_{tag}.csv"));
     let mut csv = String::from(
-        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms\n",
+        "variant;camera;frame;instances;grass;update_ms;extract_ms;encode_ms;prep_ms;submit_ms;gpu_ms;gi_key_ms;gi_build_ms;gi_upload_ms;instance_records_ms;instance_pack_ms;custom_params_ms;direct_writes;direct_bytes;gi_proxy_count;gi_proxy_bytes;gi_proxy_needed;gi_proxy_rebuilt;graph_frustum_culled;graph_instances;shadow_graph_instances;graph_bucket_ms;shadow_cpu_ms;shadow_gpu_ms;gbuffer_cpu_ms;gbuffer_gpu_ms;poll_ms;encode_user_q_ms;encode_kernel_q_ms;encode_offcpu_coarse_ms;encode_cycles;submit_cpu_q_ms;submit_offcpu_coarse_ms;poll_cpu_q_ms;poll_offcpu_coarse_ms;cpu_supported;os_diagnostics;os_supported;os_timestamp_ms;system_busy_pct;graphon_cores;brave_cores;brave_processes;thread_wall_ms;thread_user_ms;thread_kernel_ms;thread_offcpu_ms;encode_setup_ms;csm_ms;prepare_uniforms_ms;upload_finish_ms;stages_wall_ms;encode_tail_ms;frame_uniforms_ms;scene_assets_ms;cull_data_ms;belt_writes;belt_bytes;direct_large_writes\n",
     );
     for run in &runs {
         for (frame, sample) in run.samples.iter().enumerate() {
-            writeln!(
+            write!(
                 csv,
-                "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
+                "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
                 run.variant,
                 run.camera,
                 frame,
@@ -374,6 +664,7 @@ fn main() {
                 sample.gi_build_ms,
                 sample.gi_upload_ms,
                 sample.instance_records_ms,
+                sample.instance_pack_ms,
                 sample.custom_params_ms,
                 sample.direct_writes,
                 sample.direct_bytes,
@@ -391,13 +682,60 @@ fn main() {
                 sample.gbuffer_gpu_ms,
             )
             .unwrap();
+            let cycles = sample
+                .encode_cycles
+                .map(|cycles| cycles.to_string())
+                .unwrap_or_default();
+            let os = sample.os.unwrap_or_default();
+            let os_timestamp = sample
+                .os
+                .map(|os| os.timestamp_ms.to_string())
+                .unwrap_or_default();
+            writeln!(
+                csv,
+                ";{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
+                sample.poll_ms,
+                sample.encode_user_ms,
+                sample.encode_kernel_ms,
+                sample.encode_offcpu_ms,
+                cycles,
+                sample.submit_cpu_ms,
+                sample.submit_offcpu_ms,
+                sample.poll_cpu_ms,
+                sample.poll_offcpu_ms,
+                sample.cpu_supported,
+                sample.os_diagnostics,
+                sample.os_supported,
+                os_timestamp,
+                os.system_busy_pct,
+                os.graphon_cores,
+                os.brave_cores,
+                os.brave_processes,
+                os.thread_wall_ms,
+                os.thread_user_ms,
+                os.thread_kernel_ms,
+                os.thread_offcpu_ms,
+                sample.encode_setup_ms,
+                sample.csm_ms,
+                sample.prepare_uniforms_ms,
+                sample.upload_finish_ms,
+                sample.stages_wall_ms,
+                sample.encode_tail_ms,
+                sample.frame_uniforms_ms,
+                sample.scene_assets_ms,
+                sample.cull_data_ms,
+                sample.belt_writes,
+                sample.belt_bytes,
+                sample.direct_large_writes,
+            )
+            .unwrap();
         }
     }
     std::fs::write(&csv_path, csv).expect("CSV write");
 
     let json_path = out.join(format!("scatter_perf_{tag}.json"));
     let mut json = format!(
-        "{{\n  \"scene\": \"assets/scenes/test_terrain.ges\",\n  \"warmup_frames\": {warmup_frames},\n  \"measured_frames\": {measured_frames},\n  \"gpu_timing\": {gpu_timing},\n  \"runs\": [\n"
+        "{{\n  \"scene\": \"assets/scenes/test_terrain.ges\",\n  \"warmup_frames\": {warmup_frames},\n  \"measured_frames\": {measured_frames},\n  \"gpu_timing\": {gpu_timing},\n  \"os_diagnostics\": {os_log},\n  \"runs\": [\n"
     );
     for (run_index, run) in runs.iter().enumerate() {
         let samples = &run.samples;
@@ -407,7 +745,7 @@ fn main() {
             .count();
         write!(
             json,
-            "    {{\"variant\":\"{}\",\"camera\":\"{}\",\"instances\":{},\"grass\":{},\"gi_rebuilds\":{},\"encode_p50\":{:.6},\"encode_p95\":{:.6},\"prep_p50\":{:.6},\"prep_p95\":{:.6},\"extract_p50\":{:.6},\"extract_p95\":{:.6},\"gpu_p50\":{:.6},\"gpu_p95\":{:.6},\"gi_key_p50\":{:.6},\"instance_records_p50\":{:.6},\"custom_params_p50\":{:.6},\"direct_bytes_p50\":{},\"graph_frustum_culled_p50\":{},\"graph_instances_p50\":{},\"shadow_graph_instances_p50\":{},\"graph_bucket_ms_p50\":{:.6}}}",
+            "    {{\"variant\":\"{}\",\"camera\":\"{}\",\"instances\":{},\"grass\":{},\"gi_rebuilds\":{},\"encode_p50\":{:.6},\"encode_p95\":{:.6},\"prep_p50\":{:.6},\"prep_p95\":{:.6},\"extract_p50\":{:.6},\"extract_p95\":{:.6},\"gpu_p50\":{:.6},\"gpu_p95\":{:.6},\"gi_key_p50\":{:.6},\"instance_records_p50\":{:.6},\"instance_pack_p50\":{:.6},\"instance_pack_p95\":{:.6},\"custom_params_p50\":{:.6},\"direct_bytes_p50\":{},\"belt_bytes_p50\":{},\"direct_large_writes_max\":{},\"graph_frustum_culled_p50\":{},\"graph_instances_p50\":{},\"shadow_graph_instances_p50\":{},\"graph_bucket_ms_p50\":{:.6},\"encode_cpu_q_p50\":{:.6},\"encode_cpu_q_p95\":{:.6},\"encode_offcpu_coarse_p95\":{:.6},\"poll_p95\":{:.6},\"setup_p95\":{:.6},\"stages_wall_p95\":{:.6}}}",
             run.variant,
             run.camera,
             run.instances,
@@ -423,12 +761,30 @@ fn main() {
             percentile(samples, 0.95, |sample| sample.gpu_ms),
             percentile(samples, 0.50, |sample| sample.gi_key_ms),
             percentile(samples, 0.50, |sample| sample.instance_records_ms),
+            percentile(samples, 0.50, |sample| sample.instance_pack_ms),
+            percentile(samples, 0.95, |sample| sample.instance_pack_ms),
             percentile(samples, 0.50, |sample| sample.custom_params_ms),
             percentile(samples, 0.50, |sample| sample.direct_bytes as f32) as u64,
+            percentile(samples, 0.50, |sample| sample.belt_bytes as f32) as u64,
+            samples
+                .iter()
+                .map(|sample| sample.direct_large_writes)
+                .max()
+                .unwrap_or(0),
             percentile(samples, 0.50, |sample| sample.graph_frustum_culled as f32) as u32,
             percentile(samples, 0.50, |sample| sample.graph_instances as f32) as u32,
             percentile(samples, 0.50, |sample| sample.shadow_graph_instances as f32) as u32,
             percentile(samples, 0.50, |sample| sample.graph_bucket_ms),
+            percentile(samples, 0.50, |sample| {
+                sample.encode_user_ms + sample.encode_kernel_ms
+            }),
+            percentile(samples, 0.95, |sample| {
+                sample.encode_user_ms + sample.encode_kernel_ms
+            }),
+            percentile(samples, 0.95, |sample| sample.encode_offcpu_ms),
+            percentile(samples, 0.95, |sample| sample.poll_ms),
+            percentile(samples, 0.95, |sample| sample.encode_setup_ms),
+            percentile(samples, 0.95, |sample| sample.stages_wall_ms),
         )
         .unwrap();
         if run_index + 1 == runs.len() {

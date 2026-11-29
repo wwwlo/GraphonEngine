@@ -39,7 +39,7 @@ pub use encode_plan::{
 };
 pub use frame_data::*;
 pub(crate) use frame_data::*;
-pub use renderer_service::{PrepBreakdown, Renderer};
+pub use renderer_service::{EncodeBreakdown, PrepBreakdown, Renderer};
 pub(crate) use renderer_service::{
     PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE,
 };

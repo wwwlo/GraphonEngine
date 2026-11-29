@@ -110,8 +110,10 @@ impl Renderer {
         csm: &[crate::csm::Cascade],
         photo: bool,
     ) -> Mat4 {
+        self.last_prep_breakdown = Default::default();
         let num_lights = snapshot.lights.len().min(MAX_POINT_LIGHTS) as u32;
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
+        let uniforms_start = Instant::now();
         let view_proj = self.write_frame_uniforms(
             queue,
             uploads,
@@ -123,6 +125,8 @@ impl Renderer {
             csm,
             photo,
         );
+        self.last_prep_breakdown.frame_uniforms_ms =
+            uniforms_start.elapsed().as_secs_f32() * 1000.0;
         // SMAA 1x: area/search LUT — как blue-noise (ленивая заливка queue;
         // у Texture нет mapped_at_creation). Официальные текстуры SMAA 2.8
         // (shaders/data/*.bin, area 160×560 RG8 — bilinear, search 66×33 R8 —
@@ -322,14 +326,19 @@ impl Renderer {
             uploads.write_buffer(&self.resources.tess_params_buffer, 0, f32_bytes(&params));
         }
         self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
+        let scene_assets_start = Instant::now();
         self.upload_scene_assets(device, queue, uploads, snapshot, aspect);
+        self.last_prep_breakdown.scene_assets_ms =
+            scene_assets_start.elapsed().as_secs_f32() * 1000.0;
         // Бинд-группы тесселяции: ensure_meshes (внутри upload_scene_assets)
         // пересоздал GPU-буферы при реимпорте — группы пересобираем по
         // поколению/версии view data-массива (см. rebuild_tess_group).
         for id in self.tess_plan.keys().copied().collect::<Vec<_>>() {
             self.resources.rebuild_tess_group(device, id);
         }
-        self.write_cull_and_graph_data(device, queue, snapshot, csm);
+        let cull_data_start = Instant::now();
+        self.write_cull_and_graph_data(device, queue, uploads, snapshot, csm);
+        self.last_prep_breakdown.cull_data_ms = cull_data_start.elapsed().as_secs_f32() * 1000.0;
 
         // Декали (50a): один storage-буфер на весь массив (44 слова = 176 Б
         // на запись; зеркалит struct Decal в shaders/decal.wgsl). Слои/флаги
@@ -1043,7 +1052,6 @@ impl Renderer {
         snapshot: &RenderSnapshot,
         aspect: f32,
     ) {
-        self.last_prep_breakdown = Default::default();
         let cam = &snapshot.camera;
         let instance_count = snapshot.instances.len().min(MAX_INSTANCES);
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
@@ -1185,38 +1193,47 @@ impl Renderer {
             self.prev_models.clear();
         }
         let mut instance_data = std::mem::take(&mut self.scratch_instance_data);
-        instance_data.clear();
-        instance_data.reserve(
-            instance_count
-                * (crate::resources::INSTANCE_RECORD_SIZE as usize / std::mem::size_of::<f32>()),
-        );
+        let mut record_inputs = std::mem::take(&mut self.scratch_record_inputs);
+        record_inputs.clear();
+        record_inputs.reserve(instance_count);
         self.last_instance_ids.clear();
         self.last_instance_ids.reserve(instance_count);
-        self.frame_bounds.clear();
-        self.frame_bounds.reserve(instance_count);
-        for (i, instance) in snapshot.instances.iter().enumerate().take(instance_count) {
-            let moved = self.prev_models.get(&instance.object_id) != Some(&instance.model);
-            self.prev_models.insert(instance.object_id, instance.model);
+        for instance in snapshot.instances.iter().take(instance_count) {
+            let moved =
+                self.prev_models.insert(instance.object_id, instance.model) != Some(instance.model);
             self.last_instance_ids.push(instance.object_id);
-            let (lod, forced) = self.frame_lods.get(i).copied().unwrap_or((0, false));
-            let bounds = write_instance_record(
-                instance,
-                &snapshot.meshes,
+            let (lod, forced) = self
+                .frame_lods
+                .get(record_inputs.len())
+                .copied()
+                .unwrap_or((0, false));
+            let (bounds_inflate, tess_stage2) = match self.tess_plan.get(&instance.mesh) {
+                Some(entry) => (
+                    entry.inflate,
+                    self.resources
+                        .tess_state(instance.mesh)
+                        .map(|state| state.stage2_active)
+                        .unwrap_or(false),
+                ),
+                None => (0.0, false),
+            };
+            record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
                 moved,
-                self.tess_plan
-                    .get(&instance.mesh)
-                    .map(|e| e.inflate)
-                    .unwrap_or(0.0),
-                self.resources
-                    .tess_state(instance.mesh)
-                    .map(|st| st.stage2_active)
-                    .unwrap_or(false),
-                &mut instance_data,
-            );
-            self.frame_bounds.push(bounds);
+                bounds_inflate,
+                tess_stage2,
+            });
         }
+        write_instance_records(
+            &snapshot.instances[..instance_count],
+            &snapshot.meshes,
+            &record_inputs,
+            &mut instance_data,
+            &mut self.frame_bounds,
+        );
+        self.last_prep_breakdown.instance_pack_ms = instance_start.elapsed().as_secs_f32() * 1000.0;
+        self.scratch_record_inputs = record_inputs;
         if !instance_data.is_empty() {
             uploads.write_buffer(
                 self.resources.instances_buffer(),

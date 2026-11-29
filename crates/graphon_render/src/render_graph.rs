@@ -1305,13 +1305,16 @@ pub struct FrameReport {
     /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
     /// мс. Заполняет рендерер при `take_frame_report`.
     pub prep_ms: f32,
-    /// Записи renderer_prepare, отправленные через opt-in StagingBelt.
+    /// Записи renderer_prepare, отправленные через StagingBelt.
     pub upload_belt_writes: u32,
     pub upload_belt_bytes: u64,
     /// Записи renderer_prepare, оставленные на прямом queue.write_buffer пути.
     /// Записи самих стадий в эти счётчики не входят.
     pub upload_direct_writes: u32,
     pub upload_direct_bytes: u64,
+    /// Прямые записи renderer_prepare крупнее 64 КиБ: при включённом belt
+    /// допустимы только для невыровненных данных.
+    pub upload_direct_large_writes: u32,
     /// Пауза конвейера между кадрами: от прошлого present до конца ожидания
     /// пейсера (предпросмотры/подготовка + сон пейсера + ожидание кадра от
     /// главного потока), мс.
@@ -1342,6 +1345,7 @@ impl FrameReport {
             upload_belt_bytes: 0,
             upload_direct_writes: 0,
             upload_direct_bytes: 0,
+            upload_direct_large_writes: 0,
             present_wait_ms: 0.0,
             readback_wait_ms: 0.0,
             present_ms: 0.0,

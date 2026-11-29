@@ -1,6 +1,27 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
 #[cfg(test)]
+mod telemetry_tests {
+    #[test]
+    fn frame_breakdowns_start_from_zero() {
+        let prep = crate::stage::PrepBreakdown::default();
+        assert_eq!(prep.frame_uniforms_ms, 0.0);
+        assert_eq!(prep.scene_assets_ms, 0.0);
+        assert_eq!(prep.cull_data_ms, 0.0);
+        assert_eq!(prep.instance_records_ms, 0.0);
+        assert_eq!(prep.gi_proxy_count, 0);
+
+        let encode = crate::stage::EncodeBreakdown::default();
+        assert_eq!(encode.setup_ms, 0.0);
+        assert_eq!(encode.csm_ms, 0.0);
+        assert_eq!(encode.prepare_uniforms_ms, 0.0);
+        assert_eq!(encode.upload_finish_ms, 0.0);
+        assert_eq!(encode.stages_wall_ms, 0.0);
+        assert_eq!(encode.tail_ms, 0.0);
+    }
+}
+
+#[cfg(test)]
 mod pt_scene_tests {
     use crate::debug_view::DebugView;
     use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot, RenderSnapshot};
@@ -1343,7 +1364,7 @@ mod tests_41c {
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
         let read_params5_w = |r: &[f32]| r[48 + 4 * 7 + 3]; // … + params2/bounds/info/3..5 → w
         let build = |i: crate::snapshot::InstanceSnapshot| {
-            let mut record = Vec::new();
+            let mut record = vec![0.0; crate::resources::INSTANCE_RECORD_SIZE as usize / 4];
             write_instance_record(&i, &library, 0, false, false, 0.0, false, &mut record);
             record
         };
@@ -1383,7 +1404,7 @@ mod tests_41c {
         };
         let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
         let build = |i: crate::snapshot::InstanceSnapshot| {
-            let mut record = Vec::new();
+            let mut record = vec![0.0; crate::resources::INSTANCE_RECORD_SIZE as usize / 4];
             write_instance_record(&i, &library, 0, false, false, 0.0, false, &mut record);
             record
         };
@@ -1514,6 +1535,82 @@ mod tests_41c {
             1.7,
             "слайдер силы едет в uniform без клиппинга (кламп в шейдере)"
         );
+    }
+
+    /// Пакетная запись сохраняет исходный порядок и полностью перезаписывает
+    /// переиспользуемые буферы; уменьшение набора отсекает старый хвост.
+    #[test]
+    fn instance_record_batches_cover_reused_buffers() {
+        let library = MeshLibrary::procedural();
+        let instances: Vec<_> = (0..17)
+            .map(|i| {
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.5 + (i % 3) as f32, 1.0, 1.5),
+                    glam::Quat::from_rotation_y(i as f32 * 0.01),
+                    Vec3::new(i as f32 * 0.25, (i % 11) as f32, -(i as f32)),
+                );
+                InstanceSnapshot {
+                    mesh: crate::mesh::MeshId::CUBE,
+                    model,
+                    prev_model: Mat4::from_translation(model.w_axis.truncate() - Vec3::X),
+                    material: crate::snapshot::MaterialSnapshot {
+                        shader: (i % 3) as u64,
+                        ..Default::default()
+                    },
+                    transparent: i % 5 == 0,
+                    cast_shadows: i % 7 != 0,
+                    skin_base: 0,
+                    section: (i % 7) as u32,
+                    sectioned: i % 2 == 0,
+                    object_id: (i * 17 + 3) as u64,
+                    lod_override: None,
+                    morph_weights: Vec::new(),
+                    refl_probe: 0,
+                }
+            })
+            .collect();
+        let inputs: Vec<_> = (0..instances.len())
+            .map(|i| InstanceRecordInput {
+                lod: (i % 3) as u8,
+                forced: i % 4 == 0,
+                moved: i % 5 == 0,
+                bounds_inflate: (i % 3) as f32 * 0.1,
+                tess_stage2: i % 6 == 0,
+            })
+            .collect();
+        let record_floats = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
+        let mut expected_records = vec![f32::NAN; instances.len() * record_floats];
+        let mut expected_bounds = vec![[f32::NAN; 4]; instances.len()];
+        for (i, (instance, input)) in instances.iter().zip(&inputs).enumerate() {
+            expected_bounds[i] = write_instance_record(
+                instance,
+                &library,
+                input.lod,
+                input.forced,
+                input.moved,
+                input.bounds_inflate,
+                input.tess_stage2,
+                &mut expected_records[i * record_floats..(i + 1) * record_floats],
+            );
+        }
+        let mut records = vec![f32::NAN; instances.len() * record_floats];
+        let mut bounds = vec![[f32::NAN; 4]; instances.len()];
+        write_instance_records(&instances, &library, &inputs, &mut records, &mut bounds);
+        assert!(records
+            .iter()
+            .zip(&expected_records)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert_eq!(bounds, expected_bounds);
+
+        write_instance_records(
+            &instances[..1],
+            &library,
+            &inputs[..1],
+            &mut records,
+            &mut bounds,
+        );
+        assert_eq!(records, expected_records[..record_floats]);
+        assert_eq!(bounds, expected_bounds[..1]);
     }
 }
 

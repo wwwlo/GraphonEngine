@@ -393,6 +393,7 @@ impl Renderer {
         &mut self,
         device: &Device,
         queue: &Queue,
+        uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
         csm: &[crate::csm::Cascade],
     ) {
@@ -444,7 +445,7 @@ impl Renderer {
                 args[cull_forward_args_base(mesh_count as u64) as usize + slot + 2] = first;
             }
         }
-        queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
+        uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
 
         // Окклюзионный куллинг (Hi-Z): настройки узла «Мир» → uniform cs_cull
         // (x = вкл, y = порог кадров, z = глубинный запас, w = mip-сдвиг;
@@ -458,7 +459,7 @@ impl Renderer {
         let occl = &snapshot.occlusion;
         let occl_on = occl.enabled && self.pyramid_valid;
         let prev_cam = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
-        queue.write_buffer(
+        uploads.write_buffer(
             self.resources.occl_params_buffer(),
             0,
             f32_bytes(&[
@@ -472,7 +473,7 @@ impl Renderer {
                 0.0,
             ]),
         );
-        queue.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 16]);
+        uploads.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 16]);
 
         // Шейдер-графы (SG2): компиляция вариантов + CPU-списки граф-
         // инстансов в хвосте cull-буфера (кулл их пропустил, gbuffer-пасс
@@ -990,8 +991,8 @@ impl Renderer {
             let p = resources::MAX_GRAPH_DRAWS + resources::SG_POST_PARAM_PAGES + i;
             pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
-        queue.write_buffer(self.resources.graph_params_buffer(), 0, f32_bytes(&pages));
-        queue.write_buffer(
+        uploads.write_buffer(self.resources.graph_params_buffer(), 0, f32_bytes(&pages));
+        uploads.write_buffer(
             self.resources.cull_buffer(),
             (resources::cull_graph_words_base(mesh_count as u64) * 4) as u64,
             cluster_bytes(&region),
@@ -1003,7 +1004,7 @@ impl Renderer {
             for (m, slot) in ids.chunks_exact_mut(64).enumerate() {
                 slot[0] = m as u32;
             }
-            queue.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
+            uploads.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
             self.shadow_ids_written = mesh_count;
         }
 
@@ -1023,7 +1024,7 @@ impl Renderer {
             vps[v * 16..v * 16 + 16].copy_from_slice(&c.view_proj.to_cols_array());
         }
         // Матрицы граней и слоты огней — [позиция, 1/радиус]. Оба региона
-        // заливаются ПО ОДНОЙ записи на буфер: каждый queue.write_buffer
+        // заливаются ПО ОДНОЙ записи на буфер: каждый uploads.write_buffer
         // стоит ~1 мс, 72 записи граней съедали ~90 мс/кадр (6 FPS при
         // ≥6 огнях с cast_shadows).
         // Слот VP — 256 Б (= 64 f32, шаг биндинга под-диапазонов), матрица
@@ -1053,16 +1054,16 @@ impl Renderer {
                 }
             }
         }
-        queue.write_buffer(
+        uploads.write_buffer(
             self.resources.point_face_vp_buffer(),
             0,
             f32_bytes(&face_vps),
         );
         // Нет кастующих огней — ids-регион пуст, запись пропускается.
         if !face_ids.is_empty() {
-            queue.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
+            uploads.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
         }
-        queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
+        uploads.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
         // Теневые слоты (динамические, 41c без капа 4): по мешу реальные
         // секции (кап 128) + whole-слот; префикс section_base идёт в
         // заголовок буфера, тот же маппинг повторяют cs_shadow_cull и
@@ -1188,7 +1189,7 @@ impl Renderer {
             }
         }
         self.resources.set_shadow_slot_lod(slot_lod);
-        queue.write_buffer(
+        uploads.write_buffer(
             self.resources.shadow_cull_buffer(),
             0,
             cluster_bytes(&shadow_args),

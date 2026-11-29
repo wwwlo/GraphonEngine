@@ -1,13 +1,12 @@
-//! Кольцо staging-uploads для мелких CPU→GPU записей живого кадра.
+//! Кольцо staging-uploads для выровненных CPU→GPU записей живого кадра.
 //! Destination-буферы не дублируются: одна GPU-очередь уже упорядочивает копии.
 
 use std::collections::HashMap;
 
 use wgpu::{Buffer, BufferAddress, BufferSize, CommandBuffer, CommandEncoder, Device, Queue};
 
-pub(crate) const UPLOAD_BELT_CHUNK_BYTES: u64 = 64 * 1024;
-const MAX_BELT_WRITE_BYTES: u64 = 64 * 1024;
-const MAX_FRAME_BELT_BYTES: u64 = 256 * 1024;
+pub(crate) const UPLOAD_BELT_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+const LARGE_WRITE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UploadStats {
@@ -15,6 +14,7 @@ pub(crate) struct UploadStats {
     pub belt_bytes: u64,
     pub direct_writes: u32,
     pub direct_bytes: u64,
+    pub direct_large_writes: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,17 +24,13 @@ enum UploadRoute {
     Direct,
 }
 
-fn upload_route(enabled: bool, offset: BufferAddress, len: u64, used: u64) -> UploadRoute {
+fn upload_route(enabled: bool, offset: BufferAddress, len: u64, allow_small: bool) -> UploadRoute {
     if len == 0 {
         return UploadRoute::Empty;
     }
     let aligned = offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
         && len.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-    if enabled
-        && aligned
-        && len <= MAX_BELT_WRITE_BYTES
-        && used.saturating_add(len) <= MAX_FRAME_BELT_BYTES
-    {
+    if enabled && aligned && (allow_small || len > LARGE_WRITE_BYTES) {
         UploadRoute::Belt
     } else {
         UploadRoute::Direct
@@ -46,7 +42,13 @@ fn target_route(
     key: usize,
     candidate: UploadRoute,
 ) -> UploadRoute {
-    *routes.entry(key).or_insert(candidate)
+    let route = routes.entry(key).or_insert(candidate);
+    // Direct → Belt безопасен: ранние queue.write_buffer предшествуют upload CB.
+    // Обратный переход поставил бы direct перед уже записанной belt-копией.
+    if *route == UploadRoute::Direct && candidate == UploadRoute::Belt {
+        *route = UploadRoute::Belt;
+    }
+    *route
 }
 
 /// Per-frame приёмник записей. Belt живёт в Renderer между кадрами, encoder
@@ -54,10 +56,11 @@ fn target_route(
 pub(crate) struct FrameUploads<'a> {
     queue: &'a Queue,
     belt: Option<&'a mut wgpu::util::StagingBelt>,
+    allow_small: bool,
     encoder: Option<CommandEncoder>,
     stats: UploadStats,
-    /// Первый маршрут destination сохраняется на весь кадр: pending direct
-    /// writes всегда предшествуют upload CB, смешение меняло бы порядок записей.
+    /// Belt не понижается до Direct: pending direct всегда предшествуют upload CB.
+    /// Direct может повышаться до Belt при поздней крупной записи того же буфера.
     routes: HashMap<usize, UploadRoute>,
 }
 
@@ -66,6 +69,7 @@ impl<'a> FrameUploads<'a> {
         device: &Device,
         queue: &'a Queue,
         belt: Option<&'a mut wgpu::util::StagingBelt>,
+        allow_small: bool,
     ) -> Self {
         let encoder = belt.as_ref().map(|_| {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -75,6 +79,7 @@ impl<'a> FrameUploads<'a> {
         Self {
             queue,
             belt,
+            allow_small,
             encoder,
             stats: UploadStats::default(),
             routes: HashMap::new(),
@@ -83,7 +88,7 @@ impl<'a> FrameUploads<'a> {
 
     pub fn write_buffer(&mut self, target: &Buffer, offset: BufferAddress, data: &[u8]) {
         let len = data.len() as u64;
-        let route = upload_route(self.belt.is_some(), offset, len, self.stats.belt_bytes);
+        let route = upload_route(self.belt.is_some(), offset, len, self.allow_small);
         if route == UploadRoute::Empty {
             return;
         }
@@ -95,6 +100,7 @@ impl<'a> FrameUploads<'a> {
                 self.queue.write_buffer(target, offset, data);
                 self.stats.direct_writes += 1;
                 self.stats.direct_bytes += len;
+                self.stats.direct_large_writes += u32::from(len > LARGE_WRITE_BYTES);
             }
             UploadRoute::Belt => {
                 let size = BufferSize::new(len).expect("непустая belt-запись");
@@ -128,28 +134,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upload_policy_handles_alignment_limits_and_budget() {
-        assert_eq!(upload_route(true, 0, 0, 0), UploadRoute::Empty);
-        assert_eq!(upload_route(false, 0, 16, 0), UploadRoute::Direct);
-        assert_eq!(upload_route(true, 2, 16, 0), UploadRoute::Direct);
-        assert_eq!(upload_route(true, 0, 15, 0), UploadRoute::Direct);
-        assert_eq!(upload_route(true, 0, 16, 0), UploadRoute::Belt);
+    fn upload_policy_handles_alignment_and_large_writes() {
+        assert_eq!(upload_route(true, 0, 0, false), UploadRoute::Empty);
+        assert_eq!(upload_route(false, 0, 16, true), UploadRoute::Direct);
+        assert_eq!(upload_route(true, 2, 16, true), UploadRoute::Direct);
+        assert_eq!(upload_route(true, 0, 15, true), UploadRoute::Direct);
+        assert_eq!(upload_route(true, 0, 16, false), UploadRoute::Direct);
+        assert_eq!(upload_route(true, 0, 16, true), UploadRoute::Belt);
         assert_eq!(
-            upload_route(true, 0, MAX_BELT_WRITE_BYTES + 4, 0),
-            UploadRoute::Direct
+            upload_route(true, 0, LARGE_WRITE_BYTES + 4, false),
+            UploadRoute::Belt
         );
         assert_eq!(
-            upload_route(true, 0, 16, MAX_FRAME_BELT_BYTES - 8),
-            UploadRoute::Direct
-        );
-        assert_eq!(
-            upload_route(true, 0, 16, MAX_FRAME_BELT_BYTES - 16),
+            upload_route(true, 0, 4 * 1024 * 1024, false),
             UploadRoute::Belt
         );
     }
 
     #[test]
-    fn target_route_is_stable_within_frame() {
+    fn target_route_never_reorders_writes() {
         let mut routes = HashMap::new();
         assert_eq!(
             target_route(&mut routes, 7, UploadRoute::Belt),
@@ -165,7 +168,11 @@ mod tests {
         );
         assert_eq!(
             target_route(&mut routes, 9, UploadRoute::Belt),
-            UploadRoute::Direct
+            UploadRoute::Belt
+        );
+        assert_eq!(
+            target_route(&mut routes, 9, UploadRoute::Direct),
+            UploadRoute::Belt
         );
     }
 }
