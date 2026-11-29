@@ -1,9 +1,9 @@
 //! `ui_overlay` — игровой UI (Этап 1, docs/ui.md).
 //!
-//! Рисует кадр из `snapshot.ui` ([`graphon_ui::RenderFrame`]): дельты атласа
-//! уходят в `ui overlay`-текстуру через queue.write_texture, вершины/индексы
-//! (px) конвертируются в NDC и пишутся в динамические буферы, batches
-//! рисуются со scissor. Premultiplied-бленд пайплайна; очистка таргета —
+//! Рисует кадр из `snapshot.ui` ([`graphon_ui::RenderFrame`]): вершины (px)
+//! конвертируются в NDC и вместе с индексами записываются в prepare через
+//! `FrameUploads`; пасс применяет дельты атласа через queue.write_texture и
+//! рисует batches со scissor. Premultiplied-бленд пайплайна; очистка таргета —
 //! LoadOp::Clear(TRANSPARENT) при отрисовке (урок «призрака интерфейса»:
 //! рантайм перерисовывает содержимое с нуля, персистентность не переносить).
 //! Таргет персистентный и переживает замену мира: когда UI исчезает (сцена
@@ -12,9 +12,8 @@
 //! сэмплил бы протухшее меню поверх сцен без UI.
 //!
 //! shortcut: VB/IB фиксированной ёмкости (UI_VERT_CAP/UI_IDX_CAP) — превышение
-//! режет кадр с WARN в лог; апгрейд — растущие буферы, но device в пассы
-//! не проведён (FrameContext несёт queue/encoder, буферы создаёт frame_init):
-//! нужен заём device в стадию + interior-mutability в FrameResources. Потолок
+//! режет кадр с WARN в лог; апгрейд — растущие буферы в prepare и передача
+//! актуальных handles в пасс через interior-mutability FrameResources. Потолок
 //! 8192 квадов кадра — до волны текстовых списков не достижим.
 
 use crate::stage::FrameContext;
@@ -56,7 +55,7 @@ fn overlay_action(ui: Option<&graphon_ui::RenderFrame>, stale: bool) -> UiOverla
     }
     if frame.verts.is_empty() || frame.batches.is_empty() {
         // Документ есть, но рисовать нечего (всё скрыто): тот же призрак,
-        // что и у сцены без UI, — гасим протухший контент.
+        // что и сцена без UI, — гасим протухший контент.
         return if stale {
             UiOverlayAction::ClearStale
         } else {
@@ -64,6 +63,40 @@ fn overlay_action(ui: Option<&graphon_ui::RenderFrame>, stale: bool) -> UiOverla
         };
     }
     UiOverlayAction::Draw
+}
+
+/// Упаковка VB для prepare-фазы, где живой кадр имеет доступ к FrameUploads.
+/// Индексы уже лежат в RenderFrame как u32 и копируются вызывающим без scratch.
+pub(crate) fn prepare_vertices(
+    ui: Option<&graphon_ui::RenderFrame>,
+    stale: bool,
+    target_size: (u32, u32),
+) -> Option<Vec<f32>> {
+    if overlay_action(ui, stale) != UiOverlayAction::Draw {
+        return None;
+    }
+    let frame = ui.expect("Draw только с кадром UI");
+    if frame.verts.len() > UI_VERT_CAP || frame.indices.len() > UI_IDX_CAP {
+        return None;
+    }
+
+    // px → NDC (y вниз → вверх), 10 f32 на вершину (stride 40,
+    // см. frame_init: pos2/uv2/color4/extra2). Origin — рект видимой
+    // области между панелями редактора.
+    let (w, h) = (target_size.0 as f32, target_size.1 as f32);
+    let (ox, oy) = (frame.origin[0], frame.origin[1]);
+    let mut verts = vec![0.0f32; frame.verts.len() * 10];
+    for (i, v) in frame.verts.iter().enumerate() {
+        let o = i * 10;
+        verts[o] = ((v.pos[0] + ox) / w) * 2.0 - 1.0;
+        verts[o + 1] = 1.0 - ((v.pos[1] + oy) / h) * 2.0;
+        verts[o + 2] = v.uv[0];
+        verts[o + 3] = v.uv[1];
+        verts[o + 4..o + 8].copy_from_slice(&v.color);
+        verts[o + 8] = v.extra[0];
+        verts[o + 9] = v.extra[1];
+    }
+    Some(verts)
 }
 
 /// Экранный UI: печать мега-документа в ui_overlay полного размера.
@@ -177,31 +210,9 @@ fn run_into(
         );
     }
 
-    // px → NDC (y вниз → вверх) и упаковка в буферы. Размер таргета —
-    // аргумент (экранный UI — полный размер вне render scale). 10 f32 на
-    // вершину (stride 40, см. frame_init: pos2/uv2/color4/extra2).
-    // origin — оффсет лейаута в px таргета: рект видимой области между
-    // панелями редактора (см. RenderFrame.origin) — UI центрируется
-    // в вьюпорте, а не в окне.
+    // VB/IB уже записаны в prepare через FrameUploads: upload CB предшествует
+    // scene CB в том же submit, поэтому здесь остаётся только отрисовка.
     let (ox, oy) = (frame.origin[0], frame.origin[1]);
-    let mut verts = vec![0.0f32; frame.verts.len() * 10];
-    for (i, v) in frame.verts.iter().enumerate() {
-        let o = i * 10;
-        verts[o] = ((v.pos[0] + ox) / w) * 2.0 - 1.0;
-        verts[o + 1] = 1.0 - ((v.pos[1] + oy) / h) * 2.0;
-        verts[o + 2] = v.uv[0];
-        verts[o + 3] = v.uv[1];
-        verts[o + 4..o + 8].copy_from_slice(&v.color);
-        verts[o + 8] = v.extra[0];
-        verts[o + 9] = v.extra[1];
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4) };
-    ctx.queue.write_buffer(vertex_buffer, 0, bytes);
-    let idx_bytes = unsafe {
-        std::slice::from_raw_parts(frame.indices.as_ptr().cast::<u8>(), frame.indices.len() * 4)
-    };
-    ctx.queue.write_buffer(index_buffer, 0, idx_bytes);
-
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -253,7 +264,7 @@ fn run_into(
 
 #[cfg(test)]
 mod tests {
-    use super::{overlay_action, UiOverlayAction};
+    use super::{overlay_action, prepare_vertices, UiOverlayAction};
 
     fn frame(changed: bool, empty: bool) -> graphon_ui::RenderFrame {
         let mut f = graphon_ui::RenderFrame {
@@ -314,5 +325,29 @@ mod tests {
         let f = frame(true, false);
         assert_eq!(overlay_action(Some(&f), false), UiOverlayAction::Draw);
         assert_eq!(overlay_action(Some(&f), true), UiOverlayAction::Draw);
+    }
+
+    /// Prepare упаковывает только изменённый валидный кадр; неизменный UI
+    /// продолжает использовать persistent target без повторной записи VB.
+    #[test]
+    fn prepare_packs_only_changed_valid_frame() {
+        let mut f = frame(true, false);
+        f.origin = [10.0, 20.0];
+        f.verts[0].pos = [90.0, 30.0];
+        let verts = prepare_vertices(Some(&f), false, (200, 100)).expect("VB upload");
+        assert_eq!(verts.len(), 10);
+        assert_eq!(&verts[..4], &[0.0, 0.0, 0.0, 0.0]);
+        f.changed = false;
+        assert!(prepare_vertices(Some(&f), false, (200, 100)).is_none());
+        f.changed = true;
+        f.verts = (0..=super::UI_VERT_CAP)
+            .map(|_| graphon_ui::UiVertex {
+                pos: [0.0, 0.0],
+                uv: [0.0, 0.0],
+                color: [1.0; 4],
+                extra: [0.0; 2],
+            })
+            .collect();
+        assert!(prepare_vertices(Some(&f), false, (200, 100)).is_none());
     }
 }

@@ -198,7 +198,12 @@ headless GPU-timestamp не заменяет наблюдение за сост�
   завершения submit, поэтому steady-state не аллоцирует staging заново на каждый
   `write_buffer`. Память кольца определяется high-water набором одновременно
   занятых uploads; невыровненные записи остаются прямыми.
-  Записи самих стадий/UI по-прежнему прямые и не входят в счётчики
+  Записи VB/IB игрового UI вынесены из `ui_overlay` в prepare и тоже проходят
+  `FrameUploads`; сама стадия оставляет только дельты атласа через
+  `write_texture` и отрисовку. `UiDesignerBaker` использует собственный persistent
+  belt: его VB/IB-копии и bake-pass находятся в одном encoder/CB, а
+  `finish_and_recall_on_submit` вызывается перед гарантированным submit.
+  Дельты UI-атласов и записи отдельного designer-belt не входят в счётчики
   `upload_direct_*`; `upload_direct_large_writes` отдельно считает прямые записи
   prepare крупнее 64 КиБ. Маршрут destination может повышаться Direct → Belt
   при поздней крупной записи, но не наоборот: pending direct предшествуют upload
@@ -209,7 +214,9 @@ headless GPU-timestamp не заменяет наблюдение за сост�
   scene/compute кадром. Legacy
   `Renderer::render` остаётся one-CB/direct-write, parallel ranges в belt не
   ходят. Это staging-ring, а не дублирование destination/cull/indirect буферов.
-  `upload_belt_smoke` даёт PNG-hash A/B; с
+  `upload_belt_smoke` даёт PNG-hash A/B и создаёт реальный `snapshot.ui`: первый
+  изменённый UI-кадр обязан добавить VB/IB в выбранный belt/direct-маршрут, а
+  последующие неизменные кадры — не писать их повторно. С
   `GRAPHON_UPLOAD_SMOKE_SCENE=assets/scenes/test_terrain.ges` также проверяет
   крупные belt-записи, нулевой large-direct и одинаковое число chunks между
   drained-чекпоинтами до/после steady-кадров.

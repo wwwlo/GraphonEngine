@@ -70,7 +70,7 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(16)
-        .max(1);
+        .max(2);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -129,6 +129,23 @@ fn main() {
     } else {
         World::new()
     };
+    world.ui_doc = Some("ui/upload_belt_smoke.gui".into());
+    world
+        .apply_ui_source_str(
+            "ui/upload_belt_smoke.gui",
+            r#"
+version: 1
+elements:
+  - name: upload_belt_probe
+    transform: { anchor_min: [0, 0], anchor_max: [1, 1], offsets: [0, 0, 0, 0] }
+    components:
+      - panel: { color: [0.01, 0.01, 0.015, 0.45] }
+"#,
+        )
+        .expect("upload belt UI");
+    if let Some(rt) = world.ui.borrow_mut().as_mut() {
+        rt.set_viewport([WIDTH as f32, HEIGHT as f32]);
+    }
     world.set_demo_time(1.15);
     world.update(1.0 / 60.0);
     let mut prep_samples = Vec::new();
@@ -137,8 +154,19 @@ fn main() {
     let mut belt_bytes = 0u64;
     let mut direct_writes = 0u64;
     let mut direct_large_writes = 0u64;
+    let mut first_uploads = (0u32, 0u32);
+    let mut steady_uploads = (0u32, 0u32);
     for i in 0..frames {
         let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        if i == 0 {
+            let ui = snapshot.ui.as_ref().expect("UI snapshot");
+            assert!(
+                ui.changed && !ui.verts.is_empty() && !ui.indices.is_empty(),
+                "первый UI-кадр должен реально загружать VB/IB"
+            );
+        } else if let Some(ui) = snapshot.ui.as_ref() {
+            assert!(!ui.changed, "probe UI должен оставаться неизменным");
+        }
         let started = std::time::Instant::now();
         let commands = renderer.render_batched(
             &device,
@@ -158,6 +186,12 @@ fn main() {
             belt_bytes += report.upload_belt_bytes;
             direct_writes += u64::from(report.upload_direct_writes);
             direct_large_writes += u64::from(report.upload_direct_large_writes);
+            let current = (report.upload_belt_writes, report.upload_direct_writes);
+            if i == 0 {
+                first_uploads = current;
+            } else if i == 1 {
+                steady_uploads = current;
+            }
             if i >= 8 {
                 prep_samples.push(report.prep_ms);
             }
@@ -273,8 +307,28 @@ fn main() {
     }
     let (prep_mean, prep_p50, prep_p95) = timing_stats(&mut prep_samples);
     let (encode_mean, encode_p50, encode_p95) = timing_stats(&mut encode_samples);
+    let first_extra_belt_writes = first_uploads.0.saturating_sub(steady_uploads.0);
+    let first_extra_direct_writes = first_uploads.1.saturating_sub(steady_uploads.1);
+    // Во встроенном World два first-only upload'а сцены; переведённый UI добавляет
+    // ровно VB+IB. Для внешних сцен допускаем их дополнительные first-only записи.
+    let expected_first_extra = 4;
+    let (actual, route) = match mode {
+        "on_all" => (first_extra_belt_writes, "belt"),
+        _ => (first_extra_direct_writes, "direct"),
+    };
+    if scene_path.is_none() {
+        assert_eq!(
+            actual, expected_first_extra,
+            "UI VB/IB не попали в ожидаемый {route}-маршрут либо изменился набор first-only upload'ов World"
+        );
+    } else {
+        assert!(
+            actual >= expected_first_extra,
+            "UI VB/IB не попали в ожидаемый {route}-маршрут: {actual}"
+        );
+    }
     println!(
-        "RESULT belt={mode} frames={frames} hash128={} belt_writes={belt_writes} belt_bytes={belt_bytes} direct_writes={direct_writes} direct_large_writes={direct_large_writes} chunks_stable={chunks_stable} prep_mean={prep_mean:.4} prep_p50={prep_p50:.4} prep_p95={prep_p95:.4} encode_mean={encode_mean:.4} encode_p50={encode_p50:.4} encode_p95={encode_p95:.4} chunks={chunks} path={}",
+        "RESULT belt={mode} frames={frames} hash128={} belt_writes={belt_writes} belt_bytes={belt_bytes} direct_writes={direct_writes} direct_large_writes={direct_large_writes} first_extra_belt_writes={first_extra_belt_writes} first_extra_direct_writes={first_extra_direct_writes} chunks_stable={chunks_stable} prep_mean={prep_mean:.4} prep_p50={prep_p50:.4} prep_p95={prep_p95:.4} encode_mean={encode_mean:.4} encode_p50={encode_p50:.4} encode_p95={encode_p95:.4} chunks={chunks} path={}",
         hash128_hex(&bytes),
         path.display()
     );

@@ -16,9 +16,9 @@
 //! дельта свежего атласа, поэтому смена документа безопасна).
 
 use wgpu::{
-    BindGroup, BindGroupLayout, Buffer, ColorTargetState, ColorWrites, Device, Extent3d,
-    FilterMode, LoadOp, Operations, Queue, RenderPassDescriptor, RenderPipeline, StoreOp, Texture,
-    TextureAspect, TextureFormat, TextureView,
+    BindGroup, BindGroupLayout, Buffer, BufferSize, ColorTargetState, ColorWrites, Device,
+    Extent3d, FilterMode, LoadOp, Operations, Queue, RenderPassDescriptor, RenderPipeline, StoreOp,
+    Texture, TextureAspect, TextureFormat, TextureView,
 };
 
 /// Ёмкость VB/IB (паритет пасса игрового UI — дизайн-документы мелкие).
@@ -36,6 +36,7 @@ pub struct UiDesignerBaker {
     atlas_tex: Texture,
     vb: Buffer,
     ib: Buffer,
+    upload_belt: wgpu::util::StagingBelt,
     pipeline: RenderPipeline,
     bind_group: BindGroup,
 }
@@ -198,6 +199,10 @@ impl UiDesignerBaker {
             atlas_tex,
             vb,
             ib,
+            upload_belt: wgpu::util::StagingBelt::new(
+                device.clone(),
+                crate::stage::UPLOAD_BELT_CHUNK_BYTES,
+            ),
             pipeline,
             bind_group,
         }
@@ -330,16 +335,26 @@ impl UiDesignerBaker {
         }
         let bytes =
             unsafe { std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4) };
-        queue.write_buffer(&self.vb, 0, bytes);
         let idx_bytes = unsafe {
             std::slice::from_raw_parts(frame.indices.as_ptr().cast::<u8>(), frame.indices.len() * 4)
         };
-        queue.write_buffer(&self.ib, 0, idx_bytes);
-
-        let view_out = self.view.as_ref().expect("создана с текстурой");
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ui designer bake"),
         });
+        if !bytes.is_empty() {
+            let size = BufferSize::new(bytes.len() as u64).expect("непустой UI VB");
+            self.upload_belt
+                .write_buffer(&mut encoder, &self.vb, 0, size)
+                .copy_from_slice(bytes);
+        }
+        if !idx_bytes.is_empty() {
+            let size = BufferSize::new(idx_bytes.len() as u64).expect("непустой UI IB");
+            self.upload_belt
+                .write_buffer(&mut encoder, &self.ib, 0, size)
+                .copy_from_slice(idx_bytes);
+        }
+
+        let view_out = self.view.as_ref().expect("создана с текстурой");
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("ui designer bake"),
@@ -385,6 +400,9 @@ impl UiDesignerBaker {
                 pass.draw_indexed(b.start..b.start + b.count, 0, 0..1);
             }
         }
+        // Копии VB/IB и отрисовка находятся в одном CB. Закрыть belt нужно до
+        // finish; обязательный submit ниже возвращает chunks через map-callback.
+        self.upload_belt.finish_and_recall_on_submit(&encoder);
         queue.submit(Some(encoder.finish()));
         Some((self.view.as_ref().expect("создана с текстурой"), recreated))
     }

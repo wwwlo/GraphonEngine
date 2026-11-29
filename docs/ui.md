@@ -903,7 +903,7 @@ docked в UiPrefs, GRAPHON_PANEL=ui), двойной клик по .gui в бр�
 - **layout**: anchors LyShine (offsets y-down `[left, top, right, bottom]`,
   край = anchor-точка + offset) + контейнеры; точечные дети (anchor min==max)
   в LayoutBox кладёт контейнер (explicit offsets > measured > stretch).
-- **batch**: квады → VB/IB (px, конверсия в NDC — в пассе по rt.full_size!),
+- **batch**: квады → VB/IB (px, конверсия в NDC — в prepare по rt.full_size!),
   opaque-first, сплиты по scissor (ClipRect-цепи).
 - **text**: cosmic-text (FontSystem с пустой fontdb — шрифты из assets/fonts,
   «default» → roboto-regular.ttf, Apache-2.0 через jsdelivr; family первого
@@ -913,9 +913,9 @@ docked в UiPrefs, GRAPHON_PANEL=ui), двойной клик по .gui в бр�
   clip-цепи, set/get_property "элемент.компонент.поле", bake → RenderFrame.
 
 Интеграция: `settings.ui_doc` в .ges → World (load.rs) → extract bake →
-RenderSnapshot.ui → пасс ui_overlay (дельты атласа write_texture, VB/IB
-write_buffer, scissor-батчи) → blit.wgsl (ui_tex binding 3 bgl_blit И bgl_rcas,
-бленд premultiplied ДО egui). Ввод: app.rs window_event (только Play,
+RenderSnapshot.ui → prepare (VB/IB через FrameUploads) → пасс ui_overlay
+(дельты атласа write_texture, scissor-батчи) → blit.wgsl (ui_tex binding 3
+bgl_blit И bgl_rcas, бленд premultiplied ДО egui). Ввод: app.rs window_event (только Play,
 режим UiInputMode: Ui поглощает попадания). События: EV_UI_CLICK/HOVER → шина
 play_bg_tick; ноды ui-set-text/ui-set-number/ui-get-text/ui-get-number
 (BgNodeCategory::Ui, реестр 115). Демо: assets/ui/demo.gui (панель по центру —
@@ -973,6 +973,7 @@ CPU median внутрь/наружу/край), app +3 (GFNT round-trip, вып�
 - **cosmic-text 0.19**: set_text БЕЗ font_system; LayoutRun.glyphs напрямую,
   line_top для высоты (боксы глифов baseline-относительные — по ним высота 0);
   swash Image: data/content/placement (left, -top).
-- **write_texture/write_buffer из пасса**: FrameContext таскает queue.
+- **write_texture из пасса**: FrameContext таскает queue; VB/IB записываются
+  раньше, в prepare через FrameUploads.
 - egui overlay и ui overlay — ОБА Bgra8UnormSrgb, premultiplied, ручной
   sRGB-EOTF в blit для 10-битного свопчейна.

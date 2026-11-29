@@ -1475,6 +1475,19 @@ impl Renderer {
         );
         self.last_encode_breakdown.prepare_uniforms_ms =
             prepare_start.elapsed().as_secs_f32() * 1000.0;
+        if let Some(verts) = crate::passes::ui::prepare_vertices(
+            snapshot.ui.as_ref(),
+            self.resources.ui_overlay_content,
+            self.resources.rt.full_size,
+        ) {
+            let frame = snapshot.ui.as_ref().expect("UI vertices требуют кадр");
+            uploads.write_buffer(&self.resources.ui_vertex_buffer, 0, f32_bytes(&verts));
+            uploads.write_buffer(
+                &self.resources.ui_index_buffer,
+                0,
+                cluster_bytes(&frame.indices),
+            );
+        }
         let upload_finish_start = Instant::now();
         let (upload_command, upload_stats) = uploads.finish();
         self.last_encode_breakdown.upload_finish_ms =
