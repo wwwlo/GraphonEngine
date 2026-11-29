@@ -275,6 +275,20 @@ pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     limits
 }
 
+/// Indirect validation wgpu создаёт staging-buffer при `CommandEncoder::finish`.
+/// GE сам формирует indirect-аргументы через cull/compute-стадии; по умолчанию
+/// эта внешняя проверка выключена. Явный WGPU_VALIDATION_INDIRECT_CALL=1
+/// сохраняет её для диагностики, не снимая остальные DEBUG-проверки.
+fn indirect_validation_policy(
+    mut flags: wgpu::InstanceFlags,
+    explicit_wgpu_override: bool,
+) -> wgpu::InstanceFlags {
+    if !explicit_wgpu_override {
+        flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+    }
+    flags
+}
+
 impl Gfx {
     /// Шаг 1 (только главный поток): surface требует raw-хендлов окна,
     /// которых winit 0.30 вне главного потока не отдаёт. Готовый Surface
@@ -285,8 +299,12 @@ impl Gfx {
         // Бэкенды из WGPU_BACKEND (vulkan/dx12/gl/all и пр.); без переменной —
         // все включённые, выбор адаптера — wgpu (HighPerformance + поверхность).
         // Дефолтный new_without_display_handle() env НЕ читает.
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        descriptor.flags = indirect_validation_policy(
+            descriptor.flags,
+            std::env::var_os("WGPU_VALIDATION_INDIRECT_CALL").is_some(),
+        );
+        let instance = wgpu::Instance::new(descriptor);
         let surface = instance
             .create_surface(window)
             .expect("не удалось создать wgpu-поверхность окна");
@@ -562,5 +580,17 @@ mod tests {
             assert_eq!(OutputDepth::from_key(v.key()), Some(v));
         }
         assert_eq!(OutputDepth::from_key("hdr10"), None);
+    }
+
+    #[test]
+    fn indirect_validation_is_opt_in_without_disabling_other_debug_checks() {
+        let flags = wgpu::InstanceFlags::debugging();
+        let default = indirect_validation_policy(flags, false);
+        assert!(!default.contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
+        assert!(default.contains(wgpu::InstanceFlags::DEBUG));
+        assert!(default.contains(wgpu::InstanceFlags::VALIDATION));
+
+        let explicit = indirect_validation_policy(flags, true);
+        assert!(explicit.contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
     }
 }

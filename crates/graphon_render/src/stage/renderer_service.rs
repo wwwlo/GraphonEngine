@@ -33,6 +33,13 @@ pub struct EncodeBreakdown {
     pub prepare_uniforms_ms: f32,
     pub upload_finish_ms: f32,
     pub stages_wall_ms: f32,
+    pub range_setup_ms: f32,
+    pub encoder_create_ms: f32,
+    pub stage_loop_ms: f32,
+    pub timer_finish_ms: f32,
+    pub encoder_finish_ms: f32,
+    pub report_merge_ms: f32,
+    pub gpu_assign_ms: f32,
     pub tail_ms: f32,
 }
 
@@ -407,6 +414,8 @@ impl Renderer {
     pub fn take_frame_report(&mut self) -> Option<crate::render_graph::FrameReport> {
         let mut report = self.pending_report.take()?;
         report.prep_ms = self.last_prep_ms;
+        report.prep_parts = self.last_prep_breakdown;
+        report.encode_parts = self.last_encode_breakdown;
         Some(report)
     }
 

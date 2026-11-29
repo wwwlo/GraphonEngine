@@ -32,12 +32,19 @@ pub struct FrameSample {
     pub ui_ms: f32,
     /// Кодирование кадра рендер-потоком (`Renderer::render`), мс.
     pub encode_ms: f32,
+    /// Acquire свопчейна, мс.
+    pub acquire_ms: f32,
     /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
     /// мс. Гэп «encode − Σ стадий − prep» — накладные render() (encoder,
     /// служебные сбросы) и остатки write_buffer.
     pub prep_ms: f32,
+    /// Пофазовые тайминги prepare и encode из того же отчёта рендерера.
+    pub prep_parts: graphon_render::stage::PrepBreakdown,
+    pub encode_parts: graphon_render::stage::EncodeBreakdown,
     /// Пауза конвейера между кадрами (ожидание пейсера/кадра), мс.
     pub present_wait_ms: f32,
+    /// Poll/collect и запуск previews после present, мс.
+    pub post_present_ms: f32,
     /// Синхронные preview/readback-пути рендер-потока, мс.
     pub readback_wait_ms: f32,
     /// Present свопчейна, мс.
@@ -65,8 +72,12 @@ impl FrameSample {
             extract_ms: report.extract_ms,
             ui_ms,
             encode_ms: report.encode_ms,
+            acquire_ms: report.acquire_ms,
             prep_ms: report.prep_ms,
+            prep_parts: report.prep_parts,
+            encode_parts: report.encode_parts,
             present_wait_ms: report.present_wait_ms,
+            post_present_ms: report.post_present_ms,
             readback_wait_ms: report.readback_wait_ms,
             present_ms: report.present_ms,
             submit_ms: report.submit_ms,
@@ -928,6 +939,32 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     });
 }
 
+const FRAME_DETAIL_COLUMNS: [&str; 23] = [
+    "encode_setup_ms",
+    "encode_csm_ms",
+    "encode_prepare_uniforms_ms",
+    "upload_finish_ms",
+    "stages_wall_ms",
+    "range_setup_ms",
+    "encoder_create_ms",
+    "stage_loop_ms",
+    "timer_finish_ms",
+    "encoder_finish_ms",
+    "report_merge_ms",
+    "gpu_assign_ms",
+    "encode_tail_ms",
+    "frame_uniforms_ms",
+    "scene_assets_ms",
+    "cull_data_ms",
+    "gi_key_ms",
+    "gi_build_ms",
+    "gi_upload_ms",
+    "instance_records_ms",
+    "instance_pack_ms",
+    "custom_params_ms",
+    "graph_bucket_ms",
+];
+
 /// CSV истории (чистая часть для тестов): заголовок + строка на сэмпл,
 /// разделитель «;» (русский Excel), точка в десятичных дробях. После
 /// агрегатов — CPU-мс стадий (`st_<имя>`) и затем GPU-мс (`st_<имя>_gpu`;
@@ -936,8 +973,12 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
 pub fn csv_of(history: &ProfilerHistory) -> String {
     let topo = graphon_render::render_graph::topology();
     let mut out = String::from(
-        "frame;dt_ms;update_ms;extract_ms;ui_ms;encode_ms;prep_ms;readback_wait_ms;present_ms;present_wait_ms;submit_ms;gpu_ms",
+        "frame;dt_ms;update_ms;extract_ms;ui_ms;encode_ms;prep_ms;readback_wait_ms;present_ms;present_wait_ms;submit_ms;gpu_ms;acquire_ms;post_present_ms",
     );
+    for name in FRAME_DETAIL_COLUMNS {
+        out.push(';');
+        out.push_str(name);
+    }
     for pass in &topo.passes {
         out.push_str(";st_");
         out.push_str(pass.name);
@@ -950,7 +991,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     out.push('\n');
     for s in history.iter() {
         out.push_str(&format!(
-            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}",
+            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}",
             s.frame_index,
             s.dt_ms,
             s.update_ms,
@@ -962,8 +1003,39 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             s.present_ms,
             s.present_wait_ms,
             s.submit_ms,
-            s.gpu_ms
+            s.gpu_ms,
+            s.acquire_ms,
+            s.post_present_ms
         ));
+        let encode = s.encode_parts;
+        let prep = s.prep_parts;
+        for ms in [
+            encode.setup_ms,
+            encode.csm_ms,
+            encode.prepare_uniforms_ms,
+            encode.upload_finish_ms,
+            encode.stages_wall_ms,
+            encode.range_setup_ms,
+            encode.encoder_create_ms,
+            encode.stage_loop_ms,
+            encode.timer_finish_ms,
+            encode.encoder_finish_ms,
+            encode.report_merge_ms,
+            encode.gpu_assign_ms,
+            encode.tail_ms,
+            prep.frame_uniforms_ms,
+            prep.scene_assets_ms,
+            prep.cull_data_ms,
+            prep.gi_key_ms,
+            prep.gi_build_ms,
+            prep.gi_upload_ms,
+            prep.instance_records_ms,
+            prep.instance_pack_ms,
+            prep.custom_params_ms,
+            prep.graph_bucket_ms,
+        ] {
+            out.push_str(&format!(";{ms:.3}"));
+        }
         for i in 0..topo.passes.len() {
             let ms = s.stage_ms.get(i).copied().unwrap_or(0.0);
             out.push_str(&format!(";{ms:.3}"));
@@ -1137,8 +1209,10 @@ mod tests {
     fn sample_from_report_fields() {
         let mut report = report_with_stages(9, &[0.5, 1.5, 2.0]);
         report.prep_ms = 3.3;
+        report.prep_parts.instance_pack_ms = 2.2;
+        report.encode_parts.stages_wall_ms = 4.4;
         report.set_main_timing(0.7, 0.8);
-        report.set_tail_timing(0.9, 1.1);
+        report.set_tail_timing(0.9, 1.1, 1.3, 1.5);
         let sample = FrameSample::from_report(&report, 16.7, 2.5);
         assert_eq!(sample.frame_index, 9);
         assert!((sample.dt_ms - 16.7).abs() < 1e-6);
@@ -1147,9 +1221,13 @@ mod tests {
         assert!((sample.ui_ms - 2.5).abs() < 1e-6);
         assert!((sample.encode_ms - 2.0).abs() < 1e-6);
         assert!((sample.prep_ms - 3.3).abs() < 1e-6);
+        assert!((sample.prep_parts.instance_pack_ms - 2.2).abs() < 1e-6);
+        assert!((sample.encode_parts.stages_wall_ms - 4.4).abs() < 1e-6);
         assert!((sample.present_wait_ms - 3.0).abs() < 1e-6);
         assert!((sample.readback_wait_ms - 0.9).abs() < 1e-6);
         assert!((sample.present_ms - 1.1).abs() < 1e-6);
+        assert!((sample.acquire_ms - 1.3).abs() < 1e-6);
+        assert!((sample.post_present_ms - 1.5).abs() < 1e-6);
         assert!((sample.submit_ms - 0.5).abs() < 1e-6);
         assert_eq!(sample.stage_count, 3);
         assert!((sample.stage_ms[1] - 1.5).abs() < 1e-6);
@@ -1414,17 +1492,19 @@ mod tests {
                 "gpu_ms",
             ]
         );
+        assert_eq!(&header[12..14], &["acquire_ms", "post_present_ms"]);
+        assert_eq!(&header[14..37], &FRAME_DETAIL_COLUMNS);
         // Хвост заголовка: блок st_<имя>, затем блок st_<имя>_gpu.
         let topo = graphon_render::render_graph::topology();
         assert_eq!(
             header.len(),
-            12 + topo.passes.len() * 2,
+            37 + topo.passes.len() * 2,
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
-            assert_eq!(header[12 + i], format!("st_{}", pass.name));
+            assert_eq!(header[37 + i], format!("st_{}", pass.name));
             assert_eq!(
-                header[12 + topo.passes.len() + i],
+                header[37 + topo.passes.len() + i],
                 format!("st_{}_gpu", pass.name)
             );
         }
@@ -1434,9 +1514,9 @@ mod tests {
         assert_eq!(first[0], "7");
         assert!((first[1].parse::<f32>().unwrap() - 16.5).abs() < 1e-3);
         // Стадия 0 сэмпла 7 — 1.0 мс CPU (report_with_stages пишет по индексам).
-        assert!((first[12].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
+        assert!((first[37].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
         assert!(
-            (first[13].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
+            (first[38].parse::<f32>().unwrap() - 0.0).abs() < 1e-3,
             "стадии вне stage_count — 0"
         );
         assert!(lines[2].starts_with("8;"));

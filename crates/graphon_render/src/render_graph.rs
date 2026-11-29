@@ -1302,9 +1302,15 @@ pub struct FrameReport {
     pub extract_ms: f32,
     /// Полное кодирование кадра (`Renderer::render`), мс.
     pub encode_ms: f32,
+    /// Acquire свопчейна, включая retries/reconfigure, мс.
+    pub acquire_ms: f32,
     /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
     /// мс. Заполняет рендерер при `take_frame_report`.
     pub prep_ms: f32,
+    /// Детализация prepare и внешних интервалов encode последнего кадра.
+    /// Тот же источник, что использует scatter_perf_smoke.
+    pub prep_parts: crate::stage::PrepBreakdown,
+    pub encode_parts: crate::stage::EncodeBreakdown,
     /// Записи renderer_prepare, отправленные через StagingBelt.
     pub upload_belt_writes: u32,
     pub upload_belt_bytes: u64,
@@ -1319,6 +1325,9 @@ pub struct FrameReport {
     /// пейсера (предпросмотры/подготовка + сон пейсера + ожидание кадра от
     /// главного потока), мс.
     pub present_wait_ms: f32,
+    /// Poll/collect и запуск previews после present до пейсера, мс.
+    /// `present_wait_ms - post_present_ms` — преимущественно сон пейсера.
+    pub post_present_ms: f32,
     /// Синхронные preview/readback-пути (ожидание map + связанный copy/decode),
     /// мс. Неблокирующие timer/occlusion сюда не входят.
     pub readback_wait_ms: f32,
@@ -1340,13 +1349,17 @@ impl FrameReport {
             update_ms: 0.0,
             extract_ms: 0.0,
             encode_ms: 0.0,
+            acquire_ms: 0.0,
             prep_ms: 0.0,
+            prep_parts: crate::stage::PrepBreakdown::default(),
+            encode_parts: crate::stage::EncodeBreakdown::default(),
             upload_belt_writes: 0,
             upload_belt_bytes: 0,
             upload_direct_writes: 0,
             upload_direct_bytes: 0,
             upload_direct_large_writes: 0,
             present_wait_ms: 0.0,
+            post_present_ms: 0.0,
             readback_wait_ms: 0.0,
             present_ms: 0.0,
             submit_ms: 0.0,
@@ -1514,9 +1527,17 @@ impl FrameReport {
         self.extract_ms = extract_ms;
     }
 
-    pub fn set_tail_timing(&mut self, readback_wait_ms: f32, present_ms: f32) {
+    pub fn set_tail_timing(
+        &mut self,
+        readback_wait_ms: f32,
+        present_ms: f32,
+        acquire_ms: f32,
+        post_present_ms: f32,
+    ) {
         self.readback_wait_ms = readback_wait_ms;
         self.present_ms = present_ms;
+        self.acquire_ms = acquire_ms;
+        self.post_present_ms = post_present_ms;
     }
 }
 

@@ -15,10 +15,20 @@
 ## Телеметрия
 
 `FrameReport` и CSV профайлера разделяют `update_ms`, `extract_ms`, `ui_ms`,
-`prep_ms`, `encode_ms`, `submit_ms`, `readback_wait_ms`, `present_ms` и
-`present_wait_ms`. `readback_wait_ms` относится к остающимся редким
+`prep_ms`, `encode_ms`, `acquire_ms`, `submit_ms`, `readback_wait_ms`,
+`present_ms`, `post_present_ms` и `present_wait_ms`. `acquire_ms` показывает
+ожидание/retries свопчейна, `post_present_ms` — poll/collect и запуск previews;
+разность `present_wait_ms - post_present_ms` покрывает преимущественно сон
+пейсера. `readback_wait_ms` относится к остающимся редким
 синхронным readback (например, bake reflection-пробы), а не к неблокирующим
-preview/timer/occlusion.
+preview/timer/occlusion. CSV также содержит `EncodeBreakdown` (`encode_setup_ms`,
+`encode_csm_ms`, `encode_prepare_uniforms_ms`, `upload_finish_ms`,
+`stages_wall_ms`, `encode_tail_ms`) и тайминги `PrepBreakdown`; это тот же
+источник, что у scatter-smoke, без второго набора покадровых измерений.
+Последовательный stage-path дополнительно разделяет `range_setup_ms`,
+`encoder_create_ms`, `stage_loop_ms`, `timer_finish_ms`, `encoder_finish_ms`,
+`report_merge_ms` и `gpu_assign_ms`, чтобы отделить API/служебный overhead от
+самих `StageReport::cpu_ms`.
 
 GPU timestamp привязан к отчётному пассу через `StageReport::sub_pass_pairs`.
 Индекс пары query-слотов хранится рядом с именем пасса, поэтому copy и пассы
@@ -28,6 +38,26 @@ GPU timestamp привязан к отчётному пассу через `Stag
 `PassKey { стадия, метка, вхождение }` (`FrameReport::assign_gpu_ms_by_key`),
 а не по номеру пары: смена гейтов или параллельного порядка не сдвигает чужие
 замеры. Пары остаются явными в `sub_pass_pairs` для записи.
+
+### Indirect validation
+
+`Gfx::create_surface` по умолчанию снимает `VALIDATION_INDIRECT_CALL`, сохраняя
+остальные DEBUG/VALIDATION-флаги. Встроенная проверка wgpu создаёт staging-buffer
+при `CommandEncoder::finish`; на проверенном NVIDIA/WDDM-пути это вызывало
+`DxgkQueryAdapterInfo` и рост live encode с 6,9 до 12,2 мс при открытом Brave.
+GE сам формирует indirect-аргументы через cull/compute-стадии. Для диагностики
+некорректных indirect-буферов задайте `WGPU_VALIDATION_INDIRECT_CALL=1` до
+создания Instance; `0` и отсутствие переменной оставляют проверку выключенной.
+
+### Egui staging
+
+`vendor/egui-wgpu` хранит собственный persistent `StagingBelt` (chunk 4 МиБ) на
+render-потоке. `update_buffers` записывает VB/IB в общий overlay-encoder через
+belt вместо двух `Queue::write_buffer_with` с новым staging-buffer на каждый
+кадр. Порядок остаётся `belt.write → finish_and_recall_on_submit →
+encoder.finish → queue.submit`; destination-буферы не дублируются, а chunks
+возвращаются штатным `device.poll`. Uniform, texture-delta, LoadOp::Clear и
+отдельный overlay-submit не меняются.
 
 ### Диагностика внешней interference в scatter-smoke
 

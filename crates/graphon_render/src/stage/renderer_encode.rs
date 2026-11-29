@@ -1239,6 +1239,7 @@ impl Renderer {
         schedule: Option<&FrameSchedule>,
         compute: Option<&wgpu::ComputeQueue>,
     ) -> EncodedFrame {
+        let ranges_started = Instant::now();
         // Число граней считает та же чистая функция, что и CPU-запись кадра;
         // пассы читают его из FrameContext (одинаково во всех диапазонах).
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
@@ -1258,6 +1259,7 @@ impl Renderer {
         // Таймерный хвост отдельным буфером — только у параллельного энкода:
         // курсор пар финален лишь после join всех диапазонов.
         let mut timer_tail: Option<CommandBuffer> = None;
+        self.last_encode_breakdown.range_setup_ms = ranges_started.elapsed().as_secs_f32() * 1000.0;
 
         if plan.parallel {
             // Native compute-сегмент несовместим с параллельным планом:
@@ -1352,9 +1354,13 @@ impl Renderer {
                     encoded.push(EncodedRange::Compute(cb, report, effects));
                     continue;
                 }
+                let encoder_create_start = Instant::now();
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some(&format!("graphon frame range {i}")),
                 });
+                self.last_encode_breakdown.encoder_create_ms +=
+                    encoder_create_start.elapsed().as_secs_f32() * 1000.0;
+                let stage_loop_start = Instant::now();
                 let (report, effects) = self.range_encoder(gpu_active).encode_stage_range(
                     plan,
                     range.clone(),
@@ -1366,6 +1372,8 @@ impl Renderer {
                     render_scale,
                     scene_changed,
                 );
+                self.last_encode_breakdown.stage_loop_ms +=
+                    stage_loop_start.elapsed().as_secs_f32() * 1000.0;
                 // D0 (graphics prefix) пишет shared-входы; в конце переводим
                 // их в тот же RESOURCE, что выставит C0 — до fan-out.
                 if compute_range.is_some() && i == 0 {
@@ -1377,6 +1385,7 @@ impl Renderer {
                 // Хвост таймера — в последнем буфере кадра: последовательный
                 // путь гарантирует, что курсор пар уже финален, а ключи всех
                 // диапазонов собраны.
+                let timer_finish_start = Instant::now();
                 if gpu_active && i == last {
                     if let Some(timer) = self.gpu_timer.as_mut() {
                         let keys =
@@ -1384,13 +1393,20 @@ impl Renderer {
                         timer.finish_frame(&mut encoder, keys);
                     }
                 }
-                encoded.push(EncodedRange::Graphics(encoder.finish(), report, effects));
+                self.last_encode_breakdown.timer_finish_ms +=
+                    timer_finish_start.elapsed().as_secs_f32() * 1000.0;
+                let encoder_finish_start = Instant::now();
+                let command = encoder.finish();
+                self.last_encode_breakdown.encoder_finish_ms +=
+                    encoder_finish_start.elapsed().as_secs_f32() * 1000.0;
+                encoded.push(EncodedRange::Graphics(command, report, effects));
             }
         }
 
         // Канонический порядок: слияние отчётов по индексу стадии и
         // применение накопленных эффектов (tess pending, env_spec_hash,
         // ui_overlay_content) — ровно один раз за кадр.
+        let report_merge_start = Instant::now();
         let mut report = crate::render_graph::FrameReport::new(
             self.frame_index,
             render_scale,
@@ -1413,6 +1429,8 @@ impl Renderer {
         if let Some(content) = effects.ui_overlay_content {
             self.resources.ui_overlay_content = content;
         }
+        self.last_encode_breakdown.report_merge_ms =
+            report_merge_start.elapsed().as_secs_f32() * 1000.0;
 
         // GPU-тайминги → пассы отчёта. Readback относится к ПРОШЛОМУ кадру, а
         // пары текущего кадра выданы атомарным курсором (порядок мог
@@ -1424,9 +1442,12 @@ impl Renderer {
             .as_ref()
             .map(|t| (t.last_pass_ms.as_slice(), t.last_pass_keys.as_slice()))
             .unwrap_or((&[], &[]));
+        let gpu_assign_start = Instant::now();
         if gpu_active && !last_pass_ms.is_empty() {
             report.assign_gpu_ms_by_key(last_pass_ms, last_keys);
         }
+        self.last_encode_breakdown.gpu_assign_ms =
+            gpu_assign_start.elapsed().as_secs_f32() * 1000.0;
         self.pending_report = Some(report);
 
         let mut graphics: Vec<CommandBuffer> = Vec::with_capacity(encoded.len());

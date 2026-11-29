@@ -885,6 +885,7 @@ fn run(
         sync_size(&mut gfx, &window);
         // Acquire с повтором на месте: Outdated при драге — норма, круг
         // «рендер → главный → рендер» на каждый тик мыши незачем.
+        let acquire_start = Instant::now();
         let mut frame = None;
         for _ in 0..4 {
             match gfx.acquire_frame() {
@@ -914,6 +915,7 @@ fn run(
                 }
             }
         }
+        let acquire_ms = acquire_start.elapsed().as_secs_f32() * 1e3;
         let Some(frame) = frame else {
             // Кадр не получен (например, серия Outdated на шторме
             // maximize/restore): сцену пропускаем, но дельты текстур UI
@@ -1149,6 +1151,7 @@ fn run(
         // затем ставим не больше PREVIEWS_PER_FRAME НОВЫХ каждого типа из
         // carry-over очереди, пока in-flight не упёрся в потолок. Хвост
         // очереди (третья и далее цель) переезжает на следующий кадр.
+        let post_present_start = Instant::now();
         let _ = gfx.device.poll(wgpu::PollType::Poll);
         collect_photos(&mut pending_photos, &mut png_writer);
         collect_previews(&mut mesh_previews.inflight, &previews);
@@ -1232,6 +1235,8 @@ fn run(
             },
         );
 
+        let post_present_ms = post_present_start.elapsed().as_secs_f32() * 1e3;
+
         // Пейсер «½ частоты» / лимитер FPS: пауза до целевого слота
         // перед заказом следующего кадра — главный поток тоже ждёт
         // (extract стартует после redraw), темп держит весь конвейер.
@@ -1247,7 +1252,7 @@ fn run(
             };
             report.set_frame_timing(encode_frame_ms, present_wait_ms, submit_ms);
             report.set_main_timing(update_ms, extract_ms);
-            report.set_tail_timing(readback_wait_ms, present_ms);
+            report.set_tail_timing(readback_wait_ms, present_ms, acquire_ms, post_present_ms);
             if let Ok(mut slot) = report_slot.lock() {
                 *slot = Some(report);
             }
