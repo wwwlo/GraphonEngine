@@ -9,6 +9,11 @@
 
 #import "common.wgsl"
 
+struct FogApplyOut {
+    @location(0) color: vec4f,
+    @location(1) mask: f32,
+}
+
 // Interleaved gradient noise (Jimenez): пространственно низкочастотный
 // синий дизер-паттерн — подходит для смещения фазы марша (белый хэш дал бы
 // видимую пиксельную структуру).
@@ -35,7 +40,7 @@ struct FogParams {
 @group(1) @binding(4) var<uniform> fog_params: FogParams;
 
 @fragment
-fn fs_fog_apply(in: VsOut) -> @location(0) vec4f {
+fn fs_fog_apply(in: VsOut) -> FogApplyOut {
     let dims = textureDimensions(g_depth);
     let pix = vec2i(in.uv * vec2f(dims));
     let depth = textureLoad(g_depth, pix, 0);
@@ -56,7 +61,7 @@ fn fs_fog_apply(in: VsOut) -> @location(0) vec4f {
     let env_sky = frame.sky.x > 0.0 && depth >= 1.0;
     if (env_sky && fog_params.sky.x < 0.5) {
         let sky = textureSampleLevel(scene, vol_sampler, in.uv, 0).rgb;
-        return vec4f(sky, 1.0);
+        return FogApplyOut(vec4f(sky, 1.0), 0.0);
     }
 
     // Глубина конца луча: фрагмент или бесконечность (небо — cam_far,
@@ -69,16 +74,10 @@ fn fs_fog_apply(in: VsOut) -> @location(0) vec4f {
     // (за пределами тома) дают 1 — march по всем срезам.
     let frag_nd = clamp((frag_view_z - near) / (fog_far - near), 0.0, 1.0);
 
-    // Дизер фазы марша (±полсреза). Без TAA — статический per-pixel IGN:
-    // кадровой член дал бы мерцание стоя (шум вносится ПОСЛЕ EMA-истории
-    // тома — ей нечем его усреднять). С TAA (frame.taa.x < 0.999 — вес
-    // истории, 1.0 при выключенном) — с кадровым членом: TAA усредняет
-    // его по кадрам, подвижный дизер дополнительно размывает границы
-    // ступеней марша (banding) при движении камеры.
-    var jz = ign(vec3f(vec2f(pix), 0.0)) - 0.5;
-    if (frame.taa.x < 0.999) {
-        jz = ign(vec3f(vec2f(pix), frame.shadows.y)) - 0.5;
-    }
+    // Статический per-pixel IGN: туман уже накоплен во froxel-объёме, а
+    // reactive TAA не усредняет его повторно. Кадровой член здесь давал
+    // самостоятельное дрожание и экранные полосы при движении камеры.
+    let jz = ign(vec3f(vec2f(pix), 0.0)) - 0.5;
     var inscatter = vec3f(0.0);
     var transmittance = 1.0;
     for (var i = 0; i < i32(vol_slices); i++) {
@@ -105,9 +104,14 @@ fn fs_fog_apply(in: VsOut) -> @location(0) vec4f {
 
     let raw = textureSampleLevel(scene, vol_sampler, in.uv, 0).rgb;
     var out = transmittance * raw + inscatter;
+    // Отдельный R8 attachment — доля тумана для reactive TAA: у объёма
+    // собственный параллакс, его нельзя накапливать по velocity геометрии/неба.
+    var fog_amount = 1.0 - transmittance;
     // Смешивание: сырое небо против полностью затуманенного по sky.y.
     if (env_sky && fog_params.sky.x < 1.5) {
-        out = mix(raw, out, clamp(fog_params.sky.y, 0.0, 1.0));
+        let sky_blend = clamp(fog_params.sky.y, 0.0, 1.0);
+        out = mix(raw, out, sky_blend);
+        fog_amount *= sky_blend;
     }
-    return vec4f(out, 1.0);
+    return FogApplyOut(vec4f(out, 1.0), clamp(fog_amount, 0.0, 1.0));
 }

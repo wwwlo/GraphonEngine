@@ -1393,6 +1393,8 @@ pub(super) fn bgl_taa_entries() -> Vec<BindGroupLayoutEntry> {
         uint_tex_entry(6),
         uint_tex_entry(7),
         color_tex_entry(8, false),
+        uniform_ro_entry(9), // FogParams: reactive-вес тумана по движению камеры
+        color_tex_entry(10, true), // отдельная R8-маска оптической плотности тумана
     ]
 }
 /// `bgl bloom` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2549,7 +2551,7 @@ mod tests {
         ("bgl_sao_blur", 3),
         ("bgl_gtao_denoise", 3),
         ("bgl_sg_compute", 6),
-        ("bgl_taa", 9),
+        ("bgl_taa", 11),
         ("bgl_bloom", 3),
         ("bgl_exposure", 3),
         ("bgl_dof", 3),

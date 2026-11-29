@@ -183,6 +183,9 @@ pub struct RenderTargets {
     /// в одном кадре (wgpu STORAGE_WRITE_ONLY эксклюзивен).
     /// Сцена с туманом — вход TAA.
     pub fogged: TextureView,
+    /// Доля оптически плотного тумана для reactive TAA (R8): отдельный
+    /// attachment fog_apply, не alpha fogged (её нет у R11G11B10).
+    pub fog_mask: TextureView,
     /// Маска выделения редактора (контур Unity-стиля, passes/outline.rs):
     /// заливка выделенных инстансов, затем поиск края.
     pub selection_mask: TextureView,
@@ -501,6 +504,7 @@ impl RenderTargets {
             TextureUsages::COPY_SRC,
         );
         let fogged = make("fogged", gbuffer_spec::light_buffer_format());
+        let fog_mask = make("fog reactive mask", TextureFormat::R8Unorm);
         // Маска выделения редактора (контур Unity-стиля): заливка
         // выделенных инстансов, поверх — поиск края (passes/outline.rs).
         let selection_mask = make("selection mask", TextureFormat::R8Unorm);
@@ -786,6 +790,7 @@ impl RenderTargets {
             gi_applied,
             gi_applied_mips,
             fogged,
+            fog_mask,
             selection_mask,
             taa_a,
             taa_b,

@@ -521,6 +521,13 @@ fn build_topology() -> Topology {
             internal: false,
         },
         ResourceNode {
+            id: "fog_mask",
+            title: "Оптическая плотность тумана",
+            format: "R8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
             id: "selection_mask",
             title: "Маска выделения",
             format: "R8",
@@ -1012,6 +1019,7 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "volumetric_fog", "fogged");
+    w(&mut topo, "volumetric_fog", "fog_mask");
 
     // --- Forward (непрозрачный) ------------------------------------------------
     // Читает gi_apply (gi_applied), пишет туда же (replace поверх deferred);
@@ -1082,6 +1090,7 @@ fn build_topology() -> Topology {
 
     // --- TAA -----------------------------------------------------------------
     r(&mut topo, "taa", "fogged", EdgeKind::SameFrame);
+    r(&mut topo, "taa", "fog_mask", EdgeKind::SameFrame);
     r(&mut topo, "taa", "velocity", EdgeKind::SameFrame);
     r(&mut topo, "taa", "taa_hist", EdgeKind::PrevFrame);
     w(&mut topo, "taa", "taa_hist");

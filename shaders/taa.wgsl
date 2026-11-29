@@ -23,6 +23,14 @@
 @group(1) @binding(6) var taa_id_hist: texture_2d<u32>;
 @group(1) @binding(7) var g_mask: texture_2d<u32>;
 @group(1) @binding(8) var g_normal_rough: texture_2d<f32>;
+// Первые два vec4 FogParams: wind.w — метрика движения камеры, как в
+// fog_scatter. Полный буфер общий, TAA читает только нужный префикс.
+struct FogMotionParams {
+    info: vec4f,
+    wind: vec4f,
+}
+@group(1) @binding(9) var<uniform> fog_motion: FogMotionParams;
+@group(1) @binding(10) var fog_mask: texture_2d<f32>;
 
 // Относительный допуск глубины (× (1+vel_px)) и минимальный cos нормалей —
 // те же числа, что в pathtrace.wgsl.
@@ -32,7 +40,14 @@ const TAA_NORMAL_MIN: f32 = 0.8;
 @fragment
 fn fs_taa(in: VsOut) -> @location(0) vec4f {
     let cur = textureSampleLevel(current, taa_sampler, in.uv, 0);
-    let alpha = frame.taa.x;
+    // У тумана собственная froxel-история и параллакс, отличный от velocity
+    // геометрии/неба. При движении не смешиваем плотные туманные объёмы с
+    // чужой TAA-историей; обычные пиксели, прозрачный туман и статичная
+    // камера сохраняют прежнее накопление.
+    let camera_moving = fog_motion.wind.w >= 0.001; // зеркало FOG_STATIC_EPS
+    let fog_amount = textureSampleLevel(fog_mask, taa_sampler, in.uv, 0.0).r;
+    let fog_reactive = select(0.0, 1.0, camera_moving && fog_amount > 0.9);
+    let alpha = max(frame.taa.x, fog_reactive);
 
     // Репроекция: для геометрии — velocity-буфер (движущиеся объекты),
     // для неба — камерная (prev_view_proj на дальней точке).

@@ -963,10 +963,8 @@ impl Renderer {
             fog_alpha,
         ]);
         // Метрика скорости камеры (м/кадр + хорда направления ≈ рад/кадр)
-        // для гистерезиса EMA (fog_scatter.wgsl: FOG_FAST_LO/HI — при резком
-        // движении/телепорте вес истории плавно гасится до 1.0). Первый
-        // кадр/после сброса — 0 (полная история; fog_alpha и так 1.0 на
-        // сброшенном ключе). Хорда вместо acos: монотонна, без тригонометрии.
+        // для заморозки фазы на статике и reactive TAA тумана. Первый кадр/
+        // после сброса — 0. Хорда вместо acos: монотонна, без тригонометрии.
         let cam_fwd = (-snapshot.camera.view.z_axis.truncate()).normalize();
         let cam_speed = match (self.prev_camera_pos, self.prev_camera_fwd) {
             (Some(p), Some(f)) => (snapshot.camera.position - p).length() + (cam_fwd - f).length(),

@@ -1031,8 +1031,8 @@ impl FrameResources {
             })
         };
         let fog_scatter = [
-            fog_scatter_group(fog_volume_view_a, fog_volume_view_b),
             fog_scatter_group(fog_volume_view_b, fog_volume_view_a),
+            fog_scatter_group(fog_volume_view_a, fog_volume_view_b),
         ];
         let fog_apply_group = |vol: &TextureView| {
             device.create_bind_group(&BindGroupDescriptor {
@@ -1420,6 +1420,14 @@ impl FrameResources {
                     binding: 8,
                     resource: tex(&rt.gbuffer1),
                 },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: fog_params_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: tex(&rt.fog_mask),
+                },
             ],
         });
         let taa_b = device.create_bind_group(&BindGroupDescriptor {
@@ -1461,6 +1469,14 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 8,
                     resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: fog_params_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: tex(&rt.fog_mask),
                 },
             ],
         });

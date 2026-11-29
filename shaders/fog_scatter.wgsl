@@ -4,21 +4,18 @@
 // a = экстинкция (плотность). Высотный профиль: exp(-y·falloff).
 //
 // Temporal-аккумуляция (UE VolumetricFog-стиль): центр фрокселя джиттерится
-// внутри вокселя по 64-фазной таблице (8 Halton × 8 сдвигов решётки, шаг по
-// кадрам ×13 mod 64 — полный цикл ~1 с вместо 8 кадров ≈ 7.5 Гц, в зоне
-// лучшей чувствительности глаза), готовый фроксель блендится EMA с
-// репроецированной историей (паритетный том прошлого кадра, w вес нового
-// кадра — fog_params.info.w). Далёкий маленький источник перестаёт
-// «перепрыгивать» между ячейками — усредняется по кадрам, ценой шлейфа
-// ~1/alpha кадров у движущихся источников.
+// внутри вокселя по 64-фазной таблице (8 Halton × 8 сдвигов решётки). Индекс
+// фазы — integer-hash номера кадра: регулярный обход образовывал когерентную
+// периодическую орбиту в EMA (дрожание и экранный хвост при движении), а
+// декоррелированный порядок сходится к среднему без такой модуляции. Готовый
+// фроксель блендится EMA с репроецированной историей (паритетный том прошлого
+// кадра, w вес нового кадра — fog_params.info.w). Далёкий маленький источник
+// перестаёт «перепрыгивать» между ячейками — усредняется по кадрам.
 //
 // У НЕПОДВИЖНОЙ камеры (wind.w < FOG_STATIC_EPS) фаза джиттера и сиды
-// интерлива god rays ЗАМОРОЖЕНЫ: с вращающейся фазой EMA сходится не к
-// точке, а к 64-кадровой орбите — усиление EMA с alpha 0.06 на частоте
-// цикла (~1 Гц при 60 к/с) ≈ 0.53, глаз ловит «трепет» тумана на месте.
-// Застывшая фаза делает значение кадра константой — EMA сходится к
-// неподвижному полю (~1 с), репроекция при статике тождественна. Метрика
-// та же, что у гистерезиса FOG_FAST_LO: м/кадр + хорда направления взгляда.
+// интерлива god rays ЗАМОРОЖЕНЫ: без кадрового шума EMA сходится к точке
+// (~1 с), репроекция при статике тождественна. Та же метрика движения
+// используется reactive TAA: м/кадр + хорда направления взгляда.
 
 #import "common.wgsl"
 
@@ -36,7 +33,7 @@ struct FogVolume {
 // Ленты тумана + шум + карта высот (FogParams): info = (count,
 // noise_strength, noise_scale, temporal_alpha — вес НОВОГО кадра, 1.0 =
 // истории нет/сброс), wind = (x, y, дальность тома по Z, скорость камеры —
-// м/кадр + хорда направления; гистерезис EMA), hm1 = (offset.x, offset.z,
+// м/кадр + хорда направления; статика и reactive TAA), hm1 = (offset.x, offset.z,
 // heightmap_height, prev_near — клип near прошлого кадра для Z-репроекции),
 // hm2 = (1/size.x, 1/size.y, has_heightmap, prev_far); bands[i] =
 // (kind: 0 river / 1 layer / 2 terrain, density, level, softness); sky =
@@ -64,10 +61,8 @@ struct FogParams {
 
 // 64 смещений центра фрокселя ([-0.5, 0.5) по осям): 8 Halton-точек
 // (основания 2/3/5, индексы 1..8) × 8 решёточных сдвигов (шаг 1/8, fract —
-// воксель — тор). Период 8 кадров биениями ложится на EMA-окно (~16 кадров
-// при alpha 0.06): фазы взвешиваются неравномерно, биения видны глазом.
-// Индекс кадра идёт с шагом ×13 (взаимно прост с 64) — полный обход таблицы
-// ~1 с, биения уходят под порог восприятия.
+// воксель — тор). Индекс выбирается хэшем кадра, а не циклическим обходом:
+// регулярная последовательность давала низкочастотную орбиту в EMA.
 const FOG_JITTER: array<vec3f, 64> = array<vec3f, 64>(
     vec3f(0.00000000, -0.16666667, -0.30000000), vec3f(-0.25000000, 0.16666667, -0.10000000),
     vec3f(0.25000000, -0.38888889, 0.10000000), vec3f(-0.37500000, -0.05555556, 0.30000000),
@@ -103,16 +98,10 @@ const FOG_JITTER: array<vec3f, 64> = array<vec3f, 64>(
     vec3f(0.25000000, -0.06944444, -0.18500000), vec3f(0.43750000, 0.26388889, 0.01500000),
 );
 
-// Гистерезис EMA по скорости камеры (зеркало FOG_FAST_LO/HI в
-// frame_data.rs): метрика — м/кадр + хорда направления взгляда
-// (fog_params.wind.w). Ниже LO — полная история, выше HI — вес 1.0
-// (истории нет, как PT_FAST_FRAMES у патhtracer'а), между — плавный ramp.
-const FOG_FAST_LO: f32 = 0.3;
-const FOG_FAST_HI: f32 = 1.5;
 // Порог «камера неподвижна» (та же метрика, wind.w): ниже — фаза джиттера
-// и сиды интерлива заморожены, EMA сходится к точке вместо 64-кадровой
-// орбиты (~1 Гц «трепет», см. заголовок). 1 мм/кадр ≈ 6 см/с при 60 к/с —
-// микродрейф не будит цикл, реальное движение (смоук стрейфит 0.05) — будит.
+// и сиды интерлива заморожены, EMA сходится к точке без кадрового шума.
+// 1 мм/кадр ≈ 6 см/с при 60 к/с — микродрейф не будит фазы, реальное
+// движение (смоук стрейфит 0.05) — включает хэшированную последовательность.
 const FOG_STATIC_EPS: f32 = 0.001;
 
 @compute @workgroup_size(4, 4, 4)
@@ -133,36 +122,50 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     // Субвоксельный джиттер центра (xy в долях ячейки, z в долях среза):
     // соседние кадры оценивают поле в разных точках вокселя — EMA с историей
     // усредняет дискретизацию сетки вместо скачков на границах ячеек.
-    // У неподвижной камеры фаза ЗАМОРОЖЕНА (фикс «трепета» ~1 Гц: с циклом
-    // фаз EMA сходится к 64-кадровой орбите, см. заголовок файла) — любое
-    // движение выше FOG_STATIC_EPS снимает заморозку.
+    // У неподвижной камеры фаза ЗАМОРОЖЕНА; при движении integer-hash кадра
+    // декоррелирует соседние фазы и не даёт EMA следовать регулярной орбите.
     let cam_static = fog_params.wind.w < FOG_STATIC_EPS;
-    let phase_ix = select(u32(frame.shadows.y) * 13u, 0u, cam_static);
+    let phase_frame = u32(frame.shadows.y);
+    var phase_hash = phase_frame ^ 61u ^ (phase_frame >> 16u);
+    phase_hash *= 9u;
+    phase_hash ^= phase_hash >> 4u;
+    phase_hash *= 0x27d4eb2du;
+    phase_hash ^= phase_hash >> 15u;
+    let phase_ix = select(phase_hash % 64u, 0u, cam_static);
     let jit = FOG_JITTER[phase_ix % 64u];
     let uv = (vec2f(gid.xy) + vec2f(0.5) + jit.xy) / vec2f(dims.xy);
     let ndc_y = 1.0 - uv.y * 2.0;
     let view_z = near + (f32(gid.z) + 0.5 + jit.z) / slices * (far - near);
 
-    // Мировая позиция центра фрокселя (луч через xy экрана). Полуразмер —
-    // fog.z (tan(fov/2) / ortho_size); ортокамера: экранный сдвиг БЕЗ
-    // умножения на глубину (параллельные лучи), глубина фрокселя и так
-    // линейна (см. linear_depth/common.wgsl).
-    let tan_half = frame.fog.z;
-    var view: vec3f;
+    // Мировая позиция центра фрокселя — через ТУ ЖЕ текущую inv_view_proj,
+    // что и prev_view_proj в temporal-репроекции ниже. Ручной луч через
+    // inv_view не учитывал projection jitter (особенно заметно у ортокамеры).
+    let ndc_xy = vec2f(uv.x * 2.0 - 1.0, ndc_y);
+    var ndc_z: f32;
     if (frame.gi_accum.w > 0.5) {
-        view = vec3f(
-            (uv.x * 2.0 - 1.0) * tan_half * frame.misc.z,
-            ndc_y * tan_half,
-            -view_z,
-        );
+        ndc_z = (view_z - near) / max(frame.misc.y - near, 1e-6);
     } else {
-        view = vec3f(
-            ((uv.x * 2.0 - 1.0) * tan_half * frame.misc.z) * view_z,
-            ndc_y * tan_half * view_z,
-            -view_z,
-        );
+        ndc_z = frame.misc.y * (view_z - near)
+            / max(view_z * (frame.misc.y - near), 1e-6);
     }
-    let world = (frame.inv_view * vec4f(view, 1.0)).xyz;
+    let world_h = frame.inv_view_proj * vec4f(ndc_xy, ndc_z, 1.0);
+    let world = world_h.xyz / world_h.w;
+
+    // История описывает ЯЧЕЙКИ, а не случайные точки сэмплирования:
+    // репроецируем неподвижный центр фрокселя. Иначе даже статичная фаза
+    // каждый кадр читает историю со смещением jit и медленно переносит поле.
+    let center_uv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(dims.xy);
+    let center_ndc_xy = vec2f(center_uv.x * 2.0 - 1.0, 1.0 - center_uv.y * 2.0);
+    let center_view_z = near + (f32(gid.z) + 0.5) / slices * (far - near);
+    var center_ndc_z: f32;
+    if (frame.gi_accum.w > 0.5) {
+        center_ndc_z = (center_view_z - near) / max(frame.misc.y - near, 1e-6);
+    } else {
+        center_ndc_z = frame.misc.y * (center_view_z - near)
+            / max(center_view_z * (frame.misc.y - near), 1e-6);
+    }
+    let center_h = frame.inv_view_proj * vec4f(center_ndc_xy, center_ndc_z, 1.0);
+    let center_world = center_h.xyz / center_h.w;
 
     // Высотный профиль плотности (земля на y=0).
     var density = frame.fog.x * exp(-max(world.y, 0.0) * frame.fog.y);
@@ -219,20 +222,45 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Локальные туманные объёмы: сфера с квадратичным спадом от центра.
-    // Цветной scatter объёма — per-meter коэффициент, глобальной плотностью
-    // НЕ умножается (она своя у объёма).
+    // Их плотность идёт в экстинкцию, но НЕ в белый sun/ambient/point scatter:
+    // иначе освещение сцены перекрывает собственный tint объёма. Локальный
+    // объём может быть тоньше Z-среза (при far=500 срез ≈7.8 м), поэтому один
+    // случайный субвоксельный сэмпл то попадает в него, то полностью теряет.
+    // Интегрируем объёмы в 8 фиксированных Z-точках в центре XY-фрокселя:
+    // результат не зависит от кадровой фазы и одинаков стоя и в движении.
+    let base_density = density;
+    var local_density = 0.0;
     var vol_scatter = vec3f(0.0);
     let vol_count = i32(post.godrays.y + 0.5);
-    for (var v = 0; v < vol_count; v++) {
-        let fv = fog_volumes[v];
-        let d = length(world - fv.center_radius.xyz);
-        let r = max(fv.center_radius.w, 1e-4);
-        if (d < r) {
-            let fall = 1.0 - (d / r) * (d / r);
-            density += fv.tint_density.w * fall;
-            vol_scatter += fv.tint_density.rgb * (fv.tint_density.w * fall);
+    if (vol_count > 0) {
+        for (var s = 0u; s < 8u; s++) {
+            let local_view_z = near
+                + (f32(gid.z) + (f32(s) + 0.5) / 8.0) / slices * (far - near);
+            var local_ndc_z: f32;
+            if (frame.gi_accum.w > 0.5) {
+                local_ndc_z = (local_view_z - near) / max(frame.misc.y - near, 1e-6);
+            } else {
+                local_ndc_z = frame.misc.y * (local_view_z - near)
+                    / max(local_view_z * (frame.misc.y - near), 1e-6);
+            }
+            let local_h = frame.inv_view_proj * vec4f(center_ndc_xy, local_ndc_z, 1.0);
+            let local_world = local_h.xyz / local_h.w;
+            for (var v = 0; v < vol_count; v++) {
+                let fv = fog_volumes[v];
+                let d = length(local_world - fv.center_radius.xyz);
+                let r = max(fv.center_radius.w, 1e-4);
+                if (d < r) {
+                    let fall = 1.0 - (d / r) * (d / r);
+                    let sample_density = fv.tint_density.w * fall;
+                    local_density += sample_density;
+                    vol_scatter += fv.tint_density.rgb * sample_density;
+                }
+            }
         }
     }
+    local_density /= 8.0;
+    vol_scatter /= 8.0;
+    density = base_density + local_density;
 
     var scatter = vec3f(0.0);
     if (density > 1e-6) {
@@ -291,7 +319,7 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
-    let cur = vec4f(scatter * density + vol_scatter, density);
+    let cur = vec4f(scatter * base_density + vol_scatter, density);
 
     // EMA с историей: репроекция мировой точки фрокселя в прошлый кадр.
     // XY — через prev_view_proj; Z — восстановление view-глубины из
@@ -305,7 +333,7 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     // гладкое (см. накопитель SSRTGI); срез вне [0, slices) — истории нет
     // (ClampToEdge смазал бы кромку вокселя прошлой глубины).
     var out = cur;
-    let clip_prev = frame.prev_view_proj * vec4f(world, 1.0);
+    let clip_prev = frame.prev_view_proj * vec4f(center_world, 1.0);
     if (clip_prev.w > 0.0) {
         let ndc_prev = clip_prev.xy / clip_prev.w;
         // V-флип как у uv/ndc_y выше (v=0 — низ экрана).
@@ -324,15 +352,15 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
             if (slice_prev >= 0.0 && slice_prev < slices) {
                 let hist = textureSampleLevel(
                     fog_hist, fog_hist_sampler,
-                    vec3f(uv_prev, (slice_prev + 0.5) / slices), 0.0);
+                    // slice_prev уже непрерывная координата в единицах
+                    // срезов: центр k = k+0.5. Деления на slices достаточно;
+                    // лишний +0.5 здесь смещал историю к следующему срезу.
+                    vec3f(uv_prev, slice_prev / slices), 0.0);
                 // NaN/Inf-гигиена: отравленная история = полный сброс кадра.
                 if (all(abs(hist) < vec4f(1.0e30))) {
-                    // Гистерезис по скорости камеры (FOG_FAST_LO/HI):
-                    // телепорт/резкий разворот врёт репроекции — вес
-                    // истории плавно гасим до 1.0.
-                    let alpha = mix(fog_params.info.w, 1.0,
-                        smoothstep(FOG_FAST_LO, FOG_FAST_HI, fog_params.wind.w));
-                    out = mix(hist, cur, alpha);
+                    // Мировая репроекция остаётся валидной и на быстрой
+                    // орбите: не отключаем накопление по скорости камеры.
+                    out = mix(hist, cur, fog_params.info.w);
                 }
             }
         }

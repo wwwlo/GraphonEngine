@@ -254,11 +254,18 @@ impl LightPipelines {
             fragment: Some(FragmentState {
                 module: &fog_apply_shader,
                 entry_point: Some("fs_fog_apply"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
+                targets: &[
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::light_buffer_format(),
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    Some(ColorTargetState {
+                        format: TextureFormat::R8Unorm,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                ],
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),

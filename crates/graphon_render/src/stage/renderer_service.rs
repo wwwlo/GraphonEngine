@@ -90,8 +90,8 @@ pub struct Renderer {
     pub(crate) prev_cam_near: Option<f32>,
     pub(crate) prev_cam_far: Option<f32>,
     /// Направление взгляда прошлого кадра: хорда |fwd − prev_fwd| ≈ угол
-    /// поворота; вместе с |Δpos| — метрика скорости камеры для гистерезиса
-    /// EMA тумана (fog_params.wind.w).
+    /// поворота; вместе с |Δpos| — метрика скорости камеры для заморозки
+    /// фазы на статике и reactive TAA тумана (fog_params.wind.w).
     pub(crate) prev_camera_fwd: Option<Vec3>,
     /// Пирамида глубины валидна для окклюзионного теста (cs_cull кадра N
     /// читает глубины кадра N−1): false у свежесозданного/после ресайза

@@ -41,14 +41,14 @@ settings:
       feedback: 0.35
       damping: 0.3
   fog:
-    density: 0.0035
-    height_falloff: 0.47
+    density: 0.02
+    height_falloff: 0.38
     wind:
     - 0.0
     - 0.0
-    noise_scale: 9.1
+    noise_scale: 3.0
     noise_strength: 1.0
-    max_distance: 50.0
+    max_distance: 900.0
     sky_mode: full
     noise: textures/Sponza/texture_22.png
     heightmap_offset:
@@ -105631,13 +105631,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.10769893
-    rot_y: 0.011538337
+    rot_x: 0.10769895
+    rot_y: 0.011538338
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.999997
+    - 0.9999969
   mesh:
     source:
       path: procedural:cube
