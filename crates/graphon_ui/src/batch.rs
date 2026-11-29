@@ -135,7 +135,13 @@ impl BatchBuilder {
         for q in &quads {
             if !batch_open || q.scissor != cur_scissor {
                 let done = indices.len() as u32 - batch_start;
-                flush(&mut batches, &mut batch_start, done, &mut batch_open, cur_scissor);
+                flush(
+                    &mut batches,
+                    &mut batch_start,
+                    done,
+                    &mut batch_open,
+                    cur_scissor,
+                );
                 cur_scissor = q.scissor;
                 batch_open = true;
             }
@@ -145,15 +151,41 @@ impl BatchBuilder {
             let c = q.color;
             let e = q.extra;
             verts.extend_from_slice(&[
-                UiVertex { pos: [x0, y0], uv: [u0, v0], color: c, extra: e },
-                UiVertex { pos: [x1, y0], uv: [u1, v0], color: c, extra: e },
-                UiVertex { pos: [x1, y1], uv: [u1, v1], color: c, extra: e },
-                UiVertex { pos: [x0, y1], uv: [u0, v1], color: c, extra: e },
+                UiVertex {
+                    pos: [x0, y0],
+                    uv: [u0, v0],
+                    color: c,
+                    extra: e,
+                },
+                UiVertex {
+                    pos: [x1, y0],
+                    uv: [u1, v0],
+                    color: c,
+                    extra: e,
+                },
+                UiVertex {
+                    pos: [x1, y1],
+                    uv: [u1, v1],
+                    color: c,
+                    extra: e,
+                },
+                UiVertex {
+                    pos: [x0, y1],
+                    uv: [u0, v1],
+                    color: c,
+                    extra: e,
+                },
             ]);
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
         let done = indices.len() as u32 - batch_start;
-        flush(&mut batches, &mut batch_start, done, &mut batch_open, cur_scissor);
+        flush(
+            &mut batches,
+            &mut batch_start,
+            done,
+            &mut batch_open,
+            cur_scissor,
+        );
 
         RenderFrame {
             verts,

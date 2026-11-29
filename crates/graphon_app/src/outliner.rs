@@ -59,6 +59,8 @@ pub struct Outliner {
     /// (семантика префиксов: «ai.enemy» показывает и «ai.enemy.ranged»).
     /// Как и слой, режет строку целиком, поддерево за ней тоже скрыто.
     tag_filter: Option<String>,
+    /// Только сущности в frustum текущей камеры вьюпорта и их предки.
+    camera_visible_only: bool,
     /// Раскрытые узлы (по СТАБИЛЬНОМУ id сущности; исторический формат —
     /// по имени, мигрировал на id, чтобы переименование не схлопывало
     /// ветки и одноимённые узлы не шарили состояние).
@@ -248,6 +250,44 @@ fn matches_tag_filter(tags: &[String], want: &str) -> bool {
         .any(|t| crate::project::tag_matches(want, t, true))
 }
 
+/// Сущности, чьи мировые bounds пересекают frustum, плюс их предки. Предки
+/// нужны как структурные строки: без них видимый ребёнок исчезал бы вместе
+/// с невидимым корнем. Сами bounds те же, что у фокуса камеры по F.
+fn camera_visible_nodes(
+    world: &World,
+    flat: &[FlatNode],
+    children: &[Vec<usize>],
+    roots: &[usize],
+    frustum: &graphon_render::passes::cull::Frustum,
+) -> HashSet<u64> {
+    fn collect(
+        world: &World,
+        flat: &[FlatNode],
+        children: &[Vec<usize>],
+        fi: usize,
+        frustum: &graphon_render::passes::cull::Frustum,
+        out: &mut HashSet<u64>,
+    ) -> bool {
+        let mut visible = world
+            .slot_focus_bounds(flat[fi].node.slot())
+            .is_some_and(|(center, radius)| frustum.contains_sphere(center, radius));
+        for &child in &children[fi] {
+            // Не short-circuit: обойти нужно всё поддерево.
+            visible = collect(world, flat, children, child, frustum, out) || visible;
+        }
+        if visible {
+            out.insert(flat[fi].id);
+        }
+        visible
+    }
+
+    let mut out = HashSet::new();
+    for &root in roots {
+        collect(world, flat, children, root, frustum, &mut out);
+    }
+    out
+}
+
 /// Имена всех сущностей по id за один проход: строки дерева читают имена
 /// каждый кадр, а линейный поиск по девяти Vec-ам на строку выходил
 /// O(N²) на кадр на больших сценах. У декалей имён нет — «Декаль {id}».
@@ -323,9 +363,9 @@ fn moved_ids(world: &World, session: &EditorSession, grabbed: u64) -> Vec<u64> {
 }
 
 /// Порядок видимых строк дерева в порядке отрисовки: DFS по корням сцен с
-/// теми же тремя фильтрами, что в `draw_node` (слой, поиск, свёрнутость —
-/// свёрнутое/отфильтрованное поддерево в список не попадает). Shift-клик
-/// выделяет диапазон этого списка от якоря до кликнутого узла.
+/// теми же фильтрами, что в `draw_node` (слой, тег, камера, поиск,
+/// свёрнутость — свёрнутое/отфильтрованное поддерево в список не попадает).
+/// Shift-клик выделяет диапазон этого списка от якоря до кликнутого узла.
 fn visible_order(
     world: &World,
     session: &EditorSession,
@@ -336,13 +376,23 @@ fn visible_order(
     names: &HashMap<u64, String>,
     query: &str,
     searching: bool,
+    camera_visible: Option<&HashSet<u64>>,
 ) -> Vec<u64> {
     let mut out = Vec::new();
     for &handle in scene_handles {
         for &r in roots {
             if session.scene_of_entity(flat[r].id) == Some(handle) {
                 collect_visible(
-                    world, session, flat, children, r, names, query, searching, &mut out,
+                    world,
+                    session,
+                    flat,
+                    children,
+                    r,
+                    names,
+                    query,
+                    searching,
+                    camera_visible,
+                    &mut out,
                 );
             }
         }
@@ -351,8 +401,8 @@ fn visible_order(
 }
 
 /// DFS-обход одного узла для [`visible_order`]: повторяет условия
-/// раннего выхода `draw_node` (слой → поиск → запись id → рекурсия,
-/// только если узел раскрыт).
+/// раннего выхода `draw_node` (слой → тег → камера → поиск → запись id →
+/// рекурсия, только если узел раскрыт).
 fn collect_visible(
     world: &World,
     session: &EditorSession,
@@ -362,6 +412,7 @@ fn collect_visible(
     names: &HashMap<u64, String>,
     query: &str,
     searching: bool,
+    camera_visible: Option<&HashSet<u64>>,
     out: &mut Vec<u64>,
 ) {
     let node = flat[fi].node;
@@ -380,6 +431,9 @@ fn collect_visible(
             return;
         }
     }
+    if camera_visible.is_some_and(|visible| !visible.contains(&flat[fi].id)) {
+        return;
+    }
     let name = names.get(&flat[fi].id).map_or("", |s| s.as_str());
     if !matches_filter(name, query) {
         return;
@@ -388,7 +442,16 @@ fn collect_visible(
     if searching || session.outliner.expanded.contains(&flat[fi].id) {
         for &c in &children[fi] {
             collect_visible(
-                world, session, flat, children, c, names, query, searching, out,
+                world,
+                session,
+                flat,
+                children,
+                c,
+                names,
+                query,
+                searching,
+                camera_visible,
+                out,
             );
         }
     }
@@ -536,6 +599,13 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             Some(cur_tag)
         };
     });
+    ui.checkbox(
+        &mut session.outliner.camera_visible_only,
+        "Только в камере",
+    )
+    .on_hover_text(
+        "Показывать сущности, чьи границы попадают в камеру вьюпорта. Родители видимых сущностей сохраняются",
+    );
     ui.separator();
 
     // Единый плоский список: объекты, затем пустышки (этап 20).
@@ -617,6 +687,14 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         });
     }
     let (roots, children) = build_tree(&flat, &world.child_order);
+    let camera_visible = session.outliner.camera_visible_only.then(|| {
+        let (fov, near, far) = world.view_params();
+        let viewport = ui.ctx().viewport_rect();
+        let aspect = viewport.width() / viewport.height().max(1.0);
+        let (_, view, proj) = world.camera(aspect, fov, near, far);
+        let frustum = graphon_render::passes::cull::Frustum::from_view_proj(proj * view);
+        camera_visible_nodes(world, &flat, &children, &roots, &frustum)
+    });
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
     let names = build_name_map(world);
@@ -674,6 +752,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         &names,
         &query,
         searching,
+        camera_visible.as_ref(),
     );
 
     egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -701,6 +780,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                                 0,
                                 &query,
                                 searching,
+                                camera_visible.as_ref(),
                             );
                         }
                     }
@@ -805,6 +885,7 @@ fn draw_node(
     depth: usize,
     query: &str,
     searching: bool,
+    camera_visible: Option<&HashSet<u64>>,
 ) {
     let node = flat[fi].node;
     // Фильтр по слою (ПР2): объект не на выбранном слое — строка и
@@ -824,6 +905,9 @@ fn draw_node(
         {
             return;
         }
+    }
+    if camera_visible.is_some_and(|visible| !visible.contains(&flat[fi].id)) {
+        return;
     }
     // Локальные копии: дальше мир заимствуется мутабельно.
     // kind — Some только у мешей (иконка формы); у листьев — своя иконка.
@@ -1132,6 +1216,7 @@ fn draw_node(
                 depth + 1,
                 query,
                 searching,
+                camera_visible,
             );
         }
     }
@@ -1935,8 +2020,13 @@ mod tests {
                     })
                     .collect();
             }
-            for needle in ["Демо-сцена фазы 1", "Сцена B", "Мир", "Тег: все"]
-            {
+            for needle in [
+                "Демо-сцена фазы 1",
+                "Сцена B",
+                "Мир",
+                "Тег: все",
+                "Только в камере",
+            ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "док={docked}: «{needle}» пропал из кадра: {texts:?}"
@@ -2041,7 +2131,7 @@ mod tests {
         let mut session = crate::editor::test_session();
         session.outliner.expanded.extend(ids.iter().copied());
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         assert_eq!(order, ids, "DFS раскрытого дерева = порядок instances");
 
@@ -2049,7 +2139,7 @@ mod tests {
         let mut session = crate::editor::test_session();
         session.outliner.expanded.extend(ids[1..].iter().copied());
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         let mut expect: Vec<u64> = ids.clone();
         expect.retain(|id| *id != ids[1] && *id != ids[2]);
@@ -2059,7 +2149,7 @@ mod tests {
         world.instances[0].name = format!("{} переименован", names[0]);
         let names_map = build_name_map(&world);
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         assert_eq!(order, expect, "раскрытие по id пережило переименование");
 
@@ -2068,7 +2158,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         let q = names[4].to_lowercase();
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, &q, true,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, &q, true, None,
         );
         assert_eq!(order, vec![ids[4]], "только совпавший узел");
 
@@ -2077,7 +2167,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.layer_filter = Some(7);
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         assert_eq!(order, vec![ids[3]], "только объект слоя 7");
 
@@ -2089,7 +2179,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("ai.enemy".into());
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         assert_eq!(order, vec![ids[4]], "префикс захватил дочерний тег");
 
@@ -2097,7 +2187,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("ai.enemy2".into());
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         assert!(
             order.is_empty(),
@@ -2108,7 +2198,7 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("player".into());
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         assert_eq!(order, vec![ids[0]], "системный тег фильтрует");
 
@@ -2127,9 +2217,80 @@ mod tests {
         session.outliner.expanded.extend(ids.iter().copied());
         session.outliner.tag_filter = Some("boss".into());
         let order = visible_order(
-            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false,
+            &world, &session, &flat, &children, &roots, &handles, &names_map, "", false, None,
         );
         assert_eq!(order, vec![light_id], "фильтр видит свет с тегом");
+    }
+
+    /// Фильтр камеры отсекает дальние объекты по bounding-сфере, сохраняет
+    /// пересекающие frustum даже при центре снаружи и оставляет предков
+    /// видимых потомков. Тот же набор ограничивает Shift-диапазон.
+    #[test]
+    fn camera_filter_uses_bounds_and_keeps_ancestors() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        world.set_free_camera(glam::Vec3::new(0.0, 0.0, 5.0), glam::Vec3::ZERO);
+        let ids: Vec<u64> = world.instances.iter().take(4).map(|o| o.id).collect();
+        world.instances[0].parent = None;
+        world.instances[1].parent = Some(ids[0]);
+        world.instances[2].parent = None;
+        world.instances[3].parent = None;
+        world.instances[0].instance.transform =
+            glam::Mat4::from_translation(glam::Vec3::new(100.0, 0.0, 0.0));
+        world.instances[1].instance.transform = glam::Mat4::IDENTITY;
+        world.instances[2].instance.transform =
+            glam::Mat4::from_translation(glam::Vec3::new(-100.0, 0.0, 0.0));
+        world.instances[3].instance.transform = glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::splat(2.0),
+            glam::Quat::IDENTITY,
+            glam::Vec3::new(5.0, 0.0, 0.0),
+        );
+
+        let flat: Vec<FlatNode> = world
+            .instances
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(i, o)| FlatNode {
+                node: OutNode::Object(i),
+                id: o.id,
+                parent: o.parent,
+            })
+            .collect();
+        let (roots, children) = build_tree(&flat, &Default::default());
+        let (fov, near, far) = world.view_params();
+        let (_, view, proj) = world.camera(16.0 / 9.0, fov, near, far);
+        let frustum = graphon_render::passes::cull::Frustum::from_view_proj(proj * view);
+        assert!(
+            !frustum.contains_sphere(glam::Vec3::new(5.0, 0.0, 0.0), 0.0),
+            "центр краевого объекта действительно за frustum"
+        );
+
+        let visible = camera_visible_nodes(&world, &flat, &children, &roots, &frustum);
+        assert!(visible.contains(&ids[0]), "предок видимого ребёнка");
+        assert!(visible.contains(&ids[1]), "ребёнок в центре камеры");
+        assert!(!visible.contains(&ids[2]), "дальний объект отсечён");
+        assert!(
+            visible.contains(&ids[3]),
+            "bounding-сфера пересекает боковую плоскость"
+        );
+
+        let names = build_name_map(&world);
+        let handles = vec![crate::editor::test_session().active_scene()];
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.insert(ids[0]);
+        let order = visible_order(
+            &world,
+            &session,
+            &flat,
+            &children,
+            &roots,
+            &handles,
+            &names,
+            "",
+            false,
+            Some(&visible),
+        );
+        assert_eq!(order, vec![ids[0], ids[1], ids[3]]);
     }
 
     /// Классификация мешей для иконок: процедурные по имени, остальное —

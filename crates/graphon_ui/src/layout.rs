@@ -73,10 +73,7 @@ pub fn layout(
     for &i in &order {
         let own = measure(doc, i);
         let agg = aggregate(doc, i, &children, content.as_slice());
-        content[i] = [
-            own[0].max(agg[0]),
-            own[1].max(agg[1]),
-        ];
+        content[i] = [own[0].max(agg[0]), own[1].max(agg[1])];
     }
 
     // Pre-order: rect'ы сверху вниз.
@@ -182,7 +179,12 @@ pub fn layout(
 }
 
 /// Размер зоны раскладки контейнера (для measure агрегата): padding + дети.
-fn aggregate(doc: &UiDocument, i: usize, children: &[Vec<usize>], content: &[[f32; 2]]) -> [f32; 2] {
+fn aggregate(
+    doc: &UiDocument,
+    i: usize,
+    children: &[Vec<usize>],
+    content: &[[f32; 2]],
+) -> [f32; 2] {
     let Some(Component::LayoutBox(lb)) = doc.elements[i]
         .components
         .iter()
@@ -298,11 +300,10 @@ fn layout_container(
             let cols = grid_columns(lb, kids.len());
             let rows = kids.len().div_ceil(cols).max(1);
             // Ячейки — равные доли зоны МИНУС spacing (шаг = ячейка+spacing).
-            let col_w = (zone.w - lb.spacing * cols.saturating_sub(1) as f32).max(0.0)
-                / cols as f32;
+            let col_w =
+                (zone.w - lb.spacing * cols.saturating_sub(1) as f32).max(0.0) / cols as f32;
             let row_h = lb.row_height.unwrap_or(
-                (zone.h - lb.spacing * rows.saturating_sub(1) as f32).max(0.0)
-                    / rows as f32,
+                (zone.h - lb.spacing * rows.saturating_sub(1) as f32).max(0.0) / rows as f32,
             );
             Some((cols, col_w + lb.spacing, row_h + lb.spacing, col_w, row_h))
         }
@@ -316,11 +317,7 @@ fn layout_container(
         let ex = explicit(c);
         let next = match lb.kind {
             LayoutKind::Vertical => {
-                let h = if content[1] > 0.0 {
-                    content[1]
-                } else {
-                    ex[1]
-                };
+                let h = if content[1] > 0.0 { content[1] } else { ex[1] };
                 let w = if ex[0] > 0.0 {
                     ex[0].min(zone.w)
                 } else if content[0] > 0.0 {
@@ -338,11 +335,7 @@ fn layout_container(
                 rect
             }
             LayoutKind::Horizontal => {
-                let w = if content[0] > 0.0 {
-                    content[0]
-                } else {
-                    ex[0]
-                };
+                let w = if content[0] > 0.0 { content[0] } else { ex[0] };
                 let h = if ex[1] > 0.0 {
                     ex[1].min(zone.h)
                 } else if content[1] > 0.0 {
@@ -389,7 +382,12 @@ fn layout_container(
                 } else {
                     cell.h
                 };
-                UiRect { x: cell.x, y: cell.y, w, h }
+                UiRect {
+                    x: cell.x,
+                    y: cell.y,
+                    w,
+                    h,
+                }
             }
         };
         rects[c].rect = next;

@@ -215,7 +215,14 @@ mod tests {
             [0.5, 0.0, 0.0, 1.0],
         );
         let mut out = vec![0u8; 16 * 16 * 4];
-        rasterize(&f, atlas.image(), 64, &mut out, [16, 16], UiView::identity());
+        rasterize(
+            &f,
+            atlas.image(),
+            64,
+            &mut out,
+            [16, 16],
+            UiView::identity(),
+        );
         let p = &out[(5 * 16 + 6) * 4..(5 * 16 + 6) * 4 + 4];
         assert_eq!(p[0], 128, "R тинта 0.5");
         assert_eq!(p[3], 255, "альфа 1");
@@ -280,7 +287,9 @@ mod tests {
     #[test]
     fn glyph_uv_maps_into_rect() {
         let mut atlas = Atlas::new(64);
-        let rgba: Vec<u8> = (0..2 * 2 * 4).map(|i| if i % 4 == 3 { 255 } else { 200 }).collect();
+        let rgba: Vec<u8> = (0..2 * 2 * 4)
+            .map(|i| if i % 4 == 3 { 255 } else { 200 })
+            .collect();
         let slot = atlas
             .glyph_slot(AtlasKey::Glyph(7), 2, 2, Some(rgba))
             .expect("слот");
@@ -356,7 +365,12 @@ mod tests {
         let _ = slot;
         let mut b = BatchBuilder::new();
         b.push_extra(
-            UiRect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 },
+            UiRect {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0,
+            },
             uv,
             [1.0, 0.0, 0.0, 1.0],
             [1.0, 4.0],
@@ -378,7 +392,12 @@ mod tests {
         let uv = atlas.uv(&AtlasKey::Glyph(43)).unwrap();
         let mut b = BatchBuilder::new();
         b.push_extra(
-            UiRect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 },
+            UiRect {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0,
+            },
             uv,
             [1.0; 4],
             [1.0, 4.0],
@@ -401,7 +420,12 @@ mod tests {
         let uv = atlas.uv(&AtlasKey::Glyph(44)).unwrap();
         let mut b = BatchBuilder::new();
         b.push_extra(
-            UiRect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 },
+            UiRect {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0,
+            },
             uv,
             [1.0; 4],
             [1.0, 6.0],

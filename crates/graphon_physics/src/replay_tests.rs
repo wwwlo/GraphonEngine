@@ -22,22 +22,48 @@ fn scripted_world() -> ReplayWorld {
         collider: ColliderKind::Box,
         ..Default::default()
     };
-    w.add_body(2, &dyn_box, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
-    w.add_body(3, &dyn_box, Mat4::from_translation(Vec3::new(0.6, 3.0, 0.0)));
+    w.add_body(
+        2,
+        &dyn_box,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    w.add_body(
+        3,
+        &dyn_box,
+        Mat4::from_translation(Vec3::new(0.6, 3.0, 0.0)),
+    );
     // Тело с авторским размером коллайдера (v2 формата): round-trip
     // сериализации params покрывает флаг size + 3×f32.
     let sized_box = BodyParams {
         size: Some([0.4, 1.5, 0.4]),
         ..dyn_box
     };
-    w.add_body(6, &sized_box, Mat4::from_translation(Vec3::new(-1.0, 3.0, 0.0)));
+    w.add_body(
+        6,
+        &sized_box,
+        Mat4::from_translation(Vec3::new(-1.0, 3.0, 0.0)),
+    );
     assert!(
-        w.add_joint(2, 3, JointKind::Spherical, Vec3::new(0.3, 0.0, 0.0), Vec3::new(-0.3, 0.0, 0.0)),
+        w.add_joint(
+            2,
+            3,
+            JointKind::Spherical,
+            Vec3::new(0.3, 0.0, 0.0),
+            Vec3::new(-0.3, 0.0, 0.0)
+        ),
         "джойнт добавлен"
     );
     // SwingTwist (лимиты куклы): покрывает тег 5 кодека joint kind.
-    w.add_body(7, &dyn_box, Mat4::from_translation(Vec3::new(-2.0, 3.0, 0.0)));
-    w.add_body(8, &dyn_box, Mat4::from_translation(Vec3::new(-2.0, 4.0, 0.0)));
+    w.add_body(
+        7,
+        &dyn_box,
+        Mat4::from_translation(Vec3::new(-2.0, 3.0, 0.0)),
+    );
+    w.add_body(
+        8,
+        &dyn_box,
+        Mat4::from_translation(Vec3::new(-2.0, 4.0, 0.0)),
+    );
     assert!(
         w.add_joint(
             7,
@@ -71,7 +97,11 @@ fn scripted_world() -> ReplayWorld {
         w.take_collision_events();
     }
     // Спавн и удаление посреди Play.
-    w.add_body(4, &dyn_box, Mat4::from_translation(Vec3::new(0.0, 5.0, 0.0)));
+    w.add_body(
+        4,
+        &dyn_box,
+        Mat4::from_translation(Vec3::new(0.0, 5.0, 0.0)),
+    );
     w.remove_body(4);
     w.step(DT);
     w
@@ -112,7 +142,10 @@ fn replay_detects_tampered_op() {
         force: Vec3::new(-9.0, 0.0, 0.0),
     };
     let d = replay::replay(&ops).expect_err("подпорченный оп даёт расхождение");
-    assert!(d.step >= 1, "расхождение с первого применённого шага: {d:?}");
+    assert!(
+        d.step >= 1,
+        "расхождение с первого применённого шага: {d:?}"
+    );
 }
 
 #[test]
@@ -134,9 +167,10 @@ fn replay_records_failed_mutations_as_noops() {
     assert!(!w.remove_body(999), "нет тела — false");
     w.step(DT);
     assert!(
-        w.ops()
-            .iter()
-            .all(|o| !matches!(o, Op::ApplyForce { id: 999, .. } | Op::RemoveBody { id: 999 })),
+        w.ops().iter().all(|o| !matches!(
+            o,
+            Op::ApplyForce { id: 999, .. } | Op::RemoveBody { id: 999 }
+        )),
         "неудачные мутации в оп-логе отсутствуют"
     );
 }

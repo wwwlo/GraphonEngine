@@ -12,8 +12,8 @@ use glam::{Quat, Vec3};
 
 use crate::baseline;
 use crate::scenes;
-use crate::StepStats;
 use crate::PhysicsSystem;
+use crate::StepStats;
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -64,16 +64,26 @@ fn measure_all() -> Vec<baseline::BaselineEntry> {
     let mut stack = scenes::box_stack(8, 7);
     out.push(entry(
         "box_stack",
-        quick_min(|| {
-            stack.step(DT);
-        }, 60, 60, 2),
+        quick_min(
+            || {
+                stack.step(DT);
+            },
+            60,
+            60,
+            2,
+        ),
     ));
     let mut rag = scenes::ragdoll_row(4);
     out.push(entry(
         "ragdoll_row",
-        quick_min(|| {
-            rag.step(DT);
-        }, 60, 60, 2),
+        quick_min(
+            || {
+                rag.step(DT);
+            },
+            60,
+            60,
+            2,
+        ),
     ));
     let mut track = scenes::parkour_track();
     let mut pos = track.character_start;
@@ -345,7 +355,16 @@ fn revolute_limits_ragdoll_chain_is_stable() {
     let jn = |sys: &mut PhysicsSystem, a: crate::BodyId, b: crate::BodyId, at: Vec3, lim| {
         let pa = sys.body(a).unwrap().position;
         let pb = sys.body(b).unwrap().position;
-        assert!(sys.add_joint(a, b, JointKind::Revolute, at - pa, at - pb, Vec3::Z, lim, None));
+        assert!(sys.add_joint(
+            a,
+            b,
+            JointKind::Revolute,
+            at - pa,
+            at - pb,
+            Vec3::Z,
+            lim,
+            None
+        ));
     };
     let torso = cap(&mut sys, 0.16, 0.33, Vec3::new(0.0, 3.0, 0.0), 10);
     let head = cap(&mut sys, 0.12, 0.02, Vec3::new(0.0, 3.63, 0.0), 11);
@@ -384,9 +403,27 @@ fn revolute_limits_ragdoll_chain_is_stable() {
         let shin = cap(&mut sys, 0.055, 0.16, Vec3::new(sx * 0.23, 2.22, 0.0), 15);
         // Локти/колени С лимитами — именно эта конфигурация взрывалась.
         jn(&mut sys, torso, arm, Vec3::new(sx * 0.16, 3.32, 0.0), None);
-        jn(&mut sys, arm, fore, Vec3::new(sx * 0.21, 3.06, 0.0), Some((-2.4, 0.1)));
-        jn(&mut sys, torso, thigh, Vec3::new(sx * 0.16, 2.72, 0.0), None);
-        jn(&mut sys, thigh, shin, Vec3::new(sx * 0.23, 2.38, 0.0), Some((-2.2, 0.1)));
+        jn(
+            &mut sys,
+            arm,
+            fore,
+            Vec3::new(sx * 0.21, 3.06, 0.0),
+            Some((-2.4, 0.1)),
+        );
+        jn(
+            &mut sys,
+            torso,
+            thigh,
+            Vec3::new(sx * 0.16, 2.72, 0.0),
+            None,
+        );
+        jn(
+            &mut sys,
+            thigh,
+            shin,
+            Vec3::new(sx * 0.23, 2.38, 0.0),
+            Some((-2.2, 0.1)),
+        );
     }
     // Незатухающий свободный twist (у revolute без мотора внутри
     // диапазона нет сопротивления, демпфирования нет) слашиваться может
@@ -408,10 +445,7 @@ fn revolute_limits_ragdoll_chain_is_stable() {
                 b.position.y
             );
             assert!(b.linear_velocity.is_finite() && b.angular_velocity.is_finite());
-            let s = b
-                .linear_velocity
-                .length()
-                .max(b.angular_velocity.length());
+            let s = b.linear_velocity.length().max(b.angular_velocity.length());
             peak = peak.max(s);
             window = window.max(s);
         }
@@ -432,5 +466,8 @@ fn revolute_limits_ragdoll_chain_is_stable() {
             window = 0.0;
         }
     }
-    assert!(peak < 100.0, "пики скоростей ограничены: {peak} (взрыв ~1e18)");
+    assert!(
+        peak < 100.0,
+        "пики скоростей ограничены: {peak} (взрыв ~1e18)"
+    );
 }

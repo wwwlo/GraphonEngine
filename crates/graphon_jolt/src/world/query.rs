@@ -65,7 +65,12 @@ pub(crate) fn collide_pair_step(a: &Body, b: &Body, dt: f32) -> Option<ContactMa
 }
 
 /// Рейкаст по форме (локально): (t, локальная нормаль поверхности).
-pub(crate) fn ray_cast_shape(shape: &Shape, origin: Vec3, dir: Vec3, max_t: f32) -> Option<(f32, Vec3)> {
+pub(crate) fn ray_cast_shape(
+    shape: &Shape,
+    origin: Vec3,
+    dir: Vec3,
+    max_t: f32,
+) -> Option<(f32, Vec3)> {
     match shape {
         Shape::Sphere { radius } => {
             let t = shape.ray_cast_local(origin, dir, max_t)?;
@@ -308,4 +313,3 @@ pub(crate) fn joint_channels(kind: JointKind, axis_world: Vec3) -> Vec<(Vec3, bo
     }
     ch
 }
-

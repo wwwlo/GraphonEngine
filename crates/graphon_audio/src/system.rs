@@ -752,7 +752,11 @@ impl AudioSystem {
         let float32 = self.device.as_ref().is_some_and(|d| d.supports_float32);
         let (start, end) = crate::buffer::region_frames(asset, trim.0, trim.1);
         let ch = asset.channels.max(1) as usize;
-        let (format, bytes) = encode_pcm(&asset.samples[start * ch..end * ch], asset.channels, float32);
+        let (format, bytes) = encode_pcm(
+            &asset.samples[start * ch..end * ch],
+            asset.channels,
+            float32,
+        );
         let mut buf = 0u32;
         unsafe {
             (api.alGenBuffers)(1, &mut buf);

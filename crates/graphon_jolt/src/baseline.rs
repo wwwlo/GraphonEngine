@@ -80,10 +80,10 @@ pub fn today() -> String {
 /// Замена/добавление записи с тем же (scene, threads, host, method).
 pub fn upsert(entries: &mut Vec<BaselineEntry>, e: BaselineEntry) {
     let key = (&e.scene, e.threads, &e.host, &e.method);
-    if let Some(slot) = entries.iter_mut().find(|x| {
-        (&x.scene, x.threads, &x.host, &x.method)
-            == (key.0, key.1, key.2, key.3)
-    }) {
+    if let Some(slot) = entries
+        .iter_mut()
+        .find(|x| (&x.scene, x.threads, &x.host, &x.method) == (key.0, key.1, key.2, key.3))
+    {
         *slot = e;
     } else {
         entries.push(e);
@@ -115,10 +115,7 @@ pub fn violations<'a>(
     let mut out = Vec::new();
     for m in measured {
         let Some(b) = base.iter().find(|b| {
-            b.scene == m.scene
-                && b.threads == m.threads
-                && b.host == m.host
-                && b.method == m.method
+            b.scene == m.scene && b.threads == m.threads && b.host == m.host && b.method == m.method
         }) else {
             continue;
         };
@@ -152,14 +149,18 @@ pub fn load(path: impl AsRef<Path>) -> io::Result<Vec<BaselineEntry>> {
         return Err(bad("entries не массив"));
     };
     for it in items {
-        let obj = |k: &str| it.get(k).and_then(|v| match v {
-            Json::Num(n) => Some(*n),
-            _ => None,
-        });
-        let s = |k: &str| it.get(k).and_then(|v| match v {
-            Json::Str(s) => Some(s.clone()),
-            _ => None,
-        });
+        let obj = |k: &str| {
+            it.get(k).and_then(|v| match v {
+                Json::Num(n) => Some(*n),
+                _ => None,
+            })
+        };
+        let s = |k: &str| {
+            it.get(k).and_then(|v| match v {
+                Json::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+        };
         out.push(BaselineEntry {
             host: s("host").ok_or_else(|| bad("host"))?,
             commit: s("commit").ok_or_else(|| bad("commit"))?,

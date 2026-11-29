@@ -17,12 +17,12 @@ use crate::jobs::JobPool;
 use crate::math::integrate_rotation;
 use crate::narrow::{collide_bodies, ContactManifold};
 use crate::shapes::Shape;
-use crate::stats::StepStats;
 use crate::solver::{
     prepare_contacts, solve_position_contacts, solve_position_joints, swing_twist_decompose,
     CachedContactPoint, ContactConstraint, JointData, JointKind, JointMotor, JointSpring,
     POSITION_ITERATIONS, VELOCITY_ITERATIONS,
 };
+use crate::stats::StepStats;
 
 /// Идентификатор тела (стабильный индекс слота).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
@@ -113,7 +113,6 @@ pub struct PhysicsSystem {
     #[cfg(test)]
     debug_acc_n: f32,
 }
-
 
 // === этап R11: механический вынос из world.rs без изменения логики ===
 pub(crate) mod query;

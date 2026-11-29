@@ -9,9 +9,7 @@
 //! (плашка из `.gtex`-шрифта, квад из em-bounds — см. [`crate::msdf`]);
 //! путь выбирается по наличию глифа в загруженном MSDF-шрифте ключа.
 
-use cosmic_text::{
-    fontdb, Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache,
-};
+use cosmic_text::{fontdb, Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -79,10 +77,8 @@ impl Default for CosmicFonts {
 
 impl CosmicFonts {
     pub fn new() -> Self {
-        let font_system = FontSystem::new_with_locale_and_db(
-            "ru-RU".to_string(),
-            fontdb::Database::new(),
-        );
+        let font_system =
+            FontSystem::new_with_locale_and_db("ru-RU".to_string(), fontdb::Database::new());
         Self {
             font_system,
             swash: SwashCache::new(),
@@ -109,8 +105,8 @@ impl CosmicFonts {
             .faces()
             .find(|f| !before.contains(&f.id));
         if self.default_family.is_none() {
-            self.default_family = new_face
-                .and_then(|f| f.families.first().map(|(name, _)| name.clone()));
+            self.default_family =
+                new_face.and_then(|f| f.families.first().map(|(name, _)| name.clone()));
         }
         self.loaded.push(key.to_string());
         Ok(())
@@ -166,14 +162,8 @@ impl CosmicFonts {
         if let Some(l) = self.cache.get(&key) {
             return l.clone();
         }
-        let layout = Rc::new(self.layout_colored(
-            font,
-            size,
-            text,
-            max_width,
-            letter_spacing,
-            |_| [1.0; 4],
-        ));
+        let layout =
+            Rc::new(self.layout_colored(font, size, text, max_width, letter_spacing, |_| [1.0; 4]));
         self.cache.insert(key, layout.clone());
         layout
     }
@@ -192,9 +182,12 @@ impl CosmicFonts {
         let full: String = segments.iter().map(|(t, _)| t.as_str()).collect();
         let mut color_key = String::with_capacity(segments.len() * 8);
         for (_, c) in segments {
-            color_key.push_str(&format!("{:08x}", c.iter().fold(0u32, |a, v| {
-                a.rotate_left(8) ^ (v.to_bits() >> 24) as u32
-            })));
+            color_key.push_str(&format!(
+                "{:08x}",
+                c.iter().fold(0u32, |a, v| {
+                    a.rotate_left(8) ^ (v.to_bits() >> 24) as u32
+                })
+            ));
         }
         let key = TextCacheKey {
             font: font.to_string(),
@@ -213,18 +206,13 @@ impl CosmicFonts {
             acc += t.len();
             bounds.push((acc, *c));
         }
-        let layout = Rc::new(self.layout_colored(
-            font,
-            size,
-            &full,
-            max_width,
-            0.0,
-            |start| {
+        let layout = Rc::new(
+            self.layout_colored(font, size, &full, max_width, 0.0, |start| {
                 // Сегмент = первый с границей > start (глиф начинается в нём).
                 let i = bounds.partition_point(|(b, _)| *b <= start);
                 bounds[i.min(bounds.len().saturating_sub(1))].1
-            },
-        ));
+            }),
+        );
         self.cache.insert(key, layout.clone());
         layout
     }
@@ -336,7 +324,10 @@ impl CosmicFonts {
         track_x: f32,
         color: [f32; 4],
     ) -> Option<f32> {
-        let Some(img) = self.swash.get_image(&mut self.font_system, physical.cache_key).clone()
+        let Some(img) = self
+            .swash
+            .get_image(&mut self.font_system, physical.cache_key)
+            .clone()
         else {
             return None;
         };
@@ -365,7 +356,10 @@ impl CosmicFonts {
     /// Растеризовать глиф по cache_key (кэшируется внутри SwashCache;
     /// возвращает копию — атлас забирает пиксели себе).
     pub fn rasterize(&mut self, cache_key: CacheKey) -> Option<RasterizedGlyph> {
-        let image = self.swash.get_image(&mut self.font_system, cache_key).clone()?;
+        let image = self
+            .swash
+            .get_image(&mut self.font_system, cache_key)
+            .clone()?;
         let w = image.placement.width;
         let h = image.placement.height;
         if w == 0 || h == 0 {

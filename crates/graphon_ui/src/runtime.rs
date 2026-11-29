@@ -314,8 +314,9 @@ impl UiRuntime {
                     kind: UiEventKind::Hover,
                     path: self.doc.elements[i].name.clone(),
                     value: None,
-                
-                index: None,                });
+
+                    index: None,
+                });
             }
         }
     }
@@ -376,16 +377,18 @@ impl UiRuntime {
                         kind: UiEventKind::Change,
                         path: self.doc.elements[i].name.clone(),
                         value: Some(v),
-                    
-                    index: None,                    });
+
+                        index: None,
+                    });
                 }
                 if let Some(v) = scrollbar_value_string(&self.doc.elements[i]) {
                     self.events.push(UiEvent {
                         kind: UiEventKind::Change,
                         path: self.doc.elements[i].name.clone(),
                         value: Some(v),
-                    
-                    index: None,                    });
+
+                        index: None,
+                    });
                 }
             }
             let released_on = self.hit([x, y]);
@@ -400,8 +403,9 @@ impl UiRuntime {
                     kind: UiEventKind::Click,
                     path: self.doc.elements[i].name.clone(),
                     value: click_label(&self.doc.elements[i]),
-                
-                index: None,                });
+
+                    index: None,
+                });
             }
             self.pressed = None;
         }
@@ -425,7 +429,11 @@ impl UiRuntime {
                     _ => None,
                 })
                 .unwrap_or_default();
-            self.edit = Some(TextEdit { idx: i, caret, focus_value });
+            self.edit = Some(TextEdit {
+                idx: i,
+                caret,
+                focus_value,
+            });
         }
         self.dirty = true;
     }
@@ -454,8 +462,9 @@ impl UiRuntime {
                 kind: UiEventKind::Change,
                 path: el.name.clone(),
                 value: Some(value),
-            
-            index: None,            });
+
+                index: None,
+            });
         }
         self.dirty = true;
     }
@@ -509,8 +518,9 @@ impl UiRuntime {
                 kind: UiEventKind::Change,
                 path: self.doc.elements[i].name.clone(),
                 value: Some(checked.to_string()),
-            
-            index: None,            });
+
+                index: None,
+            });
         }
     }
 
@@ -548,8 +558,9 @@ impl UiRuntime {
                 kind: UiEventKind::Change,
                 path: self.doc.elements[i].name.clone(),
                 value: Some("true".into()),
-            
-            index: None,            });
+
+                index: None,
+            });
         }
     }
 
@@ -585,8 +596,9 @@ impl UiRuntime {
                     kind: UiEventKind::Change,
                     path: el.name.clone(),
                     value: Some(format!("{k}")),
-                
-                index: None,                });
+
+                    index: None,
+                });
             }
         }
     }
@@ -744,8 +756,9 @@ impl UiRuntime {
             kind: UiEventKind::Change,
             path: el.name.clone(),
             value: Some(format!("{k}")),
-        
-        index: None,        });
+
+            index: None,
+        });
         true
     }
 
@@ -788,7 +801,11 @@ impl UiRuntime {
         for c in el.components.iter_mut() {
             if let Component::ScrollBar(sb) = c {
                 let t = if sb.vertical {
-                    if rect.h > 0.0 { ((y - rect.y) / rect.h).clamp(0.0, 1.0) } else { 0.0 }
+                    if rect.h > 0.0 {
+                        ((y - rect.y) / rect.h).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
                 } else if rect.w > 0.0 {
                     ((x - rect.x) / rect.w).clamp(0.0, 1.0)
                 } else {
@@ -825,8 +842,9 @@ impl UiRuntime {
                     kind: UiEventKind::Change,
                     path: self.doc.elements[i].name.clone(),
                     value: Some(v),
-                
-                index: None,                });
+
+                    index: None,
+                });
             }
             self.dirty = true;
         }
@@ -857,8 +875,9 @@ impl UiRuntime {
                     kind: UiEventKind::Change,
                     path: self.doc.elements[i].name.clone(),
                     value: Some(v),
-                
-                index: None,                });
+
+                    index: None,
+                });
             }
             self.dirty = true;
         }
@@ -882,7 +901,9 @@ impl UiRuntime {
         }
         // Фокус на TextInput, редактирование не начато: редактирующая
         // клавиша/пробел начинает его (каретка в конец) и тут же работает.
-        if self.focus.is_some_and(|i| has_text_input(&self.doc.elements[i]))
+        if self
+            .focus
+            .is_some_and(|i| has_text_input(&self.doc.elements[i]))
             && matches!(
                 key,
                 UiNavKey::ArrowLeft
@@ -958,8 +979,9 @@ impl UiRuntime {
                             kind: UiEventKind::Click,
                             path: self.doc.elements[i].name.clone(),
                             value: click_label(&self.doc.elements[i]),
-                        
-                        index: None,                        });
+
+                            index: None,
+                        });
                     }
                 }
                 true
@@ -1114,7 +1136,10 @@ impl UiRuntime {
             .ok_or_else(|| format!("анимация UI «{name}» не найдена"))?;
         match self.active_anims.iter_mut().find(|a| a.anim == idx) {
             Some(active) => active.time = 0.0,
-            None => self.active_anims.push(ActiveAnim { anim: idx, time: 0.0 }),
+            None => self.active_anims.push(ActiveAnim {
+                anim: idx,
+                time: 0.0,
+            }),
         }
         self.dirty = true;
         Ok(())
@@ -1273,7 +1298,9 @@ impl UiRuntime {
         let rest = it.next();
         if rest.is_none() {
             if elem.is_empty() || tail.is_empty() {
-                return Err(format!("'{path}': жду 'элемент.visible' или 'элемент.компонент.поле'"));
+                return Err(format!(
+                    "'{path}': жду 'элемент.visible' или 'элемент.компонент.поле'"
+                ));
             }
             let idx = self
                 .doc
@@ -1359,11 +1386,7 @@ impl UiRuntime {
     /// Заменить пункты выпадающего списка целиком (меню LOAD: нода
     /// «UI: пункты списка»; через set_property не достать — у UiValue нет
     /// списка). Путь — имя элемента. selected зажимается в новый диапазон.
-    pub fn set_dropdown_options(
-        &mut self,
-        path: &str,
-        options: Vec<String>,
-    ) -> Result<(), String> {
+    pub fn set_dropdown_options(&mut self, path: &str, options: Vec<String>) -> Result<(), String> {
         let idx = self
             .doc
             .find(path)
@@ -1485,9 +1508,11 @@ impl UiRuntime {
                     continue;
                 }
                 let mut clip_now = clip;
-                if el.components.iter().any(|c| {
-                    matches!(c, Component::ClipRect(_) | Component::ScrollView(_))
-                }) {
+                if el
+                    .components
+                    .iter()
+                    .any(|c| matches!(c, Component::ClipRect(_) | Component::ScrollView(_)))
+                {
                     clip_now = Some(match clip_now {
                         Some(c) => c.intersect(&l.rect),
                         None => l.rect,
@@ -1511,7 +1536,12 @@ impl UiRuntime {
             let mut c = self.fade;
             c[3] = c[3].min(0.998);
             builder.push(
-                UiRect { x: 0.0, y: 0.0, w: self.vp[0], h: self.vp[1] },
+                UiRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: self.vp[0],
+                    h: self.vp[1],
+                },
                 white,
                 c,
                 None,
@@ -1587,11 +1617,21 @@ impl UiRuntime {
         if by < 0.0 {
             by = (anchor.y + anchor.h + GAP).min((self.vp[1] - bh).max(0.0));
         }
-        let clip = Some(UiRect { x: 0.0, y: 0.0, w: self.vp[0], h: self.vp[1] });
+        let clip = Some(UiRect {
+            x: 0.0,
+            y: 0.0,
+            w: self.vp[0],
+            h: self.vp[1],
+        });
         emit_rounded_fill(
             self,
             builder,
-            UiRect { x: bx, y: by, w: bw, h: bh },
+            UiRect {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+            },
             tip.bg,
             tip.corner_radius,
             clip,
@@ -1619,90 +1659,99 @@ impl UiRuntime {
             let fonts = &mut slf.fonts;
             let atlas = &slf.atlas;
             let mut measure = |doc: &UiDocument, i: usize| -> [f32; 2] {
-            let mut size = [0.0f32; 2];
-            for c in &doc.elements[i].components {
-                match c {
-                    Component::Text(t) => {
-                        let l =
-                            fonts.layout_tracked(&t.font, t.size, &t.value, None, t.letter_spacing);
-                        size[0] = size[0].max(l.width);
-                        size[1] = size[1].max(l.height);
-                    }
-                    Component::Button(b) => {
-                        let l = fonts.layout(&b.font, b.size, &b.text, None);
-                        size[0] = size[0].max(l.width + 24.0);
-                        size[1] = size[1].max(l.height + 14.0);
-                    }
-                    Component::CheckBox(cb) => {
-                        let l = fonts.layout(&cb.font, cb.size, &cb.text, None);
-                        size[0] = size[0].max(cb.box_size + 8.0 + l.width);
-                        size[1] = size[1].max(l.height.max(cb.box_size));
-                    }
-                    Component::RadioButton(r) => {
-                        let l = fonts.layout(&r.font, r.size, &r.text, None);
-                        size[0] = size[0].max(r.box_size + 8.0 + l.width);
-                        size[1] = size[1].max(l.height.max(r.box_size));
-                    }
-                    Component::TextInput(t) => {
-                        let shown = if t.value.is_empty() { &t.placeholder } else { &t.value };
-                        let l = fonts.layout(&t.font, t.size, shown, None);
-                        size[0] = size[0].max(l.width + TEXT_PAD_X * 2.0);
-                        size[1] = size[1].max(l.height + 12.0);
-                    }
-                    Component::Dropdown(d) => {
-                        let mut w = 0.0f32;
-                        for o in &d.options {
-                            let l = fonts.layout(&d.font, d.size, o, None);
-                            w = w.max(l.width);
+                let mut size = [0.0f32; 2];
+                for c in &doc.elements[i].components {
+                    match c {
+                        Component::Text(t) => {
+                            let l = fonts.layout_tracked(
+                                &t.font,
+                                t.size,
+                                &t.value,
+                                None,
+                                t.letter_spacing,
+                            );
+                            size[0] = size[0].max(l.width);
+                            size[1] = size[1].max(l.height);
                         }
-                        // +32 на стрелку и отступы.
-                        size[0] = size[0].max(w + 32.0);
-                        size[1] = size[1].max(d.row_height);
-                    }
-                    // Точечный Slider без размеров — дефолтная длина трека.
-                    Component::Slider(s) => {
-                        size[0] = size[0].max(160.0);
-                        size[1] = size[1].max(s.handle_size);
-                    }
-                    // Точечная ScrollBar — дефолтная длина трека, толщина по
-                    // своей оси.
-                    Component::ScrollBar(sb) => {
-                        if sb.vertical {
-                            size[0] = size[0].max(sb.thickness);
-                            size[1] = size[1].max(160.0);
-                        } else {
+                        Component::Button(b) => {
+                            let l = fonts.layout(&b.font, b.size, &b.text, None);
+                            size[0] = size[0].max(l.width + 24.0);
+                            size[1] = size[1].max(l.height + 14.0);
+                        }
+                        Component::CheckBox(cb) => {
+                            let l = fonts.layout(&cb.font, cb.size, &cb.text, None);
+                            size[0] = size[0].max(cb.box_size + 8.0 + l.width);
+                            size[1] = size[1].max(l.height.max(cb.box_size));
+                        }
+                        Component::RadioButton(r) => {
+                            let l = fonts.layout(&r.font, r.size, &r.text, None);
+                            size[0] = size[0].max(r.box_size + 8.0 + l.width);
+                            size[1] = size[1].max(l.height.max(r.box_size));
+                        }
+                        Component::TextInput(t) => {
+                            let shown = if t.value.is_empty() {
+                                &t.placeholder
+                            } else {
+                                &t.value
+                            };
+                            let l = fonts.layout(&t.font, t.size, shown, None);
+                            size[0] = size[0].max(l.width + TEXT_PAD_X * 2.0);
+                            size[1] = size[1].max(l.height + 12.0);
+                        }
+                        Component::Dropdown(d) => {
+                            let mut w = 0.0f32;
+                            for o in &d.options {
+                                let l = fonts.layout(&d.font, d.size, o, None);
+                                w = w.max(l.width);
+                            }
+                            // +32 на стрелку и отступы.
+                            size[0] = size[0].max(w + 32.0);
+                            size[1] = size[1].max(d.row_height);
+                        }
+                        // Точечный Slider без размеров — дефолтная длина трека.
+                        Component::Slider(s) => {
                             size[0] = size[0].max(160.0);
-                            size[1] = size[1].max(sb.thickness);
+                            size[1] = size[1].max(s.handle_size);
                         }
-                    }
-                    // RichText меряется по склейке сегментов (метрики общие).
-                    Component::RichText(rt) => {
-                        let joined: String =
-                            rt.segments.iter().map(|s| s.text.as_str()).collect();
-                        let l = fonts.layout(&rt.font, rt.size, &joined, None);
-                        size[0] = size[0].max(l.width);
-                        size[1] = size[1].max(l.height);
-                    }
-                    // Точечные картинки меряются в натуральный размер слота
-                    // (пока app не загрузил файл — [0,0], раскладка уходит в
-                    // stretch-фолбэк, как у прочих неизмеримых).
-                    Component::Image(im) if !im.texture.is_empty() => {
-                        if let Some([w, h]) = atlas.image_size(&im.texture) {
-                            size[0] = size[0].max(w);
-                            size[1] = size[1].max(h);
+                        // Точечная ScrollBar — дефолтная длина трека, толщина по
+                        // своей оси.
+                        Component::ScrollBar(sb) => {
+                            if sb.vertical {
+                                size[0] = size[0].max(sb.thickness);
+                                size[1] = size[1].max(160.0);
+                            } else {
+                                size[0] = size[0].max(160.0);
+                                size[1] = size[1].max(sb.thickness);
+                            }
                         }
-                    }
-                    Component::NineSlice(ns) if !ns.texture.is_empty() => {
-                        if let Some([w, h]) = atlas.image_size(&ns.texture) {
-                            size[0] = size[0].max(w);
-                            size[1] = size[1].max(h);
+                        // RichText меряется по склейке сегментов (метрики общие).
+                        Component::RichText(rt) => {
+                            let joined: String =
+                                rt.segments.iter().map(|s| s.text.as_str()).collect();
+                            let l = fonts.layout(&rt.font, rt.size, &joined, None);
+                            size[0] = size[0].max(l.width);
+                            size[1] = size[1].max(l.height);
                         }
+                        // Точечные картинки меряются в натуральный размер слота
+                        // (пока app не загрузил файл — [0,0], раскладка уходит в
+                        // stretch-фолбэк, как у прочих неизмеримых).
+                        Component::Image(im) if !im.texture.is_empty() => {
+                            if let Some([w, h]) = atlas.image_size(&im.texture) {
+                                size[0] = size[0].max(w);
+                                size[1] = size[1].max(h);
+                            }
+                        }
+                        Component::NineSlice(ns) if !ns.texture.is_empty() => {
+                            if let Some([w, h]) = atlas.image_size(&ns.texture) {
+                                size[0] = size[0].max(w);
+                                size[1] = size[1].max(h);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            size
-        };
+                size
+            };
             layout(doc, slf.vp, &mut measure)
         };
         self.laid = Some(measure_once(self));
@@ -1760,26 +1809,18 @@ impl UiRuntime {
                 continue;
             }
             let mut rect = laid.rects[i].rect;
-            if let Some(t) = e
-                .components
-                .iter()
-                .find_map(|c| match c {
-                    Component::Tabs(t) => Some(t),
-                    _ => None,
-                })
-            {
+            if let Some(t) = e.components.iter().find_map(|c| match c {
+                Component::Tabs(t) => Some(t),
+                _ => None,
+            }) {
                 rect.h = t.header_height.min(rect.h);
             }
             // Открытый Dropdown: кликабельны кнопка и строки списка вниз
             // (список выходит за rect элемента — оверлей в z).
-            if let Some(d) = e
-                .components
-                .iter()
-                .find_map(|c| match c {
-                    Component::Dropdown(d) if d.open => Some(d),
-                    _ => None,
-                })
-            {
+            if let Some(d) = e.components.iter().find_map(|c| match c {
+                Component::Dropdown(d) if d.open => Some(d),
+                _ => None,
+            }) {
                 rect.h = d.row_height * (d.options.len() as f32 + 1.0);
             }
             if !rect.contains(p) {
@@ -1822,7 +1863,10 @@ impl UiRuntime {
     pub fn on_mouse_wheel(&mut self, dx: f32, dy: f32, x: f32, y: f32) -> bool {
         let [x, y] = self.to_local(x, y);
         self.ensure_layout();
-        let Some(i) = self.scroll_hit([x, y]).or_else(|| self.scrollbar_hit([x, y])) else {
+        let Some(i) = self
+            .scroll_hit([x, y])
+            .or_else(|| self.scrollbar_hit([x, y]))
+        else {
             return false;
         };
         // ScrollView: скролл контента с зажимом.
@@ -1866,8 +1910,9 @@ impl UiRuntime {
             kind: UiEventKind::Change,
             path,
             value: Some(format!("{}", sb.value)),
-        
-        index: None,        });
+
+            index: None,
+        });
         self.dirty = true;
         true
     }
@@ -2061,7 +2106,11 @@ fn sample_track(
     for next in &keys[1..] {
         if t <= next.t {
             let span = next.t - prev.t;
-            let f = if span > 1e-6 { (t - prev.t) / span } else { 1.0 };
+            let f = if span > 1e-6 {
+                (t - prev.t) / span
+            } else {
+                1.0
+            };
             let f = apply_ease(&prev.ease, f, ease_curves);
             return Some(lerp_value(prev.value, next.value, f));
         }
@@ -2702,7 +2751,10 @@ const CORNER_PLATE_RANGE: f32 = 4.0;
 /// градации поля — как у glyphux-плашек, паритет CPU/GPU бесплатен.
 pub(crate) fn corner_plate_rgba() -> (u32, u32, Vec<u8>) {
     let n = CORNER_PLATE_PX;
-    let center = (CORNER_PLATE_PAD as f32 + 64.0, CORNER_PLATE_PAD as f32 + 64.0);
+    let center = (
+        CORNER_PLATE_PAD as f32 + 64.0,
+        CORNER_PLATE_PAD as f32 + 64.0,
+    );
     let mut rgba = Vec::with_capacity((n * n * 4) as usize);
     for py in 0..n {
         for px in 0..n {
@@ -2761,23 +2813,43 @@ fn emit_rounded_fill(
     // делают бесследным билинейный заход за uv-край (соседний слот).
     let (su0, sv0, su1, sv1) = (uv[0], uv[1], uv[2], uv[3]);
     let pad = CORNER_PLATE_PAD as f32 / CORNER_PLATE_PX as f32;
-    let (iu0, iv0, iu1, iv1) = (su0 + pad * (su1 - su0), sv0 + pad * (sv1 - sv0), su1 - pad * (su1 - su0), sv1 - pad * (sv1 - sv0));
+    let (iu0, iv0, iu1, iv1) = (
+        su0 + pad * (su1 - su0),
+        sv0 + pad * (sv1 - sv0),
+        su1 - pad * (su1 - su0),
+        sv1 - pad * (sv1 - sv0),
+    );
     let [x, y, w, h] = [rect.x, rect.y, rect.w, rect.h];
     // Прямые части.
     builder.push(
-        UiRect { x: x + r, y, w: w - 2.0 * r, h },
+        UiRect {
+            x: x + r,
+            y,
+            w: w - 2.0 * r,
+            h,
+        },
         white,
         color,
         clip,
     );
     builder.push(
-        UiRect { x, y: y + r, w: r, h: h - 2.0 * r },
+        UiRect {
+            x,
+            y: y + r,
+            w: r,
+            h: h - 2.0 * r,
+        },
         white,
         color,
         clip,
     );
     builder.push(
-        UiRect { x: x + w - r, y: y + r, w: r, h: h - 2.0 * r },
+        UiRect {
+            x: x + w - r,
+            y: y + r,
+            w: r,
+            h: h - 2.0 * r,
+        },
         white,
         color,
         clip,
@@ -2790,20 +2862,32 @@ fn emit_rounded_fill(
     // TL — без зеркала, TR — по u, BL — по v, BR — по обеим.
     let extra = [1.0, r / 8.0];
     let corners = [
+        (UiRect { x, y, w: r, h: r }, [iu0, iv0, iu1, iv1]),
         (
-            UiRect { x, y, w: r, h: r },
-            [iu0, iv0, iu1, iv1],
-        ),
-        (
-            UiRect { x: x + w - r, y, w: r, h: r },
+            UiRect {
+                x: x + w - r,
+                y,
+                w: r,
+                h: r,
+            },
             [iu1, iv0, iu0, iv1],
         ),
         (
-            UiRect { x, y: y + h - r, w: r, h: r },
+            UiRect {
+                x,
+                y: y + h - r,
+                w: r,
+                h: r,
+            },
             [iu0, iv1, iu1, iv0],
         ),
         (
-            UiRect { x: x + w - r, y: y + h - r, w: r, h: r },
+            UiRect {
+                x: x + w - r,
+                y: y + h - r,
+                w: r,
+                h: r,
+            },
             [iu1, iv1, iu0, iv0],
         ),
     ];
@@ -2828,18 +2912,8 @@ fn emit_nine_slice(
     let (dl, dr) = fit_edges(il, ir, rect.w);
     let (dt, db) = fit_edges(it, ib, rect.h);
     // Dest-точки сетки.
-    let dx = [
-        rect.x,
-        rect.x + dl,
-        rect.x + rect.w - dr,
-        rect.x + rect.w,
-    ];
-    let dy = [
-        rect.y,
-        rect.y + dt,
-        rect.y + rect.h - db,
-        rect.y + rect.h,
-    ];
+    let dx = [rect.x, rect.x + dl, rect.x + rect.w - dr, rect.x + rect.w];
+    let dy = [rect.y, rect.y + dt, rect.y + rect.h - db, rect.y + rect.h];
     // Source-точки (px внутри слота); s1 <= s2 — иначе центр «переворачивается».
     let sx1 = il.max(0.0).min(sw);
     let sx2 = (sw - ir.max(0.0)).max(sx1).min(sw);

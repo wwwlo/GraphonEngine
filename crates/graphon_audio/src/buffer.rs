@@ -36,7 +36,8 @@ impl AudioAsset {
 /// один фрейм у `start` — AL-буферу нужен ненулевой размер.
 pub fn region_frames(asset: &AudioAsset, start_secs: f32, end_secs: f32) -> (usize, usize) {
     let frames = asset.samples.len() / asset.channels.max(1) as usize;
-    let at = |secs: f32| -> usize { ((secs.max(0.0) * asset.freq as f32).round() as usize).min(frames) };
+    let at =
+        |secs: f32| -> usize { ((secs.max(0.0) * asset.freq as f32).round() as usize).min(frames) };
     let start = at(start_secs);
     let end = if end_secs <= 0.0 {
         frames
@@ -95,7 +96,12 @@ impl AudioLibrary {
     pub fn merge_from(&mut self, other: &AudioLibrary) {
         for asset in &other.assets {
             if self.id_of(&asset.name).is_none() {
-                self.push(asset.name.clone(), asset.samples.clone(), asset.freq, asset.channels);
+                self.push(
+                    asset.name.clone(),
+                    asset.samples.clone(),
+                    asset.freq,
+                    asset.channels,
+                );
             }
         }
     }

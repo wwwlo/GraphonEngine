@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::math::{box_inertia, capsule_inertia, cone_inertia, cylinder_inertia, sphere_inertia, Aabb};
+use crate::math::{
+    box_inertia, capsule_inertia, cone_inertia, cylinder_inertia, sphere_inertia, Aabb,
+};
 use crate::mesh::TriMesh;
 
 /// Дочерняя форма compound (трансформ в локале родителя).
@@ -114,7 +116,15 @@ impl Shape {
                 } else {
                     0.0
                 };
-                Vec3::new(dir.x * s, if dir.y >= 0.0 { *half_height } else { -*half_height }, dir.z * s)
+                Vec3::new(
+                    dir.x * s,
+                    if dir.y >= 0.0 {
+                        *half_height
+                    } else {
+                        -*half_height
+                    },
+                    dir.z * s,
+                )
             }
             Shape::Cone {
                 half_height,
@@ -709,7 +719,10 @@ mod tests {
         assert!((p.y - 1.0).abs() < 1e-5, "apex: {p:?}");
         // Наклон сильнее образующей — базовая окружность.
         let p = cone.support(Vec3::new(10.0, 1.0, 0.0));
-        assert!((p.y + 1.0).abs() < 1e-5 && (p.x - 1.0).abs() < 1e-5, "base rim: {p:?}");
+        assert!(
+            (p.y + 1.0).abs() < 1e-5 && (p.x - 1.0).abs() < 1e-5,
+            "base rim: {p:?}"
+        );
     }
 
     #[test]
@@ -757,10 +770,7 @@ mod tests {
             .ray_cast_local(Vec3::new(2.0, 5.0, 0.0), -Vec3::X, 100.0)
             .is_none());
         // Изнутри — 0.
-        assert_eq!(
-            c.ray_cast_local(Vec3::ZERO, Vec3::X, 100.0),
-            Some(0.0)
-        );
+        assert_eq!(c.ray_cast_local(Vec3::ZERO, Vec3::X, 100.0), Some(0.0));
     }
 
     #[test]

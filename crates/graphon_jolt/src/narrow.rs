@@ -881,7 +881,12 @@ fn collide_round_pair(a: &Instance, b: &Instance, out: &mut Vec<ContactPoint>) {
 
 /// Круглая форма как прокси-тримеш против собеседника: round — инстанс
 /// цилиндра/конуса, other — второй участник пары.
-fn collide_round_proxy(round: &Instance, other: &Instance, round_is_a: bool, out: &mut Vec<ContactPoint>) {
+fn collide_round_proxy(
+    round: &Instance,
+    other: &Instance,
+    round_is_a: bool,
+    out: &mut Vec<ContactPoint>,
+) {
     let (verts, tris) = match round.shape {
         Shape::Cylinder {
             half_height,
@@ -1315,11 +1320,7 @@ mod tests {
             "нормаль из цилиндра в пол вниз: {:?}",
             c.normal
         );
-        assert!(
-            (c.penetration - 0.1).abs() < 0.03,
-            "pen={}",
-            c.penetration
-        );
+        assert!((c.penetration - 0.1).abs() < 0.03, "pen={}", c.penetration);
     }
 
     #[test]

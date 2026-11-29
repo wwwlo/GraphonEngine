@@ -485,8 +485,16 @@ pub fn solve_position_joints(bodies: &mut [Body], joints: &[&JointData]) {
                 }
                 let n = err / d;
                 let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
-                let kk = effective_mass(n, r_a, r_b, inv_ma, inv_mb, &a.inverse_inertia_world, &b.inverse_inertia_world)
-                    .max(1e-6);
+                let kk = effective_mass(
+                    n,
+                    r_a,
+                    r_b,
+                    inv_ma,
+                    inv_mb,
+                    &a.inverse_inertia_world,
+                    &b.inverse_inertia_world,
+                )
+                .max(1e-6);
                 let lam = POSITION_BETA * e / kk;
                 correct_position(a, n * lam, r_a);
                 correct_position(b, -n * lam, r_b);
@@ -505,8 +513,16 @@ pub fn solve_position_joints(bodies: &mut [Body], joints: &[&JointData]) {
                         continue;
                     }
                     let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
-                    let kk = effective_mass(dir, r_a, r_b, inv_ma, inv_mb, &a.inverse_inertia_world, &b.inverse_inertia_world)
-                        .max(1e-6);
+                    let kk = effective_mass(
+                        dir,
+                        r_a,
+                        r_b,
+                        inv_ma,
+                        inv_mb,
+                        &a.inverse_inertia_world,
+                        &b.inverse_inertia_world,
+                    )
+                    .max(1e-6);
                     let lam = POSITION_BETA * e / kk;
                     correct_position(a, dir * lam, r_a);
                     correct_position(b, -dir * lam, r_b);
@@ -517,8 +533,16 @@ pub fn solve_position_joints(bodies: &mut [Body], joints: &[&JointData]) {
                     let e = x - x.clamp(min, max);
                     if e.abs() > 1e-9 {
                         let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
-                        let kk = effective_mass(axis, r_a, r_b, inv_ma, inv_mb, &a.inverse_inertia_world, &b.inverse_inertia_world)
-                            .max(1e-6);
+                        let kk = effective_mass(
+                            axis,
+                            r_a,
+                            r_b,
+                            inv_ma,
+                            inv_mb,
+                            &a.inverse_inertia_world,
+                            &b.inverse_inertia_world,
+                        )
+                        .max(1e-6);
                         let lam = POSITION_BETA * e / kk;
                         correct_position(a, axis * lam, r_a);
                         correct_position(b, -axis * lam, r_b);
@@ -594,12 +618,7 @@ fn solve_position_swing_twist(bodies: &mut [Body], j: &JointData) {
         let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
         let q_delta = (a.rotation.inverse() * b.rotation) * j.q0.inverse();
         let (theta_t, theta_s, axis_s) = swing_twist_decompose(q_delta, j.axis_a);
-        (
-            a.rotation * j.axis_a,
-            a.rotation * axis_s,
-            theta_t,
-            theta_s,
-        )
+        (a.rotation * j.axis_a, a.rotation * axis_s, theta_t, theta_s)
     };
     if let Some((min, max)) = j.limits {
         let e = theta_t - theta_t.clamp(min, max);

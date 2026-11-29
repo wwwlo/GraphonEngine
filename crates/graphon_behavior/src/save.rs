@@ -39,11 +39,17 @@ pub fn save_runtime(
     let mut locals = Vec::new();
     for (node_id, local) in &rt.local {
         let Some(node) = graph.nodes.iter().find(|n| n.id == *node_id) else {
-            log::warn!("сейв {ctx}: ноды {node_id:#x} нет в графе «{}» — состояние пропущено", graph.name);
+            log::warn!(
+                "сейв {ctx}: ноды {node_id:#x} нет в графе «{}» — состояние пропущено",
+                graph.name
+            );
             continue;
         };
         let Some(def) = reg.get(&node.kind) else {
-            log::warn!("сейв {ctx}: вид «{}» не в реестре — состояние ноды {node_id:#x} пропущено", node.kind);
+            log::warn!(
+                "сейв {ctx}: вид «{}» не в реестре — состояние ноды {node_id:#x} пропущено",
+                node.kind
+            );
             continue;
         };
         match def.save_local(node, &**local, reg) {
@@ -85,7 +91,10 @@ pub fn apply_runtime_save(
                 v,
                 slot.ty()
             ),
-            None => log::warn!("сейв {ctx}: vars[{i}] лишняя для графа «{}» — пропуск", graph.name),
+            None => log::warn!(
+                "сейв {ctx}: vars[{i}] лишняя для графа «{}» — пропуск",
+                graph.name
+            ),
         }
     }
     // Абсолютное игровое время: мир применяет play_time_s после нас.
@@ -93,11 +102,19 @@ pub fn apply_runtime_save(
     rt.started = save.started;
     for l in &save.locals {
         let Some(node) = graph.nodes.iter().find(|n| n.id == l.node) else {
-            log::warn!("сейв {ctx}: ноды {:#x} нет в графе «{}» — локаль пропущена", l.node, graph.name);
+            log::warn!(
+                "сейв {ctx}: ноды {:#x} нет в графе «{}» — локаль пропущена",
+                l.node,
+                graph.name
+            );
             continue;
         };
         let Some(def) = reg.get(&node.kind) else {
-            log::warn!("сейв {ctx}: вид «{}» не в реестре — локаль ноды {:#x} пропущена", node.kind, l.node);
+            log::warn!(
+                "сейв {ctx}: вид «{}» не в реестре — локаль ноды {:#x} пропущена",
+                node.kind,
+                l.node
+            );
             continue;
         };
         match def.load_local(node, l.value.clone(), reg, host) {

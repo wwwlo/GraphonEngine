@@ -102,7 +102,7 @@ fn link(
 ) -> bool {
     let pa = sys.body(a).map(|x| x.position).unwrap_or(Vec3::ZERO);
     let pb = sys.body(b).map(|x| x.position).unwrap_or(Vec3::ZERO);
-    sys.add_joint(a, b, kind, at - pa, at - pb, axis, limits,None)
+    sys.add_joint(a, b, kind, at - pa, at - pb, axis, limits, None)
 }
 
 /// Один рэгдолл (9 капсул: торс, голова, 2×(плечо+предплечье),
@@ -139,10 +139,30 @@ fn add_hanging_ragdoll(sys: &mut PhysicsSystem, base: Vec3, uid: u64) -> Hanging
     );
     for sx in [-1.0f32, 1.0] {
         let right = (sx > 0.0) as u64;
-        let arm = dynamic(sys, capsule(0.05, 0.13), p(sx * 0.21, 1.19, 0.0), uid + 2 + right);
-        let fore = dynamic(sys, capsule(0.045, 0.14), p(sx * 0.21, 0.92, 0.0), uid + 4 + right);
-        let thigh = dynamic(sys, capsule(0.07, 0.17), p(sx * 0.23, 0.55, 0.0), uid + 6 + right);
-        let shin = dynamic(sys, capsule(0.055, 0.16), p(sx * 0.23, 0.22, 0.0), uid + 8 + right);
+        let arm = dynamic(
+            sys,
+            capsule(0.05, 0.13),
+            p(sx * 0.21, 1.19, 0.0),
+            uid + 2 + right,
+        );
+        let fore = dynamic(
+            sys,
+            capsule(0.045, 0.14),
+            p(sx * 0.21, 0.92, 0.0),
+            uid + 4 + right,
+        );
+        let thigh = dynamic(
+            sys,
+            capsule(0.07, 0.17),
+            p(sx * 0.23, 0.55, 0.0),
+            uid + 6 + right,
+        );
+        let shin = dynamic(
+            sys,
+            capsule(0.055, 0.16),
+            p(sx * 0.23, 0.22, 0.0),
+            uid + 8 + right,
+        );
         link(
             sys,
             torso,

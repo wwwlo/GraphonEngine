@@ -15,7 +15,7 @@
 
 use graphon_jolt::baseline::{self, BaselineEntry};
 use graphon_jolt::scenes;
-use graphon_jolt::{StepStats, PhysicsSystem};
+use graphon_jolt::{PhysicsSystem, StepStats};
 
 /// Прогрев до замера (шаги).
 const WARMUP: usize = 60;
@@ -221,8 +221,10 @@ fn main() {
             .map(|m| format!("{} (threads={})", m.scene, m.threads))
             .collect();
         for m in &missing {
-            eprintln!("нет базовой записи для host `{}`: {m} — прогоните --save-baseline",
-                baseline::host_name());
+            eprintln!(
+                "нет базовой записи для host `{}`: {m} — прогоните --save-baseline",
+                baseline::host_name()
+            );
         }
         let bad = baseline::violations(&entries, measured.iter().map(|m| &m.entry), TOLERANCE);
         for v in &bad {

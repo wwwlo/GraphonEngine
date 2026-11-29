@@ -1614,9 +1614,9 @@ mod v2_actuator_tests {
             Vec3::ZERO,
             ANCHOR_B,
             Vec3::Z,
+            None,
             None
-        ,
-        None));
+        ));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -1648,9 +1648,9 @@ mod v2_actuator_tests {
             Vec3::ZERO,
             ANCHOR_B,
             Vec3::Z,
+            None,
             None
-        ,
-        None));
+        ));
         let mut min_theta = 0.0f32;
         for _ in 0..240 {
             ps2.step(DT);
@@ -1676,9 +1676,9 @@ mod v2_actuator_tests {
             Vec3::ZERO,
             ANCHOR_B,
             Vec3::Z,
+            None,
             None
-        ,
-        None));
+        ));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -1735,9 +1735,9 @@ mod v2_actuator_tests {
             Vec3::ZERO,
             ANCHOR_B,
             Vec3::X,
+            None,
             None
-        ,
-        None));
+        ));
         assert!(ps.set_joint_spring(
             0,
             Some(JointSpring {
@@ -1791,9 +1791,9 @@ mod v2_actuator_tests {
             Vec3::ZERO,
             ANCHOR_B,
             Vec3::Z,
+            None,
             None
-        ,
-        None));
+        ));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -1824,9 +1824,9 @@ mod v2_actuator_tests {
             Vec3::ZERO,
             ANCHOR_B,
             Vec3::Z,
+            None,
             None
-        ,
-        None));
+        ));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -1882,7 +1882,6 @@ mod v2_actuator_tests {
 }
 
 #[cfg(test)]
-
 #[cfg(test)]
 mod shape_stability_tests {
     use super::super::*;
@@ -2057,7 +2056,10 @@ mod sensor_tests {
         }
         assert!(saw_start, "Started сенсора fire");
         assert!(saw_stop, "Stopped сенсора fire");
-        assert!(start_impulse.abs() < 1e-6, "импульс сенсора 0: {start_impulse}");
+        assert!(
+            start_impulse.abs() < 1e-6,
+            "импульс сенсора 0: {start_impulse}"
+        );
         assert!(fell_through, "сфера провалилась сквозь триггер");
     }
 
@@ -2339,7 +2341,9 @@ mod v2_capsule_diag {
         sys.add_body(BodySettings {
             position: Vec3::new(0.0, -0.1, 0.0),
             rotation: Quat::IDENTITY,
-            shape: Shape::Box { half: Vec3::new(10.0, 0.1, 10.0) },
+            shape: Shape::Box {
+                half: Vec3::new(10.0, 0.1, 10.0),
+            },
             motion_type: MotionType::Static,
             friction: 0.6,
             restitution: 0.0,
@@ -2356,28 +2360,55 @@ mod v2_capsule_diag {
         let mut caps = Vec::new();
         for (i, &z) in [-0.42f32, 0.0, 0.42].iter().enumerate() {
             caps.push(sys.add_body(BodySettings {
-                position: Vec3::new(0.0, r, z), rotation: z90,
-                shape: Shape::Capsule { half_height: hh, radius: r },
-                motion_type: MotionType::Dynamic, friction: 0.6, restitution: 0.0,
-                mass_override: Some(1.0), user_id: 100 + i as u64,
-                collision_layer: 0, layer_mask: 0xFFFF, is_sensor: false,
+                position: Vec3::new(0.0, r, z),
+                rotation: z90,
+                shape: Shape::Capsule {
+                    half_height: hh,
+                    radius: r,
+                },
+                motion_type: MotionType::Dynamic,
+                friction: 0.6,
+                restitution: 0.0,
+                mass_override: Some(1.0),
+                user_id: 100 + i as u64,
+                collision_layer: 0,
+                layer_mask: 0xFFFF,
+                is_sensor: false,
             }));
         }
         for (i, &x) in [-0.42f32, 0.42].iter().enumerate() {
             caps.push(sys.add_body(BodySettings {
-                position: Vec3::new(x, 0.595, 0.0), rotation: x90,
-                shape: Shape::Capsule { half_height: hh, radius: r },
-                motion_type: MotionType::Dynamic, friction: 0.6, restitution: 0.0,
-                mass_override: Some(1.0), user_id: 200 + i as u64,
-                collision_layer: 0, layer_mask: 0xFFFF, is_sensor: false,
+                position: Vec3::new(x, 0.595, 0.0),
+                rotation: x90,
+                shape: Shape::Capsule {
+                    half_height: hh,
+                    radius: r,
+                },
+                motion_type: MotionType::Dynamic,
+                friction: 0.6,
+                restitution: 0.0,
+                mass_override: Some(1.0),
+                user_id: 200 + i as u64,
+                collision_layer: 0,
+                layer_mask: 0xFFFF,
+                is_sensor: false,
             }));
         }
         caps.push(sys.add_body(BodySettings {
-            position: Vec3::new(0.0, 0.98, 0.0), rotation: z90,
-            shape: Shape::Capsule { half_height: hh, radius: r },
-            motion_type: MotionType::Dynamic, friction: 0.6, restitution: 0.0,
-            mass_override: Some(1.0), user_id: 300,
-            collision_layer: 0, layer_mask: 0xFFFF, is_sensor: false,
+            position: Vec3::new(0.0, 0.98, 0.0),
+            rotation: z90,
+            shape: Shape::Capsule {
+                half_height: hh,
+                radius: r,
+            },
+            motion_type: MotionType::Dynamic,
+            friction: 0.6,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: 300,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
         }));
         let bottom = |b: &crate::body::Body| {
             let axis = b.rotation * Vec3::Y;
@@ -2390,14 +2421,15 @@ mod v2_capsule_diag {
             for (i, &id) in caps.iter().enumerate() {
                 let b = sys.body(id).unwrap();
                 let bt = bottom(b);
-                if bt < worst.0 { worst = (bt, i); }
+                if bt < worst.0 {
+                    worst = (bt, i);
+                }
             }
             if worst.0 < -0.01 && logged < 40 {
                 let b = sys.body(caps[worst.1]).unwrap();
                 println!(
                     "step {:3} cap#{} bottom={:+.4} y={:+.4} vy={:+.3} wz={:+.2}",
-                    step, worst.1, worst.0, b.position.y, b.linear_velocity.y,
-                    b.angular_velocity.z
+                    step, worst.1, worst.0, b.position.y, b.linear_velocity.y, b.angular_velocity.z
                 );
                 logged += 1;
             }
@@ -2414,7 +2446,9 @@ mod v2_overlap_tests {
         BodySettings {
             position: pos,
             rotation: Quat::IDENTITY,
-            shape: Shape::Box { half: Vec3::splat(0.5) },
+            shape: Shape::Box {
+                half: Vec3::splat(0.5),
+            },
             motion_type: MotionType::Dynamic,
             friction: 0.2,
             restitution: 0.0,
@@ -2445,7 +2479,14 @@ mod v2_overlap_tests {
         let _ = sys.take_pending_events();
         for k in 0..4 {
             sys.step(1.0 / 60.0);
-            eprintln!("DBG step {k}: ev={:?} mf={:?}", sys.take_pending_events(), sys.debug_manifolds().iter().map(|m| (m.body_a, m.body_b)).collect::<Vec<_>>());
+            eprintln!(
+                "DBG step {k}: ev={:?} mf={:?}",
+                sys.take_pending_events(),
+                sys.debug_manifolds()
+                    .iter()
+                    .map(|m| (m.body_a, m.body_b))
+                    .collect::<Vec<_>>()
+            );
         }
         sys.set_layer_masks([0xFFFF; 16]);
         let mut got = vec![];
@@ -2462,7 +2503,10 @@ mod v2_overlap_tests {
             }
             got.extend(sys.take_pending_events());
         }
-        assert!(!got.is_empty(), "Started за 4 шага после включения: {got:?}");
+        assert!(
+            !got.is_empty(),
+            "Started за 4 шага после включения: {got:?}"
+        );
     }
 }
 
@@ -2501,18 +2545,31 @@ mod v2_slider_distance_tests {
         // старт ящика ниже его нижней грани) — иначе контакт держит
         // ящик, а не лимит джойнта (ловушка первой версии теста).
         let a = sys.add_body(body(
-            Shape::Box { half: Vec3::splat(0.1) },
+            Shape::Box {
+                half: Vec3::splat(0.1),
+            },
             Vec3::new(0.0, 3.5, 0.0),
             MotionType::Static,
             1,
         ));
         let b = sys.add_body(body(
-            Shape::Box { half: Vec3::splat(0.5) },
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
             Vec3::new(0.0, 2.85, 0.0),
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, Some((-1.0, 0.0)), None));
+        assert!(sys.add_joint(
+            a,
+            b,
+            CoreJoint::Slider,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::Y,
+            Some((-1.0, 0.0)),
+            None
+        ));
         let mut min_y = f32::MAX;
         let mut max_off_axis = 0.0f32;
         for _ in 0..300 {
@@ -2544,18 +2601,31 @@ mod v2_slider_distance_tests {
     fn slider_free_fall_along_axis_no_drift() {
         let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
         let a = sys.add_body(body(
-            Shape::Box { half: Vec3::splat(0.1) },
+            Shape::Box {
+                half: Vec3::splat(0.1),
+            },
             Vec3::new(0.0, 3.0, 0.0),
             MotionType::Static,
             1,
         ));
         let b = sys.add_body(body(
-            Shape::Box { half: Vec3::splat(0.5) },
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
             Vec3::new(0.0, 3.0, 0.0),
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, None, None));
+        assert!(sys.add_joint(
+            a,
+            b,
+            CoreJoint::Slider,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::Y,
+            None,
+            None
+        ));
         let mut max_off_axis = 0.0f32;
         for _ in 0..120 {
             sys.step(DT);
@@ -2579,7 +2649,9 @@ mod v2_slider_distance_tests {
     fn distance_pendulum_holds_length() {
         let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
         let a = sys.add_body(body(
-            Shape::Box { half: Vec3::splat(0.1) },
+            Shape::Box {
+                half: Vec3::splat(0.1),
+            },
             Vec3::new(0.0, 3.0, 0.0),
             MotionType::Static,
             1,
@@ -2590,7 +2662,16 @@ mod v2_slider_distance_tests {
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None, None));
+        assert!(sys.add_joint(
+            a,
+            b,
+            CoreJoint::Distance,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::X,
+            None,
+            None
+        ));
         sys.body_mut(b).unwrap().linear_velocity = Vec3::new(0.0, -1.0, 0.0);
         let mut max_dev = 0.0f32;
         let mut min_y = f32::MAX;
@@ -2611,7 +2692,9 @@ mod v2_slider_distance_tests {
     fn distance_limits_clamp() {
         let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
         let a = sys.add_body(body(
-            Shape::Box { half: Vec3::splat(0.1) },
+            Shape::Box {
+                half: Vec3::splat(0.1),
+            },
             Vec3::new(0.0, 3.0, 0.0),
             MotionType::Static,
             1,
@@ -2622,7 +2705,16 @@ mod v2_slider_distance_tests {
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, Some((0.5, 1.5)), None));
+        assert!(sys.add_joint(
+            a,
+            b,
+            CoreJoint::Distance,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::X,
+            Some((0.5, 1.5)),
+            None
+        ));
         sys.body_mut(b).unwrap().linear_velocity = Vec3::new(2.0, 0.5, 0.0);
         let mut max_d = 0.0f32;
         let mut min_d = f32::MAX;
@@ -2664,7 +2756,9 @@ mod v2_slider_debug {
         let a = sys.add_body(BodySettings {
             position: Vec3::new(0.0, 3.0, 0.0),
             rotation: Quat::IDENTITY,
-            shape: Shape::Box { half: Vec3::splat(0.1) },
+            shape: Shape::Box {
+                half: Vec3::splat(0.1),
+            },
             motion_type: MotionType::Static,
             friction: 0.2,
             restitution: 0.0,
@@ -2687,8 +2781,20 @@ mod v2_slider_debug {
             layer_mask: 0xFFFF,
             is_sensor: false,
         });
-        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None, None));
-        let v0 = std::env::var("JOLT_V0").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
+        assert!(sys.add_joint(
+            a,
+            b,
+            CoreJoint::Distance,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::X,
+            None,
+            None
+        ));
+        let v0 = std::env::var("JOLT_V0")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(1.0);
         sys.body_mut(b).unwrap().linear_velocity = if g == Vec3::ZERO {
             Vec3::new(0.0, v0, 0.0)
         } else {
@@ -2701,8 +2807,13 @@ mod v2_slider_debug {
             if step % 50 == 0 {
                 println!(
                     "step {:3} pos=({:+.4},{:+.4}) v=({:+.3},{:+.3}) d={:.6} acc0={:+.4}",
-                    step, bb.position.x, bb.position.y,
-                    bb.linear_velocity.x, bb.linear_velocity.y, d, sys.joints()[0].acc[0]
+                    step,
+                    bb.position.x,
+                    bb.position.y,
+                    bb.linear_velocity.x,
+                    bb.linear_velocity.y,
+                    d,
+                    sys.joints()[0].acc[0]
                 );
             }
         }
@@ -2729,7 +2840,10 @@ fn anchor_in(sys: &PhysicsSystem, body: crate::BodyId, at: Vec3) -> Vec3 {
 /// Сцена для swing-twist тестов: статичный якорь и горизонтальное
 /// «плечо»-капсула вдоль X (twist-ось — вдоль плеча); гравитация крутит
 /// вниз вокруг Z — это swing. Возвращает (sys, anchor, bob).
-fn swing_twist_pendulum(swing: Option<f32>, twist: Option<(f32, f32)>) -> (PhysicsSystem, crate::BodyId, crate::BodyId) {
+fn swing_twist_pendulum(
+    swing: Option<f32>,
+    twist: Option<(f32, f32)>,
+) -> (PhysicsSystem, crate::BodyId, crate::BodyId) {
     use crate::body::{BodySettings, MotionType};
     use crate::shapes::Shape;
     let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
@@ -2996,11 +3110,39 @@ fn swing_twist_ragdoll_chain_is_stable() {
         let fore = cap(&mut sys, 0.045, 0.14, Vec3::new(sx * 0.21, 2.92, 0.0), 13);
         let thigh = cap(&mut sys, 0.07, 0.17, Vec3::new(sx * 0.23, 2.55, 0.0), 14);
         let shin = cap(&mut sys, 0.055, 0.16, Vec3::new(sx * 0.23, 2.22, 0.0), 15);
-        jn(&mut sys, torso, arm, Vec3::new(sx * 0.16, 3.32, 0.0), 1.0, 0.6);
+        jn(
+            &mut sys,
+            torso,
+            arm,
+            Vec3::new(sx * 0.16, 3.32, 0.0),
+            1.0,
+            0.6,
+        );
         let ji = sys.joint_count() - 1;
-        jn(&mut sys, arm, fore, Vec3::new(sx * 0.21, 3.06, 0.0), 1.0, 0.6);
-        jn(&mut sys, torso, thigh, Vec3::new(sx * 0.16, 2.72, 0.0), 0.9, 0.4);
-        jn(&mut sys, thigh, shin, Vec3::new(sx * 0.23, 2.38, 0.0), 0.8, 0.2);
+        jn(
+            &mut sys,
+            arm,
+            fore,
+            Vec3::new(sx * 0.21, 3.06, 0.0),
+            1.0,
+            0.6,
+        );
+        jn(
+            &mut sys,
+            torso,
+            thigh,
+            Vec3::new(sx * 0.16, 2.72, 0.0),
+            0.9,
+            0.4,
+        );
+        jn(
+            &mut sys,
+            thigh,
+            shin,
+            Vec3::new(sx * 0.23, 2.38, 0.0),
+            0.8,
+            0.2,
+        );
         limits.push((ji, 1.0, 0.6));
         limits.push((ji + 1, 1.0, 0.6));
         limits.push((ji + 2, 0.9, 0.4));
@@ -3035,5 +3177,8 @@ fn swing_twist_ragdoll_chain_is_stable() {
             }
         }
     }
-    assert!(peak < 100.0, "пики скоростей ограничены: {peak} (взрыв ~1e18)");
+    assert!(
+        peak < 100.0,
+        "пики скоростей ограничены: {peak} (взрыв ~1e18)"
+    );
 }

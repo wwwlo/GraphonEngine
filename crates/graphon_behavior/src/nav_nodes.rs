@@ -422,7 +422,10 @@ mod tests {
             kind: "run-graph".into(),
             params: BTreeMap::from([
                 ("path".to_string(), BgParamValue::Str("sub.geb".into())),
-                ("restart".to_string(), BgParamValue::Str("persistent".into())),
+                (
+                    "restart".to_string(),
+                    BgParamValue::Str("persistent".into()),
+                ),
             ]),
         });
         let mut rt = BgRuntime::default();
