@@ -505,6 +505,55 @@ fn jolt_character_walks_on_floor() {
     );
 }
 
+/// character_ground_entity
+#[test]
+fn character_ground_entity_maps_to_author_id() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(7, &BodyParams::default(), floor(10.0));
+    let settings = crate::CharacterSettings::default();
+    let mut pos = Vec3::new(0.0, 3.0, 0.0);
+    let mut landed = None;
+    for _ in 0..120 {
+        let m = world.move_character_ex(
+            99,
+            pos,
+            Vec3::new(0.0, -9.81 * DT, 0.0),
+            0.4,
+            0.5,
+            DT,
+            &settings,
+        );
+        pos += m.delta;
+        landed = Some(m);
+    }
+    let landed = landed.expect("ход был");
+    assert!(landed.grounded, "персонаж на земле");
+    assert_eq!(
+        world.character_ground_entity(&landed),
+        Some(7),
+        "тело опоры маппится в авторский id"
+    );
+
+    // В воздухе grounded=false — None.
+    let air = world.move_character_ex(
+        99,
+        Vec3::new(0.0, 5.0, 0.0),
+        Vec3::new(0.0, -9.81 * DT, 0.0),
+        0.4,
+        0.5,
+        DT,
+        &settings,
+    );
+    assert!(!air.grounded, "опоры нет");
+    assert_eq!(world.character_ground_entity(&air), None);
+
+    // grounded без тела опоры — тоже None.
+    let mut no_ground = landed;
+    no_ground.grounded = true;
+    no_ground.ground_body = None;
+    assert_eq!(world.character_ground_entity(&no_ground), None);
+}
+
 /// sphere_shape_works
 #[test]
 fn jolt_sphere_shape_works() {
@@ -812,7 +861,7 @@ fn jolt_revolute_pendulum_swing() {
     // Длина связки = |anchor_b| = √2 (груз смещён по Z).
     let reach = (p2 - Vec3::new(0.0, 5.0, 0.0)).length();
     assert!(
-        (reach - 1.4142136).abs() < 0.2,
+        (reach - std::f32::consts::SQRT_2).abs() < 0.2,
         "маятник держит длину: {reach}"
     );
     assert!(min_y < 4.1, "груз проходил низ дуги: {min_y}");

@@ -369,7 +369,7 @@ impl Shape {
                 }
                 let mut best: Option<f32> = None;
                 let mut consider = |t: f32| {
-                    if t >= 0.0 && t <= max_t && best.map_or(true, |b| t < b) {
+                    if t >= 0.0 && t <= max_t && best.is_none_or(|b| t < b) {
                         best = Some(t);
                     }
                 };
@@ -413,7 +413,7 @@ impl Shape {
                 }
                 let mut best: Option<f32> = None;
                 let mut consider = |t: f32| {
-                    if t >= 0.0 && t <= max_t && best.map_or(true, |b| t < b) {
+                    if t >= 0.0 && t <= max_t && best.is_none_or(|b| t < b) {
                         best = Some(t);
                     }
                 };
@@ -468,7 +468,7 @@ impl Shape {
                 }
                 let mut best: Option<f32> = None;
                 let mut consider = |t: f32| {
-                    if t >= 0.0 && t <= max_t && best.map_or(true, |b| t < b) {
+                    if t >= 0.0 && t <= max_t && best.is_none_or(|b| t < b) {
                         best = Some(t);
                     }
                 };
@@ -513,7 +513,7 @@ impl Shape {
                     let lo = inv * (origin - c.translation);
                     let ld = inv * dir;
                     if let Some(t) = c.shape.ray_cast_local(lo, ld, max_t) {
-                        if best.map_or(true, |b| t < b) {
+                        if best.is_none_or(|b| t < b) {
                             best = Some(t);
                         }
                     }

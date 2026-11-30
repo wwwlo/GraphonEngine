@@ -58,6 +58,17 @@ pub(crate) struct ObjectEdits {
     /// пересборкой рантайма UI (world/ui.rs rebuild_ui).
     pub(crate) canvas: Option<crate::scene::SceneCanvas>,
     pub(crate) dirty_canvas: bool,
+    /// Звуковые поверхности (footsteps): поверхность объекта по умолчанию,
+    /// привязки submesh по имени/индексу и режим vertex paint. Правки —
+    /// авторские данные объекта, едут в undo-снимок и .ges.
+    pub(crate) sound_default: String,
+    pub(crate) sound_by_name: BTreeMap<String, String>,
+    pub(crate) sound_by_index: BTreeMap<u32, String>,
+    pub(crate) sound_vertex_paint: bool,
+    pub(crate) dirty_sound_surfaces: bool,
+    /// Риг шагов: None — система выключена (как в .ges).
+    pub(crate) footsteps: Option<crate::scene::FootstepRig>,
+    pub(crate) dirty_footsteps: bool,
 }
 
 impl ObjectEdits {
@@ -113,6 +124,13 @@ impl ObjectEdits {
             dirty_grass: false,
             canvas: obj.canvas.clone(),
             dirty_canvas: false,
+            sound_default: obj.sound_surfaces.default.clone(),
+            sound_by_name: obj.sound_surfaces.by_name.clone(),
+            sound_by_index: obj.sound_surfaces.by_index.clone(),
+            sound_vertex_paint: obj.sound_surfaces.vertex_paint,
+            dirty_sound_surfaces: false,
+            footsteps: obj.footsteps.clone(),
+            dirty_footsteps: false,
         }
     }
 
@@ -130,7 +148,9 @@ impl ObjectEdits {
             || self.dirty_layer
             || self.dirty_ragdoll
             || self.dirty_grass
-            || self.dirty_canvas)
+            || self.dirty_canvas
+            || self.dirty_sound_surfaces
+            || self.dirty_footsteps)
         {
             return;
         }
@@ -186,6 +206,15 @@ impl ObjectEdits {
             }
             if self.dirty_canvas {
                 obj.canvas = self.canvas.clone();
+            }
+            if self.dirty_sound_surfaces {
+                obj.sound_surfaces.default = self.sound_default.clone();
+                obj.sound_surfaces.by_name = self.sound_by_name.clone();
+                obj.sound_surfaces.by_index = self.sound_by_index.clone();
+                obj.sound_surfaces.vertex_paint = self.sound_vertex_paint;
+            }
+            if self.dirty_footsteps {
+                obj.footsteps = self.footsteps.clone();
             }
         }
         if self.dirty_canvas {
@@ -430,6 +459,9 @@ pub(crate) fn inspect_object(
     // Поверхности (41d): слоты меша — выбор всегда активен, «Материал»
     // ниже правит выбранную поверхность.
     surfaces_section(ui, world, session, idx);
+    // Звук шагов (footsteps): привязки submesh к project-поверхностям и
+    // риг шагов — авторские поля объекта, общий ObjectEdits/undo.
+    footsteps_section_ui(ui, world, idx, &mut edits);
     let surface_title = session
         .selected_surface
         .map(|s| {
@@ -1440,6 +1472,288 @@ pub(crate) fn custom_params_section(
     }
 }
 
+/// Комбобокс поверхности из каталога project.gproj («Поверхности»):
+/// «(нет)» + имена. Значение вне каталога (чужая/старая сцена) остаётся
+/// отдельным пунктом — ссылка не теряется молча. Ширина ограничена
+/// (длинное имя — эллипсис середины + hover): пикеры живут и в узкой
+/// сетке инспектора (egui-layout-guard, ловушка 2а).
+pub(crate) fn surface_catalog_combo_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut String,
+    names: &[String],
+    width: f32,
+) -> bool {
+    let selected = if value.is_empty() {
+        "(нет)".to_string()
+    } else {
+        crate::sg_blackboard::clip_middle(value, 14)
+    };
+    let mut picked = value.clone();
+    let combo = egui::ComboBox::from_id_salt(id)
+        .selected_text(selected)
+        .width(width)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut picked, String::new(), "(нет)");
+            for name in names {
+                ui.selectable_value(&mut picked, name.clone(), name.as_str());
+            }
+            if !value.is_empty() && !names.iter().any(|n| n == value) {
+                ui.selectable_value(
+                    &mut picked,
+                    value.clone(),
+                    format!("{value} (нет в каталоге)"),
+                );
+            }
+        });
+    if !value.is_empty() {
+        combo.response.on_hover_text(value.as_str());
+    }
+    if picked != *value {
+        *value = picked;
+        true
+    } else {
+        false
+    }
+}
+
+/// Секция «Звук шагов» (footsteps): поверхность объекта по умолчанию,
+/// привязки submesh по имени/индексу, vertex paint и риг шагов. Всё —
+/// авторские поля объекта; правки идут общим ObjectEdits/undo.
+pub(crate) fn footsteps_section_ui(
+    ui: &mut egui::Ui,
+    world: &World,
+    idx: usize,
+    edits: &mut ObjectEdits,
+) {
+    let catalog: Vec<String> = world
+        .project
+        .surfaces
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    let asset = world.meshes.asset(world.instances[idx].instance.mesh);
+    let submeshes: Vec<(u32, String)> = (0..asset.surface_count())
+        .map(|si| {
+            let name = asset
+                .surfaces
+                .get(si as usize)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| format!("surface_{si}"));
+            (si as u32, name)
+        })
+        .collect();
+    let bone_names: Vec<String> = world
+        .meshes
+        .skin_of(world.instances[idx].instance.mesh)
+        .map(|skin| skin.skeleton.names.clone())
+        .unwrap_or_default();
+
+    section_ui(ui, "obj_footsteps", "Звук шагов", |ui| {
+        if catalog.is_empty() {
+            ui.small("сначала добавьте поверхности: «Проект» → «Поверхности»");
+        }
+        ui.horizontal(|ui| {
+            ui.label("Поверхность объекта");
+            if surface_catalog_combo_ui(
+                ui,
+                egui::Id::new("obj_sound_default"),
+                &mut edits.sound_default,
+                &catalog,
+                120.0,
+            ) {
+                edits.dirty_sound_surfaces = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut edits.sound_vertex_paint, "По vertex paint")
+                .changed()
+            {
+                edits.dirty_sound_surfaces = true;
+            }
+            ui.small("каналы R/G/B/A → поверхности проекта");
+        });
+        if !submeshes.is_empty() {
+            egui::CollapsingHeader::new("Привязки поверхностей")
+                .id_salt("obj_sound_bindings")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.small("пусто — поверхность объекта по умолчанию");
+                    egui::Grid::new("obj_sound_bind_grid")
+                        .num_columns(3)
+                        .spacing([4.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.small("submesh");
+                            ui.small("по имени");
+                            ui.small("по индексу");
+                            ui.end_row();
+                            for (si, name) in &submeshes {
+                                ui.small(format!(
+                                    "{si} · {}",
+                                    crate::sg_blackboard::clip_middle(name, 10)
+                                ))
+                                .on_hover_text(name);
+                                let mut by_name =
+                                    edits.sound_by_name.get(name).cloned().unwrap_or_default();
+                                if surface_catalog_combo_ui(
+                                    ui,
+                                    egui::Id::new(("obj_sound_by_name", *si)),
+                                    &mut by_name,
+                                    &catalog,
+                                    76.0,
+                                ) {
+                                    if by_name.is_empty() {
+                                        edits.sound_by_name.remove(name);
+                                    } else {
+                                        edits.sound_by_name.insert(name.clone(), by_name);
+                                    }
+                                    edits.dirty_sound_surfaces = true;
+                                }
+                                let mut by_index =
+                                    edits.sound_by_index.get(si).cloned().unwrap_or_default();
+                                if surface_catalog_combo_ui(
+                                    ui,
+                                    egui::Id::new(("obj_sound_by_index", *si)),
+                                    &mut by_index,
+                                    &catalog,
+                                    76.0,
+                                ) {
+                                    if by_index.is_empty() {
+                                        edits.sound_by_index.remove(si);
+                                    } else {
+                                        edits.sound_by_index.insert(*si, by_index);
+                                    }
+                                    edits.dirty_sound_surfaces = true;
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+        ui.separator();
+        let mut enabled = edits.footsteps.is_some();
+        if ui.checkbox(&mut enabled, "Шаги (риг)").changed() {
+            edits.footsteps = enabled.then(crate::scene::FootstepRig::default);
+            edits.dirty_footsteps = true;
+        }
+        if let Some(rig) = edits.footsteps.as_mut() {
+            let mut dirty_rig = false;
+            ui.horizontal(|ui| {
+                ui.label("Левая стопа");
+                dirty_rig |= bone_pick_ui(
+                    ui,
+                    egui::Id::new("obj_foot_left"),
+                    &mut rig.left_bone,
+                    &bone_names,
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Правая стопа");
+                dirty_rig |= bone_pick_ui(
+                    ui,
+                    egui::Id::new("obj_foot_right"),
+                    &mut rig.right_bone,
+                    &bone_names,
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Пороги, м/с");
+                dirty_rig |= ui
+                    .add(
+                        egui::DragValue::new(&mut rig.min_step_speed)
+                            .speed(0.01)
+                            .prefix("мин ")
+                            .range(0.0..=20.0),
+                    )
+                    .changed();
+                dirty_rig |= ui
+                    .add(
+                        egui::DragValue::new(&mut rig.walk_max_speed)
+                            .speed(0.05)
+                            .prefix("ходьба ")
+                            .range(0.0..=40.0),
+                    )
+                    .changed();
+                dirty_rig |= ui
+                    .add(
+                        egui::DragValue::new(&mut rig.run_min_speed)
+                            .speed(0.05)
+                            .prefix("бег ")
+                            .range(0.0..=40.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Длина шага, м");
+                dirty_rig |= ui
+                    .add(
+                        egui::DragValue::new(&mut rig.stride_length)
+                            .speed(0.01)
+                            .range(0.05..=10.0),
+                    )
+                    .changed();
+                ui.label("В воздухе, с");
+                dirty_rig |= ui
+                    .add(
+                        egui::DragValue::new(&mut rig.min_land_air_time)
+                            .speed(0.005)
+                            .range(0.0..=5.0),
+                    )
+                    .changed();
+            });
+            if dirty_rig {
+                edits.dirty_footsteps = true;
+            }
+            ui.small("риг работает в Play: шаг/бег/приземление по скорости");
+        } else {
+            ui.small("выключено — шагов у объекта нет");
+        }
+    });
+}
+
+/// Кость стопы: комбобокс из скелета меша, если скин есть (имена костей),
+/// иначе ручной ввод (меш без скелета — авторская строка не теряется).
+fn bone_pick_ui(ui: &mut egui::Ui, id: egui::Id, value: &mut String, names: &[String]) -> bool {
+    if names.is_empty() {
+        return ui
+            .add(
+                egui::TextEdit::singleline(value)
+                    .id(id)
+                    .desired_width(120.0)
+                    .hint_text("кость стопы"),
+            )
+            .changed();
+    }
+    let selected = if value.is_empty() {
+        "(нет)".to_string()
+    } else {
+        crate::sg_blackboard::clip_middle(value, 14)
+    };
+    let mut picked = value.clone();
+    let combo = egui::ComboBox::from_id_salt(id)
+        .selected_text(selected)
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut picked, String::new(), "(нет)");
+            for name in names {
+                ui.selectable_value(&mut picked, name.clone(), name.as_str());
+            }
+            if !value.is_empty() && !names.iter().any(|n| n == value) {
+                ui.selectable_value(&mut picked, value.clone(), value.as_str());
+            }
+        });
+    if !value.is_empty() {
+        combo.response.on_hover_text(value.as_str());
+    }
+    if picked != *value {
+        *value = picked;
+        true
+    } else {
+        false
+    }
+}
+
 /// Секция «Поверхности» (41d): слоты меша из SURF, статус оверрайда,
 /// выбор поверхности (секции «Материал» ниже правят её), «Снять».
 pub(crate) fn surfaces_section(
@@ -1574,6 +1888,130 @@ mod tess_ui_guard {
                 "«{needle}» пропал из кадра: {texts:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod footsteps_ui_guard {
+    use super::super::*;
+
+    /// Страж секции «Звук шагов» (footsteps, egui-layout-guard): поверхность
+    /// объекта, vertex paint, привязки submesh и включённый риг (кости,
+    /// пороги, stride) рисуются панелью «Параметры» в ОБОИХ вариантах
+    /// (док + плавающее окно). Опорные подписи — снизу секции.
+    #[test]
+    fn object_footsteps_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.instances[0].sound_surfaces.default = "ground".into();
+        world.instances[0].footsteps = Some(crate::scene::FootstepRig {
+            left_bone: "foot_l".into(),
+            right_bone: "foot_r".into(),
+            ..crate::scene::FootstepRig::default()
+        });
+        session.select_entity_slot(&world, EntitySlot::Object(0));
+        let ctx = egui::Context::default();
+        let run =
+            |world: &mut World, session: &mut EditorSession, screen: egui::Vec2| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(1.0);
+                let float = !session.details.docked;
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if float {
+                            crate::details::float_ui(ui, world, session);
+                        } else {
+                            crate::details::docked_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+        let needles = [
+            "Звук шагов",
+            "Поверхность объекта",
+            "По vertex paint",
+            "Привязки поверхностей",
+            "Шаги (риг)",
+            "Левая стопа",
+            "Правая стопа",
+            "Пороги, м/с",
+            "Длина шага, м",
+            "риг работает в Play",
+        ];
+        // Док-панель: секция идёт до огромной секции «Материал» — высокий
+        // экран, чтобы проверять полный хвост без клипа ScrollArea.
+        session.details.docked = true;
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 2400.0));
+        for needle in needles {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго; окну — высокий rect (ловушка №7).
+        session.details.docked = false;
+        session.float_rects.insert(
+            crate::editor::WIN_DETAILS.to_string(),
+            [8.0, 8.0, 700.0, 4000.0],
+        );
+        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        for needle in [
+            "Звук шагов",
+            "Поверхность объекта",
+            "По vertex paint",
+            "Шаги (риг)",
+            "Пороги, м/с",
+            "Длина шага, м",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+    }
+
+    /// ObjectEdits/undo: правка звуковых привязок и рига едет в снимок
+    /// объекта — undo возвращает прежние значения.
+    #[test]
+    fn footsteps_edits_are_undoable() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let idx = 0;
+        let obj = world.instances[idx].clone();
+        let mut edits = ObjectEdits::snapshot(&obj, None);
+        edits.sound_default = "rock".into();
+        edits.sound_vertex_paint = true;
+        edits.sound_by_index.insert(0, "rock".into());
+        edits.dirty_sound_surfaces = true;
+        edits.footsteps = Some(crate::scene::FootstepRig {
+            left_bone: "l".into(),
+            right_bone: "r".into(),
+            ..crate::scene::FootstepRig::default()
+        });
+        edits.dirty_footsteps = true;
+        edits.apply(&mut world, idx, &mut session);
+        assert_eq!(world.instances[idx].sound_surfaces.default, "rock");
+        assert!(world.instances[idx].sound_surfaces.vertex_paint);
+        assert!(world.instances[idx].footsteps.is_some());
+        let cmd = session.undo.pop().expect("undo-команда записана");
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo применён");
+        assert!(world.instances[idx].sound_surfaces.default.is_empty());
+        assert!(world.instances[idx].footsteps.is_none());
     }
 }
 
@@ -1807,6 +2245,12 @@ nodes:
         )
         .unwrap();
         let mut world = crate::world::World::from_scene(&scene);
+        // Каталог звуковых поверхностей: строка «Звуковая поверхность»
+        // комбо в «Параметрах поверхности» материала-ассета.
+        world.project.surfaces = vec![crate::project::SurfaceDefinition {
+            name: "concrete".into(),
+            ..crate::project::SurfaceDefinition::default()
+        }];
         let mut session = crate::editor::test_session();
         session.details.open = true;
         let uid = world
@@ -1850,6 +2294,7 @@ nodes:
             "(нет)",
             "нет (встроенный PBR)",
             "Карты и PBR материала",
+            "Звуковая поверхность",
         ];
         // Док-панель.
         session.details.docked = true;
@@ -1872,7 +2317,8 @@ nodes:
         );
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
-        for needle in ["Шейдер:", "Карты и PBR материала"] {
+        for needle in ["Шейдер:", "Карты и PBR материала", "Звуковая поверхность"]
+        {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропал: {texts:?}"

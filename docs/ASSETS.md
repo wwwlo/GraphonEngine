@@ -208,6 +208,10 @@ undo-историю сцены не входят; дефолтные поля н
 | `tags` | словарь тегов для автодополнения (теги в `.ges` — свободные строки) |
 | `build` | `output_dir`, `version`, `player` (`PlayerCfg`) |
 | `audio` | `buses: [{name, gain, muted}]` — шины микшера |
+| `surfaces` | каталог звуковых поверхностей: `[{name, walk, run, land}]`; наборы — клипы + шина + громкость/тон + разбросы + дистанции |
+| `default_surface` | поверхность, если объект/submesh/материал/имя ассета не переопределили |
+| `vertex_surfaces` | `[R,G,B,A]` → surface ID; пустой канал не участвует; дефолт — все пустые |
+| `footsteps` | бюджеты: `max_query_distance` 40, `max_new_voices_per_frame` 8, `max_voices` 12; `0` снимает соответствующий лимит |
 | `input_map` | rel-путь `.geim` от `assets/` (None — встроенный дефолт) |
 | `cursor`, `cursor_hotspot` | кастомный курсор игры (rel-путь PNG/`.gtex`, точка клика) |
 
@@ -265,6 +269,7 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
   `post_volume`, `fog_volume`, `reflection_probe`, `physics`, `ragdoll`,
   `behavior_graph`, `canvas`, `instance`, `animation*`, `skeleton`, `tags`,
   `layer`, `script_params`, `enabled` (`crates/graphon_app/src/scene/defs.rs:1287-1374`).
+  В `mesh` также живут `sound_surfaces` и `footsteps` (см. ниже).
 - `kind` — `mesh | light | decal | audio | instance | particles | group |
   camera | post_volume | fog_volume | reflection_probe`
   (`crates/graphon_app/src/scene/defs.rs:1455-1487`).
@@ -281,7 +286,8 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 ### `.gmat` подробнее
 
 `GraphonMaterial` (`crates/graphon_app/src/graphon_material.rs:38-122`):
-`version`, `name`, `shader` (`.gsg`/`.wgsl`, None — дефолтная PBR),
+`version`, `name`, `surface` (ID звуковой поверхности шагов; пусто — без
+классификации и в файл не пишется), `shader` (`.gsg`/`.wgsl`, None — дефолтная PBR),
 `texture`, `texture_normal`, `texture_mr` (G=roughness, B=metalness),
 `texture_emissive`, `texture_height`, `tess`, скаляры `albedo`, `roughness`,
 `metalness`, `emissive`, `transmission`, `sss_gain`, `ior`, флаги
@@ -294,6 +300,123 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 uid-реестр, чтобы переименование `.gsg` не ломало материал
 (`crates/graphon_app/src/world/graphs.rs:523-573`). Правка `.gmat` обновляет
 всех пользователей ассета.
+
+### Звуковые поверхности и шаги (footsteps)
+
+Данные шагов разделены: **каталог звуков** — в `project.gproj`, **выбор
+поверхности на меш-ноде** — в `.ges`, **классификация материала** — в
+`.gmat.surface`. Это авторские данные, не рантайм.
+
+**`project.gproj` — каталог.** `surfaces: [{name, walk, run, land}]`
+(`crates/graphon_app/src/project.rs:248-323`). `SurfaceSoundSet`:
+
+| Поле | Дефолт | Смысл |
+|---|---|---|
+| `clips` | пусто | варианты; `SurfaceClip {source: GesRef, weight, gain, pitch, trim_start, trim_end}` (weight/gain/pitch — 1.0, trim — 0) |
+| `bus` | пусто | шина микшера (пусто — прямо в мастер) |
+| `gain`, `pitch` | 1.0 | множители набора |
+| `gain_variation`, `pitch_variation` | 0.0 | доли ±1: 0.05 → 0.95..1.05 |
+| `reference_distance` | 2.0 | `AL_REFERENCE_DISTANCE` |
+| `max_distance` | 30.0 | `AL_MAX_DISTANCE` и отсев по дистанции; 0 — без отсева |
+
+Дефолтные наборы/поля не пишутся; каталог round-trip'ает канонически
+(`project_surfaces_round_trip_and_skip`). `default_surface` — резервная
+поверхность, `vertex_surfaces` — палитра каналов R/G/B/A. Бюджеты
+`footsteps`: `max_query_distance` 40, `max_new_voices_per_frame` 8,
+`max_voices` 12; `0` снимает соответствующий предел.
+
+**`.ges` — меш-нода.** `mesh.sound_surfaces` (`SurfaceBindings`):
+`default`, `by_name` (имя поверхности меша → ID), `by_index` (индекс → ID),
+`vertex_paint`. Пустые поля не пишутся. `mesh.footsteps` (`FootstepRig`) —
+`None` выключает систему и не пишется; `footsteps: {}` включает риг с
+дефолтами. Поля рига: `left_bone`, `right_bone` (пусто — точка шага падает
+на позицию сущности), `min_step_speed` 0.15, `walk_max_speed` 2.5 (порог
+снятия Run), `run_min_speed` 4.0 (порог входа в Run), `stride_length` 1.6,
+`min_land_air_time` 0.12. Числовые
+дефолты не пишутся (`crates/graphon_app/src/scene/defs.rs:1944-2070`,
+`:2107-2114`). Старые `.ges` без полей читаются как пустые привязки и
+`None`; оба поля входят в prefab-патчи и снимаются ими
+(`ges_surface_sound_round_trip_and_legacy`, `prefab_surface_patches_round_trip`).
+
+```yaml
+# project.gproj
+default_surface: concrete
+vertex_surfaces: [soil, grass, rock, sand]
+surfaces:
+  - name: concrete
+    walk:
+      clips:
+        - source: { path: sounds/step_a.wav }
+          gain: 0.9
+          trim_start: 0.02
+      bus: SFX
+      gain: 0.8
+      gain_variation: 0.1
+      pitch_variation: 0.05
+```
+
+```yaml
+# .ges, секция mesh ноды
+mesh:
+  source: { path: meshes/hero.gltf }
+  sound_surfaces:
+    default: concrete
+    by_name: { Floor: wood }
+    by_index: { 1: metal }
+    vertex_paint: true
+  footsteps:
+    left_bone: foot_l
+    right_bone: foot_r
+    run_min_speed: 5.5
+```
+
+**Приоритет выбора поверхности** (`resolve_surface`,
+`crates/graphon_app/src/world/surface.rs:189-260`):
+
+1. submesh: `by_name` по имени поверхности, затем `by_index`;
+2. vertex paint (если включён и есть попадание с bary);
+3. `sound_surfaces.default` объекта;
+4. `surface` материала поверхности (`.gmat` слота), иначе материала объекта;
+5. имя поверхности ассета, **только если оно есть в каталоге проекта**;
+6. `project.default_surface`;
+7. пусто — тишина.
+
+Vertex paint: интерполируются **только веса** четырёх каналов RGBA, ID не
+интерполируется. Белый `(1,1,1,1)` — sentinel «не окрашено» (проверяется по
+исходным вершинам, а не приблизительной сумме bary); каналы с пустым именем в
+палитре не участвуют; веса нормируются, доминирует первый максимум. Короткая
+или длинная `vertex_surfaces` вручную читается fail-safe с дополнением/обрезкой
+до четырёх каналов. Пресеты кисти включают режим Paint и одновременно меняют
+данные поверхности и визуальные RGB/альфу материала — для cutout/прозрачных
+материалов это требует отдельной осторожности.
+Для paint действует гистерезис 0.1: если доминирующий канал не превышает
+канал прошлой поверхности больше чем на 0.1, поверхность не переключается
+(`crates/graphon_app/src/world/surface.rs:265-304`,
+`crates/graphon_app/src/world/footsteps.rs:668-698`).
+
+**Анимационные cues.** Маркеры активной записи `.geam` и события клипов
+`.gean` (из `<stem>.anim.yaml`, блок EVNT) с именами `footstep.L`/
+`footstep.R`; generic `footstep`/`step` у клип-событий берёт сторону из
+`custom` (`L|left|R|right`), у `.geam`-маркеров стороны чередуются.
+`.geam`-маркеры direct entry главнее событий клипа; blend-space даёт только
+доминирующий sample. Без cue работает fixed stride по `stride_length`;
+NLA-клипы без активного слоя controller тоже идут через stride. Детали и
+ограничения — [docs/AUDIO.md](AUDIO.md).
+
+**Загрузка, сборка и ссылки.** `World::reload_surface_audio` догружает звуки
+каталога после назначения проекта/смены сцены (дедуп по `uid+path`, пропуск
+`procedural:*`, ключ `assets/<rel>`, ошибки — warn;
+`crates/graphon_app/src/world/load.rs:62-90`). Сборщик добавляет эти звуки
+корневыми зависимостями: `RefsIndex::add_project_usage` помечает
+`project.gproj` их пользователем, `collect` кладёт в очередь, `.meta` и
+строки `uids.map` попадают в билд
+(`crates/graphon_app/src/refs_index.rs:18`, `:280-317`,
+`crates/graphon_app/src/build/collect.rs:106-126`). Сами `.wav/.ogg/...` —
+runtime-файлы, отдельной конверсии нет. Каталог редактируется в «Проект» →
+«Поверхности»: ID read-only и уникален при создании, удаление идёт через
+подтверждение, picker клипа сохраняет `uid`, поэтому перенос/переименование WAV
+не рвёт ссылку. Привязки/риг настраиваются в инспекторе объекта, `.gmat.surface`
+— в материале, RGBA-пресеты — в кисти.
 
 ## 6. Внешние форматы и импорт
 

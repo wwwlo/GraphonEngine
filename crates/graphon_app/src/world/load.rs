@@ -11,6 +11,19 @@ use super::*;
 /// переживает смену мира, даже когда обе сцены не правились.
 static NEXT_SCENE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+fn surface_audio_disk_path(key: &str) -> std::path::PathBuf {
+    #[cfg(test)]
+    {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../")
+            .join(key)
+    }
+    #[cfg(not(test))]
+    {
+        std::path::PathBuf::from(key)
+    }
+}
+
 impl World {
     /// Мир из данных сцены: контент (объекты/свет/солнце/окружение/камера)
     /// — из сцены, режимы рендера — дефолты. Орбита тёплого света
@@ -37,11 +50,46 @@ impl World {
         self.project = project;
         self.project_load_error = project_error;
         self.project_path = project_path;
+        self.reload_surface_audio();
         // Миграция inline-кривых частиц → .gecv (идемпотентна; старые .ges
         // и .gesp-патчи с inline-ключами получают ассеты в assets/curves/).
         // Только на файловых загрузках редактора: демо-сцена и плейер
         // оценивают legacy inline (миграция писала бы на диск).
         self.migrate_particle_curves();
+    }
+
+    /// Догружает звуки project surface-каталога после установки project.
+    /// Вызывается при старте, смене сцены и правке каталога; IO во время шага
+    /// отсутствует, уже известные буферы повторно не декодируются.
+    pub fn reload_surface_audio(&mut self) {
+        self.footsteps.reset_sound_bags();
+        for reference in self.project.surface_audio_refs() {
+            if reference.path.starts_with("procedural:") {
+                continue;
+            }
+            let path = (reference.uid != 0)
+                .then(|| self.assets.path_of(reference.uid))
+                .flatten()
+                .unwrap_or(&reference.path);
+            if path.is_empty() {
+                continue;
+            }
+            let key = format!("assets/{}", path.strip_prefix("assets/").unwrap_or(path));
+            if self.audio_buffers.id_of(&key).is_some() {
+                continue;
+            }
+            match graphon_audio::buffer::load_audio(surface_audio_disk_path(&key)) {
+                Ok(asset) => {
+                    Arc::make_mut(&mut self.audio_buffers).push(
+                        key,
+                        asset.samples,
+                        asset.freq,
+                        asset.channels,
+                    );
+                }
+                Err(e) => log::warn!("звук поверхности «{key}»: {e}"),
+            }
+        }
     }
 
     /// То же с реестром ассетов (этап 18): реестр нужен ДО спавна —
@@ -248,6 +296,20 @@ impl World {
                         layer,
                         grass,
                         scatter,
+                        // Звуковые поверхности/footsteps: авторские данные
+                        // меш-ноды сцены; из tuple не идут (runtime их не
+                        // использует) — берём по id, как ragdoll выше.
+                        sound_surfaces: scene
+                            .objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .map(|o| o.sound_surfaces.clone())
+                            .unwrap_or_default(),
+                        footsteps: scene
+                            .objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .and_then(|o| o.footsteps.clone()),
                     }
                 },
             )
@@ -317,6 +379,8 @@ impl World {
             playing: false,
             play_bg: Vec::new(),
             bg_grounded: std::collections::HashMap::new(),
+            bg_ground_entity: std::collections::HashMap::new(),
+            footsteps: super::footsteps::FootstepRuntime::default(),
             bg_air_carrier_velocity: std::collections::HashMap::new(),
             play_time_s: 0.0,
             behavior_graphs: bg_loaded

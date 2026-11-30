@@ -351,6 +351,8 @@ impl Builder {
                     kind: GesKind::Mesh,
                     transform,
                     mesh: Some(GesMesh {
+                        sound_surfaces: Default::default(),
+                        footsteps: None,
                         refl_probes: String::new(),
                         refl_probe_anchor: None,
                         grass: None,

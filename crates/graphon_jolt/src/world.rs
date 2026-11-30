@@ -119,6 +119,7 @@ pub(crate) mod query;
 mod step;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
 mod v2_bench_tests;
 
 pub(crate) use query::*;

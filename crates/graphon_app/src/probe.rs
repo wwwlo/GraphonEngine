@@ -241,9 +241,13 @@ impl World {
                     let a = position(&mesh.vertices[t3[0] as usize]);
                     let b = position(&mesh.vertices[t3[1] as usize]);
                     let c = position(&mesh.vertices[t3[2] as usize]);
-                    if let Some(t) = ray_triangle(local_o, local_d, a, b, c) {
+                    if let Some((t, bary)) = ray_triangle(local_o, local_d, a, b, c) {
                         if best.is_none_or(|h| t < h.t) {
-                            best = Some(TriHit { t, tri: k as u32 });
+                            best = Some(TriHit {
+                                t,
+                                tri: k as u32,
+                                bary,
+                            });
                         }
                     }
                 }
@@ -310,7 +314,7 @@ pub(crate) fn max_column_norm(model: glam::Mat4) -> f32 {
 
 /// Мёллер–Трумбор, двусторонний. `dir` может быть ненормализован —
 /// t считается в единицах его длины.
-fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, [f32; 3])> {
     let e1 = b - a;
     let e2 = c - a;
     let p = d.cross(e2);
@@ -330,7 +334,7 @@ fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
         return None;
     }
     let t = e2.dot(q) * inv_det;
-    (t > 1e-4).then_some(t)
+    (t > 1e-4).then_some((t, [1.0 - u - v, u, v]))
 }
 
 #[cfg(test)]

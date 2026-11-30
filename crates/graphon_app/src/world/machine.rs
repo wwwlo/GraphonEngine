@@ -72,7 +72,7 @@ fn entry_for_space<'a>(
 /// Активный лист вложенности (Этап H). События, маркеры, auto-next и оси
 /// спейсов принадлежат именно ему; родительские записи-контейнеры клипов не
 /// имеют.
-fn machine_leaf(pb: &MachinePlayback) -> &MachinePlayback {
+pub(crate) fn machine_leaf(pb: &MachinePlayback) -> &MachinePlayback {
     let mut cur = pb;
     while let Some(child) = pb_child(cur) {
         cur = child;
@@ -1421,12 +1421,12 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Мини-мир: демо-инстанс с двухджойнтовым скином (idle/walk), машина
     /// с записями на оба клипа (разные кривые входа/выхода), назначена.
-    fn world_with_machine() -> World {
+    pub(crate) fn world_with_machine() -> World {
         world_with_machine_impl(None)
     }
 

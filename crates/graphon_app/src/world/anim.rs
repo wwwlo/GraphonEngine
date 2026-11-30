@@ -81,6 +81,14 @@ impl World {
                 pb.time = t;
             }
         }
+        let ids: Vec<u64> = self
+            .animators
+            .iter()
+            .filter_map(|a| self.instances.get(a.instance).map(|o| o.id))
+            .collect();
+        for id in ids {
+            self.footsteps.reset_entity(id);
+        }
     }
 
     /// Sync-группы (51f): шаг фазовых часов мира. Цикл группы — максимум
@@ -637,6 +645,9 @@ impl World {
         animator
             .controller
             .update(&skin.clips, &skin.blend_spaces, 0.0, &self.sync_groups);
+        if let Some(entity) = self.instances.get(instance).map(|o| o.id) {
+            self.footsteps.reset_entity(entity);
+        }
     }
 
     /// Добавить клип в скин-ассет меша инстанса (этап 53). Индекс нового

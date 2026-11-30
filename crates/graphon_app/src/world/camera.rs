@@ -252,6 +252,8 @@ impl World {
             );
             let material = palette[rng.next() as usize % palette.len()];
             self.instances.push(WorldObject {
+                sound_surfaces: Default::default(),
+                footsteps: None,
                 grass: None,
                 scatter: None,
                 id: crate::scene::new_scene_id(),

@@ -103,7 +103,11 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
     queue.sort();
     log::info!("сборка: сцены билда: {}", queue.join(", "));
 
-    let index = RefsIndex::build(assets_root);
+    let mut index = RefsIndex::build(assets_root);
+    // Таблица surfaces project.gproj (footsteps): звук может жить только в
+    // проекте — без этой записи манифест теряет его. Тот же резолв uid→путь
+    // по реестру с фолбэком на путь; procedural:* и дубли отсеивает индекс.
+    index.add_project_usage(project, &registry);
     let mut plan = BuildPlan {
         entries: Vec::new(),
         warnings,
@@ -111,6 +115,15 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
     };
     let mut files: BTreeSet<String> = BTreeSet::new();
     let mut visited: BTreeSet<String> = BTreeSet::new();
+    // Звуки surfaces — корневые зависимости наравне со сценами (не сцены:
+    // в лог «сцены билда» выше не попадают).
+    queue.extend(
+        index
+            .uses_of(crate::refs_index::PROJECT_USER)
+            .iter()
+            .cloned(),
+    );
+    queue.sort();
 
     while let Some(rel) = queue.pop() {
         if !visited.insert(rel.clone()) {
@@ -517,6 +530,85 @@ pub(crate) mod tests {
             plan.scenes
         );
         assert!(plan.contains_dst("scenes/next.ges.meta"));
+    }
+
+    /// Footsteps: звук таблицы surfaces живёт только в project.gproj (сцены
+    /// его не упоминают) — всё равно обязан попасть в манифест и uids.map.
+    /// uid резолвится через реестр (путь-фолбэк), procedural:* и
+    /// отсутствующие файлы не ломают сборку.
+    #[test]
+    fn build_collect_includes_project_surface_sounds() {
+        use crate::project::{SurfaceClip, SurfaceDefinition, SurfaceSoundSet};
+
+        let t = golden_tree("surface_sounds");
+        std::fs::write(t.assets().join("sounds/gravel.wav"), b"wav").unwrap();
+        write_meta(&t.assets().join("sounds"), "gravel.wav", 77);
+        let clip = |uid: u64, path: &str| SurfaceClip {
+            source: ges(uid, path),
+            weight: 1.0,
+            gain: 1.0,
+            pitch: 1.0,
+            trim_start: 0.0,
+            trim_end: 0.0,
+        };
+        let mut p = ProjectSettings::default();
+        p.scenes.push(ges(0, "scenes/main.ges"));
+        // Первый клип — устаревший путь при живом uid: резолв обязан взять
+        // путь из реестра. Второй — тот же файл путём (дедуп после резолва).
+        p.surfaces.push(SurfaceDefinition {
+            name: "gravel".into(),
+            walk: SurfaceSoundSet {
+                clips: vec![
+                    clip(77, "sounds/stale_name.wav"),
+                    clip(0, "sounds/gravel.wav"),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        let plan = collect(&p, &t.assets()).expect("collect");
+        assert!(
+            plan.contains_dst("sounds/gravel.wav"),
+            "звук surfaces в манифесте: {:?}",
+            plan.entries.iter().map(|e| &e.dst).collect::<Vec<_>>()
+        );
+        assert!(
+            plan.contains_dst("sounds/gravel.wav.meta"),
+            "сайдкар звука surfaces в манифесте"
+        );
+        assert!(
+            !plan.contains_dst("sounds/stale_name.wav"),
+            "устаревший путь не должен попасть в билд"
+        );
+        assert!(
+            plan.warnings.is_empty(),
+            "предупреждений нет: {:?}",
+            plan.warnings
+        );
+        let rows = crate::build::uids::rows(&plan);
+        assert!(
+            rows.iter()
+                .any(|(rel, uid)| rel == "sounds/gravel.wav" && *uid == 77),
+            "uid звука surfaces в uids.map: {rows:?}"
+        );
+
+        // procedural:* — мимо; отсутствующий файл — предупреждение, без паники.
+        p.surfaces[0].run.clips = vec![clip(0, "procedural:tone"), clip(0, "sounds/missing.wav")];
+        let plan = collect(&p, &t.assets()).expect("collect с отсутствующим звуком");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("sounds/missing.wav")),
+            "отсутствующий звук предупреждает: {:?}",
+            plan.warnings
+        );
+        assert!(!plan.contains_dst("sounds/missing.wav"));
+        assert!(
+            !plan.warnings.iter().any(|w| w.contains("procedural:")),
+            "procedural:* не ассет: {:?}",
+            plan.warnings
+        );
     }
 
     /// Б2: пустой список сцен без стартовой — ошибка с подсказкой, куда

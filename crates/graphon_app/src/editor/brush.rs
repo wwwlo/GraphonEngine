@@ -447,9 +447,29 @@ pub(crate) fn cursor_ui(
     ));
 }
 
+/// Цвет-пресет канала vertex paint: единица в канале R/G/B/A, нули в
+/// остальных. Формат покраски не меняется (тот же blend_color): чистая
+/// единица канала даёт доминирующую поверхность в `vertex_surface_weights`.
+pub(crate) fn surface_preset_color(channel: usize) -> [f32; 4] {
+    let mut color = [0.0f32; 4];
+    color[channel.min(3)] = 1.0;
+    color
+}
+
+/// Видимый цвет квадрата-пресета (sRGB-палитра, не линейный цвет кисти).
+fn preset_swatch(channel: usize) -> egui::Color32 {
+    match channel {
+        0 => egui::Color32::from_rgb(220, 70, 70),
+        1 => egui::Color32::from_rgb(80, 200, 95),
+        2 => egui::Color32::from_rgb(85, 120, 235),
+        _ => egui::Color32::from_rgb(175, 175, 175),
+    }
+}
+
 /// Плавающее окно «Кисть» (П5b): настройки краски. Показывается в режиме
-/// кисти; крестик — выход в инструмент выбора.
-pub(crate) fn panel_ui(ctx: &Context, session: &mut EditorSession) {
+/// кисти; крестик — выход в инструмент выбора. `world` нужен только для
+/// подписей пресетов R/G/B/A (каналы → project.vertex_surfaces).
+pub(crate) fn panel_ui(ctx: &Context, world: &crate::world::World, session: &mut EditorSession) {
     if session.tool != Tool::Brush {
         return;
     }
@@ -457,7 +477,7 @@ pub(crate) fn panel_ui(ctx: &Context, session: &mut EditorSession) {
     egui::Window::new("Кисть")
         .id(egui::Id::new(super::WIN_BRUSH))
         .open(&mut open)
-        .default_size([280.0, 190.0])
+        .default_size([280.0, 240.0])
         .show(ctx, |ui| {
             let brush = &mut session.brush;
             ui.horizontal(|ui| {
@@ -470,6 +490,43 @@ pub(crate) fn panel_ui(ctx: &Context, session: &mut EditorSession) {
                 ui.label("Цвет");
                 crate::particles_panel::color_rgba(ui, &mut brush.color);
             });
+            // Пресеты каналов vertex paint: подпись — поверхность проекта,
+            // назначенная каналу в «Проект» → «Поверхности».
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Пресеты");
+                for channel in 0..4 {
+                    let key = ["R", "G", "B", "A"][channel];
+                    let name = world.project.vertex_surfaces[channel].as_str();
+                    let text = if name.is_empty() {
+                        key.to_string()
+                    } else {
+                        format!("{key} · {}", crate::sg_blackboard::clip_middle(name, 10))
+                    };
+                    let color = if channel == 2 {
+                        egui::Color32::WHITE
+                    } else {
+                        egui::Color32::BLACK
+                    };
+                    let resp = ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(text).small().color(color))
+                                .fill(preset_swatch(channel)),
+                        )
+                        .on_hover_text(if name.is_empty() {
+                            format!("{key}: канал без поверхности (задайте в «Проект»)")
+                        } else {
+                            format!("{key}: {name}")
+                        });
+                    if resp.clicked() {
+                        brush.mode = BrushMode::Paint;
+                        brush.color = surface_preset_color(channel);
+                    }
+                }
+            });
+            if world.project.vertex_surfaces.iter().all(String::is_empty) {
+                ui.small("каналы не заданы — «Проект» → «Поверхности»");
+            }
+            ui.weak("пресеты также меняют RGB/альфу материала");
             ui.add(
                 egui::Slider::new(&mut brush.radius_px, 4.0..=512.0)
                     .text("Радиус, px")
@@ -743,6 +800,8 @@ mod tests {
     fn lod_test_world_instance(world: &mut crate::world::World, mesh: MeshId) {
         use crate::world::{MeshInstance, WorldObject};
         world.instances.push(WorldObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id: crate::scene::new_scene_id(),
@@ -893,6 +952,99 @@ mod tests {
         assert!(
             all_white(&asset.lods[0].cpu.vertices),
             "«Только LOD0»: уровень 1 белый"
+        );
+    }
+
+    /// Пресеты каналов: каждый — ровно одна единица в своём канале, не
+    /// белый sentinel vertex paint; формат покраски (blend_color) не менялся.
+    #[test]
+    fn surface_presets_are_single_channel() {
+        for channel in 0..4 {
+            let color = surface_preset_color(channel);
+            assert_eq!(
+                color.iter().position(|v| *v == 1.0),
+                Some(channel),
+                "доминирующий канал пресета {channel}: {color:?}"
+            );
+            assert_ne!(color, VERTEX_COLOR_WHITE, "пресет не белый sentinel");
+            // Полный вес красит ровно в пресет — доминанта сохраняется.
+            let painted = blend_color(BrushMode::Paint, &VERTEX_COLOR_WHITE, &color, 1.0);
+            assert_eq!(painted, color);
+        }
+    }
+
+    /// Страж окна «Кисть»: пресеты подписаны поверхностями проекта
+    /// (project.vertex_surfaces) и клик по пресету ставит цвет канала.
+    #[test]
+    fn brush_panel_presets_follow_project_palette_headless() {
+        let mut world = crate::world::World::new();
+        world.project.vertex_surfaces =
+            ["soil".into(), "grass".into(), "rock".into(), "sand".into()];
+        let mut session = test_session();
+        session.tool = Tool::Brush;
+        session.brush.mode = BrushMode::Multiply;
+        let ctx = egui::Context::default();
+        let run = |session: &mut EditorSession, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            ));
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| panel_ui(ctx, &world, session));
+            full.textures_delta.clear();
+            let mut texts = Vec::new();
+            let mut places = Vec::new();
+            for c in &full.shapes {
+                if let egui::epaint::Shape::Text(t) = &c.shape {
+                    texts.push(t.galley.job.text.clone());
+                    places.push((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    ));
+                }
+            }
+            (texts, places)
+        };
+        // Первый прогон — sizing-пасс окна (ловушка №3).
+        let _ = run(&mut session, vec![]);
+        let (texts, places) = run(&mut session, vec![]);
+        for needle in ["Пресеты", "R · soil", "G · grass", "B · rock", "A · sand"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из окна кисти: {texts:?}"
+            );
+        }
+        let center = places
+            .iter()
+            .find(|(t, _)| t.contains("R · soil"))
+            .map(|(_, r)| r.center())
+            .expect("пресет R найден");
+        let click = vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        let _ = run(&mut session, click);
+        assert_eq!(
+            session.brush.color,
+            surface_preset_color(0),
+            "клик по пресету ставит цвет канала R"
+        );
+        assert_eq!(
+            session.brush.mode,
+            BrushMode::Paint,
+            "пресет принудительно включает Paint"
         );
     }
 }

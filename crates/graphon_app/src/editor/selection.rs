@@ -435,6 +435,8 @@ impl EditorSession {
                     );
                     let idx = world.instances.len();
                     world.instances.push(WorldObject {
+                        sound_surfaces: Default::default(),
+                        footsteps: None,
                         grass: None,
                         scatter: None,
                         id: obj.id,

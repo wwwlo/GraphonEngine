@@ -1644,6 +1644,10 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         parent: o.parent,
 
         canvas: None,
+        // Звуковые поверхности и риг шагов: авторские данные едут из мира
+        // как есть (shared-модель scene::SurfaceBindings/FootstepRig).
+        sound_surfaces: o.sound_surfaces.clone(),
+        footsteps: o.footsteps.clone(),
     })
 }
 

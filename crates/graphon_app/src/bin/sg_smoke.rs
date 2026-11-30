@@ -480,6 +480,8 @@ fn main() {
         // контроль, что геометрия/материал объекта рисуются сами по себе.
         let single = std::env::var("GRAPHON_SG_SECTIONS").as_deref() == Ok("2");
         world.instances.push(graphon_app::world::WorldObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id: graphon_app::scene::new_scene_id(),

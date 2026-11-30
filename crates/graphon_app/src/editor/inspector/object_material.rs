@@ -771,6 +771,30 @@ pub(crate) fn material_section(
                 "Параметры поверхности",
                 |ui| {
                     asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);
+                    // Звуковая поверхность .gmat (footsteps): необязательная
+                    // классификация из каталога проекта.
+                    let catalog: Vec<String> = world
+                        .project
+                        .surfaces
+                        .iter()
+                        .map(|s| s.name.clone())
+                        .collect();
+                    if catalog.is_empty() {
+                        ui.small("каталог пуст — «Проект» → «Поверхности»");
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Звуковая поверхность");
+                        if surface_catalog_combo_ui(
+                            ui,
+                            egui::Id::new(("mat_sound_surface", si)),
+                            &mut working.surface,
+                            &catalog,
+                            120.0,
+                        ) {
+                            asset_dirty = true;
+                        }
+                    });
+                    ui.small("для шагов; пусто — наследовать по объекту/проекту");
                     asset_dirty |= alpha_clip_rows_ui(ui, &mut working.alpha_cutoff);
                     asset_dirty |= super::object::render_path_rows_ui(
                         ui,

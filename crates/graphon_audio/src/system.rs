@@ -191,14 +191,131 @@ pub struct AudioSystem {
     applied: Option<AudioSettings>,
     /// Превью Content Browser: (ключ, источник); новый запрос гасит прежний.
     preview: Option<(String, ffi::ALuint)>,
-    /// One-shot источники поведений (37b): (метка, AL-источник); сами
-    /// удаляются по AL_STOPPED в очередном кадре.
-    oneshots: Vec<(String, ffi::ALuint)>,
+    /// Живые one-shot источники; сами удаляются по AL_STOPPED в очередном
+    /// кадре.
+    oneshots: Vec<ActiveOneShot>,
+    /// Порядковый номер следующего one-shot (возраст для oldest-eviction:
+    /// swap_remove при вытеснении перемешивает Vec, seq не зависит от порядка).
+    next_oneshot_seq: u64,
 }
 
 /// Одновременных one-shot не больше: при переполнении гасятся самые старые
 /// (шторм «PlaySound каждый кадр» не должен выесть все AL-источники).
 pub const MAX_ONESHOTS: usize = 24;
+
+/// Группа one-shot. У [`OneShotGroup::Footstep`] собственный лимит
+/// одновременных звуков и приоритет по слышимости, поведенческие звуки
+/// (Behavior) шаги не вытесняют.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OneShotGroup {
+    #[default]
+    Behavior,
+    Footstep,
+}
+
+/// Параметры [`AudioSystem::play_oneshot_ex`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OneShotOptions {
+    pub group: OneShotGroup,
+    /// Потолок одновременных звуков этой группы (0 — без группового лимита).
+    pub max_in_group: usize,
+    /// AL_REFERENCE_DISTANCE, если Some.
+    pub reference_distance: Option<f32>,
+    /// AL_MAX_DISTANCE, если Some.
+    pub max_distance: Option<f32>,
+    /// Слышимость для вытеснения: больше — важнее. Обычно gain с поправкой
+    /// на дистанцию; при равенстве новый звук проигрывает.
+    pub audibility: f32,
+}
+
+impl Default for OneShotOptions {
+    fn default() -> Self {
+        Self {
+            group: OneShotGroup::Behavior,
+            max_in_group: 0,
+            reference_distance: None,
+            max_distance: None,
+            audibility: 0.0,
+        }
+    }
+}
+
+/// Живой one-shot: метка буфера, AL-источник, группа и параметры вытеснения.
+struct ActiveOneShot {
+    /// Метка буфера: сохраняется для диагностики вытеснения и будущего
+    /// сопоставления с эмиттером (сейчас в рантайме не читается).
+    #[allow(dead_code)]
+    key: String,
+    src: ffi::ALuint,
+    group: OneShotGroup,
+    audibility: f32,
+    /// Возраст: меньший seq — раньше запущен.
+    seq: u64,
+}
+
+/// Решение о приёме one-shot: принять (возможно, вытеснив запись по индексу)
+/// или отбросить новый звук.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OneShotAdmission {
+    Admit(Option<usize>),
+    Rejected,
+}
+
+/// Чистое решение о приёме one-shot без устройства:
+/// 1. групповой лимит Footstep: если группа полна, вытесняется самый тихий;
+///    новый не громче тихого — отбрасывается;
+/// 2. общий лимит [`MAX_ONESHOTS`]: Footstep вытесняет только худший Footstep
+///    (нет такого — отбрасывается), Behavior — старейший one-shot.
+fn plan_oneshot_admission(entries: &[ActiveOneShot], options: &OneShotOptions) -> OneShotAdmission {
+    let mut victim = None;
+    if options.group == OneShotGroup::Footstep && options.max_in_group > 0 {
+        let group_len = entries
+            .iter()
+            .filter(|e| e.group == OneShotGroup::Footstep)
+            .count();
+        if group_len >= options.max_in_group {
+            let Some((idx, worst)) = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.group == OneShotGroup::Footstep)
+                .min_by(|(_, a), (_, b)| a.audibility.total_cmp(&b.audibility))
+            else {
+                return OneShotAdmission::Rejected;
+            };
+            if options.audibility <= worst.audibility {
+                return OneShotAdmission::Rejected;
+            }
+            victim = Some(idx);
+        }
+    }
+    // Выбранная групповая жертва освобождает место и под общим лимитом.
+    if entries.len() < MAX_ONESHOTS || victim.is_some() {
+        return OneShotAdmission::Admit(victim);
+    }
+    match options.group {
+        OneShotGroup::Footstep => {
+            let worst = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.group == OneShotGroup::Footstep)
+                .min_by(|(_, a), (_, b)| a.audibility.total_cmp(&b.audibility))
+                .map(|(idx, _)| idx);
+            match worst {
+                Some(idx) => OneShotAdmission::Admit(Some(idx)),
+                None => OneShotAdmission::Rejected,
+            }
+        }
+        OneShotGroup::Behavior => {
+            let oldest = entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.seq)
+                .map(|(idx, _)| idx)
+                .expect("entries непуст: общий лимит достигнут");
+            OneShotAdmission::Admit(Some(oldest))
+        }
+    }
+}
 
 impl AudioSystem {
     /// Открытие устройства. Ни при каком исходе не паникует: отсутствие
@@ -247,6 +364,7 @@ impl AudioSystem {
             applied: None,
             preview: None,
             oneshots: Vec::new(),
+            next_oneshot_seq: 0,
         }
     }
 
@@ -365,10 +483,17 @@ impl AudioSystem {
         }
     }
 
+    /// Активные one-shot голоса группы (диагностика бюджета).
+    pub fn active_oneshots(&self, group: OneShotGroup) -> usize {
+        self.oneshots.iter().filter(|s| s.group == group).count()
+    }
+
     /// One-shot звук поведений (37b): transient-источник в точке сущности,
     /// играет буфер (целиком или трим-регион) и удаляется сам (sync_emitters
     /// его не трогает — ключи не пересекаются с эмиттерами). Без устройства —
     /// no-op. Трим — `(start, end)` секунды, `(0,0)` — целиком.
+    /// Сигнатура и прежнее поведение сохранены; расширенные параметры —
+    /// [`Self::play_oneshot_ex`].
     pub fn play_oneshot(
         &mut self,
         buffer_key: &str,
@@ -377,20 +502,40 @@ impl AudioSystem {
         pitch: f32,
         trim: (f32, f32),
     ) {
+        // Прежняя семантика: поведенческий one-shot без группового лимита,
+        // дистанции — на дефолтах OpenAL, при общем переполнении — старейший.
+        self.play_oneshot_ex(
+            buffer_key,
+            pos,
+            gain,
+            pitch,
+            trim,
+            OneShotOptions::default(),
+        );
+    }
+
+    /// Расширенный one-shot: группа/лимит/дистанции/слышимость. При
+    /// переполнении группы или общего потолка вытесняет запись по
+    /// [`plan_oneshot_admission`] либо отбрасывает новый звук.
+    pub fn play_oneshot_ex(
+        &mut self,
+        buffer_key: &str,
+        pos: glam::Vec3,
+        gain: f32,
+        pitch: f32,
+        trim: (f32, f32),
+        options: OneShotOptions,
+    ) {
         if self.device.is_none() {
             return;
         }
         let Ok(api) = ffi::api() else { return };
-        // Шторм одноразовых звуков гасим по счету: старейший — стоп/удаление.
-        while self.oneshots.len() >= MAX_ONESHOTS {
-            if let Some(src) = self.oneshots.first().map(|(_, s)| *s) {
-                unsafe {
-                    (api.alSourceStop)(src);
-                    (api.alSourcei)(src, consts::AL_BUFFER, 0);
-                    (api.alDeleteSources)(1, &src);
-                }
-                self.oneshots.remove(0);
-            }
+        let victim = match plan_oneshot_admission(&self.oneshots, &options) {
+            OneShotAdmission::Admit(victim) => victim,
+            OneShotAdmission::Rejected => return,
+        };
+        if let Some(idx) = victim {
+            self.evict_oneshot(&api, idx);
         }
         let Some(buf) = self.buffer_for_region(buffer_key, trim) else {
             return;
@@ -402,27 +547,56 @@ impl AudioSystem {
             (api.alSourcef)(src, consts::AL_GAIN, gain.max(0.0));
             (api.alSourcef)(src, consts::AL_PITCH, pitch.max(0.01));
             (api.alSource3f)(src, consts::AL_POSITION, pos.x, pos.y, pos.z);
+            if let Some(d) = options.reference_distance {
+                (api.alSourcef)(src, consts::AL_REFERENCE_DISTANCE, d.max(0.0));
+            }
+            if let Some(d) = options.max_distance {
+                (api.alSourcef)(src, consts::AL_MAX_DISTANCE, d.max(0.0));
+            }
             (api.alSourcePlay)(src);
         }
-        self.oneshots.push((buffer_key.to_string(), src));
+        let seq = self.next_oneshot_seq;
+        self.next_oneshot_seq = self.next_oneshot_seq.wrapping_add(1);
+        self.oneshots.push(ActiveOneShot {
+            key: buffer_key.to_string(),
+            src,
+            group: options.group,
+            audibility: options.audibility,
+            seq,
+        });
+    }
+
+    /// Вытеснение одной записи из `oneshots`: Footstep — swap_remove (порядок
+    /// не важен, возраст хранится в seq), Behavior — remove, как раньше.
+    fn evict_oneshot(&mut self, api: &ffi::Api, index: usize) {
+        let entry = if self.oneshots[index].group == OneShotGroup::Footstep {
+            self.oneshots.swap_remove(index)
+        } else {
+            self.oneshots.remove(index)
+        };
+        unsafe {
+            (api.alSourceStop)(entry.src);
+            (api.alSourcei)(entry.src, consts::AL_BUFFER, 0);
+            (api.alDeleteSources)(1, &entry.src);
+        }
     }
 
     /// Отработавшие one-shot удаляются в очередном кадре (AL_STOPPED).
+    /// `retain` сохраняет capacity — Vec не пересоздаётся каждый кадр.
     fn retire_oneshots(&mut self, api: &ffi::Api) {
-        let mut alive = Vec::with_capacity(self.oneshots.len());
-        for (key, src) in self.oneshots.drain(..) {
+        self.oneshots.retain(|entry| {
             let mut state: ffi::ALint = 0;
-            unsafe { (api.alGetSourcei)(src, consts::AL_SOURCE_STATE, &mut state) };
+            unsafe { (api.alGetSourcei)(entry.src, consts::AL_SOURCE_STATE, &mut state) };
             if state == consts::AL_STOPPED {
                 unsafe {
-                    (api.alSourcei)(src, consts::AL_BUFFER, 0);
-                    (api.alDeleteSources)(1, &src);
+                    (api.alSourcei)(entry.src, consts::AL_BUFFER, 0);
+                    (api.alDeleteSources)(1, &entry.src);
                 }
+                false
             } else {
-                alive.push((key, src));
+                true
             }
-        }
-        self.oneshots = alive;
+        });
     }
 
     /// Применение настроек к эффект-слотам (реверб-пресет + wet, эхо).
@@ -849,7 +1023,8 @@ impl Drop for AudioSystem {
             }
         }
         self.sources.clear();
-        for (_, src) in self.oneshots.drain(..) {
+        for entry in self.oneshots.drain(..) {
+            let src = entry.src;
             unsafe {
                 (api.alSourceStop)(src);
                 (api.alSourcei)(src, consts::AL_BUFFER, 0);
@@ -931,7 +1106,10 @@ fn encode_pcm(samples: &[f32], channels: u32, float32: bool) -> (i32, Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_pcm, AudioFrame, AudioSettings, AudioSystem, EmitterFrame};
+    use super::{
+        encode_pcm, plan_oneshot_admission, ActiveOneShot, AudioFrame, AudioSettings, AudioSystem,
+        EmitterFrame, OneShotAdmission, OneShotGroup, OneShotOptions, MAX_ONESHOTS,
+    };
     use glam::vec3;
 
     use crate::buffer::AudioAsset;
@@ -1047,8 +1225,147 @@ mod tests {
         sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.0, 0.0));
         // Трим-ветка — тот же no-op без устройства.
         sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.1, 0.5));
+        // Расширенная ветка (footstep-опции) — тоже no-op без устройства.
+        sys.play_oneshot_ex(
+            "procedural:ping",
+            glam::Vec3::ZERO,
+            1.0,
+            1.0,
+            (0.0, 0.0),
+            footstep_options(0, 0.5),
+        );
         sys.toggle_preview_region("procedural:ping", 0.1, 0.5);
         assert!(!sys.is_available());
+    }
+
+    /// Запись one-shot для чистых тестов вытеснения (без AL-устройства).
+    fn entry(src: u32, group: OneShotGroup, audibility: f32, seq: u64) -> ActiveOneShot {
+        ActiveOneShot {
+            key: "procedural:ping".into(),
+            src,
+            group,
+            audibility,
+            seq,
+        }
+    }
+
+    fn footstep_options(max_in_group: usize, audibility: f32) -> OneShotOptions {
+        OneShotOptions {
+            group: OneShotGroup::Footstep,
+            max_in_group,
+            audibility,
+            ..OneShotOptions::default()
+        }
+    }
+
+    #[test]
+    fn oneshot_options_default_is_behavior() {
+        let o = OneShotOptions::default();
+        assert_eq!(o.group, OneShotGroup::Behavior);
+        assert_eq!(o.max_in_group, 0);
+        assert_eq!(o.reference_distance, None);
+        assert_eq!(o.max_distance, None);
+        assert_eq!(o.audibility, 0.0);
+    }
+
+    /// Групповой лимит footstep: новый не громче худшего — отбрасывается.
+    #[test]
+    fn footstep_group_cap_drops_quieter_new() {
+        let entries = vec![
+            entry(1, OneShotGroup::Footstep, 1.0, 0),
+            entry(2, OneShotGroup::Footstep, 0.5, 1),
+        ];
+        assert_eq!(
+            plan_oneshot_admission(&entries, &footstep_options(2, 0.4)),
+            OneShotAdmission::Rejected
+        );
+        // Равенство — тоже отказ: «не громче/ближе».
+        assert_eq!(
+            plan_oneshot_admission(&entries, &footstep_options(2, 0.5)),
+            OneShotAdmission::Rejected
+        );
+    }
+
+    /// Групповой лимит footstep: более слышимый заменяет худший.
+    #[test]
+    fn footstep_group_cap_replaces_worst() {
+        let entries = vec![
+            entry(1, OneShotGroup::Footstep, 1.0, 0),
+            entry(2, OneShotGroup::Footstep, 0.5, 1),
+            entry(3, OneShotGroup::Footstep, 0.7, 2),
+        ];
+        assert_eq!(
+            plan_oneshot_admission(&entries, &footstep_options(3, 0.9)),
+            OneShotAdmission::Admit(Some(1)),
+            "вытесняется самый тихий footstep"
+        );
+    }
+
+    /// `max_in_group = 0` — группового лимита нет.
+    #[test]
+    fn footstep_group_cap_zero_is_unlimited() {
+        let entries: Vec<_> = (0..4)
+            .map(|i| entry(i, OneShotGroup::Footstep, 0.1, u64::from(i)))
+            .collect();
+        assert_eq!(
+            plan_oneshot_admission(&entries, &footstep_options(0, 0.0)),
+            OneShotAdmission::Admit(None)
+        );
+    }
+
+    /// Общий потолок: без footstep новый footstep отбрасывается, Behavior
+    /// не вытесняется.
+    #[test]
+    fn total_cap_footstep_never_evicts_behavior() {
+        let entries: Vec<_> = (0..MAX_ONESHOTS as u32)
+            .map(|i| entry(i, OneShotGroup::Behavior, 1.0, u64::from(i)))
+            .collect();
+        assert_eq!(entries.len(), MAX_ONESHOTS);
+        assert_eq!(
+            plan_oneshot_admission(&entries, &footstep_options(0, 1.0)),
+            OneShotAdmission::Rejected
+        );
+    }
+
+    /// Общий потолок: footstep вытесняет худший footstep, Behavior остаётся.
+    #[test]
+    fn total_cap_footstep_evicts_worst_footstep() {
+        let mut entries: Vec<_> = (0..(MAX_ONESHOTS as u32 - 2))
+            .map(|i| entry(i, OneShotGroup::Behavior, 1.0, u64::from(i)))
+            .collect();
+        entries.push(entry(1000, OneShotGroup::Footstep, 0.2, 1000));
+        entries.push(entry(1001, OneShotGroup::Footstep, 0.8, 1001));
+        assert_eq!(entries.len(), MAX_ONESHOTS);
+        assert_eq!(
+            plan_oneshot_admission(&entries, &footstep_options(0, 0.05)),
+            OneShotAdmission::Admit(Some(MAX_ONESHOTS - 2)),
+            "худший (тишайший) footstep вытесняется даже более тихим новым"
+        );
+    }
+
+    /// Behavior при общем переполнении — прежний oldest eviction по seq,
+    /// а не по позиции в Vec (swap_remove перемешивает порядок).
+    #[test]
+    fn total_cap_behavior_evicts_oldest_by_seq() {
+        let mut entries: Vec<_> = (0..MAX_ONESHOTS as u64)
+            .map(|i| entry(i as u32, OneShotGroup::Behavior, 1.0, i + 1))
+            .collect();
+        // Самый старый (seq 1) лежит в конце Vec — вытесняется именно он.
+        entries.swap(0, MAX_ONESHOTS - 1);
+        assert_eq!(
+            plan_oneshot_admission(&entries, &OneShotOptions::default()),
+            OneShotAdmission::Admit(Some(MAX_ONESHOTS - 1))
+        );
+    }
+
+    /// Ниже общего потолка Behavior принимается без вытеснения.
+    #[test]
+    fn behavior_below_capacity_admits_without_victim() {
+        let entries = vec![entry(1, OneShotGroup::Behavior, 1.0, 0)];
+        assert_eq!(
+            plan_oneshot_admission(&entries, &OneShotOptions::default()),
+            OneShotAdmission::Admit(None)
+        );
     }
 
     #[test]
@@ -1139,7 +1456,7 @@ mod tests {
         assert_eq!(sys.oneshots.len(), 1, "one-shot заведён");
         sys.update(&frame);
         let mut state: i32 = 0;
-        unsafe { (api.alGetSourcei)(sys.oneshots[0].1, consts::AL_SOURCE_STATE, &mut state) };
+        unsafe { (api.alGetSourcei)(sys.oneshots[0].src, consts::AL_SOURCE_STATE, &mut state) };
         assert_eq!(state, consts::AL_PLAYING, "one-shot играет");
         // Дождаться конца буфера (пинг короткий) и retire в очередном кадре.
         for _ in 0..120 {

@@ -12,6 +12,8 @@ use glam::Vec3;
 /// Функция опоры формы (локальная система вызывающего).
 pub type Support<'a> = dyn Fn(Vec3) -> Vec3 + 'a;
 
+type HorizonEdge = (usize, usize, u32, Option<(usize, usize)>);
+
 /// Результат GJK.
 pub enum GjkResult {
     /// Формы разделены: ближайшие точки и расстояние.
@@ -354,9 +356,7 @@ fn epa_exact_from(
             }
         }
     }
-    let Some(seed) = seed else {
-        return None;
-    };
+    let seed = seed?;
     let mut verts: Vec<[Vec3; 3]> = seed.iter().map(|&i| cand[i]).collect();
     // tetra_contains_origin принимает обе ориентации — перед фикс-списком
     // граней нормализуем обход к CCW (det > 0), иначе грани смотрят
@@ -408,13 +408,11 @@ fn epa_exact_from(
                 let Some((n, plane_d, _p, _d, _)) = face_closest(&verts, f) else {
                     continue;
                 };
-                if best.map_or(true, |(_, _, bd)| plane_d < bd) {
+                if best.is_none_or(|(_, _, bd)| plane_d < bd) {
                     best = Some((fi, n, plane_d));
                 }
             }
-            let Some((_, bn, plane_d)) = best else {
-                return None;
-            };
+            let (_, bn, plane_d) = best?;
             // Терминация — только проверкой опоры (глобальный плато-брейк
             // неверен: сплит грани даёт копланарные под-грани с той же
             // плоскостью, и разворачивание ещё не закончено). Опора —
@@ -429,11 +427,11 @@ fn epa_exact_from(
             // Видимые грани (новая точка с их стороны).
             let visible: Vec<bool> = faces
                 .iter()
-                .map(|f| bn_for(&verts, f).map_or(false, |n| n.dot(p[0] - sub(&verts[f[0]])) > 0.0))
+                .map(|f| bn_for(&verts, f).is_some_and(|n| n.dot(p[0] - sub(&verts[f[0]])) > 0.0))
                 .collect();
             // Горизонт: рёбра, встречающиеся в ровно одной видимой
             // грани (детерминированный Vec — без HashMap).
-            let mut edges: Vec<(usize, usize, u32, Option<(usize, usize)>)> = Vec::new();
+            let mut edges: Vec<HorizonEdge> = Vec::new();
             for (fi, f) in faces.iter().enumerate() {
                 if !visible[fi] {
                     continue;
@@ -569,13 +567,13 @@ fn epa_penetration_estimate(
         let mut local: Option<(Vec3, f32)> = None;
         for &d in &dirs {
             if let Some((dir, t)) = separation(d) {
-                if local.map_or(true, |(_, lt)| t < lt) {
+                if local.is_none_or(|(_, lt)| t < lt) {
                     local = Some((dir, t));
                 }
             }
         }
         let (dir, t) = local?;
-        if best.map_or(true, |(_, bt)| t < bt) {
+        if best.is_none_or(|(_, bt)| t < bt) {
             best = Some((dir, t));
         }
         // Конус из 5 направлений вокруг лучшего (45° по двум касательным).

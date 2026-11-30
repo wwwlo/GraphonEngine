@@ -1695,6 +1695,8 @@ mod tests {
     fn parallel_scatter_models_match_serial_order_and_values() {
         let mut world = World::new();
         world.instances.push(WorldObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             id: crate::scene::new_scene_id(),
             name: "grass-test".into(),
             parent: None,

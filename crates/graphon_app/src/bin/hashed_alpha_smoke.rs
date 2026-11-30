@@ -340,6 +340,8 @@ fn main() {
     scene.particles.clear();
     scene.instances.clear();
     scene.objects.push(SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: new_scene_id(),

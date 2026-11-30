@@ -55,9 +55,7 @@ pub(crate) fn collide_pair_step(a: &Body, b: &Body, dt: f32) -> Option<ContactMa
                     m.body_b = b.index;
                     let p = &mut m.points[0];
                     p.normal = -p.normal;
-                    let tmp = p.point1;
-                    p.point1 = p.point2;
-                    p.point2 = tmp;
+                    std::mem::swap(&mut p.point1, &mut p.point2);
                 }
                 m
             })
@@ -177,7 +175,7 @@ pub(crate) fn ray_cast_shape(
                 let lo = inv * (origin - c.translation);
                 let ld = inv * dir;
                 if let Some((t, n)) = ray_cast_shape(&c.shape, lo, ld, max_t) {
-                    if best.map_or(true, |(bt, _)| t < bt) {
+                    if best.is_none_or(|(bt, _)| t < bt) {
                         best = Some((t, c.rotation * n));
                     }
                 }

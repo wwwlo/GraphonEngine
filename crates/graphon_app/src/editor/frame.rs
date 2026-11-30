@@ -171,6 +171,7 @@ impl EditorUi {
                 settings_open: false,
                 project_open: false,
                 project_docked: false,
+                surface_delete_pending: None,
                 window_prefs: Default::default(),
                 window: None,
                 editor_cam: Default::default(),
@@ -919,7 +920,8 @@ impl EditorUi {
             // Анимационная машина .geam: записи с кривыми смешивания.
             crate::machine_editor::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
-            crate::editor::brush::panel_ui(ctx, session);
+            // world — подписи пресетов R/G/B/A из каталога поверхностей.
+            crate::editor::brush::panel_ui(ctx, world, session);
             // Окно «Расселение» (Э1+Э7): настройки кисти и слоёв scatter-хоста
             // (пара док/плавающее; док-ветка — в док-блоке выше).
             crate::editor::scatter_window::float_ui(ctx, world, session, &previews);

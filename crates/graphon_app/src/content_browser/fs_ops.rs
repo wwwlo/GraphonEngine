@@ -642,7 +642,7 @@ pub(crate) fn retarget_instance_parents_in(
         return;
     }
     if session.refs_dirty {
-        session.refs = crate::refs_index::RefsIndex::build(root);
+        session.refs = crate::refs_index::RefsIndex::build_with_project(root, &world.project);
         session.refs_dirty = false;
     }
     // Кандидаты-родители: сам файл и (для папки) все .gsg под новым

@@ -89,6 +89,8 @@ fn main() {
             let tile = build_tile(&grid, &desc).expect("тайл");
             write_tile_gem(&dir.join(format!("{tname}.gem")), &tile).expect("запись .gem");
             scene.objects.push(SceneObject {
+                sound_surfaces: Default::default(),
+                footsteps: None,
                 refl_probes: String::new(),
                 refl_probe_anchor: None,
                 grass: None,

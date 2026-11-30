@@ -577,6 +577,16 @@ impl PhysicsWorldJolt {
             .move_capsule_ex(exclude, pos, desired, radius, half_height, dt, settings)
     }
 
+    /// Авторский id тела опоры из результата хода персонажа. Маппинг тот
+    /// же, что в `cast_ray` (через `Body::user_id`); без опоры → None.
+    pub fn character_ground_entity(&self, movement: &graphon_jolt::CharacterMove) -> Option<u64> {
+        if !movement.grounded {
+            return None;
+        }
+        let body = movement.ground_body?;
+        self.sys.body(body).map(|b| b.user_id)
+    }
+
     /// Можно ли выпрямить капсулу с сохранением положения ступней.
     pub fn can_stand_character(
         &self,

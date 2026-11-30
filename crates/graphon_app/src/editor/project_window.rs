@@ -7,9 +7,13 @@
 //! Пара «док справа / плавающее окно» — паттерн ANIM_SPEC (windows.rs).
 
 use super::{
+    inspector::{asset_pick_ui_labeled, surface_catalog_combo_ui, PickChange},
     windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec},
     EditorSession, WIN_PROJECT,
 };
+use crate::content_browser::AssetKind;
+use crate::project::{SurfaceClip, SurfaceDefinition, SurfaceSoundSet};
+use crate::scene::GesRef;
 use crate::world::World;
 
 /// Пара «Проект»: правый док (как «Анимация») или плавающее окно.
@@ -120,6 +124,7 @@ fn project_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
             scenes_section(ui, world, session);
             layers_section(ui, world);
             physics_section(ui, world);
+            surfaces_section(ui, world, session);
             tags_section(ui, world);
             input_section(ui, world);
             cursor_section(ui, world);
@@ -709,6 +714,469 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World) {
         });
 }
 
+/// Секция «Поверхности»: каталог звуковых поверхностей шагов (footsteps) —
+/// поверхность по умолчанию, палитра каналов vertex paint R/G/B/A, бюджеты
+/// запросов и наборы клипов walk/run/land. Редкая настройка — раскрывается
+/// по клику (progressive disclosure). Правки write-through в project.gproj;
+/// добавление/смена клипов сразу догружает аудио (`reload_surface_audio`).
+fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let mut changed = false;
+    let mut audio_dirty = false;
+    // Шины микшера — снимок: замыкания правят project.surfaces.
+    let buses: Vec<String> = world
+        .project
+        .audio
+        .buses
+        .iter()
+        .map(|b| b.name.clone())
+        .collect();
+    let assets = &world.assets;
+    egui::CollapsingHeader::new("Поверхности")
+        .id_salt("project_surfaces_section")
+        .default_open(false)
+        .show(ui, |ui| {
+            let crate::project::ProjectSettings {
+                surfaces,
+                default_surface,
+                vertex_surfaces,
+                footsteps,
+                ..
+            } = &mut world.project;
+
+            let names: Vec<String> = surfaces.iter().map(|s| s.name.clone()).collect();
+            ui.horizontal(|ui| {
+                ui.label("По умолчанию");
+                changed |= surface_catalog_combo_ui(
+                    ui,
+                    egui::Id::new("project_default_surface"),
+                    default_surface,
+                    &names,
+                    150.0,
+                );
+            });
+            ui.weak("поверхность, если объект/submesh не переопределил её");
+            ui.add_space(4.0);
+            ui.label("Палитра каналов");
+            for (channel, label) in ["R", "G", "B", "A"].iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(*label);
+                    changed |= surface_catalog_combo_ui(
+                        ui,
+                        egui::Id::new(("project_vertex_surface", channel)),
+                        &mut vertex_surfaces[channel],
+                        &names,
+                        120.0,
+                    );
+                });
+            }
+            ui.weak("каналы vertex paint → поверхности проекта");
+            ui.add_space(4.0);
+            ui.label("Бюджеты шагов");
+            ui.horizontal(|ui| {
+                ui.label("Дальность запроса, м");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut footsteps.max_query_distance)
+                            .speed(0.5)
+                            .range(0.0..=500.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Голосов в кадре");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut footsteps.max_new_voices_per_frame)
+                            .speed(1)
+                            .range(0..=256),
+                    )
+                    .changed();
+                ui.label("Всего голосов");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut footsteps.max_voices)
+                            .speed(1)
+                            .range(0..=256),
+                    )
+                    .changed();
+            });
+            ui.weak("0 — предел выключен");
+            ui.separator();
+
+            for (i, surface) in surfaces.iter_mut().enumerate() {
+                let title = format!(
+                    "{} · шаг {} · бег {} · земля {}",
+                    surface.name,
+                    surface.walk.clips.len(),
+                    surface.run.clips.len(),
+                    surface.land.clips.len()
+                );
+                egui::CollapsingHeader::new(title)
+                    .id_salt(("project_surface", i))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("ID");
+                            ui.strong(&surface.name);
+                            ui.weak("стабильный идентификатор");
+                        });
+                        changed |= sound_set_ui(
+                            ui,
+                            (i, 0),
+                            "Шаг",
+                            &mut surface.walk,
+                            &buses,
+                            assets,
+                            session,
+                            &mut audio_dirty,
+                        );
+                        changed |= sound_set_ui(
+                            ui,
+                            (i, 1),
+                            "Бег",
+                            &mut surface.run,
+                            &buses,
+                            assets,
+                            session,
+                            &mut audio_dirty,
+                        );
+                        changed |= sound_set_ui(
+                            ui,
+                            (i, 2),
+                            "Приземление",
+                            &mut surface.land,
+                            &buses,
+                            assets,
+                            session,
+                            &mut audio_dirty,
+                        );
+                        if ui
+                            .small_button("Удалить поверхность")
+                            .on_hover_text("Запросить подтверждение удаления")
+                            .clicked()
+                        {
+                            session.surface_delete_pending = Some(i);
+                        }
+                    });
+            }
+            if ui
+                .button("＋ Поверхность")
+                .on_hover_text("Добавить поверхность в каталог проекта")
+                .clicked()
+            {
+                let mut n = surfaces.len() + 1;
+                let mut name = format!("surface_{n}");
+                while surfaces.iter().any(|s| s.name == name) {
+                    n += 1;
+                    name = format!("surface_{n}");
+                }
+                surfaces.push(SurfaceDefinition {
+                    name,
+                    ..SurfaceDefinition::default()
+                });
+                changed = true;
+            }
+            ui.weak("каталог пишется в project.gproj; звуки догружаются сразу");
+        });
+    if changed {
+        save(world);
+    }
+    if audio_dirty {
+        world.reload_surface_audio();
+    }
+    surface_delete_popup(ui, world, session);
+}
+
+fn surface_delete_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let Some(index) = session.surface_delete_pending else {
+        return;
+    };
+    let Some(surface) = world.project.surfaces.get(index) else {
+        session.surface_delete_pending = None;
+        return;
+    };
+    let name = surface.name.clone();
+    let object_refs = world
+        .instances
+        .iter()
+        .filter(|o| {
+            let b = &o.sound_surfaces;
+            b.default == name
+                || b.by_name.values().any(|v| *v == name)
+                || b.by_index.values().any(|v| *v == name)
+        })
+        .count();
+    let material_refs = world
+        .materials
+        .values()
+        .filter(|m| m.surface == name)
+        .count();
+    let mut confirm = false;
+    let mut cancel = false;
+    egui::Window::new("Удаление поверхности")
+        .id(egui::Id::new("project_surface_delete"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui.ctx(), |ui| {
+            ui.label(format!("Удалить «{name}» и все её клипы?"));
+            ui.weak("Действие записывается в project.gproj без undo");
+            if object_refs + material_refs > 0 {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Ссылок в текущей сцене: объектов {object_refs}, материалов {material_refs}"),
+                );
+                ui.small("Эти привязки перейдут на поверхность по умолчанию или замолчат");
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Подтвердить удаление").clicked() {
+                    confirm = true;
+                }
+                if ui.button("Отмена").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if cancel {
+        session.surface_delete_pending = None;
+    }
+    if confirm {
+        let removed = world.project.surfaces.remove(index);
+        if world.project.default_surface == removed.name {
+            world.project.default_surface.clear();
+        }
+        for slot in &mut world.project.vertex_surfaces {
+            if *slot == removed.name {
+                slot.clear();
+            }
+        }
+        session.surface_delete_pending = None;
+        save(world);
+        world.reload_surface_audio();
+    }
+}
+
+/// Набор клипов одного действия (walk/run/land): шина, громкость/тон,
+/// разбросы, дистанции и список звуков с пикером/DnD и превью.
+/// `audio_dirty` — менялся состав/источники клипов (нужна догрузка звука).
+fn sound_set_ui(
+    ui: &mut egui::Ui,
+    id: (usize, usize),
+    title: &str,
+    set: &mut SurfaceSoundSet,
+    buses: &[String],
+    assets: &crate::asset_ids::AssetRegistry,
+    session: &mut EditorSession,
+    audio_dirty: &mut bool,
+) -> bool {
+    let mut changed = false;
+    egui::CollapsingHeader::new(format!("{title} · клипов {}", set.clips.len()))
+        .id_salt(("project_sound_set", id))
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Шина");
+                let mut bus = set.bus.clone();
+                egui::ComboBox::from_id_salt(("project_sound_bus", id))
+                    .selected_text(if bus.is_empty() {
+                        "(мастер)"
+                    } else {
+                        bus.as_str()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut bus, String::new(), "(мастер)");
+                        for b in buses {
+                            ui.selectable_value(&mut bus, b.clone(), b.as_str());
+                        }
+                    });
+                if bus != set.bus {
+                    set.bus = bus;
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Громкость");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut set.gain)
+                            .speed(0.01)
+                            .range(0.0..=2.0),
+                    )
+                    .changed();
+                ui.label("Тон");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut set.pitch)
+                            .speed(0.01)
+                            .range(0.125..=4.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Разброс громк.");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut set.gain_variation)
+                            .speed(0.005)
+                            .range(0.0..=1.0),
+                    )
+                    .changed();
+                ui.label("тона");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut set.pitch_variation)
+                            .speed(0.005)
+                            .range(0.0..=1.0),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Опорная дист., м");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut set.reference_distance)
+                            .speed(0.1)
+                            .range(0.1..=100.0),
+                    )
+                    .changed();
+                ui.label("макс.");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut set.max_distance)
+                            .speed(0.5)
+                            .range(0.1..=1000.0),
+                    )
+                    .changed();
+            });
+
+            let mut remove: Option<usize> = None;
+            for ci in 0..set.clips.len() {
+                ui.add_space(4.0);
+                let current = set.clips[ci].source.path.clone();
+                let picked = ui
+                    .horizontal(|ui| {
+                        ui.small(format!("клип {}", ci + 1));
+                        let picked = asset_pick_ui_labeled(
+                            ui,
+                            egui::Id::new(("project_sound_clip", id, ci)),
+                            &[AssetKind::Sound],
+                            if current.is_empty() {
+                                None
+                            } else {
+                                Some(current.as_str())
+                            },
+                            Some(&crate::sg_blackboard::clip_middle(&current, 14)),
+                        );
+                        if !current.is_empty()
+                            && ui
+                                .small_button("▶")
+                                .on_hover_text("Прослушать (повторно — стоп)")
+                                .clicked()
+                        {
+                            let resolved =
+                                crate::project::resolve_scene_path(&set.clips[ci].source, assets)
+                                    .unwrap_or_else(|| current.clone());
+                            let key = format!(
+                                "assets/{}",
+                                resolved.trim_start_matches("assets/").replace('\\', "/")
+                            );
+                            session.browser.request_sound_preview(&key);
+                        }
+                        if ui.small_button("✕").on_hover_text("Убрать клип").clicked() {
+                            remove = Some(ci);
+                        }
+                        picked
+                    })
+                    .inner;
+                if let PickChange::Assign(rel) = picked {
+                    let uid = assets.uid_of(&rel).unwrap_or(0);
+                    set.clips[ci].source = GesRef { uid, path: rel };
+                    changed = true;
+                    *audio_dirty = true;
+                } else if matches!(picked, PickChange::Clear) {
+                    // «(нет)» — источник сброшен, клип остаётся в наборе.
+                    set.clips[ci].source = GesRef {
+                        uid: 0,
+                        path: String::new(),
+                    };
+                    changed = true;
+                    *audio_dirty = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let clip = &mut set.clips[ci];
+                    ui.label("вес");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut clip.weight)
+                                .speed(0.01)
+                                .range(0.0..=10.0),
+                        )
+                        .changed();
+                    ui.label("громк.");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut clip.gain)
+                                .speed(0.01)
+                                .range(0.0..=2.0),
+                        )
+                        .changed();
+                    ui.label("тон");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut clip.pitch)
+                                .speed(0.01)
+                                .range(0.125..=4.0),
+                        )
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let clip = &mut set.clips[ci];
+                    ui.label("обрезка");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut clip.trim_start)
+                                .speed(0.005)
+                                .range(0.0..=3600.0),
+                        )
+                        .changed();
+                    ui.label("…");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut clip.trim_end)
+                                .speed(0.005)
+                                .range(0.0..=3600.0),
+                        )
+                        .changed();
+                });
+            }
+            if let Some(ci) = remove {
+                set.clips.remove(ci);
+                changed = true;
+                *audio_dirty = true;
+            }
+            if ui
+                .small_button("＋ клип")
+                .on_hover_text("Добавить звук в набор")
+                .clicked()
+            {
+                set.clips.push(SurfaceClip {
+                    source: GesRef {
+                        uid: 0,
+                        path: String::new(),
+                    },
+                    weight: 1.0,
+                    gain: 1.0,
+                    pitch: 1.0,
+                    trim_start: 0.0,
+                    trim_end: 0.0,
+                });
+                changed = true;
+                *audio_dirty = true;
+            }
+        });
+    changed
+}
+
 /// Сборка (Б4): папка/версия билда (write-through в project.gproj) и
 /// прогресс фоновой сборки — статус, хвост лога, отмена. Кнопки запуска
 /// живут в ленте («Файл» → «Сборка»), здесь — настройки и наблюдение.
@@ -1243,6 +1711,17 @@ mod tests {
         docked: bool,
         events: Vec<egui::Event>,
     ) -> Frame {
+        run_sized(ctx, world, session, docked, events, 1560.0)
+    }
+
+    fn run_sized(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        docked: bool,
+        events: Vec<egui::Event>,
+        height: f32,
+    ) -> Frame {
         let mut raw = egui::RawInput::default();
         // 1560px: док-панель обязана показывать ПОЛНУЮ длину контента (все
         // секции включая «Сохранения» — egui-layout-guard; запас над 1400 —
@@ -1251,7 +1730,7 @@ mod tests {
         // проверяет присутствие контента целиком.
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1600.0, 1560.0),
+            egui::vec2(1600.0, height),
         ));
         raw.events = events;
         let mut full = ctx.run_ui(raw, |ctx| {
@@ -1555,6 +2034,212 @@ mod tests {
         assert!(
             text.contains("scenes/demo.ges"),
             "write-through на диск: {text}"
+        );
+    }
+
+    /// Страж секции «Поверхности» (footsteps, egui-layout-guard): каталог
+    /// раскрывается по клику; опорные подписи — снизу содержимого секции
+    /// («Бюджеты шагов», «＋ Поверхность», хинт каталога). Оба варианта:
+    /// док-панель и плавающее окно (окну — высокий rect, ловушка №3/№7).
+    #[test]
+    fn surfaces_section_visible_headless() {
+        for docked in [true, false] {
+            let ctx = egui::Context::default();
+            let mut session = crate::editor::test_session();
+            session.project_open = true;
+            session.project_docked = docked;
+            let mut world = World::new();
+            world.project.surfaces = vec![
+                SurfaceDefinition {
+                    name: "concrete".into(),
+                    walk: SurfaceSoundSet {
+                        clips: vec![SurfaceClip {
+                            source: GesRef {
+                                uid: 0,
+                                path: "sounds/footsteps/concrete/stone_step_01_with_a_very_long_name.wav".into(),
+                            },
+                            weight: 1.0,
+                            gain: 1.0,
+                            pitch: 1.0,
+                            trim_start: 0.0,
+                            trim_end: 0.0,
+                        }],
+                        ..Default::default()
+                    },
+                    ..SurfaceDefinition::default()
+                },
+                SurfaceDefinition {
+                    name: "grass".into(),
+                    ..SurfaceDefinition::default()
+                },
+            ];
+            world.project.default_surface = "concrete".into();
+            world.project.vertex_surfaces = [
+                "concrete".into(),
+                "grass".into(),
+                String::new(),
+                String::new(),
+            ];
+            if !docked {
+                // Плавающее окно: раскрытая секция ниже первого экрана —
+                // высокий rect и экран выше окна (ловушки №3/№7).
+                session
+                    .float_rects
+                    .insert(WIN_PROJECT.to_string(), [8.0, 8.0, 600.0, 1750.0]);
+            }
+            let height = if docked { 1560.0 } else { 2000.0 };
+            let _ = run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            let f = run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            run_sized(
+                &ctx,
+                &mut world,
+                &mut session,
+                docked,
+                click_at(&f.places, "Поверхности"),
+                height,
+            );
+            // Ловушка №11: тело CollapsingHeader раскрывается по кадрам.
+            for _ in 0..8 {
+                run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            }
+            let f = run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            run_sized(
+                &ctx,
+                &mut world,
+                &mut session,
+                docked,
+                click_at(&f.places, "concrete · шаг 1"),
+                height,
+            );
+            for _ in 0..8 {
+                run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            }
+            let f = run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            run_sized(
+                &ctx,
+                &mut world,
+                &mut session,
+                docked,
+                click_at(&f.places, "Шаг · клипов 1"),
+                height,
+            );
+            for _ in 0..8 {
+                run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            }
+            let f = run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+            for needle in [
+                "Поверхности",
+                "По умолчанию",
+                "Палитра каналов",
+                "Бюджеты шагов",
+                "Дальность запроса, м",
+                "Голосов в кадре",
+                "Всего голосов",
+                "＋ Поверхность",
+                "каталог пишется в project.gproj",
+                "▶",
+                "✕",
+            ] {
+                assert!(
+                    f.texts.iter().any(|t| t.contains(needle)),
+                    "док={docked}: «{needle}» пропал из кадра: {:?}",
+                    f.places
+                );
+            }
+        }
+    }
+
+    /// Каталог поверхностей: добавление и удаление пишутся write-through в
+    /// project.gproj; удаление чистит default/vertex-палитру от висячих имён.
+    #[test]
+    fn surfaces_add_remove_writes_through_and_clears_refs() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.project_open = true;
+        session.project_docked = true;
+        let mut world = World::new();
+        let tmp = std::env::temp_dir().join(format!(
+            "graphon_project_surfaces_{}.gproj",
+            std::process::id()
+        ));
+        world.project_path = tmp.clone();
+        let _ = std::fs::remove_file(&tmp);
+
+        let _ = run(&ctx, &mut world, &mut session, true, vec![]);
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            click_at(&f.places, "Поверхности"),
+        );
+        for _ in 0..8 {
+            run(&ctx, &mut world, &mut session, true, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            click_at(&f.places, "＋ Поверхность"),
+        );
+        let _ = run(&ctx, &mut world, &mut session, true, vec![]);
+        assert_eq!(world.project.surfaces.len(), 1, "поверхность добавлена");
+        assert_eq!(world.project.surfaces[0].name, "surface_1");
+        world.project.default_surface = "surface_1".into();
+        world.project.vertex_surfaces[0] = "surface_1".into();
+        let text = std::fs::read_to_string(&tmp).unwrap();
+        assert!(
+            text.contains("surfaces:") && text.contains("surface_1"),
+            "write-through каталога: {text}"
+        );
+
+        // Раскрыть добавленную поверхность и удалить её.
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            click_at(&f.places, "surface_1 · шаг 0"),
+        );
+        for _ in 0..8 {
+            run(&ctx, &mut world, &mut session, true, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            click_at(&f.places, "Удалить поверхность"),
+        );
+        let _ = run(&ctx, &mut world, &mut session, true, vec![]);
+        assert_eq!(session.surface_delete_pending, Some(0));
+        assert_eq!(
+            world.project.surfaces.len(),
+            1,
+            "до подтверждения ничего не удалено"
+        );
+        let f = run(&ctx, &mut world, &mut session, true, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            click_at(&f.places, "Подтвердить удаление"),
+        );
+        let _ = run(&ctx, &mut world, &mut session, true, vec![]);
+        assert!(world.project.surfaces.is_empty(), "поверхность удалена");
+        assert!(world.project.default_surface.is_empty());
+        assert!(world.project.vertex_surfaces.iter().all(String::is_empty));
+        let text = std::fs::read_to_string(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert!(
+            !text.contains("surface_1"),
+            "каталог очищен на диске: {text}"
         );
     }
 }

@@ -1250,6 +1250,8 @@ nodes: []
     fn tags_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id: 77,
@@ -1402,6 +1404,8 @@ nodes:
     fn layer_round_trip_and_patch() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id: 78,
@@ -1469,6 +1473,8 @@ nodes:
         let mut scene = scene_with_camera();
         scene.lights.last_mut().unwrap().cast_shadows = false;
         scene.objects.push(SceneObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id: 55,
@@ -2942,6 +2948,8 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects = (0..=MAX_INSTANCES)
             .map(|i| SceneObject {
+                sound_surfaces: Default::default(),
+                footsteps: None,
                 grass: None,
                 scatter: None,
                 lod_override: None,
@@ -3538,6 +3546,8 @@ color_over_lifetime:
         let mut template = crate::scene::content_scene(
             "с частицами".into(),
             vec![crate::scene::SceneObject {
+                sound_surfaces: Default::default(),
+                footsteps: None,
                 grass: None,
                 scatter: None,
                 lod_override: None,
@@ -4035,5 +4045,138 @@ mod ui_doc_tests {
             );
         let old = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
         assert_eq!(old.ui_lang, "ru");
+    }
+
+    /// Footsteps-модель .ges: богатые sound_surfaces + footsteps
+    /// round-trip'ятся, дефолты не пишутся, старый YAML без полей читается
+    /// пустыми значениями, писатель каноничен.
+    #[test]
+    fn ges_surface_sound_round_trip_and_legacy() {
+        let mut scene = SceneData::demo();
+        let bindings = SurfaceBindings {
+            default: "dirt".into(),
+            by_name: BTreeMap::from([
+                ("Grass".to_string(), "grass".to_string()),
+                ("Metal".to_string(), "metal".to_string()),
+            ]),
+            by_index: BTreeMap::from([(0u32, "stone".to_string()), (2u32, "wood".to_string())]),
+            vertex_paint: true,
+        };
+        let rig = FootstepRig {
+            left_bone: "foot_l".into(),
+            right_bone: "foot_r".into(),
+            min_step_speed: 0.2,
+            walk_max_speed: 3.1,
+            run_min_speed: 5.5,
+            stride_length: 1.9,
+            min_land_air_time: 0.2,
+        };
+        scene.objects[0].sound_surfaces = bindings.clone();
+        scene.objects[0].footsteps = Some(rig.clone());
+
+        let text = scene.to_ges_string(None).unwrap();
+        for key in [
+            "sound_surfaces:",
+            "default: dirt",
+            "by_name:",
+            "by_index:",
+            "vertex_paint: true",
+            "footsteps:",
+            "left_bone: foot_l",
+            "right_bone: foot_r",
+            "min_step_speed: 0.2",
+            "stride_length: 1.9",
+        ] {
+            assert!(text.contains(key), "нет {key:?}:\n{text}");
+        }
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].sound_surfaces, bindings, "bindings");
+        assert_eq!(back.objects[0].footsteps, Some(rig), "rig");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель каноничен"
+        );
+
+        // Дефолты не пишутся: текст демо-сцены — это и есть старый YAML без
+        // новых полей; чтение даёт пустые значения.
+        let legacy = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!legacy.contains("sound_surfaces:"), "{legacy}");
+        assert!(!legacy.contains("footsteps:"), "{legacy}");
+        let old = SceneData::from_ges_str(&legacy, &AssetRegistry::empty()).unwrap();
+        assert_eq!(old.objects[0].sound_surfaces, SurfaceBindings::default());
+        assert_eq!(old.objects[0].footsteps, None);
+
+        // Включённый риг с дефолтными числами пишется маркером без полей.
+        let mut defaults_rig = SceneData::demo();
+        defaults_rig.objects[0].footsteps = Some(FootstepRig::default());
+        let text = defaults_rig.to_ges_string(None).unwrap();
+        assert!(
+            text.contains("footsteps:"),
+            "риг включён — маркер пишется:\n{text}"
+        );
+        for key in [
+            "min_step_speed:",
+            "walk_max_speed:",
+            "run_min_speed:",
+            "stride_length:",
+            "min_land_air_time:",
+        ] {
+            assert!(!text.contains(key), "дефолт {key:?} не пишется:\n{text}");
+        }
+    }
+
+    /// Prefab patch переносит footsteps-данные атомарно, включая снятие рига.
+    #[test]
+    fn prefab_surface_patches_round_trip() {
+        let template = SceneData::demo();
+        let mut changed = template.clone();
+        changed.objects[0].sound_surfaces.default = "wood".into();
+        changed.objects[0]
+            .sound_surfaces
+            .by_name
+            .insert("Floor".into(), "stone".into());
+        changed.objects[0].sound_surfaces.vertex_paint = true;
+        changed.objects[0].footsteps = Some(FootstepRig {
+            left_bone: "foot_l".into(),
+            ..Default::default()
+        });
+        let id = changed.objects[0].id;
+        let patches = diff_object(&template.objects[0], &changed.objects[0]);
+        assert!(patches.iter().any(|(p, _)| p == "sound_surfaces"));
+        assert!(patches.iter().any(|(p, _)| p == "footsteps"));
+        let mut patched = template.clone();
+        for (prop, value) in patches {
+            patched.apply_patch(
+                &GesPatch::Set {
+                    node: id,
+                    prop,
+                    value,
+                },
+                &AssetRegistry::empty(),
+            );
+        }
+        assert_eq!(
+            patched.objects[0].sound_surfaces,
+            changed.objects[0].sound_surfaces
+        );
+        assert_eq!(patched.objects[0].footsteps, changed.objects[0].footsteps);
+
+        let remove = diff_object(&changed.objects[0], &template.objects[0]);
+        for (prop, value) in remove {
+            patched.apply_patch(
+                &GesPatch::Set {
+                    node: id,
+                    prop,
+                    value,
+                },
+                &AssetRegistry::empty(),
+            );
+        }
+        assert_eq!(
+            patched.objects[0].sound_surfaces,
+            SurfaceBindings::default()
+        );
+        assert_eq!(patched.objects[0].footsteps, None);
     }
 }

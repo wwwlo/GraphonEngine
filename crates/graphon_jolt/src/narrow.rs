@@ -107,6 +107,7 @@ pub fn collide_bodies(a: &Body, b: &Body) -> Option<ContactManifold> {
 /// мешей, ccd.rs; снимки поз передаются явно — откат идёт во время
 /// мутабельного прохода по телам). Индексы подменные (index_hint) —
 /// солверу не отдаётся, важны факт/глубина проникновения.
+#[allow(clippy::too_many_arguments)]
 pub fn collide_pose_with_pose(
     shape_a: &Shape,
     pos_a: Vec3,
@@ -125,6 +126,7 @@ pub fn collide_pose_with_pose(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collide_pair(
     shape_a: &Shape,
     pos_a: Vec3,
@@ -685,19 +687,19 @@ fn box_box(a: &Instance, b: &Instance) -> Vec<ContactPoint> {
         true
     };
 
-    for i in 0..3 {
-        if !test(ua[i], 0, &mut best) {
+    for &axis in &ua {
+        if !test(axis, 0, &mut best) {
             return Vec::new();
         }
     }
-    for j in 0..3 {
-        if !test(ub[j], 1, &mut best) {
+    for &axis in &ub {
+        if !test(axis, 1, &mut best) {
             return Vec::new();
         }
     }
-    for i in 0..3 {
-        for j in 0..3 {
-            if !test(ua[i].cross(ub[j]), 2, &mut best) {
+    for &axis_a in &ua {
+        for &axis_b in &ub {
+            if !test(axis_a.cross(axis_b), 2, &mut best) {
                 return Vec::new();
             }
         }
@@ -709,9 +711,9 @@ fn box_box(a: &Instance, b: &Instance) -> Vec<ContactPoint> {
         let n = best.axis;
         let (mut ei, mut ej) = (0usize, 0usize);
         let mut best_match = 0.0f32;
-        for i in 0..3 {
-            for j in 0..3 {
-                let d = ua[i].cross(ub[j]).normalize_or_zero().dot(n).abs();
+        for (i, &axis_a) in ua.iter().enumerate() {
+            for (j, &axis_b) in ub.iter().enumerate() {
+                let d = axis_a.cross(axis_b).normalize_or_zero().dot(n).abs();
                 if d > best_match {
                     best_match = d;
                     ei = i;
@@ -768,9 +770,9 @@ fn box_box(a: &Instance, b: &Instance) -> Vec<ContactPoint> {
         let mut best_i = 0usize;
         let mut best_s = 1.0f32;
         let mut best_d = f32::INFINITY;
-        for i in 0..3 {
+        for (i, &axis) in inc_axes.iter().enumerate() {
             for &sg in &[1.0f32, -1.0] {
-                let d = n_ref.dot(inc_axes[i]) * sg;
+                let d = n_ref.dot(axis) * sg;
                 if d < best_d {
                     best_d = d;
                     best_i = i;

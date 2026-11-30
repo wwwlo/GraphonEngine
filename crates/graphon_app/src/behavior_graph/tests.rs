@@ -1837,6 +1837,8 @@ fn world_with_object() -> (World, u64) {
     let mut world = World::new();
     let id = 4242u64;
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id,
@@ -2736,6 +2738,8 @@ fn world_with_floor_and_character() -> (World, u64) {
         glam::vec3(40.0, 1.0, 40.0),
     );
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: 100,
@@ -2771,6 +2775,8 @@ fn world_with_floor_and_character() -> (World, u64) {
     });
     let char_m = crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: 4242,
@@ -3365,6 +3371,8 @@ fn from_graph_with_overrides_vars() {
 fn collision_destroys_other() {
     let (mut world, id) = world_with_object();
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: 777,
@@ -3972,6 +3980,8 @@ elements:
     });
     let other = 8888u64;
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         id: other,
         name: "верхний".into(),
         canvas: Some(crate::scene::SceneCanvas {
@@ -4369,6 +4379,8 @@ fn raycast_node_hits_physics_floor() {
     let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
     let (mut world, id) = world_with_object();
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: 500,
@@ -4864,6 +4876,8 @@ fn on_machine_marker_fires_by_filters() {
 fn physics_floor(id: u64) -> crate::world::WorldObject {
     let trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
     crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id,
@@ -4907,6 +4921,8 @@ fn physics_floor(id: u64) -> crate::world::WorldObject {
 /// Жертва с тегами (хелпер боевых тестов).
 fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
     crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id,
@@ -5109,6 +5125,8 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
     let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
     let (mut world, id) = world_with_object();
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: 500,
@@ -6203,6 +6221,8 @@ fn mesh_collider_hits_exact_geometry() {
     let (mut world, _) = world_with_object();
     let id = 800u64;
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id,
@@ -6269,6 +6289,8 @@ fn move_character_pins_change_capsule() {
     let ceil_trs = glam::Mat4::from_translation(glam::vec3(0.0, 1.4, 0.0))
         * glam::Mat4::from_scale(glam::vec3(4.0, 1.0, 4.0));
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: 900,
@@ -6357,6 +6379,8 @@ fn weapon_leaves_hit_decal() {
     let (mut world, _id) = world_with_object();
     world.instances.push(physics_floor(600));
     world.instances.push(crate::world::WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: 601,

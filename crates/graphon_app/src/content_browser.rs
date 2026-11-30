@@ -2134,7 +2134,8 @@ fn delete_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     };
     // Индекс ссылок — свежий, чтобы «используется в» было честным.
     if session.refs_dirty {
-        session.refs = crate::refs_index::RefsIndex::build(&PathBuf::from(ROOT));
+        session.refs =
+            crate::refs_index::RefsIndex::build_with_project(&PathBuf::from(ROOT), &world.project);
         session.refs_dirty = false;
     }
     let mut usage: Vec<String> = Vec::new();

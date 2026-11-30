@@ -160,6 +160,8 @@ fn main() {
         .to_string();
     let material_path = Some(gmat_rel.clone());
     scene.objects.push(SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: new_scene_id(),

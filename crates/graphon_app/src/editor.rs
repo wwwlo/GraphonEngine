@@ -211,6 +211,7 @@ pub fn test_session() -> EditorSession {
         play_return: None,
         project_open: false,
         project_docked: false,
+        surface_delete_pending: None,
         scene_path: String::new(),
         scenes: Vec::new(),
         active_scene: 0,
@@ -2504,6 +2505,8 @@ mod tests {
     /// Малый шаблон: корень-куб (101) + ребёнок-сфера (102) + свет (103).
     fn test_template() -> crate::scene::SceneData {
         let root = SceneObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             lod_override: None,
@@ -2560,6 +2563,8 @@ mod tests {
             canvas: None,
         };
         let child = SceneObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             lod_override: None,
@@ -2718,6 +2723,8 @@ mod tests {
             animation: None,
             layer: 0,
             mesh: Some(crate::scene::GesMesh {
+                sound_surfaces: Default::default(),
+                footsteps: None,
                 grass: None,
                 scatter: None,
                 source: GesRef {

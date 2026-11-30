@@ -1033,12 +1033,22 @@ impl App {
         // One-shot поведений (37b): очередь мира дренируется здесь же —
         // play_oneshot до update ставит источники в позицию текущего кадра.
         // Громкость × шина микшера (mute/неизвестная — через gain_of).
+        let audio_frame = self.world.audio_frame();
         for req in self.world.play_sound_requests.drain(..) {
             let gain = req.gain * self.world.project.audio.gain_of(&req.bus);
+            let mut options = req.options;
+            if options.group == graphon_audio::OneShotGroup::Footstep {
+                let reference = options.reference_distance.unwrap_or(1.0).max(0.01);
+                let distance = req.pos.distance(audio_frame.listener_pos);
+                options.audibility = gain * reference / distance.max(reference);
+            }
             self.audio
-                .play_oneshot(&req.buffer, req.pos, gain, req.pitch, req.trim);
+                .play_oneshot_ex(&req.buffer, req.pos, gain, req.pitch, req.trim, options);
         }
-        self.audio.update(&self.world.audio_frame());
+        self.audio.update(&audio_frame);
+        self.world.footsteps.stats.active_voices =
+            self.audio
+                .active_oneshots(graphon_audio::OneShotGroup::Footstep) as u32;
 
         // Вибрация геймпада (хвост 4.14): очередь мира → gilrs ff-эффект
         // на всех подключённых ff-падах. Fire-and-forget: сервер ff сам

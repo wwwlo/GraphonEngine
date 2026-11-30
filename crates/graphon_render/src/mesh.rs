@@ -309,6 +309,28 @@ impl MeshAsset {
         }
     }
 
+    /// Поверхность LOD0, содержащая треугольник `tri` (номер тройки
+    /// индексов). `tri` вне индексного буфера — None; пустой список
+    /// поверхностей — 0 (весь меш — одна поверхность); хвост буфера, не
+    /// покрытый диапазонами, — None.
+    pub fn surface_of_triangle(&self, tri: u32) -> Option<usize> {
+        let first = tri as usize * 3;
+        if first.checked_add(3)? > self.cpu.indices.len() {
+            return None;
+        }
+        if self.surfaces.is_empty() {
+            return Some(0);
+        }
+        // Диапазоны упорядочены по first_index: кандидат — последний,
+        // начинающийся не позже треугольника.
+        let after = self
+            .surfaces
+            .partition_point(|s| s.first_index as usize <= first);
+        let i = after.checked_sub(1)?;
+        let s = &self.surfaces[i];
+        (first + 3 <= s.first_index as usize + s.index_count as usize).then_some(i)
+    }
+
     /// Число уровней детализации (49a): 1 + len(lods).
     pub fn lod_count(&self) -> usize {
         1 + self.lods.len()
@@ -2162,6 +2184,68 @@ mod tests {
         assert_eq!(asset.lod_surface_range(2, 0), Some((0, 3)));
         assert_eq!(asset.lod_surface_range(2, 1), None);
         let _ = &mut asset; // мутабельность не ломает хелперы
+    }
+
+    /// surface_of_triangle: LOD0-диапазоны через partition_point; пустой
+    /// список поверхностей = 0 для валидного треугольника; хвост буфера и
+    /// невалидный номер — None.
+    #[test]
+    fn asset_surface_of_triangle() {
+        let asset = |indices: Vec<u32>, surfaces: Vec<MeshSurface>| MeshAsset {
+            name: "тест".into(),
+            cpu: CpuMesh {
+                vertices: vec![[0.0; 16]; 8],
+                indices,
+            },
+            bounds_center: [0.0; 3],
+            bounds_radius: 1.0,
+            aabb_min: [0.0; 3],
+            aabb_max: [0.0; 3],
+            obb_k: Vec::new(),
+            skin: None,
+            morphs: None,
+            bvh: None,
+            surfaces,
+            lods: Vec::new(),
+            cols: Vec::new(),
+            generation: 0,
+        };
+        let surf = |name: &str, first_index: u32, index_count: u32| MeshSurface {
+            name: name.into(),
+            first_index,
+            index_count,
+        };
+        let indices = vec![0, 1, 2, 2, 1, 3, 3, 1, 4];
+
+        // Две поверхности, покрывающие буфер целиком.
+        let full = asset(indices.clone(), vec![surf("а", 0, 6), surf("б", 6, 3)]);
+        assert_eq!(full.surface_of_triangle(0), Some(0));
+        assert_eq!(full.surface_of_triangle(1), Some(0));
+        assert_eq!(full.surface_of_triangle(2), Some(1));
+        assert_eq!(full.surface_of_triangle(3), None, "за концом буфера");
+
+        // Пустой список — весь меш одна поверхность.
+        let empty = asset(indices.clone(), Vec::new());
+        assert_eq!(empty.surface_of_triangle(0), Some(0));
+        assert_eq!(empty.surface_of_triangle(2), Some(0));
+        assert_eq!(empty.surface_of_triangle(3), None);
+
+        // Непокрытый хвост буфера — None.
+        let tail = asset(indices.clone(), vec![surf("а", 0, 6)]);
+        assert_eq!(tail.surface_of_triangle(1), Some(0));
+        assert_eq!(tail.surface_of_triangle(2), None, "хвост не покрыт");
+
+        // Разрыв в начале: треугольник до первой поверхности не принадлежит
+        // ни одной.
+        let gap = asset(indices.clone(), vec![surf("б", 3, 6)]);
+        assert_eq!(gap.surface_of_triangle(0), None);
+        assert_eq!(gap.surface_of_triangle(1), Some(0));
+        assert_eq!(gap.surface_of_triangle(2), Some(0));
+
+        // Неполная тройка индексов в конце буфера — невалидный треугольник.
+        let truncated = asset(vec![0, 1, 2, 2, 1, 3, 3, 1], Vec::new());
+        assert_eq!(truncated.surface_of_triangle(1), Some(0));
+        assert_eq!(truncated.surface_of_triangle(2), None);
     }
 
     /// П5d: покраска всех уровней одним вызовом — каждая вершина своего

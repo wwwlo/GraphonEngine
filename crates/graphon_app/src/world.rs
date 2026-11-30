@@ -39,6 +39,7 @@ mod curves;
 mod entities;
 mod extract;
 mod fog_volume;
+mod footsteps;
 mod graphs;
 mod hierarchy;
 mod load;
@@ -54,6 +55,7 @@ pub(crate) mod ragdoll;
 mod reflection_probe;
 mod render_prefs;
 mod save_data;
+mod surface;
 pub(crate) mod ui;
 mod view_filter;
 
@@ -559,6 +561,12 @@ pub struct WorldObject {
     /// ездиют с трансформом). Авторский вид восстанавливается из этого при
     /// сохранении; едут в undo-снимки.
     pub scatter: Option<ScatterHost>,
+    /// Звуковые поверхности (footsteps): авторские привязки поверхностей
+    /// меша к звуковым материалам; едут в undo-снимки и .ges.
+    pub sound_surfaces: crate::scene::SurfaceBindings,
+    /// Риг шагов (footsteps): авторские кости стоп и параметры шага; None —
+    /// система выключена.
+    pub footsteps: Option<crate::scene::FootstepRig>,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -1033,6 +1041,8 @@ pub struct PlaySoundRequest {
     pub pitch: f32,
     /// Регион воспроизведения, секунды; `(0.0, 0.0)` — целиком.
     pub trim: (f32, f32),
+    /// Дистанции и голосовой бюджет; дефолт — прежний behavior one-shot.
+    pub options: graphon_audio::OneShotOptions,
 }
 
 /// Запрос вибрации геймпада (хвост волны 4.14): моторы 0..1 и длительность.
@@ -1385,6 +1395,11 @@ pub struct World {
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
+    /// Author id объекта опоры последнего CharacterMove; внутренний BodyId
+    /// за пределы physics не выходит.
+    pub(crate) bg_ground_entity: std::collections::HashMap<u64, u64>,
+    /// Runtime шагов: курсоры, cue-очереди и вариативность; в сейвы не входит.
+    pub(crate) footsteps: footsteps::FootstepRuntime,
     /// Горизонтальная/вертикальная скорость последнего kinematic-носителя,
     /// сохранённая на время полёта после схода или прыжка.
     bg_air_carrier_velocity: std::collections::HashMap<u64, Vec3>,
@@ -2899,6 +2914,7 @@ impl World {
         world.project_load_error = project_error;
         world.project_path = project_path;
         world.asset_db = asset_db;
+        world.reload_surface_audio();
         world.apply_anim_env();
         world.apply_shader_functions_env();
         world.apply_shader_graph_env();

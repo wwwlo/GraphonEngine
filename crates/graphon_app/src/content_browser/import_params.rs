@@ -350,7 +350,8 @@ pub(crate) fn params_ui(
     ui.separator();
     ui.strong("Используется в");
     if session.refs_dirty {
-        session.refs = crate::refs_index::RefsIndex::build(Path::new(ROOT));
+        session.refs =
+            crate::refs_index::RefsIndex::build_with_project(Path::new(ROOT), &world.project);
         session.refs_dirty = false;
     }
     let users: Vec<String> = session.refs.users_of(&rel).to_vec();

@@ -756,6 +756,8 @@ fn scene_with_physics() -> SceneData {
     // Куб над полом: динамический (масштаб демо-объекта 1 — полуразмеры
     // 0.5; высота старта 3.0).
     s.objects.push(crate::scene::SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         lod_override: None,
@@ -914,6 +916,8 @@ fn play_kinematic_walks_and_is_not_clobbered() {
     s.objects[0].scale = [20.0, 1.0, 20.0];
     // «Ходок» — kinematic-капсула, как игрок fps_controller.
     s.objects.push(crate::scene::SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         lod_override: None,
@@ -1063,6 +1067,8 @@ fn play_move_character_faces_movement() {
     use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
     let mut s = scene_with_floor();
     s.objects.push(crate::scene::SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         lod_override: None,
@@ -1164,6 +1170,8 @@ fn play_move_character_faces_movement() {
 fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
     use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
     crate::scene::SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         lod_override: None,
@@ -5244,6 +5252,8 @@ fn play_bg_move_to_reaches_target() {
     // Агент: куб без физического тела (контроллер ноды — капсула-запрос
     // к миру Play), старт у юго-западного края пола.
     scene.objects.push(crate::scene::SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         lod_override: None,
@@ -5451,6 +5461,8 @@ fn group_hierarchy_attach_and_round_trip() {
     let template = content_scene(
         "группа".into(),
         vec![crate::scene::SceneObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             lod_override: None,
@@ -5872,6 +5884,8 @@ fn surface_override_survives_scene_round_trip() {
     );
     let base = world.instances.len();
     world.instances.push(WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: crate::scene::new_scene_id(),
@@ -5985,6 +5999,8 @@ fn extract_splits_sectioned_object_into_surface_snapshots() {
     );
     let base = world.instances.len();
     world.instances.push(WorldObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         id: crate::scene::new_scene_id(),
@@ -6068,6 +6084,8 @@ fn play_physics_layer_matrix_stacks_or_passes() {
         body: GesBodyKind,
     ) -> crate::scene::SceneObject {
         crate::scene::SceneObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             lod_override: None,

@@ -36,6 +36,8 @@ fn main() {
         ..Default::default()
     });
     scene.objects.push(graphon_app::scene::SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         lod_override: None,
@@ -97,6 +99,8 @@ fn main() {
         canvas: None,
     });
     scene.objects.push(graphon_app::scene::SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         grass: None,
         scatter: None,
         lod_override: None,

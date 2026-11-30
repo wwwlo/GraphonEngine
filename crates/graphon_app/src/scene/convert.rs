@@ -1453,6 +1453,8 @@ pub(crate) fn tree_node(
                     refl_probe_anchor: o.refl_probe_anchor,
                     grass: o.grass.clone(),
                     scatter: o.scatter.as_ref().map(|h| ges_scatter_host(h, assets)),
+                    sound_surfaces: o.sound_surfaces.clone(),
+                    footsteps: o.footsteps.clone(),
                 }),
                 light: None,
                 decal: None,
@@ -1733,6 +1735,8 @@ pub(crate) fn walk_nodes(
                         .scatter
                         .as_ref()
                         .map(|h| scene_scatter_host(h, reg, &mut out.warnings)),
+                    sound_surfaces: mesh.sound_surfaces.clone(),
+                    footsteps: mesh.footsteps.clone(),
                     physics: n.physics,
                     ragdoll: n.ragdoll,
                     script_params: n.script_params.clone(),
@@ -2188,6 +2192,18 @@ impl SceneData {
                 "cast_shadows" => {
                     if let Some(v) = value.as_bool() {
                         o.cast_shadows = v
+                    }
+                }
+                "sound_surfaces" => {
+                    match serde_yaml_ng::from_value::<SurfaceBindings>(value.clone()) {
+                        Ok(v) => o.sound_surfaces = v,
+                        Err(e) => log::warn!("патч sound_surfaces: {e}"),
+                    }
+                }
+                "footsteps" => {
+                    match serde_yaml_ng::from_value::<Option<FootstepRig>>(value.clone()) {
+                        Ok(v) => o.footsteps = v,
+                        Err(e) => log::warn!("патч footsteps: {e}"),
                     }
                 }
                 // LOD (49g): 0..3 фиксация, Null — сброс оверрайда

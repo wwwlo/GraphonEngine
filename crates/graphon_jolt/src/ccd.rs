@@ -180,7 +180,7 @@ pub fn speculative_manifold(a: &Body, b: &Body, motion: Vec3) -> Option<ContactM
     for (sa, pa, qa) in &la {
         for (sb, pb, qb) in &lb {
             if let Some(hit) = cast_pair(sa, *pa, *qa, sb, *pb, *qb, motion) {
-                if best.map_or(true, |(t, ..)| hit.0 < t) {
+                if best.is_none_or(|(t, ..)| hit.0 < t) {
                     best = Some(hit);
                 }
             }

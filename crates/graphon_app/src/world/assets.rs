@@ -782,6 +782,8 @@ mod surface_remap_tests {
 
     fn object_with(mesh: MeshId, mats: Vec<(u32, &str)>) -> WorldObject {
         WorldObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id: crate::scene::new_scene_id(),

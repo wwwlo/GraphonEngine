@@ -329,7 +329,34 @@ Dynamic**: Static неподвижен, Kinematic ведут скрипты (`:5
 
 **Персонаж**: `bg_move_character_ex` добавляет перенос носителя в тот же capsule-move
 и обновляет kinematic-коллайдер; `bg_character_can_stand` — чистая проверка
-(`crates/graphon_app/src/world/play.rs:2503`, `:2587`).
+(`crates/graphon_app/src/world/play.rs:2503`, `:2587`). Для footsteps скорость и
+страйд считаются по `movement.delta - carrier_delta`, поэтому стоящий на
+движущейся платформе персонаж не издаёт шаги, а walk/run не зависит от её скорости.
+
+### Опора персонажа и звуковые поверхности
+
+`CharacterMove.ground_body` — внутренний `BodyId`; `character_ground_entity`
+возвращает `Some(author_id)` только при `grounded`, через `user_id` тела
+(`crates/graphon_physics/src/jolt_world.rs:582-588`, паритет
+`crates/graphon_physics/src/jolt_tests.rs:510`). Play обновляет карту
+«персонаж → авторский id опоры» в `bg_ground_entity` после capsule-move;
+карта чистится на старт/стоп Play, при удалении и телепорте сущности
+(`crates/graphon_app/src/world/play.rs:2577-2585`, `:1613`, `:1825`,
+`:2472`, `:2992`).
+
+Шаги используют **только этот авторский id** и делают собственный целевой луч
+по LOD0-рендер-мешу (BVH + bary), а не по физической геометрии. Причина:
+коллайдер тела — одна форма или `Compound` из блока COLS, у его children нет
+поля поверхности/материала (`crates/graphon_physics/src/jolt_world.rs:254-318`).
+Поэтому физика принципиально не даёт «поверхность на форму» — per-shape
+surface из COLS/Compound недоступен; выбор submesh/vertex paint идёт по
+визуальному мешу. Без известной опоры используется слоистый `cast_ray`
+физики только чтобы выбрать объект, после чего выполняется тот же целевой
+запрос (или fallback объекта/проекта). Приземление тоже определяется по
+переходу `grounded` в `CharacterMove` и времени в воздухе, отдельного
+физического события «land» нет (`crates/graphon_app/src/world/footsteps.rs:489-531`).
+Полная цепочка приоритетов — [docs/ASSETS.md](ASSETS.md), аудио-бюджеты —
+[docs/AUDIO.md](AUDIO.md).
 
 ## Ragdoll
 

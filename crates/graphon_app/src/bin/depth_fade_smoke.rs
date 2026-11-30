@@ -223,6 +223,8 @@ fn main() {
     scene.instances.clear();
     scene.objects.retain(|o| o.name == "Пол");
     scene.objects.push(SceneObject {
+        sound_surfaces: Default::default(),
+        footsteps: None,
         refl_probes: String::new(),
         refl_probe_anchor: None,
         grass: None,

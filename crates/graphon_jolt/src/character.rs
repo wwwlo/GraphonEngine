@@ -104,6 +104,7 @@ impl PhysicsSystem {
     /// после основного хода (blocked-разворот: вверх → вперёд → вниз),
     /// спуски — добором вниз с резолвом. Оба пути требуют, чтобы
     /// опора результата была проходимой (уклон ≤ max_slope_angle).
+    #[allow(clippy::too_many_arguments)]
     pub fn move_capsule_ex(
         &self,
         exclude: Option<BodyId>,
@@ -316,7 +317,7 @@ impl PhysicsSystem {
         let mut ground: Option<(Vec3, BodyId)> = None;
         for c in self.capsule_query(pos - Vec3::Y * 0.02, radius, half_height, exclude) {
             if c.pen > 0.0 && c.n.y <= -slope_cos {
-                let better = ground.map_or(true, |(gn, _)| c.n.y < gn.y);
+                let better = ground.is_none_or(|(gn, _)| c.n.y < gn.y);
                 if better {
                     ground = Some((c.n, c.body));
                 }
@@ -346,6 +347,7 @@ impl PhysicsSystem {
     /// только если приземлились на проходимую опору, реально поднялись
     /// и не поднялись выше ступеньки (с допуском на slop). Без нижней
     /// границы обход стены на том же уровне пола принимался за step-up.
+    #[allow(clippy::too_many_arguments)]
     fn try_step_up(
         &self,
         from: Vec3,
@@ -397,9 +399,7 @@ impl PhysicsSystem {
         }
         let (fin, g_last) = self.resolve_pose(down, radius, half_height, exclude, slope_cos);
         ground = g_last.or(ground);
-        if ground.is_none() {
-            return None;
-        }
+        ground?;
         let rise = (fin - from).y;
         if rise > 1e-3 && rise <= step_height + 0.02 {
             Some(fin)
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn capsule_walks_on_floor_and_stops() {
         // Пол 10×0.2×10 верхом на y=0 (как в тестах rapier-обёртки).
-        let mut ps = world_with_floor();
+        let ps = world_with_floor();
         // Персонаж падает под гравитацией на пол: желаемый сдвиг кадра
         // (как в rapier-обёртке — зовущий сам считает v·dt).
         let dt = 1.0 / 60.0;

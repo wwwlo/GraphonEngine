@@ -108,8 +108,7 @@ impl Aabb {
 
     /// Квадрат расстояния от точки до бокса.
     pub fn squared_distance_to_point(&self, p: Vec3) -> f32 {
-        let d = (p.clamp(self.min, self.max) - p).length_squared();
-        d
+        (p.clamp(self.min, self.max) - p).length_squared()
     }
 
     /// Мировой бокс формы: поворот 8 углов, перенос, запас.

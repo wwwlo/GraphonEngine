@@ -277,6 +277,10 @@ pub struct SceneObject {
     /// Слой объекта (ПР2): индекс в слоях проекта (project.gproj), 0 —
     /// «default». Физика Play переводит его в collision_layer тела.
     pub layer: u8,
+    /// Звуковые поверхности (footsteps): как у GesMesh — shared-модель.
+    pub sound_surfaces: SurfaceBindings,
+    /// Риг шагов (footsteps): None — система выключена.
+    pub footsteps: Option<FootstepRig>,
 }
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
@@ -1937,6 +1941,134 @@ pub struct GesScatterHost {
     pub layers: Vec<GesScatterLayer>,
 }
 
+/// Привязки поверхностей меша к звуковым поверхностям (footsteps):
+/// материал шага выбирается по умолчанию, по имени/индексу поверхности
+/// или из карты vertex paint. Shared-модель: живёт в SceneObject/
+/// WorldObject и в GesMesh; это НЕ [`crate::world::SurfaceMat`] и не
+/// рендер-материал поверхности.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct SurfaceBindings {
+    /// Звуковая поверхность для неописанных поверхностей.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default: String,
+    /// Имя поверхности меша → звуковая поверхность.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_name: BTreeMap<String, String>,
+    /// Индекс поверхности меша → звуковая поверхность.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_index: BTreeMap<u32, String>,
+    /// Использовать карту vertex paint как выбор звуковой поверхности.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vertex_paint: bool,
+}
+
+impl SurfaceBindings {
+    /// Привязок нет — поле целиком не пишется.
+    pub fn is_empty(&self) -> bool {
+        self.default.is_empty()
+            && self.by_name.is_empty()
+            && self.by_index.is_empty()
+            && !self.vertex_paint
+    }
+}
+
+/// Риг шагов (footsteps): кости стоп и параметры детекта шага. None у
+/// меш-ноды — система выключена. Дефолтные числовые значения в .ges не
+/// пишутся.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FootstepRig {
+    /// Кость левой стопы.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub left_bone: String,
+    /// Кость правой стопы.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub right_bone: String,
+    /// Минимальная скорость для шага, м/с.
+    #[serde(
+        default = "default_min_step_speed",
+        skip_serializing_if = "is_min_step_speed"
+    )]
+    pub min_step_speed: f32,
+    /// Верхняя граница ходьбы, м/с.
+    #[serde(
+        default = "default_walk_max_speed",
+        skip_serializing_if = "is_walk_max_speed"
+    )]
+    pub walk_max_speed: f32,
+    /// Нижняя граница бега, м/с.
+    #[serde(
+        default = "default_run_min_speed",
+        skip_serializing_if = "is_run_min_speed"
+    )]
+    pub run_min_speed: f32,
+    /// Длина шага, м.
+    #[serde(
+        default = "default_stride_length",
+        skip_serializing_if = "is_stride_length"
+    )]
+    pub stride_length: f32,
+    /// Минимальное время в воздухе между шагами, с.
+    #[serde(
+        default = "default_min_land_air_time",
+        skip_serializing_if = "is_min_land_air_time"
+    )]
+    pub min_land_air_time: f32,
+}
+
+impl Default for FootstepRig {
+    fn default() -> Self {
+        Self {
+            left_bone: String::new(),
+            right_bone: String::new(),
+            min_step_speed: default_min_step_speed(),
+            walk_max_speed: default_walk_max_speed(),
+            run_min_speed: default_run_min_speed(),
+            stride_length: default_stride_length(),
+            min_land_air_time: default_min_land_air_time(),
+        }
+    }
+}
+
+pub(crate) fn default_min_step_speed() -> f32 {
+    0.15
+}
+
+pub(crate) fn is_min_step_speed(v: &f32) -> bool {
+    *v == default_min_step_speed()
+}
+
+pub(crate) fn default_walk_max_speed() -> f32 {
+    2.5
+}
+
+pub(crate) fn is_walk_max_speed(v: &f32) -> bool {
+    *v == default_walk_max_speed()
+}
+
+pub(crate) fn default_run_min_speed() -> f32 {
+    4.0
+}
+
+pub(crate) fn is_run_min_speed(v: &f32) -> bool {
+    *v == default_run_min_speed()
+}
+
+pub(crate) fn default_stride_length() -> f32 {
+    1.6
+}
+
+pub(crate) fn is_stride_length(v: &f32) -> bool {
+    *v == default_stride_length()
+}
+
+pub(crate) fn default_min_land_air_time() -> f32 {
+    0.12
+}
+
+pub(crate) fn is_min_land_air_time(v: &f32) -> bool {
+    *v == default_min_land_air_time()
+}
+
 /// Меш-нода: ссылка на ассет + материал.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesMesh {
@@ -1972,6 +2104,14 @@ pub struct GesMesh {
     /// Хост расселения (Э7): слои произвольных мешей, точки локальные.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scatter: Option<GesScatterHost>,
+    /// Звуковые поверхности (footsteps): привязки поверхностей меша к
+    /// звуковым материалам. Пусто — не пишется.
+    #[serde(default, skip_serializing_if = "SurfaceBindings::is_empty")]
+    pub sound_surfaces: SurfaceBindings,
+    /// Риг шагов (footsteps): кости стоп и параметры шага. None — система
+    /// выключена, поле не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footsteps: Option<FootstepRig>,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -2671,6 +2811,8 @@ impl Default for GesMesh {
             lod_override: None,
             refl_probes: String::new(),
             refl_probe_anchor: None,
+            sound_surfaces: SurfaceBindings::default(),
+            footsteps: None,
         }
     }
 }

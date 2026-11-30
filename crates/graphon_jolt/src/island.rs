@@ -71,7 +71,6 @@ pub fn build_islands(
     // в списке, т.к. обход индексный).
     let mut order: Vec<usize> = (0..members.len()).collect();
     order.sort_by_key(|&k| members[k][0]);
-    let mut members = members;
     order
         .into_iter()
         .map(|k| std::mem::take(&mut members[k]))

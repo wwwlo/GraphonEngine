@@ -46,6 +46,22 @@ uids.map / player.cfg и **по-файловые** записи (путь, ра�
 на диск** (read-only установка). Runtime-формы (.runtimes/**) находят
 uid источника через карту; в dev-режиме фолбэк на .meta сохранён.
 
+## Звуки шагов (project surfaces)
+
+Каталог `surfaces` живёт только в `project.gproj`, без сцены-посредника.
+Поэтому сборщик добавляет его звуки **корневыми зависимостями** наравне со
+сценами: `RefsIndex::add_project_usage` резолвит `SurfaceClip.source`
+(uid через реестр, путь — фолбэк, `procedural:*` пропускается) и помечает
+`project.gproj` пользователем; `collect` добавляет эти `uses_of` в очередь
+обхода (`crates/graphon_app/src/refs_index.rs:18`, `:280-317`,
+`crates/graphon_app/src/build/collect.rs:106-126`). Файл звука и его `.meta`
+попадают в манифест, uid — в `data/uids.map`; отсутствующий на диске звук
+даёт предупреждение сборки. Исходный `.wav/.ogg/.mp3/.flac` — уже
+runtime-формат, отдельной конверсии и копии источника нет. В плеере
+`World::reload_surface_audio` загружает их по `uid` из `uids.map`
+(`crates/graphon_app/src/world/load.rs:62-90`); `project.gproj` читается из
+`data/`, поэтому каталог surfaces едет в билд вместе с ним.
+
 ## player.cfg (Б5)
 
 Поля секции «Плеер» окна «Проект» → «Сборка» пишутся в project.gproj и

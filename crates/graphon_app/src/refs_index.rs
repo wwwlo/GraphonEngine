@@ -10,6 +10,12 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::asset_ids::AssetRegistry;
+use crate::project::ProjectSettings;
+
+/// «Пользователь» ассетов, живущий вне дерева scenes: сам файл проекта.
+/// Таблица surfaces (footsteps) ссылается на звуки без сцены-посредника —
+/// без этой записи «Используется в» теряет такие ссылки.
+pub const PROJECT_USER: &str = "project.gproj";
 
 /// rel-пути в индексах — с «/», относительно корня ассетов (как всюду).
 #[derive(Default, Clone, Debug)]
@@ -267,6 +273,46 @@ impl RefsIndex {
             }
         }
         index
+    }
+
+    /// Индекс + ссылки таблицы surfaces project.gproj (footsteps): звуки,
+    /// на которые не ссылается ни одна сцена, тоже видны в «Используется в».
+    pub fn build_with_project(root: &Path, project: &ProjectSettings) -> Self {
+        let mut index = Self::build(root);
+        let registry = AssetRegistry::scan(root);
+        index.add_project_usage(project, &registry);
+        index
+    }
+
+    /// Дополнить индекс ссылками project.gproj: `source` таблицы surfaces
+    /// резолвится как везде — uid через реестр, путь фолбэком; `procedural:*`
+    /// и пустые — мимо. Существующие users других файлов сохраняются.
+    pub fn add_project_usage(&mut self, project: &ProjectSettings, registry: &AssetRegistry) {
+        let mut uses: Vec<String> = Vec::new();
+        for r in project.surface_audio_refs() {
+            // uid в приоритете, путь — фолбэк (семантика загрузчика).
+            let Some(path) = crate::project::resolve_scene_path(&r, registry) else {
+                continue;
+            };
+            let Some(rel) = asset_rel_from_key(&path) else {
+                continue;
+            };
+            uses.push(rel);
+        }
+        if uses.is_empty() {
+            return;
+        }
+        let entry = self.uses_of.entry(PROJECT_USER.to_string()).or_default();
+        entry.extend(uses);
+        entry.sort();
+        entry.dedup();
+        let assets = entry.clone();
+        for asset in assets {
+            let users = self.users_of.entry(asset).or_default();
+            if !users.iter().any(|u| u == PROJECT_USER) {
+                users.push(PROJECT_USER.to_string());
+            }
+        }
     }
 
     /// Кто использует ассет (пусто — никто или ассет не в индексе).
@@ -720,6 +766,85 @@ nodes:
         assert_eq!(
             index.uses_of("main.ges"),
             &["probes/terr.gepv".to_string()][..]
+        );
+    }
+
+    /// Footsteps: звуки таблицы surfaces живут в project.gproj — индекс
+    /// обязан видеть проект как пользователя, не теряя сцен-пользователей.
+    /// uid резолвится через реестр, procedural:* — мимо.
+    #[test]
+    fn refs_index_project_surface_users() {
+        use crate::project::{SurfaceClip, SurfaceDefinition, SurfaceSoundSet};
+
+        let t = TempDir::new("project_surface");
+        std::fs::create_dir_all(t.0.join("sounds")).unwrap();
+        std::fs::create_dir_all(t.0.join("scenes")).unwrap();
+        std::fs::write(t.0.join("sounds/gravel.wav"), b"wav").unwrap();
+        std::fs::write(t.0.join("sounds/gravel.wav.meta"), "uid: 4242\n").unwrap();
+        std::fs::write(
+            t.0.join("scenes/main.ges"),
+            concat!(
+                "scene:\n  version: 1\n  name: t\nsettings:\n",
+                "  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n",
+                "  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n",
+                "  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\n",
+                "nodes:\n  - id: 1\n    name: steps\n    kind: audio\n    transform: {}\n",
+                "    audio:\n      buffer: { path: \"assets/sounds/gravel.wav\" }\n      gain: 1.0\n",
+                "      pitch: 1.0\n      looping: false\n      reference_distance: 1.0\n",
+                "      max_distance: 30.0\n      send_reverb: 0.0\n      send_echo: 0.0\n      occlusion: 0.0\n",
+            ),
+        )
+        .unwrap();
+
+        let clip = |uid: u64, path: &str| SurfaceClip {
+            source: crate::scene::GesRef {
+                uid,
+                path: path.into(),
+            },
+            weight: 1.0,
+            gain: 1.0,
+            pitch: 1.0,
+            trim_start: 0.0,
+            trim_end: 0.0,
+        };
+        let mut p = ProjectSettings::default();
+        p.surfaces.push(SurfaceDefinition {
+            name: "gravel".into(),
+            walk: SurfaceSoundSet {
+                // uid с устаревшим путём (резолв по реестру) + путь-фолбэк
+                // на тот же файл (дедуп) + мусорный procedural-ключ.
+                clips: vec![
+                    clip(4242, "sounds/stale.wav"),
+                    clip(0, "sounds/gravel.wav"),
+                    clip(0, "procedural:tone"),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        let index = RefsIndex::build_with_project(&t.0, &p);
+        // Сцена-пользователь не потерян, проект добавлен.
+        assert_eq!(
+            index.users_of("sounds/gravel.wav"),
+            &["scenes/main.ges".to_string(), PROJECT_USER.to_string()][..],
+            "users_of: сцена и проект"
+        );
+        assert_eq!(
+            index.uses_of(PROJECT_USER),
+            &["sounds/gravel.wav".to_string()][..],
+            "uses_of проекта: только существующая ссылка"
+        );
+        assert!(
+            index.users_of("sounds/stale.wav").is_empty(),
+            "устаревший путь не должен давать отдельного пользователя"
+        );
+        assert!(
+            index
+                .uses_of(PROJECT_USER)
+                .iter()
+                .all(|r| !r.starts_with("procedural:")),
+            "procedural:* не ассет"
         );
     }
 }

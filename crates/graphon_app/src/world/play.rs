@@ -367,6 +367,22 @@ impl World {
                         });
                     }
                 }
+                if let Some(entity) = self
+                    .instances
+                    .get(animator.instance)
+                    .filter(|o| o.enabled && o.footsteps.is_some())
+                    .map(|o| o.id)
+                {
+                    super::footsteps::collect_footstep_animation(
+                        &self.machines,
+                        &self.meshes,
+                        animator,
+                        &self.sync_groups,
+                        entity,
+                        dt,
+                        &mut self.footsteps,
+                    );
+                }
                 // Кривые параметров (51g) — шина кадра независимо от
                 // событий кадра (кривая есть каждый кадр жизни клипа).
                 frame_anim_curves.extend(animator.controller.take_curves());
@@ -500,6 +516,7 @@ impl World {
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
+        self.process_footsteps();
 
         // FX (этап 46): истёкшие трейсеры/вспышки — вон (после тика
         // скриптов: нода Weapon спавнит трейсер своим временем).
@@ -682,7 +699,7 @@ impl World {
     /// Мировые позы костей инстанса из аниматора (pose-match ragdoll при
     /// активации): та же оценка, что в extract перед сборкой палитры
     /// (контроллер слоёв + NLA-композиция), без рендер-части.
-    fn anim_bone_worlds(&self, idx: usize) -> Option<Vec<Mat4>> {
+    pub(crate) fn anim_bone_worlds(&self, idx: usize) -> Option<Vec<Mat4>> {
         let o = self.instances.get(idx)?;
         let skin = self.meshes.skin_of(o.instance.mesh)?;
         let a = self.animators.iter().find(|a| a.instance == idx)?;
@@ -817,6 +834,8 @@ impl World {
     ) -> u64 {
         let id = new_scene_id();
         let obj = WorldObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id,
@@ -1592,6 +1611,8 @@ impl World {
         self.play_fixed_events.clear();
         self.play_frame_event_base = 0;
         self.bg_grounded.clear();
+        self.bg_ground_entity.clear();
+        self.footsteps.clear();
         self.bg_air_carrier_velocity.clear();
         // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
         self.play_bg.clear();
@@ -1802,6 +1823,8 @@ impl World {
         self.play_frame_event_base = 0;
         self.play_fixed_input_state.release_all();
         self.bg_grounded.clear();
+        self.bg_ground_entity.clear();
+        self.footsteps.clear();
         self.bg_air_carrier_velocity.clear();
         // Очередь удаления и FX — рантайм Play.
         self.play_remove.clear();
@@ -2391,6 +2414,11 @@ impl World {
         if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
             o.enabled = enabled;
         }
+        if !enabled {
+            self.bg_grounded.remove(&id);
+            self.bg_ground_entity.remove(&id);
+            self.footsteps.reset_entity(id);
+        }
     }
 
     /// Телепорт сущности в точку (SetPosition; поворот и масштаб ноды
@@ -2446,6 +2474,9 @@ impl World {
         o.instance.prev_transform = o.instance.transform;
         o.local = m;
         o.instance.transform = m;
+        self.bg_grounded.remove(&id);
+        self.bg_ground_entity.remove(&id);
+        self.footsteps.reset_entity(id);
         self.sync_kinematic_collider(id);
     }
 
@@ -2522,8 +2553,10 @@ impl World {
             None
         };
         let mut total_desired = desired;
+        let mut carrier_delta = Vec3::ZERO;
         if let Some((carry, _linear_delta)) = carrier {
             total_desired += carry;
+            carrier_delta = carry;
             if dt > 1e-6 {
                 // Наследуем скорость ТОЧКИ ОПОРЫ: у вращающейся платформы
                 // центр может стоять, а персонаж вне центра — двигаться.
@@ -2538,17 +2571,28 @@ impl World {
         } else if !was_grounded {
             // После схода/прыжка сохраняем последнюю скорость носителя до
             // посадки. На земле этот путь выключен — двойного carry нет.
-            total_desired += self
+            let inherited = self
                 .bg_air_carrier_velocity
                 .get(&id)
                 .copied()
                 .unwrap_or(Vec3::ZERO)
                 * dt;
+            carrier_delta = inherited;
+            total_desired += inherited;
         }
         let movement = {
             let phys = self.play_physics.as_mut()?;
             phys.move_character_ex(id, pos, total_desired, radius, half_height, dt, settings)
         };
+        let ground_entity = self
+            .play_physics
+            .as_ref()
+            .and_then(|phys| phys.character_ground_entity(&movement));
+        if let Some(ground) = ground_entity {
+            self.bg_ground_entity.insert(id, ground);
+        } else {
+            self.bg_ground_entity.remove(&id);
+        }
         if movement.grounded && carrier.is_none() {
             self.bg_air_carrier_velocity.remove(&id);
         }
@@ -2580,6 +2624,7 @@ impl World {
             }
         }
         self.sync_kinematic_collider(id);
+        self.footstep_movement(id, &movement, dt, carrier_delta);
         Some(movement)
     }
 
@@ -2625,6 +2670,7 @@ impl World {
             gain: gain.max(0.0),
             pitch: pitch.max(0.01),
             trim,
+            options: graphon_audio::OneShotOptions::default(),
         });
     }
 
@@ -2953,6 +2999,8 @@ impl World {
         };
         self.instances.remove(idx);
         self.bg_grounded.remove(&id);
+        self.bg_ground_entity.remove(&id);
+        self.footsteps.reset_entity(id);
         self.bg_air_carrier_velocity.remove(&id);
         // Аниматоры индексные: без компенсации слоты едут на чужие
         // сущности/за границу списка (паника в update следующего кадра).
@@ -3170,6 +3218,8 @@ mod physics_children {
         kind: graphon_physics::BodyKind,
     ) -> crate::world::WorldObject {
         crate::world::WorldObject {
+            sound_surfaces: Default::default(),
+            footsteps: None,
             grass: None,
             scatter: None,
             id,

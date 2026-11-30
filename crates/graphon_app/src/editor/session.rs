@@ -382,6 +382,8 @@ pub struct EditorSession {
     pub project_open: bool,
     /// «Проект» прикреплён правым доком; false — плавающее окно.
     pub project_docked: bool,
+    /// Индекс поверхности каталога, для которой запрошено подтверждение удаления.
+    pub surface_delete_pending: Option<usize>,
     /// Рабочая копия секции окна настроек (`EditorSettings.window`) —
     /// единственная секция, живущая в App, а не в сессии. Сеется копией
     /// из настроек при старте (main.rs), правится окном «Настройки»

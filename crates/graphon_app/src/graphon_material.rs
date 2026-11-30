@@ -39,6 +39,9 @@ pub struct GraphonMaterial {
     pub version: u32,
     #[serde(default)]
     pub name: String,
+    /// Необязательная классификация в project surface-каталоге (звук шагов).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub surface: String,
     /// Шейдер поверхности: .gsg-граф или рукописный .wgsl.
     /// None — дефолтная PBR-поверхность (без шейдер-графа).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +156,7 @@ impl Default for GraphonMaterial {
         GraphonMaterial {
             version: GMAT_VERSION,
             name: String::new(),
+            surface: String::new(),
             shader: None,
             texture: None,
             texture_normal: None,
@@ -309,6 +313,7 @@ mod tests {
     #[test]
     fn gmat_round_trip_is_canonical() {
         let mut mat = GraphonMaterial::new("Ржавый металл");
+        mat.surface = "metal".into();
         mat.shader = Some(GesRef {
             uid: 42,
             path: "shader_graphs/rust.gsg".into(),
@@ -333,6 +338,7 @@ mod tests {
         mat.custom_params.insert("mat_g".into(), 0.4);
 
         let text = mat.to_gmat_string().unwrap();
+        assert!(text.contains("surface: metal"));
         assert!(text.contains("shader:") && text.contains("rust.gsg"));
         assert!(text.contains("textures/rust.png"));
         assert!(text.contains("texture_normal:") && text.contains("rust_normal.png"));
@@ -372,6 +378,10 @@ mod tests {
         // Голый материал — только версия/имя.
         let plain = GraphonMaterial::new("пустой").to_gmat_string().unwrap();
         assert!(!plain.contains("shader:") && !plain.contains("albedo:"));
+        assert!(
+            !plain.contains("surface:"),
+            "пустая классификация не пишется"
+        );
         let plain_back = GraphonMaterial::from_gmat_str(&plain).unwrap();
         assert_eq!(plain_back, GraphonMaterial::new("пустой"));
     }

@@ -78,6 +78,22 @@ pub struct ProjectSettings {
     /// master_gain). Пустой список — дефолт, в файл не пишется.
     #[serde(default, skip_serializing_if = "AudioMixerSettings::is_default")]
     pub audio: AudioMixerSettings,
+    /// Звуковые поверхности: стабильные строковые ID и наборы шагов.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<SurfaceDefinition>,
+    /// Поверхность, если объект/submesh не переопределил её.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_surface: String,
+    /// Соответствие каналов Vertex paint R/G/B/A → surface ID.
+    #[serde(
+        default,
+        skip_serializing_if = "is_default_vertex_surfaces",
+        deserialize_with = "de_vertex_surfaces"
+    )]
+    pub vertex_surfaces: [String; 4],
+    /// Бюджеты запросов и one-shot голосов шагов.
+    #[serde(default, skip_serializing_if = "FootstepAudioSettings::is_default")]
+    pub footsteps: FootstepAudioSettings,
     /// Активная карта ввода Play: rel-путь .geim от корня assets
     /// ("input/default.geim"). Не задана — встроенный дефолт (бывший
     /// хардкод действий/осей), в файл не пишется.
@@ -204,6 +220,176 @@ impl AudioMixerSettings {
     }
 }
 
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn is_one_f32(v: &f32) -> bool {
+    *v == 1.0
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn default_step_ref_distance() -> f32 {
+    2.0
+}
+
+fn is_default_step_ref_distance(v: &f32) -> bool {
+    *v == default_step_ref_distance()
+}
+
+fn default_step_max_distance() -> f32 {
+    30.0
+}
+
+fn is_default_step_max_distance(v: &f32) -> bool {
+    *v == default_step_max_distance()
+}
+
+/// Один WAV/OGG/MP3/FLAC в наборе шагов поверхности.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SurfaceClip {
+    pub source: GesRef,
+    /// Относительная частота выбора в shuffle bag.
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub weight: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub gain: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub pitch: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub trim_start: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub trim_end: f32,
+}
+
+/// Набор вариантов одного действия на поверхности.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SurfaceSoundSet {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<SurfaceClip>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bus: String,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub gain: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub pitch: f32,
+    /// Доли ±1: 0.05 означает диапазон 0.95..1.05 от базового значения.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub gain_variation: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub pitch_variation: f32,
+    #[serde(
+        default = "default_step_ref_distance",
+        skip_serializing_if = "is_default_step_ref_distance"
+    )]
+    pub reference_distance: f32,
+    #[serde(
+        default = "default_step_max_distance",
+        skip_serializing_if = "is_default_step_max_distance"
+    )]
+    pub max_distance: f32,
+}
+
+impl Default for SurfaceSoundSet {
+    fn default() -> Self {
+        Self {
+            clips: Vec::new(),
+            bus: String::new(),
+            gain: 1.0,
+            pitch: 1.0,
+            gain_variation: 0.0,
+            pitch_variation: 0.0,
+            reference_distance: default_step_ref_distance(),
+            max_distance: default_step_max_distance(),
+        }
+    }
+}
+
+impl SurfaceSoundSet {
+    pub fn is_default(v: &Self) -> bool {
+        *v == Self::default()
+    }
+}
+
+/// Звуки walk/run/land одной физической поверхности.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct SurfaceDefinition {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "SurfaceSoundSet::is_default")]
+    pub walk: SurfaceSoundSet,
+    #[serde(default, skip_serializing_if = "SurfaceSoundSet::is_default")]
+    pub run: SurfaceSoundSet,
+    #[serde(default, skip_serializing_if = "SurfaceSoundSet::is_default")]
+    pub land: SurfaceSoundSet,
+}
+
+fn default_footstep_query_distance() -> f32 {
+    40.0
+}
+
+fn is_default_footstep_query_distance(v: &f32) -> bool {
+    *v == default_footstep_query_distance()
+}
+
+fn default_footstep_frame_voices() -> usize {
+    8
+}
+
+fn is_default_footstep_frame_voices(v: &usize) -> bool {
+    *v == default_footstep_frame_voices()
+}
+
+fn default_footstep_voices() -> usize {
+    12
+}
+
+fn is_default_footstep_voices(v: &usize) -> bool {
+    *v == default_footstep_voices()
+}
+
+/// Ограничения стоимости footsteps; нули отключают соответствующий предел.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FootstepAudioSettings {
+    #[serde(
+        default = "default_footstep_query_distance",
+        skip_serializing_if = "is_default_footstep_query_distance"
+    )]
+    pub max_query_distance: f32,
+    #[serde(
+        default = "default_footstep_frame_voices",
+        skip_serializing_if = "is_default_footstep_frame_voices"
+    )]
+    pub max_new_voices_per_frame: usize,
+    #[serde(
+        default = "default_footstep_voices",
+        skip_serializing_if = "is_default_footstep_voices"
+    )]
+    pub max_voices: usize,
+}
+
+impl Default for FootstepAudioSettings {
+    fn default() -> Self {
+        Self {
+            max_query_distance: default_footstep_query_distance(),
+            max_new_voices_per_frame: default_footstep_frame_voices(),
+            max_voices: default_footstep_voices(),
+        }
+    }
+}
+
+impl FootstepAudioSettings {
+    pub fn is_default(v: &Self) -> bool {
+        *v == Self::default()
+    }
+}
+
+fn is_default_vertex_surfaces(v: &[String; 4]) -> bool {
+    v.iter().all(String::is_empty)
+}
+
 pub fn default_layers() -> [String; LAYER_COUNT] {
     let mut l = std::array::from_fn(|_| String::new());
     l[0] = "default".to_string();
@@ -228,6 +414,19 @@ where
     v.truncate(LAYER_COUNT);
     v.resize(LAYER_COUNT, String::new());
     Ok(v.try_into().unwrap_or_else(|_| unreachable!("длина выше")))
+}
+
+/// Fail-safe чтение палитры поверхностей: любая длина → ровно RGBA.
+fn de_vertex_surfaces<'de, D>(d: D) -> Result<[String; 4], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut values = Vec::<String>::deserialize(d)?;
+    values.truncate(4);
+    values.resize(4, String::new());
+    Ok(values
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("длина RGBA")))
 }
 
 /// Fail-safe чтение матрицы: ряды/столбцы короче 16 дополняются дефолтом.
@@ -260,6 +459,10 @@ impl Default for ProjectSettings {
             tags: Vec::new(),
             build: BuildSettings::default(),
             audio: AudioMixerSettings::default(),
+            surfaces: Vec::new(),
+            default_surface: String::new(),
+            vertex_surfaces: std::array::from_fn(|_| String::new()),
+            footsteps: FootstepAudioSettings::default(),
             input_map: None,
             cursor: String::new(),
             cursor_hotspot: [0, 0],
@@ -296,6 +499,33 @@ impl ProjectSettings {
     /// Матрица целиком строками-битмасками (старт Play передаёт её ядру).
     pub fn layer_bitmasks(&self) -> [u16; LAYER_COUNT] {
         std::array::from_fn(|i| self.layer_bitmask(i as u8))
+    }
+
+    /// Первая запись с именем: дубликаты проигрывают детерминированно.
+    pub fn surface_definition(&self, name: &str) -> Option<&SurfaceDefinition> {
+        self.surfaces.iter().find(|s| s.name == name)
+    }
+
+    /// Уникальные ссылки всех наборов поверхностей для preload/build closure.
+    pub fn surface_audio_refs(&self) -> Vec<GesRef> {
+        let mut out = Vec::new();
+        for set in self
+            .surfaces
+            .iter()
+            .flat_map(|s| [&s.walk, &s.run, &s.land])
+        {
+            for clip in &set.clips {
+                if (clip.source.uid == 0 && clip.source.path.is_empty())
+                    || out
+                        .iter()
+                        .any(|r: &GesRef| r.uid == clip.source.uid && r.path == clip.source.path)
+                {
+                    continue;
+                }
+                out.push(clip.source.clone());
+            }
+        }
+        out
     }
 
     /// Каноническая форма: serde_yaml_ng — байт-стабильные диффы.
@@ -456,6 +686,13 @@ pub fn validate_refs(p: &ProjectSettings, assets: &crate::asset_ids::AssetRegist
     }
     for s in &p.scenes {
         check(s, "Сцена билда");
+    }
+    for surface in &p.surfaces {
+        for set in [&surface.walk, &surface.run, &surface.land] {
+            for clip in &set.clips {
+                check(&clip.source, "Звук поверхности");
+            }
+        }
     }
     out
 }
@@ -683,6 +920,117 @@ collision:
         // Дефолтный микшер не пишет секцию.
         let d = ProjectSettings::default().to_gproj_string().unwrap();
         assert!(!d.contains("audio"), "{d}");
+    }
+
+    /// Каталог поверхностей: клипы/палитра/бюджеты round-trip'ят, дефолты не
+    /// загрязняют старый project.gproj, ссылки собираются без дубликатов.
+    #[test]
+    fn project_surfaces_round_trip_and_skip() {
+        let clip = |path: &str| SurfaceClip {
+            source: GesRef {
+                uid: 0,
+                path: path.into(),
+            },
+            weight: 1.0,
+            gain: 1.0,
+            pitch: 1.0,
+            trim_start: 0.0,
+            trim_end: 0.0,
+        };
+        let mut p = ProjectSettings::default();
+        p.default_surface = "concrete".into();
+        p.vertex_surfaces = ["soil".into(), "grass".into(), "rock".into(), "sand".into()];
+        p.surfaces = vec![SurfaceDefinition {
+            name: "concrete".into(),
+            walk: SurfaceSoundSet {
+                clips: vec![clip("sounds/step_a.wav"), clip("sounds/step_b.wav")],
+                bus: "SFX".into(),
+                gain: 0.8,
+                gain_variation: 0.1,
+                pitch_variation: 0.05,
+                ..Default::default()
+            },
+            run: SurfaceSoundSet::default(),
+            land: SurfaceSoundSet {
+                clips: vec![clip("sounds/step_a.wav")],
+                ..Default::default()
+            },
+        }];
+        p.footsteps.max_new_voices_per_frame = 5;
+        let text = p.to_gproj_string().unwrap();
+        assert!(text.contains("default_surface: concrete"), "{text}");
+        assert!(text.contains("vertex_surfaces:"), "{text}");
+        assert!(text.contains("gain_variation: 0.1"), "{text}");
+        assert!(text.contains("max_new_voices_per_frame: 5"), "{text}");
+        assert!(!text.contains("run:"), "пустой набор не пишется: {text}");
+        let parsed = ProjectSettings::from_gproj_str(&text).unwrap();
+        assert_eq!(parsed, p);
+        assert_eq!(parsed.to_gproj_string().unwrap(), text);
+        assert_eq!(
+            parsed.surface_audio_refs().len(),
+            2,
+            "дубликат WAV исключён"
+        );
+        assert_eq!(parsed.surface_definition("concrete"), p.surfaces.first());
+
+        let defaults = ProjectSettings::default().to_gproj_string().unwrap();
+        assert!(!defaults.contains("surfaces:"), "{defaults}");
+        assert!(!defaults.contains("default_surface:"), "{defaults}");
+        assert!(!defaults.contains("vertex_surfaces:"), "{defaults}");
+        assert!(!defaults.contains("footsteps:"), "{defaults}");
+    }
+
+    #[test]
+    fn vertex_surfaces_short_array_is_fail_safe() {
+        let p = ProjectSettings::from_gproj_str("name: Сохранён\nvertex_surfaces: [soil, grass]\n")
+            .unwrap();
+        assert_eq!(p.name, "Сохранён");
+        assert_eq!(
+            p.vertex_surfaces,
+            [
+                String::from("soil"),
+                String::from("grass"),
+                String::new(),
+                String::new()
+            ]
+        );
+        let long =
+            ProjectSettings::from_gproj_str("vertex_surfaces: [a, b, c, d, ignored]\n").unwrap();
+        assert_eq!(
+            long.vertex_surfaces,
+            [
+                String::from("a"),
+                String::from("b"),
+                String::from("c"),
+                String::from("d")
+            ]
+        );
+    }
+
+    #[test]
+    fn surface_audio_refs_accepts_uid_only() {
+        let mut p = ProjectSettings::default();
+        p.surfaces.push(SurfaceDefinition {
+            name: "test".into(),
+            walk: SurfaceSoundSet {
+                clips: vec![SurfaceClip {
+                    source: GesRef {
+                        uid: 77,
+                        path: String::new(),
+                    },
+                    weight: 1.0,
+                    gain: 1.0,
+                    pitch: 1.0,
+                    trim_start: 0.0,
+                    trim_end: 0.0,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let refs = p.surface_audio_refs();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].uid, 77);
     }
 
     /// gain_of: mute глушит, отрицательный gain зажат в 0, неизвестное

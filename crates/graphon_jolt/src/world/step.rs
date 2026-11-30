@@ -1,6 +1,8 @@
 //! impl PhysicsSystem: шаг физики (step_impl), параллельный солвер островов, CCD, события контактов, сон (этап R11: механический вынос из world.rs без изменения логики).
 use super::*;
 
+type WarmStartPoint = (u32, u32, Vec3, Vec3, Vec3, Vec3, f32, f32, f32);
+
 impl PhysicsSystem {
     pub fn new(gravity: Vec3) -> Self {
         Self {
@@ -359,6 +361,7 @@ impl PhysicsSystem {
     /// Джойнт между телами. Якоря — в локалях тел, ось — локаль A.
     /// `swing_limit` (рад) — только SwingTwist: конус отклонения от
     /// покоя; twist-диапазон передаётся в `limits`.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_joint(
         &mut self,
         a: BodyId,
@@ -632,30 +635,26 @@ impl PhysicsSystem {
         // тот же, бит-в-бит.
         self.manifolds.clear();
         const PAR_PAIRS_MIN: usize = 32;
-        if self.pool.is_some() && pairs.len() >= PAR_PAIRS_MIN {
+        if let Some(pool) = self.pool.as_ref().filter(|_| pairs.len() >= PAR_PAIRS_MIN) {
             let chunks = (self.threads * 2).min(pairs.len());
             let per = pairs.len().div_ceil(chunks);
             let slots: Vec<std::sync::Mutex<Vec<(usize, ContactManifold)>>> = (0..chunks)
                 .map(|_| std::sync::Mutex::new(Vec::new()))
                 .collect();
             let bodies = &self.bodies;
-            self.pool
-                .as_ref()
-                .expect("проверено выше")
-                .run(chunks, &|c| {
-                    let lo = c * per;
-                    let hi = ((c + 1) * per).min(pairs.len());
-                    let mut out = Vec::new();
-                    for i in lo..hi {
-                        let (ia, ib) = pairs[i];
-                        if let Some(m) =
-                            collide_pair_step(&bodies[ia as usize], &bodies[ib as usize], dt)
-                        {
-                            out.push((i, m));
-                        }
+            pool.run(chunks, &|c| {
+                let lo = c * per;
+                let hi = ((c + 1) * per).min(pairs.len());
+                let mut out = Vec::new();
+                for (i, &(ia, ib)) in pairs.iter().enumerate().take(hi).skip(lo) {
+                    if let Some(m) =
+                        collide_pair_step(&bodies[ia as usize], &bodies[ib as usize], dt)
+                    {
+                        out.push((i, m));
                     }
-                    slots[c].lock().expect("слот narrow").extend(out);
-                });
+                }
+                slots[c].lock().expect("слот narrow").extend(out);
+            });
             let mut flat: Vec<(usize, ContactManifold)> = Vec::new();
             for slot in &slots {
                 flat.extend(std::mem::take(&mut *slot.lock().expect("слот narrow")));
@@ -1032,10 +1031,9 @@ impl PhysicsSystem {
                     .filter(|j| in_island[j.body_a as usize] || in_island[j.body_b as usize])
                     .collect();
                 for _ in 0..POSITION_ITERATIONS {
-                    for ci in 0..contacts.len() {
-                        let c = &contacts[ci];
+                    for c in contacts.iter_mut() {
                         if in_island[c.body_a as usize] || in_island[c.body_b as usize] {
-                            solve_position_contacts(&mut self.bodies, &mut contacts[ci]);
+                            solve_position_contacts(&mut self.bodies, c);
                         }
                     }
                     solve_position_joints(&mut self.bodies, &island_joints);
@@ -1182,7 +1180,7 @@ impl PhysicsSystem {
     ) {
         // Warm start: применяем накопленные импульсы к скоростям.
         for &ci in contact_idx {
-            let points: Vec<(u32, u32, Vec3, Vec3, Vec3, Vec3, f32, f32, f32)> = contacts[ci]
+            let points: Vec<WarmStartPoint> = contacts[ci]
                 .points
                 .iter()
                 .map(|p| {
@@ -1235,7 +1233,7 @@ impl PhysicsSystem {
     ) {
         // Warm start: применяем накопленные импульсы к скоростям.
         for c in contacts.iter() {
-            let points: Vec<(u32, u32, Vec3, Vec3, Vec3, Vec3, f32, f32, f32)> = c
+            let points: Vec<WarmStartPoint> = c
                 .points
                 .iter()
                 .map(|p| {
@@ -1487,11 +1485,10 @@ impl PhysicsSystem {
                     let (lo, hi) = chunk.works[wi].range;
                     let work = &mut chunk.works[wi];
                     Self::solve_island_local(bodies, &mut work.contacts, &mut work.joints, dt);
-                    for li in lo..hi {
+                    for (li, b) in bodies.iter_mut().enumerate().take(hi).skip(lo) {
                         if chunk.skip_integrate.contains(&(li as u32)) {
                             continue;
                         }
-                        let b = &mut bodies[li];
                         if b.motion_type == MotionType::Dynamic && !b.sleeping {
                             b.position += b.linear_velocity * dt;
                             b.rotation = integrate_rotation(b.rotation, b.angular_velocity, dt);

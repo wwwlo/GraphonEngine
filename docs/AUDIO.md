@@ -107,8 +107,11 @@ AL-буферы: кэш по ключу (для трима — с суффикс
 **Голоса.** Эмиттеры — один AL-источник на имя в `HashMap<String, SourceState>`
 (`:181-182`); лимита числа эмиттеров нет: источник живёт, пока приходит
 эмиттер, и удаляется с фильтрами тем же кадром, когда эмиттер исчез (`:551-604`).
-One-shot — отдельный `Vec` с потолком `MAX_ONESHOTS = 24` (старейший
-вытесняется), отработавшие удаляются по `AL_STOPPED` (`:199-201`, `:385-426`).
+One-shot — отдельный `Vec` с общим потолком `MAX_ONESHOTS = 24`;
+`OneShotGroup::Footstep` имеет собственный лимит и вытесняет только шаги,
+`Behavior` — старейший one-shot (подробно — «Шаги (footsteps)» ниже),
+отработавшие удаляются по `AL_STOPPED` (`crates/graphon_audio/src/system.rs:204`,
+`:269-318`, `:586-604`).
 Превью — ровно один слот, новый запрос гасит прежний (`:312-366`).
 Синхронизация каждый кадр: удаление мёртвых, создание новых (только при резолве
 буфера), перепривязка при смене ключа/поколения/трима (стоп → `AL_BUFFER` →
@@ -128,15 +131,177 @@ play), затем `AL_GAIN`, `AL_PITCH`, `AL_POSITION`, `AL_LOOPING`, диста
 `crates/graphon_audio/src/system.rs:638-643`). `AL_VELOCITY` не пишется нигде,
 поэтому доплер фактически не срабатывает (`crates/graphon_audio/src/ffi.rs:39`
 объявлен, вызовов нет; `crates/graphon_audio/src/system.rs:37-39`).
-**One-shot и превью.** `play_oneshot(key, pos, gain, pitch, trim)` создаёт
-transient-источник в точке, ставит gain/pitch/позицию и играет; сенды,
-окклюзия, дистанции и looping не задаются — дефолты OpenAL
-(`crates/graphon_audio/src/system.rs:372-408`). `toggle_preview` /
+**One-shot и превью.** `play_oneshot(key, pos, gain, pitch, trim)` — прежний
+behavior-путь с `OneShotOptions::default()`; `play_oneshot_ex(..., options)`
+дополнительно задаёт группу, групповой лимит, `AL_REFERENCE_DISTANCE` /
+`AL_MAX_DISTANCE` и `audibility` для вытеснения
+(`crates/graphon_audio/src/system.rs:218-241`, `:497-567`). Оба создают
+transient-источник в точке, ставят gain/pitch/позицию и играют; сенды,
+окклюзия и looping не задаются — дефолты OpenAL. `toggle_preview` /
 `toggle_preview_region(key, start, end)`: повтор того же ключа/региона — стоп,
 другой — перезапуск; метка `"{key}#{start:.3}~{end:.3}"` (`:312-349`). Позиция,
 gain и сенды превью не выставляются; `AL_SOURCE_RELATIVE` в крейте объявлен,
 но не используется (`crates/graphon_audio/src/ffi.rs:36`) — превью-источник
 дистанционное затухание не отключает.
+
+## Шаги (footsteps)
+
+Шаги — event-driven one-shot'ы: мир владеет рантаймом, а `graphon_audio`
+только исполняет запросы. Состояние — `World::footsteps` (`FootstepRuntime`,
+`crates/graphon_app/src/world/footsteps.rs:172`): карта состояний по id
+сущности (`rng`, скорость, grounded/air_time, `run_latched`, stride, курсор
+анимации, последняя поверхность, таймеры emit, shuffle bag'и по
+`(surface, mode)`), очередь принятых cues и рабочий буфер `pending` (ёмкость
+переиспользуется).
+`clear()` вызывается на старт/стоп Play, `reset_entity(id)` — при
+удалении/телепорте сущности (`crates/graphon_app/src/world/play.rs:1614`,
+`:1826`, `:2473`, `:2993`).
+### Источники cues
+
+1. **Анимация** — `collect_footstep_animation` из прохода аниматоров
+   (`crates/graphon_app/src/world/play.rs:376`). `animation_sample` ищет
+   доминирующий источник: маркеры direct entry активной записи `.geam`
+   (лист вложенной машины) главнее клип-событий; иначе — самый весомый
+   активный клип слоя (вес `layer × clip`) или доминирующий sample
+   blend-space (вес `layer × space × sample`). Учитываются только клипы с
+   footstep-событиями; crossfade двух клипов не дублирует шаги
+   (`crates/graphon_app/src/world/footsteps.rs:248-354`).
+   Имена: `footstep.L`, `footstep_l`, `step_l`, `step.l` (и `.R`); generic
+   `footstep`/`step` — сторона из `custom` (`l|left|r|right`), иначе стороны
+   чередуются (`:210-228`).
+2. **Fixed stride** — `footstep_movement` из шага персонажа
+   (`crates/graphon_app/src/world/play.rs:2617`): скорость — фактический
+   горизонтальный `movement.delta / dt`. Если анимационного cue нет,
+   персонаж на земле и `speed >= rig.min_step_speed`, накапливается
+   пройденная дистанция и каждые `rig.stride_length` рождается cue
+   (не больше 4 за шаг); при animation-driven пути stride сбрасывается
+   (`crates/graphon_app/src/world/footsteps.rs:489-557`).
+3. **Land** — там же: переход `!grounded → grounded` после
+   `air_time >= rig.min_land_air_time` (`:528-535`).
+4. **Пересечение маркеров** (`emit_animation_crossings`): окно клипа
+   `[start, end]`, ожидаемое время `previous + speed × dt`; для лупа
+   допускается несколько кругов (расхождение > 2% — reseed), для не-лупа
+   проверяется конец окна. Смена источника, скачок времени (scrub/seek) или
+   смена клипа только пересеивают курсор; телепорт/удаление сбрасывают
+   состояние — накопленный хвост маркеров не проигрывается (`:382-470`).
+
+Движение/land рождаются только у персонажей, которых ведёт
+`bg_move_character_ex`; для произвольных кинематических объектов отдельного
+источника шагов нет.
+
+### Обработка и бюджеты
+
+`process_footsteps` вызывается после физики и `recompute_hierarchy`
+(`crates/graphon_app/src/world/play.rs:517`), вне Play очередь просто
+очищается. Кадровая статистика (`FootstepStats`) сбрасывается каждый вызов.
+Порядок: дистанция сущность → слушатель (камера кадра) против
+`project.footsteps.max_query_distance` → сортировка ближних первыми →
+кадровый бюджет `max_new_voices_per_frame` (считаются попытки обработки cue,
+поэтому даже события без клипов не могут вызвать неограниченную работу)
+(`crates/graphon_app/src/world/footsteps.rs:615-654`). Затем на каждый cue:
+`grounded`, режим (`Land`; иначе walk/run с гистерезисом: Run включается на
+`speed >= rig.run_min_speed` и держится до падения до `rig.walk_max_speed`,
+иначе Walk), минимальная скорость для Step, интервал `MIN_CUE_INTERVAL =
+0.035` с на каждый режим, запрос поверхности и emit (`:600-666`).
+
+| Бюджет `project.footsteps` | Дефолт | `0` означает |
+|---|---|---|
+| `max_query_distance` | 40 м | без дистанционного отсева cue |
+| `max_new_voices_per_frame` | 8 | без кадрового бюджета |
+| `max_voices` (группа Footstep) | 12 | без группового лимита |
+
+Дополнительно каждый `SurfaceSoundSet.max_distance` (дефолт 30 м) режет звук
+по дистанции от точки шага до слушателя; `0` — без отсева.
+
+### Поверхность и звук
+
+Поверхность ищется целевым лучом вниз от кости стопы (LOD0 BVH + bary) по
+объекту опоры, авторский id которого дала физика; без опоры — слоистый луч
+выбирает объект, затем тот же целевой запрос; без попадания — fallback по
+объекту/`project.default_surface` (`crates/graphon_app/src/world/surface.rs:60-187`;
+полный приоритет и vertex paint — [docs/ASSETS.md](ASSETS.md)). Если кость
+стопы/риг/скин не найдены, точка шага — позиция сущности
+(`crates/graphon_app/src/world/footsteps.rs:700-743`).
+
+`emit_surface_sound`: набор режима ищется в `SurfaceDefinition`; нет
+определения или пустой набор — фолбэк на `default_surface`; нет и его —
+тишина. Клип выбирает shuffle bag (вес клипа → 1..8 копий, Fisher–Yates на
+существующем LCG, без немедленного повтора; bag свой на `(surface, mode)`).
+Итог: `gain = set.gain × clip.gain × (1 ± set.gain_variation)`,
+`pitch = set.pitch × clip.pitch × (1 ± set.pitch_variation)` (пол 0.01),
+трим `clip.trim_start/trim_end`, шина `set.bus`
+(`crates/graphon_app/src/world/footsteps.rs:745-810`, `:90-122`).
+
+Запрос уходит в `World::play_sound_requests` с `OneShotGroup::Footstep`,
+`max_in_group = project.footsteps.max_voices`, дистанциями набора и
+`audibility = 0`. Главный цикл до `update` умножает gain на шину и считает
+слышимость `gain × reference / max(distance, reference)`, затем дренит
+очередь в `play_oneshot_ex` (`crates/graphon_app/src/app.rs:1036-1048`).
+
+### Голоса и совместимость с behavior
+
+- Групповой лимит: при заполненной группе вытесняется самый тихий footstep;
+  новый не громче тихого — отбрасывается.
+- Общий `MAX_ONESHOTS = 24`: footstep вытесняет только худший footstep, а
+  если шагов нет — отбрасывается; **behavior-звуки шаги не вытесняют**.
+  Behavior-путь сохранил прежнее правило «самый старый one-shot» и при
+  общем переполнении может вытеснить и footstep
+  (`crates/graphon_audio/src/system.rs:264-318`).
+- `active_oneshots(Footstep)` после `update` пишется в
+  `world.footsteps.stats.active_voices` (`crates/graphon_app/src/app.rs:1050-1053`).
+
+### Предзагрузка
+
+`World::reload_surface_audio` берёт уникальные `project.surface_audio_refs()`
+(дедуп по `uid+path`), пропускает `procedural:*`, резолвит uid → путь,
+декодирует в ключ `assets/<rel>` (уже загруженные пропускает, ошибки —
+`warn`). Вызывается после назначения проекта на старте
+(`crates/graphon_app/src/world.rs:2917`), при новой/заменённой сцене
+(`replace_with_scene`, `crates/graphon_app/src/world/load.rs:51`) и после
+правки каталога (`crates/graphon_app/src/editor/project_window.rs:907`).
+Во время шага IO нет.
+
+### Тесты
+
+```bash
+cargo test -p graphon_app --lib footstep
+cargo test -p graphon_app --lib surface
+cargo test -p graphon_app --lib project_surfaces
+cargo test -p graphon_app --lib ges_surface_sound
+cargo test -p graphon_app --lib prefab_surface
+cargo test -p graphon_app --lib build_collect_includes_project_surface_sounds
+cargo test -p graphon_app --lib refs_index_project_surface_users
+cargo test -p graphon_audio --lib footstep_group
+```
+
+Покрыто: пересечение маркеров (мульти-цикл, seek без burst), `.geam`-маркеры
+через `update`, stride+land из одной очереди, shuffle bag без повтора, имена
+маркеров, bus/trim/gain/pitch без разброса, submesh → vertex paint, загрузка
+звуков проекта после назначения и после `replace_with_scene`, групповой и
+общий caps в `graphon_audio`.
+
+### Ограничения шагов
+
+- **Физика не даёт surface на форму:** COLS/`Compound` — одна коллизионная
+  форма тела; доступен только авторский id опоры. Поэтому выбор поверхности —
+  целевой луч по LOD0-рендер-мешу, а не по физической геометрии.
+- **Только LOD0 и только BVH:** запрос идёт по базовой геометрии
+  `MeshAsset.cpu` и её BVH; LOD не переключается, без BVH — сразу fallback
+  (submesh/vertex paint недоступны, остаётся объект/материал/имя/проект).
+- **NLA не даёт animation cue:** поза костей учитывает NLA, но источник cues
+  читает только слои `controller`; клип, сыгранный NLA без активного слоя,
+  озвучивается fixed stride, а не событиями клипа.
+- **Нет окклюзии шагов:** дистанции и групповой cap есть, line-of-sight/raycast
+  проверки нет.
+- Групповой cap считает все footstep-голоса мира, не на сущность.
+- Статистика кадровая (сбрасывается в `process_footsteps`), телеметрии и
+  сохранения рантайма нет.
+- Редактор: каталог живёт в «Проект» → «Поверхности», привязки и риг — в
+  инспекторе объекта, классификация `.gmat` — в материале, RGBA-пресеты — в
+  кисти. ID поверхности read-only (новые ID уникальны), удаление требует
+  подтверждения; picker сохраняет `uid`, чтобы перенос WAV не рвал ссылку.
+  Пресеты включают режим Paint и, как обычный vertex paint, влияют также на
+  RGB/альфу визуального материала.
 
 ## Эффекты (EFX)
 
@@ -244,7 +409,7 @@ gain и сенды превью не выставляются; `AL_SOURCE_RELATI
 |---|---|---|
 | Форматы файлов | WAV (PCM 16/24/32, float32), OGG/Vorbis, MP3, FLAC; PCM f32 `[-1; 1]`, вся длительность в RAM | `crates/graphon_audio/src/buffer.rs:11-19`, `:144-289` |
 | Каналы и AL-формат | 1 — 3D; 2 — без 3D; >2 — отказ; float32 при `AL_EXT_float32`, иначе i16 с клампом | `crates/graphon_audio/src/system.rs:742-751`, `:894-926` |
-| One-shot / превью одновременно | 24 / 1 | `crates/graphon_audio/src/system.rs:199-201`, `:192-193` |
+| One-shot всего / шагов в группе / превью одновременно | 24 / 12 (`project.footsteps.max_voices`, 0 — без лимита) / 1 | `crates/graphon_audio/src/system.rs:204`, `:269-318`, `:192-193`; `crates/graphon_app/src/project.rs:341-347` |
 | EFX-слотов / сендов | 2 / по `ALC_MAX_AUXILIARY_SENDS`, используются 2 | `crates/graphon_audio/src/system.rs:150-156`, `crates/graphon_audio/src/device.rs:32-33` |
 
 ## Тесты

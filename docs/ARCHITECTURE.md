@@ -17,7 +17,7 @@ Play/Stop и ввод. Редакторские панели и игровые �
 | `app.rs`, `app/hotkeys.rs` | `App`, `EventLoop`, фазы кадра, Play-клавиши, диспетч хоткеев |
 | `main.rs`, `lib.rs` | вход редактора; публичный API библиотеки для бинов |
 | `render_thread.rs` | рендер-поток, `Job`, coalesce, пейсер вывода |
-| `world.rs`, `world/*` | `World`: сущности, иерархия, Play, extract (`world/extract.rs`), сейвы (`world/save_data.rs`) |
+| `world.rs`, `world/*` | `World`: сущности, иерархия, Play, extract (`world/extract.rs`), сейвы (`world/save_data.rs`), шаги и звуковые поверхности (`world/footsteps.rs`, `world/surface.rs`) |
 | `scene.rs`, `scene/*` | модель `.ges` (`SceneData`), конвертация «сцена ↔ мир» |
 | `project.rs` | `project.gproj`: стартовая сцена, слои, коллизии, теги, сборка |
 | `asset_ids.rs`, `asset_db.rs`, `watcher.rs`, `refs_index.rs` | реестр uid, отпечатки ассетов, вотчер `assets/`, индекс ссылок |
@@ -129,12 +129,16 @@ extract идёт по свежему состоянию мира.
    для TAA; `step_frames` (F10) пропускает фиксированный шаг;
 2. часы мира и UI-анимаций (`:41-50`), sync-группы анимаций (`:59`);
 3. аниматоры: слои/NLA/машины, события и кривые кадра (`:102`, `:447`);
+   там же по клипам/маркерам собираются footstep-cues
+   (`crates/graphon_app/src/world/footsteps.rs:359`, `crates/graphon_app/src/world/play.rs:376`);
 4. частицы: матрицы эмиттеров и шаг симулятора (`:456`);
 5. поведения кадра `play_bg_before_physics` (`:473`);
 6. физика: аккумулятор 1/60, `play_physics_step` + fixed-графы
    (`crates/graphon_app/src/world/play.rs:531`, константа
-   `crates/graphon_app/src/world.rs:26`);
-7. `recompute_hierarchy` (`:502`) и `sync_play_camera_to_node` (`:524`).
+   `crates/graphon_app/src/world.rs:26`); движение персонажа фиксирует
+   скорость/stride/land (`crates/graphon_app/src/world/play.rs:2617`);
+7. `recompute_hierarchy` (`:502`), `process_footsteps` (`:518`) и
+   `sync_play_camera_to_node` (`:524`).
 
 ## World и компоненты
 
@@ -167,6 +171,7 @@ particles, group, camera, post-volume, fog-volume, reflection-probe.
 | Behavior | `behavior_graph: Vec<u64>` (`world.rs:536`), `behavior_graphs` (`:1394`), `play_bg` (`:1384`) | визуальные скрипты `.geb` и их рантайм |
 | Игровой UI | `ui_doc`, `ui_src`, `ui` (`world.rs:1822`, `:1826`, `:1830`) | документы `.gui` и рантайм `UiRuntime` |
 | Звук | `AudioEmitter` (`world.rs:927`), `bg_sounds` (`:1294`) | эмиттеры сцены и лупы поведений |
+| Шаги | `sound_surfaces`/`footsteps` (`world.rs:564-569`), `World.footsteps` (`world.rs:1402`) | привязки/риг объекта и рантайм cues, поверхности, бюджеты; звук исполняет `graphon_audio` |
 | Декаль/пост-объём/туман/проба | `DecalNode` (`:1005`), `post_volumes` (`:1848`), `fog_volume_nodes` (`:1850`), `reflection_probe_nodes` (`:1854`) | эффекты кадра, локальные объёмы и отражения |
 | Пустышка | `GroupNode` (`world.rs:568`) | transform-only нода иерархии и хост attach |
 | Префаб-связи | `PrefabInstance` (`world.rs:815`) | развёрнутые шаблоны и патчи |
@@ -236,11 +241,12 @@ uid — материалы, шейдер-графы, `.geb`, кривые, NLA, 
 - `start_play` собирает `ReplayWorld`, тела по `physics:`, ragdoll-план и
   рантаймы поведений (`crates/graphon_app/src/world/play.rs:1433`); рендер
   идёт из активной камеры, редакторский ввод отключён (`World::playing`,
-  `crates/graphon_app/src/world.rs:1346`). Ядро физики и реплей —
+  `crates/graphon_app/src/world.rs:1346`); footstep-рантайм очищается
+  (`crates/graphon_app/src/world/play.rs:1614`). Ядро физики и реплей —
   [docs/PHYSICS.md](PHYSICS.md).
 - Stop — `stop_play`: дамп реплея в `artifacts/replay/last.grpl`, снос
-  физики/поведений/партикл-рантайма и `rebuild_ui`
-  (`crates/graphon_app/src/world/play.rs:1765`); редактор затем
+  физики/поведений/партикл-рантайма, очистка `footsteps` и `rebuild_ui`
+  (`crates/graphon_app/src/world/play.rs:1765`, `:1826`); редактор затем
   восстанавливает мир из снимка (`crates/graphon_app/src/editor/scene_io.rs:175`).
 - Снимок содержит только мутируемый контент (пулы, время, UI-документы), но не
   библиотеки ассетов и рендер-режимы (`crates/graphon_app/src/world.rs:2727`,
@@ -316,6 +322,7 @@ egui-оверлея редактора; фотокадр остаётся без
 | Стартовая сцена (плеер) | `project.start_scene` (uid → путь) | `app.rs:2421`, `project.rs:348` |
 | Настройки редактора | `%APPDATA%\graphon\editor_settings.yaml` | `editor_settings.rs:779` |
 | Конфиг плеера | `data/player.cfg` | `app.rs:127` |
+| Звуки шагов каталога | `project.gproj.surfaces` → `reload_surface_audio` после старта/смены сцены | `world.rs:2917`, `world/load.rs:62` |
 
 Ошибки проекта/сцены не роняют запуск: мир живёт на дефолтах, а текст ошибки
 показывается окном загрузки (`crates/graphon_app/src/app.rs:1659`).
@@ -387,6 +394,9 @@ egui-оверлея редактора; фотокадр остаётся без
 - Клавиши — по `PhysicalKey`, игровой ввод — снимком `InputState` за кадр.
 - Один вход в Play и один снимок мира: Stop всегда откатывает к состоянию до
   F5 (`crates/graphon_app/src/editor/scene_io.rs:162`); сейвы вне undo.
+- Шаги — часть Play: вне Play очередь cues очищается, рантайм не сериализуется,
+  авторские привязки/риг живут в `.ges` (`crates/graphon_app/src/world/footsteps.rs:172`,
+  `crates/graphon_app/src/world/play.rs:1614`).
 - Экранный `origin` игрового UI совпадает с видимой областью вьюпорта, а не
   окна (`crates/graphon_app/src/app.rs:896`).
 - Игровой UI блендится premultiplied до egui-оверлея; фото — без UI

@@ -49,11 +49,14 @@ pub struct TriNode {
     pub max: [f32; 3],
 }
 
-/// Хит рейкаста: дистанция вдоль луча и номер треугольника.
+/// Хит рейкаста: дистанция вдоль луча, номер треугольника и барицентрика.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TriHit {
     pub t: f32,
     pub tri: u32,
+    /// Веса вершин треугольника `[a, b, c]`: `bary = [1-u-v, u, v]`, сумма
+    /// единица. Точка хита = `a·bary[0] + b·bary[1] + c·bary[2]`.
+    pub bary: [f32; 3],
 }
 
 impl TriBvh {
@@ -111,6 +114,7 @@ impl TriBvh {
         let dir = dir.to_array();
         let mut best_t = f32::INFINITY;
         let mut best_tri: Option<u32> = None;
+        let mut best_bary = [0.0f32; 3];
         // Глубина медианного BVH ≤ 2·log2(tri_count)+1: стека 64 хватает
         // с запасом на миллиарды треугольников; защита от переполнения —
         // пропуск (достижимо только на битых данных).
@@ -127,10 +131,11 @@ impl TriBvh {
             if node.axis == NODE_AXIS_LEAF {
                 for k in 0..node.b {
                     let tri = self.tri_order[node.a as usize + k as usize];
-                    if let Some(t) = ray_tri(cpu, &origin, &dir, tri) {
+                    if let Some((t, u, v)) = ray_tri(cpu, &origin, &dir, tri) {
                         if t < best_t {
                             best_t = t;
                             best_tri = Some(tri);
+                            best_bary = [1.0 - u - v, u, v];
                         }
                     }
                 }
@@ -141,7 +146,11 @@ impl TriBvh {
                 sp += 1;
             }
         }
-        best_tri.map(|tri| TriHit { t: best_t, tri })
+        best_tri.map(|tri| TriHit {
+            t: best_t,
+            tri,
+            bary: best_bary,
+        })
     }
 
     /// Байты блока TRIS (см. формат в шапке модуля).
@@ -395,7 +404,8 @@ fn slab_hit(min: [f32; 3], max: [f32; 3], origin: &[f32; 3], dir: &[f32; 3], tma
 }
 
 /// Möller–Trumbore: пересечение луча с треугольником (t > 1e-6).
-fn ray_tri(cpu: &CpuMesh, origin: &[f32; 3], dir: &[f32; 3], tri: u32) -> Option<f32> {
+/// Возвращает `(t, u, v)`; барицентрика — `[1-u-v, u, v]`.
+fn ray_tri(cpu: &CpuMesh, origin: &[f32; 3], dir: &[f32; 3], tri: u32) -> Option<(f32, f32, f32)> {
     let i = tri as usize * 3;
     if i + 2 >= cpu.indices.len() {
         return None;
@@ -427,7 +437,7 @@ fn ray_tri(cpu: &CpuMesh, origin: &[f32; 3], dir: &[f32; 3], tri: u32) -> Option
         return None;
     }
     let t = e2.dot(q) * inv;
-    (t > 1e-6).then_some(t)
+    (t > 1e-6).then_some((t, u, v))
 }
 
 #[cfg(test)]
@@ -459,6 +469,45 @@ mod tests {
             .is_none());
     }
 
+    /// Барицентрика хита восстанавливает точку пересечения: сумма весов 1,
+    /// веса в [0, 1], `a·b0 + b·b1 + c·b2 = origin + t·dir`.
+    #[test]
+    fn raycast_bary_recovers_hit_point() {
+        let cpu = cube_mesh();
+        let bvh = TriBvh::build(&cpu);
+        let pos = |i: u32| {
+            let v = cpu.vertices[i as usize];
+            Vec3::new(v[0], v[1], v[2])
+        };
+        let rays = [
+            (Vec3::new(5.0, 0.0, 0.0), Vec3::NEG_X),
+            (Vec3::new(0.3, 5.0, 0.2), Vec3::NEG_Y),
+            (Vec3::new(0.0, 0.0, 5.0), Vec3::NEG_Z),
+            (Vec3::new(-5.0, 0.1, 0.2), Vec3::new(2.0, 0.0, 0.0)),
+        ];
+        for (origin, dir) in rays {
+            let hit = bvh.raycast(&cpu, origin, dir).expect("хит");
+            let sum: f32 = hit.bary.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-5, "луч {origin:?}: сумма bary {sum}");
+            for &w in &hit.bary {
+                assert!(
+                    (0.0..=1.0).contains(&w),
+                    "луч {origin:?}: вес {w} вне [0, 1]"
+                );
+            }
+            let i = hit.tri as usize * 3;
+            let a = pos(cpu.indices[i]);
+            let b = pos(cpu.indices[i + 1]);
+            let c = pos(cpu.indices[i + 2]);
+            let by_bary = a * hit.bary[0] + b * hit.bary[1] + c * hit.bary[2];
+            let expected = origin + dir * hit.t;
+            assert!(
+                (by_bary - expected).length() < 1e-4,
+                "луч {origin:?}: точка по bary {by_bary:?} vs {expected:?}"
+            );
+        }
+    }
+
     /// Ближайший хит BVH = ближайший хит полного перебора (набор лучей
     /// по кубу и «полю» треугольников).
     #[test]
@@ -473,7 +522,7 @@ mod tests {
         let brute = |origin: Vec3, dir: Vec3| -> Option<(f32, u32)> {
             let mut best: Option<(f32, u32)> = None;
             for tri in 0..(cpu.indices.len() / 3) as u32 {
-                if let Some(t) = ray_tri(&cpu, &origin.to_array(), &dir.to_array(), tri) {
+                if let Some((t, _, _)) = ray_tri(&cpu, &origin.to_array(), &dir.to_array(), tri) {
                     if best.map(|(bt, _)| t < bt).unwrap_or(true) {
                         best = Some((t, tri));
                     }
@@ -508,7 +557,9 @@ mod tests {
                     );
                     let tri_t = ray_tri(&cpu, &origin.to_array(), &dir.to_array(), h.tri);
                     assert!(
-                        tri_t.map(|t| (t - bt).abs() < 1e-4).unwrap_or(false),
+                        tri_t
+                            .map(|(t, _, _)| (t - bt).abs() < 1e-4)
+                            .unwrap_or(false),
                         "луч {origin:?}: треугольник BVH {} даёт иную t, чем перебор ({btri})",
                         h.tri
                     );
@@ -559,12 +610,12 @@ mod tests {
         let bvh = TriBvh::build(&cpu);
         assert!(bvh.nodes.len() > 10, "дерево реально ветвится");
 
-        let brute = |origin: Vec3, dir: Vec3| -> Option<(f32, u32)> {
-            let mut best: Option<(f32, u32)> = None;
+        let brute = |origin: Vec3, dir: Vec3| -> Option<(f32, u32, [f32; 3])> {
+            let mut best: Option<(f32, u32, [f32; 3])> = None;
             for tri in 0..(cpu.indices.len() / 3) as u32 {
-                if let Some(t) = ray_tri(&cpu, &origin.to_array(), &dir.to_array(), tri) {
-                    if best.map(|(bt, _)| t < bt).unwrap_or(true) {
-                        best = Some((t, tri));
+                if let Some((t, u, v)) = ray_tri(&cpu, &origin.to_array(), &dir.to_array(), tri) {
+                    if best.map(|(bt, ..)| t < bt).unwrap_or(true) {
+                        best = Some((t, tri, [1.0 - u - v, u, v]));
                     }
                 }
             }
@@ -577,8 +628,24 @@ mod tests {
             (Vec3::new(1.0, 5.0, 1.0), Vec3::new(0.0, -1.0, 0.0)),
         ];
         for (origin, dir) in rays {
-            let via_bvh = bvh.raycast(&cpu, origin, dir).map(|h| (h.t, h.tri));
-            assert_eq!(via_bvh, brute(origin, dir), "луч {origin:?} → {dir:?}");
+            let via_bvh = bvh.raycast(&cpu, origin, dir);
+            let via_brute = brute(origin, dir);
+            assert_eq!(
+                via_bvh.map(|h| (h.t, h.tri)),
+                via_brute.map(|(t, tri, _)| (t, tri)),
+                "луч {origin:?} → {dir:?}"
+            );
+            // Барицентрика BVH совпадает с перебором на том же треугольнике.
+            if let (Some(h), Some((_, _, bb))) = (via_bvh, via_brute) {
+                for k in 0..3 {
+                    assert!(
+                        (h.bary[k] - bb[k]).abs() < 1e-4,
+                        "луч {origin:?} → {dir:?}: bary[{k}] {} vs {}",
+                        h.bary[k],
+                        bb[k]
+                    );
+                }
+            }
         }
     }
 

@@ -46,6 +46,18 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
     if t.cast_shadows != c.cast_shadows {
         d.push(("cast_shadows".to_string(), v_bool(c.cast_shadows)));
     }
+    if t.sound_surfaces != c.sound_surfaces {
+        d.push((
+            "sound_surfaces".to_string(),
+            serde_yaml_ng::to_value(&c.sound_surfaces).unwrap_or(Value::Null),
+        ));
+    }
+    if t.footsteps != c.footsteps {
+        d.push((
+            "footsteps".to_string(),
+            serde_yaml_ng::to_value(&c.footsteps).unwrap_or(Value::Null),
+        ));
+    }
     let (tm, cm) = (&t.material, &c.material);
     if tm.albedo != cm.albedo {
         d.push(("material.albedo".to_string(), v_f3(cm.albedo)));
