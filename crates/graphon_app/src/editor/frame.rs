@@ -181,7 +181,6 @@ impl EditorUi {
                 console_docked: false,
                 console: Default::default(),
                 anim_docked: false,
-                particles_docked: false,
                 shader_editor_docked: false,
                 behavior_editor_docked: false,
                 show_grid: true,
@@ -214,12 +213,6 @@ impl EditorUi {
                 anim_fade: 0.4,
                 anim_events_clip: None,
                 anim_editor: Default::default(),
-                // GRAPHON_PANEL=particles — смоук-хук: панель открыта со
-                // старта (форграунд-синтетика недоступна на залоченном
-                // рабочем столе).
-                particles_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("particles"),
-                particles_sel: None,
-                particles_rect: None,
                 // GRAPHON_PANEL=curveeditor — смоук-хук: редактор .gecv открыт
                 // со старта (стражи видимости окна).
                 curve_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("curveeditor"),
@@ -673,7 +666,6 @@ impl EditorUi {
             let anim_rect = anim_docked_ui(ctx, world, session);
             let console_rect = crate::console::console_docked_ui(ctx, session);
             let project_rect = crate::editor::project_window::docked_ui(ctx, world, session);
-            let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
             let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session, &*input);
             let ui_editor_rect = crate::ui_panel::docked_ui(ctx, world, session);
@@ -699,7 +691,6 @@ impl EditorUi {
                 anim_rect,
                 console_rect,
                 project_rect,
-                particles_rect,
                 shader_rect,
                 behavior_rect,
                 ui_editor_rect,
@@ -788,14 +779,6 @@ impl EditorUi {
                 24.0,
                 WIN_PROJECT,
                 &mut session.project_docked,
-            );
-            undock_pin_ui(
-                ctx,
-                "pin_particles_dock",
-                particles_rect,
-                24.0,
-                WIN_PARTICLES,
-                &mut session.particles_docked,
             );
             undock_pin_ui(
                 ctx,
@@ -895,7 +878,6 @@ impl EditorUi {
             anim_float_ui(ctx, world, session);
             crate::console::console_float_ui(ctx, session);
             crate::editor::project_window::float_ui(ctx, world, session);
-            crate::particles_panel::float_ui(ctx, world, session);
             // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока
             // нарисована в док-блоке, здесь — только плавающий режим;
             // пре/пост-логика сохранения общая.

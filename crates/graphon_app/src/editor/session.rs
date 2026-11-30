@@ -416,7 +416,6 @@ pub struct EditorSession {
     pub console: crate::console::ConsoleViewState,
     /// Прикрепление плавающих окон, у которых флаг открытости живёт здесь
     /// (панели/редакторы графов держат его в своих структурах).
-    pub particles_docked: bool,
     pub shader_editor_docked: bool,
     pub behavior_editor_docked: bool,
     pub ui_editor_docked: bool,
@@ -481,13 +480,6 @@ pub struct EditorSession {
     /// Состояние редактора анимации (этап 53): выбор треков/кривых/ключа,
     /// окно таймлайна, жест drag'а для merge_push.
     pub anim_editor: crate::anim_editor::AnimEditorState,
-    /// Плавающее окно «Частицы» (этап 17) и выбранная система (индекс).
-    pub particles_open: bool,
-    pub particles_sel: Option<usize>,
-    /// Поверхность окна «Частицы» (док или плавающее) прошлого кадра:
-    /// релиз кривой из браузера над ней НЕ съедается дропом — пикер поля
-    /// кривой забирает груз в том же кадре (панель рисуется ниже браузера).
-    pub particles_rect: Option<egui::Rect>,
     /// Редактор кривой/градиента .gecv: открыт ли и какой ассет (rel).
     /// Открывается двойным кликом по тайлу или кнопкой «✎» пикера частиц.
     pub curve_editor_open: bool,
@@ -495,7 +487,7 @@ pub struct EditorSession {
     /// Прикрепление редактора кривой (правый док; false — плавающее окно).
     pub curve_docked: bool,
     /// .gecv, чья ленивая загрузка провалилась (файл отсутствует/битый) —
-    /// чтобы панель частиц не дёргала диск и не спамила warn каждый кадр.
+    /// чтобы инспектор частиц не дёргал диск и не спамил warn каждый кадр.
     /// Сессионный; появление файла до перезапуска не отслеживается.
     pub curve_load_failed: std::collections::HashSet<String>,
     /// Черновик редактора кривой: рабочая копия ассета (правки идут сюда,
@@ -1155,7 +1147,6 @@ impl EditorSession {
             browser_open: self.browser.open,
             details_open: self.details.open,
             outliner_open: self.outliner.open,
-            particles_open: self.particles_open,
             shader_editor_open: self.shader_editor_open,
             shader_editing: self.shader_editing.clone(),
             behavior_editor_open: self.behavior_editor_open,
@@ -1195,7 +1186,6 @@ impl EditorSession {
             history_docked: self.history_docked,
             console_docked: self.console_docked,
             anim_docked: self.anim_docked,
-            particles_docked: self.particles_docked,
             shader_editor_docked: self.shader_editor_docked,
             behavior_editor_docked: self.behavior_editor_docked,
             outliner_search: self.outliner.search_str().to_string(),
@@ -1280,7 +1270,6 @@ impl EditorSession {
             self.browser.set_search_str(ui.browser_search.clone());
             self.browser.set_expanded_vec(ui.browser_expanded.clone());
             self.browser.filters = ui.browser_filters;
-            self.particles_open = ui.particles_open;
             // Консоль — панельный гейт (смоук-хук GRAPHON_PANEL=console).
             self.console_open = ui.console_open;
             self.console_docked = ui.console_docked;
@@ -1317,7 +1306,6 @@ impl EditorSession {
             self.tool = crate::editor::brush::Tool::from_key(&ui.tool);
             self.scatter_window_open = ui.scatter_window_open;
             self.scatter_window_docked = ui.scatter_window_docked;
-            self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;
             self.ui_editor_open = ui.ui_editor_open;

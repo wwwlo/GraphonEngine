@@ -187,7 +187,6 @@ pub enum EditorAction {
     ToggleContentBrowser,
     ToggleOutliner,
     ToggleDetails,
-    ToggleParticles,
     ToggleRenderGraph,
     ToggleShaderGraph,
     ToggleAudioMixer,
@@ -381,14 +380,6 @@ pub fn registry() -> &'static [ActionSpec] {
                 "toggle_details",
                 G_VIEW,
                 "Параметры",
-                ActionContext::Editor,
-                false,
-            ),
-            spec(
-                EditorAction::ToggleParticles,
-                "toggle_particles",
-                G_VIEW,
-                "Частицы",
                 ActionContext::Editor,
                 false,
             ),
@@ -749,11 +740,6 @@ pub fn default_chords() -> &'static BTreeMap<&'static str, Vec<Chord>> {
             &mut m,
             "toggle_details",
             vec![k(KeyCode::KeyI, true, false, false)],
-        );
-        put(
-            &mut m,
-            "toggle_particles",
-            vec![k(KeyCode::KeyP, true, false, false)],
         );
         put(
             &mut m,

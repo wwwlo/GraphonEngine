@@ -133,6 +133,7 @@ pub(crate) fn inspect_group(
 
 // === этап R10: механический вынос из inspector.rs без изменения логики ===
 mod inspect_camera;
+mod inspect_particles;
 mod inspect_world;
 mod object;
 mod object_material;
@@ -142,6 +143,7 @@ mod tests;
 mod widgets;
 
 pub(crate) use inspect_camera::*;
+pub(crate) use inspect_particles::*;
 pub(crate) use inspect_world::*;
 pub(crate) use object::*;
 pub(crate) use object_material::*;
@@ -356,58 +358,6 @@ pub(crate) fn inspect_emitter(
 /// начала затухания (PM4).
 pub(crate) fn clamp_audio_distances(reference: f32, max: f32) -> f32 {
     max.max(reference)
-}
-
-/// Инспектор партикл-системы (этап 26): имя и позиция; поведение системы
-/// правится в панели «Частицы» (Ctrl+P).
-pub(crate) fn inspect_particles(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    pi: usize,
-    session: &mut EditorSession,
-) {
-    let Some(node) = world.particles.get(pi) else {
-        return;
-    };
-    if prefab_badge_ui(ui, world, session, node.id, EntitySlot::Particles(pi)) {
-        return;
-    }
-    let before = world.particles[pi].clone();
-    let mut name_edit = before.name.clone();
-    // 39: правится ЛОКАЛЬНАЯ поза (полный родитель; у корней = мировой).
-    let mut pos = before.local.w_axis.truncate();
-
-    let mut dirty = name_edit_ui(ui, &mut name_edit);
-    type_id_rows_ui(ui, type_label_of(EntitySlot::Particles(pi)), before.id);
-    ui.add_space(4.0);
-    section_ui(ui, "particles_pos", "Позиция", |ui| {
-        if let Some(host) = attach_host_name(world, before.parent) {
-            ui.small(format!("привязана к «{host}» — позиция локальная"));
-        }
-        dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
-    });
-    ui.small("редактор системы — панель «Частицы» (Ctrl+P)");
-    let mut tags = before.tags.clone();
-    dirty |= tags_edit_section(ui, world, &mut tags);
-
-    if !dirty {
-        return;
-    }
-    let mut after = before.clone();
-    after.name = name_edit;
-    after.tags = tags;
-    after.local = Mat4::from_translation(pos);
-    let slot = EntitySlot::Particles(pi);
-    let Some(before_v) = world.get_entity(slot) else {
-        return;
-    };
-    if after.tags != before.tags {
-        world.tag_version += 1;
-    }
-    world.set_entity(slot, EntityValue::Particles(after.clone()));
-    world.recompute_hierarchy();
-    world.touch();
-    session.push_entity_edit(world, slot, before_v, EntityValue::Particles(after));
 }
 
 /// Инспектор декали (этап 26, PM4: + поворот): позиция/поворот/масштаб

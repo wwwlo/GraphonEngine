@@ -30,7 +30,7 @@ pub(crate) fn project_asset_rels(kinds: &[crate::content_browser::AssetKind]) ->
 
 /// Пикер ассета (44a): ComboBox «(нет)» + файлы проекта заданных типов.
 /// Раньше назначение материала/графа было возможно только DnD на вьюпорт.
-/// pub(crate): переиспользуется пикерами кривых панели «Частицы» (.gecv).
+/// pub(crate): переиспользуется пикерами кривых в инспекторе частиц (.gecv).
 pub(crate) fn asset_pick_ui(
     ui: &mut egui::Ui,
     id_salt: egui::Id,

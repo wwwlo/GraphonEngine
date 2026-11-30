@@ -826,3 +826,167 @@ mod asset_drop_target_headless {
         assert!(!alive, "пикер забирает валидный груз");
     }
 }
+
+#[cfg(test)]
+mod particles_section_guard {
+    use super::super::*;
+
+    type TextBox = (String, egui::Rect, egui::Rect);
+
+    fn run_details(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        docked: bool,
+        events: Vec<egui::Event>,
+    ) -> Vec<TextBox> {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1200.0),
+        ));
+        raw.events = events;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if docked {
+                    crate::details::docked_ui(ui, world, session);
+                } else {
+                    crate::details::float_ui(ui, world, session);
+                }
+            });
+        });
+        full.textures_delta.clear();
+        full.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.job.text.clone(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    c.clip_rect,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_fully_visible(texts: &[TextBox], needle: &str, docked: bool) {
+        let Some((_, rect, clip)) = texts.iter().find(|(t, _, _)| t.contains(needle)) else {
+            panic!("docked={docked}: «{needle}» пропал из кадра: {texts:?}");
+        };
+        let visible = clip.intersect(*rect);
+        assert!(
+            (visible.width() - rect.width()).abs() < 0.5
+                && (visible.height() - rect.height()).abs() < 0.5,
+            "docked={docked}: «{needle}» обрезан: text={rect:?}, clip={clip:?}"
+        );
+    }
+
+    /// Все настройки выбранной системы видны в «Параметрах» после удаления
+    /// отдельного окна «Частицы». Проверяются dock и floating при их дефолтной
+    /// ширине; опоры — хвост «Рендера» и кнопки пикера (egui-layout-guard).
+    #[test]
+    fn particles_fields_visible_headless_both_variants() {
+        for docked in [true, false] {
+            let ctx = egui::Context::default();
+            let mut world = World::from_scene(&crate::scene::SceneData::demo());
+            let mut session = crate::editor::test_session();
+            session.details.open = true;
+            session.details.docked = docked;
+            session.select_entity_slot(&world, EntitySlot::Particles(0));
+            world.particles[0].params.blend = crate::particles::ParticleBlend::Distortion;
+            world.particles[0].params.normal_texture = Some("textures/test_normal.png".into());
+            world.particles[0].params.color_over_lifetime =
+                Some(crate::particles::GradientParam::Asset {
+                    asset: crate::scene::GesRef {
+                        uid: 0,
+                        path: String::new(),
+                    },
+                });
+            if !docked {
+                // Высота увеличена, чтобы проверить хвост без прокрутки; ширина
+                // остаётся штатной (280), где раньше обрезались кнопки пикера.
+                session.capture_float_rect(
+                    crate::editor::WIN_DETAILS,
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(280.0, 1120.0)),
+                );
+            }
+            let _ = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
+            let texts = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
+            for needle in [
+                "Скорость",
+                "Между min-макс",
+                "Демпфирование",
+                "По времени жизни",
+                "Ассет .gecv",
+                "Костёр",
+                "✎",
+                "⏏",
+                "Атлас",
+                "Сила нормали",
+                "Маска искажения",
+                "Сила искажения",
+            ] {
+                assert_fully_visible(&texts, needle, docked);
+            }
+        }
+    }
+
+    /// Правка params не сбрасывает поворот/масштаб local, полученные при
+    /// reparent, и записывается обычной undo-командой инспектора.
+    #[test]
+    fn particle_params_edit_preserves_local_and_supports_undo() {
+        let ctx = egui::Context::default();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.select_entity_slot(&world, EntitySlot::Particles(0));
+        let local = glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::new(2.0, 3.0, 4.0),
+            glam::Quat::from_rotation_y(0.7),
+            glam::Vec3::new(5.0, 6.0, 7.0),
+        );
+        world.particles[0].local = local;
+        world.particles[0].transform = local;
+        let looping = world.particles[0].params.looping;
+        let _ = run_details(&ctx, &mut world, &mut session, true, Vec::new());
+        let texts = run_details(&ctx, &mut world, &mut session, true, Vec::new());
+        let click = texts
+            .iter()
+            .find(|(t, _, _)| t.contains("Цикл"))
+            .map(|(_, r, _)| r.center())
+            .expect("чекбокс «Цикл» виден");
+        let _ = run_details(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            vec![
+                egui::Event::PointerMoved(click),
+                egui::Event::PointerButton {
+                    pos: click,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_details(
+            &ctx,
+            &mut world,
+            &mut session,
+            true,
+            vec![egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(world.particles[0].params.looping, !looping);
+        assert_eq!(world.particles[0].local, local);
+        session.undo(&mut world);
+        assert_eq!(world.particles[0].params.looping, looping);
+        assert_eq!(world.particles[0].local, local);
+    }
+}

@@ -42,7 +42,6 @@ pub mod nla_editor;
 pub mod nvapi_perf;
 pub mod outliner;
 pub mod particles;
-pub mod particles_panel;
 pub mod photo;
 pub mod probe;
 pub mod probe_panel;

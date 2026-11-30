@@ -1000,10 +1000,10 @@ mod tests {
     }
 
     /// env-гейт GRAPHON_PANEL=console: открытость и прикрепление консоли
-    /// под гейтом, остальные поля применяются (паттерн particles,
-    /// editor.rs::ui_settings_snapshot_and_apply).
+    /// под гейтом, остальные поля применяются
+    /// (editor.rs::ui_settings_snapshot_and_apply).
     #[test]
-    fn console_prefs_env_gated_like_particles() {
+    fn console_prefs_env_gated() {
         let mut s = crate::editor::test_session();
         s.console_open = true;
         s.console_docked = true;

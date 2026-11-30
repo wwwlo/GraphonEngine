@@ -186,7 +186,6 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
             ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
             ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
-            ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
             let mut sg_open = session.shader_editor_open;
             if ui.checkbox(&mut sg_open, "Шейдер-граф (Ctrl+G)").changed() {
                 // Снятие галочки при несохранённых правках — в страж

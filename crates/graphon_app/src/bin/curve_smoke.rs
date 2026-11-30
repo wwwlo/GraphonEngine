@@ -1,7 +1,7 @@
 //! Смоук ассетов кривых .gecv (2026-11-01): «ручной» прогон кривой по
 //! конвейеру — миграция демо-сцены → рендер частиц, живущих ассет-кривыми
-//! (размер/цвет Костра) → окно «Кривая» (кривая и градиент) → панель
-//! «Частицы» с пикерами. Каждый шаг — ассерты + PNG в artifacts/.
+//! (размер/цвет Костра) → окно «Кривая» (кривая и градиент) → «Параметры»
+//! с пикерами. Каждый шаг — ассерты + PNG в artifacts/.
 //!
 //! Прогон: `cargo run -p graphon_app --bin curve_smoke` из корня репо
 //! (GRAPHON_SCENE не подменять: смоук про миграцию демо на диске).
@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use graphon_app::curve::CurveAsset;
 use graphon_app::editor::EditorSession;
 use graphon_app::particles::{CurveKey, GradientParam, MinMaxCurve, ScalarParam};
-use graphon_app::world::World;
+use graphon_app::world::{EntitySlot, World};
 use graphon_render::Renderer;
 
 const WIDTH: u32 = 1280;
@@ -282,14 +282,14 @@ fn main() {
         &read_rgba(&device, &queue, &target),
     );
 
-    // ── Шаг 4: панель «Частицы» — пикеры на ассет-полях ──
+    // ── Шаг 4: «Параметры» — пикеры на ассет-полях частиц ──
     // Костёр выбран: size_over_lifetime — Ассет (стрип + путь в комбо),
     // color_over_lifetime — Ассет, speed — Между (inline-числа).
     let ctx = egui::Context::default();
     let mut session = graphon_app::editor::test_session();
-    session.particles_open = true;
-    session.particles_docked = true;
-    session.particles_sel = Some(campfire);
+    session.details.open = true;
+    session.details.docked = true;
+    session.select_entity_slot(&world, EntitySlot::Particles(campfire));
     let mut texts: Vec<(String, egui::Rect)> = Vec::new();
     let mut clipped = Vec::new();
     let mut deltas = egui::TexturesDelta::default();
@@ -301,17 +301,12 @@ fn main() {
         apply_deltas(&device, &queue, &mut egui_renderer, deltas);
         deltas = egui::TexturesDelta::default();
     }
-    // Свёрнутая раскладка: градиент-пикер «По времени жизни» виден в низу.
-    for needle in [
-        "Костёр",
-        "Скорость",
-        "Между min-макс",
-        "По времени жизни",
-        "Ассет .gecv",
-    ] {
+    // Верхняя раскладка 720 px: поле скорости и заголовок свёрнутого размера.
+    // Градиент ниже сгиба ScrollArea проверяется отдельно после прокрутки.
+    for needle in ["Костёр", "Скорость", "Между min-макс"] {
         assert!(
             texts.iter().any(|(t, _)| t.contains(needle)),
-            "панель частиц (свёрнутая): «{needle}» пропала из кадра"
+            "в параметрах частиц (свёрнутых): «{needle}» пропал из кадра"
         );
     }
     // Как пользователь: клик по заголовку «Размер и вращение» раскрывает
@@ -345,11 +340,40 @@ fn main() {
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(egui::Color32::from_rgb(0x1a, 0x1b, 0x1e)))
             .show(ctx, |ui| {
-                graphon_app::particles_panel::docked_ui(ui, &mut world, &mut session);
+                graphon_app::details::docked_ui(ui, &mut world, &mut session);
             });
     });
     click_full.textures_delta.clear();
     for _ in 0..2 {
+        let (t, c, d) = run_panel(&ctx, &mut world, &mut session);
+        texts = t;
+        clipped = c;
+        apply_deltas(&device, &queue, &mut egui_renderer, d);
+        deltas = egui::TexturesDelta::default();
+    }
+    // Двухстрочный пикер ниже сгиба 720 px: немного прокручиваем секцию,
+    // чтобы проверить и подпись файла, и кнопки рядом с ComboBox.
+    let size_pointer = texts
+        .iter()
+        .find(|(t, _)| t.contains("Скорость"))
+        .map(|(_, r)| r.center())
+        .expect("поле скорости — внутри ScrollArea");
+    for events in [
+        vec![egui::Event::PointerMoved(size_pointer)],
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        }],
+    ] {
+        let (t, c, d) = run_panel_input(&ctx, &mut world, &mut session, events);
+        texts = t;
+        clipped = c;
+        apply_deltas(&device, &queue, &mut egui_renderer, d);
+        deltas = egui::TexturesDelta::default();
+    }
+    for _ in 0..4 {
         let (t, c, d) = run_panel(&ctx, &mut world, &mut session);
         texts = t;
         clipped = c;
@@ -364,17 +388,65 @@ fn main() {
         clipped,
         deltas,
     );
-    // Раскрытая секция: пикер size_over_lifetime на ассете виден (панель без
-    // скролла — «Цвет» за нижним краем; он проверен в свёрнутой раскладке).
+    // Раскрытая секция: пикер size_over_lifetime на ассете виден (в
+    // «Параметрах» нижние секции доступны через прокрутку).
     // Подпись комбо — имя файла с эллипсисом середины, полный путь в hover.
     for needle in ["Размер × время", "Ассет .gecv", "Костёр_size"] {
         assert!(
             texts.iter().any(|(t, _)| t.contains(needle)),
-            "панель частиц (раскрытая): «{needle}» пропала из кадра: {texts:?}"
+            "параметры частиц (раскрытые): «{needle}» пропал из кадра: {texts:?}"
         );
     }
     log::info!("шаг 4 ок: пикеры частиц на месте, комбо несёт путь ассета");
     save_png("curve_smoke_panel", &read_rgba(&device, &queue, &target));
+
+    // Малая высота окна: прокрутка «Параметров» обязана открыть нижний
+    // градиент-пикер, а не обрезать его после секций движения и размера.
+    let pointer = texts
+        .iter()
+        .find(|(t, _)| t.contains("Скорость"))
+        .map(|(_, r)| r.center())
+        .expect("поле скорости — внутри ScrollArea");
+    let mut bottom_clipped = Vec::new();
+    let bottom_deltas = egui::TexturesDelta::default();
+    for events in [
+        vec![egui::Event::PointerMoved(pointer)],
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -1200.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        }],
+    ] {
+        let (t, c, d) = run_panel_input(&ctx, &mut world, &mut session, events);
+        texts = t;
+        bottom_clipped = c;
+        apply_deltas(&device, &queue, &mut egui_renderer, d);
+    }
+    for _ in 0..8 {
+        let (t, c, d) = run_panel(&ctx, &mut world, &mut session);
+        texts = t;
+        bottom_clipped = c;
+        apply_deltas(&device, &queue, &mut egui_renderer, d);
+    }
+    for needle in ["По времени жизни", "Ассет .gecv"] {
+        assert!(
+            texts.iter().any(|(t, _)| t.contains(needle)),
+            "после прокрутки параметров: «{needle}» пропал из кадра: {texts:?}"
+        );
+    }
+    draw_egui(
+        &device,
+        &queue,
+        &mut egui_renderer,
+        &target_view,
+        bottom_clipped,
+        bottom_deltas,
+    );
+    save_png(
+        "curve_smoke_parameters_bottom",
+        &read_rgba(&device, &queue, &target),
+    );
 
     log::info!("смоук ок: артефакты в artifacts/curve_smoke_*.png");
 
@@ -414,7 +486,7 @@ fn main() {
         (texts, clipped, full.textures_delta)
     }
 
-    /// Прогон док-панели частиц; возвращает ((текст, rect), примитивы,
+    /// Прогон док-панели «Параметры»; возвращает ((текст, rect), примитивы,
     /// дельты). rect текст-шейпа — для синтетических кликов по заголовкам.
     fn run_panel(
         ctx: &egui::Context,
@@ -425,7 +497,21 @@ fn main() {
         Vec<egui::ClippedPrimitive>,
         egui::TexturesDelta,
     ) {
+        run_panel_input(ctx, world, session, Vec::new())
+    }
+
+    fn run_panel_input(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        events: Vec<egui::Event>,
+    ) -> (
+        Vec<(String, egui::Rect)>,
+        Vec<egui::ClippedPrimitive>,
+        egui::TexturesDelta,
+    ) {
         let mut raw = egui::RawInput::default();
+        raw.events = events;
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(WIDTH as f32, HEIGHT as f32),
@@ -434,7 +520,7 @@ fn main() {
             egui::CentralPanel::default()
                 .frame(egui::Frame::default().fill(egui::Color32::from_rgb(0x1a, 0x1b, 0x1e)))
                 .show(ctx, |ui| {
-                    graphon_app::particles_panel::docked_ui(ui, world, session);
+                    graphon_app::details::docked_ui(ui, world, session);
                 });
         });
         let texts = full

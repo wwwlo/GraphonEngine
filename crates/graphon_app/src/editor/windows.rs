@@ -454,11 +454,10 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     // Теневые ручки (дальность/каскады/сплиты/разрешение/bias) — секция
     // «Тени» узла «Мир»; тоглы — лента «Качество».
     ui.checkbox(&mut world.particles_enabled, "Симуляция частиц")
-        .on_hover_text("Глобальный тогл рендера частиц (окно «Частицы» — редактор систем)");
+        .on_hover_text("Глобальный тогл рендера и симуляции частиц");
     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
     ui.checkbox(&mut session.outliner.open, "Иерархия (Ctrl+H)");
     ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
-    ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
     let mut sg_open = session.shader_editor_open;
     if ui.checkbox(&mut sg_open, "Шейдер-граф (Ctrl+G)").changed() {
         // Снятие галочки при несохранённых правках — в страж закрытия
@@ -1921,9 +1920,9 @@ fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: boo
     );
 }
 
-/// Тогглы окон редактора (главное/история/частицы/конвейер/графы/анимация/
-/// ассеты) — вкладками ПРАВОЙ РЕЛЬСЫ (rails.rs, SP-стиль). Раньше — Area в
-/// правом верхнем углу: наезжала на рельсу. Рисуется в теле рельсы ПОД
+/// Тогглы окон редактора (главное/история/конвейер/графы/анимация/ассеты) —
+/// вкладками ПРАВОЙ РЕЛЬСЫ (rails.rs, SP-стиль). Раньше — Area в правом
+/// верхнем углу: наезжала на рельсу. Рисуется в теле рельсы ПОД
 /// вкладкой «Иерархии».
 pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
     let toggle = |ui: &mut egui::Ui,
@@ -1938,14 +1937,6 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     }
     if toggle(ui, session.history_open, WIN_HISTORY, &paint_history_icon) {
         session.history_open = !session.history_open;
-    }
-    if toggle(
-        ui,
-        session.particles_open,
-        WIN_PARTICLES,
-        &paint_particles_icon,
-    ) {
-        session.particles_open = !session.particles_open;
     }
     if toggle(
         ui,

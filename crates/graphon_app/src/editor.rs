@@ -83,7 +83,6 @@ pub const WIN_CONSOLE: &str = "Консоль";
 pub const WIN_ANIM: &str = "Анимация";
 pub const WIN_DETAILS: &str = "Параметры";
 pub const WIN_OUTLINER: &str = "Иерархия";
-pub const WIN_PARTICLES: &str = "Частицы";
 pub const WIN_SHADER_GRAPH: &str = "Шейдер-граф";
 pub const WIN_BEHAVIOR: &str = "Визуальный скрипт";
 /// Дизайнер игрового UI (Этап 2, docs/ui.md).
@@ -159,7 +158,6 @@ pub fn test_session() -> EditorSession {
         ui_editing: None,
         ui_editor_docked: false,
         behavior_editor_open: false,
-        particles_rect: None,
         curve_editor_open: false,
         curve_editing: None,
         curve_docked: false,
@@ -248,7 +246,6 @@ pub fn test_session() -> EditorSession {
         console_docked: false,
         console: Default::default(),
         anim_docked: false,
-        particles_docked: false,
         shader_editor_docked: false,
         behavior_editor_docked: false,
         show_grid: true,
@@ -272,8 +269,6 @@ pub fn test_session() -> EditorSession {
         anim_fade: 0.4,
         anim_events_clip: None,
         anim_editor: Default::default(),
-        particles_open: false,
-        particles_sel: None,
         render_graph_open: false,
         render_graph_panel: Default::default(),
         profiler_open: false,
@@ -1151,13 +1146,13 @@ mod tests {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = test_session();
 
-        // Спавн: система появилась, окно панели открыто, выбор стоит.
+        // Спавн: система появилась, выбрана и открыта в «Параметрах».
         session.spawn_particles_at(&mut world, (640.0, 360.0), (1280, 720));
         let base = world.particles.len();
         let idx = base - 1;
         assert_eq!(world.particles[idx].name, "Частицы 1");
-        assert!(session.particles_open);
-        assert_eq!(session.particles_sel, Some(idx));
+        assert!(session.details.open);
+        assert_eq!(session.selected_particles, Some(idx));
 
         // Правка параметров: две микроправки подряд сливаются в одну
         // команду (ползунки тянут много кадров).
@@ -1190,8 +1185,9 @@ mod tests {
             "правка вернулась"
         );
 
-        // Удаление и его undo.
-        session.delete_particles(&mut world, idx);
+        // Удаление через общий путь выделенной сущности и его undo.
+        session.select_entity_slot(&world, EntitySlot::Particles(idx));
+        session.delete_selected(&mut world);
         assert_eq!(world.particles.len(), base - 1);
         session.undo(&mut world);
         assert_eq!(world.particles.len(), base, "удаление отменено");
@@ -1215,7 +1211,6 @@ mod tests {
         s.browser.view = crate::content_browser::ViewMode::Details;
         s.outliner.set_search_str("куб".into());
         s.outliner.set_expanded_vec(vec![424_242]);
-        s.particles_open = true;
         s.shader_editor_open = true;
         s.shader_editing = Some("materials/test.gsg".into());
         s.behavior_editor_open = true;
@@ -1234,7 +1229,7 @@ mod tests {
         s.tool = crate::editor::brush::Tool::Scatter;
         s.scatter_window_open = true;
         s.scatter_window_docked = true;
-        // Консоль (план «Консоль»): панельный гейт, как у частиц.
+        // Консоль (план «Консоль»): панельный гейт.
         s.console_open = true;
         s.console_docked = true;
         // Профайлер (план «Профайлер»): тот же панельный гейт.
@@ -1244,7 +1239,6 @@ mod tests {
         s.details.docked = false;
         s.main_docked = true;
         s.anim_docked = true;
-        s.particles_docked = true;
         s.behavior_editor_docked = true;
         // Раскладка плавающих окон (39e).
         s.float_rects
@@ -1275,7 +1269,6 @@ mod tests {
         let mut c = test_session();
         c.apply_ui_settings(&ui, &vp, true, true);
         assert!(!c.browser.open, "GRAPHON_PANEL сильнее настроек");
-        assert!(!c.particles_open, "GRAPHON_PANEL сильнее настроек");
         assert!(
             !c.console_open && !c.console_docked,
             "GRAPHON_PANEL сильнее настроек: консоль под гейтом"
@@ -1311,12 +1304,9 @@ mod tests {
         assert!(!c.scatter_window_docked);
         assert!(!c.anim_open, "не-панельные поля применяются");
         // Этап 29: прикрепление применяется и под env-гейтом, кроме
-        // панельно-гейченных флагов (браузер/частицы/графы).
+        // панельно-гейченных флагов (браузер/графы).
         assert!(!c.details.docked && c.main_docked && c.anim_docked);
-        assert!(
-            !c.particles_docked && !c.behavior_editor_docked,
-            "панельные dock-флаги под гейтом"
-        );
+        assert!(!c.behavior_editor_docked, "панельные dock-флаги под гейтом");
         assert!(c.show_icons, "GRAPHON_ICONS сильнее настроек");
         assert!(c.show_icon_labels, "подписи от env не зависят");
         assert!(

@@ -90,28 +90,6 @@ pub(crate) fn paint_pin_icon(p: &egui::Painter, rect: egui::Rect, docked: bool) 
     }
 }
 
-/// «Частицы»: язычок пламени с двумя искрами.
-pub(crate) fn paint_particles_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
-    let color = if active {
-        WINDOW_TOGGLE_ACCENT
-    } else {
-        WINDOW_TOGGLE_GHOST
-    };
-    let c = rect.center();
-    let base = egui::pos2(c.x, c.y + 7.0);
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(c.x - 4.5, base.y),
-            egui::pos2(c.x + 4.5, base.y),
-            egui::pos2(c.x, base.y - 10.0),
-        ],
-        color,
-        egui::Stroke::NONE,
-    ));
-    p.circle_filled(egui::pos2(c.x - 7.5, c.y - 1.0), 1.5, color);
-    p.circle_filled(egui::pos2(c.x + 7.5, c.y - 1.0), 1.5, color);
-}
-
 /// Окно-«монитор»: рамка с полосой заголовка.
 pub(crate) fn paint_window_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
     let color = if active {

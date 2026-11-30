@@ -26,7 +26,7 @@ Play/Stop и ввод. Редакторские панели и игровые �
 | `editor.rs`, `editor/*`, `caption.rs`, `rails.rs`, `ribbon.rs`, `theme.rs`, `toast.rs` | весь UI редактора — см. [docs/ui.md](ui.md), [docs/EDITOR_ROADMAP.md](EDITOR_ROADMAP.md) |
 | `behavior_graph.rs`, `behavior_graph/*`, `behavior_debug.rs`, `behavior_panel.rs` | runtime `.geb` и редактор графов — [docs/BEHAVIOR_GRAPHS.md](BEHAVIOR_GRAPHS.md) |
 | `anim_editor.rs`, `anim_machine.rs`, `nla_editor.rs`, `machine_editor.rs`, `curve.rs`, `curve_editor.rs` | анимация, NLA, машины `.geam`, кривые `.gecv` |
-| `particles.rs`, `particles_panel.rs`, `scatter_noise.rs` | симуляция частиц и панели |
+| `particles.rs`, `editor/inspector/inspect_particles.rs`, `scatter_noise.rs` | симуляция частиц и их настройки в «Параметрах» |
 | `ui_panel.rs` (+ `graphon_ui`) | дизайнер игрового UI `.gui` — [docs/ui.md](ui.md) |
 | `graphon_material.rs`, `material_instance.rs` | материалы `.gmat` / инстансы `.gsm` |
 | `gltf.rs`, `gem_convert.rs`, `texture_import.rs`, `tex_codec.rs`, `importer.rs`, `blend.rs`, `speedtree.rs` | импорт и runtime-формы ассетов |

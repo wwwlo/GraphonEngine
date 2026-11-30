@@ -2,7 +2,7 @@
 //!
 //! PCM уже decoded в RAM (graphon_audio::AudioLibrary — hound/Symphonia на
 //! импорте) — огибающая считается один раз на (ключ, поколение библиотеки)
-//! и кэшируется; стрип рисует painter'ом (по образцу particles_panel /
+//! и кэшируется; стрип рисует painter'ом (по образцу инспектора частиц /
 //! anim_editor), ручки тримa — `ui.interact`-прямоугольники с драгом.
 
 use std::collections::HashMap;

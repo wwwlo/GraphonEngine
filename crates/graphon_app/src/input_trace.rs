@@ -30,7 +30,6 @@ const KNOWN_AREAS: &[(&str, &str)] = &[
     ("Параметры", "win_details"),
     ("Иерархия", "win_outliner"),
     ("Ассеты", "win_browser"),
-    ("Частицы", "win_particles"),
     ("Переименовать", "win_rename"),
 ];
 

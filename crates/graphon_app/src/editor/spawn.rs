@@ -713,26 +713,14 @@ impl EditorSession {
         let idx = world.particles.len();
         world.particles.push(node.clone());
         self.push(Command::ParticlesAdd { idx, node });
-        self.particles_sel = Some(idx);
-        self.particles_open = true;
+        self.select_entity_slot(world, EntitySlot::Particles(idx));
+        self.details.open = true;
         world.touch();
         log::info!("партикл-система → [{idx}] в {:?}", pos);
         self.add_toast(
             crate::toast::Kind::Success,
             format!("Партикл-система «{}» создана", world.particles[idx].name),
         );
-    }
-
-    /// Удаление партикл-системы по индексу (панель «Частицы»).
-    pub fn delete_particles(&mut self, world: &mut World, idx: usize) {
-        if idx >= world.particles.len() {
-            return;
-        }
-        let node = world.particles.remove(idx);
-        self.push(Command::ParticlesDelete { idx, node });
-        self.particles_sel = None;
-        world.touch();
-        log::info!("партикл-система [{idx}] удалена");
     }
 }
 

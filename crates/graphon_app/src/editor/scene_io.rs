@@ -120,7 +120,6 @@ impl EditorSession {
                 self.load_warnings.append(&mut tag_warnings);
                 self.selected = None;
                 self.gizmo_drag = None;
-                self.particles_sel = None;
                 self.selected_camera = None;
                 self.extra_selected.clear();
                 self.undo.clear();
@@ -328,7 +327,6 @@ impl EditorSession {
         self.selected = None;
         self.selected_group = None;
         self.selected_camera = None;
-        self.particles_sel = None;
         self.gizmo_drag = None;
         self.extra_selected.clear();
         self.copied.clear();

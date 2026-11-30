@@ -114,9 +114,6 @@ pub struct UiPrefs {
     pub details_open: bool,
     #[serde(default = "default_true")]
     pub outliner_open: bool,
-    /// Плавающее окно «Частицы».
-    #[serde(default)]
-    pub particles_open: bool,
     /// Редакторы графов открыты (без загруженного ассета — новый документ).
     #[serde(default)]
     pub shader_editor_open: bool,
@@ -220,8 +217,6 @@ pub struct UiPrefs {
     #[serde(default)]
     pub console_docked: bool,
     #[serde(default)]
-    pub particles_docked: bool,
-    #[serde(default)]
     pub shader_editor_docked: bool,
     #[serde(default)]
     pub behavior_editor_docked: bool,
@@ -284,7 +279,7 @@ fn default_planar_plane_normal() -> [f32; 3] {
 
 impl Default for UiPrefs {
     /// Дефолты совпадают с первым запуском редактора: все окна и доки
-    /// открыты, кроме браузера/частиц/графов (те закрыты).
+    /// открыты, кроме браузера и графов (они закрыты).
     fn default() -> Self {
         Self {
             visible: true,
@@ -295,7 +290,6 @@ impl Default for UiPrefs {
             browser_open: false,
             details_open: true,
             outliner_open: true,
-            particles_open: false,
             shader_editor_open: false,
             shader_editing: None,
             behavior_editor_open: false,
@@ -335,7 +329,6 @@ impl Default for UiPrefs {
             history_docked: false,
             anim_docked: false,
             console_docked: false,
-            particles_docked: false,
             shader_editor_docked: false,
             behavior_editor_docked: false,
             outliner_search: String::new(),
@@ -1189,7 +1182,6 @@ mod tests {
         s.ui.details_docked = false;
         s.ui.main_docked = true;
         s.ui.anim_docked = true;
-        s.ui.particles_docked = true;
         // Раскладка плавающих окон (39e): позиции переживают раунд.
         s.ui.float_rects
             .insert("Анимация".into(), [320.0, 140.0, 480.0, 360.0]);
@@ -1255,6 +1247,24 @@ mod tests {
         assert_eq!(loaded, s);
     }
 
+    /// Поля удалённого окна «Частицы» в старом YAML не мешают загрузке.
+    #[test]
+    fn legacy_particles_window_fields_are_ignored() {
+        let t = TempDir::new("legacy_particles_window");
+        let path = t.0.join("editor_settings.yaml");
+        std::fs::write(
+            &path,
+            "ui:\n  particles_open: true\n  particles_docked: true\n",
+        )
+        .unwrap();
+        let loaded = EditorSettings::load_from(&path).expect("старые настройки читаются");
+        let mut expected = UiPrefs::default();
+        // Существующий serde-default details_tab при явном `ui:` — пустой ключ;
+        // apply_ui_settings трактует его как «Нода».
+        expected.details_tab.clear();
+        assert_eq!(loaded.ui, expected);
+    }
+
     /// Пустой файл настроек = дефолты всех секций (forward-compat: новые
     /// секции появляются у старых файлов сами).
     #[test]
@@ -1278,7 +1288,6 @@ mod tests {
                 && !loaded.ui.history_docked
                 && !loaded.ui.anim_docked
                 && !loaded.ui.console_docked
-                && !loaded.ui.particles_docked
                 && !loaded.ui.shader_editor_docked
                 && !loaded.ui.behavior_editor_docked,
             "плавающие окна по умолчанию не прикреплены"

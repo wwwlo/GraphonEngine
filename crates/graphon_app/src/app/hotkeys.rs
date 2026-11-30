@@ -519,19 +519,6 @@ impl App {
                     );
                 }
             }
-            EditorAction::ToggleParticles => {
-                if let Some(editor) = &mut self.editor {
-                    editor.session.particles_open = !editor.session.particles_open;
-                    log::info!(
-                        "частицы: {}",
-                        if editor.session.particles_open {
-                            "вкл"
-                        } else {
-                            "выкл"
-                        }
-                    );
-                }
-            }
             EditorAction::ToggleRenderGraph => {
                 if let Some(editor) = &mut self.editor {
                     editor.session.render_graph_open = !editor.session.render_graph_open;

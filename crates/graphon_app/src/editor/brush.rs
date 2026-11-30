@@ -488,7 +488,7 @@ pub(crate) fn panel_ui(ctx: &Context, world: &crate::world::World, session: &mut
             });
             ui.horizontal(|ui| {
                 ui.label("Цвет");
-                crate::particles_panel::color_rgba(ui, &mut brush.color);
+                crate::editor::color_rgba(ui, &mut brush.color);
             });
             // Пресеты каналов vertex paint: подпись — поверхность проекта,
             // назначенная каналу в «Проект» → «Поверхности».
