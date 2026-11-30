@@ -1333,17 +1333,32 @@ impl Renderer {
                 0,
                 f32_bytes(&snapshot.particles.records),
             );
-            let mut params = vec![0.0f32; crate::snapshot::MAX_PARTICLE_SYSTEMS * 4];
-            for (i, d) in snapshot
+            let mut params = vec![
+                0.0f32;
+                crate::snapshot::MAX_PARTICLE_SYSTEMS
+                    * crate::snapshot::PARTICLE_SYSTEM_FLOATS
+            ];
+            for d in snapshot
                 .particles
                 .draws
                 .iter()
                 .take(crate::snapshot::MAX_PARTICLE_SYSTEMS)
-                .enumerate()
             {
-                params[i * 4] = d.texture_layer as f32;
-                params[i * 4 + 1] = d.soft;
-                params[i * 4 + 2] = if d.additive { 1.0 } else { 0.0 };
+                let system = d.system as usize;
+                if system >= crate::snapshot::MAX_PARTICLE_SYSTEMS {
+                    continue;
+                }
+                let i = system * crate::snapshot::PARTICLE_SYSTEM_FLOATS;
+                params[i] = d.texture_layer as f32;
+                params[i + 1] = d.soft;
+                params[i + 2] = d.mode as u8 as f32;
+                params[i + 3] = d.normal_layer as f32;
+                params[i + 4] = d.flipbook_tiles[0] as f32;
+                params[i + 5] = d.flipbook_tiles[1] as f32;
+                params[i + 6] = d.distortion_strength;
+                params[i + 7] = d.distortion_layer as f32;
+                params[i + 8] = if d.visible { 1.0 } else { 0.0 };
+                params[i + 9] = d.normal_strength;
             }
             uploads.write_buffer(
                 self.resources.particle_params_buffer(),

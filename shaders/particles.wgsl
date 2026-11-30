@@ -1,32 +1,37 @@
-// Частицы (этап 17): CPU-симуляция в мире, GPU рисует билборды из
-// storage-буфера записей (draw(0..6, first..first+count) — instance_index
-// глобальный по буферу). Пасс идёт после gi_apply и ДО volumetric_fog:
-// пишем в gi_applied с Load — частицы попадают в туман и в scene_color
-// (преломления стекла), но не в SSR-отражения этого кадра (известное
-// ограничение, как у стекла — без velocity).
+// Частицы: CPU сортирует записи всех систем back-to-front, GPU рисует один
+// instanced-draw. Alpha и additive используют premultiplied output; additive
+// возвращает alpha=0 и потому не аттенуирует уже записанный фон.
 //
-// Задел под GPU-путь (17g): записи уже в storage-буфере — compute-симуляция
-// позже заменит ПИСАТЕЛЯ буфера, этот пасс не меняется.
+// Hot-air — отдельная стадия после volumetric_fog: scene_color содержит grab
+// сцены, fogged остаётся attachment. Сам attachment не сэмплируется.
 
 #import "common.wgsl"
 
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
-// Записи частиц (48 Б, зеркало graphon_render::snapshot::ParticleRecord).
 @group(1) @binding(0) var<storage, read> particles: array<Particle>;
-// Параметры системы кадра: x = слой текстуры, y = глубина fade мягких
-// частиц (0 — выкл), z = флаг additive (rgb домножается на альфу —
-// аддитивный блендинг читает только rgb). Слоты по 256 Б, динамический
-// offset = номер системы.
-@group(1) @binding(1) var<uniform> system: vec4f;
+@group(1) @binding(1) var<storage, read> systems: array<ParticleSystem>;
 @group(1) @binding(2) var g_depth: texture_depth_2d;
+@group(1) @binding(3) var scene_color: texture_2d<f32>;
+
+struct ParticleSystem {
+    // x = albedo layer, y = soft depth, z = mode (0 alpha, 1 additive,
+    // 2 distortion), w = normal layer.
+    layers: vec4f,
+    // xy = flipbook tiles, z = distortion strength, w = distortion mask layer.
+    anim: vec4f,
+    // x = visible, y = normal strength, zw = reserved.
+    flags: vec4f,
+};
 
 struct Particle {
     pos_size: vec4f, // xyz позиция (мир), w размер
     color: vec4f,    // rgba линейный
-    misc: vec4f,     // x угол (рад), y растяжка, zw скорость (view-space xy)
-}
+    misc: vec4f,     // x угол, y растяжка, zw скорость (view-space xy)
+    anim: vec4f,     // x flipbook frame, y system index, zw reserved
+};
 
 struct VsIn {
     @location(0) corner: vec2f, // квадрат ±0.5
@@ -36,21 +41,41 @@ struct ParticleVsOut {
     @builtin(position) pos: vec4f,
     @location(0) uv: vec2f,
     @location(1) color: vec4f,
-    @location(2) world: vec3f,
+    @location(2) tangent: vec3f,
+    @location(3) bitangent: vec3f,
+    @location(4) normal: vec3f,
+    @location(5) @interpolate(flat) system: u32,
+    @location(6) @interpolate(flat) flipbook_frame: f32,
 };
 
-@vertex
-fn vs_particles(in: VsIn, @builtin(instance_index) ii: u32) -> ParticleVsOut {
+fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut {
     let p = particles[ii];
+    let system_index = u32(p.anim.y + 0.5);
+    var out: ParticleVsOut;
+    out.pos = vec4f(0.0, 0.0, 2.0, 1.0);
+    out.uv = vec2f(0.0);
+    out.color = vec4f(0.0);
+    out.tangent = vec3f(1.0, 0.0, 0.0);
+    out.bitangent = vec3f(0.0, 1.0, 0.0);
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.system = system_index;
+    out.flipbook_frame = p.anim.x;
+    if (system_index >= arrayLength(&systems)) {
+        return out;
+    }
+    let system = systems[system_index];
+    let is_distortion = system.layers.z > 1.5;
+    if (system.flags.x < 0.5 || is_distortion != distortion_pass) {
+        // Все вершины совпадают: degenerate quad без rasterization.
+        return out;
+    }
+
     // Поворот квада в плоскости экрана.
     var c = in.corner;
     let srot = sin(p.misc.x);
     let crot = cos(p.misc.x);
     c = vec2f(c.x * crot - c.y * srot, c.x * srot + c.y * crot);
 
-    // Билборд: оси экрана из колонок inv_view (right = колонка 0,
-    // up = колонка 1). Растяжка — вдоль мировой скорости, длина растёт
-    // со скоростью (view-space xy из записи).
     let right = frame.inv_view[0].xyz;
     let up = frame.inv_view[1].xyz;
     var xdir = right;
@@ -66,40 +91,109 @@ fn vs_particles(in: VsIn, @builtin(instance_index) ii: u32) -> ParticleVsOut {
         }
     }
     let world = p.pos_size.xyz + xdir * (c.x * size_x) + up * (c.y * p.pos_size.w);
+    let normal = normalize(frame.inv_view[2].xyz);
+    let tangent = normalize(xdir - normal * dot(xdir, normal));
 
-    var out: ParticleVsOut;
     out.pos = frame.view_proj * vec4f(world, 1.0);
     out.uv = in.corner + vec2f(0.5);
     out.color = p.color;
-    out.world = world;
+    out.tangent = tangent;
+    out.bitangent = normalize(cross(normal, tangent));
+    out.normal = normal;
     return out;
+}
+
+@vertex
+fn vs_particles(in: VsIn, @builtin(instance_index) ii: u32) -> ParticleVsOut {
+    return vs_particles_impl(in, ii, false);
+}
+
+@vertex
+fn vs_particles_distortion(in: VsIn, @builtin(instance_index) ii: u32) -> ParticleVsOut {
+    return vs_particles_impl(in, ii, true);
+}
+
+fn particle_uv(uv: vec2f, frame_index: f32, tiles: vec2f) -> vec2f {
+    let frame_count = tiles.x * tiles.y;
+    let f = clamp(floor(frame_index), 0.0, frame_count - 1.0);
+    let col = f - tiles.x * floor(f / tiles.x);
+    let row = floor(f / tiles.x);
+    let cell = vec2f(col, row);
+    let lo = cell / tiles;
+    let hi = (cell + vec2f(1.0)) / tiles;
+    // Level 0 + полтекселя: соседние кадры не смешиваются на границе atlas.
+    let inset = 0.5 / vec2f(textureDimensions(material_tex));
+    return clamp((cell + uv) / tiles, lo + inset, hi - inset);
+}
+
+fn soft_coverage(pos: vec4f, alpha: f32, soft: f32) -> f32 {
+    var result = alpha;
+    if (soft > 0.0) {
+        let uv = pos.xy / pos.w * vec2f(0.5, -0.5) + vec2f(0.5);
+        if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
+            let d = textureLoad(g_depth, vec2i(uv * vec2f(textureDimensions(g_depth))), 0);
+            if (d < 1.0) {
+                let frag_lin = linear_depth(pos.z / pos.w);
+                let scene_lin = linear_depth(d);
+                result *= clamp((scene_lin - frag_lin) / soft, 0.0, 1.0);
+            }
+        }
+    }
+    return result;
 }
 
 @fragment
 fn fs_particles(in: ParticleVsOut) -> @location(0) vec4f {
-    let layer = i32(system.x + 0.5);
-    var color = textureSample(material_tex, material_sampler, in.uv, layer);
+    let system = systems[in.system];
+    let uv = particle_uv(in.uv, in.flipbook_frame, system.anim.xy);
+    var color = textureSampleLevel(
+        material_tex,
+        material_sampler,
+        uv,
+        i32(system.layers.x + 0.5),
+        0.0,
+    );
     color *= in.color;
 
-    // Мягкие частицы: fade по линейной глубине — сцена позади фрагмента
-    // даёт (scene − frag) ≥ 0, у пересечения с геометрией альфа гаснет.
-    var alpha = color.a;
-    let soft = system.y;
-    if (soft > 0.0) {
-        let uv = in.pos.xy / in.pos.w * vec2f(0.5, -0.5) + vec2f(0.5);
-        if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
-            let d = textureLoad(g_depth, vec2i(uv * vec2f(textureDimensions(g_depth))), 0);
-            if (d < 1.0) {
-                let frag_lin = linear_depth(in.pos.z / in.pos.w);
-                let scene_lin = linear_depth(d);
-                alpha *= clamp((scene_lin - frag_lin) / soft, 0.0, 1.0);
-            }
-        }
+    let normal_layer = i32(system.layers.w + 0.5);
+    if (normal_layer > 0) {
+        let map_n = textureSampleLevel(material_data_tex, material_sampler, uv, normal_layer, 0.0).xyz * 2.0 - 1.0;
+        let shaped = normalize(vec3f(map_n.xy * system.flags.y, map_n.z));
+        let tbn = mat3x3f(
+            normalize(in.tangent),
+            normalize(in.bitangent),
+            normalize(in.normal),
+        );
+        let n = normalize(tbn * shaped);
+        let sun = max(dot(n, normalize(frame.sun_dir.xyz)), 0.0);
+        let hemi = n.y * 0.5 + 0.5;
+        let ambient = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, hemi);
+        let light = ambient + frame.sun_color.rgb * frame.sun_dir.w * sun;
+        color = vec4f(color.rgb * light, color.a);
     }
-    // Аддитивный блендинг читает только rgb: яркость гасится альфой
-    // (текстурной и мягким fade) прямо в цвете.
-    if (system.z > 0.5) {
-        color = vec4f(color.rgb * alpha, alpha);
-    }
-    return vec4f(color.rgb, alpha);
+
+    let alpha = soft_coverage(in.pos, color.a, system.layers.y);
+    // Additive (mode 1): тот же premultiplied rgb, но dst не аттенуируется.
+    let out_alpha = select(alpha, 0.0, system.layers.z > 0.5);
+    return vec4f(color.rgb * alpha, out_alpha);
+}
+
+@fragment
+fn fs_particles_distortion(in: ParticleVsOut) -> @location(0) vec4f {
+    let system = systems[in.system];
+    let uv = particle_uv(in.uv, in.flipbook_frame, system.anim.xy);
+    let normal_layer = i32(system.layers.w + 0.5);
+    let sampled_normal = textureSampleLevel(material_data_tex, material_sampler, uv, normal_layer, 0.0).xy * 2.0 - 1.0;
+    // Без normal-карты hot-air нейтрален, а не смещается белым слоем (1,1).
+    let normal_xy = select(vec2f(0.0), sampled_normal, normal_layer > 0);
+    let mask_layer = i32(system.anim.w + 0.5);
+    let mask = textureSampleLevel(material_data_tex, material_sampler, in.uv, mask_layer, 0.0).r;
+    let coverage = soft_coverage(in.pos, in.color.a * mask, system.layers.y);
+
+    let screen_uv = in.pos.xy * frame.viewport.zw;
+    let aspect = vec2f(frame.viewport.y / frame.viewport.x, 1.0);
+    let offset = normal_xy * system.anim.z * aspect;
+    let sample_uv = clamp(screen_uv + offset, vec2f(0.0), vec2f(1.0));
+    let distorted = textureSampleLevel(scene_color, material_sampler, sample_uv, 0.0).rgb;
+    return vec4f(distorted * coverage, coverage);
 }

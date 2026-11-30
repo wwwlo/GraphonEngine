@@ -1,0 +1,276 @@
+scene:
+  version: 1
+  name: 'Частицы: огонь, дым и горячий воздух'
+settings:
+  camera:
+    orbit_radius: 6.0
+    height: 3.0
+    target:
+    - 0.0
+    - 1.0
+    - 0.0
+  sun:
+    dir:
+    - 0.44959557
+    - 0.71935296
+    - 0.5295237
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 3.0
+  ambient:
+    sky:
+    - 0.12
+    - 0.15
+    - 0.2
+    sky_gain: 1.0
+    ground:
+    - 0.06
+    - 0.05
+    - 0.04
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+nodes:
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 12.0
+    - 1.0
+    - 12.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.22
+      - 0.24
+      - 0.28
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: true
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.22
+        - 0.24
+        - 0.28
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
+- id: 2
+  name: Flame · atlas 4x4 · Additive
+  kind: particles
+  transform:
+    pos:
+    - 0.0
+    - 0.08
+    - 0.0
+  particles:
+    capacity: 64
+    duration: 5.0
+    looping: true
+    space: world
+    spawn_rate: 10.0
+    burst: 4
+    shape:
+      kind: cone
+      radius: 0.22
+      angle: 6.0
+    speed:
+    - 0.2
+    - 0.5
+    spread: 0.1
+    lifetime:
+    - 1.0
+    - 1.4
+    size:
+    - 1.2
+    - 1.6
+    size_over_lifetime:
+      asset:
+        uid: 9662485203382570386
+        path: curves/Костёр_size_over_lifetime.gecv
+    rotation:
+    - 0.0
+    - 0.0
+    angular_velocity: 0.0
+    start_color:
+    - - 1.2
+      - 1.1
+      - 1.0
+      - 1.0
+    - - 1.6
+      - 1.4
+      - 1.2
+      - 1.0
+    color_over_lifetime:
+      asset:
+        uid: 17862627696664627353
+        path: curves/Костёр_color_over_lifetime.gecv
+    gravity:
+    - 0.0
+    - 0.3
+    - 0.0
+    drag: 0.2
+    stretch: 0.0
+    blend: additive
+    flipbook_tiles:
+    - 4
+    - 4
+    soft: 0.08
+    texture:
+      uid: 13476151448384486950
+      path: textures/particle/bonfire_flame_1.png
+- id: 3
+  name: Smoke · normal · Alpha
+  kind: particles
+  transform:
+    pos:
+    - 0.0
+    - 0.8
+    - 0.0
+  particles:
+    capacity: 64
+    duration: 7.0
+    looping: true
+    space: world
+    spawn_rate: 4.0
+    burst: 1
+    shape:
+      kind: cone
+      radius: 0.3
+      angle: 12.0
+    speed:
+    - 0.35
+    - 0.65
+    spread: 0.25
+    lifetime:
+    - 2.5
+    - 3.5
+    size:
+    - 1.0
+    - 1.5
+    size_over_lifetime:
+      asset:
+        uid: 9197984915785851243
+        path: curves/Дым_size_over_lifetime.gecv
+    rotation:
+    - -3.1415927
+    - 3.1415927
+    angular_velocity: 0.35
+    start_color:
+    - - 0.18
+      - 0.18
+      - 0.2
+      - 0.45
+    - - 0.28
+      - 0.28
+      - 0.3
+      - 0.35
+    color_over_lifetime:
+      asset:
+        uid: 10608834760731312871
+        path: curves/Дым_color_over_lifetime.gecv
+    gravity:
+    - 0.0
+    - 0.25
+    - 0.0
+    drag: 0.5
+    stretch: 0.0
+    blend: alpha
+    soft: 0.2
+    texture:
+      uid: 13941402459909917585
+      path: textures/particle/smoke1.png
+    normal_texture:
+      uid: 5680524013352178011
+      path: textures/particle/smoke1_nmap.png
+- id: 4
+  name: HotAir · atlas 4x4 · Distortion
+  kind: particles
+  transform:
+    pos:
+    - 0.0
+    - 0.65
+    - 0.0
+  particles:
+    capacity: 32
+    duration: 6.0
+    looping: true
+    space: world
+    spawn_rate: 3.0
+    burst: 1
+    shape:
+      kind: cone
+      radius: 0.25
+      angle: 8.0
+    speed:
+    - 0.4
+    - 0.7
+    spread: 0.15
+    lifetime:
+    - 2.0
+    - 3.0
+    size:
+    - 2.0
+    - 2.8
+    size_over_lifetime:
+      asset:
+        uid: 9197984915785851243
+        path: curves/Дым_size_over_lifetime.gecv
+    rotation:
+    - -0.35
+    - 0.35
+    angular_velocity: 0.1
+    start_color:
+    - - 1.0
+      - 1.0
+      - 1.0
+      - 0.5
+    - - 1.0
+      - 1.0
+      - 1.0
+      - 0.35
+    color_over_lifetime:
+      asset:
+        uid: 10608834760731312871
+        path: curves/Дым_color_over_lifetime.gecv
+    gravity:
+    - 0.0
+    - 0.2
+    - 0.0
+    drag: 0.4
+    stretch: 0.0
+    blend: distortion
+    flipbook_tiles:
+    - 4
+    - 4
+    distortion_strength: 0.035
+    soft: 0.25
+    normal_texture:
+      uid: 13973165823667498262
+      path: textures/particle/hot_air_seq.png
+    distortion_texture:
+      uid: 243667361383199552
+      path: textures/particle/pfx_distortion.png

@@ -592,10 +592,9 @@ pub struct FrameResources {
     pub scene_color_copy_pipeline: RenderPipeline,
     /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла).
     pub mip_blit_pipeline: RenderPipeline,
-    /// Частицы (этап 17): два режима блендинга — additive (искры/огонь)
-    /// и alpha (дым; записи сортируются на CPU).
-    pub particle_pipeline_additive: RenderPipeline,
-    pub particle_pipeline_alpha: RenderPipeline,
+    /// Частицы: общий premultiplied color pass и отдельный hot-air pass.
+    pub particle_pipeline: RenderPipeline,
+    pub particle_distortion_pipeline: RenderPipeline,
     /// Тесселяция (compute): подразделение + выдавливание по текстуре высот.
     pub tessellate_pipeline: wgpu::ComputePipeline,
 
@@ -692,8 +691,7 @@ pub struct FrameResources {
     pub shadow_sg_default_skinned_pipeline: RenderPipeline,
     pub shadow_sg_default_point_pipeline: RenderPipeline,
     pub shadow_sg_default_point_skinned_pipeline: RenderPipeline,
-    /// Частицы (этап 17): записи билбордов (48 Б) + uniforms систем
-    /// (слоты по 256 Б) + статичный квад.
+    /// Частицы: записи билбордов (64 Б) + storage-параметры систем + квад.
     pub particle_buffer: Buffer,
     pub(crate) particle_capacity: u64,
     pub particle_params_buffer: Buffer,
@@ -1264,8 +1262,8 @@ pub(crate) struct FramePipelines {
     pub(crate) mip_blit_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
     pub(crate) glass_depth_pipeline: RenderPipeline,
-    pub(crate) particle_pipeline_additive: RenderPipeline,
-    pub(crate) particle_pipeline_alpha: RenderPipeline,
+    pub(crate) particle_pipeline: RenderPipeline,
+    pub(crate) particle_distortion_pipeline: RenderPipeline,
     pub(crate) tessellate_pipeline: ComputePipeline,
     pub(crate) easu_pipeline: RenderPipeline,
     pub(crate) rcas_pipeline: RenderPipeline,

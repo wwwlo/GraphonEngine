@@ -2432,13 +2432,15 @@ pub(super) fn bgl_particles_entries() -> Vec<BindGroupLayoutEntry> {
             binding: 1,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Buffer {
-                ty: BufferBindingType::Uniform,
-                has_dynamic_offset: true,
-                min_binding_size: BufferSize::new(16),
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(crate::snapshot::PARTICLE_SYSTEM_PARAMS_BYTES),
             },
             count: None,
         },
         depth_tex_entry(2),
+        // Grab-копия fogged для hot-air distortion; основной pass её не читает.
+        color_tex_entry(3, true),
     ]
 }
 
@@ -2583,7 +2585,7 @@ mod tests {
         ("bgl_indirect_apply", 5),
         ("bgl_glass", 8),
         ("bgl_glass_sg", 9),
-        ("bgl_particles", 3),
+        ("bgl_particles", 4),
         ("bgl_fade", 1),
     ];
 
@@ -2597,6 +2599,21 @@ mod tests {
             bindings.dedup();
             assert_eq!(bindings.len(), got.len(), "{name}: дубликат binding");
         }
+    }
+
+    #[test]
+    fn particle_system_params_are_storage_table() {
+        let entries = bgl_particles_entries();
+        let params = &entries[1];
+        assert_eq!(params.binding, 1);
+        assert!(matches!(
+            params.ty,
+            BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size,
+            } if min_binding_size == BufferSize::new(crate::snapshot::PARTICLE_SYSTEM_PARAMS_BYTES)
+        ));
     }
 
     /// Теневой SG-пайплайн рендерит В атлас теней — ни одна группа его

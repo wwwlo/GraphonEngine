@@ -207,6 +207,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "custom_indirect" => ("Custom indirect (SG)", PassCategory::Indirect),
         "particles" => ("Частицы", PassCategory::Transparent),
         "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
+        "particles_distortion" => ("Частицы: hot-air", PassCategory::Transparent),
         "forward_lit" => ("Forward (непрозрачный)", PassCategory::Transparent),
         "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
         "surface_flash" => ("Вспышка поверхности", PassCategory::Editor),
@@ -1020,6 +1021,28 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "volumetric_fog", "fogged");
     w(&mut topo, "volumetric_fog", "fog_mask");
+
+    // Hot-air: grab fogged → scene_color, затем запись искажения в fogged.
+    r(
+        &mut topo,
+        "particles_distortion",
+        "fogged",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "particles_distortion",
+        "depth",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "particles_distortion",
+        "scene_color",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "particles_distortion", "scene_color");
+    w(&mut topo, "particles_distortion", "fogged");
 
     // --- Forward (непрозрачный) ------------------------------------------------
     // Читает gi_apply (gi_applied), пишет туда же (replace поверх deferred);

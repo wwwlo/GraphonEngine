@@ -1253,9 +1253,15 @@ mod tests {
         let tex = graphon_render::textures::TextureLibrary::with_white_layer();
         let curves: std::collections::HashMap<u64, crate::curve::CurveAsset> =
             std::collections::HashMap::new();
-        let _ = w1
-            .particle_sim
-            .update(&w1.particles, &[Mat4::IDENTITY], view, &tex, &curves, 0.5);
+        let _ = w1.particle_sim.update(
+            &w1.particles,
+            &[Mat4::IDENTITY],
+            view,
+            &tex,
+            &tex,
+            &curves,
+            0.5,
+        );
         let before = w1
             .particle_sim
             .save_states()

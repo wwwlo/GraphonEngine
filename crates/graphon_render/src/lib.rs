@@ -158,6 +158,7 @@ mod tests {
                 "forward_lit",
                 "particles",
                 "volumetric_fog",
+                "particles_distortion",
                 "forward_transparent",
                 "surface_flash",
                 "editor_grid",

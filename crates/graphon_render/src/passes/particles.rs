@@ -1,25 +1,30 @@
-//! `particles` — билборды партикл-систем (этап 17).
+//! `particles` — глобально отсортированные билборды всех партикл-систем.
 //!
-//! CPU-симуляция мира уже записала кадр в `RenderSnapshot.particles`
-//! (загрузка буфера — в `Renderer::render`, как у инстансов); этот пасс
-//! только кодирует дро: по одному draw(0..6, диапазон системы) на батч,
-//! сгруппированный в два render-пасса по режиму блендинга.
+//! CPU пишет записи back-to-front, каждая запись адресует параметры своей
+//! системы. Alpha и additive рисуются одним instanced-draw с premultiplied
+//! blending: additive возвращает alpha=0. Depth read-only.
 //!
-//! Пишем в `gi_applied` с LoadOp::Load — стадия стоит ПОСЛЕ gi_apply и ДО
-//! volumetric_fog, поэтому частицы честно попадают в туман и в scene_color
-//! (преломления стекла). Depth read-only: шейдер сэмплирует глубину для
-//! мягких частиц, писать её не нужно (прозрачные).
-//!
-//! Ветка PathTrace (mode 14) пасс пропускает — там кадр рисует трассировщик.
+//! `particles_distortion` идёт после volumetric_fog и до стекла. Сначала
+//! `fogged` копируется в `scene_color`, затем hot-air читает копию и пишет
+//! `fogged`: чтения собственного attachment нет.
 
 use crate::debug_view::DebugView;
-use crate::resources::UNIFORM_SLOT_BYTES;
-use crate::snapshot::MAX_PARTICLE_SYSTEMS;
+use crate::snapshot::{ParticleMode, PARTICLE_RECORD_FLOATS};
 use crate::stage::FrameContext;
 
-/// Смещение uniform-слота системы (байты): слоты по UNIFORM_SLOT_BYTES.
-fn params_offset(system: usize) -> u32 {
-    (system as u64 * UNIFORM_SLOT_BYTES) as u32
+fn record_count(ctx: &FrameContext) -> u32 {
+    (ctx.snapshot.particles.records.len() / PARTICLE_RECORD_FLOATS) as u32
+}
+
+fn has_visible_mode(ctx: &FrameContext, mode: Option<ParticleMode>) -> bool {
+    ctx.snapshot.particles.draws.iter().any(|d| {
+        d.visible
+            && d.count > 0
+            && match mode {
+                Some(mode) => d.mode == mode,
+                None => d.mode != ParticleMode::Distortion,
+            }
+    })
 }
 
 pub fn run(ctx: &mut FrameContext) {
@@ -27,66 +32,103 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("PathTrace или частицы выключены");
         return;
     }
-    let draws = &ctx.snapshot.particles.draws;
-    if draws.is_empty() || ctx.snapshot.particles.records.is_empty() {
-        ctx.note_skip("нет партикл-систем");
+    let count = record_count(ctx);
+    if count == 0 || !has_visible_mode(ctx, None) {
+        ctx.note_skip("нет видимых цветных частиц");
         return;
     }
-    // Два прохода по режимам блендинга: additive (порядок не важен) и
-    // alpha (записи уже отсортированы CPU back-to-front в кадре мира).
-    for additive in [true, false] {
-        let batch: Vec<(usize, &crate::snapshot::ParticleDraw)> = draws
-            .iter()
-            .take(MAX_PARTICLE_SYSTEMS)
-            .enumerate()
-            .filter(|(_, d)| d.count > 0 && d.additive == additive)
-            .collect();
-        if batch.is_empty() {
-            continue;
-        }
-        let stamp = ctx.gpu_stamp(if additive {
-            "particles additive"
-        } else {
-            "particles alpha"
-        });
-        let rt = &ctx.resources.rt;
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(if additive {
-                "particles additive"
-            } else {
-                "particles alpha"
-            }),
+    let stamp = ctx.gpu_stamp("particles premultiplied");
+    let rt = &ctx.resources.rt;
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("particles premultiplied"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.gi_applied_mips[0],
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &rt.depth,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.resources.particle_pipeline);
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    pass.set_bind_group(1, ctx.resources.particle_group(), &[]);
+    pass.set_vertex_buffer(0, ctx.resources.particle_quad().slice(..));
+    pass.draw(0..6, 0..count);
+}
+
+pub fn run_distortion(ctx: &mut FrameContext) {
+    if ctx.snapshot.debug_view == DebugView::PathTrace || !ctx.snapshot.particles_enabled {
+        ctx.note_skip("PathTrace или частицы выключены");
+        return;
+    }
+    let count = record_count(ctx);
+    if count == 0 || !has_visible_mode(ctx, Some(ParticleMode::Distortion)) {
+        ctx.note_skip("нет видимых distortion-частиц");
+        return;
+    }
+
+    // Grab до записи: следующий forward_transparent повторит эту копию уже
+    // после distortion, поэтому стекло увидит тот же искажённый фон.
+    let stamp = ctx.gpu_stamp("particles distortion grab");
+    let rt = &ctx.resources.rt;
+    {
+        let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("particles distortion grab"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                // gi_applied с мип-цепочкой — attachment строго single-mip.
-                view: &rt.gi_applied_mips[0],
+                view: &rt.scene_color_mips[0],
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
                 },
                 depth_slice: None,
             })],
-            // Read-only depth (depth_ops: None; в пайплайне write=false):
-            // шейдер сэмплирует глубину для мягких частиц.
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &rt.depth,
-                depth_ops: None,
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: None,
             timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(if additive {
-            &ctx.resources.particle_pipeline_additive
-        } else {
-            &ctx.resources.particle_pipeline_alpha
-        });
-        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-        pass.set_vertex_buffer(0, ctx.resources.particle_quad().slice(..));
-        for (system, d) in batch {
-            pass.set_bind_group(1, ctx.resources.particle_group(), &[params_offset(system)]);
-            pass.draw(0..6, d.first..d.first + d.count);
-        }
+        copy.set_pipeline(&ctx.resources.scene_color_copy_pipeline);
+        copy.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        copy.set_bind_group(1, ctx.resources.scene_color_copy_group(), &[]);
+        copy.draw(0..3, 0..1);
     }
+
+    let stamp = ctx.gpu_stamp("particles distortion");
+    let rt = &ctx.resources.rt;
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("particles distortion"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.fogged,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &rt.depth,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.resources.particle_distortion_pipeline);
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    pass.set_bind_group(1, ctx.resources.particle_group(), &[]);
+    pass.set_vertex_buffer(0, ctx.resources.particle_quad().slice(..));
+    pass.draw(0..6, 0..count);
 }

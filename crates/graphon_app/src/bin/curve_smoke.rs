@@ -124,11 +124,15 @@ fn main() {
         f.records.iter().all(|v| v.is_finite()),
         "записи частиц без NaN/Inf — кривые .gecv оценились в конечные числа"
     );
-    let nonzero = f.records.chunks(12).filter(|c| c[3] > 0.0).count();
+    let nonzero = f
+        .records
+        .chunks(graphon_render::snapshot::PARTICLE_RECORD_FLOATS)
+        .filter(|c| c[3] > 0.0)
+        .count();
     assert!(nonzero > 0, "у частиц ненулевой размер");
     log::info!(
         "шаг 2 ок: записей финального кадра {}, ненулевых размером {nonzero}",
-        f.records.len() / 12
+        f.records.len() / graphon_render::snapshot::PARTICLE_RECORD_FLOATS
     );
     // Видимость частиц в кадре: пиксельный диф против кадра с выключенной
     // симуляцией (тогл мира). Диф должен быть заметным — иначе частицы

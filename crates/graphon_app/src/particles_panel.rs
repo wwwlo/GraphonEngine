@@ -149,6 +149,10 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             .map(|i| world.textures.name_of(i as u32).to_string())
             .filter(|n| !n.starts_with("procedural:") && n != "white")
             .collect();
+        let data_texture_names: Vec<String> = (0..world.textures_data.len())
+            .map(|i| world.textures_data.name_of(i as u32).to_string())
+            .filter(|n| !n.starts_with("procedural:") && n != "white")
+            .collect();
 
         // ─── Параметры выбранной ─────────────────────────────────
         let before = world.particles[idx].clone();
@@ -304,58 +308,133 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     );
                 });
 
-            egui::CollapsingHeader::new("Рендер").show(ui, |ui| {
-                let blend_before = p.blend;
-                egui::ComboBox::from_id_salt("particles_blend")
-                    .selected_text(match p.blend {
-                        crate::particles::ParticleBlend::Additive => "Аддитивный",
-                        crate::particles::ParticleBlend::Alpha => "Альфа",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut p.blend,
-                            crate::particles::ParticleBlend::Additive,
-                            "Аддитивный (искры/огонь)",
-                        );
-                        ui.selectable_value(
-                            &mut p.blend,
-                            crate::particles::ParticleBlend::Alpha,
-                            "Альфа (дым, с сортировкой)",
-                        );
-                    });
-                dirty |= p.blend != blend_before;
-                dirty |= drag_f32(ui, "Мягкость краёв", &mut p.soft, 0.02);
-                p.soft = p.soft.max(0.0);
-                // Текстура: белый/процедурная точка + загруженные PNG.
-                // Внутренние ключи («procedural:soft») в подписях не
-                // светим — только человекочитаемые имена.
-                let tex_label = |key: &str| -> String {
-                    match key {
-                        "" => "Белый слой".into(),
-                        "procedural:soft" => "Мягкая точка (процедурная)".into(),
-                        other => other.into(),
-                    }
-                };
-                let mut chosen = p.texture.clone().unwrap_or_else(|| String::new());
-                egui::ComboBox::from_id_salt("particles_tex")
-                    .selected_text(tex_label(&chosen))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut chosen, String::new(), "Белый слой");
-                        ui.selectable_value(
-                            &mut chosen,
-                            "procedural:soft".to_string(),
-                            "Мягкая точка (процедурная)",
-                        );
-                        for name in &texture_names {
-                            ui.selectable_value(&mut chosen, name.clone(), name);
+            egui::CollapsingHeader::new("Рендер")
+                .default_open(true)
+                .show(ui, |ui| {
+                    let blend_before = p.blend;
+                    egui::ComboBox::from_id_salt("particles_blend")
+                        .selected_text(match p.blend {
+                            crate::particles::ParticleBlend::Additive => "Аддитивный",
+                            crate::particles::ParticleBlend::Alpha => "Альфа",
+                            crate::particles::ParticleBlend::Distortion => "Искажение",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut p.blend,
+                                crate::particles::ParticleBlend::Additive,
+                                "Аддитивный (искры/огонь)",
+                            );
+                            ui.selectable_value(
+                                &mut p.blend,
+                                crate::particles::ParticleBlend::Alpha,
+                                "Альфа (дым, с сортировкой)",
+                            );
+                            ui.selectable_value(
+                                &mut p.blend,
+                                crate::particles::ParticleBlend::Distortion,
+                                "Искажение (горячий воздух)",
+                            );
+                        });
+                    dirty |= p.blend != blend_before;
+                    dirty |= drag_f32(ui, "Мягкость краёв", &mut p.soft, 0.02);
+                    p.soft = p.soft.max(0.0);
+                    // Текстура: белый/процедурная точка + загруженные PNG.
+                    // Внутренние ключи («procedural:soft») в подписях не
+                    // светим — только человекочитаемые имена.
+                    let tex_label = |key: &str| -> String {
+                        match key {
+                            "" => "Белый слой".into(),
+                            "procedural:soft" => "Мягкая точка (процедурная)".into(),
+                            other => other.into(),
                         }
+                    };
+                    let mut chosen = p.texture.clone().unwrap_or_else(|| String::new());
+                    egui::ComboBox::from_id_salt("particles_tex")
+                        .selected_text(tex_label(&chosen))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut chosen, String::new(), "Белый слой");
+                            ui.selectable_value(
+                                &mut chosen,
+                                "procedural:soft".to_string(),
+                                "Мягкая точка (процедурная)",
+                            );
+                            for name in &texture_names {
+                                ui.selectable_value(&mut chosen, name.clone(), name);
+                            }
+                        });
+                    let new_tex = (!chosen.is_empty()).then_some(chosen);
+                    if new_tex != p.texture {
+                        p.texture = new_tex;
+                        dirty = true;
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.label("Атлас");
+                        dirty |= ui
+                            .add(egui::DragValue::new(&mut p.flipbook_tiles[0]).prefix("X "))
+                            .changed();
+                        dirty |= ui
+                            .add(egui::DragValue::new(&mut p.flipbook_tiles[1]).prefix("Y "))
+                            .changed();
                     });
-                let new_tex = (!chosen.is_empty()).then_some(chosen);
-                if new_tex != p.texture {
-                    p.texture = new_tex;
-                    dirty = true;
-                }
-            });
+
+                    let data_label = |key: &str| {
+                        if key.is_empty() {
+                            "Нет / белая".to_string()
+                        } else {
+                            crate::sg_blackboard::clip_middle(
+                                key.rsplit('/').next().unwrap_or(key),
+                                28,
+                            )
+                        }
+                    };
+                    let mut normal = p.normal_texture.clone().unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label("Нормаль");
+                        egui::ComboBox::from_id_salt("particles_normal_tex")
+                            .selected_text(data_label(&normal))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut normal, String::new(), "Нет");
+                                for name in &data_texture_names {
+                                    ui.selectable_value(&mut normal, name.clone(), name);
+                                }
+                            });
+                    });
+                    let normal = (!normal.is_empty()).then_some(normal);
+                    if normal != p.normal_texture {
+                        p.normal_texture = normal;
+                        dirty = true;
+                    }
+                    if p.normal_texture.is_some() {
+                        dirty |= drag_f32(ui, "Сила нормали", &mut p.normal_strength, 0.02);
+                    }
+
+                    if p.blend == crate::particles::ParticleBlend::Distortion {
+                        let mut distortion = p.distortion_texture.clone().unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.label("Маска искажения");
+                            egui::ComboBox::from_id_salt("particles_distortion_tex")
+                                .selected_text(data_label(&distortion))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut distortion,
+                                        String::new(),
+                                        "Белая маска",
+                                    );
+                                    for name in &data_texture_names {
+                                        ui.selectable_value(&mut distortion, name.clone(), name);
+                                    }
+                                });
+                            dirty |=
+                                drag_f32(ui, "Сила искажения", &mut p.distortion_strength, 0.002);
+                        });
+                        let distortion = (!distortion.is_empty()).then_some(distortion);
+                        if distortion != p.distortion_texture {
+                            p.distortion_texture = distortion;
+                            dirty = true;
+                        }
+                    }
+                });
         }
         if dirty {
             world.particles[idx].params.clamp();
@@ -963,12 +1042,13 @@ mod tests {
             session.particles_open = true;
             session.particles_docked = docked;
             session.particles_sel = Some(0);
+            world.particles[0].params.blend = crate::particles::ParticleBlend::Distortion;
+            world.particles[0].params.normal_texture = Some("textures/test_normal.png".into());
             let f = run(&ctx, &mut world, &mut session, docked);
             let f = run(&ctx, &mut world, &mut session, docked);
             let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
-            // Опорные подписи — из открытых по умолчанию секций (Эмиссия/
-            // Форма/Движение/Цвет) снизу сгиба: «Размер и вращение» и
-            // «Рендер» свёрнуты, их контент в кадре не обязан быть.
+            // Опорные подписи — снизу сгиба, включая новые поля секции
+            // «Рендер» после всех пикеров текстур.
             for needle in [
                 "Скорость",
                 "Между min-макс",
@@ -976,6 +1056,10 @@ mod tests {
                 "По времени жизни",
                 "Нет (белый)",
                 "Костёр",
+                "Атлас",
+                "Сила нормали",
+                "Маска искажения",
+                "Сила искажения",
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),

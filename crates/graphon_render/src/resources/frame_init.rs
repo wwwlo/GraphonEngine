@@ -738,8 +738,8 @@ impl FrameResources {
             mip_blit_pipeline,
             glass_pipeline,
             glass_depth_pipeline,
-            particle_pipeline_additive,
-            particle_pipeline_alpha,
+            particle_pipeline,
+            particle_distortion_pipeline,
             easu_pipeline,
             rcas_pipeline,
             downsample_pipeline,
@@ -1162,8 +1162,8 @@ impl FrameResources {
             glass_depth_pipeline,
             scene_color_copy_pipeline,
             mip_blit_pipeline,
-            particle_pipeline_additive,
-            particle_pipeline_alpha,
+            particle_pipeline,
+            particle_distortion_pipeline,
             tessellate_pipeline,
             frame_buffer,
             lights_buffer,
@@ -2272,8 +2272,8 @@ impl FrameResources {
             mip_blit_pipeline: light.mip_blit_pipeline,
             glass_pipeline: geometry.glass_pipeline,
             glass_depth_pipeline: geometry.glass_depth_pipeline,
-            particle_pipeline_additive: geometry.particle_pipeline_additive,
-            particle_pipeline_alpha: geometry.particle_pipeline_alpha,
+            particle_pipeline: geometry.particle_pipeline,
+            particle_distortion_pipeline: geometry.particle_distortion_pipeline,
             easu_pipeline: post.easu_pipeline,
             rcas_pipeline: post.rcas_pipeline,
             downsample_pipeline: post.downsample_pipeline,
@@ -2492,9 +2492,8 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        // Частицы (этап 17): буфер записей (растёт через
-        // ensure_particle_capacity), uniforms систем (слот 256 Б на систему)
-        // и статичный квад (2 треугольника, corner ±0.5).
+        // Частицы: буфер записей (растёт через ensure_particle_capacity),
+        // storage-параметры систем и статичный квад (2 треугольника, ±0.5).
         let particle_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("particles storage"),
             size: particle_buffer_size(PARTICLE_INITIAL_CAPACITY),
@@ -2503,8 +2502,9 @@ impl FrameResources {
         });
         let particle_params_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("particles system params"),
-            size: crate::snapshot::MAX_PARTICLE_SYSTEMS as u64 * UNIFORM_SLOT_BYTES,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            size: crate::snapshot::MAX_PARTICLE_SYSTEMS as u64
+                * crate::snapshot::PARTICLE_SYSTEM_PARAMS_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let particle_vertex_buffer = {

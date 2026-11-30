@@ -948,15 +948,16 @@ impl World {
             // под RefCell, extract &self. Пустых документов нет: None —
             // пасс скипает.
             ui: self.ui.borrow_mut().as_mut().map(|rt| rt.bake()),
-            // Редакторская видимость: дро скрытых систем вырезается
-            // (симуляция идёт — включение обратно мгновенное).
+            // Редакторская видимость: записи скрытых систем отбрасывает
+            // vertex shader (симуляция идёт — включение обратно мгновенное).
             particles: {
                 let mut frame = self.particle_frame.clone();
-                frame.draws.retain(|d| {
-                    self.particles
+                for d in &mut frame.draws {
+                    d.visible = self
+                        .particles
                         .get(d.system as usize)
-                        .map_or(true, |p| self.visible_in_editor(p.id))
-                });
+                        .is_none_or(|p| self.visible_in_editor(p.id));
+                }
                 frame
             },
             decals: {
@@ -1690,6 +1691,24 @@ fn scatter_point_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_particle_system_keeps_records_but_is_not_visible() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.update(1.0 / 60.0);
+        let id = world.particles[0].id;
+        assert!(!world.particle_frame.records.is_empty());
+        world.set_editor_hidden(id, true);
+        let snapshot = world.extract(16.0 / 9.0, 50.0, 0.1, 100.0);
+        assert!(!snapshot.particles.records.is_empty(), "симуляция идёт");
+        assert!(snapshot.particles.draws.iter().any(|d| !d.visible));
+        assert!(snapshot
+            .particles
+            .draws
+            .iter()
+            .find(|d| d.system == 0)
+            .is_some_and(|d| !d.visible));
+    }
 
     #[test]
     fn parallel_scatter_models_match_serial_order_and_values() {

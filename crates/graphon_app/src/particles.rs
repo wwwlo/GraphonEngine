@@ -18,7 +18,7 @@
 
 use glam::{vec3, Vec3};
 pub use graphon_render::snapshot::{
-    ParticleDraw, ParticleFrame, ParticleRecord, PARTICLE_RECORD_FLOATS,
+    ParticleDraw, ParticleFrame, ParticleMode, ParticleRecord, PARTICLE_RECORD_FLOATS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -411,14 +411,15 @@ pub enum SimSpace {
     Local,
 }
 
-/// Режим блендинга: additive (искры/огонь, порядок не важен) или
-/// классический alpha (дым; записи сортируются back-to-front на CPU).
+/// Режим вывода: additive (искры/огонь), классический alpha (дым) или
+/// экранное искажение (горячий воздух; отдельный pass после тумана).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ParticleBlend {
     #[default]
     Additive,
     Alpha,
+    Distortion,
 }
 
 // ─── Параметры эффекта (авторские данные ноды) ───────────────────────────
@@ -484,6 +485,24 @@ pub struct ParticleParams {
     pub stretch: f32,
     #[serde(default)]
     pub blend: ParticleBlend,
+    /// Число колонок/строк flipbook-атласа. Кадр выбирается по времени жизни.
+    #[serde(
+        default = "default_flipbook_tiles",
+        skip_serializing_if = "is_default_flipbook_tiles"
+    )]
+    pub flipbook_tiles: [u32; 2],
+    /// Сила normal-карты дыма (0 — плоский билборд).
+    #[serde(
+        default = "default_normal_strength",
+        skip_serializing_if = "is_default_normal_strength"
+    )]
+    pub normal_strength: f32,
+    /// Сила экранного смещения Distortion в долях высоты кадра.
+    #[serde(
+        default = "default_distortion_strength",
+        skip_serializing_if = "is_default_distortion_strength"
+    )]
+    pub distortion_strength: f32,
     /// Мягкие частицы: глубина fade у пересечения с геометрией (0 — выкл).
     #[serde(default = "default_soft")]
     pub soft: f32,
@@ -492,6 +511,12 @@ pub struct ParticleParams {
     /// flatten не должен видеть это поле дважды).
     #[serde(skip)]
     pub texture: Option<String>,
+    /// Normal-карта в линейной data-библиотеке (дым или hot-air).
+    #[serde(skip)]
+    pub normal_texture: Option<String>,
+    /// Скалярная маска Distortion в линейной data-библиотеке.
+    #[serde(skip)]
+    pub distortion_texture: Option<String>,
 }
 
 fn default_capacity() -> u32 {
@@ -542,6 +567,30 @@ fn default_soft() -> f32 {
     0.08
 }
 
+fn default_flipbook_tiles() -> [u32; 2] {
+    [1, 1]
+}
+
+fn default_normal_strength() -> f32 {
+    1.0
+}
+
+fn default_distortion_strength() -> f32 {
+    0.03
+}
+
+fn is_default_flipbook_tiles(v: &[u32; 2]) -> bool {
+    *v == default_flipbook_tiles()
+}
+
+fn is_default_normal_strength(v: &f32) -> bool {
+    *v == default_normal_strength()
+}
+
+fn is_default_distortion_strength(v: &f32) -> bool {
+    *v == default_distortion_strength()
+}
+
 fn default_start_color() -> MinMaxColor {
     // Пламя: жёлто-оранжевый разброс.
     MinMaxColor::Two([1.0, 0.62, 0.18, 1.0], [1.0, 0.35, 0.06, 1.0])
@@ -570,8 +619,13 @@ impl Default for ParticleParams {
             drag: default_drag(),
             stretch: 0.0,
             blend: ParticleBlend::Additive,
+            flipbook_tiles: default_flipbook_tiles(),
+            normal_strength: default_normal_strength(),
+            distortion_strength: default_distortion_strength(),
             soft: default_soft(),
             texture: None,
+            normal_texture: None,
+            distortion_texture: None,
         }
     }
 }
@@ -587,6 +641,10 @@ impl ParticleParams {
         self.drag = self.drag.max(0.0);
         self.stretch = self.stretch.clamp(0.0, 4.0);
         self.spread = self.spread.clamp(0.0, 1.0);
+        self.flipbook_tiles[0] = self.flipbook_tiles[0].clamp(1, 64);
+        self.flipbook_tiles[1] = self.flipbook_tiles[1].clamp(1, 64);
+        self.normal_strength = self.normal_strength.clamp(0.0, 4.0);
+        self.distortion_strength = self.distortion_strength.clamp(0.0, 1.0);
         self.soft = self.soft.max(0.0);
     }
 
@@ -785,10 +843,6 @@ struct SystemState {
     rng: Rng,
     /// Параметры, с которыми создан пул (смена capacity — пересоздание).
     capacity: u32,
-    /// Scratch alpha-сортировки; ёмкость живёт вместе с системой.
-    sort_order: Vec<usize>,
-    sort_depth: Vec<f32>,
-    sort_records: Vec<f32>,
 }
 
 impl SystemState {
@@ -801,9 +855,6 @@ impl SystemState {
             free: capacity,
             rng: Rng::new(seed),
             capacity,
-            sort_order: Vec::new(),
-            sort_depth: Vec::new(),
-            sort_records: Vec::new(),
         }
     }
 }
@@ -830,6 +881,10 @@ pub struct ParticleSystemSave {
 #[derive(Default)]
 pub struct ParticleSimulator {
     states: std::collections::HashMap<u64, SystemState>,
+    /// Scratch глобальной back-to-front сортировки; ёмкость сохраняется.
+    sort_order: Vec<usize>,
+    sort_depth: Vec<f32>,
+    sort_records: Vec<f32>,
 }
 
 impl ParticleSimulator {
@@ -872,19 +927,31 @@ impl ParticleSimulator {
 
     /// Шаг симуляции: `nodes` — авторские ноды, `emitter_world` — мировая
     /// матрица каждой ноды (attach-хозяин или собственная позиция),
-    /// `view` — базис камеры для сортировки alpha-систем и растяжки,
+    /// `view` — базис камеры для глобальной сортировки и растяжки,
+    /// `textures_data` — линейная библиотека normal/distortion-карт,
     /// `curves` — библиотека .gecv мира (резолв ссылок ScalarParam).
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         nodes: &[crate::world::ParticlesNode],
         matrices: &[glam::Mat4],
         view: ViewBasis,
         textures: &graphon_render::textures::TextureLibrary,
+        textures_data: &graphon_render::textures::TextureLibrary,
         curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
         dt: f32,
     ) -> ParticleFrame {
         let mut frame = ParticleFrame::default();
-        self.update_into(nodes, matrices, view, textures, curves, dt, &mut frame);
+        self.update_into(
+            nodes,
+            matrices,
+            view,
+            textures,
+            textures_data,
+            curves,
+            dt,
+            &mut frame,
+        );
         frame
     }
 
@@ -896,6 +963,7 @@ impl ParticleSimulator {
         matrices: &[glam::Mat4],
         view: ViewBasis,
         textures: &graphon_render::textures::TextureLibrary,
+        textures_data: &graphon_render::textures::TextureLibrary,
         curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
         dt: f32,
         frame: &mut ParticleFrame,
@@ -903,6 +971,11 @@ impl ParticleSimulator {
         frame.records.clear();
         frame.draws.clear();
         for (i, node) in nodes.iter().enumerate() {
+            // Таблица GPU-параметров ограничена: лишние системы не должны
+            // читать чужой слот или выходить за пределы storage-буфера.
+            if i >= graphon_render::snapshot::MAX_PARTICLE_SYSTEMS {
+                continue;
+            }
             let state = self
                 .states
                 .entry(node.id)
@@ -915,24 +988,69 @@ impl ParticleSimulator {
             let mut p = node.params.clone();
             p.clamp();
             let matrix = matrices.get(i).copied().unwrap_or(glam::Mat4::IDENTITY);
-            let first = frame.records.len() as u32 / PARTICLE_RECORD_FLOATS as u32;
-            let count = Self::step(state, &p, matrix, view, curves, dt, &mut frame.records);
-            // Пути нет — слой 0 («нет текстуры»); путь есть, файла нет —
-            // маджента-шахматка (потеря видна, как у материалов).
-            let layer = match p.texture.as_deref() {
+            let count = Self::step(
+                state,
+                &p,
+                matrix,
+                view,
+                curves,
+                dt,
+                i as u32,
+                &mut frame.records,
+            );
+            // Пути нет — слой 0; путь есть, файла нет — маджента-шахматка.
+            let layer_of = |library: &graphon_render::textures::TextureLibrary,
+                            key: Option<&str>| match key {
                 None => 0,
-                Some(k) => textures
+                Some(k) => library
                     .id_of(k)
                     .unwrap_or(graphon_render::textures::MISSING_TEXTURE_LAYER),
             };
             frame.draws.push(ParticleDraw {
-                first,
                 count,
                 system: i as u32,
-                texture_layer: layer,
-                additive: p.blend == ParticleBlend::Additive,
+                texture_layer: layer_of(textures, p.texture.as_deref()),
+                normal_layer: layer_of(textures_data, p.normal_texture.as_deref()),
+                distortion_layer: layer_of(textures_data, p.distortion_texture.as_deref()),
+                mode: match p.blend {
+                    ParticleBlend::Alpha => ParticleMode::Alpha,
+                    ParticleBlend::Additive => ParticleMode::Additive,
+                    ParticleBlend::Distortion => ParticleMode::Distortion,
+                },
                 soft: p.soft,
+                flipbook_tiles: p.flipbook_tiles,
+                normal_strength: p.normal_strength,
+                distortion_strength: p.distortion_strength,
+                visible: true,
             });
+        }
+
+        // Единый порядок для alpha, additive и distortion: сортировка систем
+        // целиком некорректна при пересечении их частиц в глубине.
+        let count = frame.records.len() / PARTICLE_RECORD_FLOATS;
+        let needs_sort = frame
+            .draws
+            .iter()
+            .any(|d| d.count > 0 && d.mode != ParticleMode::Additive);
+        if count > 1 && needs_sort {
+            let stride = PARTICLE_RECORD_FLOATS;
+            self.sort_order.clear();
+            self.sort_order.extend(0..count);
+            self.sort_depth.clear();
+            self.sort_depth.reserve(count);
+            for record in frame.records.chunks_exact(stride) {
+                let pos = Vec3::from_slice(&record[..3]);
+                self.sort_depth.push((pos - view.eye).dot(view.forward));
+            }
+            let depths = &self.sort_depth;
+            self.sort_order
+                .sort_by(|&a, &b| depths[b].total_cmp(&depths[a]));
+            self.sort_records.resize(count * stride, 0.0);
+            for (dst, src) in self.sort_order.iter().enumerate() {
+                self.sort_records[dst * stride..(dst + 1) * stride]
+                    .copy_from_slice(&frame.records[src * stride..src * stride + stride]);
+            }
+            frame.records.copy_from_slice(&self.sort_records);
         }
     }
 
@@ -946,6 +1064,7 @@ impl ParticleSimulator {
         view: ViewBasis,
         curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
         dt: f32,
+        system_index: u32,
         out: &mut Vec<f32>,
     ) -> u32 {
         // Цикл эмиссии: не-looping играет duration и затихает.
@@ -1018,6 +1137,12 @@ impl ParticleSimulator {
             };
             let vx = vel_world.dot(view.right);
             let vy = vel_world.dot(view.up);
+            let frame_count = p.flipbook_tiles[0].saturating_mul(p.flipbook_tiles[1]);
+            let flipbook_frame = if frame_count > 1 {
+                ((t * frame_count as f32) as u32).min(frame_count - 1) as f32
+            } else {
+                0.0
+            };
             ParticleRecord {
                 pos: world_pos,
                 size,
@@ -1025,34 +1150,11 @@ impl ParticleSimulator {
                 rot: particle.rot,
                 stretch: p.stretch,
                 vel_view: [vx, vy],
+                flipbook_frame,
+                system: system_index,
             }
             .write(out);
             alive += 1;
-        }
-        // Alpha-блендинг: back-to-front по глубине (additive — порядок не
-        // важен, сортировка лишняя). Сортируем уже записанные f32-блоки.
-        if p.blend == ParticleBlend::Alpha && alive > 1 {
-            let stride = PARTICLE_RECORD_FLOATS;
-            let alive = alive as usize;
-            let start = out.len() - alive * stride;
-            state.sort_order.clear();
-            state.sort_order.extend(0..alive);
-            state.sort_depth.clear();
-            state.sort_depth.reserve(alive);
-            for i in 0..alive {
-                let pos = Vec3::from_slice(&out[start + i * stride..start + i * stride + 3]);
-                state.sort_depth.push((pos - view.eye).dot(view.forward));
-            }
-            let depths = &state.sort_depth;
-            state
-                .sort_order
-                .sort_by(|&a, &b| depths[b].total_cmp(&depths[a]));
-            state.sort_records.resize(alive * stride, 0.0);
-            for (dst, src) in state.sort_order.iter().enumerate() {
-                state.sort_records[dst * stride..(dst + 1) * stride]
-                    .copy_from_slice(&out[start + src * stride..start + (src + 1) * stride]);
-            }
-            out[start..].copy_from_slice(&state.sort_records);
         }
         alive
     }
@@ -1154,7 +1256,7 @@ impl ParticleSimulator {
     }
 }
 
-/// Базис камеры кадра (сортировка alpha-систем и растяжка по скорости).
+/// Базис камеры кадра (глобальная сортировка и растяжка по скорости).
 #[derive(Clone, Copy, Debug)]
 pub struct ViewBasis {
     pub eye: Vec3,
@@ -1330,6 +1432,11 @@ mod tests {
         assert!(matches!(p.speed, ScalarParam::Between(..)));
         assert!(matches!(p.start_color, MinMaxColor::Two(..)));
         assert!(p.texture.is_none());
+        assert_eq!(p.flipbook_tiles, [1, 1]);
+        assert_eq!(p.normal_strength, 1.0);
+        assert!(p.normal_texture.is_none());
+        assert!(p.distortion_texture.is_none());
+        assert_eq!(p.distortion_strength, 0.03);
         // Полный round-trip дефолтов: писатель-читатель одной схемы.
         let text = serde_yaml_ng::to_string(&p).unwrap();
         let back: ParticleParams = serde_yaml_ng::from_str(&text).unwrap();
@@ -1361,10 +1468,10 @@ mod tests {
         );
     }
 
-    /// Запись рендера: ровно 12 f32, порядок полей стабильный (зеркало
+    /// Запись рендера: ровно 16 f32, порядок полей стабильный (зеркало
     /// шейдера — контракт с GPU).
     #[test]
-    fn record_layout_is_12_floats() {
+    fn record_layout_is_16_floats() {
         let r = ParticleRecord {
             pos: vec3(1.0, 2.0, 3.0),
             size: 0.5,
@@ -1372,6 +1479,8 @@ mod tests {
             rot: 0.1,
             stretch: 0.0,
             vel_view: [2.0, -1.0],
+            flipbook_frame: 7.0,
+            system: 3,
         };
         let mut out = Vec::new();
         r.write(&mut out);
@@ -1379,6 +1488,7 @@ mod tests {
         assert_eq!(&out[0..4], &[1.0, 2.0, 3.0, 0.5]);
         assert_eq!(&out[4..8], &[1.0, 0.5, 0.25, 0.75]);
         assert_eq!(&out[8..12], &[0.1, 0.0, 2.0, -1.0]);
+        assert_eq!(&out[12..16], &[7.0, 3.0, 0.0, 0.0]);
     }
 
     /// Детерминизм: одинаковые системы с одинаковым id и параметрами
@@ -1418,6 +1528,7 @@ mod tests {
                 &matrices,
                 view,
                 &textures,
+                &textures,
                 &no_curves,
                 1.0 / 60.0,
             );
@@ -1426,6 +1537,7 @@ mod tests {
                 std::slice::from_ref(&node),
                 &matrices,
                 view,
+                &textures,
                 &textures,
                 &no_curves,
                 1.0 / 60.0,
@@ -1472,6 +1584,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &textures,
             &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
@@ -1485,6 +1598,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &textures,
             &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
@@ -1493,41 +1607,49 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &textures,
             &std::collections::HashMap::new(),
             0.5,
         );
         assert_eq!(f2.draws[0].count, 0, "все умерли по lifetime");
     }
 
-    /// Alpha-система сортируется back-to-front; additive — не сортируется.
+    /// Alpha, additive и distortion сортируются вместе по глубине частицы,
+    /// а не по индексу системы; равные глубины стабильны.
     #[test]
-    fn alpha_systems_sorted_back_to_front() {
-        let base = ParticleParams {
-            capacity: 8,
-            spawn_rate: 0.0,
-            burst: 3,
-            duration: 100.0,
-            lifetime: ScalarParam::constant(10.0),
-            blend: ParticleBlend::Alpha,
-            drag: 0.0,
-            gravity: [0.0; 3],
-            speed: ScalarParam::constant(0.0),
-            ..ParticleParams::default()
-        };
-        // Спавним 3 частицы на разной глубине — burst из точки даёт
-        // нулевые скорости, глубину задаёт позиция эмиттера... здесь
-        // все из одной точки. Проверяем инвариант слабее: порядок
-        // стабилен и записи на месте.
-        let node = crate::world::ParticlesNode {
+    fn all_systems_sorted_globally_back_to_front() {
+        let node = |id, blend| crate::world::ParticlesNode {
             tags: Vec::new(),
-            id: 99,
-            name: "дым".into(),
+            id,
+            name: format!("система {id}"),
             parent: None,
-            local: Mat4::from_translation(Vec3::ZERO),
-            transform: Mat4::from_translation(Vec3::ZERO),
-            params: base,
+            local: Mat4::IDENTITY,
+            transform: Mat4::IDENTITY,
+            params: ParticleParams {
+                capacity: 8,
+                spawn_rate: 0.0,
+                burst: 1,
+                duration: 100.0,
+                lifetime: ScalarParam::constant(10.0),
+                blend,
+                drag: 0.0,
+                gravity: [0.0; 3],
+                speed: ScalarParam::constant(0.0),
+                shape: EmitterShape::Point,
+                ..ParticleParams::default()
+            },
         };
-        let matrices = [glam::Mat4::IDENTITY];
+        // Порядок систем специально не совпадает с порядком глубин.
+        let nodes = vec![
+            node(99, ParticleBlend::Alpha),
+            node(100, ParticleBlend::Additive),
+            node(101, ParticleBlend::Distortion),
+        ];
+        let matrices = [
+            Mat4::from_translation(Vec3::Z),
+            Mat4::from_translation(Vec3::NEG_Z),
+            Mat4::IDENTITY,
+        ];
         let view = ViewBasis {
             eye: Vec3::Z * 5.0,
             forward: Vec3::NEG_Z,
@@ -1537,19 +1659,150 @@ mod tests {
         let textures = graphon_render::textures::TextureLibrary::with_white_layer();
         let mut sim = ParticleSimulator::default();
         let f = sim.update(
-            std::slice::from_ref(&node),
+            &nodes,
             &matrices,
             view,
+            &textures,
             &textures,
             &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
-        assert_eq!(f.draws[0].count, 3, "burst выпустил 3");
+        let records: Vec<_> = f.records.chunks_exact(PARTICLE_RECORD_FLOATS).collect();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0][2], -1.0, "дальняя additive первая");
+        assert_eq!(records[1][2], 0.0, "distortion по своей глубине");
+        assert_eq!(records[2][2], 1.0, "ближняя alpha последняя");
+        assert_eq!(
+            [
+                records[0][13] as u32,
+                records[1][13] as u32,
+                records[2][13] as u32,
+            ],
+            [1, 2, 0],
+            "система читается из записи, а не из диапазона draw"
+        );
+
+        let mut tied_sim = ParticleSimulator::default();
+        let tied = tied_sim.update(
+            &nodes,
+            &[Mat4::IDENTITY; 3],
+            view,
+            &textures,
+            &textures,
+            &std::collections::HashMap::new(),
+            1.0 / 60.0,
+        );
+        let systems: Vec<u32> = tied
+            .records
+            .chunks_exact(PARTICLE_RECORD_FLOATS)
+            .map(|r| r[13] as u32)
+            .collect();
+        assert_eq!(systems, [0, 1, 2], "равные глубины сохраняют порядок");
+    }
+
+    /// Системы сверх GPU-капа не попадают в записи и не читают чужой слот.
+    #[test]
+    fn systems_above_cap_are_not_emitted() {
+        let nodes: Vec<_> = (0..=graphon_render::snapshot::MAX_PARTICLE_SYSTEMS)
+            .map(|i| crate::world::ParticlesNode {
+                tags: Vec::new(),
+                id: 500 + i as u64,
+                name: format!("система {i}"),
+                parent: None,
+                local: Mat4::IDENTITY,
+                transform: Mat4::IDENTITY,
+                params: ParticleParams {
+                    capacity: 1,
+                    spawn_rate: 0.0,
+                    burst: 1,
+                    lifetime: ScalarParam::constant(10.0),
+                    ..ParticleParams::default()
+                },
+            })
+            .collect();
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let mut sim = ParticleSimulator::default();
+        let f = sim.update(
+            &nodes,
+            &[Mat4::IDENTITY; graphon_render::snapshot::MAX_PARTICLE_SYSTEMS + 1],
+            view,
+            &textures,
+            &textures,
+            &std::collections::HashMap::new(),
+            1.0 / 60.0,
+        );
+        assert_eq!(
+            f.draws.len(),
+            graphon_render::snapshot::MAX_PARTICLE_SYSTEMS
+        );
         assert_eq!(
             f.records.len(),
-            3 * PARTICLE_RECORD_FLOATS,
-            "записи на месте"
+            graphon_render::snapshot::MAX_PARTICLE_SYSTEMS * PARTICLE_RECORD_FLOATS
         );
+        assert!(f
+            .records
+            .chunks_exact(PARTICLE_RECORD_FLOATS)
+            .all(|r| (r[13] as usize) < graphon_render::snapshot::MAX_PARTICLE_SYSTEMS));
+    }
+
+    /// Flipbook 4×4 идёт по нормированному времени жизни и clamp'ится на 15.
+    #[test]
+    fn flipbook_uses_lifetime_frame() {
+        let node = crate::world::ParticlesNode {
+            tags: Vec::new(),
+            id: 104,
+            name: "атлас".into(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            transform: Mat4::IDENTITY,
+            params: ParticleParams {
+                capacity: 1,
+                spawn_rate: 0.0,
+                burst: 1,
+                duration: 100.0,
+                lifetime: ScalarParam::constant(1.0),
+                flipbook_tiles: [4, 4],
+                drag: 0.0,
+                gravity: [0.0; 3],
+                speed: ScalarParam::constant(0.0),
+                shape: EmitterShape::Point,
+                ..ParticleParams::default()
+            },
+        };
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let mut sim = ParticleSimulator::default();
+        let f = sim.update(
+            std::slice::from_ref(&node),
+            &[Mat4::IDENTITY],
+            view,
+            &textures,
+            &textures,
+            &std::collections::HashMap::new(),
+            0.5,
+        );
+        assert_eq!(f.records[12], 8.0, "t=0.5 → кадр 8");
+        let f = sim.update(
+            std::slice::from_ref(&node),
+            &[Mat4::IDENTITY],
+            view,
+            &textures,
+            &textures,
+            &std::collections::HashMap::new(),
+            0.49,
+        );
+        assert_eq!(f.records[12], 15.0, "t=0.99 → последний кадр");
     }
 
     /// Local-space: частицы едут с матрицей эмиттера (мир читает записи).
@@ -1592,6 +1845,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &textures,
             &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
@@ -1601,6 +1855,7 @@ mod tests {
             std::slice::from_ref(&node),
             &moved,
             view,
+            &textures,
             &textures,
             &std::collections::HashMap::new(),
             1.0 / 60.0,
@@ -1619,6 +1874,9 @@ mod tests {
             drag: -1.0,
             stretch: 100.0,
             spread: 42.0,
+            flipbook_tiles: [0, 100],
+            normal_strength: -2.0,
+            distortion_strength: 2.0,
             soft: -0.5,
             ..ParticleParams::default()
         };
@@ -1630,6 +1888,9 @@ mod tests {
         assert_eq!(p.drag, 0.0);
         assert_eq!(p.stretch, 4.0);
         assert_eq!(p.spread, 1.0);
+        assert_eq!(p.flipbook_tiles, [1, 64]);
+        assert_eq!(p.normal_strength, 0.0);
+        assert_eq!(p.distortion_strength, 1.0);
         assert_eq!(p.soft, 0.0);
     }
 }

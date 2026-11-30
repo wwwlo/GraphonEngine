@@ -3121,8 +3121,8 @@ impl FrameResources {
         })
     }
 
-    /// Группа пасса частиц (этап 17): весь буфер записей + uniform системы
-    /// (динамический offset = слот 256 Б) + глубина кадра (depth-fade).
+    /// Группа пассов частиц: записи + storage-параметры систем + глубина и
+    /// grab-копия scene_color для distortion.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_particles_group(
         device: &Device,
@@ -3141,17 +3141,15 @@ impl FrameResources {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: params_buffer,
-                        offset: 0,
-                        // Динамический offset выбирает слот системы (256 Б);
-                        // записи адресует instance_index (диапазон дро).
-                        size: BufferSize::new(16),
-                    }),
+                    resource: params_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 2,
                     resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&rt.scene_color),
                 },
             ],
         })

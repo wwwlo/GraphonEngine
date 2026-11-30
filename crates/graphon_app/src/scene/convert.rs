@@ -931,6 +931,16 @@ impl SceneData {
                 particles: Some(GesParticles {
                     params: pn.params.clone(),
                     texture: pn.params.texture.as_ref().map(|t| asset_ref(t, assets)),
+                    normal_texture: pn
+                        .params
+                        .normal_texture
+                        .as_ref()
+                        .map(|t| asset_ref(t, assets)),
+                    distortion_texture: pn
+                        .params
+                        .distortion_texture
+                        .as_ref()
+                        .map(|t| asset_ref(t, assets)),
                 }),
                 instance: None,
                 camera: None,
@@ -1885,6 +1895,14 @@ pub(crate) fn walk_nodes(
                     .texture
                     .as_ref()
                     .map(|t| asset_key_into(reg, t, &mut out.warnings));
+                params.normal_texture = g
+                    .normal_texture
+                    .as_ref()
+                    .map(|t| asset_key_into(reg, t, &mut out.warnings));
+                params.distortion_texture = g
+                    .distortion_texture
+                    .as_ref()
+                    .map(|t| asset_key_into(reg, t, &mut out.warnings));
                 let p = if parent_to.is_some() {
                     // Локальный offset родителя (см. Audio).
                     vec3(t.pos[0], t.pos[1], t.pos[2])
@@ -2520,6 +2538,11 @@ impl SceneData {
                     match serde_yaml_ng::from_value::<ParticleParams>(value.clone()) {
                         Ok(mut np) => {
                             np.clamp();
+                            // Текстурные ключи serde(skip) в атомарный params
+                            // не входят — патч параметров не снимает ссылки.
+                            np.texture = pn.params.texture.clone();
+                            np.normal_texture = pn.params.normal_texture.clone();
+                            np.distortion_texture = pn.params.distortion_texture.clone();
                             pn.params = np;
                         }
                         Err(e) => log::warn!("патч particles.params: {e}"),
@@ -2527,6 +2550,18 @@ impl SceneData {
                 }
                 "particles.texture" => {
                     pn.params.texture = match value {
+                        Value::Null => None,
+                        v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
+                    };
+                }
+                "particles.normal_texture" => {
+                    pn.params.normal_texture = match value {
+                        Value::Null => None,
+                        v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
+                    };
+                }
+                "particles.distortion_texture" => {
+                    pn.params.distortion_texture = match value {
                         Value::Null => None,
                         v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
                     };

@@ -51,7 +51,7 @@ pub const SKIN_PALETTE_INITIAL: u64 = 256;
 /// Начальная ёмкость буфера частиц в записях (этап 17); растёт через
 /// `ensure_particle_capacity`.
 pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;
-/// Размер буфера частиц в байтах: записи по 48 Б без выравнивания —
+/// Размер буфера частиц в байтах: записи по 64 Б без выравнивания —
 /// биндится целиком, индексация через instance_index.
 pub const fn particle_buffer_size(records: u64) -> u64 {
     records * (crate::snapshot::PARTICLE_RECORD_FLOATS as u64) * 4

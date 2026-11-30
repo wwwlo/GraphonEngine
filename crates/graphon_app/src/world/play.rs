@@ -477,6 +477,7 @@ impl World {
                 &matrices,
                 view,
                 &self.textures,
+                &self.textures_data,
                 &self.curves,
                 dt,
                 &mut self.particle_frame,

@@ -459,6 +459,21 @@ impl World {
                 }
             }
         }
+        if !scene.data_texture_refs().is_empty() {
+            let textures = Arc::make_mut(&mut self.textures_data);
+            for tex_ref in scene.data_texture_refs() {
+                if textures.id_of(tex_ref).is_some() {
+                    continue;
+                }
+                match crate::texture_import::load_texture_for_library(tex_ref) {
+                    Ok((rgba, w, h, mips)) => {
+                        log::info!("карта «{tex_ref}»: {w}×{h} → data-слой {}", textures.len());
+                        textures.push_mips(tex_ref.to_string(), &rgba, w, h, &mips);
+                    }
+                    Err(e) => log::warn!("{e} — материал останется без data-карты"),
+                }
+            }
+        }
         if !scene.audio_buffer_refs().is_empty() {
             let buffers = Arc::make_mut(&mut self.audio_buffers);
             for wav in scene.audio_buffer_refs() {

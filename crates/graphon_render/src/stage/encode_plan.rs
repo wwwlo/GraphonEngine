@@ -580,6 +580,7 @@ fn stage_skip(
             | "custom_indirect"
             | "particles"
             | "volumetric_fog"
+            | "particles_distortion"
             | "forward_lit"
             | "forward_transparent"
             | "editor_grid"

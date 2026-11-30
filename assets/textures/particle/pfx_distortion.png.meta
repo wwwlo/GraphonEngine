@@ -1,0 +1,18 @@
+uid: 243667361383199552
+kind: Texture
+hash: 1912299020397537314
+size: 14590
+mtime: 1796041740
+runtime:
+  hash: 1912299020397537314
+  settings: 15607148060877773199
+  tex: 1
+tex:
+  preset: shading
+  unchanged: false
+  mipmap: box
+  resolution: auto
+  srgb: null
+  invert_g: false
+  gamma_mips: true
+  quality: normal

@@ -679,6 +679,16 @@ impl EditorSession {
         screen_px: (f32, f32),
         viewport_px: (u32, u32),
     ) {
+        if world.particles.len() >= graphon_render::snapshot::MAX_PARTICLE_SYSTEMS {
+            self.add_toast(
+                crate::toast::Kind::Warn,
+                format!(
+                    "Достигнут лимит: {} партикл-систем",
+                    graphon_render::snapshot::MAX_PARTICLE_SYSTEMS
+                ),
+            );
+            return;
+        }
         let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
         // Система на 0.05 над поверхностью под курсором (геометрия или y=0);
         // луч в небо — перед камерой.

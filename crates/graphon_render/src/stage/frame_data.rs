@@ -473,6 +473,12 @@ pub fn default_stages() -> Vec<Stage> {
             name: "volumetric_fog",
             run: crate::passes::volumetric_fog::run,
         },
+        // Hot-air читает grab готового тумана и частиц; следующее стекло
+        // повторно копирует уже искажённый fogged в scene_color.
+        Stage {
+            name: "particles_distortion",
+            run: crate::passes::particles::run_distortion,
+        },
         Stage {
             name: "forward_transparent",
             run: crate::passes::forward::run,

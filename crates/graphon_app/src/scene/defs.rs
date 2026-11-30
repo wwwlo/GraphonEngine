@@ -2326,6 +2326,10 @@ pub struct GesParticles {
     pub params: ParticleParams,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<GesRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_texture: Option<GesRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distortion_texture: Option<GesRef>,
 }
 
 impl Default for GesParticles {
@@ -2333,6 +2337,8 @@ impl Default for GesParticles {
         Self {
             params: ParticleParams::default(),
             texture: None,
+            normal_texture: None,
+            distortion_texture: None,
         }
     }
 }

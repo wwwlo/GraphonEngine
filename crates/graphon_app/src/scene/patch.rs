@@ -252,12 +252,26 @@ pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(Str
             Err(e) => log::warn!("дифф частиц: сериализация params: {e}"),
         }
     }
-    if t.params.texture != c.params.texture {
-        let v = match &c.params.texture {
-            None => Value::Null,
-            Some(k) => v_string(&asset_ref(k, None).path),
-        };
-        d.push(("particles.texture".to_string(), v));
+    for (path, old, new) in [
+        ("particles.texture", &t.params.texture, &c.params.texture),
+        (
+            "particles.normal_texture",
+            &t.params.normal_texture,
+            &c.params.normal_texture,
+        ),
+        (
+            "particles.distortion_texture",
+            &t.params.distortion_texture,
+            &c.params.distortion_texture,
+        ),
+    ] {
+        if old != new {
+            let v = match new {
+                None => Value::Null,
+                Some(k) => v_string(&asset_ref(k, None).path),
+            };
+            d.push((path.to_string(), v));
+        }
     }
     d
 }

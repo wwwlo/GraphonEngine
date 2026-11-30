@@ -283,6 +283,21 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
   `save_ges` создаёт родительский каталог
   (`crates/graphon_app/src/scene/convert.rs:497-546`).
 
+Партикл-нода (`kind: particles`) дополнительно принимает:
+- `blend: additive | alpha | distortion` — premultiplied огонь/дым либо hot-air;
+- `flipbook_tiles: [columns, rows]` — atlas проигрывается один раз за lifetime
+  частицы (дефолт `[1, 1]`);
+- `texture`, `normal_texture`, `distortion_texture` — независимые `{uid, path}`
+  ссылки. Цветная текстура грузится в sRGB-библиотеку, normal и distortion mask —
+  в линейную `textures_data`; для маски используется preset `shading`;
+- `normal_strength`, `distortion_strength`, `soft` — сила normal, экранного
+  смещения и depth-fade. Старые файлы без полей читаются с прежними дефолтами.
+
+Собранный пример — `assets/scenes/particle_vfx.ges`: Flame (`bonfire_flame_1`,
+4×4, additive), Smoke (`smoke1` + `smoke1_nmap`, alpha), HotAir (`hot_air_seq`,
+4×4 + `pfx_distortion`, distortion). GPU A/B — `cargo run -p graphon_app --bin
+vfx_smoke`, PNG сохраняются в `artifacts/vfx_smoke_*.png`.
+
 ### `.gmat` подробнее
 
 `GraphonMaterial` (`crates/graphon_app/src/graphon_material.rs:38-122`):

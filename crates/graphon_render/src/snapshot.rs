@@ -1392,17 +1392,20 @@ pub struct FogNoiseSnapshot {
     pub gray8: std::sync::Arc<Vec<u8>>,
 }
 
-/// Максимум партикл-систем в сцене (этап 17): per-system uniform-буферы
-/// в стиле декалей + пулы CPU-симуляции.
+/// Максимум партикл-систем в сцене: слоты read-only storage-таблицы
+/// параметров + пулы CPU-симуляции.
 pub const MAX_PARTICLE_SYSTEMS: usize = 16;
+/// Параметры системы для shaders/particles.wgsl: 3 × vec4f.
+pub const PARTICLE_SYSTEM_FLOATS: usize = 12;
+pub const PARTICLE_SYSTEM_PARAMS_BYTES: u64 = (PARTICLE_SYSTEM_FLOATS * 4) as u64;
 
 // ─── Частицы (этап 17) ───────────────────────────────────────────────────
 
 /// Число f32 на частицу в буфере рендера (зеркало Particle в
-/// shaders/particles.wgsl: 3 × vec4).
-pub const PARTICLE_RECORD_FLOATS: usize = 12;
+/// shaders/particles.wgsl: 4 × vec4).
+pub const PARTICLE_RECORD_FLOATS: usize = 16;
 
-/// Запись частицы для рендера (48 байт): билборд строит VS.
+/// Запись частицы для рендера (64 байта): билборд строит VS.
 #[derive(Clone, Copy, Debug)]
 pub struct ParticleRecord {
     pub pos: Vec3,
@@ -1416,6 +1419,10 @@ pub struct ParticleRecord {
     /// Скорость в VIEW-пространстве (xy; длина = скорость — по ней
     /// растягивается квад).
     pub vel_view: [f32; 2],
+    /// Кадр flipbook, вычисленный CPU по времени жизни частицы.
+    pub flipbook_frame: f32,
+    /// Индекс параметров системы в ParticleFrame.draws.
+    pub system: u32,
 }
 
 impl ParticleRecord {
@@ -1424,36 +1431,54 @@ impl ParticleRecord {
         out.extend_from_slice(&[self.pos.x, self.pos.y, self.pos.z, self.size]);
         out.extend_from_slice(&self.color);
         out.extend_from_slice(&[self.rot, self.stretch, self.vel_view[0], self.vel_view[1]]);
+        out.extend_from_slice(&[self.flipbook_frame, self.system as f32, 0.0, 0.0]);
     }
 }
 
-/// Один дро-батч системы: диапазон записей + состояние пайплайна.
+/// Режим particle pipeline; числа — контракт shaders/particles.wgsl.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ParticleMode {
+    Alpha = 0,
+    Additive = 1,
+    Distortion = 2,
+}
+
+/// Параметры одной системы: storage-таблица адресуется `ParticleRecord.system`.
 #[derive(Clone, Debug)]
 pub struct ParticleDraw {
-    /// Индекс первой записи в общем буфере.
-    pub first: u32,
-    pub count: u32,
-    /// Индекс партикл-системы в списке мира (редакторский фильтр
-    /// видимости режет кадр по нему — без него не сопоставить).
+    /// Индекс партикл-системы в списке мира (и слот GPU-параметров).
     pub system: u32,
-    /// Слой текстуры в material-массиве (0 — белый).
+    /// Число живых записей системы (для статистики и раннего skip).
+    pub count: u32,
+    /// Слой цветной текстуры в material-массиве (0 — белый).
     pub texture_layer: u32,
-    /// Additive-блендинг (иначе alpha).
-    pub additive: bool,
+    /// Слой normal-карты в линейном data-массиве.
+    pub normal_layer: u32,
+    /// Слой скалярной distortion-маски в линейном data-массиве.
+    pub distortion_layer: u32,
+    pub mode: ParticleMode,
     /// Глубина fade мягких частиц (0 — выкл).
     pub soft: f32,
+    /// Колонки/строки flipbook-атласа.
+    pub flipbook_tiles: [u32; 2],
+    pub normal_strength: f32,
+    pub distortion_strength: f32,
+    /// Редакторская видимость; симуляция скрытой системы продолжается.
+    pub visible: bool,
 }
 
 /// Кадр частиц: единственное, что уходит в рендер (как skin_palette).
 #[derive(Clone, Default, Debug)]
 pub struct ParticleFrame {
-    /// Плоский массив записей (12 f32 на частицу).
+    /// Глобально отсортированный back-to-front массив (16 f32 на частицу).
     pub records: Vec<f32>,
+    /// Параметры систем, адресуемые из каждой записи.
     pub draws: Vec<ParticleDraw>,
 }
 
 impl ParticleFrame {
     pub fn is_empty(&self) -> bool {
-        self.draws.iter().all(|d| d.count == 0)
+        self.records.is_empty()
     }
 }
