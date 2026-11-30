@@ -298,6 +298,29 @@ pub(crate) fn inspect_particles(
             dirty |= drag_f32(ui, "Сила нормали", &mut params.normal_strength, 0.02);
         }
 
+        if params.blend != crate::particles::ParticleBlend::Distortion {
+            let mut flow = params.flow_texture.clone().unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label("Flow map");
+                egui::ComboBox::from_id_salt("particles_flow_tex")
+                    .selected_text(data_label(&flow))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut flow, String::new(), "Нет");
+                        for name in &data_texture_names {
+                            ui.selectable_value(&mut flow, name.clone(), name);
+                        }
+                    });
+            });
+            let flow = (!flow.is_empty()).then_some(flow);
+            if flow != params.flow_texture {
+                params.flow_texture = flow;
+                dirty = true;
+            }
+            if params.flow_texture.is_some() {
+                dirty |= drag_f32(ui, "Сила потока", &mut params.flow_strength, 0.01);
+            }
+        }
+
         if params.blend == crate::particles::ParticleBlend::Distortion {
             let mut distortion = params.distortion_texture.clone().unwrap_or_default();
             ui.horizontal(|ui| {
@@ -727,30 +750,12 @@ fn resolve_curve_refs(world: &mut World, session: &mut EditorSession, idx: usize
     let needs: Vec<(&'static str, String)> = {
         let p = &world.particles[idx].params;
         let mut v: Vec<(&'static str, String)> = Vec::new();
-        let mut scalar =
-            |slot: &ScalarParam,
-             name: &'static str,
-             curves: &std::collections::HashMap<u64, CurveAsset>| {
-                if let ScalarParam::Asset { asset } = slot {
-                    if (asset.uid == 0 || !curves.contains_key(&asset.uid))
-                        && !asset.path.is_empty()
-                    {
-                        v.push((name, asset.path.clone()));
-                    }
-                }
-            };
-        scalar(&p.speed, "speed", &world.curves);
-        scalar(&p.lifetime, "lifetime", &world.curves);
-        scalar(&p.size, "size", &world.curves);
-        scalar(&p.size_over_lifetime, "size_over_lifetime", &world.curves);
-        scalar(&p.rotation, "rotation", &world.curves);
-        scalar(&p.angular_velocity, "angular_velocity", &world.curves);
-        if let Some(GradientParam::Asset { asset }) = &p.color_over_lifetime {
+        p.for_each_curve_asset(|name, asset| {
             if (asset.uid == 0 || !world.curves.contains_key(&asset.uid)) && !asset.path.is_empty()
             {
-                v.push(("color_over_lifetime", asset.path.clone()));
+                v.push((name, asset.path.clone()));
             }
-        }
+        });
         v
     };
     for (field, path) in needs {

@@ -287,16 +287,20 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 - `blend: additive | alpha | distortion` — premultiplied огонь/дым либо hot-air;
 - `flipbook_tiles: [columns, rows]` — atlas проигрывается один раз за lifetime
   частицы (дефолт `[1, 1]`);
-- `texture`, `normal_texture`, `distortion_texture` — независимые `{uid, path}`
-  ссылки. Цветная текстура грузится в sRGB-библиотеку, normal и distortion mask —
-  в линейную `textures_data`; для маски используется preset `shading`;
-- `normal_strength`, `distortion_strength`, `soft` — сила normal, экранного
-  смещения и depth-fade. Старые файлы без полей читаются с прежними дефолтами.
+- `texture`, `normal_texture`, `flow_texture`, `distortion_texture` — независимые
+  `{uid, path}` ссылки. Цветная текстура грузится в sRGB-библиотеку, normal, RG flow
+  map и distortion mask — в линейную `textures_data`; для маски используется preset
+  `shading`. Flow map двигает UV по нормированному времени жизни двумя фазами с
+  crossfade, не смешивая соседние кадры flipbook; `(R,G)=(0.5,0.5)` означает покой;
+- `normal_strength`, `flow_strength`, `distortion_strength`, `soft` — сила normal,
+  UV-потока (дефолт 0 — выкл), экранного смещения и depth-fade. Старые файлы без
+  полей читаются с прежними дефолтами.
 
 Собранный пример — `assets/scenes/particle_vfx.ges`: Flame (`bonfire_flame_1`,
-4×4, additive), Smoke (`smoke1` + `smoke1_nmap`, alpha), HotAir (`hot_air_seq`,
-4×4 + `pfx_distortion`, distortion). GPU A/B — `cargo run -p graphon_app --bin
-vfx_smoke`, PNG сохраняются в `artifacts/vfx_smoke_*.png`.
+4×4, additive), Smoke (`smoke1` + `smoke1_nmap` + flow `pfx_distortion`, alpha),
+HotAir (`hot_air_seq`, 4×4 + `pfx_distortion`, distortion). GPU A/B —
+`cargo run -p graphon_app --bin vfx_smoke`, PNG сохраняются в
+`artifacts/vfx_smoke_*.png`.
 
 ### `.gmat` подробнее
 

@@ -1,4 +1,4 @@
-//! GPU smoke VFX: flipbook 4×4, normal-дым, premultiplied sorting и hot-air.
+//! GPU smoke VFX: flipbook 4×4, flow/normal-дым, premultiplied sorting и hot-air.
 //! Запуск из корня: `cargo run -p graphon_app --bin vfx_smoke`.
 //! PNG: artifacts/vfx_smoke_*.png. Release не требуется.
 
@@ -29,6 +29,8 @@ fn main() {
         .position(|p| p.params.blend == ParticleBlend::Alpha)
         .expect("Smoke с Alpha");
     assert!(world.particles[smoke].params.normal_texture.is_some());
+    assert!(world.particles[smoke].params.flow_texture.is_some());
+    assert!(world.particles[smoke].params.flow_strength > 0.0);
     assert!(world
         .particles
         .iter()
@@ -119,6 +121,10 @@ fn main() {
         "flipbook меняет кадры: {flipbook_frames:?}"
     );
     assert!(frame.draws.iter().any(|d| d.normal_layer > 0));
+    assert!(frame
+        .draws
+        .iter()
+        .any(|d| { d.flow_layer > graphon_render::textures::MISSING_TEXTURE_LAYER }));
     assert!(frame.draws.iter().any(|d| d.distortion_layer > 0));
     save_png("vfx_smoke_full", &full);
 
@@ -149,8 +155,21 @@ fn main() {
     save_png("vfx_smoke_no_normal", &no_normal);
     world.particles[smoke].params.normal_texture = normal;
 
+    // Flow map: та же симуляция и normal, нулевая сила возвращает прежний UV.
+    let flow_strength = world.particles[smoke].params.flow_strength;
+    world.particles[smoke].params.flow_strength = 0.0;
+    world.update(0.0);
+    let no_flow = render(&mut world, false);
+    let flow_diff = diff_pixels(&no_distortion, &no_flow);
+    assert!(
+        flow_diff > 20,
+        "flow map должна двигать UV дыма: diff={flow_diff}"
+    );
+    save_png("vfx_smoke_no_flow", &no_flow);
+    world.particles[smoke].params.flow_strength = flow_strength;
+
     log::info!(
-        "VFX smoke ok: flipbook={flipbook_frames:?}, distortion diff={distortion_diff}, normal diff={normal_diff}; artifacts/vfx_smoke_*.png"
+        "VFX smoke ok: flipbook={flipbook_frames:?}, distortion diff={distortion_diff}, normal diff={normal_diff}, flow diff={flow_diff}; artifacts/vfx_smoke_*.png"
     );
 }
 

@@ -928,6 +928,16 @@ mod particles_section_guard {
             ] {
                 assert_fully_visible(&texts, needle, docked);
             }
+
+            // Flow map — ветка Alpha ниже normal-полей. Проверяем обе
+            // раскладки после смены контента, с прогревом кадра.
+            world.particles[0].params.blend = crate::particles::ParticleBlend::Alpha;
+            world.particles[0].params.flow_texture = Some("textures/test_flow.png".into());
+            let _ = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
+            let texts = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
+            for needle in ["Flow map", "Сила потока"] {
+                assert_fully_visible(&texts, needle, docked);
+            }
         }
     }
 

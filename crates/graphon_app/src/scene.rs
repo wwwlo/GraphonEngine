@@ -2885,6 +2885,7 @@ nodes:
             if let Some(particles) = &node.particles {
                 push_ref(out, &particles.texture);
                 push_ref(out, &particles.normal_texture);
+                push_ref(out, &particles.flow_texture);
                 push_ref(out, &particles.distortion_texture);
             }
             if let Some(instance) = &node.instance {
@@ -3430,8 +3431,10 @@ nodes:
                 }),
                 texture: Some("procedural:soft".to_string()),
                 normal_texture: Some("assets/textures/particle/smoke1_nmap.png".into()),
+                flow_texture: Some("assets/textures/particle/flow.png".into()),
                 distortion_texture: Some("assets/textures/particle/pfx_distortion.png".into()),
                 flipbook_tiles: [4, 4],
+                flow_strength: 0.25,
                 distortion_strength: 0.04,
                 ..ParticleParams::default()
             },
@@ -3445,6 +3448,7 @@ nodes:
         let data_refs = scene.data_texture_refs();
         assert!(data_refs.contains(&"assets/textures/particle/smoke1_nmap.png"));
         assert!(data_refs.contains(&"assets/textures/particle/pfx_distortion.png"));
+        assert!(data_refs.contains(&"assets/textures/particle/flow.png"));
 
         // Legacy-совместимость старого YAML (миграция — отдельный пост-пасс,
         // здесь контракт только парсинга).
@@ -3518,13 +3522,14 @@ color_over_lifetime:
     }
 
     /// Патчи: params не снимает serde(skip) texture refs, отдельные set
-    /// обновляют все три текстуры; add/remove частиц работают.
+    /// обновляют все четыре текстуры; add/remove частиц работают.
     #[test]
     fn particles_patches_set_params_and_texture() {
         let mut scene = SceneData::demo();
         let pid = scene.particles[0].id;
         scene.particles[0].params.texture = Some("assets/textures/old_albedo.png".into());
         scene.particles[0].params.normal_texture = Some("assets/textures/old_normal.png".into());
+        scene.particles[0].params.flow_texture = Some("assets/textures/old_flow.png".into());
         scene.particles[0].params.distortion_texture = Some("assets/textures/old_mask.png".into());
         let params: ParticleParams = serde_yaml_ng::from_str(
             "{capacity: 64, spawn_rate: 10.0, shape: {kind: sphere, radius: 0.5}}",
@@ -3546,6 +3551,10 @@ color_over_lifetime:
             Some("assets/textures/old_normal.png")
         );
         assert_eq!(
+            p.flow_texture.as_deref(),
+            Some("assets/textures/old_flow.png")
+        );
+        assert_eq!(
             p.distortion_texture.as_deref(),
             Some("assets/textures/old_mask.png")
         );
@@ -3564,6 +3573,11 @@ color_over_lifetime:
                 },
                 GesPatch::Set {
                     node: pid,
+                    prop: "particles.flow_texture".into(),
+                    value: serde_yaml_ng::Value::String("assets/textures/flow.png".into()),
+                },
+                GesPatch::Set {
+                    node: pid,
                     prop: "particles.distortion_texture".into(),
                     value: serde_yaml_ng::Value::String("assets/textures/mask.png".into()),
                 },
@@ -3576,6 +3590,7 @@ color_over_lifetime:
             p.normal_texture.as_deref(),
             Some("assets/textures/smoke_n.png")
         );
+        assert_eq!(p.flow_texture.as_deref(), Some("assets/textures/flow.png"));
         assert_eq!(
             p.distortion_texture.as_deref(),
             Some("assets/textures/mask.png")

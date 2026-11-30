@@ -1359,6 +1359,8 @@ impl Renderer {
                 params[i + 7] = d.distortion_layer as f32;
                 params[i + 8] = if d.visible { 1.0 } else { 0.0 };
                 params[i + 9] = d.normal_strength;
+                params[i + 10] = d.flow_strength;
+                params[i + 11] = d.flow_layer as f32;
             }
             uploads.write_buffer(
                 self.resources.particle_params_buffer(),

@@ -591,6 +591,7 @@ nodes:
     particles:
       capacity: 32
       texture: {{ path: \"{texture}\" }}
+      flow_texture: {{ path: \"textures/flow.png\" }}
 "
         )
     }
@@ -701,9 +702,17 @@ nodes:
             "users_of видит текстуру частиц"
         );
         assert_eq!(
+            index.users_of("textures/flow.png"),
+            &["fire.ges".to_string()][..],
+            "users_of видит flow map частиц"
+        );
+        assert_eq!(
             index.uses_of("fire.ges"),
-            &["textures/ember.png".to_string()][..],
-            "uses_of сцены включает текстуру частиц"
+            &[
+                "textures/ember.png".to_string(),
+                "textures/flow.png".to_string()
+            ][..],
+            "uses_of сцены включает цветную и flow-текстуры частиц"
         );
     }
 

@@ -260,6 +260,11 @@ pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(Str
             &c.params.normal_texture,
         ),
         (
+            "particles.flow_texture",
+            &t.params.flow_texture,
+            &c.params.flow_texture,
+        ),
+        (
             "particles.distortion_texture",
             &t.params.distortion_texture,
             &c.params.distortion_texture,

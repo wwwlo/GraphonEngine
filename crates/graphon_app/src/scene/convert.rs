@@ -936,6 +936,11 @@ impl SceneData {
                         .normal_texture
                         .as_ref()
                         .map(|t| asset_ref(t, assets)),
+                    flow_texture: pn
+                        .params
+                        .flow_texture
+                        .as_ref()
+                        .map(|t| asset_ref(t, assets)),
                     distortion_texture: pn
                         .params
                         .distortion_texture
@@ -1899,6 +1904,10 @@ pub(crate) fn walk_nodes(
                     .normal_texture
                     .as_ref()
                     .map(|t| asset_key_into(reg, t, &mut out.warnings));
+                params.flow_texture = g
+                    .flow_texture
+                    .as_ref()
+                    .map(|t| asset_key_into(reg, t, &mut out.warnings));
                 params.distortion_texture = g
                     .distortion_texture
                     .as_ref()
@@ -2542,6 +2551,7 @@ impl SceneData {
                             // не входят — патч параметров не снимает ссылки.
                             np.texture = pn.params.texture.clone();
                             np.normal_texture = pn.params.normal_texture.clone();
+                            np.flow_texture = pn.params.flow_texture.clone();
                             np.distortion_texture = pn.params.distortion_texture.clone();
                             pn.params = np;
                         }
@@ -2556,6 +2566,12 @@ impl SceneData {
                 }
                 "particles.normal_texture" => {
                     pn.params.normal_texture = match value {
+                        Value::Null => None,
+                        v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
+                    };
+                }
+                "particles.flow_texture" => {
+                    pn.params.flow_texture = match value {
                         Value::Null => None,
                         v => as_string(v).map(|s| asset_key(reg, &GesRef { uid: 0, path: s })),
                     };

@@ -497,6 +497,12 @@ pub struct ParticleParams {
         skip_serializing_if = "is_default_normal_strength"
     )]
     pub normal_strength: f32,
+    /// Сила UV-advection по flow map за время жизни (0 — выкл).
+    #[serde(
+        default = "default_flow_strength",
+        skip_serializing_if = "is_default_flow_strength"
+    )]
+    pub flow_strength: f32,
     /// Сила экранного смещения Distortion в долях высоты кадра.
     #[serde(
         default = "default_distortion_strength",
@@ -514,6 +520,9 @@ pub struct ParticleParams {
     /// Normal-карта в линейной data-библиотеке (дым или hot-air).
     #[serde(skip)]
     pub normal_texture: Option<String>,
+    /// RG flow map в линейной data-библиотеке (0.5, 0.5 — покой).
+    #[serde(skip)]
+    pub flow_texture: Option<String>,
     /// Скалярная маска Distortion в линейной data-библиотеке.
     #[serde(skip)]
     pub distortion_texture: Option<String>,
@@ -579,6 +588,10 @@ fn default_distortion_strength() -> f32 {
     0.03
 }
 
+fn default_flow_strength() -> f32 {
+    0.0
+}
+
 fn is_default_flipbook_tiles(v: &[u32; 2]) -> bool {
     *v == default_flipbook_tiles()
 }
@@ -589,6 +602,10 @@ fn is_default_normal_strength(v: &f32) -> bool {
 
 fn is_default_distortion_strength(v: &f32) -> bool {
     *v == default_distortion_strength()
+}
+
+fn is_default_flow_strength(v: &f32) -> bool {
+    *v == default_flow_strength()
 }
 
 fn default_start_color() -> MinMaxColor {
@@ -621,10 +638,12 @@ impl Default for ParticleParams {
             blend: ParticleBlend::Additive,
             flipbook_tiles: default_flipbook_tiles(),
             normal_strength: default_normal_strength(),
+            flow_strength: default_flow_strength(),
             distortion_strength: default_distortion_strength(),
             soft: default_soft(),
             texture: None,
             normal_texture: None,
+            flow_texture: None,
             distortion_texture: None,
         }
     }
@@ -644,6 +663,7 @@ impl ParticleParams {
         self.flipbook_tiles[0] = self.flipbook_tiles[0].clamp(1, 64);
         self.flipbook_tiles[1] = self.flipbook_tiles[1].clamp(1, 64);
         self.normal_strength = self.normal_strength.clamp(0.0, 4.0);
+        self.flow_strength = self.flow_strength.clamp(0.0, 1.0);
         self.distortion_strength = self.distortion_strength.clamp(0.0, 1.0);
         self.soft = self.soft.max(0.0);
     }
@@ -740,25 +760,34 @@ impl ParticleParams {
         }
     }
 
-    /// Пути .gecv-ссылок полей (сбор ссылок сцены: «Используется в»,
-    /// замыкание билда Б2). Дубликаты не гасит — этим занимаются коллекторы.
-    pub fn curve_asset_paths<'a>(&'a self, out: &mut Vec<&'a str>) {
+    /// Обход всех .gecv-ссылок: общий список для предзагрузки мира и
+    /// инспектора, чтобы новое поле не резолвилось только после выбора ноды.
+    pub(crate) fn for_each_curve_asset<'a>(
+        &'a self,
+        mut f: impl FnMut(&'static str, &'a crate::scene::GesRef),
+    ) {
         macro_rules! scalar {
-            ($slot:expr) => {
+            ($field:literal, $slot:expr) => {
                 if let ScalarParam::Asset { asset } = &$slot {
-                    out.push(asset.path.as_str());
+                    f($field, asset);
                 }
             };
         }
-        scalar!(self.speed);
-        scalar!(self.lifetime);
-        scalar!(self.size);
-        scalar!(self.size_over_lifetime);
-        scalar!(self.rotation);
-        scalar!(self.angular_velocity);
+        scalar!("speed", self.speed);
+        scalar!("lifetime", self.lifetime);
+        scalar!("size", self.size);
+        scalar!("size_over_lifetime", self.size_over_lifetime);
+        scalar!("rotation", self.rotation);
+        scalar!("angular_velocity", self.angular_velocity);
         if let Some(GradientParam::Asset { asset }) = &self.color_over_lifetime {
-            out.push(asset.path.as_str());
+            f("color_over_lifetime", asset);
         }
+    }
+
+    /// Пути .gecv-ссылок полей (сбор ссылок сцены: «Используется в»,
+    /// замыкание билда Б2). Дубликаты не гасит — этим занимаются коллекторы.
+    pub fn curve_asset_paths<'a>(&'a self, out: &mut Vec<&'a str>) {
+        self.for_each_curve_asset(|_, asset| out.push(asset.path.as_str()));
     }
 
     /// Подставить загруженный uid в ссылку поля (ленивый резолв пикера:
@@ -1011,6 +1040,7 @@ impl ParticleSimulator {
                 system: i as u32,
                 texture_layer: layer_of(textures, p.texture.as_deref()),
                 normal_layer: layer_of(textures_data, p.normal_texture.as_deref()),
+                flow_layer: layer_of(textures_data, p.flow_texture.as_deref()),
                 distortion_layer: layer_of(textures_data, p.distortion_texture.as_deref()),
                 mode: match p.blend {
                     ParticleBlend::Alpha => ParticleMode::Alpha,
@@ -1020,6 +1050,7 @@ impl ParticleSimulator {
                 soft: p.soft,
                 flipbook_tiles: p.flipbook_tiles,
                 normal_strength: p.normal_strength,
+                flow_strength: p.flow_strength,
                 distortion_strength: p.distortion_strength,
                 visible: true,
             });
@@ -1151,6 +1182,7 @@ impl ParticleSimulator {
                 stretch: p.stretch,
                 vel_view: [vx, vy],
                 flipbook_frame,
+                lifetime_t: t,
                 system: system_index,
             }
             .write(out);
@@ -1434,7 +1466,9 @@ mod tests {
         assert!(p.texture.is_none());
         assert_eq!(p.flipbook_tiles, [1, 1]);
         assert_eq!(p.normal_strength, 1.0);
+        assert_eq!(p.flow_strength, 0.0);
         assert!(p.normal_texture.is_none());
+        assert!(p.flow_texture.is_none());
         assert!(p.distortion_texture.is_none());
         assert_eq!(p.distortion_strength, 0.03);
         // Полный round-trip дефолтов: писатель-читатель одной схемы.
@@ -1480,6 +1514,7 @@ mod tests {
             stretch: 0.0,
             vel_view: [2.0, -1.0],
             flipbook_frame: 7.0,
+            lifetime_t: 0.625,
             system: 3,
         };
         let mut out = Vec::new();
@@ -1488,7 +1523,7 @@ mod tests {
         assert_eq!(&out[0..4], &[1.0, 2.0, 3.0, 0.5]);
         assert_eq!(&out[4..8], &[1.0, 0.5, 0.25, 0.75]);
         assert_eq!(&out[8..12], &[0.1, 0.0, 2.0, -1.0]);
-        assert_eq!(&out[12..16], &[7.0, 3.0, 0.0, 0.0]);
+        assert_eq!(&out[12..16], &[7.0, 3.0, 0.625, 0.0]);
     }
 
     /// Детерминизм: одинаковые системы с одинаковым id и параметрами
@@ -1793,6 +1828,7 @@ mod tests {
             0.5,
         );
         assert_eq!(f.records[12], 8.0, "t=0.5 → кадр 8");
+        assert_eq!(f.records[14], 0.5, "flow получает нормированный возраст");
         let f = sim.update(
             std::slice::from_ref(&node),
             &[Mat4::IDENTITY],
@@ -1876,6 +1912,7 @@ mod tests {
             spread: 42.0,
             flipbook_tiles: [0, 100],
             normal_strength: -2.0,
+            flow_strength: -0.2,
             distortion_strength: 2.0,
             soft: -0.5,
             ..ParticleParams::default()
@@ -1890,6 +1927,7 @@ mod tests {
         assert_eq!(p.spread, 1.0);
         assert_eq!(p.flipbook_tiles, [1, 64]);
         assert_eq!(p.normal_strength, 0.0);
+        assert_eq!(p.flow_strength, 0.0);
         assert_eq!(p.distortion_strength, 1.0);
         assert_eq!(p.soft, 0.0);
     }

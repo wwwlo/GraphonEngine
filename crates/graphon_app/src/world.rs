@@ -1412,8 +1412,8 @@ pub struct World {
     pub(crate) bg_plans: HashMap<u64, std::sync::Arc<crate::behavior_graph::BgPlan>>,
     /// Пути .geb по uid: rel-ключ («behaviors/x.geb») — панель/браузер.
     pub behavior_graph_paths: HashMap<u64, String>,
-    /// Загруженные .gecv по uid (кривые/градиенты): библиотека ленивая —
-    /// пикеры и симуляция частиц догружают через [`World::load_curve_asset`].
+    /// Загруженные .gecv по uid (кривые/градиенты): ссылки сцены читаются при
+    /// построении мира; пикеры и вотчер догружают новые/изменённые ассеты.
     pub curves: HashMap<u64, crate::curve::CurveAsset>,
     /// Пути .gecv по uid: rel-ключ («curves/x.gecv»).
     pub curve_paths: HashMap<u64, String>,

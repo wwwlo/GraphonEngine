@@ -258,7 +258,11 @@ impl SceneData {
             }
         }
         for p in &self.particles {
-            for slot in [&p.params.normal_texture, &p.params.distortion_texture] {
+            for slot in [
+                &p.params.normal_texture,
+                &p.params.flow_texture,
+                &p.params.distortion_texture,
+            ] {
                 if let Some(t) = slot {
                     if !out.contains(&t.as_str()) {
                         out.push(t);

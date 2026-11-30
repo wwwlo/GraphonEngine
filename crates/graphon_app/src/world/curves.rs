@@ -1,7 +1,6 @@
-//! Библиотека кривых/градиентов .gecv в мире: ленивая загрузка по uid
-//! (по образцу шейдер-графов, world/graphs.rs) — пикеры полей частиц и
-//! симуляция догружают ассет при первом обращении; повторный вызов
-//! перечитывает файл (сейв редактора кривой, вотчер).
+//! Библиотека кривых/градиентов .gecv в мире: ссылки сцены загружаются при
+//! построении мира, новые назначения — через пикер полей частиц. Повторный
+//! вызов перечитывает файл (сейв редактора кривой, вотчер).
 
 use crate::curve::CurveAsset;
 
@@ -39,6 +38,47 @@ impl World {
     /// библиотеке», симуляция падает в нейтральный фолбэк 1.0).
     pub fn curve_asset(&self, uid: u64) -> Option<&CurveAsset> {
         self.curves.get(&uid)
+    }
+
+    /// Загрузить все .gecv-ссылки частиц до первого кадра симуляции.
+    /// Иначе инспектор выбранной ноды догружал их позже и сам выбор менял
+    /// размер/цвет уже видимых частиц.
+    pub(crate) fn load_particle_curve_assets(&mut self) {
+        let mut needed: Vec<(usize, &'static str, String)> = Vec::new();
+        for (index, node) in self.particles.iter().enumerate() {
+            node.params.for_each_curve_asset(|field, asset| {
+                if (asset.uid == 0 || !self.curves.contains_key(&asset.uid))
+                    && !asset.path.is_empty()
+                {
+                    needed.push((index, field, asset.path.clone()));
+                }
+            });
+        }
+
+        let mut loaded = std::collections::HashMap::<String, u64>::new();
+        let mut failed = std::collections::HashSet::<String>::new();
+        for (index, field, path) in needed {
+            if failed.contains(&path) {
+                continue;
+            }
+            let uid = match loaded.get(&path).copied() {
+                Some(uid) => uid,
+                None => match self.load_curve_asset(&path) {
+                    Ok(uid) => {
+                        loaded.insert(path, uid);
+                        uid
+                    }
+                    Err(e) => {
+                        log::warn!("кривая частиц «{path}»: {e}");
+                        failed.insert(path);
+                        continue;
+                    }
+                },
+            };
+            if self.particles[index].params.set_curve_uid(field, uid) {
+                self.touch();
+            }
+        }
     }
 
     /// Миграция inline-ключей частиц в .gecv-ассеты: пост-пасс загрузки
@@ -285,6 +325,82 @@ mod tests {
                 .exists(),
             "файла градиента нет"
         );
+    }
+
+    /// Ссылки из сцены доступны первому кадру без выбора ноды в иерархии:
+    /// регрессия против визуального скачка от отложенного резолва инспектором.
+    #[test]
+    fn scene_curve_assets_load_without_inspector() {
+        let tmp = TempDir::new("scene_preload");
+        let size_path = tmp.path().join("size.gecv");
+        let size = CurveAsset::Curve {
+            curve: crate::particles::MinMaxCurve::Curve {
+                keys: vec![
+                    crate::particles::CurveKey(0.0, 1.0),
+                    crate::particles::CurveKey(1.0, 0.2),
+                ],
+            },
+        };
+        std::fs::write(&size_path, size.to_gecv_string().unwrap()).unwrap();
+        let fade_path = tmp.path().join("fade.gecv");
+        let fade = CurveAsset::Gradient {
+            gradient: crate::particles::ColorGradient {
+                keys: vec![
+                    crate::particles::GradientKey {
+                        t: 0.0,
+                        color: [1.0; 4],
+                    },
+                    crate::particles::GradientKey {
+                        t: 1.0,
+                        color: [1.0, 1.0, 1.0, 0.0],
+                    },
+                ],
+            },
+        };
+        std::fs::write(&fade_path, fade.to_gecv_string().unwrap()).unwrap();
+
+        let mut scene = crate::scene::SceneData::empty();
+        scene.particles.push(crate::scene::SceneParticles {
+            tags: Vec::new(),
+            id: 10,
+            name: "Предзагрузка".into(),
+            parent: None,
+            pos: [0.0; 3],
+            params: crate::particles::ParticleParams {
+                size_over_lifetime: crate::particles::ScalarParam::Asset {
+                    asset: crate::scene::GesRef {
+                        uid: 0,
+                        path: size_path.to_string_lossy().into_owned(),
+                    },
+                },
+                color_over_lifetime: Some(crate::particles::GradientParam::Asset {
+                    asset: crate::scene::GesRef {
+                        uid: 0,
+                        path: fade_path.to_string_lossy().into_owned(),
+                    },
+                }),
+                ..Default::default()
+            },
+        });
+        let world = World::from_scene(&scene);
+        let params = &world.particles[0].params;
+        let crate::particles::ScalarParam::Asset { asset } = &params.size_over_lifetime else {
+            panic!("size_over_lifetime потерял ссылку");
+        };
+        assert_ne!(asset.uid, 0);
+        assert!(world.curves.contains_key(&asset.uid));
+        assert!((params.size_over_lifetime.eval(1.0, 0.5, &world.curves) - 0.2).abs() < 1e-5);
+        let Some(crate::particles::GradientParam::Asset { asset }) = &params.color_over_lifetime
+        else {
+            panic!("color_over_lifetime потерял ссылку");
+        };
+        assert!(world.curves.contains_key(&asset.uid));
+        let color = params
+            .color_over_lifetime
+            .as_ref()
+            .unwrap()
+            .eval(1.0, &world.curves);
+        assert!(color[3].abs() < 1e-5, "градиент применён: {color:?}");
     }
 
     /// ScalarParam::Asset: резолв через библиотеку мира; битая/отсутствующая

@@ -22,7 +22,7 @@ struct ParticleSystem {
     layers: vec4f,
     // xy = flipbook tiles, z = distortion strength, w = distortion mask layer.
     anim: vec4f,
-    // x = visible, y = normal strength, zw = reserved.
+    // x = visible, y = normal strength, z = flow strength, w = flow layer.
     flags: vec4f,
 };
 
@@ -30,7 +30,7 @@ struct Particle {
     pos_size: vec4f, // xyz позиция (мир), w размер
     color: vec4f,    // rgba линейный
     misc: vec4f,     // x угол, y растяжка, zw скорость (view-space xy)
-    anim: vec4f,     // x flipbook frame, y system index, zw reserved
+    anim: vec4f,     // x flipbook frame, y system index, z lifetime 0..1, w reserved
 };
 
 struct VsIn {
@@ -46,6 +46,7 @@ struct ParticleVsOut {
     @location(4) normal: vec3f,
     @location(5) @interpolate(flat) system: u32,
     @location(6) @interpolate(flat) flipbook_frame: f32,
+    @location(7) @interpolate(flat) lifetime_t: f32,
 };
 
 fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut {
@@ -60,6 +61,7 @@ fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut 
     out.normal = vec3f(0.0, 0.0, 1.0);
     out.system = system_index;
     out.flipbook_frame = p.anim.x;
+    out.lifetime_t = 0.0;
     if (system_index >= arrayLength(&systems)) {
         return out;
     }
@@ -70,6 +72,7 @@ fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut 
         return out;
     }
 
+    out.lifetime_t = p.anim.z;
     // Поворот квада в плоскости экрана.
     var c = in.corner;
     let srot = sin(p.misc.x);
@@ -95,10 +98,12 @@ fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut 
     let tangent = normalize(xdir - normal * dot(xdir, normal));
 
     out.pos = frame.view_proj * vec4f(world, 1.0);
-    out.uv = in.corner + vec2f(0.5);
+    // corner.y растёт вверх, а V текстуры — вниз от её верхнего левого угла.
+    out.uv = vec2f(in.corner.x + 0.5, 0.5 - in.corner.y);
     out.color = p.color;
     out.tangent = tangent;
-    out.bitangent = normalize(cross(normal, tangent));
+    // V растёт вниз: и bitangent обязан смотреть вниз для +Y normal-карты.
+    out.bitangent = -normalize(cross(normal, tangent));
     out.normal = normal;
     return out;
 }
@@ -145,19 +150,61 @@ fn soft_coverage(pos: vec4f, alpha: f32, soft: f32) -> f32 {
 @fragment
 fn fs_particles(in: ParticleVsOut) -> @location(0) vec4f {
     let system = systems[in.system];
-    let uv = particle_uv(in.uv, in.flipbook_frame, system.anim.xy);
+    let flow_layer = i32(system.flags.w + 0.5);
+    let flow_enabled = flow_layer > 0 && system.flags.z > 0.0;
+    var uv0 = particle_uv(in.uv, in.flipbook_frame, system.anim.xy);
+    var uv1 = uv0;
+    var flow_blend = 0.0;
+    if (flow_enabled) {
+        let flow = textureSampleLevel(
+            material_data_tex,
+            material_sampler,
+            in.uv,
+            flow_layer,
+            0.0,
+        ).rg * 2.0 - 1.0;
+        let phase0 = fract(in.lifetime_t);
+        let phase1 = fract(in.lifetime_t + 0.5);
+        // Центрированные фазы + треугольный crossfade скрывают сброс потока;
+        // particle_uv удерживает обе фазы внутри текущей ячейки атласа.
+        uv0 = particle_uv(
+            in.uv - flow * (phase0 - 0.5) * system.flags.z,
+            in.flipbook_frame,
+            system.anim.xy,
+        );
+        uv1 = particle_uv(
+            in.uv - flow * (phase1 - 0.5) * system.flags.z,
+            in.flipbook_frame,
+            system.anim.xy,
+        );
+        flow_blend = abs(phase0 * 2.0 - 1.0);
+    }
     var color = textureSampleLevel(
         material_tex,
         material_sampler,
-        uv,
+        uv0,
         i32(system.layers.x + 0.5),
         0.0,
     );
+    if (flow_enabled) {
+        let color1 = textureSampleLevel(
+            material_tex,
+            material_sampler,
+            uv1,
+            i32(system.layers.x + 0.5),
+            0.0,
+        );
+        color = mix(color, color1, flow_blend);
+    }
     color *= in.color;
 
     let normal_layer = i32(system.layers.w + 0.5);
     if (normal_layer > 0) {
-        let map_n = textureSampleLevel(material_data_tex, material_sampler, uv, normal_layer, 0.0).xyz * 2.0 - 1.0;
+        var map_n = textureSampleLevel(material_data_tex, material_sampler, uv0, normal_layer, 0.0).xyz * 2.0 - 1.0;
+        if (flow_enabled) {
+            let map_n1 = textureSampleLevel(material_data_tex, material_sampler, uv1, normal_layer, 0.0).xyz * 2.0 - 1.0;
+            map_n = mix(map_n, map_n1, flow_blend);
+        }
         let shaped = normalize(vec3f(map_n.xy * system.flags.y, map_n.z));
         let tbn = mat3x3f(
             normalize(in.tangent),

@@ -199,6 +199,7 @@ nodes:
     drag: 0.5
     stretch: 0.0
     blend: alpha
+    flow_strength: 0.81
     soft: 0.2
     texture:
       uid: 13941402459909917585
@@ -206,6 +207,9 @@ nodes:
     normal_texture:
       uid: 5680524013352178011
       path: textures/particle/smoke1_nmap.png
+    flow_texture:
+      uid: 243667361383199552
+      path: textures/particle/pfx_distortion.png
 - id: 4
   name: HotAir · atlas 4x4 · Distortion
   kind: particles

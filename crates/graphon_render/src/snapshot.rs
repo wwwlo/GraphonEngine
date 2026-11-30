@@ -1421,6 +1421,8 @@ pub struct ParticleRecord {
     pub vel_view: [f32; 2],
     /// Кадр flipbook, вычисленный CPU по времени жизни частицы.
     pub flipbook_frame: f32,
+    /// Нормированный возраст 0..1 для flow map и других lifetime-эффектов.
+    pub lifetime_t: f32,
     /// Индекс параметров системы в ParticleFrame.draws.
     pub system: u32,
 }
@@ -1431,7 +1433,12 @@ impl ParticleRecord {
         out.extend_from_slice(&[self.pos.x, self.pos.y, self.pos.z, self.size]);
         out.extend_from_slice(&self.color);
         out.extend_from_slice(&[self.rot, self.stretch, self.vel_view[0], self.vel_view[1]]);
-        out.extend_from_slice(&[self.flipbook_frame, self.system as f32, 0.0, 0.0]);
+        out.extend_from_slice(&[
+            self.flipbook_frame,
+            self.system as f32,
+            self.lifetime_t,
+            0.0,
+        ]);
     }
 }
 
@@ -1455,6 +1462,8 @@ pub struct ParticleDraw {
     pub texture_layer: u32,
     /// Слой normal-карты в линейном data-массиве.
     pub normal_layer: u32,
+    /// Слой RG flow map в линейном data-массиве (0 — выкл).
+    pub flow_layer: u32,
     /// Слой скалярной distortion-маски в линейном data-массиве.
     pub distortion_layer: u32,
     pub mode: ParticleMode,
@@ -1463,6 +1472,8 @@ pub struct ParticleDraw {
     /// Колонки/строки flipbook-атласа.
     pub flipbook_tiles: [u32; 2],
     pub normal_strength: f32,
+    /// Сила UV-advection по flow map за нормированное время жизни.
+    pub flow_strength: f32,
     pub distortion_strength: f32,
     /// Редакторская видимость; симуляция скрытой системы продолжается.
     pub visible: bool,
