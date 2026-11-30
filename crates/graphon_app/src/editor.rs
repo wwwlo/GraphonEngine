@@ -59,6 +59,7 @@ pub(crate) mod windows;
 
 pub use brush::{BrushMode, BrushSettings, Tool};
 pub(crate) use collider_gizmo::*;
+pub(crate) use frame::pointer_over_egui_area_for_dnd;
 pub use frame::{EditorUi, UiFrame};
 pub use gizmo::GizmoMode;
 pub use gizmo::SnapMode;

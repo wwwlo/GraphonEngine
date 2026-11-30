@@ -224,6 +224,7 @@ pub(crate) fn inspect_camera(
     let mut dirty_script = false;
     let mut params = before.script_params.clone();
     section_ui(ui, "cam_script", "Скрипт", |ui| {
+        let section_top = ui.cursor().min;
         if let Some(super::script_section::BehaviorRowAction::Remove(uid)) =
             super::script_section::behavior_rows_ui(ui, world, session, &behavior)
         {
@@ -273,6 +274,36 @@ pub(crate) fn inspect_camera(
                         params.insert(v.name.clone(), value);
                     }
                     dirty_script = true;
+                }
+            }
+        }
+        // DnD .geb из браузера на секцию «Скрипт»: назначение камере идёт
+        // тем же снимком after + push_entity_edit, что остальные поля.
+        let section_rect = egui::Rect::from_min_max(section_top, ui.min_rect().max);
+        if let Some(drag) = asset_drop_target(
+            ui,
+            section_rect,
+            &[crate::content_browser::AssetKind::BehaviorGraph],
+            |rel| !rel.is_empty(),
+            "Назначить скрипт",
+        ) {
+            match world.load_behavior_graph(&drag.key) {
+                Ok(uid) => {
+                    if !behavior.contains(&uid) {
+                        behavior.push(uid);
+                        dirty_script = true;
+                        session.add_toast(
+                            crate::toast::Kind::Success,
+                            format!("Скрипт «{}» назначен камере", drag.label),
+                        );
+                    }
+                }
+                Err(e) => {
+                    log::warn!("визуальный скрипт «{}»: {e}", drag.label);
+                    session.add_toast(
+                        crate::toast::Kind::Error,
+                        format!("Скрипт «{}» не назначен: {e}", drag.label),
+                    );
                 }
             }
         }

@@ -109,6 +109,76 @@ fn drop_payload_payload_lifetime_over_sg_canvas() {
     full.textures_delta.clear();
 }
 
+/// Цель-папка видит указатель во время активного drag другого виджета:
+/// обычный hovered в этом состоянии false, поэтому используется
+/// contains_pointer. Уход с цели очищается кадровым reset в tree_ui.
+#[test]
+fn folder_drop_target_uses_pointer_during_drag() {
+    let ctx = egui::Context::default();
+    let mut session = crate::editor::test_session();
+    let target = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(100.0, 40.0));
+    let source = egui::Rect::from_min_size(egui::pos2(240.0, 200.0), egui::vec2(80.0, 40.0));
+    let input = |events| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(400.0, 300.0),
+        ));
+        raw.events = events;
+        raw
+    };
+    let frame = |raw: egui::RawInput, session: &mut crate::editor::EditorSession| {
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::no_frame().show(ctx, |ui| {
+                // tree_ui делает этот reset перед отрисовкой целей.
+                session.browser.drop_folder = None;
+                let target_resp = ui.allocate_rect(target, egui::Sense::click_and_drag());
+                folder_drop_target(ui, session, &target_resp, "textures");
+                let _source_resp = ui.allocate_rect(source, egui::Sense::click_and_drag());
+                if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+                    egui::DragAndDrop::set_payload(
+                        ui.ctx(),
+                        DragAsset {
+                            key: "assets/textures/t.png".into(),
+                            label: "t".into(),
+                            kind: AssetKind::Texture,
+                            rel: "textures/t.png".into(),
+                        },
+                    );
+                }
+            });
+        });
+        full.textures_delta.clear();
+        full
+    };
+
+    // Прогрев регистрирует цель в слоях; drag начинается на другом виджете.
+    frame(egui::RawInput::default(), &mut session);
+    frame(
+        input(vec![
+            egui::Event::PointerMoved(source.center()),
+            egui::Event::PointerButton {
+                pos: source.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]),
+        &mut session,
+    );
+    assert_eq!(session.browser.drop_folder, None);
+    frame(
+        input(vec![egui::Event::PointerMoved(target.center())]),
+        &mut session,
+    );
+    assert_eq!(session.browser.drop_folder.as_deref(), Some("textures"));
+    frame(
+        input(vec![egui::Event::PointerMoved(egui::pos2(180.0, 150.0))]),
+        &mut session,
+    );
+    assert_eq!(session.browser.drop_folder, None);
+}
+
 /// Клик по тайлу: без модификаторов — одиночный выбор (мультиселект
 /// сбрасывается), Ctrl — тогл (якорь не трогаем), Shift — диапазон от
 /// якоря по `order` в обе стороны; ключ вне порядка — запасной
@@ -211,6 +281,158 @@ fn spawn_drag_keys_from_selection() {
     assert_eq!(b.spawn_drag_keys("a"), vec!["a", "b", "c"]);
     // Вне выделения: один ключ.
     assert_eq!(b.spawn_drag_keys("zzz"), vec!["zzz"]);
+}
+
+/// Счётчик визора повторяет состав мультиспавна: mesh + texture совместимы,
+/// звук в эту группу не входит; назначаемые типы всегда одиночные.
+#[test]
+fn drag_asset_count_matches_spawn_group() {
+    let mut world = crate::world::World::new();
+    let mut session = crate::editor::test_session();
+    session.browser.select_single("file:meshes/a.glb#A");
+    session.browser.selected_extra = vec![
+        "file:meshes/b.glb#B".into(),
+        "textures/t.png".into(),
+        "sounds/s.wav".into(),
+        "prefabs/a.gesp".into(),
+        "prefabs/b.gesp".into(),
+    ];
+    let drag = |key: &str, kind: AssetKind| {
+        let original = key;
+        let key = key.strip_prefix("file:").unwrap_or(key);
+        let rel = key.split('#').next().unwrap_or(key);
+        let rel = rel.strip_prefix("assets/").unwrap_or(rel);
+        DragAsset {
+            key: original.into(),
+            label: key.into(),
+            kind,
+            rel: rel.into(),
+        }
+    };
+    assert_eq!(
+        drag_asset_count(
+            &world,
+            &session,
+            &drag("file:meshes/a.glb#A", AssetKind::Mesh),
+        ),
+        3
+    );
+    session.browser.drop_folder = Some("textures".into());
+    assert_eq!(
+        drag_asset_count(
+            &world,
+            &session,
+            &drag("file:meshes/a.glb#A", AssetKind::Mesh),
+        ),
+        6,
+        "в папку переносятся все выделенные файловые ассеты"
+    );
+    session.browser.drop_folder = None;
+    assert_eq!(
+        drag_asset_count(&world, &session, &drag("sounds/s.wav", AssetKind::Sound)),
+        1
+    );
+    assert_eq!(
+        drag_asset_count(&world, &session, &drag("prefabs/a.gesp", AssetKind::Prefab),),
+        2
+    );
+    let scene = drag("scenes/test.ges", AssetKind::Scene);
+    assert!(spawn_drag_accepts(&scene, "file:meshes/b.glb#B"));
+    assert!(spawn_drag_accepts(&scene, "textures/t.png"));
+    assert!(!spawn_drag_accepts(&scene, "sounds/s.wav"));
+    assert_eq!(
+        drag_asset_count(
+            &world,
+            &session,
+            &drag("materials/m.gmat", AssetKind::Material),
+        ),
+        1
+    );
+
+    session.add_decal(&mut world, (0.0, 0.0));
+    session.selected_decal = Some(0);
+    assert_eq!(
+        drag_asset_count(
+            &world,
+            &session,
+            &drag("textures/t.png", AssetKind::Texture)
+        ),
+        1,
+        "при живой цели-декали текстура назначается ей, а не спавнится группой"
+    );
+}
+
+/// Визор по умолчанию справа-снизу, у правого/нижнего края перескакивает на
+/// противоположную сторону и не выходит за viewport даже на крошечном окне.
+#[test]
+fn drag_overlay_rect_flips_and_stays_inside() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let size = egui::vec2(180.0, 32.0);
+    let start = drag_overlay_rect(egui::pos2(20.0, 20.0), size, screen);
+    assert_eq!(start.min, egui::pos2(34.0, 38.0));
+    for pointer in [
+        egui::pos2(0.0, 0.0),
+        egui::pos2(790.0, 20.0),
+        egui::pos2(20.0, 590.0),
+        egui::pos2(790.0, 590.0),
+    ] {
+        let rect = drag_overlay_rect(pointer, size, screen);
+        assert!(rect.min.x >= screen.min.x && rect.min.y >= screen.min.y);
+        assert!(rect.max.x <= screen.max.x && rect.max.y <= screen.max.y);
+    }
+    let bottom_right = drag_overlay_rect(egui::pos2(790.0, 590.0), size, screen);
+    assert!(bottom_right.right() < 790.0);
+    assert!(bottom_right.bottom() < 590.0);
+
+    let tiny = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(20.0, 16.0));
+    let rect = drag_overlay_rect(tiny.center(), size, tiny);
+    assert_eq!(rect.size(), egui::vec2(8.0, 4.0));
+}
+
+/// Плашка рисуется при активном primary-drag и не остаётся на кадр релиза,
+/// даже если payload ещё жив до очистки DragAndDrop в конце прохода.
+#[test]
+fn asset_drag_overlay_visible_only_while_dragging() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new();
+    let session = crate::editor::test_session();
+    let pos = egui::pos2(100.0, 100.0);
+    let input = |pressed: bool| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        ));
+        raw.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        raw
+    };
+    let frame = |raw: egui::RawInput| {
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::DragAndDrop::set_payload(
+                ctx,
+                DragAsset {
+                    key: "cube".into(),
+                    label: "Cube".into(),
+                    kind: AssetKind::Mesh,
+                    rel: String::new(),
+                },
+            );
+            asset_drag_overlay(ctx, &world, &session);
+        });
+        full.textures_delta.clear();
+        full
+    };
+
+    assert!(!frame(input(true)).shapes.is_empty());
+    assert!(frame(input(false)).shapes.is_empty());
 }
 
 /// delete_targets: дедуп «file:rel#имя» ↔ «file:rel», union якоря и
@@ -811,6 +1033,259 @@ fn texture_params_show_import_settings() {
         texts.iter().any(|t| t.contains("Normal (нормаль)")),
         "черновик не пережил кадр (кнопки нельзя изменить): {texts:?}"
     );
+}
+
+/// Hierarchy принимает совместимый ассет через общий assignment и блокирует
+/// fallback несовместимого груза во viewport (без случайного спавна).
+#[test]
+fn hierarchy_drop_assigns_and_rejects_without_spawn() {
+    let mut world = crate::world::World::new();
+    let mut session = crate::editor::test_session();
+    session.add_object(&mut world, (0.0, 0.0), "cube");
+    let id = world.instances[0].id;
+    let slot = crate::world::EntitySlot::Object(0);
+    assert!(slot_accepts(AssetKind::UiDocument, slot));
+    assert!(!slot_accepts(AssetKind::Texture, slot));
+    assert!(slot_accepts(
+        AssetKind::BehaviorGraph,
+        crate::world::EntitySlot::Light(0)
+    ));
+    assert!(slot_accepts(
+        AssetKind::Texture,
+        crate::world::EntitySlot::Decal(0)
+    ));
+
+    let ctx = egui::Context::default();
+    let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(180.0, 24.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(800.0, 600.0),
+    ));
+    raw.events.push(egui::Event::PointerMoved(rect.center()));
+    session.browser.panel_top = Some(500.0);
+    let undo_before = session.undo.len();
+    let mut full = ctx.run_ui(raw.clone(), |ui| {
+        begin_asset_drag_frame(ui.ctx(), &mut session.browser);
+        let drag = DragAsset {
+            key: "ui/hud.gui".into(),
+            label: "hud.gui".into(),
+            kind: AssetKind::UiDocument,
+            rel: "ui/hud.gui".into(),
+        };
+        egui::DragAndDrop::set_payload(ui.ctx(), drag);
+        register_asset_drop_preview(
+            ui,
+            AssetDropPreview {
+                target: AssetDropTarget::Entity(id),
+                rect,
+                action: "Назначить интерфейс".into(),
+                valid: true,
+                count: 1,
+            },
+        );
+        drop_payload(ui, &mut world, &mut session, Some(rect.center()));
+    });
+    full.textures_delta.clear();
+    assert_eq!(
+        world.instances[0].canvas.as_ref().map(|c| c.doc.as_str()),
+        Some("ui/hud.gui")
+    );
+    assert!(session.undo.len() > undo_before);
+    assert!(!egui::DragAndDrop::has_any_payload(&ctx));
+
+    let count = world.instances.len();
+    let toasts = session.toasts.len();
+    let mut full = ctx.run_ui(raw, |ui| {
+        begin_asset_drag_frame(ui.ctx(), &mut session.browser);
+        egui::DragAndDrop::set_payload(
+            ui.ctx(),
+            DragAsset {
+                key: "assets/textures/t.png".into(),
+                label: "t.png".into(),
+                kind: AssetKind::Texture,
+                rel: "textures/t.png".into(),
+            },
+        );
+        register_asset_drop_preview(
+            ui,
+            AssetDropPreview {
+                target: AssetDropTarget::Entity(id),
+                rect,
+                action: "Текстура несовместима с объектом".into(),
+                valid: false,
+                count: 1,
+            },
+        );
+        drop_payload(ui, &mut world, &mut session, Some(rect.center()));
+    });
+    full.textures_delta.clear();
+    assert_eq!(world.instances.len(), count, "невалидный drop не спавнит");
+    assert!(session.toasts.len() > toasts, "отказ виден пользователю");
+}
+
+/// Move сохраняет якорь и extras на новых путях, включая mesh-подобъект и
+/// префикс библиотеки звука; неперемещённый ключ не меняется.
+#[test]
+fn move_remaps_file_selection() {
+    let mut browser = Browser::default();
+    browser.selected = Some("file:meshes/a.glb#Body".into());
+    browser.selected_extra = vec!["sounds/s.wav".into(), "textures/t.png".into()];
+    browser.remap_file_selection(&[
+        ("meshes/a.glb".into(), "models/a.glb".into()),
+        ("sounds/s.wav".into(), "audio/s.wav".into()),
+    ]);
+    assert_eq!(browser.selected.as_deref(), Some("file:models/a.glb#Body"));
+    assert_eq!(
+        browser.selected_extra,
+        vec!["audio/s.wav".to_string(), "textures/t.png".to_string()]
+    );
+}
+
+/// Auto-scroll двигает реальную ScrollArea у нижнего и верхнего края;
+/// без DragArea/payload её offset не меняется.
+#[test]
+fn asset_drag_autoscroll_moves_scroll_area() {
+    let ctx = egui::Context::default();
+    let scroll_id = std::cell::Cell::new(None);
+    let inner_rect = std::cell::Cell::new(None);
+    let frame = |time: f64, pointer: Option<egui::Pos2>, pressed: bool, with_payload: bool| {
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(time);
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(300.0, 140.0),
+        ));
+        if let Some(pos) = pointer {
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
+        let mut full = ctx.run_ui(raw, |ui| {
+            if with_payload {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: "cube".into(),
+                        label: "cube".into(),
+                        kind: AssetKind::Mesh,
+                        rel: String::new(),
+                    },
+                );
+            }
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                let out = egui::ScrollArea::vertical()
+                    .id_salt("dnd_autoscroll_test")
+                    .max_height(100.0)
+                    .show(ui, |ui| {
+                        asset_drag_autoscroll(ui);
+                        for i in 0..60 {
+                            ui.label(format!("row {i}"));
+                        }
+                    });
+                scroll_id.set(Some(out.id));
+                inner_rect.set(Some(out.inner_rect));
+            });
+        });
+        full.textures_delta.clear();
+    };
+    frame(1.0, None, false, false);
+    let rect = inner_rect.get().expect("scroll rect");
+    let id = scroll_id.get().expect("scroll id");
+    let bottom = egui::pos2(rect.center().x, rect.bottom() - 2.0);
+    frame(1.0, Some(bottom), true, true);
+    for i in 2..6 {
+        frame(1.0 + i as f64 / 60.0, Some(bottom), true, true);
+    }
+    let down = egui::scroll_area::State::load(&ctx, id)
+        .expect("scroll state")
+        .offset
+        .y;
+    assert!(down > 0.0, "нижний край должен прокручивать вниз");
+    let top = egui::pos2(rect.center().x, rect.top() + 2.0);
+    for i in 6..10 {
+        frame(1.0 + i as f64 / 60.0, Some(top), true, true);
+    }
+    let up = egui::scroll_area::State::load(&ctx, id)
+        .expect("scroll state")
+        .offset
+        .y;
+    assert!(up < down, "верхний край должен прокручивать вверх");
+    frame(2.0, Some(top), false, false);
+    assert_eq!(
+        egui::scroll_area::State::load(&ctx, id)
+            .expect("scroll state")
+            .offset
+            .y,
+        up
+    );
+}
+
+/// Guard для изменённых ScrollArea: нижний элемент листинга и нижние корневые
+/// строки дерева видимы в доке и плавающем окне, врап/клип не сломан.
+#[test]
+fn browser_scroll_content_visible_both_variants() {
+    for docked in [true, false] {
+        let mut world = crate::world::World::new();
+        let mut session = crate::editor::test_session();
+        session.browser.open = true;
+        session.browser.docked = docked;
+        session.browser.view = ViewMode::List;
+        session.browser.cwd = "scenes".into();
+        session.browser.listing = Some(
+            (0..6)
+                .map(|i| {
+                    AssetEntry::new(
+                        format!("Guard_{i:02}.ges"),
+                        format!("scenes/Guard_{i:02}.ges"),
+                        AssetKind::Scene,
+                        None,
+                    )
+                })
+                .collect(),
+        );
+        session.capture_float_rect(
+            "Ассеты",
+            egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(900.0, 620.0)),
+        );
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ui| {
+                if docked {
+                    browser_docked_ui(ui, &mut world, &mut session, &previews);
+                } else {
+                    browser_float_ui(ui, &mut world, &mut session, &previews);
+                }
+            });
+            full.textures_delta.clear();
+            texts = full
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        for needle in ["Guard_05", "Встроенные", "Избранное"] {
+            assert!(
+                texts.iter().any(|text| text.contains(needle)),
+                "docked={docked}: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
 }
 
 /// Уникальная временная папка, удаляется при выходе (без внешних

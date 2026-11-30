@@ -38,6 +38,65 @@ pub(crate) struct DragAsset {
     pub(crate) rel: String,
 }
 
+/// Конкретная цель asset-drag в текущем кадре. Исполняется общим
+/// финализатором или, для Inspector-поля, самим контролом.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AssetDropTarget {
+    Folder,
+    Entity(u64),
+    InspectorField,
+    Viewport,
+}
+
+/// Транзитный preview: не сохраняется в сессию/настройки и пересоздаётся
+/// каждый кадр панелями под указателем.
+#[derive(Clone)]
+pub(crate) struct AssetDropPreview {
+    pub(crate) target: AssetDropTarget,
+    pub(crate) rect: Rect,
+    pub(crate) action: String,
+    pub(crate) valid: bool,
+    pub(crate) count: usize,
+}
+
+fn asset_drop_preview_id() -> Id {
+    Id::new("cb_asset_drop_preview")
+}
+
+/// Новый UI-кадр = новый набор целей; протухший hover прошлого кадра не
+/// должен сработать после исчезновения панели или строки.
+pub fn begin_asset_drag_frame(ctx: &egui::Context, browser: &mut Browser) {
+    browser.drop_folder = None;
+    ctx.data_mut(|data| data.remove::<AssetDropPreview>(asset_drop_preview_id()));
+}
+
+pub(crate) fn asset_drop_preview(ctx: &egui::Context) -> Option<AssetDropPreview> {
+    ctx.data(|data| data.get_temp::<AssetDropPreview>(asset_drop_preview_id()))
+}
+
+/// Зарегистрировать и подсветить цель под курсором. Более поздняя панель
+/// заменяет предыдущую запись — это соответствует порядку верхних окон.
+pub(crate) fn register_asset_drop_preview(ui: &egui::Ui, preview: AssetDropPreview) {
+    let over = ui.ctx().rect_contains_pointer(ui.layer_id(), preview.rect);
+    if !over {
+        return;
+    }
+    let color = if preview.valid {
+        ACCENT
+    } else {
+        crate::theme::STATUS_ERROR
+    };
+    ui.painter().rect_stroke(
+        preview.rect,
+        3.0,
+        Stroke::new(2.0, color),
+        StrokeKind::Inside,
+    );
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(asset_drop_preview_id(), preview);
+    });
+}
+
 /// Корень ассетов на диске (относительно CWD — так же живут пути сцен).
 pub const ROOT: &str = "assets";
 /// Виртуальная папка дерева с процедурными мешами (не существует на диске).
@@ -559,6 +618,8 @@ fn last_seg(rel: &str) -> &str {
 // === этап R7: механический вынос без изменения логики ===
 pub(crate) mod asset_ops;
 mod fs_ops;
+#[cfg(test)]
+mod fs_tests;
 mod icons;
 mod import_params;
 #[cfg(test)]
@@ -688,8 +749,8 @@ pub struct Browser {
     pub tex_channels: [bool; 4],
     /// Кэш превью параметров: (rel, маска, GPU-текстура).
     params_tex: Option<(String, [bool; 4], egui::TextureHandle)>,
-    /// Папка-цель переноса при драге из сетки (rel; кадр от `tree_ui` —
-    /// строки сами выставляют её, пока над ними висит груз).
+    /// Папка-цель переноса при драге из сетки (rel; строки дерева и тайлы
+    /// папок выставляют её, пока над ними висит груз).
     drop_folder: Option<String>,
     /// Папка в inline-переименовании (rel) — строка дерева рисует TextEdit.
     editing: Option<String>,
@@ -1046,6 +1107,70 @@ impl Browser {
         }
     }
 
+    /// Файлы для переноса/копирования всего выделения. В отличие от спавна,
+    /// dragged rel нормализуется отдельно: у звуков ключ библиотеки начинается
+    /// с `assets/`, а у mesh-подобъектов содержит `#имя`.
+    pub(crate) fn file_drag_rels(&self, drag: &DragAsset) -> Vec<String> {
+        if drag.rel.is_empty() {
+            return Vec::new();
+        }
+        fn key_rel(key: &str) -> Option<String> {
+            rel_from_key(key.strip_prefix("assets/").unwrap_or(key))
+        }
+        let in_selection = self
+            .selected
+            .iter()
+            .chain(self.selected_extra.iter())
+            .filter_map(|key| key_rel(key))
+            .any(|rel| rel == drag.rel);
+        if !in_selection {
+            return vec![drag.rel.clone()];
+        }
+        let mut out = Vec::new();
+        let mut push = |rel: Option<String>| {
+            if let Some(rel) = rel {
+                if !out.contains(&rel) {
+                    out.push(rel);
+                }
+            }
+        };
+        push(Some(drag.rel.clone()));
+        for key in self.selected.iter().chain(self.selected_extra.iter()) {
+            push(key_rel(key));
+        }
+        out
+    }
+
+    /// После move сохранить выделение на новых rel, включая `#mesh` суффикс
+    /// и префикс библиотеки `assets/` у звуков/текстур.
+    pub(crate) fn remap_file_selection(&mut self, pairs: &[(String, String)]) {
+        fn remap(key: &str, pairs: &[(String, String)]) -> String {
+            if let Some(rest) = key.strip_prefix("file:") {
+                let (rel, suffix) = rest.split_once('#').unwrap_or((rest, ""));
+                if let Some((_, new)) = pairs.iter().find(|(old, _)| old == rel) {
+                    return if suffix.is_empty() {
+                        format!("file:{new}")
+                    } else {
+                        format!("file:{new}#{suffix}")
+                    };
+                }
+            }
+            let (prefix, rel) = key
+                .strip_prefix("assets/")
+                .map_or(("", key), |rel| ("assets/", rel));
+            if let Some((_, new)) = pairs.iter().find(|(old, _)| old == rel) {
+                return format!("{prefix}{new}");
+            }
+            key.to_string()
+        }
+        if let Some(selected) = self.selected.as_mut() {
+            *selected = remap(selected, pairs);
+        }
+        for key in &mut self.selected_extra {
+            *key = remap(key, pairs);
+        }
+    }
+
     /// Ключи для спавна при дропе во вьюпорт: груз из тайла ВЫДЕЛЕНИЯ
     /// несёт всё выделение (гружёный первым, затем якорь и extras без
     /// дублей; выделение за драг не меняется — состав на дропе равен
@@ -1206,16 +1331,43 @@ pub fn browser_float_ui(
     delete_popup(ui, world, session);
 }
 
-/// Граница «панель / вьюпорт» для дропа DnD + подсветка зоны приема.
-fn browser_drop_zone_ui(ui: &mut egui::Ui, panel_top: f32, session: &mut EditorSession) {
+/// Граница «панель / вьюпорт» для дропа DnD. Подсветка и действие рисуются
+/// общим preview в конце кадра, когда известны цели всех панелей.
+fn browser_drop_zone_ui(_ui: &mut egui::Ui, panel_top: f32, session: &mut EditorSession) {
     session.browser.panel_top = Some(panel_top);
-    if egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
-        let ctx = ui.ctx().clone();
-        let screen = ctx.viewport_rect();
-        let viewport = Rect::from_min_max(screen.min, Pos2::new(screen.max.x, panel_top));
-        let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_dnd_zone")));
-        painter.rect_stroke(viewport, 0.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
+}
+
+/// Автопрокрутка дерева/сетки во время asset-drag. Верхний край получает
+/// положительную delta (контент вниз = скролл вверх), нижний — отрицательную.
+pub(crate) fn asset_drag_autoscroll(ui: &mut egui::Ui) {
+    if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+        return;
     }
+    let (pointer, dt, primary_down) = ui.input(|input| {
+        (
+            input.pointer.latest_pos(),
+            input.stable_dt.min(0.05),
+            input.pointer.primary_down(),
+        )
+    });
+    let (Some(pointer), true) = (pointer, primary_down) else {
+        return;
+    };
+    let rect = ui.clip_rect();
+    if !rect.contains(pointer) || rect.height() <= 0.0 {
+        return;
+    }
+    let zone = 36.0_f32.min(rect.height() * 0.25);
+    let (direction, proximity) = if pointer.y < rect.top() + zone {
+        (1.0, (rect.top() + zone - pointer.y) / zone)
+    } else if pointer.y > rect.bottom() - zone {
+        (-1.0, (pointer.y - (rect.bottom() - zone)) / zone)
+    } else {
+        return;
+    };
+    let speed = 480.0 * proximity.clamp(0.2, 1.0);
+    ui.scroll_with_delta(vec2(0.0, direction * speed * dt));
+    ui.ctx().request_repaint();
 }
 
 /// Тело браузера — общее для дока и плавающего окна (этап 29).
@@ -1364,8 +1516,10 @@ fn browser_body_ui(
         .min_size(110.0)
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
+                .id_salt("cb_tree_scroll")
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    asset_drag_autoscroll(ui);
                     tree_ui(ui, world, session);
                 });
         });
@@ -1378,8 +1532,10 @@ fn browser_body_ui(
         // ширина контента бесконечна, перенос horizontal_wrapped молча
         // отключается и значки уезжают в одну горизонтальную ленту.
         egui::ScrollArea::vertical()
+            .id_salt("cb_grid_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
+                asset_drag_autoscroll(ui);
                 ui.add_space(4.0);
                 // Иконные режимы — сетка с переносом; список/таблица — по
                 // одной строке на ассет (таблица — с шапкой колонок).
@@ -1561,9 +1717,10 @@ fn browser_body_ui(
     });
 }
 
-/// Строка дерева как цель переноса (DB1): пока над ней висит груз из
-/// сетки — запомнить папку и подсветить строку.
-fn tree_drop_target(
+/// Папка дерева или соседний тайл сетки как цель переноса (DB1): пока над
+/// ней висит груз — запомнить папку и подсветить цель. `contains_pointer`
+/// работает и во время drag другого виджета, в отличие от `hovered`.
+fn folder_drop_target(
     ui: &mut egui::Ui,
     session: &mut EditorSession,
     resp: &egui::Response,
@@ -1572,12 +1729,38 @@ fn tree_drop_target(
     if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
         return;
     }
-    if resp.hovered() {
+    if resp.contains_pointer() {
         session.browser.drop_folder = Some(rel.to_string());
-    }
-    if session.browser.drop_folder.as_deref() == Some(rel) {
-        ui.painter()
-            .rect_stroke(resp.rect, 3.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        let Some(drag) = egui::DragAndDrop::payload::<DragAsset>(ui.ctx()) else {
+            return;
+        };
+        let count = session.browser.file_drag_rels(&drag).len();
+        let copy = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
+        let valid = count > 0;
+        let action = if valid {
+            format!(
+                "{}: {} → {}",
+                if copy {
+                    "Копировать"
+                } else {
+                    "Переместить"
+                },
+                count,
+                if rel.is_empty() { ROOT } else { rel }
+            )
+        } else {
+            "Нет файлов для переноса".to_string()
+        };
+        register_asset_drop_preview(
+            ui,
+            AssetDropPreview {
+                target: AssetDropTarget::Folder,
+                rect: resp.rect,
+                action,
+                valid,
+                count,
+            },
+        );
     }
 }
 
@@ -1596,7 +1779,7 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         if lbl.clicked() {
             session.browser.navigate("");
         }
-        tree_drop_target(ui, session, &lbl, "");
+        folder_drop_target(ui, session, &lbl, "");
         lbl.context_menu(|ui| {
             if ui.button("Новая папка").clicked() {
                 new_folder(session, "");
@@ -1666,7 +1849,7 @@ fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 session.browser.navigate(&folder);
                 session.browser.expanded.insert(folder.clone());
             }
-            tree_drop_target(ui, session, &lbl, &folder);
+            folder_drop_target(ui, session, &lbl, &folder);
             // Убрать из избранного.
             if ui.small_button("×").clicked() {
                 session.browser.settings.toggle_folder(&folder);
@@ -1740,7 +1923,7 @@ fn tree_dir_rows(
                     session.browser.expanded.insert(d.clone());
                 }
                 // Цель переноса: драг тайла из сетки над строкой (DB1).
-                tree_drop_target(ui, session, &lbl, d);
+                folder_drop_target(ui, session, &lbl, d);
                 // Контекст-меню папки: избранное (этап 15e), новая папка,
                 // переименование (DB1).
                 lbl.context_menu(|ui| {

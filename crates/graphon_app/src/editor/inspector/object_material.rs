@@ -81,8 +81,15 @@ pub(crate) fn asset_pick_ui_labeled_filtered(
                 }
             }
         });
+    let combo_rect = combo.response.rect;
     if let Some(rel) = current {
         combo.response.on_hover_text(rel);
+    }
+    // DnD ассета из браузера прямо на ComboBox: тот же результат, что выбор
+    // в списке, — Assign(rel) через call-site мутацию/undo.
+    if let Some(drag) = asset_drop_target(ui, combo_rect, kinds, accept, "Назначить ассет")
+    {
+        change = PickChange::Assign(drag.rel);
     }
     change
 }
@@ -185,6 +192,7 @@ pub(crate) fn layer_thumb_ui(
 
 /// Слотовый пикер inline-материала (44d): ComboBox «(нет)» + текстуры
 /// проекта; выбор лениво грузит слой. Миниатюра слоя — слева от пикера.
+/// `data` — карта линейная (normal/MR): DnD грузит её в data-библиотеку.
 /// true — слой изменён.
 pub(crate) fn inline_texture_slot_ui(
     ui: &mut egui::Ui,
@@ -193,6 +201,7 @@ pub(crate) fn inline_texture_slot_ui(
     id_salt: egui::Id,
     label: &str,
     layer: &mut u32,
+    data: bool,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -209,7 +218,7 @@ pub(crate) fn inline_texture_slot_ui(
                 .name_of(*layer - world.textures.len() as u32)
                 .to_string()
         };
-        egui::ComboBox::from_id_salt(id_salt)
+        let combo = egui::ComboBox::from_id_salt(id_salt)
             .selected_text(selected)
             .show_ui(ui, |ui| {
                 if ui.selectable_label(*layer == 0, "(нет)").clicked() {
@@ -239,6 +248,22 @@ pub(crate) fn inline_texture_slot_ui(
                     }
                 }
             });
+        // DnD текстуры из браузера прямо на ComboBox: слой доливается в
+        // нужную библиотеку (data для normal/MR), как при выборе из списка.
+        if let Some(drag) = asset_drop_target(
+            ui,
+            combo.response.rect,
+            &[crate::content_browser::AssetKind::Texture],
+            |rel| !rel.is_empty(),
+            "Назначить текстуру",
+        ) {
+            let key = texture_key_of(&drag.rel);
+            let new_layer = ensure_texture_layer(world, &key, data);
+            if new_layer != 0 {
+                *layer = new_layer;
+                changed = true;
+            }
+        }
     });
     changed
 }
@@ -822,6 +847,7 @@ pub(crate) fn material_section(
                     egui::Id::new(("surf_inline_albedo", si)),
                     "Карта альбедо:",
                     &mut sm.material.texture,
+                    false,
                 );
                 dirty |= inline_texture_slot_ui(
                     ui,
@@ -830,6 +856,7 @@ pub(crate) fn material_section(
                     egui::Id::new(("surf_inline_normal", si)),
                     "Карта нормалей:",
                     &mut sm.material.texture_normal,
+                    true,
                 );
                 dirty |= inline_texture_slot_ui(
                     ui,
@@ -838,6 +865,7 @@ pub(crate) fn material_section(
                     egui::Id::new(("surf_inline_mr", si)),
                     "Карта металл-шерох.:",
                     &mut sm.material.texture_mr,
+                    true,
                 );
                 dirty |= inline_texture_slot_ui(
                     ui,
@@ -846,6 +874,7 @@ pub(crate) fn material_section(
                     egui::Id::new(("surf_inline_emissive", si)),
                     "Карта emissive:",
                     &mut sm.material.texture_emissive,
+                    false,
                 );
                 if dirty {
                     edits.dirty_surface = true;
@@ -1510,6 +1539,7 @@ pub(crate) fn script_behaviors_section(
     idx: usize,
     edits: &mut ObjectEdits,
 ) {
+    let section_top = ui.cursor().min;
     ui.horizontal(|ui| {
         ui.label("Скрипт:");
         let uids: Vec<u64> = world
@@ -1587,6 +1617,34 @@ pub(crate) fn script_behaviors_section(
             }
             if dirty {
                 edits.dirty_script_params = true;
+            }
+        }
+    }
+    // DnD .geb из браузера на секцию «Скрипт и поведения»: назначение
+    // ассета объекту тем же путём, что дроп на выделенную сущность
+    // (session.assign_behavior — существующая мутация и undo).
+    let section_rect = egui::Rect::from_min_max(section_top, ui.min_rect().max);
+    if let Some(drag) = asset_drop_target(
+        ui,
+        section_rect,
+        &[crate::content_browser::AssetKind::BehaviorGraph],
+        |rel| !rel.is_empty(),
+        "Назначить скрипт",
+    ) {
+        match world.load_behavior_graph(&drag.key) {
+            Ok(uid) => {
+                session.assign_behavior(world, idx, Some(uid));
+                session.add_toast(
+                    crate::toast::Kind::Success,
+                    format!("Скрипт «{}» назначен объекту", drag.label),
+                );
+            }
+            Err(e) => {
+                log::warn!("визуальный скрипт «{}»: {e}", drag.label);
+                session.add_toast(
+                    crate::toast::Kind::Error,
+                    format!("Скрипт «{}» не назначен: {e}", drag.label),
+                );
             }
         }
     }

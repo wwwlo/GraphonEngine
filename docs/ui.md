@@ -792,8 +792,9 @@ synthetic-root на весь экран + переименование имен/
 (объект / носитель-пустышка «＋Canvas» / камера; видна только когда канвас
 есть: пикер .gui по asset_db + «Снять»; правка через ObjectEdits / снимок
 сущности — undo бесплатно, ребилд рантайма при коммите), DnD .gui из браузера
-на объект (AssetKind::UiDocument,
-undo push_entity_edit), реимпорт .gui вотчером ловит и канвасы
+на объект во viewport, строку Hierarchy или существующий пикер канваса
+(AssetKind::UiDocument, undo push_entity_edit; в пикере — замена документа),
+реимпорт .gui вотчером ловит и канвасы
 (reload_ui_doc_if_active).
 
 Сквозной тест: `canvas_click_through_graph_relabels` — клик по кнопке канваса

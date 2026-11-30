@@ -5267,6 +5267,7 @@ fn texture_drop_creates_constant_texture_node() {
     let mut world = crate::world::World::new();
     let ctx = egui::Context::default();
     let win_rect = std::cell::Cell::new(egui::Rect::EVERYTHING);
+    let alive_after_body = std::cell::Cell::new(false);
     let mut run = |session: &mut crate::editor::EditorSession,
                    world: &mut crate::world::World,
                    events: Vec<egui::Event>,
@@ -5314,6 +5315,9 @@ fn texture_drop_creates_constant_texture_node() {
                         )
                     },
                 );
+                alive_after_body.set(egui::DragAndDrop::has_payload_of_type::<
+                    crate::content_browser::DragAsset,
+                >(ui.ctx()));
                 if let Some(rect) = out.shown {
                     win_rect.set(rect);
                 }
@@ -5324,6 +5328,26 @@ fn texture_drop_creates_constant_texture_node() {
     // Прогрев: sizing pass первого кадра, стабильная раскладка второго.
     run(&mut session, &mut world, vec![], false);
     run(&mut session, &mut world, vec![], false);
+    // Релиз СНАРУЖИ холста: SG не должен гасить груз до общего финализатора.
+    let outside = egui::pos2(4.0, 4.0);
+    run(
+        &mut session,
+        &mut world,
+        vec![
+            egui::Event::PointerMoved(outside),
+            egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+        true,
+    );
+    assert!(
+        alive_after_body.get(),
+        "SG съел payload снаружи холста до финализатора"
+    );
     // Кадр релиза: груз + курсор в центре окна + отпускание кнопки.
     let drop_pos = win_rect.get().center();
     run(

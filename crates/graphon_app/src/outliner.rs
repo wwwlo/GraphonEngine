@@ -1242,6 +1242,30 @@ fn row_drag_and_menu(
         session.outliner.drop_target = None;
     }
 
+    if let Some(drag) = egui::DragAndDrop::payload::<crate::content_browser::DragAsset>(ui.ctx()) {
+        let slot = node.slot();
+        let valid = crate::content_browser::slot_accepts(drag.kind, slot);
+        let name = world.entity_name(slot);
+        let action = if valid {
+            format!("Назначить «{}» → {name}", drag.label)
+        } else {
+            format!(
+                "{} нельзя назначить «{name}»",
+                crate::content_browser::kind_name(drag.kind)
+            )
+        };
+        crate::content_browser::register_asset_drop_preview(
+            ui,
+            crate::content_browser::AssetDropPreview {
+                target: crate::content_browser::AssetDropTarget::Entity(id),
+                rect: label.rect,
+                action,
+                valid,
+                count: 1,
+            },
+        );
+    }
+
     let dragging = egui::DragAndDrop::payload::<OutNode>(ui.ctx()).map(|arc| *arc);
     if let Some(dragged) = dragging {
         // v2: цель дропа — строка ЛЮБОГО типа (родителем может быть любая

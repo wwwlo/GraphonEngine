@@ -1657,9 +1657,8 @@ pub(crate) fn snarl_ui(
     }
     // DnD текстуры из браузера: релиз над холстом — нода ConstantTexture
     // в точке дропа (браузер над этим rect груз не съел — см.
-    // sg_canvas_surface). Релиз мимо холста — всё равно clear_payload:
-    // браузер в этом кадре уже отработал, груз гасим здесь, иначе он
-    // «висит» до следующего драга и клик по холсту поставил бы ноду.
+    // sg_canvas_surface). Payload вне холста не гасим: отложенный
+    // финализатор в конце кадра обработает папку/Hierarchy/viewport.
     if egui::DragAndDrop::has_payload_of_type::<crate::content_browser::DragAsset>(ui.ctx()) {
         if let Some(drag) =
             egui::DragAndDrop::payload::<crate::content_browser::DragAsset>(ui.ctx()).as_deref()
@@ -1713,7 +1712,7 @@ pub(crate) fn snarl_ui(
                         *changed = true;
                     }
                 }
-                if released {
+                if released && pos.is_some_and(|p| snarl_rect.contains(p)) {
                     egui::DragAndDrop::clear_payload(ui.ctx());
                 }
             } else if drag.kind == crate::content_browser::AssetKind::ShaderFunction {
@@ -1772,7 +1771,7 @@ pub(crate) fn snarl_ui(
                         }
                     }
                 }
-                if released {
+                if released && pos.is_some_and(|p| snarl_rect.contains(p)) {
                     egui::DragAndDrop::clear_payload(ui.ctx());
                 }
             }

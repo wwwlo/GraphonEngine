@@ -51,6 +51,529 @@ pub fn os_drop_overlay(ctx: &egui::Context, browser: &Browser) {
     );
 }
 
+/// Плашка перетаскиваемого ассета у курсора. Painter без Area: оверлей не
+/// участвует в раскладке и не перехватывает ввод у цели дропа.
+pub fn asset_drag_overlay(ctx: &egui::Context, world: &World, session: &EditorSession) {
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    let (Some(drag), Some(pointer)) = (
+        egui::DragAndDrop::payload::<DragAsset>(ctx),
+        ctx.pointer_latest_pos(),
+    ) else {
+        return;
+    };
+    let preview = asset_drop_preview(ctx)
+        .or_else(|| viewport_asset_drop_preview(ctx, world, session, &drag, pointer));
+    let count = preview.as_ref().map_or(1, |preview| preview.count);
+    let accent = preview.as_ref().map_or(ACCENT, |preview| {
+        if preview.valid {
+            ACCENT
+        } else {
+            crate::theme::STATUS_ERROR
+        }
+    });
+    if let Some(preview) = preview.as_ref() {
+        if preview.target == AssetDropTarget::Viewport {
+            let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_dnd_zone")));
+            painter.rect_stroke(
+                preview.rect,
+                0.0,
+                Stroke::new(3.0, accent),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("cb_drag_asset")));
+    let label_font = FontId::proportional(12.5);
+    let label_width = painter
+        .layout_no_wrap(
+            drag.label.clone(),
+            label_font.clone(),
+            crate::theme::TEXT_STRONG,
+        )
+        .size()
+        .x;
+    let count_text = (count > 1).then(|| format!("×{count}"));
+    let count_width = count_text.as_ref().map_or(0.0, |text| {
+        painter
+            .layout_no_wrap(text.clone(), FontId::proportional(11.0), accent)
+            .size()
+            .x
+            + 8.0
+    });
+    let action_width = preview.as_ref().map_or(0.0, |preview| {
+        painter
+            .layout_no_wrap(preview.action.clone(), FontId::proportional(11.0), accent)
+            .size()
+            .x
+    });
+    let desired = vec2(
+        (56.0 + label_width.max(action_width) + count_width).clamp(112.0, 360.0),
+        if preview.is_some() { 46.0 } else { 32.0 },
+    );
+    let rect = drag_overlay_rect(pointer, desired, ctx.viewport_rect());
+    painter.rect_filled(
+        rect.translate(vec2(0.0, 2.0)),
+        5.0,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 80),
+    );
+    painter.rect_filled(
+        rect,
+        5.0,
+        Color32::from_rgba_unmultiplied(0x24, 0x26, 0x2b, 0xf5),
+    );
+    painter.rect_stroke(rect, 5.0, Stroke::new(1.0, accent), StrokeKind::Inside);
+    paint_kind_small(
+        &painter,
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 20.0, rect.center().y),
+            vec2(18.0, 18.0),
+        ),
+        drag.kind,
+    );
+    let text_left = rect.left() + 36.0;
+    let text_right = (rect.right() - 10.0 - count_width).max(text_left);
+    let label_y = if preview.is_some() {
+        rect.top() + 14.0
+    } else {
+        rect.center().y
+    };
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            Pos2::new(text_left, rect.top()),
+            Pos2::new(text_right, rect.bottom()),
+        ))
+        .text(
+            Pos2::new(text_left, label_y),
+            egui::Align2::LEFT_CENTER,
+            &drag.label,
+            label_font,
+            crate::theme::TEXT_STRONG,
+        );
+    if let Some(text) = count_text {
+        painter.text(
+            Pos2::new(rect.right() - 10.0, label_y),
+            egui::Align2::RIGHT_CENTER,
+            text,
+            FontId::proportional(11.0),
+            accent,
+        );
+    }
+    if let Some(preview) = preview {
+        painter
+            .with_clip_rect(Rect::from_min_max(
+                Pos2::new(text_left, rect.top()),
+                Pos2::new(rect.right() - 10.0, rect.bottom()),
+            ))
+            .text(
+                Pos2::new(text_left, rect.bottom() - 12.0),
+                egui::Align2::LEFT_CENTER,
+                preview.action,
+                FontId::proportional(11.0),
+                accent,
+            );
+    }
+}
+
+/// Preview свободного viewport: вычисляется только над рабочей областью,
+/// не накрытой доками или плавающими окнами.
+fn viewport_asset_drop_preview(
+    ctx: &egui::Context,
+    world: &World,
+    session: &EditorSession,
+    drag: &DragAsset,
+    pointer: Pos2,
+) -> Option<AssetDropPreview> {
+    let screen = ctx.viewport_rect();
+    let bottom = session.browser.panel_top.unwrap_or(screen.bottom());
+    let rect = Rect::from_min_max(screen.min, Pos2::new(screen.max.x, bottom));
+    if !rect.contains(pointer)
+        || session.ui_rects.iter().any(|ui| ui.contains(pointer))
+        || crate::editor::pointer_over_egui_area_for_dnd(ctx, pointer)
+    {
+        return None;
+    }
+    let count = drag_asset_count(world, session, drag);
+    let (valid, action) = match drag.kind {
+        AssetKind::Mesh => (true, format!("Создать объектов: {count}")),
+        AssetKind::Texture if texture_drag_decal_target(world, session).is_some() => {
+            (true, "Назначить текстуру декали".to_string())
+        }
+        AssetKind::Texture => (true, format!("Создать объектов: {count}")),
+        AssetKind::Sound => (true, format!("Создать эмиттеров: {count}")),
+        AssetKind::Prefab => (true, format!("Создать префабов: {count}")),
+        AssetKind::Material | AssetKind::ShaderGraph | AssetKind::ShaderCode => {
+            if session.selected.is_some() {
+                (true, format!("Назначить «{}» объекту", drag.label))
+            } else {
+                (false, "Сначала выделите объект".to_string())
+            }
+        }
+        AssetKind::BehaviorGraph => {
+            if session.selected.is_some()
+                || session.selected_camera.is_some()
+                || session.selected_light.is_some()
+                || session.selected_group.is_some()
+            {
+                (true, format!("Назначить скрипт «{}»", drag.label))
+            } else {
+                (
+                    false,
+                    "Выделите объект, камеру, свет или группу".to_string(),
+                )
+            }
+        }
+        AssetKind::UiDocument => {
+            if session.selected.is_some()
+                || session.selected_group.is_some()
+                || session.selected_camera.is_some()
+            {
+                (true, format!("Назначить интерфейс «{}»", drag.label))
+            } else {
+                (false, "Выделите объект, группу или камеру".to_string())
+            }
+        }
+        AssetKind::DecalMaterial => {
+            if texture_drag_decal_target(world, session).is_some() {
+                (true, format!("Назначить «{}» декали", drag.label))
+            } else {
+                (false, "Сначала выделите декаль".to_string())
+            }
+        }
+        AssetKind::Skeleton
+        | AssetKind::AnimationClip
+        | AssetKind::ShaderFunction
+        | AssetKind::NlaComposition
+        | AssetKind::AnimMachine
+        | AssetKind::Curve => (
+            false,
+            format!("{} не размещается во viewport", kind_name(drag.kind)),
+        ),
+        _ => (true, format!("Создать объектов: {count}")),
+    };
+    Some(AssetDropPreview {
+        target: AssetDropTarget::Viewport,
+        rect,
+        action,
+        valid,
+        count,
+    })
+}
+
+/// Размещение справа-снизу от курсора; у краёв окна плашка переносится на
+/// противоположную сторону, а затем целиком зажимается в viewport.
+pub(crate) fn drag_overlay_rect(pointer: Pos2, desired_size: Vec2, screen: Rect) -> Rect {
+    const MARGIN: f32 = 6.0;
+    const OFFSET: Vec2 = vec2(14.0, 18.0);
+    let available = (screen.size() - vec2(MARGIN * 2.0, MARGIN * 2.0)).max(Vec2::ZERO);
+    let size = vec2(
+        desired_size.x.min(available.x),
+        desired_size.y.min(available.y),
+    );
+    let mut origin = pointer + OFFSET;
+    if origin.x + size.x > screen.right() - MARGIN {
+        origin.x = pointer.x - size.x - OFFSET.x;
+    }
+    if origin.y + size.y > screen.bottom() - MARGIN {
+        origin.y = pointer.y - size.y - OFFSET.y;
+    }
+    let min = screen.min + vec2(MARGIN, MARGIN);
+    let max = screen.max - size - vec2(MARGIN, MARGIN);
+    origin.x = origin.x.clamp(min.x, max.x);
+    origin.y = origin.y.clamp(min.y, max.y);
+    Rect::from_min_size(origin, size)
+}
+
+/// Счётчик группы для визора: только те ключи, которые обработает спавн;
+/// назначаемые ассеты и текстура на выделенную декаль остаются одиночными.
+pub(crate) fn drag_asset_count(world: &World, session: &EditorSession, drag: &DragAsset) -> usize {
+    if session.browser.drop_folder.is_some() {
+        return session.browser.file_drag_rels(drag).len();
+    }
+    if !matches!(
+        drag.kind,
+        AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound | AssetKind::Prefab
+    ) {
+        return 1;
+    }
+    if drag.kind == AssetKind::Texture && texture_drag_decal_target(world, session).is_some() {
+        return 1;
+    }
+    session
+        .browser
+        .spawn_drag_keys(&drag.key)
+        .iter()
+        .filter(|key| spawn_drag_accepts(drag, key.as_str()))
+        .count()
+}
+
+/// Выделенная декаль, способная принять текстуру. Общая цель визора и дропа.
+fn texture_drag_decal_target(world: &World, session: &EditorSession) -> Option<usize> {
+    session
+        .selected_decal
+        .filter(|&index| world.decals.get(index).is_some())
+}
+
+/// Общий фильтр мультиспавна и счётчика визора: гружёный ключ участвует
+/// всегда, остальные — по прежним правилам соответствующей ветки дропа.
+pub(crate) fn spawn_drag_accepts(drag: &DragAsset, key: &str) -> bool {
+    if key == drag.key {
+        return true;
+    }
+    match drag.kind {
+        AssetKind::Sound | AssetKind::Prefab => kind_of_key(key) == Some(drag.kind),
+        _ => matches!(
+            kind_of_key(key),
+            Some(AssetKind::Mesh) | Some(AssetKind::Texture)
+        ),
+    }
+}
+
+/// Совместимость ассета со строкой Hierarchy. Спавнящиеся типы здесь
+/// намеренно не принимаются: у drop на строку нет точки размещения в мире.
+pub(crate) fn slot_accepts(kind: AssetKind, slot: crate::world::EntitySlot) -> bool {
+    use crate::world::EntitySlot;
+    match kind {
+        AssetKind::Material | AssetKind::ShaderGraph | AssetKind::ShaderCode => {
+            matches!(slot, EntitySlot::Object(_))
+        }
+        AssetKind::BehaviorGraph => matches!(
+            slot,
+            EntitySlot::Object(_)
+                | EntitySlot::Camera(_)
+                | EntitySlot::Light(_)
+                | EntitySlot::Group(_)
+        ),
+        AssetKind::UiDocument => matches!(
+            slot,
+            EntitySlot::Object(_) | EntitySlot::Group(_) | EntitySlot::Camera(_)
+        ),
+        AssetKind::Texture | AssetKind::DecalMaterial => {
+            matches!(slot, EntitySlot::Decal(_))
+        }
+        _ => false,
+    }
+}
+
+/// Общее назначение для viewport и Hierarchy. `surface` задан только у
+/// viewport-выделения; строка Hierarchy всегда назначает сущность целиком.
+pub(crate) fn assign_drag_to_slot(
+    world: &mut World,
+    session: &mut EditorSession,
+    drag: &DragAsset,
+    slot: crate::world::EntitySlot,
+    surface: Option<u32>,
+) -> Result<String, String> {
+    use crate::world::EntitySlot;
+    if world.get_entity(slot).is_none() {
+        return Err("Цель исчезла из сцены".to_string());
+    }
+    if !slot_accepts(drag.kind, slot) {
+        return Err(format!(
+            "{} нельзя назначить цели «{}»",
+            kind_name(drag.kind),
+            world.entity_name(slot)
+        ));
+    }
+    let target = world.entity_name(slot);
+    match drag.kind {
+        AssetKind::ShaderGraph => {
+            let rel = new_material_asset(world, session, &drag.key);
+            if rel.is_empty() {
+                return Err(format!("Не удалось создать материал из «{}»", drag.label));
+            }
+            let uid = world.load_material_asset(&rel).map_err(|e| e.to_string())?;
+            if let Some(surface) = surface {
+                session.assign_surface_material(world, slot_index(slot), surface, uid);
+            } else {
+                session.assign_material(world, slot_index(slot), uid);
+            }
+            Ok(format!("Материал «{rel}» → {target}"))
+        }
+        AssetKind::Material => {
+            let uid = world
+                .load_material_asset(&drag.key)
+                .map_err(|e| e.to_string())?;
+            if let Some(surface) = surface {
+                session.assign_surface_material(world, slot_index(slot), surface, uid);
+            } else {
+                session.assign_material(world, slot_index(slot), uid);
+            }
+            Ok(format!("Материал «{}» → {target}", drag.label))
+        }
+        AssetKind::ShaderCode => {
+            assign_shader_code_to_instance(world, session, &drag.key, slot_index(slot))?;
+            Ok(format!("Шейдер «{}» → {target}", drag.label))
+        }
+        AssetKind::BehaviorGraph => {
+            let uid = world
+                .load_behavior_graph(&drag.key)
+                .map_err(|e| e.to_string())?;
+            if let EntitySlot::Object(instance) = slot {
+                session.assign_behavior(world, instance, Some(uid));
+            } else {
+                let before = world.get_entity(slot);
+                match slot {
+                    EntitySlot::Camera(index) => {
+                        if let Some(node) = world.cameras.get_mut(index) {
+                            if !node.behavior_graph.contains(&uid) {
+                                node.behavior_graph.push(uid);
+                            }
+                        }
+                    }
+                    EntitySlot::Light(index) => {
+                        if let Some(node) = world.lights.get_mut(index) {
+                            if !node.behavior_graph.contains(&uid) {
+                                node.behavior_graph.push(uid);
+                            }
+                        }
+                    }
+                    EntitySlot::Group(index) => {
+                        if let Some(node) = world.groups.get_mut(index) {
+                            if !node.behavior_graph.contains(&uid) {
+                                node.behavior_graph.push(uid);
+                            }
+                        }
+                    }
+                    _ => unreachable!("slot_accepts проверил тип"),
+                }
+                world.touch();
+                if let (Some(before), Some(after)) = (before, world.get_entity(slot)) {
+                    session.push_entity_edit(world, slot, before, after);
+                }
+            }
+            Ok(format!("Скрипт «{}» → {target}", drag.label))
+        }
+        AssetKind::UiDocument => {
+            let before = world.get_entity(slot);
+            let canvas = crate::scene::SceneCanvas {
+                doc: drag.key.clone(),
+                order: 0,
+                bindings: Vec::new(),
+            };
+            match slot {
+                EntitySlot::Object(index) => world.instances[index].canvas = Some(canvas),
+                EntitySlot::Group(index) => world.groups[index].canvas = Some(canvas),
+                EntitySlot::Camera(index) => world.cameras[index].canvas = Some(canvas),
+                _ => unreachable!("slot_accepts проверил тип"),
+            }
+            world.touch();
+            world.rebuild_ui();
+            if let (Some(before), Some(after)) = (before, world.get_entity(slot)) {
+                session.push_entity_edit(world, slot, before, after);
+            }
+            Ok(format!("Интерфейс «{}» → {target}", drag.label))
+        }
+        AssetKind::Texture => {
+            let EntitySlot::Decal(index) = slot else {
+                unreachable!("slot_accepts проверил тип");
+            };
+            assign_texture_to_decal(world, session, index, &drag.key)
+        }
+        AssetKind::DecalMaterial => {
+            let EntitySlot::Decal(index) = slot else {
+                unreachable!("slot_accepts проверил тип");
+            };
+            let gesref = crate::scene::GesRef {
+                uid: world.assets.uid_of(&drag.key).unwrap_or(0),
+                path: drag.key.clone(),
+            };
+            let before = world.get_entity(slot);
+            let mut after = world.decals[index].clone();
+            after.material = Some(gesref.clone());
+            world
+                .resolve_decal_material(&mut after.snapshot, &gesref)
+                .map_err(|e| e.to_string())?;
+            world.decals[index] = after;
+            world.touch();
+            if let (Some(before), Some(after)) = (before, world.get_entity(slot)) {
+                session.push_entity_edit(world, slot, before, after);
+            }
+            Ok(format!("Материал декали «{}» → {target}", drag.label))
+        }
+        _ => Err(format!("{} не назначается сущности", kind_name(drag.kind))),
+    }
+}
+
+fn slot_index(slot: crate::world::EntitySlot) -> usize {
+    match slot {
+        crate::world::EntitySlot::Object(index) => index,
+        _ => unreachable!("object slot гарантирован slot_accepts"),
+    }
+}
+
+/// Цель назначения во viewport — прежний приоритет редакторского выделения.
+fn assign_drag_to_viewport(
+    world: &mut World,
+    session: &mut EditorSession,
+    drag: &DragAsset,
+) -> Result<String, String> {
+    use crate::world::EntitySlot;
+    let (slot, surface) = match drag.kind {
+        AssetKind::Material | AssetKind::ShaderGraph => (
+            session
+                .selected
+                .map(EntitySlot::Object)
+                .ok_or_else(|| "Сначала выделите объект".to_string())?,
+            session.selected_surface,
+        ),
+        AssetKind::ShaderCode => (
+            session
+                .selected
+                .map(EntitySlot::Object)
+                .ok_or_else(|| "Сначала выделите объект".to_string())?,
+            None,
+        ),
+        AssetKind::BehaviorGraph => {
+            let slot = session
+                .selected
+                .map(EntitySlot::Object)
+                .or_else(|| session.selected_camera.map(EntitySlot::Camera))
+                .or_else(|| session.selected_light.map(EntitySlot::Light))
+                .or_else(|| session.selected_group.map(EntitySlot::Group))
+                .ok_or_else(|| "Выделите объект, камеру, свет или группу".to_string())?;
+            (slot, None)
+        }
+        AssetKind::UiDocument => {
+            let slot = session
+                .selected
+                .map(EntitySlot::Object)
+                .or_else(|| session.selected_group.map(EntitySlot::Group))
+                .or_else(|| session.selected_camera.map(EntitySlot::Camera))
+                .ok_or_else(|| "Выделите объект, группу или камеру".to_string())?;
+            (slot, None)
+        }
+        AssetKind::Texture | AssetKind::DecalMaterial => (
+            texture_drag_decal_target(world, session)
+                .map(EntitySlot::Decal)
+                .ok_or_else(|| "Сначала выделите декаль".to_string())?,
+            None,
+        ),
+        _ => return Err(format!("{} не назначается сущности", kind_name(drag.kind))),
+    };
+    assign_drag_to_slot(world, session, drag, slot, surface)
+}
+
+fn report_assignment(session: &mut EditorSession, result: Result<String, String>) {
+    match result {
+        Ok(message) => {
+            log::info!("{message}");
+            session.add_toast(crate::toast::Kind::Success, message);
+        }
+        Err(error) => {
+            log::warn!("{error}");
+            session.add_toast(crate::toast::Kind::Error, error);
+        }
+    }
+}
+
+fn unsupported_drop(session: &mut EditorSession, message: impl Into<String>) {
+    let message = message.into();
+    log::info!("{message}");
+    session.add_toast(crate::toast::Kind::Warn, message);
+}
+
 /// Дроп груза: над вьюпортом — спавн в точке курсора (луч в землю);
 /// над панелью — отмена перетаскивания. Меш спавнит объект, звук —
 /// эмиттер (этап 11d). Дроп на строку дерева — перенос файла (DB1).
@@ -70,19 +593,57 @@ pub(crate) fn drop_payload(
     // этого же кадра (дерево рисуется раньше сетки).
     if let Some(dest) = session.browser.drop_folder.take() {
         egui::DragAndDrop::clear_payload(ui.ctx());
-        if drag.rel.is_empty() {
-            log::info!("встроенные меши процедурные — переносить нечего");
-        } else {
-            move_asset(world, session, &drag.rel, &dest);
+        let rels = session.browser.file_drag_rels(&drag);
+        if rels.is_empty() {
+            session.add_toast(
+                crate::toast::Kind::Warn,
+                "Нет файлов для переноса: встроенные ассеты и папки пропущены",
+            );
+            return;
+        }
+        let copy = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
+        let report = transfer_assets(world, session, &rels, &dest, copy);
+        if !copy {
+            session.browser.remap_file_selection(&report.pairs);
         }
         return;
     }
-    // Текстура, отпущенная над холстом шейдер-графа: груз забирает
+    // Hierarchy и Inspector регистрируют цель в текущем кадре. Даже
+    // несовместимая строка/поле блокирует fallback во viewport.
+    let preview = asset_drop_preview(ui.ctx())
+        .or_else(|| viewport_asset_drop_preview(ui.ctx(), world, session, &drag, pos));
+    if let Some(preview) = preview.as_ref() {
+        if preview.rect.contains(pos) {
+            match preview.target {
+                AssetDropTarget::Entity(id) => {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                    if !preview.valid {
+                        session.add_toast(crate::toast::Kind::Warn, preview.action.clone());
+                        return;
+                    }
+                    let result = crate::editor::EditorSession::entity_slot_of_id(world, id)
+                        .ok_or_else(|| "Цель исчезла из сцены".to_string())
+                        .and_then(|slot| assign_drag_to_slot(world, session, &drag, slot, None));
+                    report_assignment(session, result);
+                    return;
+                }
+                AssetDropTarget::InspectorField => {
+                    if !preview.valid {
+                        session.add_toast(crate::toast::Kind::Warn, preview.action.clone());
+                    }
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+    // Текстура или шейдер-функция, отпущенная над холстом шейдер-графа:
     // snarl_ui этого же кадра (панель рисуется НИЖЕ браузера в док-блоке
     // и плавающей секции) и ставит ноду ConstantTexture. Груз НЕ гасим:
     // он ещё нужен панели — входной безусловный clear_payload убивал его
     // ДО этой проверки, и нода не появлялась никогда (регрессия SG26-DnD).
-    if drag.kind == AssetKind::Texture {
+    if matches!(drag.kind, AssetKind::Texture | AssetKind::ShaderFunction) {
         if let Some(rect) = sg_canvas_surface(session) {
             if rect.contains(pos) {
                 return;
@@ -99,18 +660,30 @@ pub(crate) fn drop_payload(
                 return;
             }
         }
-        log::info!(
-            "кривая «{}» не назначена — бросьте её на поле кривой в панели «Частицы»",
-            drag.label
+        unsupported_drop(
+            session,
+            format!(
+                "Кривая «{}» не назначена — бросьте её на поле кривой в панели «Частицы»",
+                drag.label
+            ),
         );
         egui::DragAndDrop::clear_payload(ui.ctx());
         return;
     }
-    let over_viewport = session.browser.panel_top.is_none_or(|top| pos.y < top);
+    let over_viewport = session.browser.panel_top.is_none_or(|top| pos.y < top)
+        && !session.ui_rects.iter().any(|rect| rect.contains(pos))
+        && !crate::editor::pointer_over_egui_area_for_dnd(ui.ctx(), pos);
     if !over_viewport {
         // Мимо вьюпорта и мимо панелей-потребителей: груз доживёт до
         // on_end_pass — релиз в этом кадре плагин сожрёт сам.
         return;
+    }
+    if let Some(preview) = preview.as_ref() {
+        if preview.target == AssetDropTarget::Viewport && !preview.valid {
+            session.add_toast(crate::toast::Kind::Warn, preview.action.clone());
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            return;
+        }
     }
     // Ниже — пути-потребители (спавн/назначение): груз больше никому не
     // нужен, гасим сами (защита от вызова вне кадра релиза).
@@ -120,14 +693,16 @@ pub(crate) fn drop_payload(
     // (меши — мешами, звуки — эмиттерами); назначаемые типы (графы,
     // материалы) — по одному гружённому ключу, как раньше.
     let keys = session.browser.spawn_drag_keys(&drag.key);
-    let same_kind = |k: &str| k == drag.key.as_str() || kind_of_key(k) == Some(drag.kind);
     let ppp = ui.ctx().pixels_per_point();
     let (w, h) = session.browser.win_px;
     let screen = (pos.x * ppp, pos.y * ppp);
     let viewport = (w.max(1.0) as u32, h.max(1.0) as u32);
     match drag.kind {
         AssetKind::Sound => {
-            for k in keys.iter().filter(|k| same_kind(k.as_str())) {
+            for k in keys
+                .iter()
+                .filter(|k| spawn_drag_accepts(&drag, k.as_str()))
+            {
                 let label = if k.as_str() == drag.key {
                     drag.label.clone()
                 } else {
@@ -138,302 +713,105 @@ pub(crate) fn drop_payload(
         }
         // Префаб: спавн инстанса в точку дропа (этап 14b).
         AssetKind::Prefab => {
-            for k in keys.iter().filter(|k| same_kind(k.as_str())) {
+            for k in keys
+                .iter()
+                .filter(|k| spawn_drag_accepts(&drag, k.as_str()))
+            {
                 session.spawn_prefab_at(world, screen, viewport, k);
             }
         }
         // Скелет — данные скиновых мешей, сам по себе не спавнится.
-        AssetKind::Skeleton => log::info!(".gesk не спавнится — он подключается мешем"),
+        AssetKind::Skeleton => unsupported_drop(
+            session,
+            "Скелет не размещается во viewport — назначьте его в поле «Скелет» объекта",
+        ),
         // Клипы анимации (.gean, AN1): вливаются в скин меша с тем же
         // именем скелета при его загрузке — файл должен лежать рядом
         // с источником меша.
-        AssetKind::AnimationClip => {
-            log::info!(".gean вливается в скин меша — положите его рядом с источником меша")
+        AssetKind::AnimationClip => unsupported_drop(
+            session,
+            "Клип вливается в скин меша — положите его рядом с источником меша",
+        ),
+        // ShaderGraph сначала создаёт .gmat, затем оба типа используют общее
+        // назначение с undo и сохранением selected_surface.
+        AssetKind::ShaderGraph | AssetKind::Material => {
+            let result = assign_drag_to_viewport(world, session, &drag);
+            report_assignment(session, result);
         }
-        // Шейдер-граф (SG5, Unity-семантика): дроп создаёт материал-ассет
-        // с этим шейдером и назначает его — материал остаётся ассетом со
-        // своими значениями, а не только inline-ссылкой на граф.
-        AssetKind::ShaderGraph => {
-            let Some(instance) = session.selected else {
-                log::info!("шейдер-граф назначается выделенному объекту — выделения нет");
-                return;
-            };
-            let rel = new_material_asset(world, session, &drag.key);
-            if rel.is_empty() {
-                return;
-            }
-            // Поверхность выбрана в инспекторе (41d) — материал едет ей.
-            if let Some(surface) = session.selected_surface {
-                match world.load_material_asset(&rel) {
-                    Ok(uid) => {
-                        session.assign_surface_material(world, instance, surface, uid);
-                        log::info!(
-                            "материал «{rel}» назначен поверхности {surface} инстанса {instance}"
-                        );
-                    }
-                    Err(e) => log::warn!("материал «{rel}»: {e}"),
-                }
-                return;
-            }
-            match world.load_material_asset(&rel) {
-                Ok(uid) => {
-                    session.assign_material(world, instance, uid);
-                    log::info!("материал «{rel}» назначен инстансу {instance}");
-                }
-                Err(e) => log::warn!("материал «{rel}»: {e}"),
-            }
-        }
-        // Материал-ассет (43): назначение ссылкой — объект (или выбранная
-        // поверхность) полностью рисуется материалом.
-        AssetKind::Material => {
-            let Some(instance) = session.selected else {
-                log::info!("материал назначается выделенному объекту — выделения нет");
-                return;
-            };
-            if let Some(surface) = session.selected_surface {
-                match world.load_material_asset(&drag.key) {
-                    Ok(uid) => {
-                        session.assign_surface_material(world, instance, surface, uid);
-                        log::info!(
-                            "материал «{}» назначен поверхности {surface} инстанса {instance}",
-                            drag.label
-                        );
-                    }
-                    Err(e) => log::warn!("материал «{}»: {e}", drag.label),
-                }
-                return;
-            }
-            match world.load_material_asset(&drag.key) {
-                Ok(uid) => {
-                    session.assign_material(world, instance, uid);
-                    log::info!("материал «{}» назначен инстансу {instance}", drag.label);
-                }
-                Err(e) => log::warn!("материал «{}»: {e}", drag.label),
-            }
-        }
-        // Рукописный шейдер (SG16): тот же uid-механизм; класс обязан совпасть
-        // с веткой рендера (surface — непрозрачный, glass — прозрачный),
-        // пост/compute назначаются в стеках сцены. Ошибка договора — в
-        // модалку отчёта (load_report_ui), не в тихий лог.
+        // Рукописный шейдер (SG16): класс surface/glass проверяется общим
+        // назначением; ошибка договора остаётся в shader report.
         AssetKind::ShaderCode => {
-            assign_shader_code_to_selected(world, session, &drag.key, &drag.label);
+            let result = assign_drag_to_viewport(world, session, &drag);
+            report_assignment(session, result);
         }
-        // Визуальный скрипт (23b): назначить выделенному объекту или
-        // камере (35b).
+        // Визуальный скрипт (23b): общий путь для объекта/камеры/света/группы.
         AssetKind::BehaviorGraph => {
-            if let Some(instance) = session.selected {
-                match world.load_behavior_graph(&drag.key) {
-                    Ok(uid) => {
-                        session.assign_behavior(world, instance, Some(uid));
-                        log::info!("скрипт «{}» назначен инстансу {instance}", drag.label);
-                    }
-                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
-                }
-            } else if let Some(ci) = session.selected_camera {
-                match world.load_behavior_graph(&drag.key) {
-                    Ok(uid) => {
-                        let slot = crate::world::EntitySlot::Camera(ci);
-                        let before_v = world.get_entity(slot);
-                        if let Some(c) = world.cameras.get_mut(ci) {
-                            if !c.behavior_graph.contains(&uid) {
-                                c.behavior_graph.push(uid);
-                            }
-                        }
-                        world.touch();
-                        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                            session.push_entity_edit(world, slot, b, a);
-                        }
-                        log::info!("скрипт «{}» назначен камере", drag.label);
-                    }
-                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
-                }
-            } else if let Some(li) = session.selected_light {
-                match world.load_behavior_graph(&drag.key) {
-                    Ok(uid) => {
-                        let slot = crate::world::EntitySlot::Light(li);
-                        let before_v = world.get_entity(slot);
-                        if let Some(l) = world.lights.get_mut(li) {
-                            if !l.behavior_graph.contains(&uid) {
-                                l.behavior_graph.push(uid);
-                            }
-                        }
-                        world.touch();
-                        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                            session.push_entity_edit(world, slot, b, a);
-                        }
-                        log::info!("скрипт «{}» назначен огню", drag.label);
-                    }
-                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
-                }
-            } else if let Some(gi) = session.selected_group {
-                match world.load_behavior_graph(&drag.key) {
-                    Ok(uid) => {
-                        let slot = crate::world::EntitySlot::Group(gi);
-                        let before_v = world.get_entity(slot);
-                        if let Some(g) = world.groups.get_mut(gi) {
-                            if !g.behavior_graph.contains(&uid) {
-                                g.behavior_graph.push(uid);
-                            }
-                        }
-                        world.touch();
-                        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                            session.push_entity_edit(world, slot, b, a);
-                        }
-                        log::info!("скрипт «{}» назначен пустышке", drag.label);
-                    }
-                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
-                }
-            } else {
-                log::info!("скрипт назначается выделенной сущности — выделения нет");
-            }
+            let result = assign_drag_to_viewport(world, session, &drag);
+            report_assignment(session, result);
         }
         // Функция (SG19): на объект не назначается — она подключается нодой
         // «Вызов функции» в редакторе графа.
-        AssetKind::ShaderFunction => {
-            log::info!(
-                "функция «{}» подключается нодой «Вызов функции» в редакторе графа",
+        AssetKind::ShaderFunction => unsupported_drop(
+            session,
+            format!(
+                "Функция «{}» подключается нодой «Вызов функции» в редакторе графа",
                 drag.label
-            );
-        }
-        // Игровой UI (Этап 3/4, docs/ui.md): канвас сущности — назначить
-        // выделенному объекту/пустышке/камере (пикер — в инспекторе; order
-        // там же). Рантайм пересобирается мержем с префиксом `#<id>/`.
+            ),
+        ),
+        // Игровой UI: общий поставщик canvas для Object/Group/Camera.
         AssetKind::UiDocument => {
-            let canvas = crate::scene::SceneCanvas {
-                doc: drag.key.clone(),
-                order: 0,
-                bindings: Vec::new(),
-            };
-            match (
-                session.selected,
-                session.selected_group,
-                session.selected_camera,
-            ) {
-                (Some(i), _, _) => {
-                    let slot = crate::world::EntitySlot::Object(i);
-                    let before_v = world.get_entity(slot);
-                    if let Some(o) = world.instances.get_mut(i) {
-                        o.canvas = Some(canvas.clone());
-                    }
-                    world.touch();
-                    world.rebuild_ui();
-                    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                        session.push_entity_edit(world, slot, b, a);
-                    }
-                    log::info!("канвас «{}» назначен объекту", drag.label);
-                }
-                (None, Some(gi), _) => {
-                    let slot = crate::world::EntitySlot::Group(gi);
-                    let before_v = world.get_entity(slot);
-                    if let Some(g) = world.groups.get_mut(gi) {
-                        g.canvas = Some(canvas.clone());
-                    }
-                    world.touch();
-                    world.rebuild_ui();
-                    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                        session.push_entity_edit(world, slot, b, a);
-                    }
-                    log::info!("канвас «{}» назначен пустышке", drag.label);
-                }
-                (None, None, Some(ci)) => {
-                    let slot = crate::world::EntitySlot::Camera(ci);
-                    let before_v = world.get_entity(slot);
-                    if let Some(c) = world.cameras.get_mut(ci) {
-                        c.canvas = Some(canvas);
-                    }
-                    world.touch();
-                    world.rebuild_ui();
-                    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                        session.push_entity_edit(world, slot, b, a);
-                    }
-                    log::info!("канвас «{}» назначен камере", drag.label);
-                }
-                (None, None, None) => log::info!(
-                    "канвас «{}» назначается выделенной сущности — выделения нет",
-                    drag.label
-                ),
-            }
+            let result = assign_drag_to_viewport(world, session, &drag);
+            report_assignment(session, result);
         }
         // Текстура на выделенную декаль (50c): слот её .gdm (свободный:
         // albedo → normal → mr), без материала — новый .gdm в assets/decals/.
         // Без выделенной декали — прежний спавн меша с текстурой.
         AssetKind::Texture => {
             // Назначение декали — по гружённому ключу, как раньше.
-            if let Some(di) = session.selected_decal {
-                if world.decals.get(di).is_some() {
-                    assign_texture_to_decal(world, session, di, &drag.key);
-                    return;
-                }
+            if texture_drag_decal_target(world, session).is_some() {
+                let result = assign_drag_to_viewport(world, session, &drag);
+                report_assignment(session, result);
+                return;
             }
             // Мимо декали — спавн мешей с текстурой: всё выделение.
-            for k in keys.iter().filter(|k| {
-                k.as_str() == drag.key
-                    || matches!(
-                        kind_of_key(k),
-                        Some(AssetKind::Mesh) | Some(AssetKind::Texture)
-                    )
-            }) {
+            for k in keys
+                .iter()
+                .filter(|k| spawn_drag_accepts(&drag, k.as_str()))
+            {
                 session.spawn_mesh_at(world, screen, viewport, k);
             }
         }
-        // Материал декали (50b): назначить выделенной декали — ссылка +
-        // резолв в слои пулов; undo — обычная entity-правка DecalNode.
+        // Материал декали: общая ссылка + resolve + entity undo.
         AssetKind::DecalMaterial => {
-            let Some(di) = session.selected_decal else {
-                log::info!(
-                    "материал декали «{}» назначается выделенной декали — декаль не выделена",
-                    drag.label
-                );
-                return;
-            };
-            if world.decals.get(di).is_none() {
-                return;
-            }
-            let gesref = crate::scene::GesRef {
-                uid: world.assets.uid_of(&drag.key).unwrap_or(0),
-                path: drag.key.clone(),
-            };
-            let slot = crate::world::EntitySlot::Decal(di);
-            let before_v = world.get_entity(slot);
-            let mut after = world.decals[di].clone();
-            after.material = Some(gesref.clone());
-            if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
-                log::warn!("материал декали «{}»: {e}", drag.label);
-            }
-            world.decals[di] = after;
-            world.touch();
-            if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                session.push_entity_edit(world, slot, b, a);
-            }
-            log::info!("материал «{}» назначен декали", drag.label);
+            let result = assign_drag_to_viewport(world, session, &drag);
+            report_assignment(session, result);
         }
         // NLA-композиция (.genla): во вьюпорт не спавнится — назначается
         // аниматору объекта через окно «НЛА» / панель «Анимация».
-        AssetKind::NlaComposition => {
-            log::info!(
-                "NLA-композиция «{}» назначается аниматору объекта — в окне «НЛА» или панели «Анимация»",
+        AssetKind::NlaComposition => unsupported_drop(
+            session,
+            format!(
+                "NLA «{}» назначается в поле «NLA» инспектора объекта",
                 drag.label
-            );
-        }
+            ),
+        ),
         // Анимационная машина (.geam): во вьюпорт не спавнится — назначается
         // аниматору объекта через поле сцены «Машина» или ноду «Машина:
         // назначить» (путь .geam).
-        AssetKind::AnimMachine => {
-            log::info!(
-                "Анимационная машина «{}» назначается аниматору объекта — поле сцены animation_machine или нода «Машина: назначить»",
+        AssetKind::AnimMachine => unsupported_drop(
+            session,
+            format!(
+                "Анимационная машина «{}» назначается в поле «Машина» инспектора объекта",
                 drag.label
-            );
-        }
+            ),
+        ),
         // Спавнящееся по умолчанию (меш, в т.ч. встроенные примитивы):
         // пачка выделения спавнится пачкой в точку дропа.
         _ => {
-            for k in keys.iter().filter(|k| {
-                k.as_str() == drag.key
-                    || matches!(
-                        kind_of_key(k),
-                        Some(AssetKind::Mesh) | Some(AssetKind::Texture)
-                    )
-            }) {
+            for k in keys
+                .iter()
+                .filter(|k| spawn_drag_accepts(&drag, k.as_str()))
+            {
                 session.spawn_mesh_at(world, screen, viewport, k);
             }
         }
@@ -478,27 +856,20 @@ pub(crate) fn assign_texture_to_decal(
     session: &mut EditorSession,
     di: usize,
     tex_key: &str,
-) {
+) -> Result<String, String> {
+    if world.decals.get(di).is_none() {
+        return Err("Декаль исчезла из сцены".to_string());
+    }
     let tex_rel = crate::world::graph_rel_key(tex_key);
     let mat_rel = match world.decals[di].material.clone() {
         Some(g) => g.path,
-        None => match create_decal_material_asset(&tex_rel) {
-            Ok(rel) => rel,
-            Err(e) => {
-                log::warn!("{e}");
-                return;
-            }
-        },
+        None => create_decal_material_asset(&tex_rel)?,
     };
     let path = std::path::Path::new(ROOT).join(&mat_rel);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        log::warn!("материал декали «{mat_rel}»: не читается");
-        return;
-    };
-    let Ok(mut mat) = crate::graphon_material::DecalMaterial::from_gdm_str(&text) else {
-        log::warn!("материал декали «{mat_rel}»: не разбирается");
-        return;
-    };
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("Материал декали «{mat_rel}»: {e}"))?;
+    let mut mat = crate::graphon_material::DecalMaterial::from_gdm_str(&text)
+        .map_err(|_| format!("Материал декали «{mat_rel}» не разбирается"))?;
     let gdm_slot = if mat.albedo.is_none() {
         "albedo"
     } else if mat.normal.is_none() {
@@ -506,8 +877,9 @@ pub(crate) fn assign_texture_to_decal(
     } else if mat.mr.is_none() {
         "mr"
     } else {
-        log::info!("материал «{mat_rel}»: все слоты заняты — назначьте вручную");
-        return;
+        return Err(format!(
+            "Материал «{mat_rel}»: все слоты заняты — освободите слот вручную"
+        ));
     };
     let tex_ref = crate::scene::GesRef {
         uid: 0,
@@ -518,37 +890,32 @@ pub(crate) fn assign_texture_to_decal(
         "normal" => mat.normal = Some(tex_ref),
         _ => mat.mr = Some(tex_ref),
     }
-    let Ok(text) = mat.to_gdm_string() else {
-        log::warn!("материал декали «{mat_rel}»: не согласуется");
-        return;
-    };
-    if let Err(e) = std::fs::write(&path, text) {
-        log::warn!("материал декали «{mat_rel}»: запись: {e}");
-        return;
-    }
-    // Перезагрузка ассета (лоадер перечитывает файл) и резолв в снапшот.
+    let text = mat
+        .to_gdm_string()
+        .map_err(|e| format!("Материал декали «{mat_rel}»: {e}"))?;
+    std::fs::write(&path, text).map_err(|e| format!("Материал декали «{mat_rel}»: запись: {e}"))?;
     let gesref = crate::scene::GesRef {
         uid: world.assets.uid_of(&mat_rel).unwrap_or(0),
         path: mat_rel.clone(),
     };
     let slot = crate::world::EntitySlot::Decal(di);
-    let before_v = world.get_entity(slot);
+    let before = world.get_entity(slot);
     let mut after = world.decals[di].clone();
     after.material = Some(gesref.clone());
-    if let Err(e) = world.load_decal_material(&mat_rel) {
-        log::warn!("материал декали «{mat_rel}»: {e}");
-        return;
-    }
-    if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
-        log::warn!("материал декали «{mat_rel}»: {e}");
-        return;
-    }
+    world
+        .load_decal_material(&mat_rel)
+        .map_err(|e| format!("Материал декали «{mat_rel}»: {e}"))?;
+    world
+        .resolve_decal_material(&mut after.snapshot, &gesref)
+        .map_err(|e| format!("Материал декали «{mat_rel}»: {e}"))?;
     world.decals[di] = after;
     world.touch();
-    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-        session.push_entity_edit(world, slot, b, a);
+    if let (Some(before), Some(after)) = (before, world.get_entity(slot)) {
+        session.push_entity_edit(world, slot, before, after);
     }
-    log::info!("текстура «{tex_rel}» → слот {gdm_slot} материала «{mat_rel}»");
+    Ok(format!(
+        "Текстура «{tex_rel}» → слот {gdm_slot} материала «{mat_rel}»"
+    ))
 }
 
 /// Миниатюра PNG (read-only decode в фоне + GPU-текстура на главном).
@@ -1052,25 +1419,38 @@ pub(crate) fn assign_shader_code_to_selected(
         log::info!("шейдер назначается выделенному объекту — выделения нет");
         return;
     };
+    match assign_shader_code_to_instance(world, session, rel, instance) {
+        Ok(()) => log::info!("шейдер «{label}» назначен инстансу {instance}"),
+        Err(e) => log::warn!("шейдер «{label}»: {e}"),
+    }
+}
+
+/// Назначение рукописного шейдера конкретному объекту для viewport/Hierarchy.
+fn assign_shader_code_to_instance(
+    world: &mut World,
+    session: &mut EditorSession,
+    rel: &str,
+    instance: usize,
+) -> Result<(), String> {
     let transparent = world
         .instances
         .get(instance)
-        .is_some_and(|o| o.instance.transparent);
-    match world.load_shader_code(rel) {
-        Ok(uid) => {
-            if world.graph_applies(uid, transparent) {
-                session.assign_shader(world, instance, uid);
-                log::info!("шейдер «{label}» назначен инстансу {instance}");
-            } else {
-                log::warn!(
-                    "шейдер «{label}» — класс не surface/glass (или не совпал с прозрачностью); пост/compute назначаются в стеках сцены"
-                );
-            }
-        }
+        .map(|o| o.instance.transparent)
+        .ok_or_else(|| "Объект исчез из сцены".to_string())?;
+    let uid = match world.load_shader_code(rel) {
+        Ok(uid) => uid,
         Err(e) => {
-            session.shader_report = Some(("Ошибка рукописного шейдера".into(), e));
+            session.shader_report = Some(("Ошибка рукописного шейдера".into(), e.clone()));
+            return Err(e);
         }
+    };
+    if !world.graph_applies(uid, transparent) {
+        return Err(
+            "Класс шейдера не surface/glass или не совпал с прозрачностью объекта".to_string(),
+        );
     }
+    session.assign_shader(world, instance, uid);
+    Ok(())
 }
 
 /// «Проверить» рукописный .wgsl: валидация договором shader_code с отчётом

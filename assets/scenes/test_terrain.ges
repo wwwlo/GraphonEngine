@@ -42,15 +42,15 @@ settings:
       damping: 0.3
   fog:
     density: 0.02
-    height_falloff: 0.38
+    height_falloff: 0.48
     wind:
     - 0.0
     - 0.0
-    noise_scale: 3.0
+    noise_scale: 0.05
     noise_strength: 1.0
     max_distance: 900.0
     sky_mode: full
-    noise: textures/Sponza/texture_22.png
+    noise: textures/карты_Displacement.png
     heightmap_offset:
     - 0.0
     - 0.0
@@ -105631,13 +105631,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.10769895
-    rot_y: 0.011538338
+    rot_x: 0.107698955
+    rot_y: 0.011538339
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.9999969
+    - 0.9999967
   mesh:
     source:
       path: procedural:cube

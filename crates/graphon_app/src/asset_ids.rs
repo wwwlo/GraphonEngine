@@ -999,6 +999,40 @@ pub fn set_tex_runtime(file: &Path, hash: u64, settings_fp: u64, version: u64) -
     }
 }
 
+/// .meta для копии ассета (DnD «копировать»): НОВЫЙ uid, сохранённые
+/// настройки импорта/текстуры и режим материалов источника, отпечаток
+/// содержимого считается по самой копии, runtime-слой сброшен (кэш
+/// конверсии копии не принадлежит и будет создан заново). `.meta`
+/// источника отсутствует или не читается — обычный [`ensure_uid`] копии.
+/// None — копия не читается или у неё нет ассетного расширения.
+pub fn copy_meta_fresh_uid(src: &Path, dst: &Path) -> Option<u64> {
+    let dst_kind = meta_kind_of(dst.file_name().and_then(|n| n.to_str()).unwrap_or_default());
+    let Some(existing) = read_meta_stable(src) else {
+        return ensure_uid(dst, dst_kind?);
+    };
+    let (size, mtime) = size_mtime(dst)?;
+    let hash = hash_file(dst)?;
+    let uid = new_uid();
+    let meta = MetaFile {
+        uid,
+        kind: dst_kind.or(existing.kind),
+        hash: Some(hash),
+        size: Some(size),
+        mtime: Some(mtime),
+        settings: existing.settings,
+        tex: existing.tex,
+        runtime: None,
+        material_mode: existing
+            .material_mode
+            .map(MaterialMode::as_str)
+            .map(str::to_string),
+    };
+    serde_yaml_ng::to_string(&meta)
+        .ok()
+        .and_then(|body| write_meta_body(dst, &body))?;
+    Some(uid)
+}
+
 /// Гарантировать .meta для файла: прочитать существующий или сгенерировать
 /// и записать новый. None — файл исчез/запись не удалась (не фатально:
 /// ассет живёт по пути, uid просто не выдаётся).

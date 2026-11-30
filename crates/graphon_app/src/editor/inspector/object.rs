@@ -245,7 +245,7 @@ pub(crate) fn canvas_section_ui(
             ui.label("канвас");
             let current = canvas.as_ref().map(|c| c.doc.clone()).unwrap_or_default();
             let mut picked = current.clone();
-            egui::ComboBox::from_id_salt("node_canvas_pick")
+            let combo = egui::ComboBox::from_id_salt("node_canvas_pick")
                 .selected_text(if current.is_empty() {
                     "нет".to_string()
                 } else {
@@ -256,6 +256,22 @@ pub(crate) fn canvas_section_ui(
                         ui.selectable_value(&mut picked, rel.clone(), rel);
                     }
                 });
+            // DnD .gui из браузера прямо на ComboBox — та же замена канваса,
+            // что выбор из списка (порядок и биндинги сбрасываются, как у пикера).
+            if let Some(drag) = asset_drop_target(
+                ui,
+                combo.response.rect,
+                &[crate::content_browser::AssetKind::UiDocument],
+                |rel| guis.iter().any(|g| g.as_str() == rel),
+                "Заменить канвас",
+            ) {
+                *canvas = Some(crate::scene::SceneCanvas {
+                    doc: drag.rel,
+                    order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
+                    bindings: Vec::new(),
+                });
+                *dirty = true;
+            }
             if picked != current {
                 *canvas = Some(crate::scene::SceneCanvas {
                     doc: picked,
@@ -1252,7 +1268,7 @@ pub(crate) fn gmat_texture_rows_ui(
             let selected = current
                 .map(|t| t.path.clone())
                 .unwrap_or_else(|| "нет".to_string());
-            egui::ComboBox::from_id_salt(egui::Id::new(("gmat_tex_slot", slot)))
+            let combo = egui::ComboBox::from_id_salt(egui::Id::new(("gmat_tex_slot", slot)))
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
                     if ui.selectable_label(current.is_none(), "(нет)").clicked() {
@@ -1270,6 +1286,17 @@ pub(crate) fn gmat_texture_rows_ui(
                         }
                     }
                 });
+            // DnD текстуры из браузера прямо на ComboBox: пишется тем же
+            // путём, что выбор из списка (GesRef + цикл сохранения ниже).
+            if let Some(drag) = asset_drop_target(
+                ui,
+                combo.response.rect,
+                &[crate::content_browser::AssetKind::Texture],
+                |rel| !rel.is_empty(),
+                "Назначить текстуру",
+            ) {
+                pick = Some(Some(drag.rel));
+            }
         });
         if let Some(change) = pick {
             let gesref = change.map(|rel| crate::scene::GesRef {

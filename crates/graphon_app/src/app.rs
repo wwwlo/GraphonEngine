@@ -1501,6 +1501,13 @@ impl ApplicationHandler for App {
             .with_title(self.title_string(false))
             .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]))
             .with_window_icon(window_icon());
+        // winit разделяет ICON_SMALL окна и ICON_BIG панели задач: без второго
+        // вызова Windows показывает на панели системную иконку.
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows as _;
+            attrs = attrs.with_taskbar_icon(window_icon());
+        }
         // Рамлесс-режимы (borderless/эксклюзивный тоже без рамки — она
         // скрывается полным экраном, декорации снимаем сразу).
         let borderless = match self.window_mode {

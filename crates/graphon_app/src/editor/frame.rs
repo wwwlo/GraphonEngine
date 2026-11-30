@@ -548,6 +548,7 @@ impl EditorUi {
             // on_window_event видит rect'ы прошлого кадра — стандартный
             // для egui лаг в один кадр.
             session.ui_rects.clear();
+            crate::content_browser::begin_asset_drag_frame(ctx, &mut session.browser);
             // Файлы висят над окном — рамка-подсказка (DB2).
             if session.browser.os_hover {
                 crate::content_browser::os_drop_overlay(ctx, &session.browser);
@@ -940,6 +941,13 @@ impl EditorUi {
             context_menu_ui(ctx, world, session);
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Параметры» слева — см. details.rs.)
+            // Asset DnD: preview видит цели текущего кадра; потребители
+            // Inspector/SG/Particles уже забрали свой payload до финализатора.
+            crate::content_browser::asset_drag_overlay(ctx, world, session);
+            if ctx.input(|input| input.pointer.primary_released()) {
+                let pos = ctx.input(|input| input.pointer.interact_pos());
+                crate::content_browser::drop_payload(ctx, world, session, pos);
+            }
             // Тосты (toast.rs): самый конец кадра — поверх всего.
             crate::toast::draw_toasts(ctx, &mut session.toasts);
         });
@@ -1012,10 +1020,24 @@ pub(crate) fn pointer_over_egui_area_ex(
     pos: egui::Pos2,
     skip: Option<egui::Id>,
 ) -> bool {
+    pointer_over_egui_area_filtered(ctx, pos, skip.as_slice())
+}
+
+/// DnD не должен блокироваться невидимыми 32×32 ловушками ручек гизмо,
+/// центрированными на курсоре; настоящие окна по-прежнему считаются.
+pub(crate) fn pointer_over_egui_area_for_dnd(ctx: &Context, pos: egui::Pos2) -> bool {
+    let skip = [
+        egui::Id::new("editor_gizmo_drag"),
+        egui::Id::new("editor_collider_drag"),
+    ];
+    pointer_over_egui_area_filtered(ctx, pos, &skip)
+}
+
+fn pointer_over_egui_area_filtered(ctx: &Context, pos: egui::Pos2, skip: &[egui::Id]) -> bool {
     let ids: Vec<egui::LayerId> = ctx.memory(|m| {
         m.layer_ids()
             .filter(|l| {
-                Some(l.id) != skip
+                !skip.contains(&l.id)
                     && l.order != egui::Order::Background
                     && m.areas().visible_last_frame(l)
             })
@@ -1149,10 +1171,18 @@ mod tests {
             !pointer_over_egui_area_ex(&ctx, egui::pos2(120.0, 120.0), trap),
             "своя ловушка не должна гасить ховер гизмо"
         );
+        assert!(
+            !pointer_over_egui_area_for_dnd(&ctx, egui::pos2(120.0, 120.0)),
+            "asset-drop во viewport не блокируется ловушкой гизмо"
+        );
         frame(input_at(350.0, 350.0));
         assert!(
             pointer_over_egui_area_ex(&ctx, egui::pos2(350.0, 350.0), trap),
             "чужое окно под курсором гасит свежий ховер гизмо"
+        );
+        assert!(
+            pointer_over_egui_area_for_dnd(&ctx, egui::pos2(350.0, 350.0)),
+            "настоящее плавающее окно по-прежнему блокирует asset-drop"
         );
     }
 

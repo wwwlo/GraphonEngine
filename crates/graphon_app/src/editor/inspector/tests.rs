@@ -571,3 +571,258 @@ mod canvas_section_guard {
         }
     }
 }
+
+#[cfg(test)]
+mod asset_drop_target_headless {
+    use super::super::*;
+    use crate::content_browser::{AssetKind, DragAsset};
+
+    fn input(events: Vec<egui::Event>) -> egui::RawInput {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(400.0, 300.0),
+        ));
+        raw.events = events;
+        raw
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        }
+    }
+
+    /// Один кадр центральной панели; тело вызывается ровно один раз.
+    fn frame<R>(
+        ctx: &egui::Context,
+        raw: egui::RawInput,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
+        let mut body = Some(body);
+        let mut out: Option<R> = None;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::no_frame().show(ctx, |ui| {
+                if let Some(body) = body.take() {
+                    out = Some(body(ui));
+                }
+            });
+        });
+        full.textures_delta.clear();
+        out.expect("центральная панель должна отработать кадр")
+    }
+
+    fn set_material(ui: &mut egui::Ui) {
+        if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+            egui::DragAndDrop::set_payload(
+                ui.ctx(),
+                DragAsset {
+                    key: "assets/materials/m.gmat".into(),
+                    label: "m".into(),
+                    kind: AssetKind::Material,
+                    rel: "materials/m.gmat".into(),
+                },
+            );
+        }
+    }
+
+    fn target_rect() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(120.0, 40.0))
+    }
+
+    /// Валидный тип + accept: релиз под указателем возвращает owned-груз и
+    /// очищает payload ещё внутри кадра (общий финализатор его не увидит).
+    #[test]
+    fn valid_kind_and_accept_returns_and_clears_on_release() {
+        let ctx = egui::Context::default();
+        let rect = target_rect();
+        let _ = frame(&ctx, input(vec![]), |ui| set_material(ui));
+        let _ = frame(
+            &ctx,
+            input(vec![
+                egui::Event::PointerMoved(rect.center()),
+                button(rect.center(), true),
+            ]),
+            |ui| {
+                set_material(ui);
+                assert!(
+                    asset_drop_target(
+                        ui,
+                        rect,
+                        &[AssetKind::Material],
+                        |rel| !rel.is_empty(),
+                        "Назначить ассет",
+                    )
+                    .is_none(),
+                    "до релиза груз не отдаётся"
+                );
+            },
+        );
+        let (drag, alive) = frame(&ctx, input(vec![button(rect.center(), false)]), |ui| {
+            set_material(ui);
+            let drag = asset_drop_target(
+                ui,
+                rect,
+                &[AssetKind::Material],
+                |rel| !rel.is_empty(),
+                "Назначить ассет",
+            );
+            let alive = egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx());
+            (drag, alive)
+        });
+        let drag = drag.expect("валидный drop обязан вернуть груз");
+        assert_eq!(drag.rel, "materials/m.gmat");
+        assert_eq!(drag.kind, AssetKind::Material);
+        assert!(!alive, "валидный drop очищает payload в том же кадре");
+    }
+
+    /// Чужой тип: цель остаётся невалидной, груз не забирается.
+    #[test]
+    fn invalid_kind_is_rejected_and_kept() {
+        let ctx = egui::Context::default();
+        let rect = target_rect();
+        let start = |ui: &mut egui::Ui| {
+            if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: "assets/sounds/s.wav".into(),
+                        label: "s".into(),
+                        kind: AssetKind::Sound,
+                        rel: "sounds/s.wav".into(),
+                    },
+                );
+            }
+        };
+        let _ = frame(&ctx, input(vec![]), |ui| start(ui));
+        let _ = frame(
+            &ctx,
+            input(vec![
+                egui::Event::PointerMoved(rect.center()),
+                button(rect.center(), true),
+            ]),
+            |ui| start(ui),
+        );
+        let (drag, alive) = frame(&ctx, input(vec![button(rect.center(), false)]), |ui| {
+            start(ui);
+            let drag = asset_drop_target(
+                ui,
+                rect,
+                &[AssetKind::Material],
+                |_| true,
+                "Назначить ассет",
+            );
+            let alive = egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx());
+            (drag, alive)
+        });
+        assert!(drag.is_none(), "чужой тип не назначается");
+        assert!(alive, "невалидный груз не съедается полем");
+    }
+
+    /// Тип подходит, но фильтр поля reject — тоже отказ без забора груза.
+    #[test]
+    fn accept_filter_rejection_keeps_payload() {
+        let ctx = egui::Context::default();
+        let rect = target_rect();
+        let _ = frame(&ctx, input(vec![]), |ui| set_material(ui));
+        let _ = frame(
+            &ctx,
+            input(vec![
+                egui::Event::PointerMoved(rect.center()),
+                button(rect.center(), true),
+            ]),
+            |ui| set_material(ui),
+        );
+        let (drag, alive) = frame(&ctx, input(vec![button(rect.center(), false)]), |ui| {
+            set_material(ui);
+            let drag = asset_drop_target(
+                ui,
+                rect,
+                &[AssetKind::Material],
+                |rel| rel.ends_with(".gsg"),
+                "Назначить ассет",
+            );
+            let alive = egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx());
+            (drag, alive)
+        });
+        assert!(drag.is_none(), "accept=false — поле не принимает файл");
+        assert!(alive, "отказ фильтра не съедает груз");
+    }
+
+    /// Плавающее окно над полем перехватывает точку: скрытый ComboBox под ним
+    /// не показывает preview и не потребляет drop.
+    #[test]
+    fn covered_target_does_not_consume_drop() {
+        let ctx = egui::Context::default();
+        let rect = target_rect();
+        let run = |raw: egui::RawInput| {
+            frame(&ctx, raw, |ui| {
+                set_material(ui);
+                let drag = asset_drop_target(
+                    ui,
+                    rect,
+                    &[AssetKind::Material],
+                    |_| true,
+                    "Назначить ассет",
+                );
+                egui::Area::new(egui::Id::new("covering_window"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(rect.min)
+                    .interactable(true)
+                    .show(ui.ctx(), |ui| {
+                        ui.allocate_exact_size(rect.size(), egui::Sense::click());
+                    });
+                drag
+            })
+        };
+        let _ = run(input(vec![]));
+        let _ = run(input(vec![
+            egui::Event::PointerMoved(rect.center()),
+            button(rect.center(), true),
+        ]));
+        let drag = run(input(vec![button(rect.center(), false)]));
+        assert!(drag.is_none(), "закрытая окном цель не должна сработать");
+    }
+
+    /// Сквозная проверка пикера инспектора: дроп .gmat на ComboBox даёт
+    /// существующий Assign(rel) — без записи на диск и без смены CWD
+    /// (закрытый ComboBox не обходит assets/).
+    #[test]
+    fn picker_combo_drop_assigns_material() {
+        let ctx = egui::Context::default();
+        let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+        let run = |raw: egui::RawInput| {
+            frame(&ctx, raw, |ui| {
+                set_material(ui);
+                let scope = ui.scope(|ui| {
+                    asset_pick_ui_labeled_filtered(
+                        ui,
+                        egui::Id::new("dnd_pick_material"),
+                        &[AssetKind::Material],
+                        None,
+                        None,
+                        |_| true,
+                    )
+                });
+                rect.set(scope.response.rect);
+                let alive = egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx());
+                (scope.inner, alive)
+            })
+        };
+        let _ = run(input(vec![]));
+        let center = rect.get().center();
+        let _ = run(input(vec![
+            egui::Event::PointerMoved(center),
+            button(center, true),
+        ]));
+        let (change, alive) = run(input(vec![button(center, false)]));
+        match change {
+            PickChange::Assign(rel) => assert_eq!(rel, "materials/m.gmat"),
+            _ => panic!("дроп на ComboBox обязан вернуть Assign"),
+        }
+        assert!(!alive, "пикер забирает валидный груз");
+    }
+}

@@ -545,8 +545,8 @@ pub(crate) fn entry_tiles(
     }
 }
 
-/// Общая обвязка тайла: груз DnD при старте драга, дроп при отпускании,
-/// контекст-меню ассета. Ключ груза — отдельным параметром: большинство
+/// Общая обвязка тайла: груз DnD при старте драга и контекст-меню ассета.
+/// Отпускание исполняет общий финализатор в конце UI-кадра. Ключ груза — отдельным параметром: большинство
 /// тайлов грузит rel, текстуры/звуки — полный путь «assets/rel».
 fn tile_drag_and_menu(
     ui: &mut egui::Ui,
@@ -568,10 +568,6 @@ fn tile_drag_and_menu(
                 rel: rel.to_string(),
             },
         );
-    }
-    if resp.drag_stopped() {
-        let pos = ui.input(|i| i.pointer.interact_pos());
-        drop_payload(ui, world, session, pos);
     }
     asset_context_menu(resp, world, session, rel, kind);
 }
@@ -725,7 +721,8 @@ fn nla_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e
         session.nla_editing = Some(rel.clone());
         session.nla_window_open = true;
     }
-    asset_context_menu(&resp, world, session, &rel, e.kind);
+    // Драг — груз .genla: дроп на «NLA:» в инспекторе.
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
 
 /// Анимационная машина (.geam): двойной клик — окно «Анимационная машина».
@@ -749,10 +746,12 @@ fn machine_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         session.machine_editing = Some(rel.clone());
         session.machine_window_open = true;
     }
-    asset_context_menu(&resp, world, session, &rel, e.kind);
+    // Драг — груз .geam: дроп на «Аниматор:» в инспекторе.
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
 
-/// Папка: двойной клик — навигация; контекст-меню — удаление.
+/// Папка: двойной клик — навигация; drop ассета — перенос в соседнюю папку;
+/// контекст-меню — удаление.
 fn folder_tile(ui: &mut egui::Ui, _world: &mut World, session: &mut EditorSession, e: &AssetEntry) {
     let rel = e.rel.clone();
     let resp = tile_frame(
@@ -767,6 +766,7 @@ fn folder_tile(ui: &mut egui::Ui, _world: &mut World, session: &mut EditorSessio
             paint_folder_big(p, r);
         },
     );
+    folder_drop_target(ui, session, &resp, &rel);
     if resp.double_clicked() {
         session.browser.navigate(&rel);
         session.browser.expanded.insert(rel.clone());
@@ -1187,7 +1187,8 @@ fn skeleton_tile(
     } else {
         resp
     };
-    asset_context_menu(&resp, world, session, &rel, e.kind);
+    // Драг — груз .gesk: дроп на пикер «Скелет:»/списки браузера.
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
 
 /// Клипы анимации (.gean): подпись на hover — число клипов, скелет,
@@ -1508,10 +1509,6 @@ fn mesh_tile_actions(
                 rel: asset_rel.to_string(),
             },
         );
-    }
-    if resp.drag_stopped() {
-        let pos = ui.input(|i| i.pointer.interact_pos());
-        drop_payload(ui, world, session, pos);
     }
     if resp.double_clicked() {
         let (w, h) = session.browser.win_px;

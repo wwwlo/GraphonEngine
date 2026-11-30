@@ -649,4 +649,62 @@ pub(crate) fn drag_opt_f32(
     changed
 }
 
+// ─── Asset DnD в поля инспектора ────────────────────────────────────────────
+
+/// Поле инспектора как цель переноса ассета из Content Browser. `kinds` —
+/// допустимые типы, `accept` — дополнительный фильтр rel (например, только
+/// существующий файл или формат поля), `action` — подпись действия в визоре.
+///
+/// Цель читает общий payload `DragAsset`, проверяет указатель через
+/// containment (не `hovered` — во время drag hovered ложен), всегда
+/// регистрирует preview под курсором (валидный — зелёный, причина отказа —
+/// красная) и на кадре релиза при валидном грузе очищает payload и отдаёт
+/// owned-клон вызывающему — общий viewport-финализатор его уже не увидит.
+pub(crate) fn asset_drop_target(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    kinds: &[crate::content_browser::AssetKind],
+    accept: impl Fn(&str) -> bool,
+    action: &str,
+) -> Option<crate::content_browser::DragAsset> {
+    use crate::content_browser::{
+        register_asset_drop_preview, AssetDropPreview, AssetDropTarget, DragAsset,
+    };
+    if !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()) {
+        return None;
+    }
+    let over = ui.ctx().rect_contains_pointer(ui.layer_id(), rect);
+    let drag = egui::DragAndDrop::payload::<DragAsset>(ui.ctx())?;
+    let kind_ok = kinds.contains(&drag.kind);
+    let accept_ok = accept(&drag.rel);
+    let valid = kind_ok && accept_ok;
+    let preview_action = if !kind_ok {
+        "Нельзя: другой тип ассета".to_string()
+    } else if !accept_ok {
+        "Нельзя: файл не подходит этому полю".to_string()
+    } else {
+        format!("{action}: {}", drag.label)
+    };
+    register_asset_drop_preview(
+        ui,
+        AssetDropPreview {
+            target: AssetDropTarget::InspectorField,
+            rect,
+            action: preview_action,
+            valid,
+            count: 1,
+        },
+    );
+    if !valid || !over {
+        return None;
+    }
+    if !ui.input(|i| i.pointer.primary_released()) {
+        return None;
+    }
+    // Валидный drop забрал груз — общий путь вьюпорта/панели не должен
+    // сработать вторым.
+    egui::DragAndDrop::clear_payload(ui.ctx());
+    Some((*drag).clone())
+}
+
 // ─── Иконки плавающих окон (этап 12) ────────────────────────────────────────
