@@ -11,7 +11,10 @@ use pipelines_shadow::ShadowPipelines;
 // (ensure_gbuffer_normals_mode в ensure.rs).
 use crate::shader_graph::{SgSmpFilter, SgSmpWrap, SG_PRESETS};
 use pipelines_editor::EditorPipelines;
-pub(crate) use pipelines_geometry::GeometryPipelines;
+pub(crate) use pipelines_geometry::{
+    create_particle_merged_depth_pipeline, create_particle_pipeline,
+    create_particle_shadow_pipeline, GeometryPipelines,
+};
 use pipelines_light::LightPipelines;
 use pipelines_post::PostPipelines;
 use pipelines_trace::TracePipelines;
@@ -739,7 +742,13 @@ impl FrameResources {
             glass_pipeline,
             glass_depth_pipeline,
             particle_pipeline,
+            particle_depth_pipeline,
+            particle_merged_depth_pipeline,
+            particle_motion_pipeline,
+            particle_depth_motion_pipeline,
             particle_distortion_pipeline,
+            particle_shadow_pipeline,
+            particle_shadow_point_pipeline,
             easu_pipeline,
             rcas_pipeline,
             downsample_pipeline,
@@ -1163,7 +1172,13 @@ impl FrameResources {
             scene_color_copy_pipeline,
             mip_blit_pipeline,
             particle_pipeline,
+            particle_depth_pipeline,
+            particle_merged_depth_pipeline,
+            particle_motion_pipeline,
+            particle_depth_motion_pipeline,
             particle_distortion_pipeline,
+            particle_shadow_pipeline,
+            particle_shadow_point_pipeline,
             tessellate_pipeline,
             frame_buffer,
             lights_buffer,
@@ -1339,6 +1354,7 @@ impl FrameResources {
             frame_shadow_slots: Vec::new(),
             frame_shadow_total: 0,
             surface_variants: Vec::new(),
+            particle_variants: Vec::new(),
             variant_hashes: HashMap::new(),
             graph_draws: Vec::new(),
             glass_graph_draws: Vec::new(),
@@ -2047,6 +2063,12 @@ impl FrameResources {
             "particles.wgsl",
             include_str!("../../../../shaders/particles.wgsl"),
         );
+        // Built-in тени частиц (alpha-only depth для CSM/граней точечных).
+        let particle_shadow_shader = shader(
+            device,
+            "particles_shadow.wgsl",
+            include_str!("../../../../shaders/particles_shadow.wgsl"),
+        );
         let cull_shader = shader(
             device,
             "cull.wgsl",
@@ -2089,6 +2111,7 @@ impl FrameResources {
             mesh_shader,
             outline_shader,
             particle_shader,
+            particle_shadow_shader,
             pt_shader,
             shadow_blur_shader,
             shadow_march_shader,
@@ -2273,7 +2296,13 @@ impl FrameResources {
             glass_pipeline: geometry.glass_pipeline,
             glass_depth_pipeline: geometry.glass_depth_pipeline,
             particle_pipeline: geometry.particle_pipeline,
+            particle_depth_pipeline: geometry.particle_depth_pipeline,
+            particle_merged_depth_pipeline: geometry.particle_merged_depth_pipeline,
+            particle_motion_pipeline: geometry.particle_motion_pipeline,
+            particle_depth_motion_pipeline: geometry.particle_depth_motion_pipeline,
             particle_distortion_pipeline: geometry.particle_distortion_pipeline,
+            particle_shadow_pipeline: geometry.particle_shadow_pipeline,
+            particle_shadow_point_pipeline: geometry.particle_shadow_point_pipeline,
             easu_pipeline: post.easu_pipeline,
             rcas_pipeline: post.rcas_pipeline,
             downsample_pipeline: post.downsample_pipeline,

@@ -855,6 +855,16 @@ impl World {
                 }
             }
         }
+        // Particle-материалы: тот же .gmat-загрузчик прогружает .gsg,
+        // overrides и текстуры; потерянный/неподходящий граф оставляет
+        // встроенный particle pipeline.
+        for p in &scene.particles {
+            if let Some(path) = p.params.material.as_ref().filter(|p| !p.is_empty()) {
+                if let Err(e) = world.load_material_asset(path) {
+                    log::warn!("материал частиц «{}»: {e}", p.name);
+                }
+            }
+        }
         // SG с текстурными нодами на меше без UV: uv = 0 у всех вершин —
         // ноды сэмплят один тексель (0,0) с макс. мипом и материал
         // выглядит плоским «фасетным» (реальный кейс: террейн из Blender

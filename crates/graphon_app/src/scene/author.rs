@@ -337,6 +337,13 @@ impl SceneData {
                 }
             }
         }
+        for p in &self.particles {
+            if let Some(m) = &p.params.material {
+                if !m.is_empty() && !out.contains(&m.as_str()) {
+                    out.push(m);
+                }
+            }
+        }
         out
     }
 

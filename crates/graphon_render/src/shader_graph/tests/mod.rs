@@ -28,6 +28,7 @@ mod loops;
 mod materials;
 mod nodes;
 mod params;
+mod particle;
 mod repeat;
 mod repo;
 mod sampler;

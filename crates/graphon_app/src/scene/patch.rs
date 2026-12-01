@@ -269,10 +269,12 @@ pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(Str
             &t.params.distortion_texture,
             &c.params.distortion_texture,
         ),
+        ("particles.material", &t.params.material, &c.params.material),
     ] {
         if old != new {
             let v = match new {
                 None => Value::Null,
+                Some(k) if k.is_empty() => Value::Null,
                 Some(k) => v_string(&asset_ref(k, None).path),
             };
             d.push((path.to_string(), v));

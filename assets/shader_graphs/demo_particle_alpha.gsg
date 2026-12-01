@@ -1,0 +1,10 @@
+version: 2
+kind: particle
+name: Демо Particle Alpha (textured)
+nodes:
+- id: 1
+  pos:
+  - 360.0
+  - 160.0
+  kind: particle-output
+edges: []

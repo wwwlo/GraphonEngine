@@ -511,6 +511,10 @@ pub enum SgKind {
     /// (вход — направление луча, нода SkyDir; выход — радианс, SkyOutput),
     /// которую sky-пасс сэмплирует как обычный HDRI.
     Sky,
+    /// Эпилог частицы в fs_particles/fs_particles_distortion: color/alpha,
+    /// тангенсная normal, lighting, distortion и coverage; flipbook/flow/
+    /// normal/soft-depth остаются в shaders/particles.wgsl (particle_shade).
+    Particle,
     /// Compute-пасс на весь экран (SG15): стек сцены, пинг-понг chain.
     Compute,
     /// Граф-функция (SG19, ассет .gsf): сам пайплайна не имеет — его тело
@@ -1506,6 +1510,19 @@ pub enum SgNodeKind {
     TangentWorld,
     /// Время сцены в секундах (frame.params.x).
     Time,
+    /// Цвет частицы из varying (in.color), включая альфу.
+    ParticleColor,
+    /// Нормализованное время жизни частицы из varying (in.lifetime_t).
+    ParticleLifetime,
+    /// UV частицы с учётом flipbook-атласа: тот же расчёт, что у встроенного
+    /// эпилога (level 0 + полтекселя inset), вход — обычный UV.
+    ParticleUv,
+    /// Flow-UV частицы: две фазы потока (`uv0`/`uv1`) и вес crossfade
+    /// (`blend`). Каждая фаза зажата в текущую ячейку атласа.
+    ParticleFlow,
+    /// Тангенсная нормаль частицы → мировая через TBN вершинных
+    /// tangent/bitangent/normal.
+    ParticleWorldNormal,
     /// Базовый альбедо материала (object.albedo.rgb).
     ObjectAlbedo,
     /// Шероховатость материала (object.params.x).
@@ -2271,6 +2288,9 @@ pub enum SgNodeKind {
     /// Радианс неба по направлению (класс Sky): vec3 пишется в equirect-
     /// бейк, который sky-пасс сэмплирует как HDRI.
     SkyOutput,
+    /// Выход частицы до soft coverage: color/alpha (индексы 0/1 прежние) и
+    /// append-only normal/lighting/distortion/coverage (этап 6).
+    ParticleOutput,
     /// Результат compute-графа (SG15): vec4 пишется в chain_out по gid.
     ComputeOutput,
     /// Выход vertex-стадии (SG18b, master stack как в Unity): пины —
@@ -2978,6 +2998,14 @@ impl ShaderGraph {
             render_state: SgRenderState::default(),
             probe: None,
         }
+    }
+
+    /// Пустой particle-граф: по умолчанию сохраняет sampled color × in.color.
+    pub fn new_particle(name: &str) -> Self {
+        let mut g = Self::new_surface(name);
+        g.kind = SgKind::Particle;
+        g.nodes = vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::ParticleOutput)];
+        g
     }
 
     /// Пустая граф-функция (SG19, ассет .gsf): выход с одним пином «out» —

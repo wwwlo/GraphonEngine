@@ -371,6 +371,24 @@ impl World {
         // поверхностей (42c-фикс: секции с SG-материалом оставались без
         // варианта — вариант не собирался, секция исчезала из кадра).
         let mut graph_reqs: Vec<(u64, BTreeMap<String, SgParamValue>)> = Vec::new();
+        // Particle-материалы используют тот же резолв .gmat и страницы SG8,
+        // но проходят отдельный host-фильтр: Surface/Glass сюда не попадают.
+        let particle_materials: Vec<Option<crate::world::ResolvedMaterialAsset>> = self
+            .particles
+            .iter()
+            .map(|p| {
+                p.params
+                    .material
+                    .as_deref()
+                    .and_then(|path| self.material_asset_uid_of(path))
+                    .and_then(|uid| self.resolve_material_asset(uid))
+            })
+            .collect();
+        for asset in particle_materials.iter().flatten() {
+            if self.shader_kind_of(asset.shader) == Some(graphon_render::SgKind::Particle) {
+                graph_reqs.push((asset.shader, asset.sg_params.clone()));
+            }
+        }
         for o in self
             .instances
             .iter()
@@ -957,6 +975,31 @@ impl World {
                         .particles
                         .get(d.system as usize)
                         .is_none_or(|p| self.visible_in_editor(p.id));
+                    if let Some(asset) = particle_materials
+                        .get(d.system as usize)
+                        .and_then(Option::as_ref)
+                    {
+                        if self.shader_kind_of(asset.shader)
+                            == Some(graphon_render::SgKind::Particle)
+                        {
+                            d.shader = asset.shader;
+                            // Пустые слоты .gmat не стирают текстуры ноды;
+                            // заданные в ассете — заменяют inline-ссылки.
+                            if asset.texture_layer > 0 {
+                                d.texture_layer = asset.texture_layer;
+                            }
+                            if asset.texture_normal_layer > 0 {
+                                d.normal_layer = asset.texture_normal_layer;
+                            }
+                            let oh = sg_overrides_hash(&asset.sg_params);
+                            if let Some((k, _, sk)) =
+                                self.sg_param_cache.borrow().get(&(asset.shader, oh))
+                            {
+                                d.sg_params_key = *k;
+                                d.sg_statics_key = *sk;
+                            }
+                        }
+                    }
                 }
                 frame
             },

@@ -71,6 +71,14 @@ impl RefsIndex {
                     }
                 }
             }
+            // Texture overrides входят в runtime-замыкание так же, как слоты.
+            for value in mat.sg_params.values() {
+                if let graphon_render::shader_graph::SgParamValue::Texture(t) = value {
+                    if let Some(asset) = asset_rel_from_key(&t.path) {
+                        uses.push(asset);
+                    }
+                }
+            }
             uses.sort();
             uses.dedup();
             uses.retain(|a| a != &rel);

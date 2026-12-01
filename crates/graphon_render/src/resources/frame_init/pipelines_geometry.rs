@@ -36,7 +36,191 @@ pub(crate) struct GeometryPipelines {
     /// rt.depth_merged (стекло в depth для SSR/GTAO/DOF/outline).
     pub(crate) glass_depth_pipeline: RenderPipeline,
     pub(crate) particle_pipeline: RenderPipeline,
+    pub(crate) particle_depth_pipeline: RenderPipeline,
+    pub(crate) particle_merged_depth_pipeline: RenderPipeline,
+    pub(crate) particle_motion_pipeline: RenderPipeline,
+    pub(crate) particle_depth_motion_pipeline: RenderPipeline,
     pub(crate) particle_distortion_pipeline: RenderPipeline,
+    /// Built-in caster'ы частиц в тенях: CSM и грани точечных (alpha-only
+    /// depth, группа 0 — bgl_shadow_sg_vp вместо bgl_frame).
+    pub(crate) particle_shadow_pipeline: RenderPipeline,
+    pub(crate) particle_shadow_point_pipeline: RenderPipeline,
+}
+
+/// Конструктор теневого (depth-only) пайплайна частиц: layout
+/// [bgl_shadow_sg_vp, bgl_particles], квад — тот же 6-вершинный буфер.
+pub(crate) fn create_particle_shadow_pipeline(
+    device: &Device,
+    bgl_shadow_sg_vp: &BindGroupLayout,
+    bgl_particles: &BindGroupLayout,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    vertex_entry: &str,
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout(
+            device,
+            &[Some(bgl_shadow_sg_vp), Some(bgl_particles)],
+        )),
+        vertex: VertexState {
+            module: shader,
+            entry_point: Some(vertex_entry),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 0,
+                    shader_location: 0,
+                }],
+            })],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(FragmentState {
+            module: shader,
+            entry_point: Some("fs_particles_shadow"),
+            targets: &[],
+            compilation_options: Default::default(),
+        }),
+        primitive: PrimitiveState::default(),
+        depth_stencil: Some(DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Depth-only particle pass в rt.depth_merged после color. Отдельный проход
+/// сохраняет уже записанное стекло; копия rt.depth → merged здесь не нужна.
+pub(crate) fn create_particle_merged_depth_pipeline(
+    device: &Device,
+    bgl_frame: &BindGroupLayout,
+    bgl_particles: &BindGroupLayout,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout(
+            device,
+            &[Some(bgl_frame), Some(bgl_particles)],
+        )),
+        vertex: VertexState {
+            module: shader,
+            entry_point: Some("vs_particles"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 0,
+                    shader_location: 0,
+                }],
+            })],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(FragmentState {
+            module: shader,
+            entry_point: Some("fs_particles_depth_only"),
+            targets: &[],
+            compilation_options: Default::default(),
+        }),
+        primitive: PrimitiveState::default(),
+        depth_stencil: Some(DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Общий конструктор built-in и Shader Graph particle pipelines.
+pub(crate) fn create_particle_pipeline(
+    device: &Device,
+    bgl_frame: &BindGroupLayout,
+    bgl_particles: &BindGroupLayout,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    depth_write: bool,
+    motion_vectors: bool,
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout(
+            device,
+            &[Some(bgl_frame), Some(bgl_particles)],
+        )),
+        vertex: VertexState {
+            module: shader,
+            entry_point: Some(vertex_entry),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 0,
+                    shader_location: 0,
+                }],
+            })],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(FragmentState {
+            module: shader,
+            entry_point: Some(fragment_entry),
+            targets: &[
+                Some(ColorTargetState {
+                    format: gbuffer_spec::light_buffer_format(),
+                    blend: Some(BlendState {
+                        color: BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: BlendComponent::REPLACE,
+                    }),
+                    write_mask: ColorWrites::ALL,
+                }),
+                // Attachment присутствует во всех particle passes. Обычный
+                // pipeline маской NONE не затирает velocity opaque-геометрии;
+                // motion entry дополнительно пишет @location(1).
+                Some(ColorTargetState {
+                    format: gbuffer_spec::VELOCITY_FORMAT,
+                    blend: None,
+                    write_mask: if motion_vectors {
+                        ColorWrites::ALL
+                    } else {
+                        ColorWrites::empty()
+                    },
+                }),
+            ],
+            compilation_options: Default::default(),
+        }),
+        primitive: PrimitiveState::default(),
+        depth_stencil: Some(DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(depth_write),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl GeometryPipelines {
@@ -53,6 +237,7 @@ impl GeometryPipelines {
             bgl_forward_light,
             bgl_glass,
             bgl_particles,
+            bgl_shadow_sg_vp,
             bgl_fade,
             ..
         } = layouts.clone();
@@ -62,6 +247,7 @@ impl GeometryPipelines {
             mesh_forward_shader,
             mesh_shader,
             particle_shader,
+            particle_shadow_shader,
             ..
         } = shaders.clone();
 
@@ -791,73 +977,86 @@ impl GeometryPipelines {
         });
 
         // Частицы: квад из статичного вершинного буфера, инстансы — записи
-        // storage-буфера. Alpha и additive используют один premultiplied
-        // pipeline; additive возвращает alpha=0. Depth read-only.
-        let particle_vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        };
-
-        let particle_depth = DepthStencilState {
-            format: gbuffer_spec::DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
-            // Equal-случай разрешаем: частица вплотную к поверхности не
-            // мерцает (строгий Less отрезал бы и её).
-            depth_compare: Some(CompareFunction::LessEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        };
-
-        let mk_particle_pipeline =
-            |label: &'static str, vertex_entry: &'static str, fragment_entry: &'static str| {
-                device.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout(
-                        device,
-                        &[Some(&bgl_frame), Some(&bgl_particles)],
-                    )),
-                    vertex: VertexState {
-                        module: &particle_shader,
-                        entry_point: Some(vertex_entry),
-                        buffers: &[Some(particle_vertex_layout.clone())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(FragmentState {
-                        module: &particle_shader,
-                        entry_point: Some(fragment_entry),
-                        targets: &[Some(ColorTargetState {
-                            format: gbuffer_spec::light_buffer_format(),
-                            blend: Some(BlendState {
-                                color: BlendComponent {
-                                    src_factor: wgpu::BlendFactor::One,
-                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                                alpha: BlendComponent::REPLACE,
-                            }),
-                            write_mask: ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: Some(particle_depth.clone()),
-                    multisample: MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-
-        let particle_pipeline =
-            mk_particle_pipeline("particles premultiplied", "vs_particles", "fs_particles");
-        let particle_distortion_pipeline = mk_particle_pipeline(
+        // storage-буфера. Alpha и additive используют premultiplied output.
+        // Depth/motion — отдельные opt-in pipelines, старый путь read-only.
+        let particle_pipeline = create_particle_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_particles,
+            &particle_shader,
+            "particles premultiplied",
+            "vs_particles",
+            "fs_particles",
+            false,
+            false,
+        );
+        let particle_depth_pipeline = create_particle_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_particles,
+            &particle_shader,
+            "particles premultiplied + depth",
+            "vs_particles",
+            "fs_particles_depth",
+            true,
+            false,
+        );
+        let particle_merged_depth_pipeline = create_particle_merged_depth_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_particles,
+            &particle_shader,
+            "particles merged depth",
+        );
+        let particle_motion_pipeline = create_particle_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_particles,
+            &particle_shader,
+            "particles premultiplied + motion",
+            "vs_particles_motion",
+            "fs_particles_motion",
+            false,
+            true,
+        );
+        let particle_depth_motion_pipeline = create_particle_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_particles,
+            &particle_shader,
+            "particles premultiplied + depth + motion",
+            "vs_particles_motion",
+            "fs_particles_depth_motion",
+            true,
+            true,
+        );
+        let particle_distortion_pipeline = create_particle_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_particles,
+            &particle_shader,
             "particles distortion",
             "vs_particles_distortion",
             "fs_particles_distortion",
+            false,
+            false,
+        );
+        // Built-in тени частиц: alpha-only caster'ы (CSM и грани точечных).
+        let particle_shadow_pipeline = create_particle_shadow_pipeline(
+            device,
+            &bgl_shadow_sg_vp,
+            &bgl_particles,
+            &particle_shadow_shader,
+            "particles shadow",
+            "vs_particles_shadow",
+        );
+        let particle_shadow_point_pipeline = create_particle_shadow_pipeline(
+            device,
+            &bgl_shadow_sg_vp,
+            &bgl_particles,
+            &particle_shadow_shader,
+            "particles point shadow",
+            "vs_particles_point_shadow",
         );
 
         Self {
@@ -881,7 +1080,13 @@ impl GeometryPipelines {
             glass_pipeline,
             glass_depth_pipeline,
             particle_pipeline,
+            particle_depth_pipeline,
+            particle_merged_depth_pipeline,
+            particle_motion_pipeline,
+            particle_depth_motion_pipeline,
             particle_distortion_pipeline,
+            particle_shadow_pipeline,
+            particle_shadow_point_pipeline,
         }
     }
 }

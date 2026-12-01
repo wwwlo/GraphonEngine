@@ -1372,6 +1372,7 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
                 | SgNodeKind::ComputeOutput
+                | SgNodeKind::ParticleOutput
                 | SgNodeKind::FunctionOutput { .. }
                 | SgNodeKind::FreeOutput { .. }
         )

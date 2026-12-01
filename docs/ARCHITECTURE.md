@@ -167,7 +167,7 @@ particles, group, camera, post-volume, fog-volume, reflection-probe.
 | Физика | `physics: Option<BodyParams>` (`world.rs:529`), `PhysicsJoint` (`:611`), `play_physics` (`:1371`) | тела Play, джойнты, гравитация, реплей |
 | Ragdoll | `ragdoll: bool`, `world/ragdoll.rs`, `ragdolls` (`world.rs:1374`) | куклы скин-нод и костные позы |
 | Аниматор | `Animator` (`world.rs:1074`), `world/anim.rs` | слои клипов, NLA `.genla`, машина `.geam`, скелет |
-| Партиклы | `ParticlesNode` (`world.rs:974`) + `particle_sim`/`particle_frame` (`:1486`, `:1558`) | авторская система; CPU кладёт в кадр глобально отсортированные 64-Б записи с `system_index` + storage-параметры систем; flipbook/normal/distortion |
+| Партиклы | `ParticlesNode` (`world.rs:974`) + `particle_sim`/`particle_frame` (`:1486`, `:1558`) | авторская система; CPU кладёт в кадр глобально отсортированные 112-Б записи с `system_index`, предыдущими мировыми осями билборда для velocity + storage-параметры систем; flipbook/normal/distortion |
 | Behavior | `behavior_graph: Vec<u64>` (`world.rs:536`), `behavior_graphs` (`:1394`), `play_bg` (`:1384`) | визуальные скрипты `.geb` и их рантайм |
 | Игровой UI | `ui_doc`, `ui_src`, `ui` (`world.rs:1822`, `:1826`, `:1830`) | документы `.gui` и рантайм `UiRuntime` |
 | Звук | `AudioEmitter` (`world.rs:927`), `bg_sounds` (`:1294`) | эмиттеры сцены и лупы поведений |

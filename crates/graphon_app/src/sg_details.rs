@@ -70,6 +70,7 @@ fn details_graph_ui(
                     SgKind::Compute => "вычисления",
                     SgKind::Function => "функция",
                     SgKind::Free => "свободный",
+                    SgKind::Particle => "частицы",
                 })
                 .show_ui(ui, |ui| {
                     for (k, label) in [
@@ -78,6 +79,7 @@ fn details_graph_ui(
                         (SgKind::Post, "пост-обработка"),
                         (SgKind::Sky, "небо"),
                         (SgKind::Compute, "вычисления"),
+                        (SgKind::Particle, "частицы"),
                         // Свободный (SG24e-фикс): класс рукописного графа —
                         // конвертация шаблонного разрешена (entry сеется
                         // ниже); обратная смена под охраной свободных нод.
@@ -391,7 +393,12 @@ pub(crate) fn replace_class_output(panel: &mut PanelState) {
                 SgNodeKind::SurfaceOutput
                     | SgNodeKind::GlassOutput
                     | SgNodeKind::PostOutput
+                    | SgNodeKind::SkyOutput
                     | SgNodeKind::ComputeOutput
+                    | SgNodeKind::ParticleOutput
+                    | SgNodeKind::FunctionOutput { .. }
+                    | SgNodeKind::FreeOutput { .. }
+                    | SgNodeKind::FreeVertexOutput
                     // Vertex-выход (SG18b): при смене класса уходит вместе
                     // с фрагментным, взамен не спавнится (добавляется из
                     // меню).
@@ -414,6 +421,7 @@ pub(crate) fn replace_class_output(panel: &mut PanelState) {
         SgKind::Post => SgNodeKind::PostOutput,
         SgKind::Sky => SgNodeKind::SkyOutput,
         SgKind::Compute => SgNodeKind::ComputeOutput,
+        SgKind::Particle => SgNodeKind::ParticleOutput,
         SgKind::Function => SgNodeKind::FunctionOutput {
             outputs: Vec::new(),
         },
@@ -2276,6 +2284,18 @@ mod tests {
                 .any(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. })),
             "выход функции на месте"
         );
+
+        // Particle доступен при смене класса нового/существующего графа.
+        panel2.kind = SgKind::Particle;
+        replace_class_output(&mut panel2);
+        assert!(panel2
+            .snarl
+            .nodes()
+            .any(|n| matches!(n.kind, SgNodeKind::ParticleOutput)));
+        assert!(!panel2
+            .snarl
+            .nodes()
+            .any(|n| matches!(n.kind, SgNodeKind::FunctionOutput { .. })));
     }
 }
 

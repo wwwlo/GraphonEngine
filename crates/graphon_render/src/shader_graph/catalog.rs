@@ -255,6 +255,11 @@ impl SgNodeKind {
             SgNodeKind::VertexTangent => "Тангент (объект)",
             SgNodeKind::VertexColor => "Цвет вершины",
             SgNodeKind::Time => "Время",
+            SgNodeKind::ParticleColor => "Цвет частицы",
+            SgNodeKind::ParticleLifetime => "Время жизни частицы",
+            SgNodeKind::ParticleUv => "UV частицы",
+            SgNodeKind::ParticleFlow => "Поток частицы",
+            SgNodeKind::ParticleWorldNormal => "Нормаль частицы (мир)",
             SgNodeKind::ObjectAlbedo => "Цвет материала",
             SgNodeKind::ObjectRoughness => "Шероховатость материала",
             SgNodeKind::ObjectMetalness => "Металличность материала",
@@ -458,6 +463,7 @@ impl SgNodeKind {
             SgNodeKind::GlassOutput => "Стекло (выход)",
             SgNodeKind::PostOutput => "Пост (выход)",
             SgNodeKind::SkyOutput => "Небо (выход)",
+            SgNodeKind::ParticleOutput => "Частица (выход)",
             SgNodeKind::ComputeOutput => "Compute (выход)",
             SgNodeKind::VertexOutput => "Вершина (выход)",
             SgNodeKind::FunctionOutput { .. } => "Функция (выход)",
@@ -525,6 +531,23 @@ impl SgNodeKind {
             SgNodeKind::VertexTangent => "Тангент вершины из вершинного буфера.",
             SgNodeKind::VertexColor => "Цвет вершины из вершинного буфера.",
             SgNodeKind::Time => "Время игры в секундах.",
+            SgNodeKind::ParticleColor => "Цвет частицы RGBA из varying in.color.",
+            SgNodeKind::ParticleLifetime => {
+                "Нормализованное время жизни частицы in.lifetime_t (0..1)."
+            }
+            SgNodeKind::ParticleUv => {
+                "UV частицы с учётом flipbook-атласа: кадр и сетка тайлов системы, \
+                 level 0 + полтекселя inset (соседние кадры не смешиваются)."
+            }
+            SgNodeKind::ParticleFlow => {
+                "Flow-UV частицы: uv0/uv1 — две фазы потока (каждая зажата в ячейку \
+                 атласа), blend — треугольный вес crossfade. Поток задаётся в −1..1 \
+                 (RG flow-карты ×2−1); phase — время жизни или своя фаза."
+            }
+            SgNodeKind::ParticleWorldNormal => {
+                "Тангенсная нормаль частицы → мировая через TBN вершинных \
+                 tangent/bitangent/normal (для своего освещения)."
+            }
             SgNodeKind::ObjectAlbedo => "Базовый цвет материала объекта (in.albedo).",
             SgNodeKind::ObjectRoughness => "Шероховатость материала объекта.",
             SgNodeKind::ObjectMetalness => "Металличность материала объекта.",
@@ -554,7 +577,8 @@ impl SgNodeKind {
                 "Мягкий стык прозрачной поверхности с геометрией сцены (depth fade): \
                  0 в точке контакта → 1 на дистанции «distance» по разнице линейных \
                  глубин (глубина сцены в пикселе vs глубина фрагмента). Подавать на \
-                 альфу «Стекло (выход)». Только glass-графы."
+                 альфу «Стекло (выход)» или «Частица (выход)»; доступно glass- и \
+                 particle-графам."
             }
             SgNodeKind::Gradient { .. } => {
                 "Цветовой градиент по t: кусочно-линейная интерполяция ключей (до 4)."
@@ -791,6 +815,7 @@ impl SgNodeKind {
             SgNodeKind::GlassOutput => "Мастер-стек графа стекла.",
             SgNodeKind::PostOutput => "Мастер-стек пост-графа.",
             SgNodeKind::SkyOutput => "Мастер-стек графа неба.",
+            SgNodeKind::ParticleOutput => "Color/alpha, tangent normal, lighting, screen distortion и coverage частицы.",
             SgNodeKind::ComputeOutput => "Мастер-стек compute-графа.",
             SgNodeKind::VertexOutput => "Мастер-стек вершинного шейдера.",
             SgNodeKind::FreeOutput { .. } => "Выход свободного графа (импорт .wgsl).",
@@ -1254,6 +1279,41 @@ impl SgNodeKind {
             default: "vec3f(0.0)",
         }];
         match self {
+            // Частица (этап 6): flow-UV системы, UV flipbook-атласа и TBN.
+            // Порты — обычные WGSL-значения; хост-параметры (frame/tiles)
+            // берутся из varyings/таблицы систем в хелперах particles.wgsl.
+            SgNodeKind::ParticleUv => &[SgPort {
+                name: "uv",
+                ty: SgType::Vec2,
+                default: "in.uv",
+            }],
+            SgNodeKind::ParticleFlow => &[
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "flow",
+                    ty: SgType::Vec2,
+                    default: "textureSampleLevel(material_data_tex, material_sampler, in.uv, i32(systems[in.system].flags.w + 0.5), 0.0).rg * 2.0 - 1.0",
+                },
+                SgPort {
+                    name: "phase",
+                    ty: SgType::Scalar,
+                    default: "in.lifetime_t",
+                },
+                SgPort {
+                    name: "strength",
+                    ty: SgType::Scalar,
+                    default: "systems[in.system].flags.z",
+                },
+            ],
+            SgNodeKind::ParticleWorldNormal => &[SgPort {
+                name: "tangent_normal",
+                ty: SgType::Vec3,
+                default: "vec3f(0.0, 0.0, 1.0)",
+            }],
             SgNodeKind::SceneColor | SgNodeKind::SceneDepth => &[SgPort {
                 name: "uv",
                 ty: SgType::Vec2,
@@ -2395,6 +2455,42 @@ impl SgNodeKind {
                 ty: SgType::Vec3,
                 default: "sky_radiance(sg_sky_dir, 1.0)",
             }],
+            // Частица (выход): первые два порта — прежний контракт color/alpha
+            // (индексы 0/1 не двигаются); дальше — append-only порты эпилога:
+            // normal (тангенс, хостовая normal-карта), lighting (sun+hemi или 1),
+            // distortion (смещение экрана px), coverage (множитель покрытия).
+            SgNodeKind::ParticleOutput => &[
+                SgPort {
+                    name: "color",
+                    ty: SgType::Vec3,
+                    default: "color.rgb",
+                },
+                SgPort {
+                    name: "alpha",
+                    ty: SgType::Scalar,
+                    default: "color.a",
+                },
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "particle_host_normal",
+                },
+                SgPort {
+                    name: "lighting",
+                    ty: SgType::Vec3,
+                    default: "particle_default_lighting(in, sg_particle_normal, normal_layer)",
+                },
+                SgPort {
+                    name: "distortion",
+                    ty: SgType::Vec2,
+                    default: "sg_particle_normal.xy * system.anim.z * aspect",
+                },
+                SgPort {
+                    name: "coverage",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+            ],
             SgNodeKind::ComputeOutput => &[SgPort {
                 name: "color",
                 ty: SgType::Vec4,
@@ -2528,9 +2624,15 @@ impl SgNodeKind {
             | SgNodeKind::VertexPosition
             | SgNodeKind::VertexNormal
             | SgNodeKind::VertexTangent => &[SgType::Vec3],
-            // Цвет вершины (П4): vec4 (RGB + альфа-маска).
-            SgNodeKind::VertexColor => &[SgType::Vec4],
+            // Цвет частицы (П4): vec4 (RGB + альфа).
+            SgNodeKind::VertexColor | SgNodeKind::ParticleColor => &[SgType::Vec4],
+            // Частица (этап 6): одиночный UV и мировая нормаль.
+            SgNodeKind::ParticleUv => &[SgType::Vec2],
+            SgNodeKind::ParticleWorldNormal => &[SgType::Vec3],
+            // Flow-UV: две фазы и вес crossfade.
+            SgNodeKind::ParticleFlow => &[SgType::Vec2, SgType::Vec2, SgType::Scalar],
             SgNodeKind::Time
+            | SgNodeKind::ParticleLifetime
             | SgNodeKind::ObjectRoughness
             | SgNodeKind::ObjectMetalness
             | SgNodeKind::ObjectEmissive => &[SgType::Scalar],
@@ -2691,6 +2793,7 @@ impl SgNodeKind {
             SgNodeKind::GlassOutput => &[],
             SgNodeKind::PostOutput => &[],
             SgNodeKind::SkyOutput => &[],
+            SgNodeKind::ParticleOutput => &[],
             SgNodeKind::ComputeOutput => &[],
             SgNodeKind::VertexOutput | SgNodeKind::FreeVertexOutput => &[],
             SgNodeKind::FunctionOutput { .. } => &[],
@@ -2783,6 +2886,12 @@ impl SgNodeKind {
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
                 | SgNodeKind::SkyOutput
+                | SgNodeKind::ParticleColor
+                | SgNodeKind::ParticleLifetime
+                | SgNodeKind::ParticleUv
+                | SgNodeKind::ParticleFlow
+                | SgNodeKind::ParticleWorldNormal
+                | SgNodeKind::ParticleOutput
                 | SgNodeKind::SkyDir
                 // Кастомные параметры (42a/42b): читают буферы блоков по obj —
                 // varying живёт только в фрагменте.
@@ -2833,11 +2942,89 @@ impl SgNodeKind {
         matches!(self, SgNodeKind::SkyOutput | SgNodeKind::SkyDir)
     }
 
+    /// Нода использует varying'и/выход, которые есть только у particle-хоста.
+    pub fn particle_only(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::ParticleColor
+                | SgNodeKind::ParticleLifetime
+                | SgNodeKind::ParticleUv
+                | SgNodeKind::ParticleFlow
+                | SgNodeKind::ParticleWorldNormal
+                | SgNodeKind::ParticleOutput
+        )
+    }
+
+    /// Белый список particle-хоста: object/world/lighting/ресурсные хэндлы
+    /// отсекаются до WGSL. Текстуры используют только общий material_sampler
+    /// из frame group; пресеты и clamp-сэмплер недоступны. Разрешены
+    /// частичные (particle-онли) входы, UV/Time, математика, soft depth-fade,
+    /// экранная позиция и frame-свет солнца/ambient (своё освещение).
+    pub fn particle_allowed(&self) -> bool {
+        if matches!(
+            self,
+            SgNodeKind::Uv
+                | SgNodeKind::Time
+                | SgNodeKind::ParticleColor
+                | SgNodeKind::ParticleLifetime
+                | SgNodeKind::ParticleUv
+                | SgNodeKind::ParticleFlow
+                | SgNodeKind::ParticleWorldNormal
+                | SgNodeKind::ParticleOutput
+                // Soft depth-fade частицы: тот же g_depth/in.pos, что у glass
+                // (классовый гейт кодогена — только glass/particle).
+                | SgNodeKind::DepthFade
+                | SgNodeKind::ScreenPosition
+                | SgNodeKind::SunDirection
+                | SgNodeKind::SunColor
+                | SgNodeKind::AmbientSky
+                | SgNodeKind::AmbientGround
+                | SgNodeKind::ParamTexture { clamp: false, .. }
+        ) {
+            return true;
+        }
+        if let SgNodeKind::BakedTexture {
+            clamp,
+            sampler,
+            space,
+            ..
+        }
+        | SgNodeKind::ConstantTexture {
+            clamp,
+            sampler,
+            space,
+            ..
+        } = self
+        {
+            return !*clamp && sampler.is_none() && *space == SgNormalSpace::Tangent;
+        }
+        if matches!(
+            self,
+            SgNodeKind::FunctionInput { .. }
+                | SgNodeKind::FunctionOutput { .. }
+                | SgNodeKind::FunctionCall { .. }
+                | SgNodeKind::CustomExpr { .. }
+                | SgNodeKind::ParamGlobal { .. }
+                | SgNodeKind::VertexColor
+                | SgNodeKind::SamplerState { .. }
+                | SgNodeKind::TextureObject { .. }
+        ) || self.free_only()
+            || self.surface_only()
+            || self.sky_only()
+            || self.glass_only()
+        {
+            return false;
+        }
+        self.pure_math()
+    }
+
     /// Нода только класса Glass (SG52): эмиссия ссылается на скоуп fs_glass
     /// (screen_probe/scene_color/прелюда/in.pos) — прочим шаблонам не
-    /// показывается и запрещена кодогеном.
+    /// показывается и запрещена кодогеном. DepthFade сюда НЕ входит: он
+    /// живёт и в particle-хосте (g_depth/in.pos общие), его классовый гейт —
+    /// отдельной веткой кодогена (glass | particle).
     pub fn glass_only(&self) -> bool {
-        matches!(self, SgNodeKind::ScreenProbe { .. } | SgNodeKind::DepthFade)
+        matches!(self, SgNodeKind::ScreenProbe { .. })
     }
 
     /// Нода кастомных интерполяторов (SG27g): varying'и объявляет только
@@ -2994,6 +3181,7 @@ impl SgNodeKind {
     pub(crate) fn expr(&self, ins: &[String], out: usize, dom: SgType) -> String {
         self.expr_obj(ins)
             .or_else(|| self.expr_input(ins, out))
+            .or_else(|| self.expr_particle(ins, out))
             .or_else(|| self.expr_compute(ins, out))
             .or_else(|| self.expr_texture(ins, out))
             .or_else(|| self.expr_constant())
@@ -3008,6 +3196,8 @@ impl SgNodeKind {
     fn expr_input(&self, _ins: &[String], _out: usize) -> Option<String> {
         Some(match self {
             SgNodeKind::Uv => "in.uv".into(),
+            SgNodeKind::ParticleColor => "in.color".into(),
+            SgNodeKind::ParticleLifetime => "in.lifetime_t".into(),
             SgNodeKind::WorldPos => "in.world".into(),
             SgNodeKind::Normal => "in.normal".into(),
             // Локальная (объектная) позиция во фрагменте (SG46): varying
@@ -3046,6 +3236,33 @@ impl SgNodeKind {
             // дословный путь ресурса.
             SgNodeKind::FreeIn { name, .. } => format!("in.{name}"),
             SgNodeKind::FreeGlobal { path, .. } => path.clone(),
+            _ => return None,
+        })
+    }
+
+    /// Частица (этап 6): flipbook/flow UV и мировая нормаль. Хелперы живут
+    /// в particles.wgsl (particle_uv/particle_flow_uv/particle_world_normal);
+    /// ноды particle-only, поэтому шаблон с ними всегда тот.
+    fn expr_particle(&self, ins: &[String], out: usize) -> Option<String> {
+        Some(match self {
+            SgNodeKind::ParticleUv => format!(
+                "particle_uv({}, in.flipbook_frame, systems[in.system].anim.xy)",
+                ins[0]
+            ),
+            SgNodeKind::ParticleFlow => match out {
+                0 => format!(
+                    "particle_flow_uv({}, {}, {}, {}, in.flipbook_frame, systems[in.system].anim.xy)",
+                    ins[0], ins[1], ins[2], ins[3]
+                ),
+                1 => format!(
+                    "particle_flow_uv({}, {}, ({}) + 0.5, {}, in.flipbook_frame, systems[in.system].anim.xy)",
+                    ins[0], ins[1], ins[2], ins[3]
+                ),
+                _ => format!("abs(fract({}) * 2.0 - 1.0)", ins[2]),
+            },
+            SgNodeKind::ParticleWorldNormal => {
+                format!("particle_world_normal(in, {})", ins[0])
+            }
             _ => return None,
         })
     }
@@ -3801,6 +4018,12 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
         "Входы",
         &[
             || SgNodeKind::Uv,
+            || SgNodeKind::ParticleColor,
+            || SgNodeKind::ParticleLifetime,
+            // Этап 6: particle-онли UV/flow/normal (фильтр kind_allowed).
+            || SgNodeKind::ParticleUv,
+            || SgNodeKind::ParticleFlow,
+            || SgNodeKind::ParticleWorldNormal,
             || SgNodeKind::WorldPos,
             || SgNodeKind::Normal,
             || SgNodeKind::LocalPosition,
@@ -3897,7 +4120,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::SceneColor,
             || SgNodeKind::SampleTextureLevel,
             || SgNodeKind::SceneDepth,
-            // Затухание по глубине — только glass-графы (фильтр glass_only).
+            // Затухание по глубине — glass- и particle-графы (гейт кодогена).
             || SgNodeKind::DepthFade,
             || SgNodeKind::TextureLoad,
             || SgNodeKind::TextureDimensions,

@@ -78,6 +78,77 @@ impl FrameResources {
         &self.surface_variants[idx]
     }
 
+    /// Готовый Particle color pipeline; None означает built-in fallback.
+    pub(crate) fn particle_variant_pipeline(
+        &self,
+        uid: u64,
+        static_key: u64,
+        depth_write: bool,
+        motion_vectors: bool,
+    ) -> Option<&RenderPipeline> {
+        self.particle_variants
+            .iter()
+            .find(|v| v.uid == uid && v.static_key == static_key)
+            .and_then(|v| match (depth_write, motion_vectors) {
+                (false, false) => v.pipeline.as_ref(),
+                (true, false) => v.depth_pipeline.as_ref(),
+                (false, true) => v.motion_pipeline.as_ref(),
+                (true, true) => v.depth_motion_pipeline.as_ref(),
+            })
+    }
+
+    pub(crate) fn particle_variant_distortion_pipeline(
+        &self,
+        uid: u64,
+        static_key: u64,
+    ) -> Option<&RenderPipeline> {
+        self.particle_variants
+            .iter()
+            .find(|v| v.uid == uid && v.static_key == static_key)
+            .and_then(|v| v.distortion_pipeline.as_ref())
+    }
+
+    pub(crate) fn particle_variant_merged_depth_pipeline(
+        &self,
+        uid: u64,
+        static_key: u64,
+    ) -> Option<&RenderPipeline> {
+        self.particle_variants
+            .iter()
+            .find(|v| v.uid == uid && v.static_key == static_key)
+            .and_then(|v| v.merged_depth_pipeline.as_ref())
+    }
+
+    /// Теневой пайплайн варианта частиц: CSM (`point = false`) или грань
+    /// точечного (`point = true`). None — built-in fallback пасса.
+    pub(crate) fn particle_variant_shadow_pipeline(
+        &self,
+        uid: u64,
+        static_key: u64,
+        point: bool,
+    ) -> Option<&RenderPipeline> {
+        self.particle_variants
+            .iter()
+            .find(|v| v.uid == uid && v.static_key == static_key)
+            .and_then(|v| {
+                if point {
+                    v.point_shadow.as_ref()
+                } else {
+                    v.shadow.as_ref()
+                }
+            })
+    }
+
+    /// Built-in пайплайн particle caster'ов CSM-теней.
+    pub(crate) fn particle_shadow_pipeline(&self) -> &RenderPipeline {
+        &self.particle_shadow_pipeline
+    }
+
+    /// Built-in пайплайн particle caster'ов граней точечных.
+    pub(crate) fn particle_shadow_point_pipeline(&self) -> &RenderPipeline {
+        &self.particle_shadow_point_pipeline
+    }
+
     /// Дро-бакеты граф-инстансов текущего кадра (заполняет stage.prepare).
     pub(crate) fn graph_draws(&self) -> &[GraphDraw] {
         &self.graph_draws
@@ -345,7 +416,10 @@ impl FrameResources {
 
     /// Динамический offset слота (грань, меш) в point_face_ids.
     pub fn point_face_offset(&self, face: usize, mesh_index: usize) -> u32 {
-        ((face as u64 * self.frame_mesh_count + mesh_index as u64) * UNIFORM_SLOT_BYTES) as u32
+        // Даже сцене без mesh-кастеров нужен один sel-слот на грань:
+        // particle-only shadow pass читает позицию/радиус огня напрямую.
+        ((face as u64 * self.frame_mesh_count.max(1) + mesh_index as u64) * UNIFORM_SLOT_BYTES)
+            as u32
     }
 
     /// Пайплайны граней точечных (статичный/скин).

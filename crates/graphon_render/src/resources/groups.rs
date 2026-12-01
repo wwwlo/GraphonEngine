@@ -2059,6 +2059,7 @@ impl FrameResources {
             particles_bgl,
             particle_buffer,
             particle_params,
+            graph_params_buffer,
             rt,
         );
         // Mesh blend: единственный вход — копия prepass-глубины без
@@ -3129,6 +3130,7 @@ impl FrameResources {
         layout: &BindGroupLayout,
         particle_buffer: &Buffer,
         params_buffer: &Buffer,
+        graph_params_buffer: &Buffer,
         rt: &RenderTargets,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -3145,11 +3147,22 @@ impl FrameResources {
                 },
                 BindGroupEntry {
                     binding: 2,
-                    resource: BindingResource::TextureView(&rt.depth),
+                    // Opaque prepass-копия: depth-write частицы не читают
+                    // собственный attachment; до particles она совпадает с
+                    // rt.depth, включая opaque/forward fill.
+                    resource: BindingResource::TextureView(&rt.depth_fade),
                 },
                 BindGroupEntry {
                     binding: 3,
                     resource: BindingResource::TextureView(&rt.scene_color),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: graph_params_buffer,
+                        offset: 0,
+                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                    }),
                 },
             ],
         })

@@ -145,6 +145,25 @@ pub struct NavmeshBakeStats {
     pub millis: u128,
 }
 
+/// Ключ кэша particle-диагностики: обычные transform/curve-правки не входят,
+/// поэтому drag параметров не пересобирает WGSL.
+#[derive(Debug, PartialEq)]
+pub struct ParticleGraphDiagnosticKey {
+    pub entity_id: u64,
+    pub material: Option<String>,
+    pub material_uid: u64,
+    pub shader: u64,
+    pub graph_revision: u64,
+    pub statics_key: u64,
+    pub blend: crate::particles::ParticleBlend,
+}
+
+#[derive(Debug)]
+pub struct ParticleGraphDiagnostic {
+    pub key: ParticleGraphDiagnosticKey,
+    pub error: Option<String>,
+}
+
 pub struct EditorSession {
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
     pub visible: bool,
@@ -490,6 +509,8 @@ pub struct EditorSession {
     /// чтобы инспектор частиц не дёргал диск и не спамил warn каждый кадр.
     /// Сессионный; появление файла до перезапуска не отслеживается.
     pub curve_load_failed: std::collections::HashSet<String>,
+    /// Ошибка particle `.gmat → .gsg` для инспектора; session-only.
+    pub particle_graph_diagnostic: Option<ParticleGraphDiagnostic>,
     /// Черновик редактора кривой: рабочая копия ассета (правки идут сюда,
     /// «Сохранить» пишет на диск). `curve_draft_rel` — ассет черновика;
     /// смена `curve_editing` перечитывает черновик с диска.

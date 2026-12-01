@@ -465,6 +465,12 @@ fn demo_compute() -> ShaderGraph {
     }
 }
 
+fn demo_particle_alpha() -> ShaderGraph {
+    // Пустой particle output сохраняет общий textured/flipbook/flow-путь:
+    // это эталон built-in ↔ Shader Graph, а не отдельный sampling-стек.
+    ShaderGraph::new_particle("Демо Particle Alpha (textured)")
+}
+
 fn main() {
     // GRAPHON_SG_WGSL=путь.gsg — напечатать сгенерированный WGSL графа
     // (отладка кодогенерации без запуска рендера) и выйти.
@@ -498,6 +504,7 @@ fn main() {
         ("demo_loop_post.gsg", demo_loop_post()),
         ("demo_toon.gsg", demo_toon()),
         ("demo_compute.gsg", demo_compute()),
+        ("demo_particle_alpha.gsg", demo_particle_alpha()),
     ];
     match std::env::args().nth(1) {
         None => {

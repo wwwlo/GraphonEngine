@@ -12,6 +12,115 @@ use crate::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use crate::input::{GameAction, InputState};
 use crate::scene::{decompose_trs, SceneCameraNode, SceneData};
 
+#[test]
+fn particle_material_resolves_graph_and_overrides_in_extract() {
+    use graphon_render::shader_graph::{SgNodeKind, SgParam, SgParamValue, ShaderGraph};
+    use std::collections::BTreeMap;
+
+    let mut world = World::from_scene(&SceneData::empty());
+    let mut graph = ShaderGraph::new_particle("test-particle");
+    graph.params = vec![SgParam {
+        name: "gain".into(),
+        default: SgParamValue::Scalar(1.0),
+        is_static: false,
+        range: None,
+        exposed: true,
+        options: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: Vec::new(),
+    }];
+    graph.nodes.push(graphon_render::shader_graph::SgNode::new(
+        2,
+        [0.0, 0.0],
+        SgNodeKind::ParamScalar {
+            name: "gain".into(),
+        },
+    ));
+    graph.edges.push(graphon_render::shader_graph::SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 1,
+        to_port: 1,
+    });
+    world.shader_graphs.insert(11, graph);
+    world
+        .shader_graph_paths
+        .insert(11, "shader_graphs/particle.gsg".into());
+    world.materials.insert(
+        22,
+        crate::graphon_material::GraphonMaterial {
+            shader: Some(crate::scene::GesRef {
+                uid: 11,
+                path: "shader_graphs/particle.gsg".into(),
+            }),
+            sg_params: BTreeMap::from([("gain".into(), SgParamValue::Scalar(2.0))]),
+            ..Default::default()
+        },
+    );
+    world
+        .material_paths
+        .insert(22, "materials/particle.gmat".into());
+    let texture_layer = std::sync::Arc::make_mut(&mut world.textures).push(
+        "textures/particle_inline.png".into(),
+        &[255, 255, 255, 255],
+        1,
+        1,
+    );
+    let normal_layer = std::sync::Arc::make_mut(&mut world.textures_data).push(
+        "textures/particle_inline_n.png".into(),
+        &[128, 128, 255, 255],
+        1,
+        1,
+    );
+    world.particles.push(crate::world::ParticlesNode {
+        id: 33,
+        name: "SG particles".into(),
+        tags: Vec::new(),
+        parent: None,
+        local: Mat4::IDENTITY,
+        transform: Mat4::IDENTITY,
+        params: crate::particles::ParticleParams {
+            material: Some("materials/particle.gmat".into()),
+            texture: Some("textures/particle_inline.png".into()),
+            normal_texture: Some("textures/particle_inline_n.png".into()),
+            ..Default::default()
+        },
+    });
+
+    world.update(1.0 / 60.0);
+    let snapshot = world.extract(1.0, 50.0, 0.1, 100.0);
+    let draw = &snapshot.particles.draws[0];
+    assert_eq!(draw.shader, 11);
+    assert_ne!(draw.sg_params_key, 0);
+    assert_eq!(draw.texture_layer, texture_layer);
+    assert_eq!(draw.normal_layer, normal_layer);
+    let entry = snapshot
+        .surface_graphs
+        .iter()
+        .find(|g| g.uid == 11 && g.params_key == draw.sg_params_key)
+        .expect("particle graph в кадре");
+    assert_eq!(entry.graph.kind, graphon_render::SgKind::Particle);
+    assert_eq!(entry.params_page[0], 2.0);
+}
+
+#[test]
+fn demo_particle_assets_are_valid() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let material_text = std::fs::read_to_string(root.join("materials/demo_particle_alpha.gmat"))
+        .expect("демо .gmat читается");
+    let material = crate::graphon_material::GraphonMaterial::from_gmat_str(&material_text)
+        .expect("демо .gmat разбирается");
+    let shader = material.shader.as_ref().expect("particle shader");
+    let graph_text = std::fs::read_to_string(root.join(&shader.path)).expect("демо .gsg читается");
+    let graph =
+        graphon_render::ShaderGraph::from_gsg_str(&graph_text).expect("демо .gsg разбирается");
+    assert_eq!(graph.kind, graphon_render::SgKind::Particle);
+    let texture = material.texture.as_ref().expect("demo texture");
+    assert!(root.join(&texture.path).is_file());
+}
+
 /// Битая начальная сцена не становится путём сохранения: мир — пустой,
 /// scene_path пуст (редактор подставит дефолтный scene.ges), ошибка
 /// заполнена для окна редактора. Раньше Ctrl+S затирал битый файл
@@ -5658,6 +5767,38 @@ fn load_shader_graph_ensures_node_textures() {
         world.textures.id_of(&key).is_some(),
         "текстура ноды графа обязана попасть в библиотеку при загрузке"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Texture-дефолт exposed param загружается вместе с графом, как ConstantTexture.
+#[test]
+fn load_shader_graph_ensures_param_default_textures() {
+    let dir = std::env::temp_dir().join(format!("graphon_sg_param_tex_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tex_path = dir.join("particle.png");
+    {
+        let mut out = std::fs::File::create(&tex_path).unwrap();
+        let mut enc = png::Encoder::new(&mut out, 1, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[255, 255, 255, 255]).unwrap();
+    }
+    let tex = tex_path.to_string_lossy().replace('\\', "/");
+    let gsg_path = dir.join("particle.gsg");
+    std::fs::write(
+        &gsg_path,
+        format!(
+            "version: 2\nkind: particle\nname: particle\nparams:\n- name: tex\n  default: {tex}\nnodes:\n- id: 1\n  pos: [0.0, 0.0]\n  kind: particle-output\n- id: 2\n  pos: [0.0, 160.0]\n  kind: param-texture\n  name: tex\nedges: []\n"
+        ),
+    )
+    .unwrap();
+    let mut world = World::from_scene(&SceneData::empty());
+    world
+        .load_shader_graph(&gsg_path.to_string_lossy().replace('\\', "/"))
+        .unwrap();
+    assert!(world.textures.id_of(&tex).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

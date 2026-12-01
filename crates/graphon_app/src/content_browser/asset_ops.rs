@@ -1497,6 +1497,7 @@ pub(crate) fn new_shader_code(
         // Функция (SG19) и свободный граф (SG20a) рукописного стартера
         // не имеют.
         SgKind::Function | SgKind::Free => "function",
+        SgKind::Particle => "particle",
     };
     let root = PathBuf::from(ROOT);
     let mut rel = String::new();

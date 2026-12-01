@@ -162,6 +162,7 @@ pub fn test_session() -> EditorSession {
         curve_editing: None,
         curve_docked: false,
         curve_load_failed: Default::default(),
+        particle_graph_diagnostic: None,
         curve_draft: None,
         curve_draft_rel: None,
         curve_saved_text: None,

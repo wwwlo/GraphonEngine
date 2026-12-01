@@ -292,15 +292,38 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
   map и distortion mask — в линейную `textures_data`; для маски используется preset
   `shading`. Flow map двигает UV по нормированному времени жизни двумя фазами с
   crossfade, не смешивая соседние кадры flipbook; `(R,G)=(0.5,0.5)` означает покой;
+- `material` — опциональная `{uid, path}` ссылка на `.gmat` с `.gsg` класса
+  `particle`; материал даёт граф и `params`, а его непустые `texture` и
+  `texture_normal` заменяют соответствующие inline-слоты (пустые сохраняют
+  текстуры ноды). Ссылка
+  участвует в scene/prefab refs, patch/diff и загрузке runtime-зависимостей;
+  texture-значения в `params` тоже входят в refs/build-замыкание, а texture-дефолты
+  `.gsg` загружаются вместе с графом. Назначение — «Параметры → Рендер →
+  Шейдер → Shader Graph» (список и DnD `.gmat`); отсутствующий или неподходящий
+  граф оставляет встроенный particle-рендер и даёт диагностику в инспекторе;
 - `normal_strength`, `flow_strength`, `distortion_strength`, `soft` — сила normal,
   UV-потока (дефолт 0 — выкл), экранного смещения и depth-fade. Старые файлы без
-  полей читаются с прежними дефолтами.
+  полей читаются с прежними дефолтами;
+- `depth_write`, `cast_shadows`, `motion_vectors` — opt-in cutout depth, CSM/point
+  shadows и velocity самого билборда. Все три по умолчанию выключены и не пишутся
+  в YAML, поэтому старые сцены сохраняют read-only depth, отсутствие теней и
+  прежний TAA. `alpha_cutoff` (дефолт 0.5) задаёт срез только для depth/shadow;
+  цветовой alpha/additive blend порог не использует. Distortion в depth/velocity
+  не пишет.
 
 Собранный пример — `assets/scenes/particle_vfx.ges`: Flame (`bonfire_flame_1`,
 4×4, additive), Smoke (`smoke1` + `smoke1_nmap` + flow `pfx_distortion`, alpha),
 HotAir (`hot_air_seq`, 4×4 + `pfx_distortion`, distortion). GPU A/B —
 `cargo run -p graphon_app --bin vfx_smoke`, PNG сохраняются в
-`artifacts/vfx_smoke_*.png`.
+`artifacts/vfx_smoke_*.png`. Particle Graph проверяется тем же smoke с
+`GRAPHON_PARTICLE_SG=1` (in-memory `.gsg/.gmat`, override `alpha`), результат —
+`artifacts/vfx_smoke_particle_sg.png`. Режим `GRAPHON_PARTICLE_SG=2` дополнительно
+проверяет graph flow/фазы, DepthFade, normal/custom lighting, explicit Distortion
+и opt-in depth/motion/CSM shadows с A/B PNG; два добавленных теневых point light
+проверяют point-shadow pipeline и sel offset второго источника. Артефакты — `artifacts/vfx_smoke_particle_sg_*.png`.
+Готовый textured alpha-материал —
+`assets/materials/demo_particle_alpha.gmat`; его граф сохраняет общий
+flipbook/flow/premultiplied-путь и подходит для A/B с built-in.
 
 ### `.gmat` подробнее
 

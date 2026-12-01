@@ -506,6 +506,13 @@ pub const GLASS_WGSL: &str = include_str!("../../../../shaders/glass.wgsl");
 pub const POST_WGSL: &str = include_str!("../../../../shaders/post_graph.wgsl");
 /// Шаблон sky-бейка (графы [`SgKind::Sky`]): радианс по направлению.
 pub const SKY_WGSL: &str = include_str!("../../../../shaders/sky_graph.wgsl");
+/// Шаблон частиц (графы [`SgKind::Particle`]): общий блок particle_shade —
+/// color/alpha/normal/lighting/distortion/coverage до фрагментного эпилога.
+pub const PARTICLES_WGSL: &str = include_str!("../../../../shaders/particles.wgsl");
+/// Шаблон теневого прохода частиц (CSM/грани точечных): alpha-only depth,
+/// кодоген редуцирует блок графа до порта «Альфа» ParticleOutput
+/// (`sg_particle_alpha`). Дефолтное тело — albedo × particle color.
+pub const PARTICLES_SHADOW_WGSL: &str = include_str!("../../../../shaders/particles_shadow.wgsl");
 /// Шаблон compute-пасса (графы [`SgKind::Compute`], SG15).
 pub const COMPUTE_WGSL: &str = include_str!("../../../../shaders/compute_graph.wgsl");
 
@@ -537,6 +544,18 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
         SgKind::Glass => Ok((GLASS_WGSL, &["sg_glass_color", "sg_glass_alpha"])),
         SgKind::Post => Ok((POST_WGSL, &["sg_color"])),
         SgKind::Sky => Ok((SKY_WGSL, &["sg_color"])),
+        SgKind::Particle => Ok((
+            PARTICLES_WGSL,
+            &[
+                "sg_particle_color",
+                "sg_particle_alpha",
+                // Этап 6: append-only порты эпилога.
+                "sg_particle_normal",
+                "sg_particle_lighting",
+                "sg_particle_distortion",
+                "sg_particle_coverage",
+            ],
+        )),
         SgKind::Compute => Ok((COMPUTE_WGSL, &["sg_color"])),
         SgKind::Function => Err(format!(
             "{kind:?}: у функции нет своего шаблона — эмиссия через FunctionCall"

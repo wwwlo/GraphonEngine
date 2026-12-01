@@ -5,254 +5,744 @@ settings:
   camera:
     orbit_radius: 18.0
     height: 12.0
-    target: [0.0, 1.0, 0.0]
+    target:
+    - 0.0
+    - 1.0
+    - 0.0
   sun:
-    dir: [0.5, 0.65, 0.57]
-    color: [1.0, 0.94, 0.86]
+    dir:
+    - 0.5006513
+    - 0.65084666
+    - 0.5707425
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
     intensity: 8.0
   ambient:
-    sky: [0.34, 0.46, 0.66]
-    sky_gain: 0.18
-    ground: [0.32, 0.26, 0.2]
-    ground_gain: 0.12
+    sky:
+    - 0.061200004
+    - 0.08280001
+    - 0.11880001
+    sky_gain: 1.0
+    ground:
+    - 0.038399998
+    - 0.031199997
+    - 0.024
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
 nodes:
-  - id: 1
-    name: Пол
-    transform:
-      pos: [0.0, 0.0, 0.0]
-      scale: [36.0, 1.0, 36.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:plane
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 36.0
+    - 1.0
+    - 36.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.52
+      - 0.55
+      - 0.58
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: true
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.52, 0.55, 0.58]
+        albedo:
+        - 0.52
+        - 0.55
+        - 0.58
         roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
         checker: true
-
-  - id: 10
-    name: Игрок FPS
-    transform:
-      pos: [0.0, 1.2, 8.0]
-      scale: [0.8, 1.0, 0.8]
-    tags: [player]
-    mesh:
-      source:
-        path: procedural:cube
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 10
+  name: Игрок FPS
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.2
+    - 8.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.3
+      - 0.5
+      - 0.8
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.3, 0.5, 0.8]
+        albedo:
+        - 0.3
+        - 0.5
+        - 0.8
         roughness: 0.6
-    behavior_graph: { path: "behaviors/fps_controller.geb" }
-    script_params:
-      speed: 4.0
-      jump_speed: 6.0
-      acceleration: 30.0
-      air_acceleration: 8.0
-    children:
-      - id: 11
-        name: Глаза FPS
-        kind: camera
-        transform:
-          pos: [0.0, 0.85, 0.0]
-        camera:
-          fov: 60.0
-          near: 0.08
-          far: 150.0
-          fly: true
-          active: true
-          sensitivity: 2.2
-        behavior_graph:
-          - path: "behaviors/first_person.geb"
-          - path: "behaviors/fps_camera_polish.geb"
-
-  - id: 20
-    name: Стена — остановка
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  behavior_graph:
+  - uid: 14818318930590016259
+    path: behaviors/fps_controller.geb
+  script_params:
+    acceleration: 30.0
+    air_acceleration: 8.0
+    jump_speed: 6.0
+    speed: 4.0
+  tags:
+  - player
+  children:
+  - id: 11
+    name: Глаза FPS
+    kind: camera
     transform:
-      pos: [0.0, 1.75, 2.0]
-      scale: [4.0, 2.5, 0.5]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
+      pos:
+      - 0.0
+      - 0.85
+      - 0.0
+    camera:
+      fov: 60.0
+      near: 0.08
+      far: 150.0
+      fly: true
+      active: true
+      speed: 6.0
+      sensitivity: 2.2
+    behavior_graph:
+    - uid: 4924243521040039159
+      path: behaviors/first_person.geb
+    - uid: 8530201927465011397
+      path: behaviors/fps_camera_polish.geb
+- id: 20
+  name: Стена — остановка
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.75
+    - 2.0
+    scale:
+    - 4.0
+    - 2.5
+    - 0.5
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.72
+      - 0.25
+      - 0.2
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.72, 0.25, 0.2]
+        albedo:
+        - 0.72
+        - 0.25
+        - 0.2
+        roughness: 0.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 21
+  name: Стена — скольжение
+  kind: mesh
+  transform:
+    pos:
+    - -2.5
+    - 1.5
+    - 5.0
+    rot_y: 0.39999995
+    scale:
+    - 0.5
+    - 2.0
+    - 5.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.75
+      - 0.48
+      - 0.2
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.75
+        - 0.48
+        - 0.2
         roughness: 0.8
-
-  - id: 21
-    name: Стена — скольжение
-    transform:
-      pos: [-2.5, 1.5, 5.0]
-      rot_y: 0.4
-      scale: [0.5, 2.0, 5.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 30
+  name: Ступень 1 — 0.25 м
+  kind: mesh
+  transform:
+    pos:
+    - 4.0
+    - 0.625
+    - 5.0
+    scale:
+    - 2.0
+    - 0.25
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.25
+      - 0.65
+      - 0.45
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.75, 0.48, 0.2]
+        albedo:
+        - 0.25
+        - 0.65
+        - 0.45
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 31
+  name: Ступень 2 — 0.50 м
+  kind: mesh
+  transform:
+    pos:
+    - 4.0
+    - 0.75
+    - 3.8
+    scale:
+    - 2.0
+    - 0.5
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.25
+      - 0.65
+      - 0.45
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.65
+        - 0.45
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 32
+  name: Ступень 3 — 0.75 м
+  kind: mesh
+  transform:
+    pos:
+    - 4.0
+    - 0.875
+    - 2.6
+    scale:
+    - 2.0
+    - 0.75
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.25
+      - 0.65
+      - 0.45
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.65
+        - 0.45
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 33
+  name: Ступень 4 — 1.00 м
+  kind: mesh
+  transform:
+    pos:
+    - 4.0
+    - 1.0
+    - 1.4
+    scale:
+    - 2.0
+    - 1.0
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.25
+      - 0.65
+      - 0.45
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.65
+        - 0.45
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 40
+  name: Склон 20 градусов
+  kind: mesh
+  transform:
+    pos:
+    - -5.0
+    - 0.85
+    - 1.0
+    rot_x: -0.35000002
+    scale:
+    - 3.0
+    - 0.5
+    - 6.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.25
+      - 0.48
+      - 0.75
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.48
+        - 0.75
         roughness: 0.8
-
-  - id: 30
-    name: Ступень 1 — 0.25 м
-    transform:
-      pos: [4.0, 0.625, 5.0]
-      scale: [2.0, 0.25, 1.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 50
+  name: Низкий потолок — CanStand
+  kind: mesh
+  transform:
+    pos:
+    - -5.0
+    - 2.15
+    - -5.0
+    scale:
+    - 3.0
+    - 0.5
+    - 4.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.65
+      - 0.35
+      - 0.65
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.25, 0.65, 0.45]
-        roughness: 0.85
-  - id: 31
-    name: Ступень 2 — 0.50 м
-    transform:
-      pos: [4.0, 0.75, 3.8]
-      scale: [2.0, 0.5, 1.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
-      material:
-        albedo: [0.25, 0.65, 0.45]
-        roughness: 0.85
-  - id: 32
-    name: Ступень 3 — 0.75 м
-    transform:
-      pos: [4.0, 0.875, 2.6]
-      scale: [2.0, 0.75, 1.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
-      material:
-        albedo: [0.25, 0.65, 0.45]
-        roughness: 0.85
-  - id: 33
-    name: Ступень 4 — 1.00 м
-    transform:
-      pos: [4.0, 1.0, 1.4]
-      scale: [2.0, 1.0, 1.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
-      material:
-        albedo: [0.25, 0.65, 0.45]
-        roughness: 0.85
-
-  - id: 40
-    name: Склон 20 градусов
-    transform:
-      pos: [-5.0, 0.85, 1.0]
-      rot_x: -0.35
-      scale: [3.0, 0.5, 6.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
-      material:
-        albedo: [0.25, 0.48, 0.75]
+        albedo:
+        - 0.65
+        - 0.35
+        - 0.65
         roughness: 0.8
-
-  - id: 50
-    name: Низкий потолок — CanStand
-    transform:
-      pos: [-5.0, 2.15, -5.0]
-      scale: [3.0, 0.5, 4.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 60
+  name: Платформа — линейная
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.85
+    - -7.0
+    scale:
+    - 3.0
+    - 0.5
+    - 3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.2
+      - 0.7
+      - 0.65
+      roughness: 0.55
+      metalness: 0.25
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.65, 0.35, 0.65]
-        roughness: 0.8
-
-  - id: 60
-    name: Платформа — линейная
-    transform:
-      pos: [0.0, 0.85, -7.0]
-      scale: [3.0, 0.5, 3.0]
-    physics:
-      body: kinematic
-      collider: box
-    behavior_graph: { path: "behaviors/pingpong.geb" }
-    script_params:
-      axis: [1.0, 0.0, 0.0]
-      distance: 2.0
-      speed: 1.5
-    mesh:
-      source:
-        path: procedural:cube
-      material:
-        albedo: [0.2, 0.7, 0.65]
+        albedo:
+        - 0.2
+        - 0.7
+        - 0.65
         roughness: 0.55
         metalness: 0.25
-  - id: 61
-    name: Сход на линейную платформу
-    transform:
-      pos: [0.0, 0.65, -4.8]
-      scale: [2.0, 0.3, 1.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: kinematic
+    collider: box
+  behavior_graph:
+  - uid: 14528874028281639191
+    path: behaviors/pingpong.geb
+  script_params:
+    axis:
+    - 1.0
+    - 0.0
+    - 0.0
+    distance: 2.0
+    speed: 1.5
+- id: 61
+  name: Сход на линейную платформу
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.65
+    - -4.8
+    scale:
+    - 2.0
+    - 0.3
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.3
+      - 0.6
+      - 0.55
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.3, 0.6, 0.55]
+        albedo:
+        - 0.3
+        - 0.6
+        - 0.55
         roughness: 0.8
-
-  - id: 70
-    name: Платформа — вращающаяся
-    transform:
-      pos: [5.0, 0.85, -7.0]
-      scale: [3.0, 0.5, 3.0]
-    physics:
-      body: kinematic
-      collider: box
-    behavior_graph: { path: "behaviors/rotate.geb" }
-    script_params:
-      speed: [0.0, 45.0, 0.0]
-    mesh:
-      source:
-        path: procedural:cube
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 70
+  name: Платформа — вращающаяся
+  kind: mesh
+  transform:
+    pos:
+    - 5.0
+    - 0.85
+    - -7.0
+    scale:
+    - 3.0
+    - 0.5
+    - 3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.75
+      - 0.65
+      - 0.2
+      roughness: 0.55
+      metalness: 0.25
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.75, 0.65, 0.2]
+        albedo:
+        - 0.75
+        - 0.65
+        - 0.2
         roughness: 0.55
         metalness: 0.25
-  - id: 71
-    name: Сход на вращающуюся платформу
-    transform:
-      pos: [5.0, 0.65, -4.8]
-      scale: [2.0, 0.3, 1.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: kinematic
+    collider: box
+  behavior_graph:
+  - uid: 2566671814391621466
+    path: behaviors/rotate.geb
+  script_params:
+    speed:
+    - 0.0
+    - 45.0
+    - 0.0
+- id: 71
+  name: Сход на вращающуюся платформу
+  kind: mesh
+  transform:
+    pos:
+    - 5.0
+    - 0.65
+    - -4.8
+    scale:
+    - 2.0
+    - 0.3
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.65
+      - 0.55
+      - 0.25
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.65, 0.55, 0.25]
+        albedo:
+        - 0.65
+        - 0.55
+        - 0.25
         roughness: 0.8
-
-  - id: 80
-    name: Потолок — проверка прыжка
-    transform:
-      pos: [-5.0, 3.05, 7.0]
-      scale: [3.0, 0.5, 3.0]
-    physics:
-      collider: box
-    mesh:
-      source:
-        path: procedural:cube
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 80
+  name: Потолок — проверка прыжка
+  kind: mesh
+  transform:
+    pos:
+    - -5.0
+    - 3.05
+    - 7.0
+    scale:
+    - 3.0
+    - 0.5
+    - 3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.55
+      - 0.3
+      - 0.3
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.55, 0.3, 0.3]
+        albedo:
+        - 0.55
+        - 0.3
+        - 0.3
         roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box

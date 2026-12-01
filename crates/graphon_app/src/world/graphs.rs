@@ -406,6 +406,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 }
             }
         }
+        // Texture-дефолты exposed params тоже обязаны пережить свежий запуск.
+        for value in &graph.params {
+            if let SgParamValue::Texture(t) = &value.default {
+                if !t.path.trim().is_empty() {
+                    let data = crate::texture_import::is_data_map(&t.path);
+                    self.ensure_texture_loaded(&t.path, data);
+                }
+            }
+        }
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();

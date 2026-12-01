@@ -472,6 +472,7 @@ fn is_output_kind(kind: &SgNodeKind) -> bool {
         SgNodeKind::SurfaceOutput
             | SgNodeKind::GlassOutput
             | SgNodeKind::PostOutput
+            | SgNodeKind::ParticleOutput
             | SgNodeKind::ComputeOutput
             | SgNodeKind::FunctionOutput { .. }
             | SgNodeKind::FreeOutput { .. }

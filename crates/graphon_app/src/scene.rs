@@ -2887,6 +2887,7 @@ nodes:
                 push_ref(out, &particles.normal_texture);
                 push_ref(out, &particles.flow_texture);
                 push_ref(out, &particles.distortion_texture);
+                push_ref(out, &particles.material);
             }
             if let Some(instance) = &node.instance {
                 out.push(instance.source.clone());
@@ -3433,6 +3434,7 @@ nodes:
                 normal_texture: Some("assets/textures/particle/smoke1_nmap.png".into()),
                 flow_texture: Some("assets/textures/particle/flow.png".into()),
                 distortion_texture: Some("assets/textures/particle/pfx_distortion.png".into()),
+                material: Some("assets/materials/particle_test.gmat".into()),
                 flipbook_tiles: [4, 4],
                 flow_strength: 0.25,
                 distortion_strength: 0.04,
@@ -3449,6 +3451,19 @@ nodes:
         assert!(data_refs.contains(&"assets/textures/particle/smoke1_nmap.png"));
         assert!(data_refs.contains(&"assets/textures/particle/pfx_distortion.png"));
         assert!(data_refs.contains(&"assets/textures/particle/flow.png"));
+        assert!(scene
+            .material_refs()
+            .contains(&"assets/materials/particle_test.gmat"));
+
+        // Выбранный в инспекторе режим без ассета — не пустая ссылка в YAML.
+        let mut empty_mode = SceneData::empty();
+        empty_mode.particles.push(scene.particles[0].clone());
+        empty_mode.particles[0].params.material = Some(String::new());
+        let text = empty_mode.to_ges_string(None).unwrap();
+        assert!(!text.contains("material:"), "{text}");
+        assert!(empty_mode.material_refs().is_empty());
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.particles[0].params.material, None);
 
         // Legacy-совместимость старого YAML (миграция — отдельный пост-пасс,
         // здесь контракт только парсинга).
@@ -3531,6 +3546,7 @@ color_over_lifetime:
         scene.particles[0].params.normal_texture = Some("assets/textures/old_normal.png".into());
         scene.particles[0].params.flow_texture = Some("assets/textures/old_flow.png".into());
         scene.particles[0].params.distortion_texture = Some("assets/textures/old_mask.png".into());
+        scene.particles[0].params.material = Some("assets/materials/old_particle.gmat".into());
         let params: ParticleParams = serde_yaml_ng::from_str(
             "{capacity: 64, spawn_rate: 10.0, shape: {kind: sphere, radius: 0.5}}",
         )
@@ -3558,6 +3574,10 @@ color_over_lifetime:
             p.distortion_texture.as_deref(),
             Some("assets/textures/old_mask.png")
         );
+        assert_eq!(
+            p.material.as_deref(),
+            Some("assets/materials/old_particle.gmat")
+        );
 
         scene.apply_patches(
             &[
@@ -3581,6 +3601,11 @@ color_over_lifetime:
                     prop: "particles.distortion_texture".into(),
                     value: serde_yaml_ng::Value::String("assets/textures/mask.png".into()),
                 },
+                GesPatch::Set {
+                    node: pid,
+                    prop: "particles.material".into(),
+                    value: serde_yaml_ng::Value::String("assets/materials/particle.gmat".into()),
+                },
             ],
             &AssetRegistry::empty(),
         );
@@ -3595,6 +3620,29 @@ color_over_lifetime:
             p.distortion_texture.as_deref(),
             Some("assets/textures/mask.png")
         );
+        assert_eq!(
+            p.material.as_deref(),
+            Some("assets/materials/particle.gmat")
+        );
+
+        let mut transient = scene.particles[0].clone();
+        transient.params.material = Some(String::new());
+        let patches: Vec<GesPatch> =
+            crate::scene::patch::diff_particles(&scene.particles[0], &transient)
+                .into_iter()
+                .map(|(prop, value)| GesPatch::Set {
+                    node: pid,
+                    prop,
+                    value,
+                })
+                .collect();
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            GesPatch::Set { prop, value, .. }
+                if prop == "particles.material" && *value == serde_yaml_ng::Value::Null
+        )));
+        scene.apply_patches(&patches, &AssetRegistry::empty());
+        assert_eq!(scene.particles[0].params.material, None);
 
         scene.apply_patches(&[GesPatch::Remove { node: pid }], &AssetRegistry::empty());
         assert!(scene.particles.is_empty(), "remove удалил систему");

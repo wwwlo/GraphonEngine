@@ -2977,9 +2977,15 @@ impl World {
         self.scene_version = self.scene_version.wrapping_add(1);
     }
 
+    /// Ревизия графов и функций для редких редакторских проверок вариантов.
+    pub(crate) fn sg_graph_revision(&self) -> u64 {
+        self.sg_graph_revision
+    }
+
     /// Структурные SG-правки редки: сбрасываем только identity-кэш, не страницы
-    /// динамических параметров и не остальной render-state.
-    fn invalidate_sg_identity_cache(&mut self) {
+    /// динамических параметров и не остальной render-state. Публично для
+    /// runtime/smoke-кода, который заменяет граф тем же uid без asset loader.
+    pub fn invalidate_sg_identity_cache(&mut self) {
         self.sg_graph_revision = self.sg_graph_revision.wrapping_add(1);
         self.sg_identity_cache.borrow_mut().clear();
     }

@@ -35,7 +35,7 @@ use crate::shader_graph::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SgImportError {
-    /// Файл не совпал ни с одним из трёх шаблонов (чужой/рукописный .wgsl).
+    /// Файл не совпал ни с одним поддерживаемым шаблоном (чужой/рукописный .wgsl).
     NotTemplate,
     /// Конструкция вне словаря нод — с номером строки блока.
     UnsupportedConstruct { line: usize, text: String },
@@ -48,8 +48,7 @@ impl fmt::Display for SgImportError {
         match self {
             SgImportError::NotTemplate => write!(
                 f,
-                "файл не порождён кодогеном шейдер-графов (не совпал ни с \
-                 surface-, ни с glass-, ни с post-шаблоном)"
+                "файл не порождён кодогеном шейдер-графов (не совпал ни с одним поддерживаемым шаблоном)"
             ),
             SgImportError::UnsupportedConstruct { line, text } => write!(
                 f,

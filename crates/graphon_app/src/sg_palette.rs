@@ -23,6 +23,8 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
     }) && (matches!(panel_kind, SgKind::Surface | SgKind::Glass) || !k.vertex_only())
         && (panel_kind == SgKind::Free || !k.free_only())
         && (panel_kind == SgKind::Sky || !k.sky_only())
+        && (panel_kind == SgKind::Particle || !k.particle_only())
+        && (panel_kind != SgKind::Particle || k.particle_allowed())
         && (panel_kind == SgKind::Surface
             || (panel_kind == SgKind::Function
                 && matches!(
@@ -34,6 +36,8 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
                 ))
             || !k.surface_only())
         && (panel_kind == SgKind::Glass || !k.glass_only())
+        && (matches!(panel_kind, SgKind::Glass | SgKind::Particle)
+            || !matches!(k, SgNodeKind::DepthFade))
         && !(panel_kind == SgKind::Glass
             && matches!(k, SgNodeKind::VertexTangent | SgNodeKind::VertexColor))
         // Ветвление — конструкция шаблонного кодогена; universal-эмиттер
@@ -234,6 +238,7 @@ pub(crate) fn spawnable_categories(
         SgKind::Post => &[SgNodeKind::PostOutput],
         SgKind::Sky => &[SgNodeKind::SkyOutput],
         SgKind::Compute => &[SgNodeKind::ComputeOutput],
+        SgKind::Particle => &[SgNodeKind::ParticleOutput],
         SgKind::Function => &[SgNodeKind::FunctionOutput {
             outputs: Vec::new(),
         }],
@@ -473,6 +478,53 @@ mod tests {
                 .iter()
                 .any(|k| matches!(k, SgNodeKind::RepeatCore { .. })));
         }
+    }
+
+    #[test]
+    fn particle_palette_allows_plain_constant_texture() {
+        let texture = SgNodeKind::ConstantTexture {
+            path: "textures/particle/smoke1.png".into(),
+            clamp: false,
+            mip: Default::default(),
+            sampler: None,
+            ty: Default::default(),
+            space: Default::default(),
+        };
+        assert!(kind_allowed(SgKind::Particle, &texture));
+        let cats = spawnable_categories(SgKind::Particle, &[], &[], &[], &[]);
+        assert!(cats
+            .iter()
+            .flat_map(|(_, k)| k.iter())
+            .any(|k| { matches!(k, SgNodeKind::ConstantTexture { clamp: false, .. }) }));
+        let clamped = SgNodeKind::ConstantTexture {
+            path: "textures/particle/smoke1.png".into(),
+            clamp: true,
+            mip: Default::default(),
+            sampler: None,
+            ty: Default::default(),
+            space: Default::default(),
+        };
+        assert!(!kind_allowed(SgKind::Particle, &clamped));
+    }
+
+    #[test]
+    fn particle_palette_exposes_stage6_nodes_only_to_compatible_classes() {
+        for kind in [
+            SgNodeKind::ParticleUv,
+            SgNodeKind::ParticleFlow,
+            SgNodeKind::ParticleWorldNormal,
+            SgNodeKind::DepthFade,
+            SgNodeKind::ScreenPosition,
+            SgNodeKind::SunDirection,
+            SgNodeKind::AmbientSky,
+        ] {
+            assert!(kind_allowed(SgKind::Particle, &kind), "{kind:?}");
+        }
+        for class in [SgKind::Surface, SgKind::Post, SgKind::Compute] {
+            assert!(!kind_allowed(class, &SgNodeKind::DepthFade), "{class:?}");
+            assert!(!kind_allowed(class, &SgNodeKind::ParticleFlow), "{class:?}");
+        }
+        assert!(kind_allowed(SgKind::Glass, &SgNodeKind::DepthFade));
     }
 
     /// Библиотека функций (SG19b): вызовы спавнятся с заполненной

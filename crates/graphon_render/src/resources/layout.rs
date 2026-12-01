@@ -51,7 +51,7 @@ pub const SKIN_PALETTE_INITIAL: u64 = 256;
 /// Начальная ёмкость буфера частиц в записях (этап 17); растёт через
 /// `ensure_particle_capacity`.
 pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;
-/// Размер буфера частиц в байтах: записи по 64 Б без выравнивания —
+/// Размер буфера частиц в байтах: записи по 112 Б без выравнивания —
 /// биндится целиком, индексация через instance_index.
 pub const fn particle_buffer_size(records: u64) -> u64 {
     records * (crate::snapshot::PARTICLE_RECORD_FLOATS as u64) * 4
@@ -154,12 +154,14 @@ pub const MAX_SG_COMPUTE_STACK: usize = 8;
 /// тенях): за surface/glass-слотами, пост-цепочкой и compute-стеком.
 pub const SG_SHADOW_PARAM_BASE: usize =
     MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
+/// Particle-страницы: по одной на систему, после теневого региона.
+pub const SG_PARTICLE_PARAM_BASE: usize = SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS;
 /// Слотов под теневые SG-бакеты за кадр: тот же кап, что у граф-дро (каждый
 /// кастующий SG-инстанс — бакет; region буфера и страницы параметров).
 pub const MAX_SHADOW_GRAPH_DRAWS: usize = MAX_GRAPH_DRAWS;
 /// Всего страниц буфера параметров графов (страница = SG_PAGE_ROWS × vec4,
 /// см. shader_graph::SG_PARAMS_PAGE_FLOATS).
-pub const SG_PARAMS_PAGES: usize = SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS;
+pub const SG_PARAMS_PAGES: usize = SG_PARTICLE_PARAM_BASE + crate::snapshot::MAX_PARTICLE_SYSTEMS;
 /// Страница параметров sky-графа: последняя из пост-региона (compute-стек
 /// начинается со следующей — коллизий нет).
 pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES - 1;

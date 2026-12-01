@@ -2441,6 +2441,19 @@ pub(super) fn bgl_particles_entries() -> Vec<BindGroupLayoutEntry> {
         depth_tex_entry(2),
         // Grab-копия fogged для hot-air distortion; основной pass её не читает.
         color_tex_entry(3, true),
+        // Динамические параметры Particle Shader Graph: страница на систему.
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(
+                    crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4,
+                ),
+            },
+            count: None,
+        },
     ]
 }
 
@@ -2585,7 +2598,7 @@ mod tests {
         ("bgl_indirect_apply", 5),
         ("bgl_glass", 8),
         ("bgl_glass_sg", 9),
-        ("bgl_particles", 4),
+        ("bgl_particles", 5),
         ("bgl_fade", 1),
     ];
 
@@ -2613,6 +2626,17 @@ mod tests {
                 has_dynamic_offset: false,
                 min_binding_size,
             } if min_binding_size == BufferSize::new(crate::snapshot::PARTICLE_SYSTEM_PARAMS_BYTES)
+        ));
+        let sg = entries.iter().find(|e| e.binding == 4).unwrap();
+        assert!(matches!(
+            sg.ty,
+            BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size,
+            } if min_binding_size == BufferSize::new(
+                crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4
+            )
         ));
     }
 

@@ -1,0 +1,7 @@
+version: 1
+name: Демо Particle Alpha (textured)
+shader:
+  uid: 11819457833921467429
+  path: shader_graphs/demo_particle_alpha.gsg
+texture:
+  path: textures/particle/smoke1.png

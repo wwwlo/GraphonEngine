@@ -167,6 +167,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::PostOutput
         | SgNodeKind::SkyOutput
         | SgNodeKind::ComputeOutput
+        | SgNodeKind::ParticleOutput
         | SgNodeKind::VertexOutput
         | SgNodeKind::FreeVertexOutput
         | SgNodeKind::FunctionOutput { .. }
@@ -238,6 +239,11 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         SgNodeKind::StickyNote { .. } => C::Note,
         // Входы, освещение, хелперы движка, compute-чтения — бирюза.
         SgNodeKind::Uv
+        | SgNodeKind::ParticleColor
+        | SgNodeKind::ParticleLifetime
+        | SgNodeKind::ParticleUv
+        | SgNodeKind::ParticleFlow
+        | SgNodeKind::ParticleWorldNormal
         | SgNodeKind::WorldPos
         | SgNodeKind::Normal
         | SgNodeKind::LocalPosition

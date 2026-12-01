@@ -508,6 +508,12 @@ impl Renderer {
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
         );
+        self.resources.ensure_particle_variants(
+            device,
+            &graph_variants,
+            &snapshot.fn_graphs,
+            &snapshot.custom_params.layout,
+        );
         // Универсальный пасс (SG21c): свободный граф-замена deferred light.
         // Сначала — заливка пользовательских текстур свободных графов
         // (хвост SG24e): подмена заглушки изображением из библиотек снапшота.
@@ -967,6 +973,20 @@ impl Renderer {
             .iter()
             .map(|draw| draw.count)
             .sum();
+        // Particle host: фиксированная страница на систему; bind group
+        // получает её dynamic offset во время sorted-run dispatch.
+        for d in &snapshot.particles.draws {
+            if d.shader == 0 {
+                continue;
+            }
+            let Some(src) = page_of_entry.get(&(d.shader, d.sg_params_key)).copied() else {
+                continue;
+            };
+            let p = resources::SG_PARTICLE_PARAM_BASE + d.system as usize;
+            if p < resources::SG_PARAMS_PAGES {
+                pages[p * page_floats..(p + 1) * page_floats].copy_from_slice(src);
+            }
+        }
         for (i, g) in snapshot
             .post_graphs
             .iter()
@@ -1030,7 +1050,8 @@ impl Renderer {
         // Слот VP — 256 Б (= 64 f32, шаг биндинга под-диапазонов), матрица
         // в начале слота; весь буфер заливается одной записью.
         let mut face_vps = vec![0.0f32; crate::csm::POINT_FACE_TOTAL * 64];
-        let mut face_ids = vec![0u32; face_count * mesh_count * 64];
+        let sel_slots = mesh_count.max(1);
+        let mut face_ids = vec![0u32; face_count * sel_slots * 64];
         for (k, &li) in shadow_sel.iter().enumerate() {
             let light = &snapshot.lights[li];
             let radius = light.radius.max(0.05);
@@ -1044,8 +1065,8 @@ impl Renderer {
                 let face = k * POINT_FACE_FACES + f;
                 let vp = point_face_vp(light.position, f, radius);
                 face_vps[face * 64..face * 64 + 16].copy_from_slice(&vp.to_cols_array());
-                let slot = face * mesh_count * 64;
-                for cell in face_ids[slot..slot + mesh_count * 64].chunks_exact_mut(64) {
+                let slot = face * sel_slots * 64;
+                for cell in face_ids[slot..slot + sel_slots * 64].chunks_exact_mut(64) {
                     cell[..4].copy_from_slice(&words);
                 }
                 let v = cascade_count + face;

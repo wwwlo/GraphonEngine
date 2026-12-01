@@ -505,6 +505,56 @@ pub(crate) mod tests {
         }
     }
 
+    /// Particle `.gmat → .gsg` и texture override в params доходят до билда.
+    #[test]
+    fn particle_material_closure_includes_graph_and_param_texture() {
+        let t = golden_tree("particle_material");
+        let a = t.assets();
+        std::fs::write(
+            a.join("scenes/main.ges"),
+            "scene:\n  version: 1\n  name: particles\nsettings:\n  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\nnodes:\n  - id: 50\n    name: Smoke\n    kind: particles\n    particles:\n      material: { path: materials/particle.gmat }\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(a.join("shader_graphs")).unwrap();
+        std::fs::write(
+            a.join("shader_graphs/particle.gsg"),
+            "version: 2\nkind: particle\nname: particle\nparams:\n- name: tex\n  default: ''\nnodes:\n- id: 1\n  pos: [0.0, 0.0]\n  kind: particle-output\n- id: 2\n  pos: [0.0, 160.0]\n  kind: param-texture\n  name: tex\nedges: []\n",
+        )
+        .unwrap();
+        write_meta(&a.join("shader_graphs"), "particle.gsg", 80);
+        let mut material = crate::graphon_material::GraphonMaterial::new("particle");
+        material.shader = Some(ges(80, "shader_graphs/particle.gsg"));
+        material.sg_params.insert(
+            "tex".into(),
+            graphon_render::shader_graph::SgParamValue::Texture(
+                graphon_render::shader_graph::SgTexture {
+                    path: "textures/particle_param.png".into(),
+                    ..Default::default()
+                },
+            ),
+        );
+        std::fs::write(
+            a.join("materials/particle.gmat"),
+            material.to_gmat_string().unwrap(),
+        )
+        .unwrap();
+        write_meta(&a.join("materials"), "particle.gmat", 81);
+        std::fs::write(a.join("textures/particle_param.png"), b"png").unwrap();
+        write_meta(&a.join("textures"), "particle_param.png", 82);
+        let gtex = a.join("textures/.runtimes/00/0000000000000052.gtex");
+        std::fs::create_dir_all(gtex.parent().unwrap()).unwrap();
+        std::fs::write(gtex, b"gtex").unwrap();
+
+        let mut project = ProjectSettings::default();
+        project.scenes.push(ges(0, "scenes/main.ges"));
+        let plan = collect(&project, &a).expect("particle collect");
+        assert!(plan.contains_dst("materials/particle.gmat"));
+        assert!(plan.contains_dst("shader_graphs/particle.gsg"));
+        assert!(plan.contains_dst("textures/.runtimes/00/0000000000000052.gtex"));
+        assert!(!plan.contains_dst("textures/particle_param.png"));
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    }
+
     /// Б6: нода «Загрузить сцену» — сцена из параметра .geb попадает в
     /// билд (RefsIndex эвристика строк собирает rel-путь .ges).
     #[test]

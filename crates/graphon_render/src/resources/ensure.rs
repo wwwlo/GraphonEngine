@@ -1239,6 +1239,7 @@ impl FrameResources {
         // SG-кеши: варианты (включая forward-пайплайны) пересобираются лениво
         // с новыми таргет-стейтами (gbuffer_target_states(self.normals_mode)).
         self.surface_variants.clear();
+        self.particle_variants.clear();
         self.variant_hashes.clear();
         // Группы с rt-видами (light/ssr/taa/… биндят gbuffer1).
         self.rebuild_rt_groups(device);
@@ -1257,6 +1258,9 @@ impl FrameResources {
     ) {
         let fn_source = FrameFnSource(fns);
         for fg in frames {
+            if fg.graph.kind == SgKind::Particle {
+                continue;
+            }
             // Ключ варианта — (uid, стат-хэш). Рукописный код (SG16): хэш
             // текста файла — правка .wgsl сама перекомпилирует вариант.
             let (static_key, hash) = match &fg.code {
@@ -1291,6 +1295,43 @@ impl FrameResources {
             {
                 Some(i) => self.surface_variants[i] = variant,
                 None => self.surface_variants.push(variant),
+            }
+            self.variant_hashes.insert(cache_key, hash);
+        }
+    }
+
+    /// Particle host использует тот же identity/static-hash кэш, но отдельный
+    /// список pipelines: mesh Surface-пайплайны здесь не создаются.
+    pub fn ensure_particle_variants(
+        &mut self,
+        device: &Device,
+        frames: &[&SgFrameGraph],
+        fns: &[SgFnGraph],
+        custom: &crate::shader_graph::SgCustomParams,
+    ) {
+        let fn_source = FrameFnSource(fns);
+        for fg in frames.iter().filter(|g| g.graph.kind == SgKind::Particle) {
+            let static_key = crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics);
+            let hash = fg.identity_hash ^ custom.layout_hash();
+            let cache_key = (fg.uid, static_key);
+            if self.variant_hashes.get(&cache_key) == Some(&hash) {
+                continue;
+            }
+            let variant = self.compile_particle_variant(
+                device,
+                fg.uid,
+                &fg.graph,
+                &fg.statics,
+                &fn_source,
+                custom,
+            );
+            match self
+                .particle_variants
+                .iter()
+                .position(|v| v.uid == fg.uid && v.static_key == static_key)
+            {
+                Some(i) => self.particle_variants[i] = variant,
+                None => self.particle_variants.push(variant),
             }
             self.variant_hashes.insert(cache_key, hash);
         }
@@ -2356,6 +2397,199 @@ impl FrameResources {
         bytes
     }
 
+    pub(crate) fn compile_particle_variant(
+        &self,
+        device: &Device,
+        uid: u64,
+        graph: &ShaderGraph,
+        statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        fns: &dyn crate::shader_graph::SgFnSource,
+        custom: &crate::shader_graph::SgCustomParams,
+    ) -> ParticleVariant {
+        use crate::shader_graph::{self, template_for};
+        let static_key = crate::shader_graph::ShaderGraph::static_hash_of(statics);
+        let error = |error: String| {
+            log::warn!("PARTICLE ВАРИАНТ ОШИБКА uid {uid}@{static_key:x}: {error}");
+            ParticleVariant {
+                uid,
+                static_key,
+                pipeline: None,
+                depth_pipeline: None,
+                merged_depth_pipeline: None,
+                motion_pipeline: None,
+                depth_motion_pipeline: None,
+                distortion_pipeline: None,
+                shadow: None,
+                point_shadow: None,
+            }
+        };
+        let (template, _) = match template_for(SgKind::Particle) {
+            Ok(t) => t,
+            Err(e) => return error(e),
+        };
+        let src = match shader_graph::fragment_source_with(template, graph, statics, fns, custom) {
+            Ok(s) => s,
+            Err(e) => return error(e.to_string()),
+        };
+        if let Err(e) = shader_graph::validate_wgsl(&src) {
+            return error(e);
+        }
+        let label = format!("particle sg {uid}@{static_key:x}");
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&label),
+            source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = super::frame_init::create_particle_pipeline(
+            device,
+            &self.bgl_frame,
+            &self.bgl_particles,
+            &module,
+            &label,
+            "vs_particles",
+            "fs_particles",
+            false,
+            false,
+        );
+        let depth_pipeline = super::frame_init::create_particle_pipeline(
+            device,
+            &self.bgl_frame,
+            &self.bgl_particles,
+            &module,
+            &label,
+            "vs_particles",
+            "fs_particles_depth",
+            true,
+            false,
+        );
+        let merged_depth_pipeline = super::frame_init::create_particle_merged_depth_pipeline(
+            device,
+            &self.bgl_frame,
+            &self.bgl_particles,
+            &module,
+            &label,
+        );
+        let motion_pipeline = super::frame_init::create_particle_pipeline(
+            device,
+            &self.bgl_frame,
+            &self.bgl_particles,
+            &module,
+            &label,
+            "vs_particles_motion",
+            "fs_particles_motion",
+            false,
+            true,
+        );
+        let depth_motion_pipeline = super::frame_init::create_particle_pipeline(
+            device,
+            &self.bgl_frame,
+            &self.bgl_particles,
+            &module,
+            &label,
+            "vs_particles_motion",
+            "fs_particles_depth_motion",
+            true,
+            true,
+        );
+        let distortion_pipeline = super::frame_init::create_particle_pipeline(
+            device,
+            &self.bgl_frame,
+            &self.bgl_particles,
+            &module,
+            &label,
+            "vs_particles_distortion",
+            "fs_particles_distortion",
+            false,
+            false,
+        );
+        let mut variant = match captured_validation_error(device, guard) {
+            Some(e) => return error(e),
+            None => ParticleVariant {
+                uid,
+                static_key,
+                pipeline: Some(pipeline),
+                depth_pipeline: Some(depth_pipeline),
+                merged_depth_pipeline: Some(merged_depth_pipeline),
+                motion_pipeline: Some(motion_pipeline),
+                depth_motion_pipeline: Some(depth_motion_pipeline),
+                distortion_pipeline: Some(distortion_pipeline),
+                // Тень собирается отдельной ошибкой ниже: валидные color/
+                // distortion/depth/motion пайплайны при ней не обнуляются.
+                shadow: None,
+                point_shadow: None,
+            },
+        };
+        let (shadow, point_shadow) =
+            self.compile_particle_shadow_pipelines(device, &label, graph, statics, fns, custom);
+        variant.shadow = shadow;
+        variant.point_shadow = point_shadow;
+        variant
+    }
+
+    /// Теневые пайплайны particle-варианта (CSM и грани точечных): шаблон
+    /// particles_shadow.wgsl, блок графа редуцирован до порта «Альфа»
+    /// (sg_particle_alpha). Ошибка кодогена/валидации — (None, None):
+    /// теневые пассы рисуют built-in пайплайном кадра, color-пайплайны
+    /// варианта остаются живыми. DepthFade в поддереве альфы даёт ошибку
+    /// кодогена (глубины камеры в теневом шаблоне нет) — это осознанный
+    /// отказ от «молчаливой» камерной глубины, а не падение варианта.
+    fn compile_particle_shadow_pipelines(
+        &self,
+        device: &Device,
+        label: &str,
+        graph: &ShaderGraph,
+        statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        fns: &dyn crate::shader_graph::SgFnSource,
+        custom: &crate::shader_graph::SgCustomParams,
+    ) -> (Option<RenderPipeline>, Option<RenderPipeline>) {
+        use crate::shader_graph::{self, PARTICLES_SHADOW_WGSL};
+        let src = match shader_graph::shadow_fragment_source(
+            PARTICLES_SHADOW_WGSL,
+            graph,
+            statics,
+            fns,
+            custom,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("PARTICLE ТЕНЬ {label}: {e}");
+                return (None, None);
+            }
+        };
+        if let Err(e) = shader_graph::validate_wgsl(&src) {
+            log::warn!("PARTICLE ТЕНЬ {label}: {e}");
+            return (None, None);
+        }
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&format!("{label} shadow")),
+            source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let csm = super::frame_init::create_particle_shadow_pipeline(
+            device,
+            &self.bgl_shadow_sg_vp,
+            &self.bgl_particles,
+            &module,
+            &format!("{label} shadow"),
+            "vs_particles_shadow",
+        );
+        let point = super::frame_init::create_particle_shadow_pipeline(
+            device,
+            &self.bgl_shadow_sg_vp,
+            &self.bgl_particles,
+            &module,
+            &format!("{label} point shadow"),
+            "vs_particles_point_shadow",
+        );
+        match captured_validation_error(device, guard) {
+            Some(e) => {
+                log::warn!("PARTICLE ТЕНЬ {label}: {e}");
+                (None, None)
+            }
+            None => (Some(csm), Some(point)),
+        }
+    }
+
     pub(crate) fn compile_surface_variant(
         &self,
         device: &Device,
@@ -2639,6 +2873,11 @@ impl FrameResources {
             SgKind::Function => {
                 Self::error_variant(uid, static_key, "граф-функция не рендерится сам".into())
             }
+            SgKind::Particle => Self::error_variant(
+                uid,
+                static_key,
+                "particle-вариант компилируется через ensure_particle_variants".into(),
+            ),
             // Свободные графы (SG20a): конвертер без рантайма до SG21;
             // исполнение из собственной ресурсной таблицы появится с
             // sg_pass (SG21c).
@@ -4397,6 +4636,7 @@ impl FrameResources {
             &self.bgl_particles,
             &self.particle_buffer,
             &self.particle_params_buffer,
+            &self.graph_params_buffer,
             &self.rt,
         );
     }

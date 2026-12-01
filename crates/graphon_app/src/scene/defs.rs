@@ -2332,6 +2332,9 @@ pub struct GesParticles {
     pub flow_texture: Option<GesRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distortion_texture: Option<GesRef>,
+    /// Particle Shader Graph через материал-ассет (.gmat → .gsg).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<GesRef>,
 }
 
 impl Default for GesParticles {
@@ -2342,6 +2345,7 @@ impl Default for GesParticles {
             normal_texture: None,
             flow_texture: None,
             distortion_texture: None,
+            material: None,
         }
     }
 }

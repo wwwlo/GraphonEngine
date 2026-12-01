@@ -191,6 +191,24 @@ pub(crate) struct SurfaceLatePipes {
     pub(crate) pipe_skinned: RenderPipeline,
 }
 
+pub(crate) struct ParticleVariant {
+    pub uid: u64,
+    pub static_key: u64,
+    pub pipeline: Option<RenderPipeline>,
+    pub depth_pipeline: Option<RenderPipeline>,
+    pub merged_depth_pipeline: Option<RenderPipeline>,
+    pub motion_pipeline: Option<RenderPipeline>,
+    pub depth_motion_pipeline: Option<RenderPipeline>,
+    pub distortion_pipeline: Option<RenderPipeline>,
+    /// Теневой depth-only пайплайн particle caster'ов (CSM, шаблон
+    /// particles_shadow.wgsl, группа 0 — bgl_shadow_sg_vp). None — ошибка
+    /// кодогена/валидации тени; пасс рисует built-in пайплайном, color
+    /// pipeline варианта при этом остаётся живым.
+    pub shadow: Option<RenderPipeline>,
+    /// То же для граней точечных источников (линейная дистанция/радиус).
+    pub point_shadow: Option<RenderPipeline>,
+}
+
 pub(crate) struct SurfaceVariant {
     pub uid: u64,
     /// Хэш набора статических значений (SG11b): 0 — дефолты.
@@ -592,9 +610,16 @@ pub struct FrameResources {
     pub scene_color_copy_pipeline: RenderPipeline,
     /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла).
     pub mip_blit_pipeline: RenderPipeline,
-    /// Частицы: общий premultiplied color pass и отдельный hot-air pass.
+    /// Частицы: premultiplied color, opt-in depth/motion и hot-air pass.
     pub particle_pipeline: RenderPipeline,
+    pub particle_depth_pipeline: RenderPipeline,
+    pub particle_merged_depth_pipeline: RenderPipeline,
+    pub particle_motion_pipeline: RenderPipeline,
+    pub particle_depth_motion_pipeline: RenderPipeline,
     pub particle_distortion_pipeline: RenderPipeline,
+    /// Частицы в тенях: built-in alpha-only caster'ы (CSM и грани точечных).
+    pub(crate) particle_shadow_pipeline: RenderPipeline,
+    pub(crate) particle_shadow_point_pipeline: RenderPipeline,
     /// Тесселяция (compute): подразделение + выдавливание по текстуре высот.
     pub tessellate_pipeline: wgpu::ComputePipeline,
 
@@ -691,7 +716,7 @@ pub struct FrameResources {
     pub shadow_sg_default_skinned_pipeline: RenderPipeline,
     pub shadow_sg_default_point_pipeline: RenderPipeline,
     pub shadow_sg_default_point_skinned_pipeline: RenderPipeline,
-    /// Частицы: записи билбордов (64 Б) + storage-параметры систем + квад.
+    /// Частицы: записи билбордов (112 Б) + storage-параметры систем + квад.
     pub particle_buffer: Buffer,
     pub(crate) particle_capacity: u64,
     pub particle_params_buffer: Buffer,
@@ -717,6 +742,8 @@ pub struct FrameResources {
     /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
     /// из которых они собраны (правка графа — перекомпиляция).
     pub(crate) surface_variants: Vec<SurfaceVariant>,
+    /// Particle host вариантов; ошибка/отсутствие pipeline → built-in fallback.
+    pub(crate) particle_variants: Vec<ParticleVariant>,
     pub(crate) variant_hashes: HashMap<(u64, u64), u64>,
     /// Дро-бакеты граф-инстансов текущего кадра (вариант × меш).
     pub(crate) graph_draws: Vec<GraphDraw>,
@@ -1159,6 +1186,9 @@ pub(crate) struct FrameShaders {
     pub(crate) mesh_shader: wgpu::ShaderModule,
     pub(crate) outline_shader: wgpu::ShaderModule,
     pub(crate) particle_shader: wgpu::ShaderModule,
+    /// Шаблон теневого прохода частиц (particles_shadow.wgsl) без кодогена —
+    /// built-in caster'ы CSM/точечных теней.
+    pub(crate) particle_shadow_shader: wgpu::ShaderModule,
     pub(crate) pt_shader: wgpu::ShaderModule,
     pub(crate) shadow_blur_shader: wgpu::ShaderModule,
     pub(crate) shadow_march_shader: wgpu::ShaderModule,
@@ -1263,7 +1293,15 @@ pub(crate) struct FramePipelines {
     pub(crate) glass_pipeline: RenderPipeline,
     pub(crate) glass_depth_pipeline: RenderPipeline,
     pub(crate) particle_pipeline: RenderPipeline,
+    pub(crate) particle_depth_pipeline: RenderPipeline,
+    pub(crate) particle_merged_depth_pipeline: RenderPipeline,
+    pub(crate) particle_motion_pipeline: RenderPipeline,
+    pub(crate) particle_depth_motion_pipeline: RenderPipeline,
     pub(crate) particle_distortion_pipeline: RenderPipeline,
+    /// Built-in частицы в тенях (CSM и грани точечных): depth-only
+    /// alpha-only шаблон particles_shadow.wgsl.
+    pub(crate) particle_shadow_pipeline: RenderPipeline,
+    pub(crate) particle_shadow_point_pipeline: RenderPipeline,
     pub(crate) tessellate_pipeline: ComputePipeline,
     pub(crate) easu_pipeline: RenderPipeline,
     pub(crate) rcas_pipeline: RenderPipeline,

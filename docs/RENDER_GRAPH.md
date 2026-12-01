@@ -52,6 +52,14 @@ feedback-петли предыдущего кадра пунктирными д�
   Hot-air выделен в `particles_distortion`: читает/пишет `fogged` и grab
   `scene_color` после `volumetric_fog`, а `forward_transparent` ниже повторно
   копирует обновлённый `fogged` для стекла — feedback-петли внутри pass нет.
+  Основной `particles` дополнительно объявляет Load/Store `depth`, `depth_fade`,
+  `depth_merged` и `velocity`: сначала всегда выполняется копия
+  `rt.depth → depth_fade` для любой видимой particle-системы (включая
+  distortion-only), затем cutout/motion pipelines пишут свои targets. Обычный
+  pipeline имеет depth write off и velocity mask NONE. Второй depth-only
+  проход дописывает частицы в `depth_merged` с Load после стекла; уже завершённые
+  SSR/GI это не меняет, поздние DOF/debug получают объединённую глубину.
+  Soft/DepthFade читают копию `depth_fade`, а не записываемый `rt.depth`.
 - `render_graph_panel.rs` — раскладка (слои по длиннейшему пути SameFrame,
   порядок — barycenter; кэш в сессии, не пересчитывается покадрово), канвас
   на egui Painter, карточки.

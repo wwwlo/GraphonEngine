@@ -11,9 +11,9 @@ settings:
     - 0.0
   sun:
     dir:
-    - 0.44959557
-    - 0.71935296
-    - 0.5295237
+    - 0.4495955
+    - 0.7193529
+    - 0.5295236
     color:
     - 1.0
     - 0.94
@@ -40,6 +40,8 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  sky_mode: hdri
+  sky_env: textures/HDRI/blau_river_4k.exr
 nodes:
 - id: 1
   name: Пол
@@ -164,10 +166,10 @@ nodes:
     speed:
     - 0.35
     - 0.65
-    spread: 0.25
+    spread: 0.0
     lifetime:
-    - 2.5
-    - 3.5
+    - 2.4
+    - 3.7
     size:
     - 1.0
     - 1.5
@@ -194,12 +196,13 @@ nodes:
         path: curves/Дым_color_over_lifetime.gecv
     gravity:
     - 0.0
-    - 0.25
     - 0.0
-    drag: 0.5
+    - 0.0
+    drag: 0.0
     stretch: 0.0
     blend: alpha
-    flow_strength: 0.81
+    normal_strength: 0.55
+    flow_strength: 0.9
     soft: 0.2
     texture:
       uid: 13941402459909917585
@@ -216,7 +219,7 @@ nodes:
   transform:
     pos:
     - 0.0
-    - 0.65
+    - 0.031782866
     - 0.0
   particles:
     capacity: 32
@@ -237,8 +240,8 @@ nodes:
     - 2.0
     - 3.0
     size:
-    - 2.0
-    - 2.8
+    - 1.05
+    - 1.3
     size_over_lifetime:
       asset:
         uid: 9197984915785851243
@@ -270,8 +273,9 @@ nodes:
     flipbook_tiles:
     - 4
     - 4
-    distortion_strength: 0.035
-    soft: 0.25
+    normal_strength: 0.15
+    distortion_strength: 0.365
+    soft: 0.2
     normal_texture:
       uid: 13973165823667498262
       path: textures/particle/hot_air_seq.png

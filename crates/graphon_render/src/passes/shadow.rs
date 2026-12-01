@@ -25,6 +25,11 @@ pub(crate) fn draw_sg_buckets(
 ) {
     let vp_group = resources.shadow_sg_vp(vp_index);
     let geom_group = resources.shadow_geometry_sg();
+    let sel_offset = if point {
+        resources.point_face_offset(vp_index - SHADOW_CASCADES, 0)
+    } else {
+        0
+    };
     for gd in resources.shadow_graph_draws() {
         let gpu = resources.mesh(MeshId(gd.mesh));
         let v = resources.surface_variant(gd.variant);
@@ -88,10 +93,10 @@ pub(crate) fn draw_sg_buckets(
                 pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             }
         }
-        // Группа 0: динамические offset'ы sel/shadow_list шаблон не читает
-        // (CPU-дро идёт по cull-слоту) — нули; группа 1: регион списка +
-        // страница параметров бакета.
-        pass.set_bind_group(0, vp_group, &[0, 0]);
+        // Группа 0: point VS читает sel своего огня; shadow_list шаблон
+        // не читает (CPU-дро идёт по cull-слоту) — offset 0. Группа 1:
+        // регион списка + страница параметров бакета.
+        pass.set_bind_group(0, vp_group, &[sel_offset, 0]);
         pass.set_bind_group(1, geom_group, &[gd.byte_offset, gd.params_offset]);
         pass.draw_indexed(
             gd.first_index..gd.first_index + gd.index_count,
@@ -237,5 +242,15 @@ pub fn run(ctx: &mut FrameContext) {
 
         // SG-бакеты: per-графный срез альфы теневыми SG-пайплайнами.
         draw_sg_buckets(&ctx.resources, &mut pass, cascade, false);
+        // Particle casters: alpha-only depth, те же runs глобального порядка.
+        if ctx.snapshot.particles_enabled {
+            crate::passes::particles::draw_particle_casters(
+                &ctx.resources,
+                &mut pass,
+                &ctx.snapshot.particles,
+                cascade,
+                false,
+            );
+        }
     }
 }

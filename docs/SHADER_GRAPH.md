@@ -3,15 +3,17 @@
 Версия 0.4.4 · 2026-10-29
 
 Узловые шейдер-графы как ассеты `.gsg`, компилируемые в WGSL на лету.
-Три класса графов: **surface** (поверхность GBuffer), **glass** (forward-пасс
-прозрачных), **post** (fullscreen-эффекты до тонмапа).
+Классы включают **surface** (поверхность GBuffer), **glass** (forward-пасс
+прозрачных), **post** (fullscreen-эффекты до тонмапа) и **particle**
+(цвет/альфа billboard-частиц).
 
 ## 1. Модель
 
 - Граф — чистый dataflow-DAG (пул-модель, без exec-линий); типы портов:
   `f32/vec2/vec3/vec4`. Скаляр на векторном входе сплатится.
 - Узлы и портовые таблицы — `crates/graphon_render/src/shader_graph.rs`;
-  выходных нод ровно одна (`surface_output` / `glass_output` / `post_output`).
+  выходных нод ровно одна (`surface_output` / `glass_output` / `post_output` /
+  `particle-output` и выходы остальных классов).
 - Файл `.gsg` — YAML (`serde_yaml_ng`), канонический писатель (узлы по id,
   рёбра отсортированы, параметры по имени) — byte-stable диффы, как у
   `.ges`. Формат v2 (SG8): секция `params` — именованные параметры графа.
@@ -65,12 +67,33 @@
 - Glass: те же маркеры в `glass.wgsl`, итог `sg_glass_color` (умножается
   на смесь преломления/отражения через tint) и `sg_glass_alpha` (порт
   `alpha` выхода; оживает при «Смешение = Alpha» в настройках графа).
-  Нода `depth-fade` («Затухание по глубине», только glass): мягкий стык
+  Нода `depth-fade` («Затухание по глубине», glass и particle): мягкий стык
   прозрачного с геометрией сцены — `smoothstep(0, distance, scene_z −
-  frag_z)` по копии глубины `g_depth` (g1b3, безусловный textureLoad
-  пикселя) и глубине фрагмента `in.pos.z`; 0 в контакте, 1 на дистанции
-  `distance` (дефолт 0.5) — подавать на `alpha`.
+  frag_z)` по копии глубины `g_depth` (безусловный textureLoad пикселя) и
+  глубине фрагмента `in.pos.z`; 0 в контакте, 1 на дистанции `distance`
+  (дефолт 0.5). У particle копия — opaque `depth_fade`, поэтому depth-write
+  частицы не читают собственный attachment. Подавать на `alpha` либо на
+  particle `coverage`.
 - Post: шаблон `post_graph.wgsl`, итог `sg_color`.
+- Particle: общий блок в `particles.wgsl` обслуживает color и Distortion.
+  Выход `Particle Output`: `color`, `alpha` (прежние порты 0/1), затем
+  tangent-space `normal`, множитель `lighting`, экранный `distortion` и
+  дополнительный `coverage`. Неподключённая normal берёт inline normal-карту;
+  неподключённый lighting следует уже итоговой normal (sun+hemi либо 1 для
+  unlit), а неподключённый distortion сохраняет встроенное смещение. Явно
+  подключённые порты заменяют соответствующий хост-результат; coverage
+  умножается на soft-depth.
+  Входы — `Particle Color`, `Particle Lifetime`, `Particle UV` (atlas-safe
+  flipbook), `Particle Flow` (две управляемые фазы UV + blend), `Particle World
+  Normal`, обычные UV/Time, Screen Position, Sun/Ambient, math и baked/param
+  текстуры. Object/mesh-входы, `Scene Color`, point-light/probe-ноды, vertex
+  stage и рукописный particle WGSL не поддерживаются. Ошибка или чужой класс
+  используют встроенный pipeline. Depth/shadow/motion variants включаются
+  настройками particle system и используют её `alpha_cutoff`; они не
+  активируются неявно самим наличием графа. Shadow codegen редуцирует граф
+  только до `alpha`; DepthFade и Screen Position в этом поддереве запрещены,
+  поскольку камерные глубина/координаты не имеют смысла в атласе теней. Такая ошибка оставляет built-in
+  shadow, но не отменяет валидный color-вариант.
 
 ## 3. Рантайм
 
@@ -89,6 +112,17 @@
   reflection-пробы camera-cull отключён: эти проходы используют те же бакеты
   от других камер. A/B отключения оптимизации: `GRAPHON_SCATTER_CULL=0`.
 - Glass-инстансы — то же для trans-списков (forward-пасс).
+- Particle-варианты собирает `ensure_particle_variants` по тому же
+  identity/static-hash контракту. `.gmat` назначается particle-ноде и даёт
+  shader, overrides и непустые texture/normal overrides; пустые слоты не
+  стирают inline-текстуры системы. Динамические страницы занимают отдельный
+  регион `graph_params_buffer` по слоту на систему (`bgl_particles` b4).
+  Глобальный back-to-front массив не группируется по материалам: color и
+  Distortion идут по последовательным runs и вызывают
+  `draw(0..6, first_instance..end)` со своим SG params offset; без графов и
+  дополнительных variants сохраняется один instanced draw. Отдельно
+  компилируются opt-in cutout depth, velocity и CSM/point-shadow pipelines;
+  ошибка shadow-редукции не отменяет валидный color-вариант.
 - Пост-цепочка — стадия `shader_post` перед `post_composite`: ping-pong
   `post_a/post_b`, последний граф пишет выход TAA (композит не меняется);
   одиночный граф — через post_a + readback-блит.
@@ -135,6 +169,18 @@ Input/Output раскладываются как направленная пар
 (или строка «Граф» в Детали). Класс графа обязан совпадать с веткой рендера:
 surface — непрозрачные, glass — прозрачные (чужой класс рисуется дефолтом).
 Персистентность — `material.shader` в `.ges` (uid-ссылка, как у текстур).
+
+Для частиц материал назначается в «Параметры → Рендер»: переключатель
+«Встроенный / Shader Graph», picker `.gmat` со списком и DnD, кнопка
+«Открыть» ведёт к актуальному `.gsg` по uid. Класс `particle` выбирается в
+«Деталях» шейдер-графа; палитра допускает обычную «Текстуру (путь)» без
+clamp/sampler override. Выбор режима без ассета не пишет пустую ссылку в
+сцену. Неверный класс, неподдерживаемая нода и ошибка codegen/naga
+показываются под picker'ом и логируются с именем системы и путём графа;
+рендер при этом сохраняет встроенный fallback. Демо —
+`assets/materials/demo_particle_alpha.gmat` →
+`assets/shader_graphs/demo_particle_alpha.gsg`: стандартный `Particle Output`
+и `smoke1.png`, эквивалентные встроенному textured alpha-пути.
 
 ## 7. Пост-стек и превью (SG7c/SG7d)
 

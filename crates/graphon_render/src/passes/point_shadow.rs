@@ -140,5 +140,15 @@ pub fn run(ctx: &mut FrameContext) {
             crate::passes::shadow::point_sg_vp_index(face),
             true,
         );
+        // Particle casters: alpha-only depth (линейная дистанция/радиус).
+        if ctx.snapshot.particles_enabled {
+            crate::passes::particles::draw_particle_casters(
+                &ctx.resources,
+                &mut pass,
+                &ctx.snapshot.particles,
+                crate::passes::shadow::point_sg_vp_index(face),
+                true,
+            );
+        }
     }
 }

@@ -995,7 +995,14 @@ fn build_topology() -> Topology {
 
     // --- Прозрачное и атмосфера ------------------------------------------------
     r(&mut topo, "particles", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "particles", "depth_fade", EdgeKind::SameFrame);
+    r(&mut topo, "particles", "depth_merged", EdgeKind::SameFrame);
+    r(&mut topo, "particles", "velocity", EdgeKind::SameFrame);
     r(&mut topo, "particles", "gi_applied", EdgeKind::SameFrame);
+    w(&mut topo, "particles", "depth");
+    w(&mut topo, "particles", "depth_fade");
+    w(&mut topo, "particles", "depth_merged");
+    w(&mut topo, "particles", "velocity");
     w(&mut topo, "particles", "gi_applied");
     // Мировой канвас (Этап 4.10): бейк → текстура → квад (паритет частиц:
     // пишет в gi_applied, читает depth).

@@ -512,6 +512,22 @@ pub struct ParticleParams {
     /// Мягкие частицы: глубина fade у пересечения с геометрией (0 — выкл).
     #[serde(default = "default_soft")]
     pub soft: f32,
+    /// Cutout-запись глубины для Alpha/Additive. Старые сцены остаются
+    /// read-only, поэтому флаг по умолчанию выключен и не сериализуется.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub depth_write: bool,
+    /// Отбрасывать cutout-тени в CSM и point-shadow атласы.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cast_shadows: bool,
+    /// Писать движение билборда в velocity для TAA.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub motion_vectors: bool,
+    /// Порог alpha для depth/shadow variants; цветовой blend его не использует.
+    #[serde(
+        default = "default_alpha_cutoff",
+        skip_serializing_if = "is_default_alpha_cutoff"
+    )]
+    pub alpha_cutoff: f32,
     /// Ключ текстуры в библиотеке (None — белый слой 0). В файл не
     /// сериализуется: .ges хранит uid-ссылку рядом (GesParticles.texture,
     /// flatten не должен видеть это поле дважды).
@@ -526,6 +542,10 @@ pub struct ParticleParams {
     /// Скалярная маска Distortion в линейной data-библиотеке.
     #[serde(skip)]
     pub distortion_texture: Option<String>,
+    /// Particle-материал (.gmat → .gsg kind=particle). None — встроенный путь.
+    /// В .ges хранится uid-ссылка рядом (GesParticles.material).
+    #[serde(skip)]
+    pub material: Option<String>,
 }
 
 fn default_capacity() -> u32 {
@@ -574,6 +594,18 @@ fn default_drag() -> f32 {
 
 fn default_soft() -> f32 {
     0.08
+}
+
+fn default_alpha_cutoff() -> f32 {
+    0.5
+}
+
+fn is_default_alpha_cutoff(v: &f32) -> bool {
+    *v == default_alpha_cutoff()
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn default_flipbook_tiles() -> [u32; 2] {
@@ -641,10 +673,15 @@ impl Default for ParticleParams {
             flow_strength: default_flow_strength(),
             distortion_strength: default_distortion_strength(),
             soft: default_soft(),
+            depth_write: false,
+            cast_shadows: false,
+            motion_vectors: false,
+            alpha_cutoff: default_alpha_cutoff(),
             texture: None,
             normal_texture: None,
             flow_texture: None,
             distortion_texture: None,
+            material: None,
         }
     }
 }
@@ -666,6 +703,7 @@ impl ParticleParams {
         self.flow_strength = self.flow_strength.clamp(0.0, 1.0);
         self.distortion_strength = self.distortion_strength.clamp(0.0, 1.0);
         self.soft = self.soft.max(0.0);
+        self.alpha_cutoff = self.alpha_cutoff.clamp(0.0, 1.0);
     }
 
     /// Есть ли inline-ключи старого формата (требуют миграции в .gecv).
@@ -832,6 +870,14 @@ pub const MAX_PARTICLES_PER_SYSTEM: u32 = 8192;
 struct Particle {
     pos: Vec3,
     vel: Vec3,
+    /// Состояние до последнего шага симуляции для motion vectors.
+    prev_pos: Vec3,
+    prev_vel: Vec3,
+    prev_rot: f32,
+    /// Уже вычисленный size_over_lifetime предыдущего кадра.
+    prev_size: f32,
+    /// false только в шаге спавна; отдельный флаг нужен для dt=0.
+    has_history: bool,
     age: f32,
     lifetime: f32,
     size: f32,
@@ -847,6 +893,11 @@ impl Particle {
     const DEAD: Self = Self {
         pos: Vec3::ZERO,
         vel: Vec3::ZERO,
+        prev_pos: Vec3::ZERO,
+        prev_vel: Vec3::ZERO,
+        prev_rot: 0.0,
+        prev_size: 0.0,
+        has_history: false,
         age: 0.0,
         lifetime: 0.0,
         size: 0.0,
@@ -872,6 +923,10 @@ struct SystemState {
     rng: Rng,
     /// Параметры, с которыми создан пул (смена capacity — пересоздание).
     capacity: u32,
+    /// Камера и матрица эмиттера прошлого шага. Хранятся на систему: новая
+    /// система не должна использовать предыдущий кадр другой камеры/сцены.
+    prev_view: Option<ViewBasis>,
+    prev_matrix: Option<glam::Mat4>,
 }
 
 impl SystemState {
@@ -884,6 +939,8 @@ impl SystemState {
             free: capacity,
             rng: Rng::new(seed),
             capacity,
+            prev_view: None,
+            prev_matrix: None,
         }
     }
 }
@@ -1052,6 +1109,13 @@ impl ParticleSimulator {
                 normal_strength: p.normal_strength,
                 flow_strength: p.flow_strength,
                 distortion_strength: p.distortion_strength,
+                depth_write: p.depth_write,
+                cast_shadows: p.cast_shadows,
+                motion_vectors: p.motion_vectors,
+                alpha_cutoff: p.alpha_cutoff,
+                shader: 0,
+                sg_params_key: 0,
+                sg_statics_key: 0,
                 visible: true,
             });
         }
@@ -1098,6 +1162,8 @@ impl ParticleSimulator {
         system_index: u32,
         out: &mut Vec<f32>,
     ) -> u32 {
+        let prev_view = state.prev_view.unwrap_or(view);
+        let prev_matrix = state.prev_matrix.unwrap_or(matrix);
         // Цикл эмиссии: не-looping играет duration и затихает.
         if p.looping {
             state.time = (state.time + dt) % p.duration.max(0.05);
@@ -1130,6 +1196,16 @@ impl ParticleSimulator {
             if !particle.alive {
                 continue;
             }
+            let spawned_this_step = !particle.has_history;
+            let previous_t = (particle.age / particle.lifetime).clamp(0.0, 1.0);
+            particle.prev_pos = particle.pos;
+            particle.prev_vel = particle.vel;
+            particle.prev_rot = particle.rot;
+            particle.prev_size = particle.size
+                * p.size_over_lifetime
+                    .eval(previous_t, particle.r, curves)
+                    .max(0.0);
+            particle.has_history = true;
             particle.age += dt;
             if particle.age >= particle.lifetime {
                 *particle = Particle::DEAD;
@@ -1166,6 +1242,26 @@ impl ParticleSimulator {
                 }
                 SimSpace::World => (particle.pos, particle.vel),
             };
+            let (previous_matrix, previous_view) = if spawned_this_step {
+                (matrix, view)
+            } else {
+                (prev_matrix, prev_view)
+            };
+            let (prev_pos, prev_vel_world) = match p.space {
+                SimSpace::Local => {
+                    let p4 = previous_matrix * particle.prev_pos.extend(1.0);
+                    let v = (previous_matrix * particle.prev_vel.extend(0.0)).truncate();
+                    (p4.truncate(), v)
+                }
+                SimSpace::World => (particle.prev_pos, particle.prev_vel),
+            };
+            let (prev_axis_x, prev_axis_y) = previous_billboard_axes(
+                prev_vel_world,
+                particle.prev_size,
+                particle.prev_rot,
+                p.stretch,
+                previous_view,
+            );
             let vx = vel_world.dot(view.right);
             let vy = vel_world.dot(view.up);
             let frame_count = p.flipbook_tiles[0].saturating_mul(p.flipbook_tiles[1]);
@@ -1184,10 +1280,15 @@ impl ParticleSimulator {
                 flipbook_frame,
                 lifetime_t: t,
                 system: system_index,
+                prev_pos,
+                prev_axis_x,
+                prev_axis_y,
             }
             .write(out);
             alive += 1;
         }
+        state.prev_view = Some(view);
+        state.prev_matrix = Some(matrix);
         alive
     }
 
@@ -1269,15 +1370,23 @@ impl ParticleSimulator {
             SimSpace::Local => dir * speed,
             SimSpace::World => (matrix * dir.extend(0.0)).truncate().normalize_or_zero() * speed,
         };
+        let size = p.size.eval(0.0, r, curves);
+        let rot = p.rotation.eval(0.0, r, curves);
+        let initial_size = size * p.size_over_lifetime.eval(0.0, r, curves).max(0.0);
         // Свободный слот: линейный скан (пул ≤ 8192, спавнов за кадр мало).
         if let Some(slot) = state.pool.iter_mut().find(|s| !s.alive) {
             *slot = Particle {
                 pos,
                 vel,
+                prev_pos: pos,
+                prev_vel: vel,
+                prev_rot: rot,
+                prev_size: initial_size,
+                has_history: false,
                 age: 0.0,
                 lifetime,
-                size: p.size.eval(0.0, r, curves),
-                rot: p.rotation.eval(0.0, r, curves),
+                size,
+                rot,
                 rot_speed: p.angular_velocity.eval(0.0, r, curves),
                 color: p.start_color.eval(r),
                 r,
@@ -1295,6 +1404,30 @@ pub struct ViewBasis {
     pub forward: Vec3,
     pub right: Vec3,
     pub up: Vec3,
+}
+
+/// Предыдущие мировые оси квада для prev-clip. Печёт в запись тот же поворот
+/// и velocity stretch, что VS применяет к текущему кваду в particles.wgsl.
+fn previous_billboard_axes(
+    vel_world: Vec3,
+    size: f32,
+    rot: f32,
+    stretch: f32,
+    view: ViewBasis,
+) -> (Vec3, Vec3) {
+    let vel_view = [vel_world.dot(view.right), vel_world.dot(view.up)];
+    let speed = (vel_view[0] * vel_view[0] + vel_view[1] * vel_view[1]).sqrt();
+    let vel_planar = view.right * vel_view[0] + view.up * vel_view[1];
+    let mut xdir = view.right;
+    let mut size_x = size;
+    if stretch > 0.0 && speed > 1e-5 && vel_planar.length_squared() > 1e-12 {
+        xdir = vel_planar.normalize();
+        size_x *= 1.0 + stretch * speed;
+    }
+    let (srot, crot) = rot.sin_cos();
+    let x = xdir * size_x;
+    let y = view.up * size;
+    (x * crot + y * srot, -x * srot + y * crot)
 }
 
 #[cfg(test)]
@@ -1470,11 +1603,29 @@ mod tests {
         assert!(p.normal_texture.is_none());
         assert!(p.flow_texture.is_none());
         assert!(p.distortion_texture.is_none());
+        assert!(p.material.is_none());
         assert_eq!(p.distortion_strength, 0.03);
+        assert!(!p.depth_write && !p.cast_shadows && !p.motion_vectors);
+        assert_eq!(p.alpha_cutoff, 0.5);
         // Полный round-trip дефолтов: писатель-читатель одной схемы.
         let text = serde_yaml_ng::to_string(&p).unwrap();
+        assert!(!text.contains("depth_write"));
+        assert!(!text.contains("cast_shadows"));
+        assert!(!text.contains("motion_vectors"));
+        assert!(!text.contains("alpha_cutoff"));
         let back: ParticleParams = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back, p);
+
+        let variants = ParticleParams {
+            depth_write: true,
+            cast_shadows: true,
+            motion_vectors: true,
+            alpha_cutoff: 0.25,
+            ..p
+        };
+        let text = serde_yaml_ng::to_string(&variants).unwrap();
+        let back: ParticleParams = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(back, variants);
     }
 
     /// Формы эмиссии читаются из YAML с тегом kind.
@@ -1502,10 +1653,10 @@ mod tests {
         );
     }
 
-    /// Запись рендера: ровно 16 f32, порядок полей стабильный (зеркало
+    /// Запись рендера: ровно 28 f32, порядок полей стабильный (зеркало
     /// шейдера — контракт с GPU).
     #[test]
-    fn record_layout_is_16_floats() {
+    fn record_layout_is_28_floats() {
         let r = ParticleRecord {
             pos: vec3(1.0, 2.0, 3.0),
             size: 0.5,
@@ -1516,6 +1667,9 @@ mod tests {
             flipbook_frame: 7.0,
             lifetime_t: 0.625,
             system: 3,
+            prev_pos: vec3(0.5, 1.5, 2.5),
+            prev_axis_x: vec3(0.4, 0.1, 0.0),
+            prev_axis_y: vec3(-0.1, 0.4, 0.0),
         };
         let mut out = Vec::new();
         r.write(&mut out);
@@ -1524,6 +1678,9 @@ mod tests {
         assert_eq!(&out[4..8], &[1.0, 0.5, 0.25, 0.75]);
         assert_eq!(&out[8..12], &[0.1, 0.0, 2.0, -1.0]);
         assert_eq!(&out[12..16], &[7.0, 3.0, 0.625, 0.0]);
+        assert_eq!(&out[16..20], &[0.5, 1.5, 2.5, 0.0]);
+        assert_eq!(&out[20..24], &[0.4, 0.1, 0.0, 0.0]);
+        assert_eq!(&out[24..28], &[-0.1, 0.4, 0.0, 0.0]);
     }
 
     /// Детерминизм: одинаковые системы с одинаковым id и параметрами
@@ -1583,6 +1740,89 @@ mod tests {
             dt_total += 1.0 / 60.0;
         }
         assert!(dt_total > 0.4, "симуляция прогнала полсекунды");
+    }
+
+    /// Previous-запись принадлежит частице, а не отсортированному слоту:
+    /// центр приходит из прошлого шага, а оси сохраняют прошлый camera basis.
+    #[test]
+    fn previous_record_keeps_spawn_and_camera_history() {
+        let node = crate::world::ParticlesNode {
+            tags: Vec::new(),
+            id: 43,
+            name: "motion".into(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            transform: Mat4::IDENTITY,
+            params: ParticleParams {
+                capacity: 1,
+                spawn_rate: 0.0,
+                burst: 1,
+                duration: 100.0,
+                lifetime: ScalarParam::constant(10.0),
+                speed: ScalarParam::constant(1.0),
+                spread: 0.0,
+                gravity: [0.0; 3],
+                drag: 0.0,
+                shape: EmitterShape::Point,
+                size: ScalarParam::constant(1.0),
+                rotation: ScalarParam::constant(0.0),
+                ..ParticleParams::default()
+            },
+        };
+        let matrices = [Mat4::IDENTITY];
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let curves = std::collections::HashMap::new();
+        let mut sim = ParticleSimulator::default();
+        let first = sim.update(
+            std::slice::from_ref(&node),
+            &matrices,
+            view,
+            &textures,
+            &textures,
+            &curves,
+            0.0,
+        );
+        assert_eq!(first.records.len(), PARTICLE_RECORD_FLOATS);
+        assert_eq!(&first.records[0..3], &first.records[16..19]);
+
+        let rotated_view = ViewBasis {
+            right: Vec3::NEG_X,
+            ..view
+        };
+        let second = sim.update(
+            std::slice::from_ref(&node),
+            &matrices,
+            rotated_view,
+            &textures,
+            &textures,
+            &curves,
+            0.1,
+        );
+        assert_eq!(&second.records[16..19], &first.records[0..3]);
+        assert!(second.records[1] > first.records[1]);
+        assert_eq!(&second.records[20..24], &[1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(&second.records[24..28], &[0.0, 1.0, 0.0, 0.0]);
+    }
+
+    /// Stretch повторяет VS: направление — проекция скорости на экранную
+    /// плоскость, а не полный 3D-вектор с компонентой вдоль взгляда.
+    #[test]
+    fn previous_axes_use_screen_planar_velocity_for_stretch() {
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        let (x, y) = previous_billboard_axes(Vec3::new(1.0, 0.0, 3.0), 1.0, 0.0, 1.0, view);
+        assert!((x - Vec3::new(2.0, 0.0, 0.0)).length() < TOL, "x={x:?}");
+        assert!((y - Vec3::Y).length() < TOL, "y={y:?}");
     }
 
     /// Жизненный цикл: частицы спавнятся, умирают по lifetime, пул

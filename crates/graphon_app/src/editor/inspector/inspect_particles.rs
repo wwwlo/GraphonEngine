@@ -24,6 +24,7 @@ pub(crate) fn inspect_particles(
     if prefab_badge_ui(ui, world, session, node.id, EntitySlot::Particles(pi)) {
         return;
     }
+    refresh_particle_graph_diagnostic(world, session, pi);
     let before = world.particles[pi].clone();
     let mut name_edit = before.name.clone();
     let mut pos = before.local.w_axis.truncate();
@@ -205,6 +206,81 @@ pub(crate) fn inspect_particles(
     });
 
     section_ui(ui, "particles_render", "Рендер", |ui| {
+        let mut shader_mode = usize::from(params.material.is_some());
+        let mode_before = shader_mode;
+        ui.horizontal(|ui| {
+            ui.label("Шейдер");
+            egui::ComboBox::from_id_salt("particles_shader_mode")
+                .selected_text(if shader_mode == 0 {
+                    "Встроенный"
+                } else {
+                    "Shader Graph"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut shader_mode, 0, "Встроенный");
+                    ui.selectable_value(&mut shader_mode, 1, "Shader Graph");
+                });
+        });
+        if shader_mode != mode_before {
+            params.material = (shader_mode == 1).then(String::new);
+            dirty = true;
+        }
+
+        if let Some(material) = &params.material {
+            let current = (!material.is_empty()).then_some(material.clone());
+            let short_label = current
+                .as_deref()
+                .map(|p| crate::sg_blackboard::clip_middle(p.rsplit('/').next().unwrap_or(p), 26));
+            let diagnostic_error = session
+                .particle_graph_diagnostic
+                .as_ref()
+                .filter(|d| d.key.entity_id == before.id && d.key.material == params.material)
+                .and_then(|d| d.error.clone());
+            let graph_path = current
+                .as_deref()
+                .and_then(|path| world.material_asset_uid_of(path))
+                .and_then(|uid| world.resolve_material_asset(uid))
+                .and_then(|asset| current_particle_shader_path(world, asset.shader));
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Материал");
+                match asset_pick_ui_labeled(
+                    ui,
+                    egui::Id::new("particles_material_pick"),
+                    &[AssetKind::Material],
+                    current.as_deref(),
+                    short_label.as_deref(),
+                ) {
+                    PickChange::Assign(path) => {
+                        if let Err(e) = world.load_material_asset(&path) {
+                            log::warn!("частицы «{}», материал «{path}»: {e}", before.name);
+                        }
+                        params.material = Some(path);
+                        dirty = true;
+                    }
+                    PickChange::Clear => {
+                        params.material = Some(String::new());
+                        dirty = true;
+                    }
+                    PickChange::None => {}
+                }
+                if let Some(path) = graph_path.as_deref() {
+                    open_shader_button_ui(ui, session, path);
+                }
+            });
+            if current.is_none() {
+                ui.weak("Выберите .gmat с графом класса particle");
+            }
+            if let Some(error) = diagnostic_error {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("⚠ {error}"))
+                            .color(ui.visuals().error_fg_color),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+
         let blend_before = params.blend;
         egui::ComboBox::from_id_salt("particles_blend")
             .selected_text(match params.blend {
@@ -340,6 +416,23 @@ pub(crate) fn inspect_particles(
                 params.distortion_texture = distortion;
                 dirty = true;
             }
+        } else {
+            ui.separator();
+            dirty |= ui
+                .checkbox(&mut params.depth_write, "Запись глубины")
+                .on_hover_text("Cutout-глубина для последующих прозрачных проходов и TAA")
+                .changed();
+            dirty |= ui
+                .checkbox(&mut params.cast_shadows, "Отбрасывать тени")
+                .on_hover_text("Cutout CSM и тени точечных источников")
+                .changed();
+            dirty |= ui
+                .checkbox(&mut params.motion_vectors, "Векторы движения")
+                .on_hover_text("Движение частицы и камеры в velocity для TAA")
+                .changed();
+            if params.depth_write || params.cast_shadows {
+                dirty |= drag_f32(ui, "Порог альфа-среза", &mut params.alpha_cutoff, 0.01);
+            }
         }
     });
 
@@ -369,6 +462,159 @@ pub(crate) fn inspect_particles(
     // Свежие выборы/DnD несут uid 0; резолв выполняем после применения правок,
     // чтобы рабочая копия кадра не затёрла только что полученный uid.
     resolve_curve_refs(world, session, pi);
+    refresh_particle_graph_diagnostic(world, session, pi);
+}
+
+/// Проверка выбранного `.gmat → .gsg` тем же particle codegen, что у GPU.
+/// Обычные правки мира не входят в ключ: naga запускается только при смене
+/// графа, функций, static overrides, blend или назначенного материала.
+fn refresh_particle_graph_diagnostic(
+    world: &World,
+    session: &mut EditorSession,
+    pi: usize,
+) -> bool {
+    let Some(node) = world.particles.get(pi) else {
+        session.particle_graph_diagnostic = None;
+        return false;
+    };
+    let mut key = crate::editor::session::ParticleGraphDiagnosticKey {
+        entity_id: node.id,
+        material: node.params.material.clone(),
+        material_uid: 0,
+        shader: 0,
+        graph_revision: world.sg_graph_revision(),
+        statics_key: 0,
+        blend: node.params.blend,
+    };
+    if let Some(path) = node.params.material.as_deref().filter(|p| !p.is_empty()) {
+        if let Some(uid) = world.material_asset_uid_of(path) {
+            key.material_uid = uid;
+            if let Some(asset) = world.resolve_material_asset(uid) {
+                key.shader = asset.shader;
+                if let Some(graph) = world.shader_graphs.get(&asset.shader) {
+                    key.statics_key = graphon_render::ShaderGraph::static_hash_of(
+                        &graph.resolve_statics(&asset.sg_params),
+                    );
+                }
+            }
+        }
+    }
+    if session
+        .particle_graph_diagnostic
+        .as_ref()
+        .is_some_and(|d| d.key == key)
+    {
+        return false;
+    }
+
+    let (graph_path, error) = validate_particle_material(world, pi);
+    if let Some(error) = &error {
+        let graph = graph_path.as_deref().unwrap_or("<граф не назначен>");
+        log::warn!("частицы «{}», граф «{graph}»: {error}", node.name);
+    }
+    session.particle_graph_diagnostic =
+        Some(crate::editor::session::ParticleGraphDiagnostic { key, error });
+    true
+}
+
+/// Свежий реестр uid важнее rel, сохранённого при загрузке: после rename
+/// папки watcher мог обновить только AssetRegistry, а не shader_graph_paths.
+fn current_particle_shader_path(world: &World, uid: u64) -> Option<String> {
+    world
+        .assets
+        .path_of(uid)
+        .map(str::to_string)
+        .or_else(|| world.shader_rel_of(uid))
+}
+
+/// Возвращает актуальный uid→path графа и ошибку совместимости/компиляции.
+/// Пустой material — режим уже выбран, ассет ещё не назначен.
+fn validate_particle_material(world: &World, pi: usize) -> (Option<String>, Option<String>) {
+    use graphon_render::shader_graph::{
+        fragment_source_with, validate_wgsl, SgCustomParams, PARTICLES_WGSL,
+    };
+
+    let Some(node) = world.particles.get(pi) else {
+        return (None, None);
+    };
+    let Some(material_path) = node.params.material.as_deref().filter(|p| !p.is_empty()) else {
+        return (None, None);
+    };
+    let Some(material_uid) = world.material_asset_uid_of(material_path) else {
+        return (
+            None,
+            Some(format!(
+                "материал «{material_path}» не загружен или не найден"
+            )),
+        );
+    };
+    let Some(material) = world.materials.get(&material_uid) else {
+        return (
+            None,
+            Some(format!("материал «{material_path}» не загружен")),
+        );
+    };
+    if material.shader.is_none() {
+        return (
+            None,
+            Some(format!("в материале «{material_path}» не назначен .gsg")),
+        );
+    }
+    let Some(asset) = world.resolve_material_asset(material_uid) else {
+        return (None, Some("материал не удалось разрешить".into()));
+    };
+    let graph_path = current_particle_shader_path(world, asset.shader).or_else(|| {
+        material
+            .shader
+            .as_ref()
+            .map(|g| g.path.clone())
+            .filter(|p| !p.is_empty())
+    });
+    let graph_name = graph_path.clone().unwrap_or_else(|| material_path.into());
+    let Some(kind) = world.shader_kind_of(asset.shader) else {
+        return (graph_path, Some(format!("граф «{graph_name}» не загружен")));
+    };
+    if kind != graphon_render::SgKind::Particle {
+        return (
+            graph_path,
+            Some(format!(
+                "граф «{graph_name}» имеет класс {kind:?}; нужен particle"
+            )),
+        );
+    }
+    let Some(graph) = world.shader_graphs.get(&asset.shader) else {
+        return (
+            graph_path,
+            Some("рукописный .wgsl не поддерживает particle-хост; выберите .gsg".into()),
+        );
+    };
+    debug_assert_eq!(graph.kind, graphon_render::SgKind::Particle);
+
+    let mut errors = Vec::new();
+    let entry = world
+        .sg_frame_entries(std::iter::once((asset.shader, asset.sg_params.clone())))
+        .into_iter()
+        .next();
+    let Some(entry) = entry else {
+        errors.push("граф не попал в кадр".into());
+        return (graph_path, Some(errors.join("\n")));
+    };
+    let fns = world.fn_frame_entries();
+    match fragment_source_with(
+        PARTICLES_WGSL,
+        &entry.graph,
+        &entry.statics,
+        &graphon_render::snapshot::FrameFnSource(&fns),
+        &SgCustomParams::default(),
+    ) {
+        Ok(source) => {
+            if let Err(e) = validate_wgsl(&source) {
+                errors.push(e);
+            }
+        }
+        Err(e) => errors.push(e.to_string()),
+    }
+    (graph_path, (!errors.is_empty()).then(|| errors.join("\n")))
 }
 
 // ─── Поля кривых и градиентов (пикеры .gecv) ─────────────────────────────
@@ -855,6 +1101,8 @@ fn lin(c: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn color_convert_round_trip() {
         for i in 0..=16 {
@@ -870,5 +1118,111 @@ mod tests {
     fn default_gradient_is_white() {
         let g = crate::particles::ColorGradient::default();
         assert_eq!(g.eval(0.5), [1.0; 4]);
+    }
+
+    #[test]
+    fn particle_graph_diagnostic_validates_class_and_codegen() {
+        let mut world = World::from_scene(&crate::scene::SceneData::empty());
+        world.particles.push(crate::world::ParticlesNode {
+            id: 33,
+            name: "Дымовой тест".into(),
+            tags: Vec::new(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            transform: Mat4::IDENTITY,
+            params: crate::particles::ParticleParams {
+                material: Some("materials/particle.gmat".into()),
+                ..Default::default()
+            },
+        });
+        world.shader_graphs.insert(
+            11,
+            graphon_render::ShaderGraph::new_particle("particle-test"),
+        );
+        world
+            .shader_graph_paths
+            .insert(11, "shader_graphs/particle.gsg".into());
+        world.materials.insert(
+            22,
+            crate::graphon_material::GraphonMaterial {
+                shader: Some(GesRef {
+                    uid: 11,
+                    path: "shader_graphs/stale_name.gsg".into(),
+                }),
+                ..Default::default()
+            },
+        );
+        world
+            .material_paths
+            .insert(22, "materials/particle.gmat".into());
+        let mut session = crate::editor::test_session();
+
+        assert!(super::refresh_particle_graph_diagnostic(
+            &world,
+            &mut session,
+            0
+        ));
+        assert_eq!(
+            session
+                .particle_graph_diagnostic
+                .as_ref()
+                .and_then(|d| d.error.as_deref()),
+            None
+        );
+        world.assets = crate::asset_ids::AssetRegistry::from_uids(
+            "entries:\n- rel: shader_graphs/moved/particle.gsg\n  uid: 11\n",
+        )
+        .unwrap();
+        let (current_path, error) = super::validate_particle_material(&world, 0);
+        assert!(error.is_none());
+        assert_eq!(
+            current_path.as_deref(),
+            Some("shader_graphs/moved/particle.gsg"),
+            "UID-реестр после rename важнее протухшего path"
+        );
+        world.touch();
+        assert!(
+            !super::refresh_particle_graph_diagnostic(&world, &mut session, 0),
+            "обычная правка мира не пересобирает WGSL"
+        );
+
+        world.shader_graphs.get_mut(&11).unwrap().kind = graphon_render::SgKind::Surface;
+        world.invalidate_sg_identity_cache();
+        super::refresh_particle_graph_diagnostic(&world, &mut session, 0);
+        let error = session
+            .particle_graph_diagnostic
+            .as_ref()
+            .and_then(|d| d.error.as_deref())
+            .unwrap();
+        assert!(error.contains("нужен particle"), "{error}");
+        assert!(
+            error.contains("shader_graphs/moved/particle.gsg"),
+            "{error}"
+        );
+
+        let graph = world.shader_graphs.get_mut(&11).unwrap();
+        graph.kind = graphon_render::SgKind::Particle;
+        graph.nodes.push(graphon_render::SgNode::new(
+            2,
+            [0.0, 0.0],
+            graphon_render::SgNodeKind::WorldPos,
+        ));
+        graph.edges.push(graphon_render::shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        world.invalidate_sg_identity_cache();
+        super::refresh_particle_graph_diagnostic(&world, &mut session, 0);
+        assert!(
+            session
+                .particle_graph_diagnostic
+                .as_ref()
+                .and_then(|d| d.error.as_deref())
+                .is_some_and(|e| e.contains("узел 2")),
+            "{:?}",
+            session.particle_graph_diagnostic
+        );
     }
 }

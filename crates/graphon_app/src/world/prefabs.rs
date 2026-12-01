@@ -369,6 +369,11 @@ impl World {
         }
         // Частицы (этап 17): та же семантика attach, что у эмиттеров.
         for pn in &content.particles {
+            if let Some(path) = pn.params.material.as_ref().filter(|p| !p.is_empty()) {
+                if let Err(e) = self.load_material_asset(path) {
+                    log::warn!("материал частиц префаба «{}»: {e}", pn.name);
+                }
+            }
             let pos = if pn.parent.is_some() {
                 vec3(pn.pos[0], pn.pos[1], pn.pos[2])
             } else {

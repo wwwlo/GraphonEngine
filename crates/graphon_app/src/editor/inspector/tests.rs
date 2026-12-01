@@ -907,7 +907,7 @@ mod particles_section_guard {
                 // остаётся штатной (280), где раньше обрезались кнопки пикера.
                 session.capture_float_rect(
                     crate::editor::WIN_DETAILS,
-                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(280.0, 1120.0)),
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(280.0, 1180.0)),
                 );
             }
             let _ = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
@@ -933,9 +933,34 @@ mod particles_section_guard {
             // раскладки после смены контента, с прогревом кадра.
             world.particles[0].params.blend = crate::particles::ParticleBlend::Alpha;
             world.particles[0].params.flow_texture = Some("textures/test_flow.png".into());
+            world.particles[0].params.depth_write = true;
+            world.particles[0].params.cast_shadows = true;
+            world.particles[0].params.motion_vectors = true;
             let _ = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
             let texts = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
-            for needle in ["Flow map", "Сила потока"] {
+            for needle in [
+                "Flow map",
+                "Сила потока",
+                "Запись глубины",
+                "Отбрасывать тени",
+                "Векторы движения",
+                "Порог альфа-среза",
+            ] {
+                assert_fully_visible(&texts, needle, docked);
+            }
+
+            // Shader Graph и его диагностика не должны обрезать общий хвост
+            // «Рендера» в узком доке и плавающем окне.
+            world.particles[0].params.material = Some("materials/missing_particle.gmat".into());
+            let _ = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
+            let texts = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
+            for needle in [
+                "Shader Graph",
+                "Материал",
+                "не загружен или не найден",
+                "Flow map",
+                "Сила потока",
+            ] {
                 assert_fully_visible(&texts, needle, docked);
             }
         }

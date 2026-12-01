@@ -40,6 +40,11 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  sao:
+    enabled: true
+    radius: 0.5
+    bias: 0.05
+    intensity: 2.0
 nodes:
 - id: 1
   name: Пол
@@ -64,45 +69,164 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.45
+        - 0.45
+        - 0.47
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 2
   name: Ботинки
   kind: mesh
+  transform:
+    rot_x: 1.5707963
+    scale:
+    - 1.0
+    - 1.0000001
+    - 1.0000001
   mesh:
     source:
-      path: meshes/character/base/base_character_boot.glb#base_character_boot_LOD0
+      uid: 8509557519470730647
+      path: meshes/character/base/base_character_boot.glb#base_character_boot
     transparent: false
     material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
       material:
-        uid: 0
+        uid: 4212357320502421197
         path: materials/character/base/base_character_boot.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 4212357320502421197
+          path: materials/character/base/base_character_boot.gmat
+    lod_override: 0
   animation:
     layers:
     - clip: 3rd_view_stand_on_site_idle_long
 - id: 3
   name: Ноги s1
   kind: mesh
+  transform:
+    rot_x: 1.5707963
+    scale:
+    - 1.0
+    - 1.0000001
+    - 1.0000001
   mesh:
     source:
-      path: meshes/character/base/base_character_legs_s1.glb#base_character_legs_s1_LOD0
+      uid: 11090429718835969227
+      path: meshes/character/base/base_character_legs_s1.glb#base_character_legs_s1
     transparent: false
     material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
       material:
-        uid: 0
+        uid: 142219800608341920
         path: materials/character/base/base_character_legs_s1.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 142219800608341920
+          path: materials/character/base/base_character_legs_s1.gmat
+    lod_override: 0
   animation:
     layers:
     - clip: 3rd_view_stand_on_site_idle_long
 - id: 4
   name: Торс s1
   kind: mesh
+  transform:
+    rot_x: 1.5707963
+    scale:
+    - 1.0
+    - 1.0000001
+    - 1.0000001
   mesh:
     source:
-      path: meshes/character/base/base_character_torso_s1.glb#base_character_torso_s1_LOD0
+      uid: 10867552256097856527
+      path: meshes/character/base/base_character_torso_s1.glb#base_character_torso_s1
     transparent: false
     material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
       material:
-        uid: 0
+        uid: 10995909041507107853
         path: materials/character/base/base_character_torso_s1.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 10995909041507107853
+          path: materials/character/base/base_character_torso_s1.gmat
+    lod_override: 0
   animation:
     layers:
     - clip: 3rd_view_stand_on_site_idle_long

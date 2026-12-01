@@ -242,6 +242,7 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
                 | SgNodeKind::SkyOutput
+                | SgNodeKind::ParticleOutput
                 | SgNodeKind::ComputeOutput
                 | SgNodeKind::VertexOutput
                 | SgNodeKind::FreeOutput { .. }
@@ -343,7 +344,9 @@ pub(crate) fn graph_has_screen_indirect_decls(graph: &ShaderGraph, fns: &dyn SgF
 /// опущен, декларации теневого атласа не инжектятся (атлас — depth-таргет
 /// теневого пасса, сэмплинг дал бы feedback-ошибку валидации; граф с
 /// ShadowAtten в поддереве альфы падает на валидации — вариант получает
-/// дефолтное тело шаблона = семантика fs_shadow). База — sg_shadow.wgsl.
+/// дефолтное тело шаблона = семантика fs_shadow). База — sg_shadow.wgsl;
+/// для `SgKind::Particle` — particles_shadow.wgsl, альфа читается с порта
+/// «Альфа» ParticleOutput (`sg_particle_alpha`).
 pub fn shadow_fragment_source(
     base: &str,
     graph: &ShaderGraph,
@@ -502,8 +505,6 @@ fn visit_graph(
             let snap_args: Vec<&str> = args.iter().map(|p| p.name.as_str()).collect();
             let snap_rets: Vec<&str> = rets.iter().map(|p| p.name.as_str()).collect();
             // Имена выходов значимы только при мульти-выходе (доступ к
-            let rets_ok = body_rets.len() == snap_rets.len()
-                && (body_rets.len() <= 1 || body_rets == snap_rets);
             // граф), сверяем только арность.
             let rets_ok = body_rets.len() == snap_rets.len()
                 && (body_rets.len() <= 1 || body_rets == snap_rets);
@@ -1164,10 +1165,7 @@ pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
     let binding = match kind {
         SgKind::Surface => 3,
         SgKind::Glass => 5,
-        SgKind::Post | SgKind::Sky => 4,
-        SgKind::Surface => 3,
-        SgKind::Glass => 5,
-        SgKind::Post | SgKind::Sky => 4,
+        SgKind::Post | SgKind::Sky | SgKind::Particle => 4,
         SgKind::Compute => 5,
         // Функция своей страницы не имеет (параметры запрещены, SG19).
         SgKind::Function => 3,
@@ -1247,8 +1245,8 @@ fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Resul
 /// Теневой блок: редукция до порта «Альфа» (обратный DFS от одного порта
 /// выхода — теневой вариант не считает всю поверхность), финал — только
 /// sg_alpha + флаг sg_alpha_from_graph (эпилог sg_shadow.wgsl снимает
-/// текстурный гейт среза: граф замещает текстуру слота), TBN-эпилог
-/// поверхности опущен (нормаль тени не нужна).
+/// текстурный гейт среза: граф замещает текстуру слота; у частиц финал —
+/// sg_particle_alpha), TBN-эпилог поверхности опущен (нормаль тени не нужна).
 fn shadow_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
     surface_block_mode(graph, inline_consts, env, true, false)
 }
@@ -1271,12 +1269,18 @@ fn surface_block_mode(
             reason,
         })?
         .1;
-    // Теневая редукция: достижимость только от порта «Альфа» (позиция в
-    // таблице финалов класса); полный вариант траверсит все порты.
+    // Теневая редукция: достижимость только от порта «Альфа». У surface
+    // финал называется sg_alpha (эпилог sg_shadow.wgsl), у частиц —
+    // sg_particle_alpha (particles_shadow.wgsl); старые порты не сдвигаются.
+    let alpha_final: &str = if graph.kind == SgKind::Particle {
+        "sg_particle_alpha"
+    } else {
+        "sg_alpha"
+    };
     let prune_ports: Option<Vec<u32>> = if shadow {
         let alpha = class_finals
             .iter()
-            .position(|f| *f == "sg_alpha")
+            .position(|f| *f == alpha_final)
             .ok_or_else(|| SgError::NoTemplate {
                 kind: graph.kind,
                 reason: "у класса нет порта «Альфа» — теневой вариант недоступен".into(),
@@ -1296,6 +1300,23 @@ fn surface_block_mode(
         graph.kind,
         prune_ports.as_deref(),
     )?;
+    // Тень частиц не читает глубину/координаты камеры (их нет в смысловом
+    // контракте particles_shadow.wgsl): DepthFade и ScreenPosition в поддереве
+    // альфы — честная ошибка варианта, а не вычисление по тайлу атласа.
+    if shadow && graph.kind == SgKind::Particle {
+        if let Some(node) = ctx.reachable.iter().copied().find(|&id| {
+            matches!(
+                ctx.node(id).kind,
+                SgNodeKind::DepthFade | SgNodeKind::ScreenPosition
+            )
+        }) {
+            return Err(SgError::NodeKindForbidden {
+                node,
+                reason: "глубина и экранные координаты камеры недоступны в теневом варианте частиц"
+                    .into(),
+            });
+        }
+    }
     let mut lines = emit_body(
         &ctx,
         graph,
@@ -1312,15 +1333,18 @@ fn surface_block_mode(
         ),
     )?;
     // Финальные переменные (под маркерами их читает выход шаблона).
-    // Теневая редукция: единственный финал — sg_alpha, читается строго с
-    // порта «Альфа» (индекс в таблице финалов класса), не с порта 0.
+    // Теневая редукция: единственный финал — sg_alpha (surface) или
+    // sg_particle_alpha (частицы), читается строго с порта «Альфа» (индекс
+    // в таблице финалов класса), не с порта 0.
     let out_id = ctx.output_id;
     if shadow {
         let alpha_port = &ctx.node(out_id).kind.inputs()
             [prune_ports.as_ref().expect("теневой блок без прунинга")[0] as usize];
         let expr = ctx.input_expr(out_id, alpha_port)?;
-        lines.push(format!("    let sg_alpha = {expr};"));
-        lines.push("    let sg_alpha_from_graph = true;".to_string());
+        lines.push(format!("    let {alpha_final} = {expr};"));
+        if graph.kind != SgKind::Particle {
+            lines.push("    let sg_alpha_from_graph = true;".to_string());
+        }
     } else {
         let final_names = class_finals;
         for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
@@ -2227,6 +2251,7 @@ impl<'g> Codegen<'g> {
                 SgKind::Glass => SgNodeKind::GlassOutput,
                 SgKind::Post => SgNodeKind::PostOutput,
                 SgKind::Sky => SgNodeKind::SkyOutput,
+                SgKind::Particle => SgNodeKind::ParticleOutput,
                 SgKind::Compute => SgNodeKind::ComputeOutput,
                 SgKind::Function => SgNodeKind::FunctionOutput {
                     outputs: Vec::new(),
@@ -2864,6 +2889,13 @@ impl<'g> Codegen<'g> {
                 } else {
                     Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
                 }
+            } else if class == SgKind::Particle && !kind.particle_allowed() {
+                Some(
+                    "нода недоступна в particle-графе: разрешены параметры, math, UV/Time, Particle-входы (UV/flow/нормаль), depth-fade, экранная позиция, sun/ambient и baked/param textures без отдельного сэмплера"
+                        .to_string(),
+                )
+            } else if kind.particle_only() && class != SgKind::Particle {
+                Some("нода доступна только particle-графам".to_string())
             } else if class != SgKind::Surface && matches!(kind, SgNodeKind::SamplerState { .. }) {
                 // Пресеты сэмплеров биндит только geometry-группа surface-
                 // пайплайнов (g1b11..); у post/compute/sky свои линейные
@@ -2939,10 +2971,17 @@ impl<'g> Codegen<'g> {
                 // %SG_VSOUT_*%); glass/post/compute шаблоны не трогаем.
                 Some("кастомные интерполяторы доступны только surface-графам".to_string())
             } else if kind.glass_only() && graph.kind != SgKind::Glass {
-                // SG52 + DepthFade: эмиссия ссылается на скоуп fs_glass
+                // SG52 (screen_probe): эмиссия ссылается на скоуп fs_glass
                 // (screen_probe/scene_color/прелюда/in.pos) — прочим
                 // шаблонам нечего ей дать.
                 Some("нода доступна только glass-графам (скоуп fs_glass)".to_string())
+            } else if matches!(kind, SgNodeKind::DepthFade)
+                && !matches!(graph.kind, SgKind::Glass | SgKind::Particle)
+            {
+                // DepthFade теперь общий для glass- и particle-хостов:
+                // g_depth и in.pos есть в обоих шаблонах, у surface/post/
+                // compute слот глубины иной/отсутствует.
+                Some("затухание по глубине доступно glass- и particle-графам".to_string())
             } else if matches!(kind, SgNodeKind::PlanarReflection)
                 && !matches!(graph.kind, SgKind::Surface | SgKind::Glass)
             {
@@ -3107,7 +3146,13 @@ impl<'g> Codegen<'g> {
                 // аргумент обязан быть подключён или иметь снапшот-дефолт
                 // (идентификатор биндинга) — дефолта-значения у хэндла нет,
                 // пустой argv дал бы невалидный WGSL.
-                SgNodeKind::FunctionCall { .. } => {
+                SgNodeKind::FunctionCall { path, .. } => {
+                    if path.is_empty() {
+                        return Err(SgError::BadFunction {
+                            node: id,
+                            reason: "у вызова функции не указан путь к .gsf".into(),
+                        });
+                    }
                     for (i, p) in kind.inputs().iter().enumerate() {
                         if !matches!(p.ty, SgType::Texture2DArray) {
                             continue;
@@ -3258,6 +3303,17 @@ impl<'g> Codegen<'g> {
                 }
                 SgNodeKind::ParamTexture { name, .. } => {
                     Self::check_param(params, id, name, SgParamType::Texture)?;
+                    if class == SgKind::Particle
+                        && graph
+                            .params
+                            .iter()
+                            .any(|p| p.name == *name && p.sampler.is_some())
+                    {
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: "particle-граф использует только material_sampler; sampler-хинт параметра недоступен".into(),
+                        });
+                    }
                 }
                 SgNodeKind::StaticSwitch { name } => {
                     // Переключатель смотрит на СТАТИЧЕСКИЙ параметр.
@@ -3266,20 +3322,6 @@ impl<'g> Codegen<'g> {
                             node: id,
                             name: name.clone(),
                             reason: "нет статического параметра с таким именем".into(),
-                        });
-                    }
-                }
-                SgNodeKind::FunctionCall { path, .. } => {
-                    // Вызов функции (SG19, кросс-класс): любой шаблонный
-                    // класс (surface/glass/post/compute/sky) и тела других
-                    // функций (.gsf); путь обязателен. Параметры/статика
-                    // самой функции запрещены (страница sg_params —
-                    // принадлежность потребителя); ноды тела валидируются
-                    // по классу потребителя (class, см. верх fn).
-                    if path.is_empty() {
-                        return Err(SgError::BadFunction {
-                            node: id,
-                            reason: "у вызова функции не указан путь к .gsf".into(),
                         });
                     }
                 }
@@ -5231,6 +5273,13 @@ fn sg_inherently_nonuniform(kind: &SgNodeKind) -> bool {
             | LocalPosition
             | TangentWorld
             | VertexColor
+            | ParticleColor
+            | ParticleLifetime
+            // Этап 6: flipbook/flow UV и TBN частицы читают varyings/таблицу
+            // систем — значения по пикселю.
+            | ParticleUv
+            | ParticleFlow
+            | ParticleWorldNormal
             | VertexPosition
             | VertexNormal
             | VertexTangent

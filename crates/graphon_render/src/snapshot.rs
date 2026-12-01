@@ -1395,17 +1395,19 @@ pub struct FogNoiseSnapshot {
 /// Максимум партикл-систем в сцене: слоты read-only storage-таблицы
 /// параметров + пулы CPU-симуляции.
 pub const MAX_PARTICLE_SYSTEMS: usize = 16;
-/// Параметры системы для shaders/particles.wgsl: 3 × vec4f.
-pub const PARTICLE_SYSTEM_FLOATS: usize = 12;
+/// Параметры системы для shaders/particles.wgsl: 4 × vec4f.
+pub const PARTICLE_SYSTEM_FLOATS: usize = 16;
 pub const PARTICLE_SYSTEM_PARAMS_BYTES: u64 = (PARTICLE_SYSTEM_FLOATS * 4) as u64;
 
 // ─── Частицы (этап 17) ───────────────────────────────────────────────────
 
 /// Число f32 на частицу в буфере рендера (зеркало Particle в
-/// shaders/particles.wgsl: 4 × vec4).
-pub const PARTICLE_RECORD_FLOATS: usize = 16;
+/// shaders/particles.wgsl: 7 × vec4).
+pub const PARTICLE_RECORD_FLOATS: usize = 28;
 
-/// Запись частицы для рендера (64 байта): билборд строит VS.
+/// Запись частицы для рендера (112 байтов): текущий и предыдущий билборды.
+/// Предыдущие оси включают размер, поворот, stretch и базис прошлой камеры,
+/// поэтому motion vectors не зависят от стабильного индекса после сортировки.
 #[derive(Clone, Copy, Debug)]
 pub struct ParticleRecord {
     pub pos: Vec3,
@@ -1425,6 +1427,12 @@ pub struct ParticleRecord {
     pub lifetime_t: f32,
     /// Индекс параметров системы в ParticleFrame.draws.
     pub system: u32,
+    /// Мировой центр квада в предыдущем кадре.
+    pub prev_pos: Vec3,
+    /// Мировые смещения единичных corner.x/y предыдущего квада. Уже содержат
+    /// предыдущие размер, поворот, velocity stretch и camera basis.
+    pub prev_axis_x: Vec3,
+    pub prev_axis_y: Vec3,
 }
 
 impl ParticleRecord {
@@ -1437,6 +1445,19 @@ impl ParticleRecord {
             self.flipbook_frame,
             self.system as f32,
             self.lifetime_t,
+            0.0,
+        ]);
+        out.extend_from_slice(&[self.prev_pos.x, self.prev_pos.y, self.prev_pos.z, 0.0]);
+        out.extend_from_slice(&[
+            self.prev_axis_x.x,
+            self.prev_axis_x.y,
+            self.prev_axis_x.z,
+            0.0,
+        ]);
+        out.extend_from_slice(&[
+            self.prev_axis_y.x,
+            self.prev_axis_y.y,
+            self.prev_axis_y.z,
             0.0,
         ]);
     }
@@ -1474,7 +1495,21 @@ pub struct ParticleDraw {
     pub normal_strength: f32,
     /// Сила UV-advection по flow map за нормированное время жизни.
     pub flow_strength: f32,
+    /// Сила экранного смещения Distortion в долях высоты кадра.
     pub distortion_strength: f32,
+    /// Cutout-запись глубины в стадии particles (только Alpha/Additive).
+    pub depth_write: bool,
+    /// Cutout CSM/point-shadow variants.
+    pub cast_shadows: bool,
+    /// Запись движения самой частицы и камеры в velocity target.
+    pub motion_vectors: bool,
+    /// Общий порог alpha для depth/shadow variants.
+    pub alpha_cutoff: f32,
+    /// Particle Shader Graph (.gsg kind=particle); 0 — встроенный pipeline.
+    pub shader: u64,
+    /// Ключи страницы динамических параметров и static-варианта графа.
+    pub sg_params_key: u64,
+    pub sg_statics_key: u64,
     /// Редакторская видимость; симуляция скрытой системы продолжается.
     pub visible: bool,
 }
@@ -1482,7 +1517,7 @@ pub struct ParticleDraw {
 /// Кадр частиц: единственное, что уходит в рендер (как skin_palette).
 #[derive(Clone, Default, Debug)]
 pub struct ParticleFrame {
-    /// Глобально отсортированный back-to-front массив (16 f32 на частицу).
+    /// Глобально отсортированный back-to-front массив (28 f32 на частицу).
     pub records: Vec<f32>,
     /// Параметры систем, адресуемые из каждой записи.
     pub draws: Vec<ParticleDraw>,

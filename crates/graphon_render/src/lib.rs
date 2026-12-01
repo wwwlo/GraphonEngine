@@ -298,6 +298,10 @@ mod tests {
                 "particles.wgsl",
                 include_str!("../../../shaders/particles.wgsl"),
             ),
+            (
+                "particles_shadow.wgsl",
+                include_str!("../../../shaders/particles_shadow.wgsl"),
+            ),
             ("starter_surface.wgsl", crate::shader_code::STARTER_SURFACE),
             ("starter_glass.wgsl", crate::shader_code::STARTER_GLASS),
             ("starter_post.wgsl", crate::shader_code::STARTER_POST),

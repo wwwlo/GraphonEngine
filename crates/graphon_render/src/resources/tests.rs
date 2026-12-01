@@ -162,8 +162,13 @@ fn shadow_graph_region_layout() {
     );
     assert_eq!(
         SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS,
+        SG_PARTICLE_PARAM_BASE,
+        "particle-страницы начинаются сразу после теневых"
+    );
+    assert_eq!(
+        SG_PARTICLE_PARAM_BASE + crate::snapshot::MAX_PARTICLE_SYSTEMS,
         SG_PARAMS_PAGES,
-        "страницы теней должны умещаться в буфере параметров"
+        "particle-страницы должны умещаться в буфере параметров"
     );
 }
 
