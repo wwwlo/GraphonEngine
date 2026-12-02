@@ -684,9 +684,10 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
         // id рисуемого меша (динамический оффсет, слоты по 256 Б):
         // без фильтра в vs_shadow каждый меш рисовался с матрицей
         // КАЖДОГО инстанса — гигантские «линзы»-блокеры в атласе.
+        // Point FS читает позицию огня и 1/радиус для @frag_depth.
         BindGroupLayoutEntry {
             binding: 1,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: true,
@@ -786,9 +787,10 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
         },
         // Слот sel (объём): каскады пишут id меша, грани — позицию огня
         // + 1/радиус; динамический offset, 32-Б окна (как bgl_shadow_vp b1).
+        // Point FS использует те же значения для точного @frag_depth.
         BindGroupLayoutEntry {
             binding: 2,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: true,
@@ -2659,6 +2661,19 @@ mod tests {
                     e.binding
                 );
             }
+        }
+    }
+
+    /// Point fragment-entry читает позицию/радиус огня из sel для frag_depth.
+    #[test]
+    fn point_shadow_sel_is_visible_to_fragment() {
+        for (entries, binding) in [
+            (bgl_shadow_vp_entries(), 1),
+            (bgl_shadow_sg_vp_entries(), 2),
+        ] {
+            let entry = entries.iter().find(|e| e.binding == binding).unwrap();
+            assert!(entry.visibility.contains(ShaderStages::VERTEX));
+            assert!(entry.visibility.contains(ShaderStages::FRAGMENT));
         }
     }
 

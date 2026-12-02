@@ -234,6 +234,8 @@ pub fn sg_params_page_offset(page: usize) -> u32 {
 pub(crate) const SG_PARAMS_PAGE_BYTES: u64 = crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4;
 /// Записей инстансов в одном слоте граф-списка (1 КБ).
 pub const GRAPH_SLOT_ENTRIES: u64 = 256;
+/// Размер окна биндинга одного граф-слота.
+pub(crate) const GRAPH_SLOT_BYTES: u64 = GRAPH_SLOT_ENTRIES * 4;
 /// Смещение в байтах слота k региона граф-списков.
 pub fn cull_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
     ((cull_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
@@ -260,11 +262,10 @@ pub fn cull_header_args_words(mesh_count: u64) -> u64 {
 
 /// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.
 pub const MAX_SHADOW_VOLUMES: u64 = 40;
-/// Слотов (меш×секция) в теневом cull-буфере, суммарно на кадр (зеркалит
-/// shaders/shadow_cull.wgsl). Динамический кап: память буфера не зависит
-/// от числа секций контента — Sponza (103 секции) и листва (2) живут в
-/// одном буфере.
-pub const MAX_SHADOW_SLOTS: u64 = 1024;
+/// Начальная ёмкость теневого cull-буфера в слотах (меш×секция).
+/// При более сложной библиотеке буфер растёт вместе с фактическим числом
+/// слотов: отбрасывание или объединение секций меняет их alpha-материалы.
+pub const INITIAL_SHADOW_SLOT_CAPACITY: u64 = 1024;
 /// Реальных секций меша в теневом пассе; последний слот меша —
 /// whole-диапазон (весь уровень): туда падают whole-mesh кастеры (SG) и
 /// секции сверх капа.
@@ -275,6 +276,23 @@ pub const SHADOW_LIST_CAP: u64 = 128;
 /// Теневые слоты меша: реальные секции (кап 128) + whole-слот.
 pub fn shadow_mesh_slots(surface_count: usize) -> u64 {
     (surface_count.min(MAX_SHADOW_SECTIONS_PER_MESH) as u64) + 1
+}
+/// Префикс теневых слотов по мешам. Все запрошенные секции сохраняются:
+/// ёмкость GPU-буфера отдельно увеличивается до итогового значения.
+pub(crate) fn shadow_section_bases(mesh_slots: impl IntoIterator<Item = u64>) -> (Vec<u32>, u32) {
+    let iter = mesh_slots.into_iter();
+    let mut bases = Vec::with_capacity(iter.size_hint().0 + 1);
+    bases.push(0u32);
+    let mut total = 0u64;
+    for slots in iter {
+        total = total
+            .checked_add(slots)
+            .expect("число теневых слотов переполняет u64");
+        let base = u32::try_from(total).expect("число теневых слотов переполняет u32");
+        bases.push(base);
+    }
+    let total = bases.last().copied().expect("префикс не пуст");
+    (bases, total)
 }
 /// Раскладка shadow_cull-буфера (зеркалит shaders/shadow_cull.wgsl):
 /// заголовок [0]=volume_count, [1]=live, [2]=mesh_count, [3]=total_slots,
@@ -293,8 +311,7 @@ pub fn shadow_args_base(mesh_count: u64) -> u64 {
     (4 + mesh_count + 1).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
 /// Слово-слот indirect-аргумента (объём v, слот s): объём-мажорные блоки
-/// по total_slots — уникальность (v, slot) при любом числе слотов (кап
-/// 1024 больше 40, поэтому шаг = total_slots, не MAX_SHADOW_VOLUMES).
+/// по total_slots — уникальность (v, slot) при любом числе слотов.
 pub fn shadow_args_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
     shadow_args_base(mesh_count) + (v * total_slots + slot) * CULL_ARGS_STRIDE
 }
@@ -316,11 +333,10 @@ pub fn shadow_args_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -
 pub fn shadow_list_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u32 {
     (shadow_list_slot(v, slot, mesh_count, total_slots) * 4) as u32
 }
-/// Аргументы всех объёмов на максимум слотов + списки всех объёмов.
-pub fn shadow_cull_buffer_size(mesh_count: u64) -> u64 {
-    (shadow_list_base(mesh_count, MAX_SHADOW_SLOTS)
-        + MAX_SHADOW_VOLUMES * MAX_SHADOW_SLOTS * SHADOW_LIST_CAP)
-        * 4
+/// Аргументы и списки всех объёмов на выделенные ёмкости мешей и слотов.
+pub fn shadow_cull_buffer_size(mesh_capacity: u64, slot_capacity: u64) -> u64 {
+    let slots = slot_capacity.max(INITIAL_SHADOW_SLOT_CAPACITY);
+    (shadow_list_base(mesh_capacity, slots) + MAX_SHADOW_VOLUMES * slots * SHADOW_LIST_CAP) * 4
 }
 /// Размер буфера списка SSR-промахов (фаза 5c): слово 0 — счётчик, далее
 /// пиксель на слово. Вместимость — ровно пикселей внутреннего кадра:

@@ -25,7 +25,9 @@ fn sg_custom_shadow(world: vec3f) -> f32 {
     let pos = frame.csm[k] * vec4f(world, 1.0);
     let ndc = pos.xyz / pos.w;
     let tile = cascade_tile(k);
-    let tuv = tile + vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.5;
+    let uv = tile + vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.5;
+    let half_tex = 0.5 / (frame.shadow_extra.w * 2.0);
+    let tuv = clamp(uv, tile + vec2f(half_tex), tile + vec2f(0.5 - half_tex));
     return select(0.0, 1.0, textureSampleLevel(sg_shadow_atlas, sg_shadow_sampler, tuv, 0) >= ndc.z - 0.002);
 }
 

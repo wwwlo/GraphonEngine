@@ -8,7 +8,7 @@ use super::*;
 fn shadow_cull_layout_slots_are_unique() {
     let mesh_count = 3u64;
     let total_slots = 104u64; // Sponza: 103 секции + whole
-    let size_words = shadow_cull_buffer_size(mesh_count) / 4;
+    let size_words = shadow_cull_buffer_size(mesh_count, total_slots) / 4;
     let mut seen = std::collections::HashSet::new();
     for v in 0..4u64 {
         for slot in 0..total_slots {
@@ -23,6 +23,42 @@ fn shadow_cull_layout_slots_are_unique() {
             assert!(seen.insert(("args", args)), "дубль args v{v} slot{slot}");
             assert!(seen.insert(("list", list)), "дубль list v{v} slot{slot}");
         }
+    }
+}
+
+/// Все секции сохраняются при превышении начального бюджета: последний
+/// args/list остаётся внутри буфера, выделенного по фактическому итогу.
+#[test]
+fn shadow_section_bases_preserve_slots_above_initial_capacity() {
+    let requests = (0..9).map(|_| shadow_mesh_slots(MAX_SHADOW_SECTIONS_PER_MESH));
+    let (bases, total) = shadow_section_bases(requests);
+    assert_eq!(total, 9 * (MAX_SHADOW_SECTIONS_PER_MESH as u32 + 1));
+    assert!(total as u64 > INITIAL_SHADOW_SLOT_CAPACITY);
+    assert_eq!(bases.len(), 10);
+    assert!(bases.windows(2).all(|w| w[1] > w[0]));
+    assert_eq!(bases[9], total);
+
+    let mesh_count = 9u64;
+    let size = shadow_cull_buffer_size(mesh_count, total as u64);
+    for v in 0..MAX_SHADOW_VOLUMES {
+        let last_args = shadow_args_bytes(v, total as u64 - 1, mesh_count, total as u64);
+        assert!(last_args + CULL_ARGS_STRIDE * 4 <= size);
+        let last_list = shadow_list_bytes(v, total as u64 - 1, mesh_count, total as u64) as u64;
+        assert!(last_list + SHADOW_LIST_CAP * 4 <= size);
+    }
+}
+
+/// Ровно 1024 и 1025 whole-слотов не меняют монотонность и раскладку.
+#[test]
+fn shadow_section_bases_cross_initial_capacity_without_gaps() {
+    for count in [1024u64, 1025] {
+        let (bases, total) = shadow_section_bases(std::iter::repeat_n(1, count as usize));
+        assert_eq!(total as u64, count);
+        assert_eq!(bases.len(), count as usize + 1);
+        assert!(bases.windows(2).all(|w| w[1] == w[0] + 1));
+        let size = shadow_cull_buffer_size(count, total as u64);
+        let list = shadow_list_bytes(0, count - 1, count, count) as u64;
+        assert!(list + SHADOW_LIST_CAP * 4 <= size);
     }
 }
 
@@ -169,6 +205,38 @@ fn shadow_graph_region_layout() {
         SG_PARTICLE_PARAM_BASE + crate::snapshot::MAX_PARTICLE_SYSTEMS,
         SG_PARAMS_PAGES,
         "particle-страницы должны умещаться в буфере параметров"
+    );
+}
+
+/// Динамический binding b1 охватывает один graph-слот и помещается даже в
+/// последнем слоте теневого региона. Прежнее окно 64 КиБ ломалось с слота 65.
+#[test]
+fn shadow_sg_cull_binding_fits_tail_slots() {
+    let mesh_count = 7u64;
+    let size = cull_buffer_size(mesh_count);
+    assert_eq!(GRAPH_SLOT_BYTES, GRAPH_SLOT_ENTRIES * 4);
+    for slot in [0usize, 63, 64, 65, 127] {
+        let offset = cull_shadow_graph_slot_bytes(mesh_count, slot) as u64;
+        assert!(
+            offset + GRAPH_SLOT_BYTES <= size,
+            "слот {slot}: binding за концом буфера"
+        );
+    }
+    let old_window = crate::snapshot::MAX_INSTANCES as u64 * 4;
+    let offset64 = cull_shadow_graph_slot_bytes(mesh_count, 64) as u64;
+    let offset65 = cull_shadow_graph_slot_bytes(mesh_count, 65) as u64;
+    assert_eq!(offset64 + old_window, size);
+    assert!(offset65 + old_window > size);
+
+    let groups = include_str!("groups.rs");
+    let start = groups
+        .find("fn build_shadow_geometry_sg_group")
+        .expect("shadow SG group");
+    let body = &groups[start..];
+    let end = body.find("\n    pub").expect("следующая функция");
+    assert!(
+        body[..end].contains("size: BufferSize::new(GRAPH_SLOT_BYTES)"),
+        "теневой SG b1 обязан биндить ровно один graph-слот"
     );
 }
 

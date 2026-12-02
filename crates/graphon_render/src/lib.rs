@@ -407,6 +407,23 @@ mod tests {
         );
     }
 
+    /// Четвёртая дальняя граница CSM приходит из заполненного Rust слота w,
+    /// а не из far камеры: SG ShadowAtten использует её для max_distance-гейта.
+    #[test]
+    fn cascade_split_far_uses_packed_fourth_split() {
+        let common = include_str!("../../../shaders/common.wgsl");
+        let start = common
+            .find("fn cascade_split_far")
+            .expect("cascade_split_far");
+        let rest = &common[start..];
+        let end = rest
+            .find("fn cascade_split_near")
+            .expect("cascade_split_near");
+        let body = &rest[..end];
+        assert!(body.contains("return frame.csm_splits.w;"));
+        assert!(!body.contains("frame.misc.y"));
+    }
+
     /// Раскладка storage-буферов фазы 5 согласована с шейдерами
     /// (Object в cull/mesh.wgsl = 320 байт; cull-буфер — динамическая
     /// раскладка от числа мешей, базы выровнены; значения при n=8 —

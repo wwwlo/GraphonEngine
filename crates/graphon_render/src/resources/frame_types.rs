@@ -694,6 +694,9 @@ pub struct FrameResources {
     pub shadow_cull_buffer: Buffer,
     /// Вместимость shadow_cull_buffer в мешах; растёт с библиотекой.
     pub(crate) shadow_cull_capacity: u64,
+    /// Вместимость shadow_cull_buffer в слотах меш×секция; растёт без потери
+    /// per-section материалов и alpha-срезов.
+    pub(crate) shadow_cull_slot_capacity: u64,
     /// Уровень дро per (объём, слот) теневых аргументов: каскад CSM — 0..3
     /// (0 = тесселированный слот тесс-меша), грани точечных — 255 =
     /// принудительно базовый LOD0. Пишет encode, читает shadow.rs.

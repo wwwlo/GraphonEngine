@@ -7,8 +7,8 @@
 // тени не применяются: единственный выход — глубина.
 //
 // CSM: pos = cascade_vp × world (ортогональная матрица каскада). Грани
-// точечных: та же матрица грани, но z — линейная дистанция/радиус, как в
-// sg_shadow.wgsl (vs_point_shadow / sg_point_shadow_vertex).
+// точечных: VS сохраняет настоящий clip position, а point FS вычисляет
+// линейную дистанцию/радиус через @frag_depth.
 //
 // Группа 0 — bgl_shadow_sg_vp: b1 cascade_vp, b2 sel (позиция огня + 1/радиус
 // для граней), b4 материальный массив, b6 сэмплер, b9 data-массив карт.
@@ -62,6 +62,7 @@ struct ParticleShadowVsOut {
     @location(5) @interpolate(flat) system: u32,
     @location(6) @interpolate(flat) flipbook_frame: f32,
     @location(7) @interpolate(flat) lifetime_t: f32,
+    @location(8) world: vec3f,
 };
 
 // Дегенеративный квад: все вершины в одной точке вне clip-объёма (z=2) —
@@ -77,6 +78,7 @@ fn particle_shadow_degenerate() -> ParticleShadowVsOut {
     out.system = 0u;
     out.flipbook_frame = 0.0;
     out.lifetime_t = 0.0;
+    out.world = vec3f(0.0);
     return out;
 }
 
@@ -134,23 +136,10 @@ fn particle_shadow_billboard(p: Particle, corner: vec2f) -> ParticleBillboard {
     return out;
 }
 
-// Позиция грани точечного источника: ndc грани + линейная дистанция/радиус
-// (зеркало sg_point_shadow_vertex в sg_shadow.wgsl).
+// Позиция грани точечного источника: настоящий clip position; линейную
+// глубину после интерполяции world запишет fs_particles_point_shadow.
 fn particle_point_shadow_pos(world: vec3f) -> vec4f {
-    let light_pos = vec3f(
-        bitcast<f32>(sel[0].x),
-        bitcast<f32>(sel[0].y),
-        bitcast<f32>(sel[0].z),
-    );
-    let inv_range = bitcast<f32>(sel[0].w);
-    let clip = cascade_vp * vec4f(world, 1.0);
-    // Геометрия за плоскостью грани (w ≤ 0) — вершины за клипом.
-    if (clip.w <= 0.0) {
-        return vec4f(0.0, 0.0, 2.0, 1.0);
-    }
-    let ndc = clip.xy / clip.w;
-    let depth = length(world - light_pos) * inv_range;
-    return vec4f(ndc, depth, 1.0);
+    return cascade_vp * vec4f(world, 1.0);
 }
 
 @vertex
@@ -163,6 +152,7 @@ fn vs_particles_shadow(in: VsIn, @builtin(instance_index) ii: u32) -> ParticleSh
     }
     let billboard = particle_shadow_billboard(p, in.corner);
     out.pos = cascade_vp * vec4f(billboard.world, 1.0);
+    out.world = billboard.world;
     out.uv = vec2f(in.corner.x + 0.5, 0.5 - in.corner.y);
     out.color = p.color;
     out.tangent = billboard.tangent;
@@ -184,6 +174,7 @@ fn vs_particles_point_shadow(in: VsIn, @builtin(instance_index) ii: u32) -> Part
     }
     let billboard = particle_shadow_billboard(p, in.corner);
     out.pos = particle_point_shadow_pos(billboard.world);
+    out.world = billboard.world;
     out.uv = vec2f(in.corner.x + 0.5, 0.5 - in.corner.y);
     out.color = p.color;
     out.tangent = billboard.tangent;
@@ -293,8 +284,7 @@ fn particle_shadow_alpha(in: ParticleShadowVsOut) -> f32 {
     return sg_particle_alpha;
 }
 
-@fragment
-fn fs_particles_shadow(in: ParticleShadowVsOut) {
+fn particle_shadow_cutout(in: ParticleShadowVsOut) {
     let system = systems[in.system];
     // Срез альфы системы (variants.w): порог материала, как у
     // depth-энтри particles.wgsl, но без soft-depth и coverage.
@@ -302,4 +292,21 @@ fn fs_particles_shadow(in: ParticleShadowVsOut) {
     if (alpha < system.variants.w) {
         discard;
     }
+}
+
+@fragment
+fn fs_particles_shadow(in: ParticleShadowVsOut) {
+    particle_shadow_cutout(in);
+}
+
+@fragment
+fn fs_particles_point_shadow(in: ParticleShadowVsOut) -> @builtin(frag_depth) f32 {
+    particle_shadow_cutout(in);
+    let light_pos = vec3f(
+        bitcast<f32>(sel[0].x),
+        bitcast<f32>(sel[0].y),
+        bitcast<f32>(sel[0].z),
+    );
+    let inv_range = bitcast<f32>(sel[0].w);
+    return length(in.world - light_pos) * inv_range;
 }

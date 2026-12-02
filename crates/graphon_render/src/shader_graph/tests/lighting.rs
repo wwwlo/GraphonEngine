@@ -124,6 +124,8 @@ fn shadow_atten_node_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
     assert!(src.contains("if (frame.shadows.x < 0.5)"));
+    assert!(src.contains("if (view_dist > cascade_split_far(k)"));
+    assert!(src.contains("let tuv = clamp(uv, tile + vec2f(half_tex)"));
     assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
 

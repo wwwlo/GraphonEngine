@@ -66,8 +66,7 @@ struct ShadowVsOut {
 // main-view (mesh.wgsl: alpha = tex.a * in.color.a); белый — no-op, как у вида.
 // textureSampleLevel — явный LOD: после discard производные невалидны.
 // Слоя нет (info.w = 0) — фрагмент живёт.
-@fragment
-fn fs_shadow(in: ShadowVsOut) {
+fn shadow_cutout(in: ShadowVsOut) {
     let object = instances[in.obj];
     let cutoff = object.params3.w;
     let layer = i32(object.info.w + 0.5);
@@ -109,6 +108,25 @@ fn fs_shadow(in: ShadowVsOut) {
             }
         }
     }
+}
+
+@fragment
+fn fs_shadow(in: ShadowVsOut) {
+    shadow_cutout(in);
+}
+
+// Точная линейная дистанция считается после перспективной интерполяции world.
+// Отдельный entry не замедляет CSM записью frag_depth.
+@fragment
+fn fs_point_shadow(in: ShadowVsOut) -> @builtin(frag_depth) f32 {
+    shadow_cutout(in);
+    let light_pos = vec3f(
+        bitcast<f32>(sel[0].x),
+        bitcast<f32>(sel[0].y),
+        bitcast<f32>(sel[0].z),
+    );
+    let inv_range = bitcast<f32>(sel[0].w);
+    return length(in.world - light_pos) * inv_range;
 }
 
 @vertex
@@ -169,27 +187,13 @@ fn vs_shadow_skinned(
 
 // === Грани точечных источников (38d) ========================================
 // Тот же пайплайн-лейаут, что у каскадов: cascade_vp — матрица грани
-// (csm.rs point_face_vp, перспектива 90°), но ГЛУБИНА перезаписывается
-// линейной дистанцией до огня: z = |world − light| / радиус ∈ [0,1].
-// Сэмплер (point_shadow_factor в common.wgsl) сравнивает ту же величину —
-// линейная глубина точных куб-теней, без гиперболы перспективы.
+// (csm.rs point_face_vp, перспектива 90°). VS сохраняет настоящий clip position
+// для корректного клиппинга и интерполяции; fs_point_shadow пишет линейную
+// дистанцию |world − light| / радиус через @frag_depth.
 // sel[0].xyz = позиция огня (биты f32), sel[0].w = 1/радиус.
 
 fn point_shadow_vertex(world: vec3f) -> vec4f {
-    let light_pos = vec3f(
-        bitcast<f32>(sel[0].x),
-        bitcast<f32>(sel[0].y),
-        bitcast<f32>(sel[0].z),
-    );
-    let inv_range = bitcast<f32>(sel[0].w);
-    let clip = cascade_vp * vec4f(world, 1.0);
-    // Геометрия за плоскостью грани (df ≤ 0) — вершины за клипом.
-    if (clip.w <= 0.0) {
-        return vec4f(0.0, 0.0, 2.0, (1.0));
-    }
-    let ndc = clip.xy / clip.w;
-    let depth = length(world - light_pos) * inv_range;
-    return vec4f(ndc, depth, 1.0);
+    return cascade_vp * vec4f(world, 1.0);
 }
 
 @vertex

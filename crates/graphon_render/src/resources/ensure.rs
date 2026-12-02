@@ -617,7 +617,7 @@ impl FrameResources {
     }
 
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
-        self.ensure_shadow_cull_capacity(device, mesh_count);
+        self.ensure_shadow_cull_capacity(device, mesh_count, self.shadow_cull_slot_capacity);
         self.ensure_tess_capacity(device, mesh_count);
         if mesh_count <= self.cull_capacity {
             return;
@@ -763,24 +763,41 @@ impl FrameResources {
         self.shadow_sg_vp_groups = groups;
     }
 
-    /// Гарантирует вместимость shadow_cull-буфера (38c): библиотека мешей
-    /// растёт — пересоздаёт буфер вместе с группой compute-куллера и группами
-    /// shadow_vp (они биндят буфер списков). Содержимое перезаписывается кадром.
-    pub fn ensure_shadow_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
-        if mesh_count <= self.shadow_cull_capacity {
+    /// Гарантирует вместимость shadow_cull-буфера (38c): библиотека мешей и
+    /// число секций растут независимо. Пересоздаёт буфер вместе с группой
+    /// compute-куллера и группами shadow_vp. Содержимое перезаписывается кадром.
+    pub fn ensure_shadow_cull_capacity(
+        &mut self,
+        device: &Device,
+        mesh_count: u64,
+        slot_count: u64,
+    ) {
+        if mesh_count <= self.shadow_cull_capacity && slot_count <= self.shadow_cull_slot_capacity {
             return;
         }
-        // Округление до 8 слотов — синхронно с cull_capacity.
-        let capacity = (mesh_count + 7) & !7;
+        // Округления не дают пересоздавать буфер на каждый новый меш/секцию.
+        let mesh_capacity = if mesh_count > self.shadow_cull_capacity {
+            (mesh_count + 7) & !7
+        } else {
+            self.shadow_cull_capacity
+        };
+        let slot_capacity = if slot_count > self.shadow_cull_slot_capacity {
+            (slot_count + 127) & !127
+        } else {
+            self.shadow_cull_slot_capacity
+        };
         log::info!(
-            "shadow_cull-буфер: {} → {} слотов мешей (рост библиотеки)",
+            "shadow_cull-буфер: меши {} → {}, слоты {} → {}",
             self.shadow_cull_capacity,
-            capacity
+            mesh_capacity,
+            self.shadow_cull_slot_capacity,
+            slot_capacity
         );
-        self.shadow_cull_capacity = capacity;
+        self.shadow_cull_capacity = mesh_capacity;
+        self.shadow_cull_slot_capacity = slot_capacity;
         self.shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("shadow cull buffer"),
-            size: shadow_cull_buffer_size(capacity),
+            size: shadow_cull_buffer_size(mesh_capacity, slot_capacity),
             usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -816,7 +833,7 @@ impl FrameResources {
         self.point_face_ids = uniform_buffer(
             device,
             "point face ids",
-            POINT_FACE_TOTAL as u64 * capacity * UNIFORM_SLOT_BYTES,
+            POINT_FACE_TOTAL as u64 * mesh_capacity * UNIFORM_SLOT_BYTES,
         );
         self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
             .map(|i| {
@@ -2572,6 +2589,7 @@ impl FrameResources {
             &module,
             &format!("{label} shadow"),
             "vs_particles_shadow",
+            "fs_particles_shadow",
         );
         let point = super::frame_init::create_particle_shadow_pipeline(
             device,
@@ -2580,6 +2598,7 @@ impl FrameResources {
             &module,
             &format!("{label} point shadow"),
             "vs_particles_point_shadow",
+            "fs_particles_point_shadow",
         );
         match captured_validation_error(device, guard) {
             Some(e) => {
@@ -3565,13 +3584,13 @@ impl FrameResources {
         });
         let static_buffers = [Some(vertex_layout())];
         let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
-        let make = |entry: &str, skinned: bool| {
+        let make = |vertex: &str, fragment: &str, skinned: bool| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(&format!("{label} shadow sg")),
                 layout: Some(&layout),
                 vertex: VertexState {
                     module,
-                    entry_point: Some(entry),
+                    entry_point: Some(vertex),
                     buffers: if skinned {
                         &skinned_buffers[..]
                     } else {
@@ -3583,7 +3602,7 @@ impl FrameResources {
                 // обычного shadow-пайплайна (Less, cull из настроек графа).
                 fragment: Some(FragmentState {
                     module,
-                    entry_point: Some("fs_sg_shadow"),
+                    entry_point: Some(fragment),
                     targets: &[],
                     compilation_options: Default::default(),
                 }),
@@ -3604,10 +3623,14 @@ impl FrameResources {
             })
         };
         (
-            Some(make("vs_sg_shadow", false)),
-            Some(make("vs_sg_shadow_skinned", true)),
-            Some(make("vs_sg_point_shadow", false)),
-            Some(make("vs_sg_point_shadow_skinned", true)),
+            Some(make("vs_sg_shadow", "fs_sg_shadow", false)),
+            Some(make("vs_sg_shadow_skinned", "fs_sg_shadow", true)),
+            Some(make("vs_sg_point_shadow", "fs_sg_point_shadow", false)),
+            Some(make(
+                "vs_sg_point_shadow_skinned",
+                "fs_sg_point_shadow",
+                true,
+            )),
         )
     }
 

@@ -528,8 +528,8 @@ fn particle_rejects_sampler_and_texture_object_inputs() {
 
 /// Дефолтное тело particles_shadow.wgsl (без графа) и граф с альфой из
 /// текстуры: оба варианта — валидный WGSL для CSM и граней точечных (один
-/// модуль, две vs-entry + fs-entry), альфа читается только с порта
-/// ParticleOutput (sg_particle_alpha).
+/// модуль, две vs-entry + отдельные CSM/point fs-entry), альфа читается только
+/// с порта ParticleOutput (sg_particle_alpha).
 #[test]
 fn particle_shadow_default_and_graph_naga() {
     let src = generate_shadow(&ShaderGraph::new_particle("particle-shadow-default")).unwrap();
@@ -540,12 +540,14 @@ fn particle_shadow_default_and_graph_naga() {
         "fn vs_particles_shadow(",
         "fn vs_particles_point_shadow(",
         "fn fs_particles_shadow(",
+        "fn fs_particles_point_shadow(",
     ] {
         assert!(src.contains(entry), "нет entry: {entry}");
     }
-    // CSM — cascade_vp × world; point — линейная дистанция/радиус.
+    // CSM — cascade_vp × world; point — точная дистанция после интерполяции world.
     assert!(src.contains("out.pos = cascade_vp * vec4f(billboard.world, 1.0);"));
-    assert!(src.contains("let depth = length(world - light_pos) * inv_range;"));
+    assert!(src.contains("@builtin(frag_depth) f32"));
+    assert!(src.contains("return length(in.world - light_pos) * inv_range;"));
     // Срез альфы системы.
     assert!(src.contains("if (alpha < system.variants.w)"));
     assert!(src.contains("discard;"));
@@ -704,6 +706,8 @@ fn particle_shadow_template_contract() {
         "vs_particles_shadow",
         "vs_particles_point_shadow",
         "fs_particles_shadow",
+        "fs_particles_point_shadow",
+        "@builtin(frag_depth) f32",
         "system.variants.y < 0.5",
         "system.layers.z > 1.5",
         "@group(0) @binding(1) var<uniform> cascade_vp: mat4x4f;",

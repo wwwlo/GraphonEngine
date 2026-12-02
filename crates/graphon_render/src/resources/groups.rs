@@ -3337,7 +3337,8 @@ impl FrameResources {
 
     /// Группа 1 теневых SG-пайплайнов: geometry_sg БЕЗ теневого атласа
     /// (b6/b7 пропущены — таргет пасса). Остальные биндинги совпадают с
-    /// build_geometry_sg_group (та же нумерация).
+    /// build_geometry_sg_group (та же нумерация). Окно b1 — ровно один
+    /// 256-словный graph-слот, а не полный cull-list.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_shadow_geometry_sg_group(
         device: &Device,
@@ -3361,7 +3362,7 @@ impl FrameResources {
                 resource: BindingResource::Buffer(BufferBinding {
                     buffer: cull,
                     offset: 0,
-                    size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    size: BufferSize::new(GRAPH_SLOT_BYTES),
                 }),
             },
             BindGroupEntry {

@@ -56,6 +56,7 @@ pub(crate) fn create_particle_shadow_pipeline(
     shader: &wgpu::ShaderModule,
     label: &str,
     vertex_entry: &str,
+    fragment_entry: &str,
 ) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(label),
@@ -79,7 +80,7 @@ pub(crate) fn create_particle_shadow_pipeline(
         },
         fragment: Some(FragmentState {
             module: shader,
-            entry_point: Some("fs_particles_shadow"),
+            entry_point: Some(fragment_entry),
             targets: &[],
             compilation_options: Default::default(),
         }),
@@ -1049,6 +1050,7 @@ impl GeometryPipelines {
             &particle_shadow_shader,
             "particles shadow",
             "vs_particles_shadow",
+            "fs_particles_shadow",
         );
         let particle_shadow_point_pipeline = create_particle_shadow_pipeline(
             device,
@@ -1057,6 +1059,7 @@ impl GeometryPipelines {
             &particle_shadow_shader,
             "particles point shadow",
             "vs_particles_point_shadow",
+            "fs_particles_point_shadow",
         );
 
         Self {

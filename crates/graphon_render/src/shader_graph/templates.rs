@@ -88,7 +88,11 @@ pub const SG_SHADOW_DECLS: &str = concat!(
     "    let pos = frame.csm[k] * vec4f(world, 1.0);\n",
     "    let ndc = pos.xyz / pos.w;\n",
     "    let tile = cascade_tile(k);\n",
-    "    let tuv = tile + vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.5;\n",
+    "    let uv = tile + vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.5;\n",
+    // Сэмплер Repeat: кламп именно в тайл, а не во весь атлас. Полутексельный
+    // inset повторяет shadow_march и не смешивает соседние каскады.
+    "    let half_tex = 0.5 / (frame.shadow_extra.w * 2.0);\n",
+    "    let tuv = clamp(uv, tile + vec2f(half_tex), tile + vec2f(0.5 - half_tex));\n",
     "    return select(0.0, 1.0, textureSampleLevel(sg_shadow_atlas, sg_shadow_sampler, tuv, 0) >= ndc.z - 0.002);\n",
     "}\n\n",
 );

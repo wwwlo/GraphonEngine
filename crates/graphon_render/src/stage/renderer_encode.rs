@@ -1032,8 +1032,6 @@ impl Renderer {
         // аргументы shadow_cull-буфера. Списки и instanceCount пишет
         // cs_shadow_cull (обнуление счётчиков — здесь, как у cull-буфера).
         // Объёмы: каскады CSM + грани точечных (38d), слоты подряд 0..N.
-        self.resources
-            .ensure_shadow_cull_capacity(device, mesh_count as u64);
         let cascade_count = csm.len().min(resources::MAX_SHADOW_VOLUMES as usize);
         // Отбор огней тот же, что в упаковке юниформа света (чистая функция).
         let shadow_sel = point_shadow_selection(snapshot);
@@ -1075,6 +1073,18 @@ impl Renderer {
                 }
             }
         }
+        // Теневые слоты: по мешу реальные секции (кап 128) + whole-слот;
+        // префикс section_base идёт в заголовок буфера, тот же маппинг
+        // повторяют cs_shadow_cull и теневые пассы. Буфер растёт по точному
+        // итогу: отбрасывать/объединять секции нельзя из-за разных alpha-материалов.
+        // Ensure обязан предшествовать uploads: рост пересоздаёт буферы и группы.
+        let mesh_slots = (0..mesh_count).map(|m| {
+            let asset = snapshot.meshes.asset(MeshId(m as u32));
+            resources::shadow_mesh_slots(asset.surface_count())
+        });
+        let (section_base, total_slots) = resources::shadow_section_bases(mesh_slots);
+        self.resources
+            .ensure_shadow_cull_capacity(device, mesh_count as u64, total_slots as u64);
         uploads.write_buffer(
             self.resources.point_face_vp_buffer(),
             0,
@@ -1085,20 +1095,6 @@ impl Renderer {
             uploads.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
         }
         uploads.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
-        // Теневые слоты (динамические, 41c без капа 4): по мешу реальные
-        // секции (кап 128) + whole-слот; префикс section_base идёт в
-        // заголовок буфера, тот же маппинг повторяют cs_shadow_cull и
-        // теневые пассы. Кап общего числа слотов: меши сверх него
-        // сжимаются до whole-слота (минимум один слот на меш гарантируем).
-        let mut section_base = Vec::with_capacity(mesh_count as usize + 1);
-        section_base.push(0u32);
-        for m in 0..mesh_count {
-            let asset = snapshot.meshes.asset(MeshId(m as u32));
-            let prev = section_base.last().copied().unwrap_or(0);
-            let next = prev + resources::shadow_mesh_slots(asset.surface_count()) as u32;
-            section_base.push(next.min(resources::MAX_SHADOW_SLOTS as u32).max(prev + 1));
-        }
-        let total_slots = *section_base.last().expect("префикс не пуст");
         let mut shadow_args = vec![
             0u32;
             resources::shadow_args_base(mesh_count as u64) as usize

@@ -399,13 +399,13 @@ fn cascade_tile(k: u32) -> vec2f {
 }
 
 // Дальняя/ближняя граница интервала каскада k в view-дистанции.
-// Крайние берутся из near/far камеры (misc.xy) — они же заполняют
-// csm_splits при отсутствующем солнце.
+// Ближняя граница нулевого каскада — near камеры; все дальние границы,
+// включая четвёртую, уже записаны Rust в csm_splits с учётом max_distance.
 fn cascade_split_far(k: u32) -> f32 {
     if (k == 0u) { return frame.csm_splits.x; }
     if (k == 1u) { return frame.csm_splits.y; }
     if (k == 2u) { return frame.csm_splits.z; }
-    return frame.misc.y;
+    return frame.csm_splits.w;
 }
 fn cascade_split_near(k: u32) -> f32 {
     if (k == 0u) { return frame.misc.x; }

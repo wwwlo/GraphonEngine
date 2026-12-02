@@ -1,18 +1,20 @@
-//! Headless-смоук теней точечного источника (38d): сцена «пол + куб + один
-//! огонь» рендерится дважды — с тенями и с `shadows_enabled = false`.
-//! Зона тени куба на полу обязана потемнеть при включённых тенях; контрольная
-//! зона вне тени — остаться прежней. PNG обоих кадров — в artifacts/
-//! (визуальная проверка формы тени и отсутствия швов между гранями).
+//! Headless-смоук теней точечного источника (38d): сцена «пол + куб + длинный
+//! кастер через плоскость грани + один огонь» рендерится с тенями и без них.
+//! Зоны теней обязаны потемнеть; контрольная зона вне тени — остаться прежней.
+//! PNG обоих кадров — в artifacts/ для проверки формы и швов между гранями.
 //!
 //! Прогон: `cargo run --bin point_shadow_smoke` из корня репо.
 //! Код возврата 0 — тень работает, 1 — тень отсутствует/вырождена.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
 use graphon_app::world::World;
+use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshSurface};
+use graphon_render::shader_graph::{ShaderGraph, SG_PARAMS_PAGE_FLOATS};
+use graphon_render::snapshot::SgFrameGraph;
 use graphon_render::Renderer;
 
 const WIDTH: u32 = 1280; // bytes_per_row = 5120, кратно 256 (требование COPY)
@@ -24,10 +26,15 @@ const EYE: [f32; 3] = [-4.5, 2.6, 4.2];
 const LOOK: [f32; 3] = [0.0, 0.6, -0.3];
 /// Проба тени (доля кадра): квадрат тени куба на полу, огонь смещён в +X.
 const PROBE: (f32, f32, f32, f32) = (0.36, 0.60, 0.16, 0.14);
+/// Две стороны тени длинного кастера, пересекающего плоскости граней.
+const SEAM_A: (f32, f32, f32, f32) = (0.30, 0.68, 0.08, 0.08);
+const SEAM_B: (f32, f32, f32, f32) = (0.52, 0.56, 0.06, 0.06);
 /// Контроль на полу справа — вне геометрической тени.
 const CONTROL: (f32, f32, f32, f32) = (0.72, 0.92, 0.10, 0.12);
 /// Тень обязана дать минимум 25% просадку яркости в пробе.
 const DARKEN_MIN: f64 = 0.75;
+/// Узкая тень балки смешивается с освещёнными пикселями внутри пробы.
+const SEAM_DARKEN_MAX: f64 = 0.98;
 
 const SCENE_YAML: &str = r#"
 scene:
@@ -72,6 +79,19 @@ nodes:
     material:
       albedo: [0.85, 0.4, 0.3]
       roughness: 0.7
+      metalness: 0.0
+- id: 4
+  name: Длинный кастер через плоскость грани
+  kind: mesh
+  transform:
+    pos: [1.8, 1.65, 0.0]
+    scale: [5.0, 0.12, 0.12]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.55, 0.58, 0.62]
+      roughness: 0.85
       metalness: 0.0
 - id: 3
   name: Огонь
@@ -183,6 +203,133 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
+fn repeated_cube(cube: &CpuMesh, sections: usize) -> CpuMesh {
+    let mut out = CpuMesh {
+        vertices: Vec::with_capacity(cube.vertices.len() * sections),
+        indices: Vec::with_capacity(cube.indices.len() * sections),
+    };
+    for section in 0..sections {
+        let base = (section * cube.vertices.len()) as u32;
+        out.vertices.extend_from_slice(&cube.vertices);
+        out.indices
+            .extend(cube.indices.iter().map(|index| base + index));
+    }
+    out
+}
+
+/// Реальный GPU-прогон границ, которые не покрывает сцена «пол + куб»:
+/// 9 мешей × (128 секций + whole) и 66 отдельных SG shadow-бакетов.
+fn run_shadow_capacity_stress(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+) {
+    const SECTIONS: usize = 128;
+    let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+    let cube = snapshot.meshes.asset(MeshId::CUBE).cpu.clone();
+    let base_instance_count = snapshot.instances.len();
+    let base = snapshot
+        .instances
+        .iter()
+        .find(|instance| instance.mesh == MeshId::CUBE)
+        .cloned()
+        .expect("куб в сцене");
+    let mut meshes = (*snapshot.meshes).clone();
+    for mesh_index in 0..9usize {
+        let cpu = repeated_cube(&cube, SECTIONS);
+        let indices_per_section = cube.indices.len() as u32;
+        let surfaces = (0..SECTIONS)
+            .map(|section| MeshSurface {
+                name: format!("section {section}"),
+                first_index: section as u32 * indices_per_section,
+                index_count: indices_per_section,
+            })
+            .collect();
+        let mesh = meshes.push_full(
+            format!("shadow stress {mesh_index}"),
+            LoadedMesh {
+                cpu,
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces,
+                lods: Vec::new(),
+                cols: Vec::new(),
+            },
+        );
+        for section in 0..SECTIONS as u32 {
+            let mut instance = base.clone();
+            instance.mesh = mesh;
+            instance.section = section;
+            instance.sectioned = true;
+            // За камерой, но внутри увеличенного радиуса point light: теневой
+            // объём видит кастеры, основной graph-list камеры — нет.
+            instance.model = Mat4::from_translation(Vec3::new(-13.5, 6.6, 12.9));
+            snapshot.instances.push(instance);
+        }
+    }
+    snapshot.meshes = Arc::new(meshes);
+    assert_eq!(
+        snapshot.meshes.len() % 8,
+        0,
+        "stress capacity == mesh_count"
+    );
+    snapshot.lights[0].radius = 30.0;
+    // Секционированные меши используют graph-списки и в основном проходе;
+    // здесь нужен только теневой cull-буфер.
+    snapshot.camera_visibility = vec![0; snapshot.instances.len()];
+    let commands = renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
+    queue.submit([commands]);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    println!("STRESS OK: 9 × 129 = 1161 теневых слота секций");
+
+    // Сохраняем библиотеку из 16 мешей: capacity == mesh_count, поэтому
+    // старое 64-КиБ окно на SG-слоте 65 гарантированно вышло бы за буфер.
+    snapshot.instances.truncate(base_instance_count);
+    let graph = ShaderGraph::new_surface("shadow stress");
+    for uid in 1..=66u64 {
+        snapshot.surface_graphs.push(SgFrameGraph {
+            uid,
+            graph: graph.clone(),
+            params_key: 0,
+            params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+            statics: Default::default(),
+            identity_hash: uid,
+            code: None,
+        });
+        let mut instance = base.clone();
+        instance.material.shader = uid;
+        snapshot.instances.push(instance);
+    }
+    // Нужен именно теневой SG-путь; основной camera-pass не расходует
+    // свой отдельный бюджет graph-слотов на эту синтетическую нагрузку.
+    snapshot.camera_visibility = vec![0; snapshot.instances.len()];
+    let commands = renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    );
+    queue.submit([commands]);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    println!("STRESS OK: 66 SG shadow-бакетов, включая слот 65");
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -259,10 +406,19 @@ fn main() {
     write_png(&out.join("point_shadow_on.png"), &on);
     write_png(&out.join("point_shadow_off.png"), &off);
 
+    if std::env::var("GRAPHON_SHADOW_STRESS").as_deref() == Ok("1") {
+        run_shadow_capacity_stress(&mut world, &device, &queue, &mut renderer, &target_view);
+    }
+
     let probe_on = mean_luma(&on, PROBE);
     let probe_off = mean_luma(&off, PROBE);
     let ctrl_on = mean_luma(&on, CONTROL);
     let ctrl_off = mean_luma(&off, CONTROL);
+    let seam = [SEAM_A, SEAM_B].map(|probe| {
+        let on = mean_luma(&on, probe);
+        let off = mean_luma(&off, probe);
+        on / off
+    });
     println!(
         "проба (тень): on {probe_on:.1} / off {probe_off:.1}, отношение {:.3}",
         probe_on / probe_off
@@ -271,9 +427,15 @@ fn main() {
         "контроль (свет): on {ctrl_on:.1} / off {ctrl_off:.1}, отношение {:.3}",
         ctrl_on / ctrl_off
     );
+    println!(
+        "края грани (тень): отношения {:.3} / {:.3}",
+        seam[0], seam[1]
+    );
 
-    // Тень: зона при включённых тенях темнее; контроль — почти не меняется.
-    let ok = probe_on / probe_off < DARKEN_MIN && ctrl_on / ctrl_off > 0.9;
+    // Обе стороны длинного кастера затемнены; контроль почти не меняется.
+    let ok = probe_on / probe_off < DARKEN_MIN
+        && ctrl_on / ctrl_off > 0.9
+        && seam.iter().all(|ratio| *ratio < SEAM_DARKEN_MAX);
     println!(
         "{}",
         if ok {

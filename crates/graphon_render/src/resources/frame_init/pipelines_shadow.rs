@@ -112,8 +112,8 @@ impl ShadowPipelines {
             cache: None,
         });
 
-        // Грани точечных (38d): те же BGL, глубина — линейная дистанция
-        // (перезапись z в vs_point_shadow; сэмплер сравнивает ту же величину).
+        // Грани точечных (38d): те же BGL, линейная дистанция пишется
+        // отдельным fs_point_shadow через @builtin(frag_depth).
         let shadow_point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("point shadow depth"),
             layout: Some(&pipeline_layout(
@@ -126,11 +126,10 @@ impl ShadowPipelines {
                 buffers: &[Some(vertex_layout())],
                 compilation_options: Default::default(),
             },
-            // Фрагментная стадия (срез альфы, листва): depth-only запись
-            // остаётся, цветовых целей нет.
+            // Точная линейная дистанция пишется во fragment через frag_depth.
             fragment: Some(FragmentState {
                 module: &shadow_shader,
-                entry_point: Some("fs_shadow"),
+                entry_point: Some("fs_point_shadow"),
                 targets: &[],
                 compilation_options: Default::default(),
             }),
@@ -161,11 +160,10 @@ impl ShadowPipelines {
                     buffers: &[Some(vertex_layout()), Some(skin_layout())],
                     compilation_options: Default::default(),
                 },
-                // Фрагментная стадия (срез альфы, листва): depth-only запись
-                // остаётся, цветовых целей нет.
+                // Точная линейная дистанция пишется во fragment через frag_depth.
                 fragment: Some(FragmentState {
                     module: &shadow_shader,
-                    entry_point: Some("fs_shadow"),
+                    entry_point: Some("fs_point_shadow"),
                     targets: &[],
                     compilation_options: Default::default(),
                 }),
@@ -268,13 +266,13 @@ impl ShadowPipelines {
         );
         let sg_default_static = [Some(vertex_layout())];
         let sg_default_skinned = [Some(vertex_layout()), Some(skin_layout())];
-        let make_sg_default = |label: &str, entry: &str, skinned: bool| {
+        let make_sg_default = |label: &str, vertex: &str, fragment: &str, skinned: bool| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&sg_default_layout),
                 vertex: VertexState {
                     module: &sg_shadow_shader,
-                    entry_point: Some(entry),
+                    entry_point: Some(vertex),
                     buffers: if skinned {
                         &sg_default_skinned[..]
                     } else {
@@ -284,7 +282,7 @@ impl ShadowPipelines {
                 },
                 fragment: Some(FragmentState {
                     module: &sg_shadow_shader,
-                    entry_point: Some("fs_sg_shadow"),
+                    entry_point: Some(fragment),
                     targets: &[],
                     compilation_options: Default::default(),
                 }),
@@ -302,14 +300,23 @@ impl ShadowPipelines {
             })
         };
         let shadow_sg_default_pipeline =
-            make_sg_default("shadow sg default", "vs_sg_shadow", false);
-        let shadow_sg_default_skinned_pipeline =
-            make_sg_default("shadow sg default skinned", "vs_sg_shadow_skinned", true);
-        let shadow_sg_default_point_pipeline =
-            make_sg_default("shadow sg default point", "vs_sg_point_shadow", false);
+            make_sg_default("shadow sg default", "vs_sg_shadow", "fs_sg_shadow", false);
+        let shadow_sg_default_skinned_pipeline = make_sg_default(
+            "shadow sg default skinned",
+            "vs_sg_shadow_skinned",
+            "fs_sg_shadow",
+            true,
+        );
+        let shadow_sg_default_point_pipeline = make_sg_default(
+            "shadow sg default point",
+            "vs_sg_point_shadow",
+            "fs_sg_point_shadow",
+            false,
+        );
         let shadow_sg_default_point_skinned_pipeline = make_sg_default(
             "shadow sg default point skinned",
             "vs_sg_point_shadow_skinned",
+            "fs_sg_point_shadow",
             true,
         );
 

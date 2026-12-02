@@ -96,8 +96,7 @@ fn sg_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
          + skin_mats[base + joints.w] * weights.w;
 }
 
-@fragment
-fn fs_sg_shadow(in: VsOutSgShadow, @builtin(front_facing) ff: bool) {
+fn sg_shadow_cutout(in: VsOutSgShadow, ff: bool) {
     let object = instances[in.obj];
     // Двусторонняя геометрия (ткань/листва): бэкфейс разворачивает нормаль
     // к источнику — как geom_n в mesh.wgsl (ноды Normal/нормали графа).
@@ -164,6 +163,28 @@ fn fs_sg_shadow(in: VsOutSgShadow, @builtin(front_facing) ff: bool) {
     }
 }
 
+@fragment
+fn fs_sg_shadow(in: VsOutSgShadow, @builtin(front_facing) ff: bool) {
+    sg_shadow_cutout(in, ff);
+}
+
+// Линейная point-depth вычисляется из перспективно интерполированного world.
+// Общий helper сохраняет единственный SG-блок для кодогена.
+@fragment
+fn fs_sg_point_shadow(
+    in: VsOutSgShadow,
+    @builtin(front_facing) ff: bool,
+) -> @builtin(frag_depth) f32 {
+    sg_shadow_cutout(in, ff);
+    let light_pos = vec3f(
+        bitcast<f32>(sel[0].x),
+        bitcast<f32>(sel[0].y),
+        bitcast<f32>(sel[0].z),
+    );
+    let inv_range = bitcast<f32>(sel[0].w);
+    return length(in.world - light_pos) * inv_range;
+}
+
 @vertex
 fn vs_sg_shadow(
     in: VsInSgShadow,
@@ -228,24 +249,11 @@ fn vs_sg_shadow_skinned(
 }
 
 // === Грани точечных источников (38d) ========================================
-// Тот же FS (срез альфы), но глубина — линейная дистанция/радиус: сэмплер
-// point_shadow_factor сравнивает ту же величину (как vs_point_shadow в
-// shadow.wgsl). sel[0].xyz = позиция огня (биты f32), sel[0].w = 1/радиус.
+// VS сохраняет настоящий clip position для клиппинга и интерполяции world;
+// fs_sg_point_shadow пишет линейную дистанцию/радиус через @frag_depth.
+// sel[0].xyz = позиция огня (биты f32), sel[0].w = 1/радиус.
 fn sg_point_shadow_vertex(world: vec3f) -> vec4f {
-    let light_pos = vec3f(
-        bitcast<f32>(sel[0].x),
-        bitcast<f32>(sel[0].y),
-        bitcast<f32>(sel[0].z),
-    );
-    let inv_range = bitcast<f32>(sel[0].w);
-    let clip = cascade_vp * vec4f(world, 1.0);
-    // Геометрия за плоскостью грани (df ≤ 0) — вершины за клипом.
-    if (clip.w <= 0.0) {
-        return vec4f(0.0, 0.0, 2.0, 1.0);
-    }
-    let ndc = clip.xy / clip.w;
-    let depth = length(world - light_pos) * inv_range;
-    return vec4f(ndc, depth, 1.0);
+    return cascade_vp * vec4f(world, 1.0);
 }
 
 // Группа 0 граней биндит sel из слота огня (позиция + 1/радиус) — декларация

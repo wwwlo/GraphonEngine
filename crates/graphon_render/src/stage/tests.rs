@@ -934,6 +934,59 @@ mod pt_scene_tests {
         }
     }
 
+    /// При max_distance < camera.far последний split остаётся 40 м для любого
+    /// числа каскадов; хвостовые компоненты повторяют его для безопасного клампа.
+    #[test]
+    fn frame_uniform_csm_splits_respect_shadow_max_distance() {
+        for count in 1..=4u32 {
+            let mut snap = snap_with_cube(Mat4::IDENTITY);
+            snap.shadows.cascades = count;
+            snap.shadows.max_distance = 40.0;
+            snap.shadows.splits = [4.0, 8.6, 18.4];
+            snap.shadows = snap.shadows.validated();
+            let splits = snap.shadows.split_distances_for(40.0);
+            let csm = crate::csm::fit_cascades(
+                snap.camera.inv_view_proj,
+                Vec3::Y,
+                snap.camera.near,
+                40.0,
+                &splits,
+                snap.shadows.near_pad,
+                snap.shadows.tile_size(),
+            );
+            let u = super::super::build_frame_uniform(
+                &snap,
+                &csm,
+                0,
+                1.0,
+                &snap.camera.view_proj,
+                &snap.camera.inv_view_proj,
+                &snap.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                None,
+            );
+            assert_eq!(u[73], 100.0, "far камеры не должен подменять split");
+            for k in 0..count as usize {
+                assert_eq!(u[92 + k], splits[k], "count={count}, split {k}");
+            }
+            for k in count as usize..4 {
+                assert_eq!(u[92 + k], 40.0, "count={count}, хвост {k}");
+            }
+        }
+    }
+
     /// AABB куба в BVH обязан содержать реальный куб в мире: центр (0,0.8,0),
 
     /// полуразмер 0.8. Луч сверху вниз в куб не должен промахиваться по узлу.

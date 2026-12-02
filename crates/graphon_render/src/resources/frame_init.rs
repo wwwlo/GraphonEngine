@@ -1339,6 +1339,7 @@ impl FrameResources {
             shadow_cull_buffer,
             cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_capacity: INITIAL_MESH_CAPACITY,
+            shadow_cull_slot_capacity: INITIAL_SHADOW_SLOT_CAPACITY,
             shadow_slot_lod: Vec::new(),
             shadow_volume_vps,
             point_face_vp_buffer,
@@ -2890,7 +2891,7 @@ impl FrameResources {
         // 38d добавит грани точечных без переезда региона.
         let shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("shadow cull buffer"),
-            size: shadow_cull_buffer_size(INITIAL_MESH_CAPACITY),
+            size: shadow_cull_buffer_size(INITIAL_MESH_CAPACITY, INITIAL_SHADOW_SLOT_CAPACITY),
             usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
