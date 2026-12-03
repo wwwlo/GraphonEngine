@@ -5,9 +5,11 @@
 //! низкий потолок, эрозия радиусом агента) → поле дистанций →
 //! watershed-регионы (со слиянием мелких) → контуры с RDP-упрощением →
 //! полимеш (ear clipping + жадное выпуклое слияние, ≤6 вершин) →
-//! A* по полигонам + funnel/string-pulling. Формат ассета — `.genav`
-//! (`asset.rs`), версия 2; файлы версии 1 грузятся старой
-//! триангуляцией ячеек (ветка в `NavMeshData::from_asset`).
+//! A* по полигонам + funnel/string-pulling. Спаны на XZ-ячейку
+//! разбиваются на слои по высоте (пол под мостом + настил), каждый слой
+//! полимешится отдельно; запросы учитывают Y. Формат ассета — `.genav`
+//! (`asset.rs`), версия 4; файлы версии 1 грузятся старой триангуляцией
+//! ячеек, версии 2–3 — одно-/многослойной сеткой без обязательных off-mesh links.
 
 pub mod asset;
 pub mod bake;
@@ -16,6 +18,10 @@ pub mod path;
 pub mod polymesh;
 pub mod regions;
 
-pub use asset::{NavBakeConfig, NavMeshAsset, GENAV_VERSION};
+pub use asset::{NavBakeConfig, NavMeshAsset, NavOffMeshLink, GENAV_VERSION};
 pub use bake::{bake, NavMeshData, NavTopo};
-pub use path::find_path;
+pub use path::{
+    find_path, find_path_detailed, find_path_partial, find_path_partial_detailed,
+    find_path_partial_with_scratch, find_path_with_scratch, NavDetailedPath, NavOffMeshTraversal,
+    NavPathScratch,
+};

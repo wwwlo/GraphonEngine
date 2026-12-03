@@ -40,6 +40,12 @@ impl World {
         crate::nav::find_path(self.navmesh.as_ref()?, from, to)
     }
 
+    /// Частичный путь: `(точки, complete)`; недостижимая цель — ломаная до
+    /// ближайшей достижимой точки острова старта (`nav/path.rs`).
+    pub fn nav_find_path_partial(&self, from: Vec3, to: Vec3) -> Option<(Vec<Vec3>, bool)> {
+        crate::nav::find_path_partial(self.navmesh.as_ref()?, from, to)
+    }
+
     /// Треугольники статической геометрии для запекания: мировой
     /// треугольный суп (grubейший LOD каждого статического объекта).
     /// Пустой — статики нет (окно покажет ошибку запекания).

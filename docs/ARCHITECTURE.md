@@ -365,6 +365,7 @@ egui-оверлея редактора; фотокадр остаётся без
 | `sg_smoke` | шейдер-графы: кадр и превью шара |
 | `curve_smoke`, `nla_smoke` | кривые `.gecv` и NLA `.genla` |
 | `navmesh_smoke` | запекание навмеша и агент в Play |
+| `ai_demo_smoke` | готовая AI-арена: патруль, восприятие, chase и слоты отряда |
 | `scatter_camera_smoke`, `terrain_grass_smoke` | расселение/трава при движении камеры |
 | `terrain_smoke`, `terrain_bake` | тайловый терраин: смоук и нарезчик |
 | `speedtree_smoke` | импортёр SpeedTree raw XML |

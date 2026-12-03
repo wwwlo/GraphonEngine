@@ -543,6 +543,7 @@ pub fn tick(
         let frame = &BgFrame {
             dt: frame.dt,
             play_time: frame.play_time,
+            root_plan_uid: frame.root_plan_uid,
             input: frame.input,
             events: frame.events,
             trace: frame.trace,

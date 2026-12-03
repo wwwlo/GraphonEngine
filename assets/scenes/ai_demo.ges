@@ -1,0 +1,587 @@
+scene:
+  version: 1
+  name: ai_demo
+settings:
+  camera:
+    orbit_radius: 30.0
+    height: 24.0
+    target:
+    - 0.0
+    - 0.0
+    - 0.0
+  sun:
+    dir:
+    - 0.5
+    - 0.487
+    - 0.716
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 6.0
+  ambient:
+    sky:
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.18
+    ground:
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.12
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+  navmesh: nav/ai_demo.genav
+nodes:
+- id: 1
+  name: Пол — статическая навигационная поверхность
+  kind: mesh
+  transform:
+    scale:
+    - 32.0
+    - 1.0
+    - 32.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.24
+      - 0.27
+      - 0.3
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 2
+  name: Игрок — WASD, Space, ЛКМ
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.2
+    - 12.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.25
+      - 0.55
+      - 0.9
+      roughness: 0.55
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/player_health.geb
+  - path: behaviors/fps_controller.geb
+  tags:
+  - player
+  - player.combat
+  children:
+  - id: 3
+    name: Глаза
+    kind: camera
+    transform:
+      pos:
+      - 0.0
+      - 0.85
+      - 0.0
+    camera:
+      fov: 65.0
+      near: 0.1
+      far: 80.0
+      fly: true
+      active: true
+      speed: 6.0
+      sensitivity: 2.2
+    behavior_graph:
+    - path: behaviors/first_person.geb
+    - path: behaviors/fps_camera_polish.geb
+  - id: 4
+    name: Ствол
+    kind: mesh
+    transform:
+      pos:
+      - 0.22
+      - -0.18
+      - -0.55
+      scale:
+      - 0.05
+      - 0.05
+      - 0.35
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.15
+        - 0.15
+        - 0.17
+        roughness: 0.4
+        metalness: 0.8
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    behavior_graph:
+    - path: behaviors/shoot.geb
+    tags:
+    - player
+    - viewmodel
+- id: 10
+  name: Стена западная
+  kind: mesh
+  transform:
+    pos:
+    - -16.0
+    - 1.0
+    - 0.0
+    scale:
+    - 0.5
+    - 2.0
+    - 32.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.33
+      - 0.36
+      - 0.4
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 11
+  name: Стена восточная
+  kind: mesh
+  transform:
+    pos:
+    - 16.0
+    - 1.0
+    - 0.0
+    scale:
+    - 0.5
+    - 2.0
+    - 32.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.33
+      - 0.36
+      - 0.4
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 12
+  name: Стена северная
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - -16.0
+    scale:
+    - 32.0
+    - 2.0
+    - 0.5
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.33
+      - 0.36
+      - 0.4
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 13
+  name: Стена южная
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 16.0
+    scale:
+    - 32.0
+    - 2.0
+    - 0.5
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.33
+      - 0.36
+      - 0.4
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 20
+  name: Патруль — препятствие на диагонали
+  kind: mesh
+  transform:
+    pos:
+    - -8.0
+    - 0.9
+    - 4.0
+    scale:
+    - 2.6
+    - 1.8
+    - 2.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.16
+      - 0.36
+      - 0.55
+      roughness: 0.7
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 21
+  name: AI — патруль по четырём точкам
+  kind: mesh
+  transform:
+    pos:
+    - -12.0
+    - 0.6
+    - 8.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.2
+      - 0.75
+      - 0.85
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 0.12
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/patrol.geb
+  tags:
+  - ai.patrol
+- id: 30
+  name: Страж — стена для проверки LOS
+  kind: mesh
+  transform:
+    pos:
+    - 4.0
+    - 1.0
+    - -7.0
+    scale:
+    - 0.5
+    - 2.0
+    - 7.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.52
+      - 0.38
+      - 0.2
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 31
+  name: AI — страж со зрением и памятью
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.6
+    - -7.0
+    rot_y: 3.1415927
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.95
+      - 0.55
+      - 0.16
+      roughness: 0.55
+      metalness: 0.0
+      emissive: 0.1
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/guard.geb
+  tags:
+  - ai.guard
+- id: 40
+  name: AI — преследователь 1
+  kind: mesh
+  transform:
+    pos:
+    - -3.0
+    - 0.6
+    - -11.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.86
+      - 0.2
+      - 0.18
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.08
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/chaser.geb
+  tags:
+  - ai.enemy
+- id: 41
+  name: AI — преследователь 2
+  kind: mesh
+  transform:
+    pos:
+    - 3.0
+    - 0.6
+    - -11.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.86
+      - 0.2
+      - 0.18
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.08
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/chaser.geb
+  tags:
+  - ai.enemy
+- id: 50
+  name: AI — лидер отряда, общая цель
+  kind: mesh
+  transform:
+    pos:
+    - 9.0
+    - 0.6
+    - -7.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.65
+      - 0.32
+      - 0.9
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 0.12
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/squad_leader.geb
+  tags:
+  - ai.squad
+- id: 51
+  name: AI — боец отряда 1, слот вокруг цели
+  kind: mesh
+  transform:
+    pos:
+    - 11.0
+    - 0.6
+    - -5.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.48
+      - 0.25
+      - 0.76
+      roughness: 0.55
+      metalness: 0.0
+      emissive: 0.08
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/squad_member.geb
+  tags:
+  - ai.squad
+- id: 52
+  name: AI — боец отряда 2, слот вокруг цели
+  kind: mesh
+  transform:
+    pos:
+    - 7.0
+    - 0.6
+    - -5.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.48
+      - 0.25
+      - 0.76
+      roughness: 0.55
+      metalness: 0.0
+      emissive: 0.08
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  behavior_graph:
+  - path: behaviors/ai_demo/squad_member.geb
+  tags:
+  - ai.squad
+- id: 60
+  name: Мишень — проверка оружия и HP
+  kind: mesh
+  transform:
+    pos:
+    - 12.0
+    - 1.0
+    - 10.0
+    scale:
+    - 1.0
+    - 2.0
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.8
+      - 0.2
+      roughness: 0.65
+      metalness: 0.0
+      emissive: 0.08
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+  behavior_graph:
+  - path: behaviors/target.geb
+  tags:
+  - target

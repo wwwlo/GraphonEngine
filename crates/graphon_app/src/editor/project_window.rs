@@ -100,14 +100,9 @@ fn tag_usage(world: &World, tag: &str) -> usize {
     );
     for g in world.behavior_graphs.values() {
         for node in &g.nodes {
-            // v2: теги — строковые параметры теговых видов (kind по строке).
-            let hit = match node.kind.as_str() {
-                "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
-                    node.param_str("tag") == tag
-                }
-                "chase" => node.param_str("target_tag") == tag,
-                _ => false,
-            };
+            let hit = crate::tag_ops::tag_param_keys(&node.kind)
+                .iter()
+                .any(|key| node.param_str(key) == tag);
             if hit {
                 n += 1;
             }

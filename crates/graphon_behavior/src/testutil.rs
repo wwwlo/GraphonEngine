@@ -3,7 +3,10 @@
 //! только ради доменных тестов graphon_app — продакшен-кодом не использовать.
 
 use crate::cx::eval_out;
-use crate::host::{BgCharacterMove, BgCharacterSettings, BgEvent, BgFrame, BgHost, BgInput};
+use crate::host::{
+    claim_slot_in, BgCharacterMove, BgCharacterSettings, BgEvent, BgFrame, BgHost, BgInput,
+    BgSlotClaim,
+};
 use crate::model::*;
 use crate::runtime::{tick, BgRayHit, BgRuntime};
 
@@ -67,6 +70,7 @@ pub fn tick_fake(
     let frame = BgFrame {
         dt: 1.0 / 60.0,
         play_time,
+        root_plan_uid: plan.plan_uid,
         input,
         events: &[],
         trace: false,
@@ -96,12 +100,26 @@ pub fn out_of(
     let frame = BgFrame {
         dt: 1.0 / 60.0,
         play_time: 0.0,
+        root_plan_uid: 0,
         input: &input,
         events: &[],
         trace: false,
         debug: None,
     };
     eval_out(plan, rt, &frame, host, 7, node, port).unwrap()
+}
+
+/// Паритет с `graphon_app::project::tag_matches`: include_children —
+/// префикс по точке («ai.enemy» захватывает «ai.enemy.ranged», но не
+/// «ai.enemy2»).
+fn tag_matches_for_test(query: &str, tag: &str, include_children: bool) -> bool {
+    if query == tag {
+        return true;
+    }
+    include_children
+        && tag.len() > query.len()
+        && tag.starts_with(query)
+        && tag.as_bytes()[query.len()] == b'.'
 }
 
 /// Фейковый хост: журналы вызовов доменных групп + консервированные
@@ -111,14 +129,29 @@ pub struct FakeHost {
     pub translated: Option<(u64, glam::Vec3)>,
     /// Позиции сущностей (нет в карте — ноль).
     pub positions: std::collections::HashMap<u64, glam::Vec3>,
+    /// Мировые трансформы сущностей (entity_transform; нет в карте — None).
+    pub transforms: std::collections::HashMap<u64, glam::Mat4>,
     /// Родители сущностей (нет в карте — корень).
     pub parents: std::collections::HashMap<u64, u64>,
     /// Теги сущностей (has_tag/find_by_tag читают, add/remove пишут).
     pub tags: std::collections::HashMap<u64, Vec<String>>,
     /// Переменные сущностей (боевой слой на переменных).
     pub vars: std::collections::HashMap<u64, std::collections::BTreeMap<String, f32>>,
+    /// Групповые переменные отрядов: (тег, ключ) → значение.
+    pub group_vars: std::collections::HashMap<(String, String), BgValue>,
+    /// Занятые слоты вокруг целей (как bg_slots мира Play).
+    pub slots: std::collections::HashMap<u64, Vec<BgSlotClaim>>,
+    /// Игровое время для TTL слотов; тесты двигают вручную.
+    pub now: f32,
     /// Ответ cast_ray.
     pub ray: Option<BgRayHit>,
+    /// Сколько раз звали cast_ray (тесты числа лучей восприятия).
+    pub ray_calls: usize,
+    /// Сущности, недоступные как цель (entity_targetable = false).
+    pub untargetable: std::collections::HashSet<u64>,
+    /// Очередь ответов cast_ray (по одному на вызов; пусто — `ray`).
+    /// Нужна тестам «ближняя цель за стеной, дальняя видна».
+    pub ray_queue: std::collections::VecDeque<Option<BgRayHit>>,
     /// Последние настройки MoveCharacter.
     pub last_character_settings: Option<BgCharacterSettings>,
     /// Консервированный результат MoveCharacter.
@@ -127,6 +160,22 @@ pub struct FakeHost {
     pub can_stand: Option<bool>,
     /// Ответ nav_path.
     pub nav: Option<Vec<glam::Vec3>>,
+    /// Ответ nav_path_partial (None — fallback на `nav` как complete).
+    pub nav_partial: Option<(Vec<glam::Vec3>, bool)>,
+    /// Detailed-ответ с off-mesh переходами (None — default trait).
+    pub nav_detailed: Option<crate::host::BgDetailedNavPath>,
+    /// Сколько detailed-запросов вернуть Pending перед консервированным ответом.
+    pub nav_pending: usize,
+    /// Ответ проверки совместимости капсулы с навмешом.
+    pub capsule_supported: Option<bool>,
+    /// Результат character_grounded для off-mesh посадки.
+    pub grounded: Option<bool>,
+    /// Сколько раз звали nav_path (тесты реплана Chase/MoveTo).
+    pub nav_calls: usize,
+    /// Сколько раз звали nav_path_partial.
+    pub nav_partial_calls: usize,
+    /// Блокировать фактическое перемещение (watchdog-тесты stuck).
+    pub move_blocked: bool,
     /// Планы behavior_plan («Вызвать граф»).
     pub plans: std::collections::HashMap<String, std::sync::Arc<crate::compile::BgPlan>>,
     /// Число заспавненных fx (трейсер/вспышка) и декалей.
@@ -151,14 +200,29 @@ impl Default for FakeHost {
             posted: Vec::new(),
             translated: None,
             positions: std::collections::HashMap::new(),
+            transforms: std::collections::HashMap::new(),
             parents: std::collections::HashMap::new(),
             tags: std::collections::HashMap::new(),
             vars: std::collections::HashMap::new(),
+            group_vars: std::collections::HashMap::new(),
+            slots: std::collections::HashMap::new(),
+            now: 0.0,
             ray: None,
+            ray_calls: 0,
+            untargetable: std::collections::HashSet::new(),
+            ray_queue: std::collections::VecDeque::new(),
             last_character_settings: None,
             character_move: None,
             can_stand: None,
             nav: None,
+            nav_partial: None,
+            nav_detailed: None,
+            nav_pending: 0,
+            capsule_supported: None,
+            grounded: None,
+            nav_calls: 0,
+            nav_partial_calls: 0,
+            move_blocked: false,
             plans: std::collections::HashMap::new(),
             fx: 0,
             decals: 0,
@@ -202,8 +266,14 @@ impl BgHost for FakeHost {
     fn entity_position(&self, id: u64) -> Option<glam::Vec3> {
         Some(self.positions.get(&id).copied().unwrap_or(glam::Vec3::ZERO))
     }
+    fn entity_transform(&self, id: u64) -> Option<glam::Mat4> {
+        self.transforms.get(&id).copied()
+    }
     fn entity_parent(&self, id: u64) -> Option<u64> {
         self.parents.get(&id).copied()
+    }
+    fn entity_targetable(&self, id: u64) -> bool {
+        !self.untargetable.contains(&id)
     }
     fn translate(&mut self, id: u64, delta: glam::Vec3) {
         self.translated = Some((id, delta));
@@ -221,8 +291,11 @@ impl BgHost for FakeHost {
         _dt: f32,
     ) -> Option<bool> {
         self.journal.push(format!("шаг:{delta:?}"));
-        // Фейк честно двигает позицию (MoveTo шагает до цели).
-        *self.positions.entry(id).or_insert(glam::Vec3::ZERO) += delta;
+        // Фейк честно двигает позицию (MoveTo шагает до цели); move_blocked
+        // имитирует стену для watchdog-тестов.
+        if !self.move_blocked {
+            *self.positions.entry(id).or_insert(glam::Vec3::ZERO) += delta;
+        }
         Some(true)
     }
     fn move_character_ex(
@@ -236,7 +309,9 @@ impl BgHost for FakeHost {
     ) -> Option<BgCharacterMove> {
         self.last_character_settings = Some(settings);
         if let Some(result) = self.character_move {
-            *self.positions.entry(id).or_insert(glam::Vec3::ZERO) += result.delta;
+            if !self.move_blocked {
+                *self.positions.entry(id).or_insert(glam::Vec3::ZERO) += result.delta;
+            }
             return Some(result);
         }
         self.move_character(id, delta, radius, half_height, dt)
@@ -292,17 +367,21 @@ impl BgHost for FakeHost {
         Some((glam::vec3(0.0, 1.6, 0.0), glam::Vec3::NEG_Z))
     }
 
-    fn has_tag(&self, id: u64, tag: &str, _include_children: bool) -> bool {
-        self.tags
-            .get(&id)
-            .is_some_and(|list| list.iter().any(|t| t == tag))
+    fn has_tag(&self, id: u64, tag: &str, include_children: bool) -> bool {
+        self.tags.get(&id).is_some_and(|list| {
+            list.iter()
+                .any(|t| tag_matches_for_test(tag, t, include_children))
+        })
     }
 
-    fn find_by_tag(&self, tag: &str, _include_children: bool) -> Vec<u64> {
+    fn find_by_tag(&self, tag: &str, include_children: bool) -> Vec<u64> {
         let mut found: Vec<u64> = self
             .tags
             .iter()
-            .filter(|(_, list)| list.iter().any(|t| t == tag))
+            .filter(|(_, list)| {
+                list.iter()
+                    .any(|t| tag_matches_for_test(tag, t, include_children))
+            })
             .map(|(id, _)| *id)
             .collect();
         found.sort_unstable();
@@ -333,6 +412,31 @@ impl BgHost for FakeHost {
         true
     }
 
+    fn group_var(&self, tag: &str, key: &str) -> Option<BgValue> {
+        self.group_vars
+            .get(&(tag.to_string(), key.to_string()))
+            .cloned()
+    }
+
+    fn set_group_var(&mut self, tag: &str, key: &str, value: BgValue) -> bool {
+        self.group_vars
+            .insert((tag.to_string(), key.to_string()), value);
+        true
+    }
+
+    fn claim_slot(
+        &mut self,
+        target: u64,
+        slots: u32,
+        radius: f32,
+        ttl: f32,
+        claimant: u64,
+    ) -> Option<glam::Vec3> {
+        let target_pos = *self.positions.get(&target)?;
+        let claims = self.slots.entry(target).or_default();
+        claim_slot_in(claims, slots, radius, ttl, self.now, claimant, target_pos)
+    }
+
     fn cast_ray(
         &mut self,
         _origin: glam::Vec3,
@@ -340,11 +444,71 @@ impl BgHost for FakeHost {
         _max_dist: f32,
         _exclude: u64,
     ) -> Option<BgRayHit> {
-        self.ray
+        self.ray_calls += 1;
+        self.ray_queue.pop_front().unwrap_or(self.ray)
     }
 
     fn nav_path(&mut self, _from: glam::Vec3, _to: glam::Vec3) -> Option<Vec<glam::Vec3>> {
+        self.nav_calls += 1;
         self.nav.clone()
+    }
+
+    fn nav_path_partial(
+        &mut self,
+        _from: glam::Vec3,
+        _to: glam::Vec3,
+    ) -> Option<(Vec<glam::Vec3>, bool)> {
+        self.nav_partial_calls += 1;
+        if let Some(p) = &self.nav_partial {
+            return Some(p.clone());
+        }
+        self.nav_calls += 1;
+        self.nav.clone().map(|p| (p, true))
+    }
+
+    fn nav_path_request_detailed(
+        &mut self,
+        _requester: u64,
+        _graph: u64,
+        _node: u32,
+        _from: glam::Vec3,
+        to: glam::Vec3,
+    ) -> crate::host::BgDetailedNavPathResult {
+        self.nav_partial_calls += 1;
+        if self.nav_pending > 0 {
+            self.nav_pending -= 1;
+            return crate::host::BgDetailedNavPathResult::Pending;
+        }
+        if let Some(path) = &self.nav_detailed {
+            return crate::host::BgDetailedNavPathResult::Ready(Some(path.clone()));
+        }
+        if let Some((points, complete)) = &self.nav_partial {
+            return crate::host::BgDetailedNavPathResult::Ready(Some(
+                crate::host::BgDetailedNavPath {
+                    requested_to: to,
+                    points: points.clone(),
+                    complete: *complete,
+                    traversals: Vec::new(),
+                },
+            ));
+        }
+        self.nav_calls += 1;
+        crate::host::BgDetailedNavPathResult::Ready(self.nav.clone().map(|points| {
+            crate::host::BgDetailedNavPath {
+                requested_to: to,
+                points,
+                complete: true,
+                traversals: Vec::new(),
+            }
+        }))
+    }
+
+    fn nav_capsule_supported(&self, _radius: f32, _half_height: f32) -> Option<bool> {
+        self.capsule_supported
+    }
+
+    fn character_grounded(&self, _id: u64) -> Option<bool> {
+        self.grounded
     }
 
     fn play_anim(&mut self, id: u64, clip: &str, layer: usize, fade: f32) {

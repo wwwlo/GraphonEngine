@@ -50,6 +50,72 @@ fn geb_v2_round_trip_is_canonical() {
 }
 
 #[test]
+fn graph_tick_interval_round_trip_and_plan() {
+    // Дефолт 0 в файл не пишется; ненулевой период — round-trip и BgPlan.
+    let mut g = BehaviorGraph::new("тик");
+    let text = g.to_geb_string().unwrap();
+    assert!(
+        !text.contains("tick_interval"),
+        "дефолтный интервал не сериализуется: {text}"
+    );
+    g.tick_interval = 0.2;
+    let text = g.to_geb_string().unwrap();
+    assert!(text.contains("tick_interval: 0.2"), "{text}");
+    let back = BehaviorGraph::from_geb_str(&text).unwrap();
+    assert_eq!(back.tick_interval, 0.2);
+    let plan = back.compile(&crate::core_registry()).unwrap();
+    assert_eq!(plan.tick_interval, 0.2, "план несёт период тика");
+
+    // Одна точка истины: inf/NaN → 0 (каждый кадр), верхний предел — 10 с.
+    g.tick_interval = f32::INFINITY;
+    assert_eq!(
+        g.compile(&crate::core_registry()).unwrap().tick_interval,
+        0.0,
+        "inf не должен отключать тики навсегда"
+    );
+    g.tick_interval = 60.0;
+    assert_eq!(
+        g.compile(&crate::core_registry()).unwrap().tick_interval,
+        BG_MAX_TICK_INTERVAL
+    );
+    let parsed = BehaviorGraph::from_geb_str("version: 2\nname: t\ntick_interval: 60.0\n").unwrap();
+    assert_eq!(parsed.tick_interval, BG_MAX_TICK_INTERVAL, "чтение клампит");
+}
+
+#[test]
+fn graph_distance_lod_round_trip_and_thresholds() {
+    let mut g = BehaviorGraph::new("дистанционный LOD");
+    let default_text = g.to_geb_string().unwrap();
+    assert!(!default_text.contains("lod_distance"));
+    assert!(!default_text.contains("lod_interval"));
+
+    g.tick_interval = 0.2;
+    g.lod_distance = 50.0;
+    g.lod_interval = 2.0;
+    let text = g.to_geb_string().unwrap();
+    assert!(text.contains("lod_distance: 50.0"), "{text}");
+    assert!(text.contains("lod_interval: 2.0"), "{text}");
+    let back = BehaviorGraph::from_geb_str(&text).unwrap();
+    assert_eq!(back.tick_interval_at(10.0), 0.2);
+    assert_eq!(back.tick_interval_at(50.0), 0.2, "граница ещё near");
+    assert_eq!(back.tick_interval_at(51.0), 2.0);
+    let plan = back.compile(&crate::core_registry()).unwrap();
+    assert_eq!(plan.tick_interval_at(51.0), 2.0);
+
+    // Дальний LOD не делает ручной редкий граф чаще.
+    let mut manual = back.clone();
+    manual.tick_interval = 3.0;
+    assert_eq!(manual.tick_interval_at(51.0), 3.0);
+    manual.lod_distance = 0.0;
+    assert_eq!(manual.tick_interval_at(1000.0), 3.0);
+    manual.lod_distance = f32::NAN;
+    manual.lod_interval = f32::INFINITY;
+    let normalized = BehaviorGraph::from_geb_str(&manual.to_geb_string().unwrap()).unwrap();
+    assert_eq!(normalized.lod_distance, 0.0);
+    assert_eq!(normalized.lod_interval, 0.0);
+}
+
+#[test]
 fn geb_v2_trap_strings_survive_round_trip() {
     // YAML-ловушки: строка «on» (булев в YAML 1.1) и «1.10» (число)
     // обязаны остаться строками параметров.
@@ -588,6 +654,7 @@ fn trace_writes_journal_and_pins() {
     let frame = BgFrame {
         dt: 1.0 / 60.0,
         play_time: 0.5,
+        root_plan_uid: 0,
         input: &input,
         events: &[],
         trace: true,
@@ -617,6 +684,7 @@ fn frame_dbg<'a>(play_time: f32, input: &'a FakeInput, dbg: &'a BgDebugger) -> B
     BgFrame {
         dt: 1.0 / 60.0,
         play_time,
+        root_plan_uid: 0,
         input,
         events: &[],
         trace: false,
@@ -903,6 +971,7 @@ fn two_on_events_keep_own_payloads() {
     let frame = BgFrame {
         dt: 1.0 / 60.0,
         play_time: 0.0,
+        root_plan_uid: 0,
         input: &input,
         events: &events,
         trace: false,

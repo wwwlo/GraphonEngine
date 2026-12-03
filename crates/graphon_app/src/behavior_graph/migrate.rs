@@ -59,6 +59,9 @@ pub fn from_value(probe: serde_yaml_ng::Value) -> Result<BehaviorGraph, String> 
     Ok(BehaviorGraph {
         version: super::BG_VERSION,
         name: g.name,
+        tick_interval: 0.0,
+        lod_distance: 0.0,
+        lod_interval: 0.0,
         vars: g.vars,
         inputs: Vec::new(),
         outputs: Vec::new(),

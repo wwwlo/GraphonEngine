@@ -1,0 +1,32 @@
+version: 2
+name: ai_demo_player_health
+vars:
+- name: hp
+  value: 100.0
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-death
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: set-health
+- id: 3
+  pos:
+  - 0.0
+  - 180.0
+  kind: constant-scalar
+  params:
+    value: 100.0
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 2
+  to_port: 1

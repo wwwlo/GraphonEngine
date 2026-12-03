@@ -247,6 +247,7 @@ impl BehaviorGraph {
         Ok(BgPlan {
             graph: self.clone(),
             schedule,
+            tick_interval: crate::model::normalize_tick_interval(self.tick_interval),
             node_defs,
             node_index,
             event_nodes,
@@ -490,6 +491,9 @@ pub struct BgPlan {
     pub graph: BehaviorGraph,
     /// Расписание корневого графа (по событию update).
     pub schedule: BgSchedule,
+    /// Период тика Frame-графа в секундах (0 — каждый кадр); fixed-
+    /// расписание значение игнорирует.
+    pub tick_interval: f32,
     /// Деф каждого узла (kind_id реестра), выровнено по id узлов.
     pub node_defs: HashMap<u64, Arc<dyn BgNodeDef>>,
     /// id узла → позиция в graph.nodes; first-wins, как у BehaviorGraph::node.
@@ -521,6 +525,16 @@ pub struct BgPlan {
 }
 
 impl BgPlan {
+    /// Период Frame-тика с учётом расстояния сущности до активной камеры.
+    pub fn tick_interval_at(&self, camera_distance: f32) -> f32 {
+        crate::model::effective_tick_interval(
+            self.tick_interval,
+            self.graph.lod_distance,
+            self.graph.lod_interval,
+            camera_distance,
+        )
+    }
+
     /// Узел по id за O(1); при дубликатах id сохраняется первый узел графа.
     pub fn node(&self, id: u64) -> Option<&BgNode> {
         self.node_index
@@ -534,6 +548,7 @@ impl Clone for BgPlan {
         BgPlan {
             graph: self.graph.clone(),
             schedule: self.schedule,
+            tick_interval: self.tick_interval,
             node_defs: self.node_defs.clone(),
             node_index: self.node_index.clone(),
             event_nodes: self.event_nodes.clone(),
@@ -552,6 +567,7 @@ impl fmt::Debug for BgPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BgPlan")
             .field("graph", &self.graph)
+            .field("tick_interval", &self.tick_interval)
             .field("node_defs", &self.node_defs.len())
             .field("event_nodes", &self.event_nodes)
             .field("baked", &self.baked.len())

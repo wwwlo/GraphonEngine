@@ -13,9 +13,27 @@ use serde::{Deserialize, Serialize};
 /// Версия формата .genav. 1 — этап A (сырая триангуляция ячеек без
 /// упрощения контуров). 2 — этап B: полимеш Recast (регионы → контуры →
 /// выпуклые полигоны); маска и высоты хранятся по-прежнему (Y-координаты
-/// и визуализация), полигонная сетка — явно. Загрузка v1 не ломается:
-/// `NavMeshData::from_asset` держит ветку старой триангуляции.
-pub const GENAV_VERSION: u32 = 2;
+/// и визуализация), полигонная сетка — явно. 3 — многоуровневая сетка:
+/// на XZ-ячейку несколько спанов (`span_counts`), явные Y вершин
+/// полимеша (`poly_vert_y`). 4 — off-mesh прыжковые связи (`links`).
+/// Загрузка v1/v2/v3 не ломается.
+pub const GENAV_VERSION: u32 = 4;
+
+/// Авторская связь между двумя точками разных участков навмеша.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct NavOffMeshLink {
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+    /// Дополнительная цена перехода в A* (м/условная единица).
+    #[serde(default = "def_link_cost")]
+    pub cost: f32,
+    #[serde(default)]
+    pub bidirectional: bool,
+}
+
+fn def_link_cost() -> f32 {
+    1.0
+}
 
 /// Параметры агента и сетки запекания. Хранятся в ассете — по ним
 /// видно, чьим радиусом/ростом резали сетку.
@@ -105,11 +123,20 @@ pub enum NavMeshAsset {
         /// старшие-вперёд. Длина = ceil(width*depth/4).
         walk: String,
         /// Высоты пола проходимых ячеек (мировые y), row-major, только
-        /// проходимые. Порядок — как у единичных бит маски.
+        /// проходимые. Порядок — как у единичных бит маски; v3 — сначала
+        /// все спаны ячейки по возрастанию, затем следующая ячейка.
         floors: Vec<f32>,
-        /// v2: вершины полимеша (мировые x/z, y — производная из полей).
+        /// v3: число спанов на проходимую ячейку (в порядке единичных бит
+        /// маски). Пусто — по одному спану на ячейку (формат v1/v2).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        span_counts: Vec<u32>,
+        /// v3: вершины полимеша (мировые x/z, y — производная из полей).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         poly_verts: Vec<[f32; 2]>,
+        /// v3: мировые y вершин полимеша, параллельно `poly_verts`
+        /// (многоуровневая сетка — высота не выводится из полей ячеек).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        poly_vert_y: Vec<f32>,
         /// v2: полигоны CCW (индексы в poly_verts, ≤6 вершин).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         polys: Vec<Vec<u32>>,
@@ -119,6 +146,9 @@ pub enum NavMeshAsset {
         /// v2: регион (watershed) полигона.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         poly_region: Vec<u32>,
+        /// v4: авторские прыжковые связи между участками сетки.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<NavOffMeshLink>,
     },
 }
 
@@ -193,10 +223,13 @@ mod tests {
             floors: vec![
                 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2,
             ],
+            span_counts: Vec::new(),
             poly_verts: Vec::new(),
+            poly_vert_y: Vec::new(),
             polys: Vec::new(),
             poly_adj: Vec::new(),
             poly_region: Vec::new(),
+            links: Vec::new(),
         };
         let s = a.to_genav_string().unwrap();
         let b = NavMeshAsset::from_genav_str(&s).unwrap();

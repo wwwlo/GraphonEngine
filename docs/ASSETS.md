@@ -239,7 +239,7 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 | `.geam` | анимационная машина: записи + переходы | `GEAM_VERSION = 1` | `crates/graphon_app/src/anim_machine.rs:16` |
 | `.gecv` | кривая/градиент (tag `kind: curve`) | без поля версии | `crates/graphon_app/src/curve.rs:18` |
 | `.geim` | карта ввода | `GEIM_VERSION = 1` | `crates/graphon_app/src/input_map.rs:20` |
-| `.genav` | запечённый навмеш | `GENAV_VERSION = 2` | `crates/graphon_app/src/nav/asset.rs:18` |
+| `.genav` | запечённый навмеш и off-mesh связи | `GENAV_VERSION = 4` | `crates/graphon_app/src/nav/asset.rs:20` |
 | `.gepv` | объём световых проб (SH L2) | `GEPV_VERSION = 2` | `crates/graphon_app/src/probes/asset.rs:23` |
 | `.gecube` | кубмапа reflection-пробы | magic `GECUBE\0\1` | `crates/graphon_app/src/probes/cube.rs:13` |
 | `.genla` | NLA-композиция | `GENLA_VERSION = 4` | `crates/graphon_render/src/nla.rs:21` |
@@ -259,11 +259,15 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 `scene: {version, name}`, `settings`, `nodes`
 (`crates/graphon_app/src/scene/defs.rs:692-697`).
 
-- `settings` (`crates/graphon_app/src/scene/defs.rs:741-841`): `camera`, `sun`,
+- `settings` (`crates/graphon_app/src/scene/defs.rs:745-849`): `camera`, `sun`,
   `ambient`, `audio`, `physics`, `fog`, `ssao`, `sao`, `occlusion`, `shadows`,
-  `sky_mode`/`sky_env`/`sky_graph`, `ui_doc`/`ui_lang`, `exposure`,
+  `sky_mode`/`sky_env`/`sky_graph`, `navmesh`, `ui_doc`/`ui_lang`, `exposure`,
   `probe_volumes`, `reflection_probes`, `custom_params`, `post_graphs`/
   `post_params`, `compute_graphs`/`compute_params`.
+- `settings.navmesh` — необязательный rel-путь от `assets/` до запечённого
+  `.genav`; читается миром при загрузке и сохраняется при `Ctrl+S`. Окно
+  «Навмеш» создаёт файл и привязывает его к сцене. Пример с готовой сеткой —
+  `assets/scenes/ai_demo.ges` → `assets/nav/ai_demo.genav`.
 - `nodes` — дерево (`children`) с `id`, `name`, `kind`, `transform` и
   payload-секциями: `mesh`, `light`, `decal`, `audio`, `particles`, `camera`,
   `post_volume`, `fog_volume`, `reflection_probe`, `physics`, `ragdoll`,

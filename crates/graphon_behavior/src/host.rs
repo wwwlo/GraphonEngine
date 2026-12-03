@@ -176,6 +176,59 @@ pub struct BgRayHit {
     pub normal: glam::Vec3,
 }
 
+/// Заявка на слот вокруг цели (нода «Занять слот»): кто занял, индекс в
+/// кольце и до какого игрового времени (сек) заявка жива.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BgSlotClaim {
+    pub claimant: u64,
+    pub index: u32,
+    pub expires: f32,
+}
+
+/// Найти/обновить слот агента в кольце `slots` вокруг цели. `claims` —
+/// заявки для одной цели (мутируются): истёкшие снимаются, тот же агент
+/// получает свой слот и продлевает TTL, новый — минимальный свободный
+/// индекс. None — слотов нет (0) или кольцо занято целиком. Общая логика
+/// для World и тестового хоста.
+pub fn claim_slot_in(
+    claims: &mut Vec<BgSlotClaim>,
+    slots: u32,
+    radius: f32,
+    ttl: f32,
+    now: f32,
+    claimant: u64,
+    target_pos: glam::Vec3,
+) -> Option<glam::Vec3> {
+    if slots == 0 {
+        return None;
+    }
+    claims.retain(|c| c.expires > now);
+    // ttl=0 — «на этот тик»: нулевой срок снимался бы тем же кадром при
+    // заявке следующего агента (время внутри кадра не меняется).
+    let ttl = ttl.max(1e-3);
+    let index = if let Some(pos) = claims.iter().position(|c| c.claimant == claimant) {
+        let mut idx = claims[pos].index;
+        // Кольцо могло уменьшиться: старый индекс вне диапазона наложил бы
+        // агента на чужой слот (угол кратен TAU).
+        if idx >= slots {
+            idx = (0..slots).find(|i| !claims.iter().any(|c| c.index == *i))?;
+        }
+        claims[pos].index = idx;
+        claims[pos].expires = now + ttl;
+        idx
+    } else {
+        let idx = (0..slots).find(|i| !claims.iter().any(|c| c.index == *i))?;
+        claims.push(BgSlotClaim {
+            claimant,
+            index: idx,
+            expires: now + ttl,
+        });
+        idx
+    };
+    let angle = std::f32::consts::TAU * index as f32 / slots as f32;
+    Some(target_pos + glam::Vec3::new(angle.cos(), 0.0, angle.sin()) * radius.max(0.0))
+}
+
 /// Контекст кадра: то, что скрипт видит о кадре. Собирается хостом на
 /// тик и живёт всё исполнение (события шины — снимок кадра).
 pub struct BgFrame<'a> {
@@ -183,6 +236,9 @@ pub struct BgFrame<'a> {
     pub dt: f32,
     /// Игровое время Play (сек от старта; пауза не тикает).
     pub play_time: f32,
+    /// UID корневого графа PlayBg. При RunGraph остаётся одинаковым, поэтому
+    /// очередь путей и пробуждение LOD адресуют владельца, а не подграф.
+    pub root_plan_uid: u64,
     /// Снимок ввода кадра (нажатия-грани — для OnKey/ActionPressed).
     pub input: &'a dyn BgInput,
     /// События шины кадра.
@@ -203,6 +259,40 @@ pub struct BgFrame<'a> {
 /// BgHost` в момент вычисления). Реализуется `World` в graphon_app;
 /// тесты — фейком. Все доменные виды (анимация/бой/звук/теги/навигация/
 /// чтения) идут в ядро поверх этих методов — downcast'а нет.
+/// Ответ хоста на запрос пути: готовый результат или отложенная обработка
+/// в бюджете кадра. `Ready(None)` — навмеша/пути нет (разрешён legacy-fallback).
+#[derive(Clone, Debug)]
+pub enum BgNavPathResult {
+    Ready(Option<(Vec<glam::Vec3>, bool)>),
+    Pending,
+}
+
+/// Off-mesh переход в detailed-пути: индекс начальной точки и мировые концы.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BgOffMeshTraversal {
+    pub waypoint: usize,
+    pub start: glam::Vec3,
+    pub end: glam::Vec3,
+    pub cost: f32,
+}
+
+/// Путь с переходами для исполнения капсульным контроллером.
+#[derive(Clone, Debug)]
+pub struct BgDetailedNavPath {
+    /// Цель, для которой этот ответ был поставлен в очередь. Она может
+    /// отставать от текущей позиции движущейся цели к моменту чтения.
+    pub requested_to: glam::Vec3,
+    pub points: Vec<glam::Vec3>,
+    pub complete: bool,
+    pub traversals: Vec<BgOffMeshTraversal>,
+}
+
+#[derive(Clone, Debug)]
+pub enum BgDetailedNavPathResult {
+    Ready(Option<BgDetailedNavPath>),
+    Pending,
+}
+
 pub trait BgHost {
     /// Публиковать событие в шину кадра (нода «Отправить событие», урон,
     /// смерть). Реализация решает, видно ли событие в текущий кадр.
@@ -212,9 +302,20 @@ pub trait BgHost {
 
     /// Позиция сущности в мире (None — не найдена).
     fn entity_position(&self, id: u64) -> Option<glam::Vec3>;
+    /// Мировой трансформ сущности (None — не найдена или хост не отдаёт
+    /// трансформы). Вперёд смотрит по −Z: `forward = -transform.z_axis`.
+    /// Дефолт — None: старые хосты работают без восприятия.
+    fn entity_transform(&self, _id: u64) -> Option<glam::Mat4> {
+        None
+    }
     /// Родитель сущности; None — корень или сущность не найдена.
     fn entity_parent(&self, _id: u64) -> Option<u64> {
         None
+    }
+    /// Годится ли сущность в цель (существует и включена). Дефолт true:
+    /// старые хосты продолжают работать без фильтра.
+    fn entity_targetable(&self, _id: u64) -> bool {
+        true
     }
     /// Сдвиг сущности (дельта к позиции).
     fn translate(&mut self, id: u64, delta: glam::Vec3);
@@ -348,6 +449,25 @@ pub trait BgHost {
         self.find_by_tag(tag, include_children)
     }
 
+    /// Соседи в радиусе для локального избегания. Дефолт — совместимый
+    /// полный проход по тегу; мир подменяет пространственной сеткой.
+    fn nearby_entities(
+        &mut self,
+        pos: glam::Vec3,
+        radius: f32,
+        tag: &str,
+        include_children: bool,
+    ) -> Vec<u64> {
+        let r2 = radius * radius;
+        self.find_by_tag_cached(tag, include_children)
+            .into_iter()
+            .filter(|&id| {
+                self.entity_position(id)
+                    .is_some_and(|p| (p - pos).length_squared() <= r2)
+            })
+            .collect()
+    }
+
     // ─── Теги (динамические, мутации) ────────────────────────────────────
 
     /// Добавить тег сущности (сразу виден find_by_tag).
@@ -394,6 +514,36 @@ pub trait BgHost {
                 false
             }
         }
+    }
+
+    // ─── Групповой blackboard отрядов ────────────────────────────────────
+
+    /// Групповая переменная мира по (тег группы, ключ) — общая для всех
+    /// сущностей отряда. None — не задана или у хоста нет хранилища.
+    /// Домен app: ноды «Отряд: перем.».
+    fn group_var(&self, _tag: &str, _key: &str) -> Option<BgValue> {
+        None
+    }
+
+    /// Записать групповую переменную (true — записано). Тип значения
+    /// хранится как есть; дефолт — хранилища нет.
+    fn set_group_var(&mut self, _tag: &str, _key: &str, _value: BgValue) -> bool {
+        false
+    }
+
+    /// Занять слот в кольце вокруг цели (нода «Занять слот»): до `slots`
+    /// точек радиуса `radius`, заявка живёт `ttl` секунд и продлевается
+    /// повторным вызовом тем же агентом. None — слот не достался.
+    /// Дефолт — слотов нет.
+    fn claim_slot(
+        &mut self,
+        _target: u64,
+        _slots: u32,
+        _radius: f32,
+        _ttl: f32,
+        _claimant: u64,
+    ) -> Option<glam::Vec3> {
+        None
     }
 
     // ─── Луч и навигация ─────────────────────────────────────────────────
@@ -481,6 +631,64 @@ pub trait BgHost {
     fn nav_path(&mut self, from: glam::Vec3, to: glam::Vec3) -> Option<Vec<glam::Vec3>> {
         let _ = (from, to);
         None
+    }
+
+    /// Частичный путь: `(точки, complete)`. Полный путь — `complete=true`;
+    /// недостижимая/вне-сеточная цель — ломаная до ближайшей достижимой
+    /// точки. None — старт вне сетки. Дефолт — полный `nav_path` как
+    /// complete: старые хосты работают без частичных путей.
+    fn nav_path_partial(
+        &mut self,
+        from: glam::Vec3,
+        to: glam::Vec3,
+    ) -> Option<(Vec<glam::Vec3>, bool)> {
+        self.nav_path(from, to).map(|p| (p, true))
+    }
+
+    /// Запрос пути с возможной отложенной обработкой. `Pending` означает,
+    /// что прежний путь надо продолжить использовать, а не считать запрос
+    /// неудачей и не переходить к прямому движению.
+    fn nav_path_request(
+        &mut self,
+        requester: u64,
+        graph: u64,
+        node: u32,
+        from: glam::Vec3,
+        to: glam::Vec3,
+    ) -> BgNavPathResult {
+        let _ = (requester, graph, node);
+        BgNavPathResult::Ready(self.nav_path_partial(from, to))
+    }
+
+    /// Совместима ли капсула с радиусом/ростом запечённого навмеша.
+    /// None — хост не имеет такой информации (старые/тестовые хосты).
+    fn nav_capsule_supported(&self, radius: f32, half_height: f32) -> Option<bool> {
+        let _ = (radius, half_height);
+        None
+    }
+
+    /// Detailed-вариант запроса: старые хосты получают пустой список
+    /// off-mesh переходов, поэтому их поведение не меняется.
+    fn nav_path_request_detailed(
+        &mut self,
+        requester: u64,
+        graph: u64,
+        node: u32,
+        from: glam::Vec3,
+        to: glam::Vec3,
+    ) -> BgDetailedNavPathResult {
+        match self.nav_path_request(requester, graph, node, from, to) {
+            BgNavPathResult::Ready(Some((points, complete))) => {
+                BgDetailedNavPathResult::Ready(Some(BgDetailedNavPath {
+                    requested_to: to,
+                    points,
+                    complete,
+                    traversals: Vec::new(),
+                }))
+            }
+            BgNavPathResult::Ready(None) => BgDetailedNavPathResult::Ready(None),
+            BgNavPathResult::Pending => BgDetailedNavPathResult::Pending,
+        }
     }
 
     // ─── Анимация ────────────────────────────────────────────────────────
@@ -690,4 +898,46 @@ pub trait BgHost {
     /// Запрос ноды «Выйти из приложения»: плеер закрывается штатным
     /// путём, редактор — останавливает Play. Default — no-op.
     fn quit_app_request(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    #[test]
+    fn zero_ttl_keeps_same_tick_claims_distinct() {
+        let mut claims = Vec::new();
+        let a = claim_slot_in(&mut claims, 2, 1.0, 0.0, 3.0, 7, Vec3::ZERO).unwrap();
+        let b = claim_slot_in(&mut claims, 2, 1.0, 0.0, 3.0, 8, Vec3::ZERO).unwrap();
+        assert_ne!(a, b, "ttl=0 не схлопывает заявки одного тика");
+        // Следующий кадр: старые заявки истекли, но порядок заявок снова
+        // даёт разные слоты.
+        let c = claim_slot_in(&mut claims, 2, 1.0, 0.0, 4.0, 7, Vec3::ZERO).unwrap();
+        let d = claim_slot_in(&mut claims, 2, 1.0, 0.0, 4.0, 8, Vec3::ZERO).unwrap();
+        assert_ne!(c, d);
+    }
+
+    #[test]
+    fn shrinking_ring_reassigns_stale_index() {
+        let mut claims = Vec::new();
+        for id in 0..4 {
+            claim_slot_in(&mut claims, 4, 1.0, 5.0, 0.0, 10 + id, Vec3::ZERO).unwrap();
+        }
+        // Слот 0 освободился, кольцо сжали до 2: агент с устаревшим
+        // индексом 3 не накладывается на чужой слот, а занимает свободный 0.
+        claims.retain(|c| c.claimant != 10);
+        let p = claim_slot_in(&mut claims, 2, 1.0, 5.0, 0.0, 13, Vec3::ZERO).unwrap();
+        assert!((p - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4, "{p:?}");
+    }
+
+    #[test]
+    fn zero_slots_returns_none() {
+        let mut claims = Vec::new();
+        assert_eq!(
+            claim_slot_in(&mut claims, 0, 1.0, 5.0, 0.0, 7, Vec3::ZERO),
+            None
+        );
+        assert!(claims.is_empty());
+    }
 }

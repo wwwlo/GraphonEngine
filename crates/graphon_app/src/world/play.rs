@@ -1086,6 +1086,63 @@ impl World {
         ids
     }
 
+    /// Соседи из пространственной сетки, а не полного сканирования тегов
+    /// каждым агентом. Сетка перестраивается лениво один раз на play_time.
+    pub fn bg_nearby_entities(
+        &mut self,
+        pos: glam::Vec3,
+        radius: f32,
+        tag: &str,
+        include_children: bool,
+    ) -> Vec<u64> {
+        fn cell(p: glam::Vec3) -> (i32, i32, i32) {
+            (
+                (p.x / 2.0).floor() as i32,
+                (p.y / 2.0).floor() as i32,
+                (p.z / 2.0).floor() as i32,
+            )
+        }
+        if self.bg_spatial_stamp != self.play_time_s {
+            let entries: Vec<_> = self
+                .instances
+                .iter()
+                .filter(|o| o.enabled)
+                .filter_map(|o| {
+                    self.world_transform_of(o.id).map(|m| {
+                        let p = m.w_axis.truncate();
+                        (cell(p), o.id, p)
+                    })
+                })
+                .collect();
+            self.bg_spatial.clear();
+            for (key, id, p) in entries {
+                self.bg_spatial.entry(key).or_default().push((id, p));
+            }
+            self.bg_spatial_stamp = self.play_time_s;
+        }
+        let (cx, cy, cz) = cell(pos);
+        let reach = (radius / 2.0).ceil() as i32;
+        let r2 = radius * radius;
+        let mut out = Vec::new();
+        for dz in -reach..=reach {
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let Some(candidates) = self.bg_spatial.get(&(cx + dx, cy + dy, cz + dz)) else {
+                        continue;
+                    };
+                    for &(id, p) in candidates {
+                        if (p - pos).length_squared() <= r2
+                            && self.has_tag(id, tag, include_children)
+                        {
+                            out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Дать тег сущности любого типа (нода AddTag). bool — тег реально
     /// добавлен (повторный дать тот же — false). Бампит tag_version.
     pub fn add_tag(&mut self, id: u64, tag: &str) -> bool {
@@ -1132,15 +1189,26 @@ impl World {
         let mut local: std::collections::HashSet<String> = Default::default();
         for g in self.behavior_graphs.values() {
             for node in &g.nodes {
-                let tag = match node.kind.as_str() {
-                    "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
-                        Some(node.param_str("tag"))
-                    }
-                    "chase" => Some(node.param_str("target_tag")),
-                    _ => None,
+                // Теговые параметры видов: avoid_tag пустой — «выкл», не
+                // предупреждаем.
+                let keys: &[&str] = match node.kind.as_str() {
+                    "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => &["tag"],
+                    "find-target" => &["target_tag"],
+                    "chase" => &["target_tag", "avoid_tag"],
+                    "move-to" => &["avoid_tag"],
+                    _ => &[],
                 };
-                if let Some(t) = tag {
-                    let known = self.project.tags.iter().any(|r| r == t);
+                for key in keys {
+                    let t = node.param_str(key);
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let include_children = node.param_bool("include_children", false);
+                    let known = self
+                        .project
+                        .tags
+                        .iter()
+                        .any(|r| crate::project::tag_matches(t, r, include_children));
                     if !known {
                         local.insert(t.to_string());
                     }
@@ -1150,7 +1218,7 @@ impl World {
         for t in local {
             if self.tag_warned.insert(t.clone()) {
                 log::warn!(
-                    "behavior: тег «{t}» не в словаре проекта — HasTag/FindByTag/Chase дадут пусто"
+                    "behavior: тег «{t}» не в словаре проекта — HasTag/FindByTag/FindTarget/Chase/MoveTo дадут пусто"
                 );
             }
         }
@@ -1166,13 +1234,16 @@ impl World {
             return Some(p.clone());
         }
         let g = self.behavior_graphs.get(&uid)?.clone();
-        let plan = std::sync::Arc::new(
-            g.compile_with(&crate::behavior_graph::bg_registry(), self)
-                .map_err(|e| {
-                    log::warn!("play: скрипт «{}»: {e}", g.name);
-                })
-                .ok()?,
-        );
+        let mut plan = g
+            .compile_with(&crate::behavior_graph::bg_registry(), self)
+            .map_err(|e| {
+                log::warn!("play: скрипт «{}»: {e}", g.name);
+            })
+            .ok()?;
+        // Отладчик, пробуждение по готовым путям и кеши адресуют реальный
+        // UID ассета, а не нулевой placeholder компилятора.
+        plan.plan_uid = uid;
+        let plan = std::sync::Arc::new(plan);
         self.bg_plans.insert(uid, plan.clone());
         Some(plan)
     }
@@ -1192,11 +1263,14 @@ impl World {
         let plan = self
             .bg_plan(uid)
             .ok_or_else(|| format!("{path}: граф не компилируется"))?;
-        self.play_bg.push(PlayBg {
+        self.play_bg.push_back(PlayBg {
             entity: id,
             graph_uid: uid,
             rt,
             plan,
+            tick_accum: 0.0,
+            pending_events: Vec::new(),
+            skipped_frame: false,
         });
         if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
             if !o.behavior_graph.contains(&uid) {
@@ -1424,7 +1498,8 @@ impl World {
     }
 
     /// Хитскан с учётом слоёв (ПР3): маска луча — строка матрицы слоя
-    /// стрелка (сущность shooter). Нет тела мира Play — как обычный луч.
+    /// стрелка (сущность shooter), его тело исключается (луч из своей
+    /// капсулы не попадает в себя). Нет тела мира Play — как обычный луч.
     pub fn cast_ray_layered(
         &mut self,
         origin: Vec3,
@@ -1441,7 +1516,7 @@ impl World {
         let mask = self.project.layer_bitmask(layer);
         self.play_physics
             .as_mut()?
-            .cast_ray_masked(origin, dir, max_toi, mask)
+            .cast_ray_masked_ex(origin, dir, max_toi, mask, Some(shooter))
     }
 
     // ─── Play mode (этап 21c/d): камера-сущность, ввод, снимок мира ──────
@@ -1618,6 +1693,15 @@ impl World {
         // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
         self.play_bg.clear();
         self.play_time_s = 0.0;
+        // Отряды: групповой blackboard и заявки слотов — сессия Play.
+        self.bg_group_vars.clear();
+        self.bg_slots.clear();
+        self.nav_requests.clear();
+        self.nav_queue.clear();
+        self.nav_ready.clear();
+        self.nav_paths_processed = 0;
+        self.bg_spatial.clear();
+        self.bg_spatial_stamp = f32::NEG_INFINITY;
         let assigned: Vec<(
             u64,
             bool,
@@ -1708,11 +1792,14 @@ impl World {
                     log::warn!("play: скрипт {uid} не загружен (сущность {id})");
                     continue;
                 };
-                self.play_bg.push(PlayBg {
+                self.play_bg.push_back(PlayBg {
                     entity: id,
                     graph_uid: uid,
                     rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
                     plan,
+                    tick_accum: 0.0,
+                    pending_events: Vec::new(),
+                    skipped_frame: false,
                 });
             }
         }
@@ -1827,6 +1914,15 @@ impl World {
         self.bg_ground_entity.clear();
         self.footsteps.clear();
         self.bg_air_carrier_velocity.clear();
+        // Отряды: групповой blackboard и заявки слотов — сессия Play.
+        self.bg_group_vars.clear();
+        self.bg_slots.clear();
+        self.nav_requests.clear();
+        self.nav_queue.clear();
+        self.nav_ready.clear();
+        self.nav_paths_processed = 0;
+        self.bg_spatial.clear();
+        self.bg_spatial_stamp = f32::NEG_INFINITY;
         // Очередь удаления и FX — рантайм Play.
         self.play_remove.clear();
         self.play_fx.clear();
@@ -1881,26 +1977,19 @@ impl World {
         events: &mut Vec<GameEvent>,
         bg_events: &mut Vec<crate::behavior_graph::BgEvent>,
     ) -> bool {
-        let entities: Vec<u64> = self
-            .play_bg
-            .iter()
-            .filter(|p| {
-                p.plan.schedule == schedule
-                    && camera_filter.is_none_or(|wanted| {
-                        self.cameras.iter().any(|c| c.id == p.entity) == wanted
-                    })
-            })
-            .map(|p| p.entity)
-            .collect();
+        let camera_pos = self.view_basis().eye;
+        let count = self.play_bg.len();
         let mut matched = false;
-        for entity in entities {
-            let Some(idx) = self
-                .play_bg
-                .iter()
-                .position(|p| p.entity == entity && p.plan.schedule == schedule)
-            else {
+        for _ in 0..count {
+            let mut entry = self.play_bg.pop_front().expect("count зафиксирован");
+            let entity = entry.entity;
+            if entry.plan.schedule != schedule
+                || camera_filter
+                    .is_some_and(|wanted| self.cameras.iter().any(|c| c.id == entity) != wanted)
+            {
+                self.play_bg.push_back(entry);
                 continue;
-            };
+            }
             // Сущность-скрипт — объект, камера (35b), огонь или пустышка
             // (анимация света).
             let is_camera = self.cameras.iter().any(|c| c.id == entity);
@@ -1909,15 +1998,57 @@ impl World {
             let obj = self.instances.iter().find(|o| o.id == entity);
             if obj.is_none() && !is_camera && !is_light && !is_group {
                 // Сущность уничтожена чужим скриптом — хвост не нужен.
-                self.play_bg.remove(idx);
                 continue;
             }
             if !is_camera && !is_light && !is_group && !obj.is_some_and(|o| o.enabled) {
+                self.play_bg.push_back(entry);
                 continue;
             }
-            // borrow: entry вынимается — tick требует &mut World целиком.
-            let mut entry = self.play_bg.remove(idx);
             matched = true;
+            // AI-LOD: Frame-граф тикается с ручным и дистанционным
+            // интервалом; пропущенные кадры копят dt и события шины.
+            let camera_distance = self
+                .bg_self_pos(entity)
+                .map(|pos| (pos - camera_pos).length())
+                .unwrap_or(0.0);
+            let tick_interval = if schedule == crate::behavior_graph::BgSchedule::Frame {
+                entry.plan.tick_interval_at(camera_distance)
+            } else {
+                0.0
+            };
+            let mut tick_dt = dt;
+            if tick_interval > 0.0 {
+                entry.tick_accum += dt;
+                // Путь мог быть посчитан после прошлого тика. Даём графу
+                // забрать его сразу: иначе у движущейся цели следующий LOD-тик
+                // отбросит ответ как устаревший и запрос будет гоняться вечно.
+                let path_ready = self.nav_ready.keys().any(|(requester, graph, _)| {
+                    *requester == entity && *graph == entry.plan.plan_uid
+                });
+                if entry.tick_accum + 1e-6 < tick_interval && !path_ready {
+                    // Шину кадра отдадим в конце прохода: события более
+                    // поздних графов тоже должны попасть в очередь.
+                    entry.skipped_frame = true;
+                    self.play_bg.push_back(entry);
+                    continue;
+                }
+                tick_dt = entry.tick_accum;
+                entry.tick_accum = 0.0;
+            } else {
+                // Интервал сняли/расписание fixed — накопление не нужно.
+                entry.tick_accum = 0.0;
+            }
+            // События пропущенных кадров + текущая шина: отдаются разом.
+            // Дефолтный путь (pending пуст) не клонирует шину.
+            let owned_events = if entry.pending_events.is_empty() {
+                None
+            } else {
+                let mut merged = std::mem::take(&mut entry.pending_events);
+                merged.extend(bg_events.iter().cloned());
+                Some(merged)
+            };
+            let tick_events: &[crate::behavior_graph::BgEvent] =
+                owned_events.as_deref().unwrap_or(bg_events.as_slice());
             // Точки остановки графа по uid плана; watch-окно читает живой
             // runtime отдельно и не клонируется в тик.
             let dbg_state = &self.behavior_debug;
@@ -1930,10 +2061,11 @@ impl World {
                 None
             };
             let frame = crate::behavior_graph::BgFrame {
-                dt,
+                dt: tick_dt,
                 play_time,
+                root_plan_uid: uid,
                 input,
-                events: bg_events,
+                events: tick_events,
                 trace: self.bg_trace,
                 debug: debug.as_ref(),
             };
@@ -1969,7 +2101,15 @@ impl World {
                 || self.lights.iter().any(|l| l.id == entity)
                 || self.groups.iter().any(|g| g.id == entity);
             if alive {
-                self.play_bg.push(entry);
+                self.play_bg.push_back(entry);
+            }
+        }
+        // Пропустившие кадр графы получают всю шину прохода, включая
+        // события, опубликованные графами ПОЗЖЕ их слота.
+        for entry in &mut self.play_bg {
+            if entry.skipped_frame {
+                entry.pending_events.extend(bg_events.iter().cloned());
+                entry.skipped_frame = false;
             }
         }
         matched
@@ -1986,10 +2126,51 @@ impl World {
         self.play_camera_render_models.clear();
     }
 
+    /// Выполнить ограниченное число запросов путей в FIFO. Поиск остаётся
+    /// синхронным, но бюджет не даёт толпе агентов устроить пик A* в одном кадре.
+    /// Готовый ответ живёт до потребления нодой; осиротевший ответ из
+    /// сменившейся ветки удаляется по короткому TTL.
+    fn process_nav_requests(&mut self) {
+        self.nav_paths_processed = 0;
+        self.nav_ready
+            .retain(|_, ready| ready.expires_at >= self.play_time_s);
+        while self.nav_paths_processed < self.nav_path_budget {
+            let Some(key) = self.nav_queue.pop_front() else {
+                break;
+            };
+            let Some(request) = self.nav_requests.remove(&key) else {
+                continue;
+            };
+            let path = self.navmesh.clone().and_then(|nav| {
+                crate::nav::find_path_partial_detailed(
+                    &nav,
+                    request.from,
+                    request.to,
+                    &mut self.nav_scratch,
+                )
+            });
+            self.nav_ready.insert(
+                key,
+                crate::world::NavReady {
+                    to: request.to,
+                    path,
+                    expires_at: self.play_time_s + 0.1,
+                },
+            );
+            self.nav_paths_processed += 1;
+        }
+    }
+
     fn play_bg_before_physics(&mut self, dt: f32) {
         if !self.playing {
             return;
         }
+        // Без physics fixed-шагов не будет. Не копим события Fixed-графов
+        // бесконечно: следующий реальный fixed-тик получит свежую шину.
+        if self.play_physics.is_none() {
+            self.play_fixed_events.clear();
+        }
+        self.process_nav_requests();
         self.play_time_s += dt;
         // Фейд смены сцены (11-20): тикаем ДО графов — на чёрной точке
         // Out ставим scene_load_request, тот же тик его дренирует (своп
@@ -2965,10 +3146,38 @@ impl World {
         a.controller.set_anim_param(axis, value);
     }
 
+    /// Забыть сущность в рантайме отрядов: групповые Entity-переменные и
+    /// заявки слотов (как цель, так и агент) на неё больше не живые.
+    fn bg_forget_entity(&mut self, id: u64) {
+        self.bg_group_vars
+            .retain(|_, v| !matches!(v, crate::behavior_graph::BgValue::Entity(e) if *e == id));
+        self.bg_slots.remove(&id);
+        self.nav_requests
+            .retain(|(requester, _, _), _| *requester != id);
+        self.nav_ready
+            .retain(|(requester, _, _), _| *requester != id);
+        self.nav_queue.retain(|(requester, _, _)| *requester != id);
+        self.bg_spatial_stamp = f32::NEG_INFINITY;
+        for claims in self.bg_slots.values_mut() {
+            claims.retain(|c| c.claimant != id);
+        }
+    }
+
     /// Удаление объекта из геймплея (этап 23b, симметрично
     /// [`World::spawn_gameplay_object`]): вне undo — снимок Play откатит.
     /// Дети (объекты и пустышки) переезжают в корень, тело физики сносится.
     pub fn remove_gameplay_object(&mut self, id: u64) -> bool {
+        let removed = self.remove_gameplay_object_inner(id);
+        // Отряды: ссылку забываем только когда сущности больше нет
+        // (удалена или не существовала). Живой неподдерживаемый пул
+        // (камера/эмиттер/декаль) остаётся целью — inner вернул false.
+        if removed || !self.entity_exists(id) {
+            self.bg_forget_entity(id);
+        }
+        removed
+    }
+
+    fn remove_gameplay_object_inner(&mut self, id: u64) -> bool {
         let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
             // Огонь/пустышка (Destroy из скрипта): удаляются так же; дети
             // пустышки — в корни, листья (камеры/свет/звук) — detach.
@@ -3035,6 +3244,9 @@ impl World {
         let (uid, graph) = crate::behavior_graph::load_asset(path)?;
         self.behavior_graphs.insert(uid, graph);
         self.behavior_graph_paths.insert(uid, graph_rel_key(path));
+        // План кешируется по uid: правка .geb обязана перекомпилировать
+        // граф на следующем Play (иначе новый tick_interval не доедет).
+        self.bg_plans.remove(&uid);
         Ok(uid)
     }
 
@@ -3048,6 +3260,7 @@ impl World {
             crate::behavior_graph::load_geb_str(text).map_err(|e| format!("{path}: {e}"))?;
         self.behavior_graphs.insert(uid, graph);
         self.behavior_graph_paths.insert(uid, graph_rel_key(path));
+        self.bg_plans.remove(&uid);
         self.touch();
         Ok(uid)
     }

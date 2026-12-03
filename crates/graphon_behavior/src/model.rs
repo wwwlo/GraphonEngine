@@ -11,6 +11,57 @@ use std::fmt;
 /// конвертируются в graphon_app при чтении).
 pub const BG_VERSION: u32 = 2;
 
+/// serde-skip для `tick_interval`: дефолт 0 (каждый кадр) в файл не пишется.
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Верхняя граница периода тика (сек): UI-поле и формат живут в одном
+/// диапазоне. Больше — бессмысленно для AI-LOD и опасно очередью событий.
+pub const BG_MAX_TICK_INTERVAL: f32 = 10.0;
+
+/// Нормализовать `tick_interval`: NaN/inf → 0 (каждый кадр), иначе кламп
+/// 0..=[`BG_MAX_TICK_INTERVAL`]. Одна точка истины для чтения, записи,
+/// компиляции и панели.
+pub fn normalize_tick_interval(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, BG_MAX_TICK_INTERVAL)
+    } else {
+        0.0
+    }
+}
+
+fn normalize_lod_distance(v: f32) -> f32 {
+    if v.is_finite() {
+        v.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Эффективный период Frame-графа на заданном расстоянии до камеры.
+/// `lod_distance > 0` и `lod_interval > 0` включают дальний LOD; ручной
+/// `tick_interval` остаётся нижней границей частоты в обоих режимах.
+pub fn effective_tick_interval(
+    tick_interval: f32,
+    lod_distance: f32,
+    lod_interval: f32,
+    camera_distance: f32,
+) -> f32 {
+    let base = normalize_tick_interval(tick_interval);
+    let far = normalize_tick_interval(lod_interval);
+    if lod_distance.is_finite()
+        && lod_distance > 0.0
+        && far > 0.0
+        && camera_distance.is_finite()
+        && camera_distance > lod_distance
+    {
+        base.max(far)
+    } else {
+        base
+    }
+}
+
 // ─── Типы и значения портов ──────────────────────────────────────────────
 
 /// Тип значения на порту. Exec — линия потока исполнения, остальные —
@@ -533,6 +584,18 @@ pub struct BehaviorGraph {
     pub version: u32,
     #[serde(default)]
     pub name: String,
+    /// Период тика графа в секундах: 0 — каждый render frame (дефолт).
+    /// Действует только на Frame-расписание; fixed-графы тикаются каждый
+    /// fixed-шаг. Пропущенные кадры копят dt и события шины до тика.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub tick_interval: f32,
+    /// Дистанция до активной камеры, после которой Frame-граф переходит на
+    /// `lod_interval`. 0 — дистанционный LOD выключен (дефолт, в файл не пишется).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub lod_distance: f32,
+    /// Период тика за `lod_distance`, сек. 0 — дистанционный LOD выключен.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub lod_interval: f32,
     #[serde(default)]
     pub vars: Vec<BgVar>,
     /// Сигнатура: входы/выходы «вызова как функции» (имя = имя
@@ -554,12 +617,25 @@ impl BehaviorGraph {
         BehaviorGraph {
             version: BG_VERSION,
             name: name.to_string(),
+            tick_interval: 0.0,
+            lod_distance: 0.0,
+            lod_interval: 0.0,
             vars: Vec::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
             nodes: Vec::new(),
             edges: Vec::new(),
         }
+    }
+
+    /// Период тика с учётом дистанционного LOD.
+    pub fn tick_interval_at(&self, camera_distance: f32) -> f32 {
+        effective_tick_interval(
+            self.tick_interval,
+            self.lod_distance,
+            self.lod_interval,
+            camera_distance,
+        )
     }
 
     /// Сигнатура графа (порядок портов — как в файле).
@@ -630,7 +706,7 @@ impl BehaviorGraph {
     /// Чтение v2. Старые файлы (version: 1) ядро не читает — конвертация
     /// на стороне graphon_app (serde-мост старого enum).
     pub fn from_geb_str(s: &str) -> Result<Self, String> {
-        let g: BehaviorGraph =
+        let mut g: BehaviorGraph =
             serde_yaml_ng::from_str(s).map_err(|e| format!("разбор .geb: {e}"))?;
         if g.version != BG_VERSION {
             return Err(format!(
@@ -638,11 +714,17 @@ impl BehaviorGraph {
                 g.version, BG_VERSION
             ));
         }
+        g.tick_interval = normalize_tick_interval(g.tick_interval);
+        g.lod_distance = normalize_lod_distance(g.lod_distance);
+        g.lod_interval = normalize_tick_interval(g.lod_interval);
         Ok(g)
     }
 
     /// Канонизация: узлы по возрастанию id, рёбра по (to_node, to_port).
     pub fn canonicalize(&mut self) {
+        self.tick_interval = normalize_tick_interval(self.tick_interval);
+        self.lod_distance = normalize_lod_distance(self.lod_distance);
+        self.lod_interval = normalize_tick_interval(self.lod_interval);
         self.nodes.sort_by_key(|n| n.id);
         self.edges
             .sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));

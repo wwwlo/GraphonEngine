@@ -36,15 +36,17 @@ mod tests;
 pub use compile::{BgError, BgPlan};
 pub use cx::{EvalCx, ExecCx};
 pub use host::{
-    BgCharacterMove, BgCharacterSettings, BgEvent, BgFrame, BgHost, BgInput, EV_ANIM,
+    BgCharacterMove, BgCharacterSettings, BgDetailedNavPath, BgDetailedNavPathResult, BgEvent,
+    BgFrame, BgHost, BgInput, BgNavPathResult, BgOffMeshTraversal, BgSlotClaim, EV_ANIM,
     EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
     EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK,
     EV_UI_HOVER,
 };
 pub use model::{
-    data_in, data_out, exec_port, BehaviorGraph, BgEdge, BgNode, BgParamDefault, BgParamOptions,
-    BgParamSpec, BgParamType, BgParamValue, BgPort, BgSigPort, BgType, BgValue, BgVar,
-    GraphSignature, BG_VERSION, EXEC_IN, EXEC_NEXT,
+    data_in, data_out, effective_tick_interval, exec_port, normalize_tick_interval, BehaviorGraph,
+    BgEdge, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPort,
+    BgSigPort, BgType, BgValue, BgVar, GraphSignature, BG_MAX_TICK_INTERVAL, BG_VERSION, EXEC_IN,
+    EXEC_NEXT,
 };
 pub use nodes::core_registry;
 pub use registry::{

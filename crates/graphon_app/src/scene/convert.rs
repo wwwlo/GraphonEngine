@@ -1022,6 +1022,7 @@ impl SceneData {
                 sky_env: self.sky_env_rel.clone(),
                 sky_graph: self.sky_graph_rel.clone(),
                 sky_intensity: self.sky_env_intensity,
+                navmesh: self.navmesh_rel.clone(),
                 ui_doc: self.ui_doc.clone(),
                 ui_lang: self.ui_lang.clone(),
                 probe_volume: None,
@@ -1125,7 +1126,7 @@ impl SceneData {
             sky_env_intensity: doc.settings.sky_intensity,
             ui_doc: doc.settings.ui_doc.clone(),
             ui_lang: doc.settings.ui_lang.clone(),
-            navmesh_rel: None,
+            navmesh_rel: doc.settings.navmesh.clone(),
             // Мультивольюмы (этап 2) + миграция легаси-полей этапа 1:
             // единственный объём старого .ges становится первой записью.
             probe_volumes: {

@@ -29,9 +29,10 @@ pub use graphon_behavior::runtime::tick;
 pub use graphon_behavior::save::{apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave};
 pub use graphon_behavior::{
     core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgBreakpoint,
-    BgCharacterMove, BgCharacterSettings, BgDebugSnapshot, BgDebugger, BgEdge, BgError, BgEvent,
-    BgFiredInfo, BgFrame, BgHalt, BgHost, BgInput, BgInstanceSnapshot, BgNode, BgNodeCategory,
-    BgNodeDef, BgNodeRegistry, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
+    BgCharacterMove, BgCharacterSettings, BgDebugSnapshot, BgDebugger, BgDetailedNavPath,
+    BgDetailedNavPathResult, BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHalt, BgHost,
+    BgInput, BgInstanceSnapshot, BgNavPathResult, BgNode, BgNodeCategory, BgNodeDef,
+    BgNodeRegistry, BgOffMeshTraversal, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgParamValue, BgPlan, BgPort, BgRayHit, BgResume, BgResumeMode, BgRuntime, BgSchedule,
     BgSigPort, BgSignatureResolver, BgStackFrame, BgSuspend, BgTrace, BgTraceEvent,
     BgTraceEventKind, BgType, BgValue, BgVar, BgWatchEntry, EvalCx, ExecCx, GraphSignature,
@@ -57,6 +58,12 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
             for def in nav_defs() {
                 r.register(def);
             }
+            for def in perception_defs() {
+                r.register(def);
+            }
+            for def in group_defs() {
+                r.register(def);
+            }
             for def in ui_defs() {
                 r.register(def);
             }
@@ -67,8 +74,10 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
 
 mod combat;
 mod exec;
+mod group;
 mod migrate;
 mod nav;
+mod perception;
 mod ui;
 
 #[cfg(test)]
@@ -78,7 +87,9 @@ mod tests;
 
 pub use combat::{combat_defs, deal_damage, segment_trs, spread_dir, WeaponState};
 pub use exec::load_asset;
+pub use group::group_defs;
 pub use nav::{nav_defs, MoveToPathState};
+pub use perception::perception_defs;
 pub use ui::ui_defs;
 
 #[cfg(test)]

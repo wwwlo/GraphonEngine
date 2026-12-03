@@ -61,6 +61,33 @@ fn jolt_raycast_hits_floor() {
         .is_none());
 }
 
+/// Луч из собственного тела: без exclude бьёт себя (t=0), с exclude —
+/// проходит к цели за ним. Так perceive-LOS не считает свою капсулу стеной.
+#[test]
+fn jolt_raycast_excludes_own_body() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    // Цель — пол с верхом на y=0.
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    // «Своё» тело — статичный блок 4×1×4 с центром y=5 (origin внутри).
+    world.add_body(
+        2,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(0.0, 5.0, 0.0))
+            * Mat4::from_scale(Vec3::new(4.0, 1.0, 4.0)),
+    );
+    let origin = Vec3::new(0.0, 5.0, 0.0);
+    let (own, own_toi, _) = world
+        .cast_ray_masked(origin, Vec3::NEG_Y, 100.0, 0xFFFF)
+        .expect("без exclude — попадание в себя");
+    assert_eq!(own, 2, "без exclude — попадание в своё тело");
+    assert!(own_toi <= 1e-3, "своё тело с t≈0: {own_toi}");
+    let (hit, toi, _) = world
+        .cast_ray_masked_ex(origin, Vec3::NEG_Y, 100.0, 0xFFFF, Some(2))
+        .expect("exclude своего тела — луч доходит до пола");
+    assert_eq!(hit, 1, "цель за своим телом");
+    assert!((toi - 5.0).abs() < 1e-3, "дистанция до верха пола: {toi}");
+}
+
 /// Слои коллизий (ПР3): паритет API — set_layer_masks + collision_layer
 /// в BodyParams фильтруют контакты; касты с маской видят только свои слои.
 #[test]

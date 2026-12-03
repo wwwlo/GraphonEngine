@@ -25,6 +25,10 @@ runtime:
   machine_fade_scale: 1.0    # глобальный темп кроссфейдов .geam
   bg:                        # рантаймы визуальных скриптов (по сущность × uid .geb)
     - { entity: 17, graph_uid: 456, rt: { vars: [...], pending: [...], started: true, locals: {...} } }
+  bg_group_vars:             # групповой blackboard отрядов: тег+ключ → значение
+    - { tag: "squad.alpha", key: "target", value: { Entity: 42 } }
+  bg_slots:                  # заявки слотов вокруг целей; expires — абсолютное play_time_s
+    - { target: 42, claims: [{ claimant: 17, index: 1, expires: 45.0 }] }
   physics:                   # тела: матрица + линейная/угловая скорости
     - { entity: 17, transform: [16 f32], lin: [...], ang: [...] }
   ragdolls:                  # куклы: active/blend + костные позы
@@ -67,7 +71,8 @@ stride. Каталог звуков берётся из `project.gproj`, не и
 
 | Сохраняется | Не сохраняется |
 |---|---|
-| Переменные/Delay/локальные состояния нод графов (Weapon, Chase, MoveTo, рекурсивный PersistentSub) | Состояния нод без хуков `save_local` — сброс с WARN'ом в лог |
+| Переменные/Delay/локальные состояния нод графов (Weapon, Chase, MoveTo, FindTarget, ClaimSlot, off-mesh прыжок, рекурсивный PersistentSub) | Состояния нод без хуков `save_local` — сброс с WARN'ом в лог |
+| Групповой blackboard отрядов и заявки слотов (`expires` — абсолютное `play_time_s`) | — |
 | Тела физики: позы + скорости (включая кости рэгдоллов) | Джойнты пересоздаются из сцены (не мутируются в Play) |
 | Рэгдоллы: active/blend + костные позы | — |
 | Партиклы: часы цикла, аккумулятор спавна, burst, rng | **Живые частицы** — эмиттер продолжит с time=X (визуальный скачок ~1–2 с) |

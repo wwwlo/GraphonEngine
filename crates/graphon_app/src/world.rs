@@ -1257,6 +1257,21 @@ impl SceneFade {
     }
 }
 
+pub(crate) type NavRequestKey = (u64, u64, u32);
+
+#[derive(Clone, Copy)]
+pub(crate) struct NavRequest {
+    pub from: Vec3,
+    pub to: Vec3,
+}
+
+pub(crate) struct NavReady {
+    pub to: Vec3,
+    pub path: Option<crate::nav::NavDetailedPath>,
+    /// Короткий TTL против осиротевших ответов из уже неактивной ветки.
+    pub expires_at: f32,
+}
+
 /// Игровой мир: симуляция.
 pub struct World {
     /// Имя сцены (из файла/демо) — панель и заголовок редактора.
@@ -1391,13 +1406,34 @@ pub struct World {
     /// в start_play, тикается в update (только в Play).
     /// Визуальные скрипты Play (этап 23b): скомпилированные планы + их
     /// состояние, по одной записи на сущность с назначенным .geb.
-    pub(crate) play_bg: Vec<PlayBg>,
+    pub(crate) play_bg: std::collections::VecDeque<PlayBg>,
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
     /// Author id объекта опоры последнего CharacterMove; внутренний BodyId
     /// за пределы physics не выходит.
     pub(crate) bg_ground_entity: std::collections::HashMap<u64, u64>,
+    /// Групповые переменные отрядов Play: (тег группы, ключ) → значение.
+    /// Живут сессию Play, общие для всех сущностей тега; сбрасываются на
+    /// входе и выходе из Play и переживают сейв/загрузку Play.
+    pub(crate) bg_group_vars:
+        std::collections::BTreeMap<(String, String), crate::behavior_graph::BgValue>,
+    /// Занятые слоты вокруг целей (нода «Занять слот»): target → заявки
+    /// (агент, индекс кольца, срок жизни). TTL — игровое время Play;
+    /// переживают сейв/загрузку вместе с групповым blackboard.
+    pub(crate) bg_slots: std::collections::HashMap<u64, Vec<graphon_behavior::BgSlotClaim>>,
+    /// Очередь синхронных запросов путей с бюджетом на render frame.
+    /// Результаты живут один кадр и забираются соответствующей нодой.
+    pub(crate) nav_requests: std::collections::HashMap<NavRequestKey, NavRequest>,
+    pub(crate) nav_queue: std::collections::VecDeque<NavRequestKey>,
+    pub(crate) nav_ready: std::collections::HashMap<NavRequestKey, NavReady>,
+    pub(crate) nav_scratch: crate::nav::NavPathScratch,
+    pub nav_path_budget: usize,
+    pub nav_paths_processed: usize,
+    /// Пространственная сетка позиционированных инстансов для AI separation;
+    /// перестраивается лениво один раз на игровое время.
+    pub(crate) bg_spatial: std::collections::HashMap<(i32, i32, i32), Vec<(u64, Vec3)>>,
+    pub(crate) bg_spatial_stamp: f32,
     /// Runtime шагов: курсоры, cue-очереди и вариативность; в сейвы не входит.
     pub(crate) footsteps: footsteps::FootstepRuntime,
     /// Горизонтальная/вертикальная скорость последнего kinematic-носителя,
@@ -2265,8 +2301,22 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_self_pos(id)
     }
 
+    fn entity_transform(&self, id: u64) -> Option<glam::Mat4> {
+        self.world_transform_of(id)
+    }
+
     fn entity_parent(&self, id: u64) -> Option<u64> {
         self.parent_of_id(id)
+    }
+
+    /// Годится ли сущность в цель: существует, включена и имеет позицию.
+    /// Камеры/свет/группы флага enabled не имеют — живы, если есть. Пулы
+    /// без трансформа (декали, UI и т.п.) не годятся в навигационную цель.
+    fn entity_targetable(&self, id: u64) -> bool {
+        match self.instances.iter().find(|o| o.id == id) {
+            Some(o) => o.enabled,
+            None => self.entity_exists(id) && self.bg_self_pos(id).is_some(),
+        }
     }
 
     fn translate(&mut self, id: u64, delta: glam::Vec3) {
@@ -2457,6 +2507,16 @@ impl crate::behavior_graph::BgHost for World {
         self.find_by_tag_cached(tag, include_children)
     }
 
+    fn nearby_entities(
+        &mut self,
+        pos: glam::Vec3,
+        radius: f32,
+        tag: &str,
+        include_children: bool,
+    ) -> Vec<u64> {
+        self.bg_nearby_entities(pos, radius, tag, include_children)
+    }
+
     fn add_tag(&mut self, id: u64, tag: &str) {
         self.add_tag(id, tag);
     }
@@ -2486,6 +2546,52 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_set_var(id, name, value)
     }
 
+    // ─── Групповой blackboard отрядов ────────────────────────────────────
+
+    fn group_var(&self, tag: &str, key: &str) -> Option<crate::behavior_graph::BgValue> {
+        self.bg_group_vars
+            .get(&(tag.to_string(), key.to_string()))
+            .cloned()
+    }
+
+    fn set_group_var(
+        &mut self,
+        tag: &str,
+        key: &str,
+        value: crate::behavior_graph::BgValue,
+    ) -> bool {
+        self.bg_group_vars
+            .insert((tag.to_string(), key.to_string()), value);
+        true
+    }
+
+    fn claim_slot(
+        &mut self,
+        target: u64,
+        slots: u32,
+        radius: f32,
+        ttl: f32,
+        claimant: u64,
+    ) -> Option<glam::Vec3> {
+        let target_pos = self.bg_self_pos(target)?;
+        // Мёртвые/вышедшие агенты освобождают слот сразу, не дожидаясь TTL:
+        // их из мира Play уже удалили, поза не находится.
+        let dead: Vec<u64> = self
+            .bg_slots
+            .get(&target)
+            .map(|cs| {
+                cs.iter()
+                    .filter(|c| c.claimant != claimant && self.bg_self_pos(c.claimant).is_none())
+                    .map(|c| c.claimant)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let now = self.play_time_s;
+        let claims = self.bg_slots.entry(target).or_default();
+        claims.retain(|c| !dead.contains(&c.claimant));
+        graphon_behavior::host::claim_slot_in(claims, slots, radius, ttl, now, claimant, target_pos)
+    }
+
     // ─── Луч и навигация ─────────────────────────────────────────────────
 
     fn cast_ray(
@@ -2507,6 +2613,90 @@ impl crate::behavior_graph::BgHost for World {
 
     fn nav_path(&mut self, from: glam::Vec3, to: glam::Vec3) -> Option<Vec<glam::Vec3>> {
         self.nav_find_path(from, to)
+    }
+
+    fn nav_path_partial(
+        &mut self,
+        from: glam::Vec3,
+        to: glam::Vec3,
+    ) -> Option<(Vec<glam::Vec3>, bool)> {
+        self.nav_find_path_partial(from, to)
+    }
+
+    fn nav_path_request(
+        &mut self,
+        requester: u64,
+        graph: u64,
+        node: u32,
+        from: glam::Vec3,
+        to: glam::Vec3,
+    ) -> crate::behavior_graph::BgNavPathResult {
+        let key = (requester, graph, node);
+        if self.navmesh.is_none() {
+            return crate::behavior_graph::BgNavPathResult::Ready(None);
+        }
+        // Ответ принадлежит ключу ноды. Цель могла сдвинуться, пока запрос
+        // ждал очередь: путь всё равно отдаём один раз, а нода решит реплан
+        // по своему порогу вместо выбрасывания работы и нового A* каждый тик.
+        if let Some(ready) = self.nav_ready.remove(&key) {
+            return crate::behavior_graph::BgNavPathResult::Ready(
+                ready.path.map(|path| (path.points, path.complete)),
+            );
+        }
+        if !self.nav_requests.contains_key(&key) {
+            self.nav_queue.push_back(key);
+        }
+        self.nav_requests.insert(key, NavRequest { from, to });
+        crate::behavior_graph::BgNavPathResult::Pending
+    }
+
+    fn nav_capsule_supported(&self, radius: f32, half_height: f32) -> Option<bool> {
+        self.navmesh.as_ref().map(|nav| {
+            let config = nav.bake_config();
+            // Радиус навмеша может быть меньше капсулы старого графа:
+            // сохраняем совместимость, а превышение роста запрещаем.
+            2.0 * (half_height.max(0.0) + radius.max(0.0)) <= config.height + 1e-3
+        })
+    }
+
+    fn nav_path_request_detailed(
+        &mut self,
+        requester: u64,
+        graph: u64,
+        node: u32,
+        from: glam::Vec3,
+        to: glam::Vec3,
+    ) -> crate::behavior_graph::BgDetailedNavPathResult {
+        let key = (requester, graph, node);
+        if self.navmesh.is_none() {
+            return crate::behavior_graph::BgDetailedNavPathResult::Ready(None);
+        }
+        // Сверка с актуальной целью — ответственность вызывающей ноды.
+        // Здесь ответ снимается независимо от задержки очереди.
+        if let Some(ready) = self.nav_ready.remove(&key) {
+            return crate::behavior_graph::BgDetailedNavPathResult::Ready(ready.path.map(|path| {
+                crate::behavior_graph::BgDetailedNavPath {
+                    requested_to: ready.to,
+                    points: path.points,
+                    complete: path.complete,
+                    traversals: path
+                        .traversals
+                        .into_iter()
+                        .map(|jump| crate::behavior_graph::BgOffMeshTraversal {
+                            waypoint: jump.waypoint,
+                            start: jump.start,
+                            end: jump.end,
+                            cost: jump.cost,
+                        })
+                        .collect(),
+                }
+            }));
+        }
+        if !self.nav_requests.contains_key(&key) {
+            self.nav_queue.push_back(key);
+        }
+        self.nav_requests.insert(key, NavRequest { from, to });
+        crate::behavior_graph::BgDetailedNavPathResult::Pending
     }
 
     // ─── Анимация ────────────────────────────────────────────────────────
@@ -2740,6 +2930,13 @@ pub struct PlayBg {
     /// граф» тикает тот же план без компиляции на каждый вызов).
     pub plan: std::sync::Arc<crate::behavior_graph::BgPlan>,
     pub rt: crate::behavior_graph::BgRuntime,
+    /// Накопленное dt для графа с `tick_interval` (интервал 0 — не копится).
+    pub tick_accum: f32,
+    /// События пропущенных кадров: отдаются на ближайшем тике.
+    pub pending_events: Vec<crate::behavior_graph::BgEvent>,
+    /// Граф пропустил этот кадр: в конце прохода ему достанется вся шина
+    /// кадра, включая события более поздних графов.
+    pub skipped_frame: bool,
 }
 
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
@@ -2914,6 +3111,7 @@ impl World {
         world.project_load_error = project_error;
         world.project_path = project_path;
         world.asset_db = asset_db;
+        world.warn_unknown_graph_tags();
         world.reload_surface_audio();
         world.apply_anim_env();
         world.apply_shader_functions_env();
@@ -3023,5 +3221,9 @@ impl Default for World {
     }
 }
 
+#[cfg(test)]
+mod ai_perf_tests;
+#[cfg(test)]
+mod group_tests;
 #[cfg(test)]
 mod tests;

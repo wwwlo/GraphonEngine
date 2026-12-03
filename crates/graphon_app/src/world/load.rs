@@ -50,6 +50,7 @@ impl World {
         self.project = project;
         self.project_load_error = project_error;
         self.project_path = project_path;
+        self.warn_unknown_graph_tags();
         self.reload_surface_audio();
         // Миграция inline-кривых частиц → .gecv (идемпотентна; старые .ges
         // и .gesp-патчи с inline-ключами получают ассеты в assets/curves/).
@@ -377,7 +378,7 @@ impl World {
             },
             view_camera: None,
             playing: false,
-            play_bg: Vec::new(),
+            play_bg: Default::default(),
             bg_grounded: std::collections::HashMap::new(),
             bg_ground_entity: std::collections::HashMap::new(),
             footsteps: super::footsteps::FootstepRuntime::default(),
@@ -471,6 +472,16 @@ impl World {
             tag_warned: Default::default(),
             tag_version: 0,
             tag_cache: Default::default(),
+            bg_group_vars: Default::default(),
+            bg_slots: Default::default(),
+            nav_requests: Default::default(),
+            nav_queue: Default::default(),
+            nav_ready: Default::default(),
+            nav_scratch: Default::default(),
+            nav_path_budget: 4,
+            nav_paths_processed: 0,
+            bg_spatial: Default::default(),
+            bg_spatial_stamp: f32::NEG_INFINITY,
             play_remove: Vec::new(),
             play_fx: Vec::new(),
             play_cam: PlayCamera {
@@ -672,9 +683,6 @@ impl World {
             // дерева пишет сюда же.
             child_order: scene.child_order.clone(),
         };
-        // Закрытый реестр тегов: ноды .geb с тегами вне словаря проекта
-        // предупреждаются один раз за сессию (после сборки реестра графов).
-        world.warn_unknown_graph_tags();
         // Небо (нода «Мир»): режим и яркость — сразу из сейва; HDRI
         // декодируется из rel-пути, sky-граф резолвится в uid с проверкой
         // класса (тот же путь, что у пикера в инспекторе).

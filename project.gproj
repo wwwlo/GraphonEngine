@@ -8,6 +8,13 @@ tags:
 - ground
 - water
 - player
+- player.combat
+- viewmodel
+- target
+- ai.patrol
+- ai.guard
+- ai.enemy
+- ai.squad
 build:
   output_dir: C:/Users/Lis/Documents/Новая папка
 audio:

@@ -697,7 +697,22 @@ impl PhysicsWorldJolt {
         max_toi: f32,
         mask: u16,
     ) -> Option<(u64, f32, Vec3)> {
-        let (hit, t, n) = self.sys.cast_ray(origin, dir, max_toi, None, mask)?;
+        self.cast_ray_masked_ex(origin, dir, max_toi, mask, None)
+    }
+
+    /// Рейкаст с маской и исключением тела (авторский id стрелка): луч из
+    /// своей капсулы не должен попадать в себя. Нет тела у id — без
+    /// исключения (игрок-капсула телом не является).
+    pub fn cast_ray_masked_ex(
+        &mut self,
+        origin: Vec3,
+        dir: Vec3,
+        max_toi: f32,
+        mask: u16,
+        exclude: Option<u64>,
+    ) -> Option<(u64, f32, Vec3)> {
+        let exclude = exclude.and_then(|id| self.ids.get(&id).copied());
+        let (hit, t, n) = self.sys.cast_ray(origin, dir, max_toi, exclude, mask)?;
         let author = self.sys.body(hit)?.user_id;
         Some((author, t, n))
     }

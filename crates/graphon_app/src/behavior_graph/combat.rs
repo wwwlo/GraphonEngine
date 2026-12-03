@@ -13,8 +13,11 @@ use graphon_behavior::model::{
     BgPort, BgType, BgValue, NEXT_OUT,
 };
 use graphon_behavior::registry::{BgNodeCategory, BgNodeDef};
-use graphon_behavior::runtime::BgRayHit;
+use graphon_behavior::runtime::{BgRayHit, BgRuntime};
+use graphon_behavior::BgPlan;
 use std::any::Any;
+
+use super::nav::{MoveToPathSave, MoveToPathState};
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
 
@@ -36,7 +39,17 @@ const WEAPON_IN: &[BgPort] = &[
     data_in("даль", BgValue::F32(100.0)),
 ];
 const RELOAD_IN: &[BgPort] = &[exec_port("пуск")];
-const CHASE_IN: &[BgPort] = &[exec_port("пуск")];
+// Chase: exec + необязательная явная цель (0 — старый автопоиск по тегу).
+const CHASE_IN: &[BgPort] = &[exec_port("пуск"), data_in("цель", BgValue::Entity(0))];
+const CHASE_OUT: &[BgPort] = &[
+    exec_port("далее"),
+    data_out("цель", BgType::Entity),
+    data_out("дистанция", BgType::F32),
+    data_out("в пути", BgType::Bool),
+    data_out("заблокирован", BgType::Bool),
+    data_out("кулдаун", BgType::F32),
+    data_out("удар", BgType::Bool),
+];
 const RAGDOLL_IN: &[BgPort] = &[exec_port("пуск"), data_in("цель", BgValue::Entity(0))];
 // Луч: exec-продолжение + результат пуска (мимо — цель 0, дистанция 0,
 // точка/нормаль нулевые).
@@ -100,6 +113,31 @@ pub fn deal_damage(
     }
     host.post_event(BgEvent::new(EV_DEATH, killer, target, []));
     true
+}
+
+/// Своя f32-переменная инстанса напрямую. Во время тика хост не видит
+/// рантайм самой сущности (запись вынута из play_bg), поэтому боевые ноды
+/// по себе читают/пишут `cx.rt.vars`, а через BgHost — только чужих.
+fn own_var_f32(plan: &BgPlan, rt: &BgRuntime, var: &str) -> Option<f32> {
+    let i = BgRuntime::var_index(plan, var)?;
+    match rt.vars.get(i) {
+        Some(BgValue::F32(v)) => Some(*v),
+        _ => None,
+    }
+}
+
+/// Запись своей f32-переменной инстанса (тип обязан совпасть).
+fn set_own_var_f32(plan: &BgPlan, rt: &mut BgRuntime, var: &str, value: f32) -> bool {
+    let Some(i) = BgRuntime::var_index(plan, var) else {
+        return false;
+    };
+    match rt.vars.get_mut(i) {
+        Some(slot @ BgValue::F32(_)) => {
+            *slot = BgValue::F32(value);
+            true
+        }
+        _ => false,
+    }
 }
 
 // ─── Чистая математика выстрела (из world.rs graphon_app) ────────────────
@@ -247,13 +285,31 @@ impl BgNodeDef for Damage {
         let amount = cx.eval_in_f32(1);
         let target = cx.eval_in_entity(2);
         let who = own_or(cx.self_id, target);
-        deal_damage(
-            cx.host,
-            who,
-            amount,
-            cx.self_id,
-            node.param_str_or("var", "hp"),
-        );
+        let var = node.param_str_or("var", "hp");
+        if who == cx.self_id {
+            // Свой рантайм: хост в тике его не видит. Хост-путь остаётся
+            // fallback'ом (граф без объявленной переменной, тестовые хосты).
+            if let Some(cur) = own_var_f32(cx.plan, cx.rt, var) {
+                if amount > 0.0 && cur > 0.0 {
+                    let left = (cur - amount).max(0.0);
+                    if set_own_var_f32(cx.plan, cx.rt, var, left) {
+                        cx.host.post_event(BgEvent::new(
+                            EV_DAMAGE,
+                            cx.self_id,
+                            who,
+                            [("amount", BgValue::F32(amount))],
+                        ));
+                        if left <= 0.0 {
+                            cx.host
+                                .post_event(BgEvent::new(EV_DEATH, cx.self_id, who, []));
+                        }
+                    }
+                }
+                cx.next();
+                return;
+            }
+        }
+        deal_damage(cx.host, who, amount, cx.self_id, var);
         cx.next();
     }
 }
@@ -291,6 +347,13 @@ impl BgNodeDef for Heal {
         let target = cx.eval_in_entity(2);
         let who = own_or(cx.self_id, target);
         let var = node.param_str_or("var", "hp");
+        if who == cx.self_id {
+            if let Some(cur) = own_var_f32(cx.plan, cx.rt, var) {
+                set_own_var_f32(cx.plan, cx.rt, var, cur + amount.max(0.0));
+                cx.next();
+                return;
+            }
+        }
         if let Some(cur) = cx.host.entity_var_f32(who, var) {
             cx.host.set_entity_var_f32(who, var, cur + amount.max(0.0));
         }
@@ -332,8 +395,17 @@ impl BgNodeDef for SetHealth {
         let target = cx.eval_in_entity(2);
         let who = own_or(cx.self_id, target);
         let var = node.param_str_or("var", "hp");
+        let new = value.max(0.0);
+        if who == cx.self_id {
+            if let Some(cur) = own_var_f32(cx.plan, cx.rt, var) {
+                if set_own_var_f32(cx.plan, cx.rt, var, new) && cur > 0.0 && new <= 0.0 {
+                    cx.host.post_event(BgEvent::new(EV_DEATH, 0, who, []));
+                }
+                cx.next();
+                return;
+            }
+        }
         if let Some(cur) = cx.host.entity_var_f32(who, var) {
-            let new = value.max(0.0);
             cx.host.set_entity_var_f32(who, var, new);
             if cur > 0.0 && new <= 0.0 {
                 cx.host.post_event(BgEvent::new(EV_DEATH, 0, who, []));
@@ -750,6 +822,146 @@ impl BgNodeDef for Reload {
 /// attack_rate.
 pub struct Chase;
 
+/// Радиус прибытия к текущей точке пути у Chase (параметра arrive у ноды
+/// нет; дефолт совпадает с MoveTo).
+const CHASE_ARRIVE: f32 = 0.3;
+
+/// Пауза между повторными запросами пути, когда он не строится (цель вне
+/// навмеша/недостижима) или только что закончился: A* не должен идти
+/// каждый кадр на статичную недостижимую цель.
+const CHASE_NAV_RETRY: f32 = 0.5;
+
+/// Минимальный интервал реплана по сдвигу цели (непрерывно бегущая цель
+/// не должна дёргать A* каждый кадр).
+const CHASE_MIN_REPLAN: f32 = 0.1;
+
+/// После стольких неудачных запросов пути к одной и той же точке A*
+/// больше не зовём, пока цель не сдвинется (бесконечные попытки).
+const CHASE_NAV_MAX_FAILS: u8 = 6;
+
+/// Сколько секунд стоим после застревания до следующей попытки пути.
+const CHASE_STUCK_PAUSE: f32 = 1.0;
+
+/// Состояние ноды Chase: кулдаун удара (абсолютное игровое время) и
+/// текущий путь к цели (None — шаг по прямой / цель в радиусе).
+#[derive(Clone, Debug)]
+pub(crate) struct ChaseState {
+    pub cooldown: f32,
+    pub path: Option<MoveToPathState>,
+    /// Цель последней попытки nav_path и время следующей попытки —
+    /// недостижимая цель не вызывает A* каждый кадр.
+    pub nav_try_target: Option<Vec3>,
+    pub nav_retry_at: f32,
+    /// До этого времени агент не двигается: частичный путь кончился у
+    /// недостижимой цели/застревание (ждём ретрая, не толкаемся в стену).
+    pub blocked_until: f32,
+    /// Подряд неудачные запросы пути к текущей точке (экспоненциальный
+    /// ретрай; сбрасывается успехом/сдвигом цели).
+    pub nav_fails: u8,
+    /// Секунды без пост-move прогресса и число репланов после застревания.
+    pub stuck: f32,
+    pub replans: u8,
+    /// Время последнего построения пути (min replan interval).
+    pub last_plan: f32,
+    /// Диагностика последнего тика для data-выходов и отладчика.
+    pub target: u64,
+    pub distance: f32,
+    pub moving: bool,
+    pub blocked: bool,
+    pub attacked: bool,
+}
+
+impl Default for ChaseState {
+    fn default() -> Self {
+        Self {
+            cooldown: f32::NEG_INFINITY,
+            path: None,
+            nav_try_target: None,
+            nav_retry_at: f32::NEG_INFINITY,
+            blocked_until: f32::NEG_INFINITY,
+            nav_fails: 0,
+            stuck: 0.0,
+            replans: 0,
+            last_plan: f32::NEG_INFINITY,
+            target: 0,
+            distance: 0.0,
+            moving: false,
+            blocked: false,
+            attacked: false,
+        }
+    }
+}
+
+/// DTO [`ChaseState`] для сейвов (Э2): кулдаун + путь.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChaseStateSave {
+    cooldown: f32,
+    path: Option<MoveToPathSave>,
+}
+
+/// Старый формат (Э2) — голое число кулдауна; новый — map.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ChaseStateLoad {
+    Legacy(f64),
+    Full(ChaseStateSave),
+}
+
+impl ChaseStateSave {
+    fn of(st: &ChaseState) -> Self {
+        Self {
+            cooldown: st.cooldown,
+            path: st.path.as_ref().map(MoveToPathSave::of),
+        }
+    }
+    fn into_state(self) -> ChaseState {
+        ChaseState {
+            cooldown: self.cooldown,
+            path: self.path.and_then(MoveToPathSave::into_state),
+            ..Default::default()
+        }
+    }
+}
+
+/// Цель жива по переменной `alive_var` (нет переменной — считаем живой;
+/// пусто — фильтр выключен).
+fn target_alive(host: &dyn graphon_behavior::host::BgHost, id: u64, alive_var: &str) -> bool {
+    if alive_var.is_empty() {
+        return true;
+    }
+    host.entity_var_f32(id, alive_var).is_none_or(|v| v > 0.0)
+}
+
+/// Видимость цели: луч от груди агента к центру цели. Хост без хитскана
+/// (None) — линия считается чистой; попадание в чужую сущность — стена.
+fn has_line_of_sight(
+    host: &mut dyn graphon_behavior::host::BgHost,
+    self_id: u64,
+    target_id: u64,
+    from: Vec3,
+    to: Vec3,
+    half_height: f32,
+) -> bool {
+    let eye = from + Vec3::Y * half_height.max(0.1);
+    // Целимся в корпус цели, а не в точку ног: иначе луч уходит в пол.
+    let aim = to + Vec3::Y * half_height.max(0.1);
+    let dir = aim - eye;
+    let dist = dir.length();
+    if dist <= 1e-4 {
+        return true;
+    }
+    match host.cast_ray(eye, dir / dist, dist, self_id) {
+        Some(hit) => hit.target == target_id,
+        None => true,
+    }
+}
+
+/// Пауза перед следующей попыткой пути: растёт с числом подряд неудач
+/// (0.5 → 1 → 2 → 4 c) и упирается в потолок.
+fn chase_nav_backoff(fails: u8) -> f32 {
+    (CHASE_NAV_RETRY * (1u16 << fails.min(3) as u16) as f32).min(4.0)
+}
+
 impl BgNodeDef for Chase {
     fn kind_id(&self) -> &'static str {
         "chase"
@@ -775,7 +987,7 @@ impl BgNodeDef for Chase {
         CHASE_IN
     }
     fn outputs(&self) -> &'static [BgPort] {
-        NEXT_OUT
+        CHASE_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
         const P: &[BgParamSpec] = &[
@@ -798,20 +1010,39 @@ impl BgNodeDef for Chase {
             BgParamSpec::required("attack_rate", BgParamType::F32),
             BgParamSpec::required("radius", BgParamType::F32),
             BgParamSpec::required("half_height", BgParamType::F32),
+            BgParamSpec::with_options(
+                "avoid_tag",
+                BgParamType::Str,
+                BgParamDefault::Str(""),
+                BgParamOptions::SRC_TAGS,
+            )
+            .with_label("обходить")
+            .with_hint("тег соседей для расталкивания; пусто — выкл"),
+            BgParamSpec::with_default("require_los", BgParamType::Bool, BgParamDefault::Bool(true))
+                .with_label("нужна видимость")
+                .with_hint("луч до цели перед ударом; стена между — удара нет"),
             BgParamSpec::with_default("var", BgParamType::Str, BgParamDefault::Str("hp")),
+            BgParamSpec::with_default("alive_var", BgParamType::Str, BgParamDefault::Str("hp"))
+                .with_label("живость")
+                .with_hint("переменная > 0; пусто — без фильтра"),
         ];
         P
     }
     fn bake(&self, node: &BgNode) -> Result<Option<std::sync::Arc<dyn Any + Send + Sync>>, String> {
         Ok(Some(std::sync::Arc::new(ChaseBaked::of(node))))
     }
-    // Сейв-хуки (Э2): кулдаун удара — абсолютное игровое время (f32 в local).
+    // Сейв-хуки (Э2): кулдаун удара (абсолютное игровое время) и путь.
     fn save_local(
         &self,
         _node: &BgNode,
         local: &dyn Any,
         _reg: &graphon_behavior::BgNodeRegistry,
     ) -> Option<serde_yaml_ng::Value> {
+        if let Some(st) = local.downcast_ref::<ChaseState>() {
+            return serde_yaml_ng::to_value(ChaseStateSave::of(st)).ok();
+        }
+        // Legacy-local: голый f32 кулдауна (рантайм старого формата) —
+        // пишем как есть, чтобы старый сейв остался читаемым.
         let cd = local.downcast_ref::<f32>()?;
         serde_yaml_ng::to_value(*cd).ok()
     }
@@ -822,8 +1053,14 @@ impl BgNodeDef for Chase {
         _reg: &graphon_behavior::BgNodeRegistry,
         _host: &mut dyn graphon_behavior::BgHost,
     ) -> Option<Box<dyn Any + Send>> {
-        let cd: f64 = serde_yaml_ng::from_value(value).ok()?;
-        Some(Box::new(cd as f32))
+        let s: ChaseStateLoad = serde_yaml_ng::from_value(value).ok()?;
+        // Старый формат — голый f32 кулдауна: local остаётся f32, exec
+        // мигрирует в ChaseState при первом тике (путь строится заново).
+        let local: Box<dyn Any + Send> = match s {
+            ChaseStateLoad::Legacy(cd) => Box::new(cd as f32),
+            ChaseStateLoad::Full(f) => Box::new(f.into_state()),
+        };
+        Some(local)
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target_tag = node.param_str("target_tag");
@@ -841,47 +1078,317 @@ impl BgNodeDef for Chase {
             b.half_height,
         );
         let var = node.param_str_or("var", "hp");
+        let alive_var = node.param_str_or("alive_var", "hp");
+        let require_los = node.param_bool("require_los", true);
+        let avoid_tag = node.param_str_or("avoid_tag", "");
         let dt = cx.frame.dt;
         let self_id = cx.self_id;
-        // Снимок ближайшей цели ДО &mut-действий (borrow). Кэшированный
-        // запрос: Chase тикает каждый кадр, rescan сцены на агента дорог.
+        // Необязательная явная цель (0 — старый автопоиск по тегу).
+        let explicit = cx.eval_in_entity(1);
+        // Local старого формата (голый f32 кулдауна из старых сейвов) —
+        // мигрируем в ChaseState до local_entry.
+        if cx.rt.local_ref::<ChaseState>(node.id).is_none() {
+            if let Some(cd) = cx.rt.local_ref::<f32>(node.id).copied() {
+                cx.rt.local_set(
+                    node.id,
+                    ChaseState {
+                        cooldown: cd,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        // Снимок цели ДО &mut-действий (borrow). Кэшированный запрос:
+        // Chase тикает каждый кадр, rescan сцены на агента дорог.
         let from = cx.host.entity_position(self_id);
         let target = from.and_then(|from| {
+            if explicit != 0 && explicit != self_id {
+                // Явная цель: тег не важен; мёртвая/неадресуемая — нет цели.
+                let p = cx.host.entity_position(explicit)?;
+                if !cx.host.entity_targetable(explicit)
+                    || !target_alive(cx.host, explicit, alive_var)
+                {
+                    return None;
+                }
+                return Some((explicit, (p - from).length()));
+            }
             let mut best: Option<(u64, f32)> = None;
             for id in cx.host.find_by_tag_cached(target_tag, include_children) {
+                if id == self_id
+                    || !cx.host.entity_targetable(id)
+                    || !target_alive(cx.host, id, alive_var)
+                {
+                    continue;
+                }
                 if let Some(p) = cx.host.entity_position(id) {
                     let d = (p - from).length();
-                    if best.map_or(true, |(_, bd)| d < bd) {
+                    if best.is_none_or(|(_, bd)| d < bd) {
                         best = Some((id, d));
                     }
                 }
             }
             best
         });
+        let mut attacked = false;
+        let mut moved = false;
+        let mut blocked = false;
         if let (Some(from), Some((target_id, dist))) = (from, target) {
-            if dist > attack_range {
-                let to = cx
-                    .host
-                    .entity_position(target_id)
-                    .map_or(glam::Vec3::ZERO, |p| p - from)
-                    .normalize_or_zero()
-                    * (speed * dt);
-                cx.host
-                    .move_character(self_id, to, radius.max(1e-3), half_height.max(1e-3), dt);
-            } else {
-                let cd = cx
+            let target_pos = cx.host.entity_position(target_id).unwrap_or(from);
+            let capsule_support = cx.host.nav_capsule_supported(radius, half_height);
+            let capsule_retry = cx
+                .rt
+                .local_ref::<ChaseState>(node.id)
+                .is_some_and(|st| cx.frame.play_time < st.nav_retry_at);
+            if dist > attack_range && !capsule_retry && capsule_support == Some(false) {
+                log::warn!(
+                    "chase: капсула R={radius:.3}/H={half_height:.3} больше допуска навмеша"
+                );
+                let now = cx.frame.play_time;
+                let st = cx
                     .rt
-                    .local_ref::<f32>(node.id)
-                    .copied()
-                    .unwrap_or(f32::NEG_INFINITY);
-                if cx.frame.play_time >= cd {
-                    deal_damage(cx.host, target_id, attack_damage, self_id, var);
-                    *cx.rt.local_entry::<f32>(node.id, || f32::NEG_INFINITY) =
-                        cx.frame.play_time + attack_rate.max(0.01);
+                    .local_entry::<ChaseState>(node.id, ChaseState::default);
+                st.path = None;
+                st.nav_fails = st.nav_fails.saturating_add(1);
+                st.nav_retry_at = now + chase_nav_backoff(st.nav_fails);
+                st.blocked_until = st.nav_retry_at;
+                cx.next();
+                return;
+            }
+            if dist > attack_range {
+                let now = cx.frame.play_time;
+                let st = cx
+                    .rt
+                    .local_entry::<ChaseState>(node.id, ChaseState::default);
+                let target_moved = st
+                    .nav_try_target
+                    .is_none_or(|p| (p - target_pos).length_squared() > 0.25);
+                // Путь устарел: его нет (цель сдвинулась >0.5 м или вышла
+                // пауза ретрая) либо цель сдвинулась от точки маршрута —
+                // но реплан по сдвигу не чаще CHASE_MIN_REPLAN. Пауза
+                // ретрая действует и на движущуюся цель.
+                let stale = match &st.path {
+                    Some(p) => {
+                        (p.target - target_pos).length_squared() > 0.25
+                            && now - st.last_plan >= CHASE_MIN_REPLAN
+                    }
+                    None => {
+                        now >= st.nav_retry_at
+                            && (target_moved || st.nav_fails < CHASE_NAV_MAX_FAILS)
+                    }
+                };
+                let mut path_pending = false;
+                if stale {
+                    match cx.host.nav_path_request_detailed(
+                        cx.self_id,
+                        cx.frame.root_plan_uid,
+                        node.id as u32,
+                        from,
+                        target_pos,
+                    ) {
+                        crate::behavior_graph::BgDetailedNavPathResult::Pending => {
+                            path_pending = true;
+                        }
+                        crate::behavior_graph::BgDetailedNavPathResult::Ready(Some(path))
+                            if !path.points.is_empty() =>
+                        {
+                            // Ответ мог ждать очередь: сохраняем именно цель
+                            // запроса, а не более новую позицию игрока.
+                            let path_target = path.requested_to;
+                            path_pending |= (path_target - target_pos).length_squared() > 0.25;
+                            st.path = Some(MoveToPathState::with_traversals(
+                                path_target,
+                                path.points,
+                                path.complete,
+                                path.traversals,
+                            ));
+                            st.nav_try_target = Some(path_target);
+                            st.replans = 0;
+                            st.last_plan = now;
+                            if path.complete {
+                                st.nav_fails = 0;
+                                st.nav_retry_at = now + CHASE_NAV_RETRY;
+                                st.blocked_until = f32::NEG_INFINITY;
+                            } else {
+                                // Частичный путь — неуспешная попытка:
+                                // backoff растёт, прежний блок не снимаем.
+                                st.nav_fails = st.nav_fails.saturating_add(1);
+                                st.nav_retry_at = now + chase_nav_backoff(st.nav_fails);
+                            }
+                        }
+                        // Нет навмеша/пути — шаг по прямой, как раньше;
+                        // повтор A* не чаще паузы (растёт с неудачами и
+                        // упирается в потолок на статичную цель).
+                        crate::behavior_graph::BgDetailedNavPathResult::Ready(_) => {
+                            st.path = None;
+                            st.nav_try_target = Some(target_pos);
+                            st.nav_fails = st.nav_fails.saturating_add(1);
+                            st.nav_retry_at = now + chase_nav_backoff(st.nav_fails);
+                        }
+                    }
+                }
+                let mut step = None;
+                let mut arrived = false;
+                let mut complete = true;
+                if let Some(p) = st.path.as_mut() {
+                    complete = p.complete;
+                    if p.jump.is_some() {
+                        if super::nav::advance_offmesh_jump(
+                            cx.host,
+                            self_id,
+                            p,
+                            CHASE_ARRIVE,
+                            radius,
+                            half_height,
+                            dt,
+                        ) == super::nav::JumpOutcome::Failed
+                        {
+                            st.path = None;
+                            st.nav_fails = st.nav_fails.saturating_add(1);
+                            let retry_at = now + chase_nav_backoff(st.nav_fails);
+                            st.nav_retry_at = retry_at;
+                            st.blocked_until = retry_at;
+                        }
+                    } else {
+                        let ps = p.step(from, CHASE_ARRIVE, speed, dt);
+                        step = ps.step;
+                        arrived = ps.arrived;
+                        if let Some(jump) = ps.jump {
+                            p.jump = Some(super::nav::NavJumpState::new(jump, speed));
+                        }
+                    }
+                }
+                // Этот гейт нужен и на следующих тиках: пока путь ведёт к
+                // прежней позиции цели, его конец не разрешает прямую добёжку.
+                path_pending |= st
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| (p.target - target_pos).length_squared() > 0.25);
+                if arrived && !path_pending {
+                    st.path = None;
+                    st.nav_try_target = Some(target_pos);
+                    if !complete {
+                        // Частичный путь кончился: дальше только стена —
+                        // стоим до ретрая, а не толкаемся в неё. Это
+                        // неуспешная попытка: backoff и блок по таймеру.
+                        st.nav_fails = st.nav_fails.saturating_add(1);
+                        let retry_at = now + chase_nav_backoff(st.nav_fails);
+                        st.nav_retry_at = retry_at;
+                        st.blocked_until = retry_at;
+                    } else {
+                        st.nav_retry_at = now + CHASE_NAV_RETRY;
+                    }
+                }
+                if now < st.blocked_until {
+                    blocked = true;
+                    step = None;
+                } else if step.is_none() && !path_pending && (arrived || st.path.is_none()) {
+                    // Конец полного пути вне радиуса/навмеша нет — добежка.
+                    // Исчерпав попытки на статичную цель, не толкаемся в
+                    // стену до её сдвига.
+                    let exhausted = capsule_support.is_some()
+                        && st.path.is_none()
+                        && st.nav_fails >= CHASE_NAV_MAX_FAILS
+                        && !target_moved;
+                    if !exhausted {
+                        step = Some((target_pos - from).normalize_or_zero() * (speed * dt));
+                    } else {
+                        blocked = true;
+                    }
+                }
+                if let Some(step) = step {
+                    let step = super::nav::separate_step_ex(
+                        cx.host,
+                        self_id,
+                        from,
+                        step,
+                        avoid_tag,
+                        radius,
+                        half_height,
+                        speed,
+                        dt,
+                    );
+                    super::nav::move_character_segmented(
+                        cx.host,
+                        self_id,
+                        step,
+                        radius,
+                        half_height,
+                        dt,
+                    );
+                    // Watchdog: фактический пост-move сдвиг. Нет шага N тиков
+                    // подряд — реплан, затем пауза (без бесконечного A*).
+                    let post = cx.host.entity_position(self_id).unwrap_or(from);
+                    let progressed = (post.x - from.x).powi(2) + (post.z - from.z).powi(2)
+                        > super::nav::STUCK_EPS * super::nav::STUCK_EPS;
+                    if progressed {
+                        moved = true;
+                        st.stuck = 0.0;
+                        st.replans = 0;
+                    } else {
+                        blocked = true;
+                        st.stuck += dt;
+                        if st.stuck >= super::nav::STUCK_SEC {
+                            st.stuck = 0.0;
+                            st.replans = st.replans.saturating_add(1);
+                            if st.replans >= super::nav::STUCK_TRIES {
+                                st.replans = 0;
+                                st.blocked_until = now + CHASE_STUCK_PAUSE;
+                            } else {
+                                st.path = None;
+                                st.nav_retry_at = now + CHASE_MIN_REPLAN;
+                            }
+                        }
+                    }
+                }
+            } else {
+                let st = cx
+                    .rt
+                    .local_entry::<ChaseState>(node.id, ChaseState::default);
+                st.path = None;
+                st.nav_fails = 0;
+                if cx.frame.play_time >= st.cooldown {
+                    if !require_los
+                        || has_line_of_sight(
+                            cx.host,
+                            self_id,
+                            target_id,
+                            from,
+                            target_pos,
+                            half_height,
+                        )
+                    {
+                        deal_damage(cx.host, target_id, attack_damage, self_id, var);
+                        attacked = true;
+                        st.cooldown = cx.frame.play_time + attack_rate.max(0.01);
+                    } else {
+                        blocked = true;
+                    }
                 }
             }
         }
+        let (diag_target, diag_distance) = target.unwrap_or((0, 0.0));
+        let st = cx
+            .rt
+            .local_entry::<ChaseState>(node.id, ChaseState::default);
+        st.target = diag_target;
+        st.distance = diag_distance;
+        st.moving = moved;
+        st.blocked = blocked;
+        st.attacked = attacked;
         cx.next();
+    }
+
+    fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let st = cx.rt.local_ref::<ChaseState>(node.id)?;
+        Some(match port {
+            1 => BgValue::Entity(st.target),
+            2 => BgValue::F32(st.distance),
+            3 => BgValue::Bool(st.moving),
+            4 => BgValue::Bool(st.blocked),
+            5 => BgValue::F32((st.cooldown - cx.frame.play_time).max(0.0)),
+            6 => BgValue::Bool(st.attacked),
+            _ => return None,
+        })
     }
 }
 

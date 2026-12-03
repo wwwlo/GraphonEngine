@@ -108,6 +108,17 @@ fn scene_has_tag(scene: &crate::scene::SceneData, tag: &str) -> bool {
         || scene.post_volumes.iter().any(|v| scan(&v.tags))
 }
 
+/// Строковые параметры, содержащие теги, у каждого вида ноды.
+pub(crate) fn tag_param_keys(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => &["tag"],
+        "chase" => &["target_tag", "avoid_tag"],
+        "move-to" => &["avoid_tag"],
+        "find-target" => &["target_tag"],
+        _ => &[],
+    }
+}
+
 /// Заменить old→new в теговых нодах графа; вернуть число замен.
 /// v2: теги — строковые параметры теговых видов (kind по строке).
 pub fn rename_in_graph(
@@ -117,18 +128,12 @@ pub fn rename_in_graph(
 ) -> usize {
     let mut n = 0;
     for node in &mut g.nodes {
-        let (key, tag_key) = match node.kind.as_str() {
-            "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => (true, "tag"),
-            "chase" => (true, "target_tag"),
-            _ => (false, ""),
-        };
-        if !key {
-            continue;
-        }
-        if let Some(crate::behavior_graph::BgParamValue::Str(tag)) = node.params.get_mut(tag_key) {
-            if *tag == old {
-                *tag = new.to_string();
-                n += 1;
+        for key in tag_param_keys(&node.kind) {
+            if let Some(crate::behavior_graph::BgParamValue::Str(tag)) = node.params.get_mut(*key) {
+                if *tag == old {
+                    *tag = new.to_string();
+                    n += 1;
+                }
             }
         }
     }
@@ -195,12 +200,10 @@ pub fn files_with_tag(
                     .map_err(|e| format!("парсинг сцены: {e}")),
                     "geb" => crate::behavior_graph::load_geb_str(&text)
                         .map(|g| {
-                            g.nodes.iter().any(|n| match n.kind.as_str() {
-                                "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
-                                    n.param_str("tag") == tag
-                                }
-                                "chase" => n.param_str("target_tag") == tag,
-                                _ => false,
+                            g.nodes.iter().any(|n| {
+                                tag_param_keys(&n.kind)
+                                    .iter()
+                                    .any(|key| n.param_str(key) == tag)
                             })
                         })
                         .map_err(|e| format!("парсинг графа: {e}")),
@@ -232,7 +235,7 @@ pub fn collect_unknown_tags(
             continue;
         };
         let mut add = |t: &str| {
-            if !known.contains(t) && !out.iter().any(|x| x == t) {
+            if !t.is_empty() && !known.contains(t) && !out.iter().any(|x| x == t) {
                 out.push(t.to_string());
             }
         };
@@ -276,12 +279,8 @@ pub fn collect_unknown_tags(
             "geb" => {
                 if let Ok(g) = crate::behavior_graph::load_geb_str(&text) {
                     for n in &g.nodes {
-                        match n.kind.as_str() {
-                            "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
-                                add(n.param_str("tag"));
-                            }
-                            "chase" => add(n.param_str("target_tag")),
-                            _ => {}
+                        for key in tag_param_keys(&n.kind) {
+                            add(n.param_str(key));
                         }
                     }
                 }
@@ -366,22 +365,27 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("b.geb"),
-            "version: 1\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: has-tag\n    tag: goblin\n  - id: 2\n    pos: [0.0, 0.0]\n    kind: chase\n    target_tag: goblin\n    speed: 2.0\n    attack_range: 1.5\n    attack_damage: 10.0\n    attack_rate: 1.0\n    radius: 0.3\n    half_height: 0.9\n",
+            "version: 1\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: has-tag\n    tag: goblin\n  - id: 2\n    pos: [0.0, 0.0]\n    kind: chase\n    target_tag: goblin\n    avoid_tag: goblin\n    speed: 2.0\n    attack_range: 1.5\n    attack_damage: 10.0\n    attack_rate: 1.0\n    radius: 0.3\n    half_height: 0.9\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("d.geb"),
+            "version: 2\nname: d\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: find-target\n    params:\n      target_tag: goblin\n  - id: 2\n    pos: [0.0, 0.0]\n    kind: move-to\n    params:\n      avoid_tag: goblin\n",
         )
         .unwrap();
         std::fs::write(dir.join("c.txt"), "не ассет").unwrap();
 
         let files = scan_tag_files(&dir);
-        assert_eq!(files.len(), 2, "только ges/geb: {files:?}");
+        assert_eq!(files.len(), 3, "только ges/geb: {files:?}");
 
         let (hits, broken) = files_with_tag(&dir, &files, "goblin");
-        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!(hits.len(), 3, "{hits:?}");
         assert!(broken.is_empty(), "{broken:?}");
         let (hits2, _) = files_with_tag(&dir, &files, "orc");
         assert!(hits2.is_empty());
 
         let report = rename_tag_in_files(&dir, &files, "goblin", "orc", None);
-        assert_eq!(report.renamed_files, 2, "{:?}", report.skipped);
+        assert_eq!(report.renamed_files, 3, "{:?}", report.skipped);
         assert!(report.skipped.is_empty());
 
         // Повторное чтение: теги заменены, старый не остался.
@@ -413,6 +417,31 @@ mod tests {
             crate::behavior_graph::kind_of(&g.nodes[1]),
             Some(BgNodeKind::Chase { target_tag, .. }) if target_tag == "orc"
         ));
+        assert!(matches!(
+            g.nodes[1].params.get("avoid_tag"),
+            Some(crate::behavior_graph::BgParamValue::Str(tag)) if tag == "orc"
+        ));
+        // v2 find-target: params.target_tag переименован тем же проходом.
+        let d = crate::behavior_graph::load_geb_str(
+            &std::fs::read_to_string(dir.join("d.geb")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                d.nodes[0].params.get("target_tag"),
+                Some(crate::behavior_graph::BgParamValue::Str(tag)) if tag == "orc"
+            ),
+            "find-target переименован: {:?}",
+            d.nodes[0].params
+        );
+        assert!(
+            matches!(
+                d.nodes[1].params.get("avoid_tag"),
+                Some(crate::behavior_graph::BgParamValue::Str(tag)) if tag == "orc"
+            ),
+            "move-to.avoid_tag переименован: {:?}",
+            d.nodes[1].params
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

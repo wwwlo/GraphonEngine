@@ -5500,6 +5500,154 @@ fn play_bg_move_to_reaches_target() {
     world.stop_play();
 }
 
+/// Бюджет путей: запросы обрабатываются FIFO, готовые результаты забираются
+/// тем же ключом ноды, остаток ждёт следующий render frame.
+#[test]
+fn nav_request_budget_is_fifo_and_bounded() {
+    use graphon_behavior::BgHost;
+
+    let floor = {
+        let (a, b, c, d) = (
+            glam::vec3(0.0, 0.0, 0.0),
+            glam::vec3(0.0, 0.0, 12.0),
+            glam::vec3(12.0, 0.0, 12.0),
+            glam::vec3(12.0, 0.0, 0.0),
+        );
+        vec![[a, b, c], [a, c, d]]
+    };
+    let nav = crate::nav::bake(&floor, &crate::nav::NavBakeConfig::default()).unwrap();
+    let mut world = World::new();
+    world.navmesh = Some(std::sync::Arc::new(nav));
+    world.playing = true;
+    let from = glam::vec3(1.0, 0.0, 1.0);
+    let to = glam::vec3(9.0, 0.0, 9.0);
+    for node in 0..6u32 {
+        assert!(matches!(
+            world.nav_path_request(7, 0, node, from, to),
+            crate::behavior_graph::BgNavPathResult::Pending
+        ));
+    }
+    assert_eq!(world.nav_queue.len(), 6);
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.nav_paths_processed, 4);
+    assert_eq!(world.nav_queue.len(), 2);
+    for node in 0..4u32 {
+        assert!(matches!(
+            world.nav_path_request(7, 0, node, from, to),
+            crate::behavior_graph::BgNavPathResult::Ready(Some((_, true)))
+        ));
+    }
+    for node in 4..6u32 {
+        assert!(matches!(
+            world.nav_path_request(7, 0, node, from, to),
+            crate::behavior_graph::BgNavPathResult::Pending
+        ));
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.nav_paths_processed, 2);
+    for node in 4..6u32 {
+        assert!(matches!(
+            world.nav_path_request(7, 0, node, from, to),
+            crate::behavior_graph::BgNavPathResult::Ready(Some((_, true)))
+        ));
+    }
+}
+
+/// Готовый путь переживает пропущенные LOD-кадры до обращения ноды.
+#[test]
+fn nav_ready_survives_frames_until_consumed() {
+    use graphon_behavior::BgHost;
+
+    let floor = vec![
+        [
+            glam::vec3(0.0, 0.0, 0.0),
+            glam::vec3(0.0, 0.0, 12.0),
+            glam::vec3(12.0, 0.0, 12.0),
+        ],
+        [
+            glam::vec3(0.0, 0.0, 0.0),
+            glam::vec3(12.0, 0.0, 12.0),
+            glam::vec3(12.0, 0.0, 0.0),
+        ],
+    ];
+    let nav = crate::nav::bake(&floor, &crate::nav::NavBakeConfig::default()).unwrap();
+    let mut world = World::new();
+    world.navmesh = Some(std::sync::Arc::new(nav));
+    world.playing = true;
+    let from = glam::vec3(1.0, 0.0, 1.0);
+    let to = glam::vec3(9.0, 0.0, 9.0);
+    assert!(matches!(
+        world.nav_path_request(7, 0, 2, from, to),
+        crate::behavior_graph::BgNavPathResult::Pending
+    ));
+    world.play_bg_tick(1.0 / 60.0);
+    assert!(world.nav_ready.contains_key(&(7, 0, 2)));
+    // Граф по LOD не выполнялся в следующем кадре: ответ не должен протухнуть.
+    world.play_bg_tick(1.0 / 60.0);
+    assert!(matches!(
+        world.nav_path_request(7, 0, 2, from, to),
+        crate::behavior_graph::BgNavPathResult::Ready(Some((_, true)))
+    ));
+    assert!(world.nav_ready.is_empty(), "ответ снят после потребления");
+
+    // Цель сдвинулась дальше старого допуска 0.2 м, пока ответ ждал.
+    // Работа всё равно потребляется и несёт фактическую цель запроса.
+    assert!(matches!(
+        world.nav_path_request_detailed(7, 0, 2, from, to),
+        crate::behavior_graph::BgDetailedNavPathResult::Pending
+    ));
+    world.play_bg_tick(1.0 / 60.0);
+    match world.nav_path_request_detailed(7, 0, 2, from, to + glam::vec3(1.0, 0.0, 0.0)) {
+        crate::behavior_graph::BgDetailedNavPathResult::Ready(Some(path)) => {
+            assert_eq!(path.requested_to, to);
+        }
+        other => panic!("поздний ответ потреблён, а не выброшен: {other:?}"),
+    }
+}
+
+/// Без physics fixed-тиков нет: события Fixed-графа не копятся между кадрами.
+#[test]
+fn fixed_events_do_not_accumulate_without_physics() {
+    let mut world = World::from_scene(&SceneData::demo());
+    world.playing = true;
+    world.play_physics = None;
+    let id = world.instances[0].id;
+    let mut graph = crate::behavior_graph::BehaviorGraph::new("fixed");
+    graph.nodes.push(crate::behavior_graph::BgNode {
+        id: 1,
+        pos: [0.0, 0.0],
+        kind: "on-fixed-update".into(),
+        params: Default::default(),
+    });
+    let plan = Arc::new(
+        graph
+            .compile(&crate::behavior_graph::bg_registry())
+            .unwrap(),
+    );
+    world.play_bg.push_back(crate::world::PlayBg {
+        entity: id,
+        graph_uid: 0,
+        plan,
+        rt: crate::behavior_graph::BgRuntime::from_graph(&graph),
+        tick_accum: 0.0,
+        pending_events: Vec::new(),
+        skipped_frame: false,
+    });
+    for _ in 0..100 {
+        world.queue_play_event(crate::world::GameEvent::Custom {
+            name: "шум".into(),
+            sender: 0,
+            target: id,
+            f32: 0.0,
+            flag: false,
+            vec3: [0.0; 3],
+            entity: 0,
+        });
+        world.play_bg_tick(1.0 / 60.0);
+        assert!(world.play_fixed_events.is_empty());
+    }
+}
+
 /// Мутации контента двигают счётчик версии сцены (хук сброса
 /// PT/GI-накопления подключится на этапе 3 редактора).
 #[test]

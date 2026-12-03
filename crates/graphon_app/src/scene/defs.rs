@@ -792,6 +792,9 @@ pub struct GesSettings {
     pub ui_lang: String,
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub sky_intensity: f32,
+    /// Запечённый навмеш сцены: rel-путь от `assets/` до `.genav`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navmesh: Option<String>,
     /// ЛЕГАСИ (APV этап 1), читается из старых .ges: единственный объём
     /// проб. При чтении мигрирует в probe_volumes одной записью; при записи
     /// не пишется (авторинг ходит только через probe_volumes).

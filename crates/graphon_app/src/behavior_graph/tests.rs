@@ -1937,6 +1937,7 @@ fn run(
     let ctx = BgFrame {
         dt,
         play_time: t,
+        root_plan_uid: plan.plan_uid,
         input,
         events,
         trace: false,
@@ -3598,6 +3599,7 @@ fn action_nodes_read_input_state() {
     let ctx = BgFrame {
         dt: 1.0 / 60.0,
         play_time: 0.0,
+        root_plan_uid: 0,
         input: &input,
         events: &[],
         trace: false,
@@ -3622,6 +3624,7 @@ fn action_nodes_read_input_state() {
     let ctx = BgFrame {
         dt: 1.0 / 60.0,
         play_time: 1.0 / 60.0,
+        root_plan_uid: 0,
         input: &next,
         events: &[],
         trace: false,
@@ -3760,11 +3763,14 @@ fn combat_nodes_round_trip_and_compile() {
 /// доступны боевым нодам через bg_var_f32/bg_set_var_f32, события —
 /// через шину мира при play_bg_tick.
 fn attach_graph(world: &mut World, id: u64, g: &BehaviorGraph) {
-    world.play_bg.push(crate::world::PlayBg {
+    world.play_bg.push_back(crate::world::PlayBg {
         entity: id,
         graph_uid: 0,
         plan: std::sync::Arc::new(g.compile(&bg_registry()).unwrap()),
         rt: BgRuntime::from_graph(g),
+        tick_accum: 0.0,
+        pending_events: Vec::new(),
+        skipped_frame: false,
     });
 }
 
@@ -4350,6 +4356,48 @@ fn heal_and_set_health_drive_variable() {
     );
 }
 
+/// Цель 0 означает собственную сущность: запись идёт в рантайм, который
+/// World на время тика вынул из play_bg, а не в отсутствующую host-запись.
+#[test]
+fn self_health_nodes_write_own_runtime_in_world() {
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    let self_graph = |action: BgNodeKind, amount: f32, hp: f32| {
+        let mut g = one_shot(action, amount, 0);
+        g.vars = vec![BgVar {
+            name: "hp".into(),
+            value: BgValue::F32(hp),
+        }];
+        g
+    };
+
+    attach_graph(
+        &mut world,
+        id,
+        &self_graph(BgNodeKind::Damage { var: "hp".into() }, 25.0, 50.0),
+    );
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(id, "hp"), Some(25.0));
+
+    world.play_bg.retain(|p| p.entity != id);
+    attach_graph(
+        &mut world,
+        id,
+        &self_graph(BgNodeKind::Heal { var: "hp".into() }, 20.0, 25.0),
+    );
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(id, "hp"), Some(45.0));
+
+    world.play_bg.retain(|p| p.entity != id);
+    attach_graph(
+        &mut world,
+        id,
+        &self_graph(BgNodeKind::SetHealth { var: "hp".into() }, 0.0, 45.0),
+    );
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(id, "hp"), Some(0.0));
+}
+
 /// Нода Damage: урон по цели из data-входа; GetHealth читает переменную.
 #[test]
 fn damage_node_hurts_target() {
@@ -4492,6 +4540,76 @@ fn raycast_node_hits_physics_floor() {
     assert!(world.instances.iter().any(|o| o.id == 500), "пол жив");
 }
 
+/// Луч изнутри собственного тела (П1): World-путь Raycast исключает
+/// стрелка, иначе origin в коллайдере даёт hit target=себя, t=0.
+#[test]
+fn raycast_from_own_body_excludes_shooter() {
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+    let (mut world, shooter) = world_with_object();
+    world.instances.push(physics_floor(500));
+    // Стрелок — бокс 2×2×2 с центром (0,5,0): origin луча внутри него.
+    if let Some(o) = world.instances.iter_mut().find(|o| o.id == shooter) {
+        let trs = glam::Mat4::from_translation(glam::vec3(0.0, 5.0, 0.0))
+            * glam::Mat4::from_scale(glam::vec3(2.0, 2.0, 2.0));
+        o.local = trs;
+        o.instance.transform = trs;
+        o.physics = Some(BodyParams {
+            kind: BodyKind::Static,
+            collider: ColliderKind::Box,
+            mass: 1.0,
+            ..Default::default()
+        });
+    }
+    world.start_play();
+
+    let mut g = BehaviorGraph::new("луч из себя");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnStart),
+        n(2, 160.0, 0.0, BgNodeKind::Raycast),
+        n(
+            5,
+            0.0,
+            340.0,
+            BgNodeKind::ConstantVec3 {
+                value: [0.0, 5.0, 0.0],
+            },
+        ),
+        n(
+            6,
+            160.0,
+            340.0,
+            BgNodeKind::ConstantVec3 {
+                value: [0.0, -1.0, 0.0],
+            },
+        ),
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(5, 0, 2, 1), e(6, 0, 2, 2)];
+    let plan = g.compile(&bg_registry()).unwrap();
+    let mut rt = BgRuntime::from_graph(&g);
+    let input = InputState::default();
+    run(
+        &mut world,
+        shooter,
+        &plan,
+        &mut rt,
+        &input,
+        &[],
+        1.0 / 60.0,
+        1.0 / 60.0,
+    );
+    let hit = rt
+        .local_ref::<Option<crate::behavior_graph::BgRayHit>>(2)
+        .copied()
+        .flatten()
+        .expect("луч дошёл до пола");
+    assert_eq!(hit.target, 500, "не попадает в собственное тело");
+    assert!(
+        (hit.dist - 4.5).abs() < 1e-3,
+        "дистанция до пола: {}",
+        hit.dist
+    );
+}
+
 /// CameraRay: «откуда» — поза play_cam, «взгляд» — её же направление.
 #[test]
 fn camera_ray_follows_play_cam() {
@@ -4547,6 +4665,7 @@ fn camera_ray_follows_play_cam() {
     let ctx = BgFrame {
         dt: 1.0 / 60.0,
         play_time: 0.0,
+        root_plan_uid: 0,
         input: &input,
         events: &[],
         trace: false,
@@ -6565,6 +6684,7 @@ fn trace_records_only_under_flag() {
     let ctx = |t: f32, trace: bool| BgFrame {
         dt: 1.0 / 60.0,
         play_time: t,
+        root_plan_uid: plan.plan_uid,
         input: &input,
         events: &[],
         trace,
@@ -7947,5 +8067,396 @@ fn ui_cursor_nodes_write_world_requests() {
         world.cursor_capture_request.take(),
         Some(false),
         "captured=false из константы"
+    );
+}
+
+// ─── AI-LOD: tick_interval (P2) ─────────────────────────────────────────
+
+/// Граф счёта тиков: n += 1, dt ← DeltaTime, got ← 1 по событию «шум».
+fn interval_graph(interval: f32) -> BehaviorGraph {
+    let mut g = BehaviorGraph::new("тик");
+    g.tick_interval = interval;
+    g.vars = vec![
+        BgVar {
+            name: "n".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "dt".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "got".into(),
+            value: BgValue::F32(0.0),
+        },
+    ];
+    g.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+        n(2, 200.0, 0.0, BgNodeKind::SetVar { var: "n".into() }),
+        n(3, 400.0, 0.0, BgNodeKind::Add),
+        n(4, 600.0, 0.0, BgNodeKind::GetVar { var: "n".into() }),
+        n(5, 600.0, 80.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        n(6, 200.0, 120.0, BgNodeKind::SetVar { var: "dt".into() }),
+        n(7, 400.0, 120.0, BgNodeKind::DeltaTime),
+        n(
+            8,
+            0.0,
+            240.0,
+            BgNodeKind::OnEvent {
+                event: "шум".into(),
+            },
+        ),
+        n(9, 200.0, 240.0, BgNodeKind::SetVar { var: "got".into() }),
+        n(10, 400.0, 240.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+    ];
+    g.edges = vec![
+        e(1, 0, 2, 0),
+        e(3, 0, 2, 1),
+        e(4, 0, 3, 0),
+        e(5, 0, 3, 1),
+        e(1, 0, 6, 0),
+        e(7, 0, 6, 1),
+        e(8, 0, 9, 0),
+        e(10, 0, 9, 1),
+    ];
+    g
+}
+
+fn fixed_interval_graph(interval: f32) -> BehaviorGraph {
+    let mut g = interval_graph(interval);
+    g.nodes[0] = raw(1, 0.0, 0.0, "on-fixed-update");
+    g
+}
+
+/// Очередь событий throttled-графа на сущности (0 — не копилось).
+fn pending_events_of(world: &World, entity: u64) -> usize {
+    world
+        .play_bg
+        .iter()
+        .filter(|p| {
+            p.entity == entity && (p.plan.tick_interval > 0.0 || p.plan.graph.lod_interval > 0.0)
+        })
+        .map(|p| p.pending_events.len())
+        .sum()
+}
+
+/// 0 — прежнее поведение: OnUpdate каждый render frame.
+#[test]
+fn graph_tick_interval_zero_ticks_every_frame() {
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    attach_graph(&mut world, id, &interval_graph(0.0));
+    for _ in 0..3 {
+        world.play_bg_tick(1.0 / 60.0);
+    }
+    assert_eq!(world.bg_var_f32(id, "n"), Some(3.0));
+}
+
+/// tick_interval режет частоту Frame-графа, dt копится и приходит разом.
+#[test]
+fn graph_tick_interval_throttles_and_accumulates_dt() {
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    attach_graph(&mut world, id, &interval_graph(0.1));
+    let dt = 1.0 / 60.0;
+    for _ in 0..5 {
+        world.play_bg_tick(dt);
+    }
+    assert_eq!(world.bg_var_f32(id, "n"), Some(0.0), "5 кадров < 0.1 c");
+    world.play_bg_tick(dt);
+    assert_eq!(world.bg_var_f32(id, "n"), Some(1.0), "6-й кадр — тик");
+    let tick_dt = world.bg_var_f32(id, "dt").unwrap();
+    assert!(
+        (tick_dt - dt * 6.0).abs() < 1e-5,
+        "dt накоплен за 6 кадров: {tick_dt}"
+    );
+
+    for _ in 0..5 {
+        world.play_bg_tick(dt);
+    }
+    assert_eq!(world.bg_var_f32(id, "n"), Some(1.0));
+    world.play_bg_tick(dt);
+    assert_eq!(world.bg_var_f32(id, "n"), Some(2.0));
+}
+
+/// Готовый навигационный ответ будит throttled-граф до истечения интервала:
+/// движущаяся цель не должна бесконечно устаревать к следующему LOD-тику.
+#[test]
+fn graph_tick_interval_wakes_for_ready_nav_path() {
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    attach_graph(&mut world, id, &interval_graph(0.1));
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(id, "n"), Some(0.0));
+    let uid = world.play_bg[0].plan.plan_uid;
+    let expires_at = 0.1;
+    world.nav_ready.insert(
+        (id, uid, 2),
+        crate::world::NavReady {
+            to: glam::Vec3::ZERO,
+            path: None,
+            expires_at,
+        },
+    );
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(
+        world.bg_var_f32(id, "n"),
+        Some(1.0),
+        "ответ получен в первом кадре после расчёта, не через 0.1 с"
+    );
+    for _ in 0..10 {
+        world.play_bg_tick(1.0 / 60.0);
+    }
+    assert!(
+        world.nav_ready.is_empty(),
+        "непрочитанный ответ не будит граф вечно"
+    );
+}
+
+/// Дистанционный LOD разрежает только дальнюю сущность, копит dt и
+/// возвращает граф на покадровый тик при приближении камеры.
+#[test]
+fn graph_distance_lod_switches_near_and_far() {
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    let mut g = interval_graph(0.0);
+    g.lod_distance = 10.0;
+    g.lod_interval = 1.0;
+    attach_graph(&mut world, id, &g);
+    world.play_cam.pos = glam::Vec3::ZERO;
+    world.play_bg_tick(0.1);
+    assert_eq!(world.bg_var_f32(id, "n"), Some(1.0), "near — каждый кадр");
+
+    world.play_cam.pos = glam::vec3(100.0, 0.0, 0.0);
+    for _ in 0..5 {
+        world.play_bg_tick(0.1);
+    }
+    assert_eq!(world.bg_var_f32(id, "n"), Some(1.0), "far — ещё нет 1 с");
+    for _ in 0..5 {
+        world.play_bg_tick(0.1);
+    }
+    assert_eq!(world.bg_var_f32(id, "n"), Some(2.0), "far — тик раз в 1 с");
+    let far_dt = world.bg_var_f32(id, "dt").unwrap();
+    assert!((far_dt - 1.0).abs() < 1e-5, "накопленный far dt: {far_dt}");
+
+    world.play_cam.pos = glam::Vec3::ZERO;
+    world.play_bg_tick(0.1);
+    assert_eq!(
+        world.bg_var_f32(id, "n"),
+        Some(3.0),
+        "near снова каждый кадр"
+    );
+    let near_dt = world.bg_var_f32(id, "dt").unwrap();
+    assert!(
+        (near_dt - 0.1).abs() < 1e-5,
+        "near dt без far-остатка: {near_dt}"
+    );
+}
+
+/// Событие, пришедшее в пропущенный кадр, не теряется — ждёт тика.
+#[test]
+fn graph_tick_interval_defers_events_to_tick() {
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    attach_graph(&mut world, id, &interval_graph(0.1));
+    world.play_events.push(crate::world::GameEvent::Custom {
+        name: "шум".into(),
+        sender: 0,
+        target: id,
+        f32: 0.0,
+        flag: false,
+        vec3: [0.0; 3],
+        entity: 0,
+    });
+    for _ in 0..5 {
+        world.play_bg_tick(1.0 / 60.0);
+    }
+    assert_eq!(world.bg_var_f32(id, "got"), Some(0.0), "событие ждёт тика");
+    assert_eq!(
+        pending_events_of(&world, id),
+        1,
+        "ровно одно событие в очереди, без дублей"
+    );
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(
+        world.bg_var_f32(id, "got"),
+        Some(1.0),
+        "событие доставлено на тике"
+    );
+    assert_eq!(pending_events_of(&world, id), 0, "очередь отдана и очищена");
+}
+
+/// Fixed-расписание интервал игнорирует: физика тикает каждый fixed-шаг.
+#[test]
+fn graph_tick_interval_ignored_for_fixed() {
+    let (mut world, id) = world_with_object();
+    world.instances.push(physics_floor(600));
+    world.start_play();
+    attach_graph(&mut world, id, &fixed_interval_graph(0.1));
+    for _ in 0..6 {
+        world.update(1.0 / 60.0);
+    }
+    let n = world.bg_var_f32(id, "n").unwrap();
+    assert!(
+        n >= 5.0,
+        "fixed-граф тикается каждый шаг, интервал не режет: n={n}"
+    );
+}
+
+/// Публикатор события (OnUpdate → SendEvent, broadcast).
+fn event_publisher_graph(event: &str) -> BehaviorGraph {
+    let mut g = BehaviorGraph::new("шум");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+        n(
+            2,
+            160.0,
+            0.0,
+            BgNodeKind::SendEvent {
+                event: event.into(),
+            },
+        ),
+    ];
+    g.edges = vec![e(1, 0, 2, 0)];
+    g
+}
+
+/// Пропустивший кадр граф получает события, опубликованные ПОЗЖЕ его слота
+/// в том же кадре (иначе событийный ИИ терял бы урон/шум).
+#[test]
+fn tick_interval_gets_events_from_later_graph() {
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    // G (интервал) раньше публикатора в play_bg — его слот до события.
+    attach_graph(&mut world, id, &interval_graph(0.1));
+    attach_graph(&mut world, id, &event_publisher_graph("шум"));
+    for _ in 0..5 {
+        world.play_bg_tick(1.0 / 60.0);
+    }
+    assert_eq!(
+        world.bg_var_f32(id, "got"),
+        Some(0.0),
+        "до тика приёмника событие ждёт"
+    );
+    assert_eq!(
+        pending_events_of(&world, id),
+        5,
+        "по событию за каждый пропущенный кадр, без дублей"
+    );
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(
+        world.bg_var_f32(id, "got"),
+        Some(1.0),
+        "событие позднего графа дошло на тике"
+    );
+    assert_eq!(pending_events_of(&world, id), 0);
+}
+
+/// Камерный Frame-граф троттлится тем же механизмом и получает события
+/// не-камерной фазы (camera pass / skip-индекс).
+#[test]
+fn camera_tick_interval_throttles_and_gets_events() {
+    let (mut world, obj) = world_with_object();
+    let cam = 9100u64;
+    world.cameras.push(crate::world::CameraNode {
+        tags: Vec::new(),
+        id: cam,
+        name: "тик-камера".into(),
+        parent: None,
+        local: glam::Mat4::IDENTITY,
+        transform: glam::Mat4::IDENTITY,
+        fov: 60.0,
+        near: 0.1,
+        far: 100.0,
+        fly: true,
+        speed: 6.0,
+        sensitivity: 2.2,
+        projection: crate::scene::CamProjection::Perspective,
+        ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+        active: true,
+        behavior_graph: Vec::new(),
+        script_params: std::collections::BTreeMap::new(),
+        canvas: None,
+    });
+    world.playing = true;
+    attach_graph(&mut world, obj, &event_publisher_graph("шум"));
+    attach_graph(&mut world, cam, &interval_graph(0.1));
+    for _ in 0..5 {
+        world.play_bg_tick(1.0 / 60.0);
+    }
+    assert_eq!(world.bg_var_f32(cam, "n"), Some(0.0), "5 кадров < 0.1 c");
+    assert_eq!(world.bg_var_f32(cam, "got"), Some(0.0));
+    assert_eq!(
+        pending_events_of(&world, cam),
+        5,
+        "камера копит по событию за пропущенный кадр"
+    );
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(cam, "n"), Some(1.0), "камера тикнула");
+    assert_eq!(
+        world.bg_var_f32(cam, "got"),
+        Some(1.0),
+        "события не-камерной фазы дошли"
+    );
+    assert_eq!(pending_events_of(&world, cam), 0);
+}
+
+/// Сохранение .geb сбрасывает кеш плана: новый tick_interval применяется
+/// без перезапуска приложения/сцены.
+#[test]
+fn graph_store_invalidates_plan_cache_and_applies_interval() {
+    let mut world = World::new();
+    let dir = std::env::temp_dir().join(format!("graphon_tick_plan_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rel = dir.join("tick.geb").to_string_lossy().to_string();
+    let text =
+        |interval: f32| format!("version: 2\nname: tick\ntick_interval: {interval}\nnodes: []\n");
+    std::fs::write(&rel, text(0.2)).unwrap();
+    let uid = world.store_behavior_graph(&rel, &text(0.2)).unwrap();
+    assert_eq!(
+        world.bg_plan(uid).expect("план").tick_interval,
+        0.2,
+        "первая компиляция"
+    );
+    std::fs::write(&rel, text(0.5)).unwrap();
+    world.store_behavior_graph(&rel, &text(0.5)).unwrap();
+    assert_eq!(
+        world.bg_plan(uid).expect("перекомпиляция").tick_interval,
+        0.5,
+        "кеш не отдаёт старый интервал после сохранения"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Отряды: групповой blackboard общий для сущностей тега, слоты вокруг
+/// цели не пересекаются, удалённый агент освобождает слот сразу.
+#[test]
+fn squad_blackboard_and_slots_in_world() {
+    let (mut world, a) = world_with_object();
+    let target = 1001u64;
+    world.instances.push(victim(target, vec!["enemy".into()]));
+    world.set_group_var("enemy", "target", BgValue::Entity(target));
+    assert_eq!(
+        world.group_var("enemy", "target"),
+        Some(BgValue::Entity(target))
+    );
+    assert_eq!(world.group_var("friends", "target"), None, "чужая группа");
+
+    let p1 = world
+        .claim_slot(target, 2, 2.0, 5.0, a)
+        .expect("слот агента");
+    let p2 = world
+        .claim_slot(target, 2, 2.0, 5.0, target)
+        .expect("слот второго агента");
+    assert_ne!(p1, p2, "агенты получают разные слоты");
+    // Повторная заявка — тот же слот (TTL продлён, без дёрганья).
+    assert_eq!(world.claim_slot(target, 2, 2.0, 5.0, a), Some(p1));
+    // Удалённый из мира агент освобождает слот для нового.
+    world.instances.retain(|o| o.id != a);
+    assert_eq!(
+        world.claim_slot(target, 2, 2.0, 5.0, 2002),
+        Some(p1),
+        "мёртвый агент слот не держит"
     );
 }

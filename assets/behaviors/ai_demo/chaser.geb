@@ -1,0 +1,30 @@
+version: 2
+name: ai_demo_chaser
+vars:
+- name: hp
+  value: 30.0
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-fixed-update
+- id: 2
+  pos:
+  - 240.0
+  - 0.0
+  kind: chase
+  params:
+    attack_damage: 5.0
+    attack_range: 1.5
+    attack_rate: 1.2
+    avoid_tag: ai.enemy
+    half_height: 0.5
+    radius: 0.4
+    speed: 2.0
+    target_tag: player.combat
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0

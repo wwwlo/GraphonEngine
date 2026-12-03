@@ -430,6 +430,19 @@ impl ReplayWorld {
         self.inner.cast_ray_masked(origin, dir, max_toi, mask)
     }
 
+    /// Рейкаст с маской и исключением тела стрелка (паритет с ядром).
+    pub fn cast_ray_masked_ex(
+        &mut self,
+        origin: Vec3,
+        dir: Vec3,
+        max_toi: f32,
+        mask: u16,
+        exclude: Option<u64>,
+    ) -> Option<(u64, f32, Vec3)> {
+        self.inner
+            .cast_ray_masked_ex(origin, dir, max_toi, mask, exclude)
+    }
+
     pub fn move_character(
         &mut self,
         id: u64,

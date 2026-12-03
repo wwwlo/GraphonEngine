@@ -70,6 +70,66 @@ pub struct RuntimeSave {
     /// None — UI отсутствует или не мутировался осмысленно.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<String>,
+    /// Групповой blackboard отрядов Play (тег, ключ, значение).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg_group_vars: Vec<BgGroupVarSave>,
+    /// Заявки слотов вокруг целей: expires — абсолютное игровое время,
+    /// поэтому восстанавливаются после play_time_s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg_slots: Vec<BgSlotSave>,
+}
+
+/// Групповая переменная отряда в сейве (ключ — пара тег/ключ).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct BgGroupVarSave {
+    pub tag: String,
+    pub key: String,
+    pub value: BgValueSave,
+}
+
+/// Значение групповой переменной с явным типом: `BgValue` в YAML untagged,
+/// и Entity-ссылка (число) иначе прочиталась бы как F32.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BgValueSave {
+    F32 { value: f32 },
+    Bool { value: bool },
+    Vec3 { value: [f32; 3] },
+    Entity { value: u64 },
+    Str { value: String },
+}
+
+impl From<&crate::behavior_graph::BgValue> for BgValueSave {
+    fn from(v: &crate::behavior_graph::BgValue) -> Self {
+        use crate::behavior_graph::BgValue::*;
+        match v {
+            F32(v) => BgValueSave::F32 { value: *v },
+            Bool(v) => BgValueSave::Bool { value: *v },
+            Vec3(v) => BgValueSave::Vec3 { value: *v },
+            Entity(v) => BgValueSave::Entity { value: *v },
+            Str(v) => BgValueSave::Str { value: v.clone() },
+        }
+    }
+}
+
+impl From<BgValueSave> for crate::behavior_graph::BgValue {
+    fn from(v: BgValueSave) -> Self {
+        use crate::behavior_graph::BgValue;
+        match v {
+            BgValueSave::F32 { value } => BgValue::F32(value),
+            BgValueSave::Bool { value } => BgValue::Bool(value),
+            BgValueSave::Vec3 { value } => BgValue::Vec3(value),
+            BgValueSave::Entity { value } => BgValue::Entity(value),
+            BgValueSave::Str { value } => BgValue::Str(value),
+        }
+    }
+}
+
+/// Заявки слотов вокруг одной цели (target → claims).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct BgSlotSave {
+    pub target: u64,
+    pub claims: Vec<graphon_behavior::BgSlotClaim>,
 }
 
 fn default_fade_scale() -> f32 {
@@ -363,6 +423,27 @@ impl World {
                 particles: self.particle_sim.save_states(),
                 animators: self.capture_animators(),
                 ui: self.capture_ui(),
+                bg_group_vars: self
+                    .bg_group_vars
+                    .iter()
+                    .map(|((tag, key), value)| BgGroupVarSave {
+                        tag: tag.clone(),
+                        key: key.clone(),
+                        value: value.into(),
+                    })
+                    .collect(),
+                bg_slots: {
+                    let mut slots: Vec<BgSlotSave> = self
+                        .bg_slots
+                        .iter()
+                        .map(|(target, claims)| BgSlotSave {
+                            target: *target,
+                            claims: claims.clone(),
+                        })
+                        .collect();
+                    slots.sort_by_key(|s| s.target);
+                    slots
+                },
             },
         })
     }
@@ -591,6 +672,23 @@ impl World {
             self.play_cam = c.into();
             self.play_cam_manual = false;
         }
+        // Отряды: групповой blackboard и TTL-заявки слотов — поверх
+        // сброшенных start_play. expires абсолютны, play_time_s уже
+        // восстановлен выше — заявки живут свой остаток, а не с t=0.
+        if was_playing {
+            self.bg_group_vars = save
+                .runtime
+                .bg_group_vars
+                .iter()
+                .map(|g| ((g.tag.clone(), g.key.clone()), g.value.clone().into()))
+                .collect();
+            self.bg_slots = save
+                .runtime
+                .bg_slots
+                .iter()
+                .map(|s| (s.target, s.claims.clone()))
+                .collect();
+        }
         log::info!(
             "сейв «{}» применён (контент: {} объектов, время {:.2} с)",
             save.name,
@@ -657,11 +755,14 @@ impl World {
                     && self.entity_exists(inst.entity)
                 {
                     if let Some(plan) = self.bg_plan(inst.graph_uid) {
-                        play_bg.push(crate::world::PlayBg {
+                        play_bg.push_back(crate::world::PlayBg {
                             entity: inst.entity,
                             graph_uid: inst.graph_uid,
                             rt: crate::behavior_graph::BgRuntime::from_graph(&plan.graph),
                             plan,
+                            tick_accum: 0.0,
+                            pending_events: Vec::new(),
+                            skipped_frame: false,
                         });
                     }
                 } else {
@@ -1128,6 +1229,95 @@ mod tests {
         assert!((h.point - vec3(1.0, 2.0, 3.0)).length() < 1e-6);
         let cd = p.rt.local.get(&11).unwrap().downcast_ref::<f32>().unwrap();
         assert_eq!(*cd, 2.75);
+    }
+
+    /// Групповой blackboard отрядов и TTL-заявки слотов переживают полный
+    /// цикл YAML: Entity-ссылки не теряют тип, expires — абсолютное время.
+    #[test]
+    fn save_preserves_group_vars_and_slots() {
+        use crate::behavior_graph::BgValue;
+        use graphon_behavior::{BgHost, BgSlotClaim};
+        let base = crate::scene::SceneData::demo();
+        let mut w1 = World::from_scene(&base);
+        let mut w2 = World::from_scene(&base);
+        w1.start_play();
+        w2.start_play();
+        w1.play_time_s = 7.0;
+        let target = w1.instances[1].id;
+        w1.bg_group_vars
+            .insert(("enemy".into(), "target".into()), BgValue::Entity(target));
+        w1.bg_group_vars
+            .insert(("enemy".into(), "wave".into()), BgValue::F32(2.0));
+        w1.bg_group_vars.insert(
+            ("enemy".into(), "name".into()),
+            BgValue::Str("волна".into()),
+        );
+        w1.bg_slots.insert(
+            target,
+            vec![
+                BgSlotClaim {
+                    claimant: 7,
+                    index: 1,
+                    expires: 9.5,
+                },
+                BgSlotClaim {
+                    claimant: 8,
+                    index: 0,
+                    expires: 8.0,
+                },
+            ],
+        );
+
+        let save = w1.capture_save("groups").unwrap();
+        let yaml = save.to_yaml().unwrap();
+        let save = SaveFile::from_yaml(&yaml).unwrap();
+        assert_eq!(save.runtime.bg_group_vars.len(), 3);
+        assert_eq!(save.runtime.bg_slots.len(), 1);
+
+        w2.apply_save(&save).unwrap();
+        assert_eq!(w2.play_time_s, 7.0);
+        assert_eq!(
+            w2.bg_group_vars.get(&("enemy".into(), "target".into())),
+            Some(&BgValue::Entity(target)),
+            "Entity-ссылка сохранила тип"
+        );
+        assert_eq!(
+            w2.bg_group_vars.get(&("enemy".into(), "wave".into())),
+            Some(&BgValue::F32(2.0))
+        );
+        assert_eq!(
+            w2.bg_group_vars.get(&("enemy".into(), "name".into())),
+            Some(&BgValue::Str("волна".into()))
+        );
+        let claims = w2.bg_slots.get(&target).expect("заявки восстановлены");
+        assert_eq!(claims.len(), 2);
+        assert_eq!(claims[0].expires, 9.5);
+        assert_eq!(claims[1].claimant, 8);
+
+        // TTL считается от восстановленного play_time: заявка 8.0 уже
+        // истекла на 7.0? нет — живёт до 8.0; на 8.5 снимается.
+        w2.play_time_s = 7.5;
+        assert!(BgHost::claim_slot(&mut w2, target, 3, 2.0, 5.0, 99).is_some());
+        assert_eq!(w2.bg_slots.get(&target).map(Vec::len), Some(3));
+        w2.play_time_s = 10.0;
+        assert!(BgHost::claim_slot(&mut w2, target, 3, 2.0, 5.0, 99).is_some());
+        let live = w2.bg_slots.get(&target).expect("слоты");
+        assert_eq!(
+            live.len(),
+            1,
+            "истёкшие по абсолютному expires сняты: {live:?}"
+        );
+        assert_eq!(live[0].claimant, 99);
+    }
+
+    /// Старые сейвы без секций отрядов читаются с пустыми дефолтами.
+    #[test]
+    fn runtime_save_defaults_without_group_fields() {
+        let yaml = "version: 1\nname: x\nscene: \"\"\nges: \"{}\"\nruntime:\n  play_time_s: 1.5\n";
+        let f = SaveFile::from_yaml(yaml).unwrap();
+        assert_eq!(f.runtime.play_time_s, 1.5);
+        assert!(f.runtime.bg_group_vars.is_empty());
+        assert!(f.runtime.bg_slots.is_empty());
     }
 
     /// Имя слота чистится от символов пути; пустое имя — quicksave.

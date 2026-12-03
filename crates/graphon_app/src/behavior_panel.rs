@@ -57,6 +57,11 @@ pub struct PanelState {
     pub loaded: Option<String>,
     /// Имя из ассета (заголовок/имя файла при первом сохранении).
     pub name: String,
+    /// Период тика Frame-графа, сек (0 — каждый кадр).
+    pub tick_interval: f32,
+    /// Дистанция до камеры и период тика за ней; 0 — LOD выключен.
+    pub lod_distance: f32,
+    pub lod_interval: f32,
     /// Переменные графа (вне snarl — редактируются в шапке).
     pub vars: Vec<BgVar>,
     /// Сигнатура «вызова как функции» (вне snarl — редактируется в шапке;
@@ -126,6 +131,9 @@ impl PanelState {
             self.snarl.connect(from, to);
         }
         self.name = g.name.clone();
+        self.tick_interval = graphon_behavior::normalize_tick_interval(g.tick_interval);
+        self.lod_distance = g.lod_distance;
+        self.lod_interval = graphon_behavior::normalize_tick_interval(g.lod_interval);
         self.vars = g.vars.clone();
         self.sig = g.signature();
         self.sig_cache.clear();
@@ -153,6 +161,9 @@ impl PanelState {
         BehaviorGraph {
             version: BG_VERSION,
             name: self.name.clone(),
+            tick_interval: graphon_behavior::normalize_tick_interval(self.tick_interval),
+            lod_distance: self.lod_distance.max(0.0),
+            lod_interval: graphon_behavior::normalize_tick_interval(self.lod_interval),
             vars: self.vars.clone(),
             inputs: self.sig.inputs.clone(),
             outputs: self.sig.outputs.clone(),
@@ -972,6 +983,64 @@ fn body_ui(
             .on_hover_text(
                 "Оверлей отладчика: трассировка узлов, значения пинов, журнал исполнения",
             );
+    });
+    // Период тика (AI-LOD): 0 — каждый кадр; N — Frame-граф тикается раз
+    // в N секунд, пропущенные кадры копят dt и события шины.
+    ui.horizontal(|ui| {
+        ui.label("Тик:");
+        let mut interval = panel.tick_interval;
+        let resp = ui
+            .add(
+                egui::DragValue::new(&mut interval)
+                    .speed(0.05)
+                    .range(0.0..=graphon_behavior::BG_MAX_TICK_INTERVAL)
+                    .suffix(" с"),
+            )
+            .on_hover_text(
+                "0 — каждый кадр; N — раз в N секунд (Frame-графы). \
+                 Пропущенные события копятся до тика; fixed-графы не троттлятся",
+            );
+        if resp.changed() {
+            panel.tick_interval = interval.max(0.0);
+            *changed = true;
+        }
+        if panel.tick_interval <= 0.0 {
+            ui.weak("каждый кадр");
+        }
+        ui.separator();
+        ui.label("LOD даль:");
+        let mut lod_distance = panel.lod_distance;
+        if ui
+            .add(
+                egui::DragValue::new(&mut lod_distance)
+                    .speed(1.0)
+                    .range(0.0..=100_000.0)
+                    .suffix(" м"),
+            )
+            .on_hover_text("0 — дистанционный LOD выключен; дальше этой дистанции до активной камеры используется «LOD тик»")
+            .changed()
+        {
+            panel.lod_distance = lod_distance.max(0.0);
+            *changed = true;
+        }
+        ui.label("LOD тик:");
+        let mut lod_interval = panel.lod_interval;
+        if ui
+            .add(
+                egui::DragValue::new(&mut lod_interval)
+                    .speed(0.05)
+                    .range(0.0..=graphon_behavior::BG_MAX_TICK_INTERVAL)
+                    .suffix(" с"),
+            )
+            .on_hover_text("Период Frame-тика за «LOD даль»; 0 — дистанционный LOD выключен")
+            .changed()
+        {
+            panel.lod_interval = graphon_behavior::normalize_tick_interval(lod_interval);
+            *changed = true;
+        }
+        if panel.lod_distance <= 0.0 || panel.lod_interval <= 0.0 {
+            ui.weak("выкл");
+        }
     });
     // Снапшот трассировки на кадр — клон (viewer не держит &World).
     let snapshot = if panel.debug.open {
@@ -2313,6 +2382,80 @@ mod tests {
             assert!(
                 texts.iter().any(|t| t.contains("цель")),
                 "строка порта «цель» не видна (docked={docked})"
+            );
+        }
+    }
+
+    /// AI-LOD: поле «Тик» в шапке видно и в доке, и в плавающем окне;
+    /// секция сигнатуры ниже него не обрезана (egui-layout-guard).
+    #[test]
+    fn tick_interval_field_visible_both_containers() {
+        for (docked, width, height, ppp) in [
+            (true, 1280.0, 720.0, 1.0),
+            (false, 1280.0, 720.0, 1.0),
+            (true, 2560.0, 1440.0, 2.0),
+            (false, 2560.0, 1440.0, 2.0),
+        ] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.behavior_panel.loaded = Some(String::new());
+            let mut g = BehaviorGraph::new("тик");
+            g.tick_interval = 0.2;
+            g.lod_distance = 25.0;
+            g.lod_interval = 1.5;
+            session.behavior_panel.load_from(g, "");
+            assert_eq!(session.behavior_panel.model().tick_interval, 0.2);
+            assert_eq!(session.behavior_panel.model().lod_distance, 25.0);
+            assert_eq!(session.behavior_panel.model().lod_interval, 1.5);
+
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut last = None;
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                last = Some(full);
+            }
+            let full = last.expect("два прогона");
+            let texts: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t.contains("Тик:")),
+                "поле «Тик» не видно (docked={docked})"
+            );
+            for needle in ["LOD даль:", "LOD тик:"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "поле «{needle}» не видно (docked={docked})"
+                );
+            }
+            assert!(
+                texts.iter().any(|t| t.contains("Сигнатура вызова")),
+                "секция ниже поля «Тик» обрезана (docked={docked})"
             );
         }
     }

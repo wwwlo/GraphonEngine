@@ -1243,6 +1243,24 @@ nodes: []
         assert_eq!(cam.parent, Some(player.id));
     }
 
+    /// Навмеш — обычная необязательная ссылка в settings: сохраняется,
+    /// читается обратно и не меняет сериализацию сцен без сетки.
+    #[test]
+    fn navmesh_rel_round_trip() {
+        let mut scene = scene_with_camera();
+        scene.navmesh_rel = Some("nav/ai_demo.genav".into());
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("navmesh: nav/ai_demo.genav"), "{text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.navmesh_rel.as_deref(), Some("nav/ai_demo.genav"));
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("navmesh:"), "пустая ссылка не пишется");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert_eq!(plain_back.navmesh_rel, None);
+    }
+
     /// Теги (этап 45): пишутся только непустые, round-trip бит-в-бит;
     /// старые сцены без ключа читаются пустыми. Здоровье здесь не живёт —
     /// после перевода боя на графы это переменная «hp» в .geb.

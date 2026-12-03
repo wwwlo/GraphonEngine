@@ -70,6 +70,7 @@ fn template_settings() -> GesSettings {
         sky_env: None,
         sky_graph: None,
         sky_intensity: 1.0,
+        navmesh: None,
         fog_volumes: Vec::new(),
         probe_volume: None,
         probe_volume_rel: None,
