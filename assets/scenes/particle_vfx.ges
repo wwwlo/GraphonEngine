@@ -141,6 +141,8 @@ nodes:
     - 4
     - 4
     soft: 0.08
+    motion_vectors: true
+    alpha_cutoff: 0.2
     texture:
       uid: 13476151448384486950
       path: textures/particle/bonfire_flame_1.png
@@ -204,6 +206,7 @@ nodes:
     normal_strength: 0.55
     flow_strength: 0.9
     soft: 0.2
+    motion_vectors: true
     texture:
       uid: 13941402459909917585
       path: textures/particle/smoke1.png
