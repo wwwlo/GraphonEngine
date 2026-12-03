@@ -127,5 +127,6 @@ data-binding к переменным графов, UI-анимации, лока
 | [HOTKEYS.md](HOTKEYS.md) | хоткеи и ребинды |
 | [THREADING.md](THREADING.md) | потоки, readback, async compute |
 | [BUILD.md](BUILD.md) | сборка игры, патчи |
+| [MODS.md](MODS.md) | loose-моды, порядок загрузки, overlay |
 | [EDITOR_ROADMAP.md](EDITOR_ROADMAP.md) | этапы редактора |
 | [GRASS_RENDERING.md](GRASS_RENDERING.md) | трава/расселение |

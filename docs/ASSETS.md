@@ -20,6 +20,13 @@ Content Browser: `crates/graphon_app/src/asset_ids.rs:37`,
   (`crates/graphon_app/src/app.rs:170-180`), поэтому `assets` = `data/assets`,
   а `project.gproj`/`uids.map` читаются из `data/` без отдельного рефакторинга.
 
+В плеере поверх базы может быть смонтирован loose-мод
+(`<exe>/mods/<id>/assets`, порядок — `mods/load_order.yaml`). Таблица
+`asset_mounts` проверяется в `resolve_asset_path` и UI-загрузчиках **до**
+базового файла: мод с тем же rel-путём побеждает. Подробности и формат —
+[MODS.md](MODS.md). В редакторе таблица не активна, пути остаются
+относительными.
+
 Путь ассета внутри данных — строка с прямыми слэшами относительно `assets/`
 («`meshes/crystal.gltf`», `crates/graphon_app/src/content_browser.rs:8-12`).
 На диске к ней прибавляется корень.
@@ -35,8 +42,9 @@ Content Browser: `crates/graphon_app/src/asset_ids.rs:37`,
 | `GRAPHON_PROJECT` | подменяет путь `project.gproj` | `crates/graphon_app/src/world.rs:2872-2878` |
 
 Для ссылок на файлы, открываемых «по пути» (`.gmat`, `.gui`-фрагменты),
-используется `resolve_asset_path`: если путь существует от CWD — берётся он,
-иначе прибавляется корень ассетов (`crates/graphon_app/src/gltf.rs:238-250`).
+используется `resolve_asset_path`: сначала победитель таблицы монтирования,
+затем существующий путь от CWD, иначе корень ассетов
+(`crates/graphon_app/src/gltf.rs:238-253`).
 Поэтому в существующих `.gmat` встречаются обе формы —
 `path: assets/textures/tree/Anomaly_bark.png` и
 `path: textures/Sponza/texture_0_normal.png` (`assets/materials/tree/Anomaly_bark.gmat`,
@@ -155,6 +163,11 @@ material_mode: extract        # режим материалов glTF-импор�
 rebuildable-кэш: скан дерева, `.runtimes` пропускается. База свежести
 `AssetDatabase` (`crates/graphon_app/src/asset_db.rs:32-50`) дополнительно
 копит `stale` — ассеты, чей контент разошёлся с записанным хэшем.
+
+В плеере к базовой карте домешиваются `uids.map` модов
+(`AssetRegistry::merge_uids`): новый uid override-файла добавляется, но
+базовый `rel → uid` сохраняется; uid, занятый другим rel, не
+перезаписывается. См. [MODS.md](MODS.md).
 
 **Правила.** `.meta` коммитится в git вместе с ассетом (≈1490 файлов под
 `assets/`, плюс тестовые фикстуры вне дерева). Не удаляйте и не

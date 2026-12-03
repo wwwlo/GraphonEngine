@@ -21,6 +21,10 @@ pub struct SaveFile {
     pub name: String,
     /// Путь исходной сцены — информационно (будущие дельта-загрузки).
     pub scene: String,
+    /// Активные loose-моды на момент сейва (диагностика; загрузку не
+    /// блокирует). Старые сейвы без поля читаются как пустой список.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<crate::mods::ModStamp>,
     /// Полный контент мира в формате .ges на момент сейва.
     pub ges: String,
     /// Рантайм-секции (время/камера Play; Э2/Э3 добавят графы/физику).
@@ -355,6 +359,18 @@ pub struct AnimatorSave {
     pub machine: Option<MachineSave>,
 }
 
+fn stamp_list(stamps: &[crate::mods::ModStamp]) -> String {
+    if stamps.is_empty() {
+        "—".into()
+    } else {
+        stamps
+            .iter()
+            .map(|s| format!("{} {}", s.id, s.version))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 impl SaveFile {
     /// Сериализация в YAML.
     pub fn to_yaml(&self) -> Result<String, String> {
@@ -369,6 +385,14 @@ impl SaveFile {
                 "сейв версии {} — редактор понимает до {GESAVE_VERSION}",
                 f.version
             ));
+        }
+        let active = crate::mods::stamps();
+        if f.mods != active {
+            log::warn!(
+                "сейв: набор модов не совпадает с активным (сейв [{}], сейчас [{}]) — загрузка продолжается",
+                stamp_list(&f.mods),
+                stamp_list(&active)
+            );
         }
         Ok(f)
     }
@@ -412,6 +436,7 @@ impl World {
             version: GESAVE_VERSION,
             name: name.to_string(),
             scene: self.scene_path.clone(),
+            mods: crate::mods::stamps(),
             ges,
             runtime: RuntimeSave {
                 play_time_s: self.play_time_s,
@@ -1356,6 +1381,7 @@ mod tests {
             version: GESAVE_VERSION,
             name: name.to_string(),
             scene: String::new(),
+            mods: Vec::new(),
             ges: "{}".into(),
             runtime: RuntimeSave::default(),
         };

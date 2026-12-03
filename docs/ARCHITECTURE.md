@@ -21,6 +21,7 @@ Play/Stop и ввод. Редакторские панели и игровые �
 | `scene.rs`, `scene/*` | модель `.ges` (`SceneData`), конвертация «сцена ↔ мир» |
 | `project.rs` | `project.gproj`: стартовая сцена, слои, коллизии, теги, сборка |
 | `asset_ids.rs`, `asset_db.rs`, `watcher.rs`, `refs_index.rs` | реестр uid, отпечатки ассетов, вотчер `assets/`, индекс ссылок |
+| `asset_mounts.rs`, `mods.rs` | loose-моды `<exe>/mods`: порядок загрузки, overlay путей, объединение uid — [MODS.md](MODS.md) |
 | `input.rs`, `input_map.rs`, `input_overrides.rs`, `input_window.rs`, `input_trace.rs` | `InputState`, карта `.geim`, per-user ребинды, окно «Ввод», трасса |
 | `editor_hotkeys.rs`, `editor_settings.rs` | карта хоткеев и `editor_settings.yaml` |
 | `editor.rs`, `editor/*`, `caption.rs`, `rails.rs`, `ribbon.rs`, `theme.rs`, `toast.rs` | весь UI редактора — см. [docs/ui.md](ui.md), [docs/EDITOR_ROADMAP.md](EDITOR_ROADMAP.md) |

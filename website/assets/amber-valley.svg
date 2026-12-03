@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 600" role="img" aria-labelledby="title desc">
+  <title id="title">Янтарная долина GraphonEngine</title>
+  <desc id="desc">Стилизованный трёхмерный пейзаж с солнцем, горами, водой и стеклянными сферами</desc>
+  <defs>
+    <linearGradient id="sky" x1="380" y1="20" x2="380" y2="580" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff9e9"/>
+      <stop offset=".35" stop-color="#ffdf9f"/>
+      <stop offset=".68" stop-color="#ffab45"/>
+      <stop offset="1" stop-color="#e97820"/>
+    </linearGradient>
+    <radialGradient id="sun">
+      <stop stop-color="#fffef1"/>
+      <stop offset=".45" stop-color="#fff5bb"/>
+      <stop offset="1" stop-color="#ffc64f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mountainBack" x1="210" y1="240" x2="390" y2="470" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffc866"/>
+      <stop offset="1" stop-color="#d86a25"/>
+    </linearGradient>
+    <linearGradient id="mountainFront" x1="390" y1="270" x2="500" y2="510" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffcf77"/>
+      <stop offset=".55" stop-color="#ef8c2d"/>
+      <stop offset="1" stop-color="#b95020"/>
+    </linearGradient>
+    <linearGradient id="water" x1="380" y1="390" x2="380" y2="600" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffce7a"/>
+      <stop offset=".35" stop-color="#ee9b4b"/>
+      <stop offset=".7" stop-color="#368e91"/>
+      <stop offset="1" stop-color="#145967"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="white" stop-opacity=".9"/>
+      <stop offset=".35" stop-color="white" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#ffcf83" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="white" stop-opacity=".75"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="blur24"><feGaussianBlur stdDeviation="24"/></filter>
+    <filter id="blur8"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="200%">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#773313" flood-opacity=".28"/>
+    </filter>
+    <clipPath id="frame"><rect x="8" y="8" width="744" height="584" rx="38"/></clipPath>
+    <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse">
+      <path d="M34 0H0v34" fill="none" stroke="#fff6db" stroke-opacity=".22"/>
+    </pattern>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect x="8" y="8" width="744" height="584" rx="38" fill="url(#sky)"/>
+    <ellipse cx="558" cy="155" rx="175" ry="170" fill="url(#sun)"/>
+    <circle cx="558" cy="155" r="56" fill="#fffbe0"/>
+    <circle cx="558" cy="155" r="42" fill="#fffef4"/>
+    <g fill="none" stroke="#fff7d2" stroke-linecap="round" opacity=".6">
+      <path d="M558 62V34M558 276v-28M465 155h-30M681 155h-30M492 89l-20-20M644 241l-20-20M624 89l20-20M472 241l20-20" stroke-width="5"/>
+    </g>
+    <g fill="white" fill-opacity=".62" filter="url(#blur8)">
+      <ellipse cx="165" cy="135" rx="104" ry="25"/>
+      <ellipse cx="235" cy="171" rx="120" ry="22"/>
+      <ellipse cx="645" cy="275" rx="103" ry="18"/>
+    </g>
+    <g fill="white" fill-opacity=".8">
+      <ellipse cx="142" cy="130" rx="65" ry="18"/>
+      <circle cx="120" cy="116" r="24"/>
+      <circle cx="157" cy="111" r="32"/>
+      <circle cx="188" cy="127" r="21"/>
+      <ellipse cx="269" cy="185" rx="72" ry="15" opacity=".55"/>
+      <circle cx="244" cy="176" r="20" opacity=".55"/>
+      <circle cx="278" cy="169" r="26" opacity=".55"/>
+    </g>
+    <path d="M-20 416 108 289l74 61 116-145 94 97 86-70 156 148 146-70v213H-20Z" fill="url(#mountainBack)"/>
+    <path d="m108 289 74 61 116-145 33 34-64 22-43 81-42-8-74 82Z" fill="#ffe4a5" fill-opacity=".58"/>
+    <path d="m478 232 156 148 146-70-72 145-120-26-62-95Z" fill="#b85426" fill-opacity=".38"/>
+    <path d="M-20 456 132 367l100 58 132-116 115 91 89-63 204 105v151H-20Z" fill="url(#mountainFront)"/>
+    <path d="m364 309 115 91 89-63-52 107-61-12-47 64-44-187Z" fill="#ffdfa0" fill-opacity=".35"/>
+    <path d="M8 412c135-25 237-9 340 20 115 32 241 21 404-15v175H8Z" fill="url(#water)"/>
+    <path d="M8 430c161-28 257 21 368 26 117 5 224-28 376-23" fill="none" stroke="#fff4d5" stroke-opacity=".72" stroke-width="4"/>
+    <path d="M8 470c126-20 208 19 329 25 145 7 248-38 415-19M8 525c137-21 225 23 354 18 135-5 244-35 390-16" fill="none" stroke="#ffd992" stroke-opacity=".4" stroke-width="3"/>
+    <path d="m436 433 127-3 82 162H352Z" fill="url(#sun)" opacity=".45"/>
+    <path d="M8 412c135-25 237-9 340 20 115 32 241 21 404-15v175H8Z" fill="url(#grid)" opacity=".35"/>
+    <g fill="none" stroke="#fff4ce" stroke-opacity=".55">
+      <path d="M-20 456 132 367l100 58 132-116 115 91 89-63 204 105"/>
+      <path d="m132 367 43 114M364 309l-20 148M479 400l21 94M568 337l-9 126" stroke-opacity=".24"/>
+    </g>
+    <g filter="url(#shadow)">
+      <circle cx="133" cy="327" r="46" fill="url(#glass)" stroke="white" stroke-opacity=".8" stroke-width="2"/>
+      <ellipse cx="117" cy="309" rx="17" ry="10" fill="white" fill-opacity=".7" transform="rotate(-35 117 309)"/>
+      <circle cx="649" cy="355" r="27" fill="url(#glass)" stroke="white" stroke-opacity=".75"/>
+      <ellipse cx="641" cy="345" rx="9" ry="5" fill="white" fill-opacity=".75" transform="rotate(-35 641 345)"/>
+      <circle cx="614" cy="83" r="13" fill="url(#glass)" stroke="white" stroke-opacity=".7"/>
+      <circle cx="75" cy="228" r="15" fill="url(#glass)" stroke="white" stroke-opacity=".7"/>
+    </g>
+    <g fill="#fff9df">
+      <path d="m330 110 5 14 14 5-14 5-5 14-5-14-14-5 14-5Z" opacity=".85"/>
+      <path d="m680 205 3 9 9 3-9 3-3 9-3-9-9-3 9-3Z" opacity=".7"/>
+      <circle cx="371" cy="156" r="4" opacity=".75"/>
+      <circle cx="95" cy="78" r="5" opacity=".65"/>
+    </g>
+    <rect x="8" y="8" width="744" height="190" rx="38" fill="url(#shine)" opacity=".34"/>
+  </g>
+  <rect x="9" y="9" width="742" height="582" rx="37" fill="none" stroke="#fffdf3" stroke-opacity=".9" stroke-width="3"/>
+</svg>

@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="GraphonEngine — Windows-first 3D-движок на Rust и wgpu с редактором, Shader Graph, behavior-графами и игровым UI.">
+    <meta name="theme-color" content="#f99a28">
+    <title>GraphonEngine — создавайте свои миры</title>
+    <link rel="icon" href="assets/graphon-mark.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="styles.css">
+    <script src="script.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Перейти к содержимому</a>
+
+    <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="icon-sparkles" viewBox="0 0 24 24">
+        <path d="m12 2 2.2 6.2L20 10l-5.8 1.8L12 18l-2.2-6.2L4 10l5.8-1.8L12 2Z"/>
+        <path d="m19 16 .9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9L19 16Z"/>
+      </symbol>
+      <symbol id="icon-arrow" viewBox="0 0 24 24">
+        <path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-chevron" viewBox="0 0 24 24">
+        <path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-globe" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M3 12h18M12 3c3 3.4 3 14.6 0 18M12 3c-3 3.4-3 14.6 0 18" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      </symbol>
+      <symbol id="icon-cube" viewBox="0 0 24 24">
+        <path d="m12 2 9 5v10l-9 5-9-5V7l9-5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="m3 7 9 5 9-5M12 12v10M7.5 4.5l9 5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      </symbol>
+      <symbol id="icon-layers" viewBox="0 0 24 24">
+        <path d="m12 3 10 5-10 5L2 8l10-5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+        <path d="m3 12 9 5 9-5M3 16l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-nodes" viewBox="0 0 24 24">
+        <rect x="2" y="3" width="7" height="6" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <rect x="15" y="15" width="7" height="6" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <rect x="14" y="2" width="8" height="6" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M9 6h5M18 8v4a3 3 0 0 1-3 3H9a3 3 0 0 0-3 3v1M15 18h-3a3 3 0 0 1-3-3V9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="icon-code" viewBox="0 0 24 24">
+        <path d="m8 5-6 7 6 7M16 5l6 7-6 7M14 3l-4 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-wave" viewBox="0 0 24 24">
+        <path d="M2 8c3-4 5 4 8 0s5 4 8 0 4 0 4 0M2 15c3-4 5 4 8 0s5 4 8 0 4 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24">
+        <path d="M8 4h12v16H8z" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="m11 8 5 4-5 4V8ZM4 7v10M2 10v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-book" viewBox="0 0 24 24">
+        <path d="M3 4h6a4 4 0 0 1 4 4v13a4 4 0 0 0-4-4H3V4ZM21 4h-4a4 4 0 0 0-4 4v13a4 4 0 0 1 4-4h4V4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="13" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M16 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24">
+        <path d="m5 12 4 4L19 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-leaf" viewBox="0 0 24 24">
+        <path d="M21 3C11 2 4 6 4 13a7 7 0 0 0 7 7c7 0 10-8 10-17Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+        <path d="M3 22c3-7 8-11 14-14M8 16l-1-5M12 12l5 1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="icon-terminal" viewBox="0 0 24 24">
+        <rect x="2" y="3" width="20" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="m6 9 3 3-3 3M12 15h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="icon-menu" viewBox="0 0 24 24">
+        <path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </symbol>
+    </svg>
+
+    <div class="ambient" aria-hidden="true">
+      <span class="ambient__orb ambient__orb--one"></span>
+      <span class="ambient__orb ambient__orb--two"></span>
+      <span class="ambient__orb ambient__orb--three"></span>
+      <span class="ambient__spark ambient__spark--one"></span>
+      <span class="ambient__spark ambient__spark--two"></span>
+    </div>
+
+    <div class="page-shell">
+      <header class="browser-window">
+        <div class="window-titlebar">
+          <div class="window-brand">
+            <img src="assets/graphon-mark.svg" width="34" height="34" alt="">
+            <span>GraphonEngine</span>
+            <span class="window-edition">aero edition</span>
+          </div>
+          <div class="window-controls" aria-hidden="true">
+            <span class="window-control window-control--minimize"></span>
+            <span class="window-control window-control--maximize"></span>
+            <span class="window-control window-control--close"></span>
+          </div>
+        </div>
+
+        <div class="browser-toolbar">
+          <div class="history-controls" aria-hidden="true">
+            <span>‹</span>
+            <span>›</span>
+          </div>
+          <div class="address-bar">
+            <svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg>
+            <span>graphon://engine/home</span>
+            <span class="address-status" aria-hidden="true"></span>
+          </div>
+          <button class="nav-toggle" type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="site-nav">
+            <svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg>
+            <span>Меню</span>
+          </button>
+        </div>
+
+        <nav class="site-nav" id="site-nav" aria-label="Основная навигация">
+          <div class="site-nav__links">
+            <a class="is-active" href="#home" aria-current="page">Главная</a>
+            <a href="#features">Возможности</a>
+            <a href="#quickstart">Быстрый старт</a>
+            <a href="#docs">Документация</a>
+          </div>
+          <span class="nav-badge"><span class="status-dot"></span> Windows-first</span>
+        </nav>
+      </header>
+
+      <main id="content">
+        <section class="hero glass-panel" id="home" aria-labelledby="hero-title">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <svg class="icon" aria-hidden="true"><use href="#icon-sparkles"/></svg>
+              Ваши идеи. Ваш движок.
+            </p>
+            <h1 id="hero-title">Миры, которые<br><span>начинаются с идеи.</span></h1>
+            <p class="hero-lead">GraphonEngine — собственный 3D-движок на Rust и wgpu. Редактор, графы, физика, звук и игровой UI собраны в одном живом workspace.</p>
+            <div class="hero-actions">
+              <a class="button button--primary" href="#quickstart">
+                Запустить редактор
+                <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg>
+              </a>
+              <a class="button button--secondary" href="#features">Что внутри</a>
+            </div>
+            <ul class="hero-tags" aria-label="Основные технологии">
+              <li>Rust 2021</li>
+              <li>wgpu 30</li>
+              <li>WGSL</li>
+            </ul>
+          </div>
+
+          <div class="hero-visual">
+            <div class="hero-visual__halo" aria-hidden="true"></div>
+            <img class="hero-landscape" src="assets/amber-valley.svg" width="760" height="600" alt="Янтарная трёхмерная долина с солнцем, горами, водой и стеклянными сферами">
+            <div class="render-chip render-chip--top">
+              <span class="render-chip__icon"><svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg></span>
+              <span><strong>Render Core</strong><small>фиксированный pipeline</small></span>
+            </div>
+            <div class="render-chip render-chip--bottom">
+              <span class="render-chip__icon render-chip__icon--teal"><svg class="icon" aria-hidden="true"><use href="#icon-code"/></svg></span>
+              <span><strong>WGSL</strong><small>шейдеры под контролем</small></span>
+            </div>
+          </div>
+        </section>
+
+        <div class="content-grid">
+          <div class="main-column">
+            <section class="features glass-panel" id="features" aria-labelledby="features-title">
+              <div class="section-heading">
+                <div>
+                  <p class="section-kicker">Единая экосистема</p>
+                  <h2 id="features-title">От первой сцены до своей игры</h2>
+                </div>
+                <span class="section-heading__icon"><svg class="icon" aria-hidden="true"><use href="#icon-cube"/></svg></span>
+              </div>
+              <p class="section-intro">Инструменты не прячутся друг от друга: сцена, материалы и поведение соединены в понятный рабочий процесс.</p>
+
+              <div class="feature-grid">
+                <article class="feature-card">
+                  <div class="feature-card__top">
+                    <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg></span>
+                    <span class="feature-label">RENDER</span>
+                  </div>
+                  <h3>Свет, глубина, атмосфера</h3>
+                  <p>Deferred-конвейер, CSM-тени, SSAO, отражения, объёмный туман и TAA работают как единый кадр.</p>
+                  <span class="feature-meta">HDR · debug views · post FX</span>
+                </article>
+
+                <article class="feature-card">
+                  <div class="feature-card__top">
+                    <span class="feature-icon feature-icon--teal"><svg class="icon" aria-hidden="true"><use href="#icon-code"/></svg></span>
+                    <span class="feature-label">SHADER GRAPH</span>
+                  </div>
+                  <h3>Материалы из узлов</h3>
+                  <p>Собирайте поверхности визуально и получайте WGSL. Для точной настройки остаются рукописные шейдеры.</p>
+                  <span class="feature-meta">.gsg · .gmat · .wgsl</span>
+                </article>
+
+                <article class="feature-card">
+                  <div class="feature-card__top">
+                    <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-nodes"/></svg></span>
+                    <span class="feature-label">BEHAVIOR</span>
+                  </div>
+                  <h3>Логика без лишнего кода</h3>
+                  <p>Behavior-графы связывают события, данные, действия и звук. Запускайте сцену и проверяйте идею сразу.</p>
+                  <span class="feature-meta">.geb · события · hot reload</span>
+                </article>
+
+                <article class="feature-card">
+                  <div class="feature-card__top">
+                    <span class="feature-icon feature-icon--teal"><svg class="icon" aria-hidden="true"><use href="#icon-cube"/></svg></span>
+                    <span class="feature-label">EDITOR</span>
+                  </div>
+                  <h3>Сцена под контролем</h3>
+                  <p>Иерархия, Content Browser, импорт моделей и Play/Stop — всё необходимое уже находится в редакторе.</p>
+                  <span class="feature-meta">F5 Play · F6 Pause · Ctrl+S</span>
+                </article>
+
+                <article class="feature-card">
+                  <div class="feature-card__top">
+                    <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-wave"/></svg></span>
+                    <span class="feature-label">WORLD</span>
+                  </div>
+                  <h3>Мир отвечает на действия</h3>
+                  <p>Детерминированная физика, персонаж, коллизии, пространственный звук и EFX-эффекты оживляют пространство.</p>
+                  <span class="feature-meta">physics · audio · saves</span>
+                </article>
+
+                <article class="feature-card">
+                  <div class="feature-card__top">
+                    <span class="feature-icon feature-icon--teal"><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg></span>
+                    <span class="feature-label">GAME</span>
+                  </div>
+                  <h3>От Play к готовой игре</h3>
+                  <p>Retained UI, data-binding и анимации для интерфейса. Сборка плеера упаковывает сцены и зависимости проекта.</p>
+                  <span class="feature-meta">.gui · overlay · player build</span>
+                </article>
+              </div>
+            </section>
+
+            <section class="quickstart glass-panel" id="quickstart" aria-labelledby="quickstart-title">
+              <div class="section-heading">
+                <div>
+                  <p class="section-kicker">Быстрый старт</p>
+                  <h2 id="quickstart-title">Первая сцена уже близко</h2>
+                </div>
+                <span class="section-heading__icon section-heading__icon--teal"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg></span>
+              </div>
+              <p class="section-intro">Установите стабильный Rust, откройте корень репозитория и запустите редактор. Debug-сборки достаточно для работы.</p>
+
+              <div class="terminal">
+                <div class="terminal__bar">
+                  <span class="terminal__lights" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span>Git Bash · GraphonEngine</span>
+                  <span class="terminal__label">READY</span>
+                </div>
+                <div class="terminal__command">
+                  <code><span>$</span> cargo run -p graphon_app</code>
+                  <button class="copy-button" type="button" data-copy="cargo run -p graphon_app">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>
+                    <span>Копировать</span>
+                  </button>
+                </div>
+                <p class="copy-feedback" role="status" aria-live="polite"></p>
+              </div>
+
+              <ol class="next-steps">
+                <li><span>01</span><div><strong>Создайте сцену</strong><small>Добавьте объект и материал через редактор.</small></div></li>
+                <li><span>02</span><div><strong>Подключите поведение</strong><small>Перетащите behavior-граф на объект.</small></div></li>
+                <li><span>03</span><div><strong>Нажмите F5</strong><small>Запустите мир и проверьте задумку.</small></div></li>
+              </ol>
+            </section>
+          </div>
+
+          <aside class="sidebar" aria-label="Сведения о проекте">
+            <section class="widget glass-panel status-widget">
+              <div class="widget-heading">
+                <h2>Статус системы</h2>
+                <span class="status-dot" aria-hidden="true"></span>
+              </div>
+              <span class="development-badge">Активная разработка</span>
+              <dl class="system-list">
+                <div><dt>Платформа</dt><dd>Windows-first</dd></div>
+                <div><dt>Язык</dt><dd>Rust 2021</dd></div>
+                <div><dt>Рендер</dt><dd>wgpu 30</dd></div>
+                <div><dt>Шейдеры</dt><dd>WGSL</dd></div>
+              </dl>
+              <p class="widget-note">Один workspace. Одна сцена. Много способов воплотить идею.</p>
+            </section>
+
+            <section class="widget glass-panel stack-widget">
+              <div class="widget-heading">
+                <h2>Под капотом</h2>
+                <svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg>
+              </div>
+              <ul class="stack-list" aria-label="Технологии проекта">
+                <li><span>Rust</span><small>ядро</small></li>
+                <li><span>wgpu</span><small>GPU</small></li>
+                <li><span>winit</span><small>окно</small></li>
+                <li><span>egui</span><small>редактор</small></li>
+                <li><span>glam</span><small>математика</small></li>
+                <li><span>Jolt</span><small>физика</small></li>
+              </ul>
+            </section>
+
+            <section class="widget glass-panel docs-widget" id="docs">
+              <div class="widget-heading">
+                <h2>Путеводитель</h2>
+                <svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>
+              </div>
+              <nav aria-label="Документация проекта">
+                <ul class="docs-list">
+                  <li><a href="../docs/GETTING_STARTED.md"><span><strong>Начало работы</strong><small>Сцена → объект → Play</small></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a></li>
+                  <li><a href="../docs/RENDER_PIPELINE.md"><span><strong>Render Pipeline</strong><small>Стадии и ресурсы кадра</small></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a></li>
+                  <li><a href="../docs/BEHAVIOR_GRAPHS.md"><span><strong>Behavior Graphs</strong><small>Ноды и игровая логика</small></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a></li>
+                  <li><a href="../README.md"><span><strong>О проекте</strong><small>README и структура</small></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a></li>
+                </ul>
+              </nav>
+            </section>
+
+            <section class="widget glass-panel philosophy-widget">
+              <span class="philosophy-widget__icon"><svg class="icon" aria-hidden="true"><use href="#icon-leaf"/></svg></span>
+              <h2>Технология с характером</h2>
+              <p>Не просто набор систем, а пространство для экспериментов — от первого куба до собственного мира.</p>
+              <div class="philosophy-widget__line" aria-hidden="true"><span></span><i></i><span></span></div>
+            </section>
+          </aside>
+        </div>
+
+        <section class="closing-banner glass-panel" aria-labelledby="closing-title">
+          <img src="assets/graphon-mark.svg" width="74" height="74" alt="">
+          <div>
+            <p class="section-kicker">GraphonEngine</p>
+            <h2 id="closing-title">Мир начинается с одной сцены.</h2>
+            <p>Откройте редактор и дайте своей идее форму.</p>
+          </div>
+          <a class="button button--primary" href="#quickstart">Начать создание<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <div class="footer-main">
+          <a class="footer-brand" href="#home"><img src="assets/graphon-mark.svg" width="30" height="30" alt=""><span>GraphonEngine</span></a>
+          <p>Собственный 3D-движок · Rust + wgpu</p>
+          <a class="to-top" href="#home">Наверх <span aria-hidden="true">↑</span></a>
+        </div>
+        <div class="footer-bottom">
+          <span>Создано для новых миров</span>
+          <span class="footer-inspiration"><i aria-hidden="true"></i> Frutiger Aero · amber / orange</span>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

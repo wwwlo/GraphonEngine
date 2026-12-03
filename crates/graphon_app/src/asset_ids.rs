@@ -1074,6 +1074,31 @@ fn rel_from_path(path: &Path) -> String {
     s.strip_prefix("assets/").unwrap_or(&s).to_string()
 }
 
+/// Результат домешивания uid-карты мода.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UidMergeReport {
+    /// Новых uid → rel добавлено.
+    pub added: usize,
+    /// Rel уже был с другим uid (override мода).
+    pub rel_overrides: usize,
+    /// Uid уже занят другим rel — запись пропущена.
+    pub uid_conflicts: usize,
+}
+
+fn parse_uids_rows(yaml: &str) -> Result<Vec<(String, u64)>, String> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        rel: String,
+        uid: u64,
+    }
+    #[derive(serde::Deserialize)]
+    struct File {
+        entries: Vec<Row>,
+    }
+    let f: File = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
+    Ok(f.entries.into_iter().map(|r| (r.rel, r.uid)).collect())
+}
+
 /// Реестр uid ↔ путь (относительно корня ассетов, с «/»).
 #[derive(Default, Clone, Debug)]
 pub struct AssetRegistry {
@@ -1146,22 +1171,72 @@ impl AssetRegistry {
     /// Реестр из uids.map плеера (Б6): YAML со списком {rel, uid}.
     /// Err — битый YAML (вызывающий решает фолбэк: скан с backfill).
     pub fn from_uids(yaml: &str) -> Result<Self, String> {
-        #[derive(serde::Deserialize)]
-        struct Row {
-            rel: String,
-            uid: u64,
-        }
-        #[derive(serde::Deserialize)]
-        struct File {
-            entries: Vec<Row>,
-        }
-        let f: File = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
         let mut reg = Self::default();
-        for r in f.entries {
-            reg.by_uid.insert(r.uid, r.rel.clone());
-            reg.by_path.insert(r.rel, r.uid);
-        }
+        reg.merge_uids(yaml, "base")?;
         Ok(reg)
+    }
+
+    /// Домерить uid-карту мода в существующий реестр. `uid → rel` не
+    /// перезаписывается (конфликт uid — warning), а `rel → uid` сохраняет
+    /// базовый uid: override мода с новым uid всё равно резолвится в тот же
+    /// rel, а mounts отдаёт файл мода. Новый uid при этом добавляется в
+    /// `by_uid`, чтобы ссылки мода на свой uid работали.
+    pub fn merge_uids(&mut self, yaml: &str, origin: &str) -> Result<UidMergeReport, String> {
+        let rows = parse_uids_rows(yaml)?;
+        let mut report = UidMergeReport::default();
+        for (rel, uid) in rows {
+            self.merge_row(rel, uid, origin, &mut report);
+        }
+        Ok(report)
+    }
+
+    /// Домерить уже разобранный реестр (мод без uids.map: скан `.meta`).
+    pub fn merge_from(&mut self, other: &AssetRegistry, origin: &str) -> UidMergeReport {
+        let mut rows: Vec<(u64, String)> = other
+            .by_uid
+            .iter()
+            .map(|(uid, rel)| (*uid, rel.clone()))
+            .collect();
+        rows.sort_by_key(|(uid, _)| *uid);
+        let mut report = UidMergeReport::default();
+        for (uid, rel) in rows {
+            self.merge_row(rel, uid, origin, &mut report);
+        }
+        report
+    }
+
+    fn merge_row(&mut self, rel: String, uid: u64, origin: &str, report: &mut UidMergeReport) {
+        if uid == 0 || rel.is_empty() {
+            return;
+        }
+        let mut uid_ok = true;
+        match self.by_uid.get(&uid) {
+            Some(existing) if existing != &rel => {
+                report.uid_conflicts += 1;
+                log::warn!("uids: {origin}: uid {uid} уже занят «{existing}», «{rel}» пропущен");
+                uid_ok = false;
+            }
+            Some(_) => {}
+            None => {
+                self.by_uid.insert(uid, rel.clone());
+                report.added += 1;
+            }
+        }
+        if !uid_ok {
+            return;
+        }
+        match self.by_path.get(&rel) {
+            Some(existing) if existing != &uid => {
+                report.rel_overrides += 1;
+                log::info!(
+                    "uids: {origin}: «{rel}» переопределён uid {uid} (базовый uid {existing})"
+                );
+            }
+            Some(_) => {}
+            None => {
+                self.by_path.insert(rel, uid);
+            }
+        }
     }
 
     /// uid ассета по пути относительно корня (None — не найден).
@@ -1209,6 +1284,40 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Мод-карта: override rel с новым uid сохраняет базовый uid в
+    /// by_path, но добавляет новый uid → rel; конфликт uid не перезаписывает
+    /// базовую запись.
+    #[test]
+    fn merge_uids_keeps_base_uid_and_adds_mod_uid() {
+        let mut reg = AssetRegistry::from_uids(
+            "entries:\n  - rel: scenes/demo.ges\n    uid: 1\n  - rel: scenes/base.ges\n    uid: 2\n",
+        )
+        .unwrap();
+        let report = reg
+            .merge_uids(
+                "entries:\n  - rel: scenes/demo.ges\n    uid: 10\n  - rel: scenes/mod.ges\n    uid: 11\n",
+                "mod",
+            )
+            .unwrap();
+        assert_eq!(report.rel_overrides, 1);
+        assert_eq!(report.added, 2, "новый uid override и новый ассет");
+        assert_eq!(reg.path_of(1), Some("scenes/demo.ges"));
+        assert_eq!(reg.path_of(10), Some("scenes/demo.ges"));
+        assert_eq!(
+            reg.uid_of("scenes/demo.ges"),
+            Some(1),
+            "базовый uid сохранён"
+        );
+        assert_eq!(reg.uid_of("scenes/mod.ges"), Some(11));
+
+        let report = reg
+            .merge_uids("entries:\n  - rel: scenes/other.ges\n    uid: 2\n", "bad")
+            .unwrap();
+        assert_eq!(report.uid_conflicts, 1);
+        assert_eq!(reg.path_of(2), Some("scenes/base.ges"));
+        assert_eq!(reg.uid_of("scenes/other.ges"), None);
     }
 
     /// ensure_uid выдаёт стабильный uid: повторный вызов читает тот же

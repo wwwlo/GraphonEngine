@@ -11,7 +11,8 @@ use crate::world::World;
 use std::path::Path;
 
 fn fonts_root() -> std::path::PathBuf {
-    Path::new(crate::asset_ids::ASSETS_ROOT).join("fonts")
+    crate::asset_mounts::resolve_rel("fonts")
+        .unwrap_or_else(|| Path::new(crate::asset_ids::ASSETS_ROOT).join("fonts"))
 }
 
 impl World {
@@ -325,8 +326,12 @@ fn doc_has_fragment(doc: &graphon_ui::UiDocument) -> bool {
 
 /// Путь rel на диске: читатель .ges даёт assets/-префикс (ловушка Этапа 3,
 /// паритет behavior-ссылок) — при join с корнем его снимаем. Ключи ui_src
-/// остаются с префиксом (lookup симметричен).
-fn on_disk(rel: &str) -> std::path::PathBuf {
+/// остаются с префиксом (lookup симметричен). Через `asset_mounts` проходит
+/// override модами (и базовый путь в плеере).
+pub(crate) fn on_disk(rel: &str) -> std::path::PathBuf {
+    if let Some(p) = crate::asset_mounts::resolve_asset(rel) {
+        return p;
+    }
     ui_assets_root().join(rel.strip_prefix("assets/").unwrap_or(rel))
 }
 
@@ -509,6 +514,11 @@ fn collect_font_keys(doc: &graphon_ui::UiDocument) -> Vec<&str> {
     keys
 }
 
+fn font_disk_path(file: &str) -> std::path::PathBuf {
+    crate::asset_mounts::resolve_asset(&format!("fonts/{file}"))
+        .unwrap_or_else(|| fonts_root().join(file))
+}
+
 /// Собрать шрифты документа: уникальные непустые ключи всех текстовых
 /// компонентов → fontdb. «default» и опциональные `.gtex` обрабатываются ниже.
 pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicFonts {
@@ -519,7 +529,7 @@ pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicF
         } else {
             format!("{key}.ttf")
         };
-        let fpath = fonts_root().join(&file);
+        let fpath = font_disk_path(&file);
         match std::fs::read(&fpath) {
             Ok(data) => {
                 if let Err(e) = fonts.add_font(key, data) {
@@ -531,7 +541,7 @@ pub(crate) fn collect_fonts(doc: &graphon_ui::UiDocument) -> graphon_ui::CosmicF
         // MSDF-плашки (волна 3 текста, docs/ui.md): опциональный `{key}.gtex`
         // рядом с TTF — глифы из его таблицы рисуются плашками, остальные
         // bitmap-фолбэком. Нет файла — не ошибка, шрифт bitmap-only.
-        let gpath = fonts_root().join(format!("{key}.gtex"));
+        let gpath = font_disk_path(&format!("{key}.gtex"));
         if gpath.is_file() {
             let loaded = crate::tex_codec::read_gtex_font(&gpath)
                 .and_then(|(img, fnt)| msdf_font_from_gtex(&img, &fnt));

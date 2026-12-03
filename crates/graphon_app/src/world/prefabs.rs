@@ -40,7 +40,8 @@ impl World {
         patches: &[GesPatch],
     ) -> Result<u64, String> {
         let rel = crate::scene::resolve_ref(&self.assets, source);
-        let disk = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel);
+        let disk = crate::asset_mounts::resolve_rel(&rel)
+            .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel));
         let template = SceneData::load(disk.to_str().unwrap_or(&rel), &self.assets)?;
         let uid = if source.uid != 0 {
             source.uid

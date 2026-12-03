@@ -2439,6 +2439,20 @@ pub fn load_start_scene(world: &mut World) {
     if std::env::var("GRAPHON_SCENE").is_ok() {
         return;
     }
+    // Loose-мод: свой startup_scene приоритетнее start_scene проекта.
+    // Ошибка не фатальна — ниже остаётся обычный путь project.gproj.
+    if let Some(rel) = crate::mods::startup_scene() {
+        let file = crate::project::scene_file_path(&rel);
+        match crate::scene::SceneData::load(&file, &world.assets) {
+            Ok(scene) => {
+                world.replace_with_scene(&scene);
+                world.scene_path = file.clone();
+                log::info!("плеер: стартовая сцена мода — {file}");
+                return;
+            }
+            Err(e) => log::warn!("плеер: стартовая сцена мода «{rel}»: {e} — старт проекта"),
+        }
+    }
     let Some(r) = world.project.start_scene.clone() else {
         log::warn!(
             "плеер: стартовая сцена не задана в project.gproj — запускается сцена по умолчанию ({})",

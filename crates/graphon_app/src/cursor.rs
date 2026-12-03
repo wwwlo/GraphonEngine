@@ -26,11 +26,10 @@ pub struct CursorSpec {
     pub hotspot: (u16, u16),
 }
 
-/// Путь rel на диске — как у UI-загрузок (world/ui.rs on_disk): читатели
-/// дают assets/-префикс, корень — ui_assets_root (в тестах абсолютный, чтобы
-/// не зависеть от чужого chdir).
+/// Путь rel на диске — общий UI-резолвер (world/ui.rs on_disk), чтобы
+/// курсор тоже видел override модами.
 fn on_disk(rel: &str) -> std::path::PathBuf {
-    crate::world::ui::ui_assets_root().join(rel.strip_prefix("assets/").unwrap_or(rel))
+    crate::world::ui::on_disk(rel)
 }
 
 /// Декодировать курсорную картинку в RGBA8. PNG — decode_png_rgba_bytes,

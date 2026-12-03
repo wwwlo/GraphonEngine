@@ -31,7 +31,7 @@ cargo run --release -p graphon_app
 - Камеры: [docs/CAMERAS.md](docs/CAMERAS.md), хоткеи:
   [docs/HOTKEYS.md](docs/HOTKEYS.md)
 - Сборка игры: [docs/BUILD.md](docs/BUILD.md), сейвы:
-  [docs/SAVES.md](docs/SAVES.md)
+  [docs/SAVES.md](docs/SAVES.md), моды: [docs/MODS.md](docs/MODS.md)
 
 ## Структура
 
@@ -43,12 +43,8 @@ cargo run --release -p graphon_app
 
 ## Статус
 
-**Фазы 0–3 ЗАКРЫТЫ; фаза 4 начата.** Конвейер из **16 стадий**:
-shadow_csm → depth_prepass → gbuffer (6 MRT: LightBuffer, GBuffer0..2,
-velocity, **Material Mask R32U**) → decals (albedo + roughness + **мокрые
-нормали** + биты маски) → ssao → deferred_light → sky → **ssr** →
-volumetric_fog → forward_transparent → taa → post_composite → **cas_sharpen**
-→ blit.
+**Фаза 4 ЗАКРЫТА; конвейер развит дальше.** Актуальный порядок стадий и
+позднейшие этапы зафиксированы в [docs/RENDER_PIPELINE.md](docs/RENDER_PIPELINE.md).
 
 - **Material Mask R32U**: бит 0 ставят декали; потребитель — пульс аномалий
   в композите (приём Unigine: юзерские биты для пост-эффектов).
@@ -56,29 +52,34 @@ volumetric_fog → forward_transparent → taa → post_composite → **cas_shar
   пересечения + бинарный рефайн, френель Шлика по f0/metal, гейт roughness
   < 0.35, затухание к краям; вывод в `reflect` перед туманом.
 - **SSRTGI** (Tiny Glade «полный картофель»): 1 косинус-луч на 4×4 пикселей
-  в ¼-разрешении, мапч по глубине, промах → процедурное небо; косинус-боссинг
-  (irradiance × albedo); шум вращается по кадру — дожимает TAA. Debug view `gi`.
-- **Апскейл**: `GRAPHON_SCALE=0.5..1.0` — внутренние таргеты масштабируются,
-  blit растягивает **Catmull-Rom** (дефолт Flax; при нативе — билинейка).
-- **Depth-aware GI фильтрация**: апсемпл ¼-буфера билатеральный по глубине —
-  свет не перетекает через силуэты (Tiny Glade).
+  в ¼-разрешении, мапч по глубине; экранное попадание читает накопленный SSR,
+  промах — прокси-BVH с NEE-подсветкой солнца/огней, полный промах — небо.
+  Косинус-боссинг: irradiance × albedo; шум дожимается temporal-накоплением.
+- **Апскейл**: при `GRAPHON_SCALE=0.25..0.999` — FSR 1.0 (EASU + RCAS);
+  при нативе — билинейный passthrough и CAS; при scale > 1 — билинейный
+  SSAA-даунсэмпл и RCAS. Catmull-Rom из фазы 4 заменён FSR в фазе 5.
+- **Depth-aware GI фильтрация**: 3×3 cross-bilateral апсемпл ¼-буфера с
+  весами глубины, нормали и SSAO; радиус зависит от roughness.
 - **Рендер-поток** (фаза 4, приём Bevy «pipelined rendering»): симуляция и
   extract на главном потоке, GPU-цикл (acquire → encode → submit → present)
   в отдельном потоке; связь — канал owned-заданий. Surface обязан рождаться
   на главном потоке (winit 0.30 не отдаёт raw-хендлы из воркера).
 - **Reference path tracer** (фаза 4, методология Tiny Glade): CPU-эталон
-  тест-сцены для валидации GI — `cargo run -r -p graphon_app --bin
-  pathtrace` → artifacts/reference.png (0.2 с, 16 spp, многопоточно).
-- **CAS** (фаза 3): AMD CAS между композитом и выводом, strength 0.6,
-  passthrough при 0 (GRAPHON_CAS=0).
+  фиксированной тест-сцены — `cargo run -p graphon_app --bin pathtrace` →
+  `artifacts/reference.png` (640×360, 16 spp, многопоточно). Известный дефект:
+  `Rng::next_f32` возвращает `[0, 0.5)` вместо `[0, 1)`; до исправления PNG
+  нельзя считать корректным численным эталоном GI.
+- **CAS/RCAS**: при нативе шарпит CAS после композита; при апскейле CAS
+  выключен, а RCAS работает после EASU. `GRAPHON_CAS=0` отключает шарпенинг.
 - **Кластеризация света** (фаза 3, приём Bevy): сетка 16×16×16 кластеров,
   CPU строит битовые маски (до 32 огней на кластер), лайт-пасс шейдит
   только огни своего кластера — кап в 8 источников снят (в сцене 10).
-- TAA по velocity (прыгающий куб), froxel-туман, CSM 4×PCF, SSAO,
-  ACES-fit, 12 debug views (`Tab`, включая `gi`).
+- TAA по velocity, froxel-туман, CSM, GTAO/SAO, ACES-fit и debug views
+  (`Tab`, включая GI и path tracing).
 - Кубмапа-небо срезана (процедурного неба достаточно до контент-пайплайна).
 
-Проверки: `cargo test` (17), `cargo clippy` — чисто; ~80 FPS в окне.
+Проверки: точечные `cargo test`, разбор WGSL и профильные smoke/A/B-бины;
+условия запуска и результаты сохраняются в `artifacts/`.
 A/B-флаги скриншот-бина: `GRAPHON_{FOG,DECALS,TAA,SUN,SSR,CAS}=0`,
 `GRAPHON_LIGHTS=N` (обрезка числа огней), `GRAPHON_SCALE=0.75` (апскейл),
 `GRAPHON_DUMP_ATLAS`, `GRAPHON_SHADOW_DEBUG`.

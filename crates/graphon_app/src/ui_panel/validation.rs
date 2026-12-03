@@ -13,7 +13,7 @@ fn issue(element: &str, message: impl Into<String>) -> UiIssue {
 }
 
 fn disk_path(rel: &str) -> std::path::PathBuf {
-    crate::world::ui::ui_assets_root().join(rel.strip_prefix("assets/").unwrap_or(rel))
+    crate::world::ui::on_disk(rel)
 }
 
 fn check_file(element: &str, kind: &str, rel: &str, out: &mut Vec<UiIssue>) {

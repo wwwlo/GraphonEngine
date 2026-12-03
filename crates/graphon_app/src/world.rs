@@ -3071,20 +3071,38 @@ impl World {
         // backfill .meta не нужен (read-only установка, писать в билд
         // нельзя). Битая карта — фолбэк на скан (редактор так живёт
         // всегда: в репозитории uids.map нет).
-        let (assets, asset_db) = match std::fs::read_to_string("uids.map") {
+        let (mut assets, asset_db, from_map) = match std::fs::read_to_string("uids.map") {
             Ok(text) => match crate::asset_ids::AssetRegistry::from_uids(&text) {
                 Ok(reg) => {
                     log::info!("uids.map: {} ассетов", reg.len());
-                    crate::asset_ids::set_global_uids(reg.clone());
-                    (reg, crate::asset_db::AssetDatabase::default())
+                    (reg, crate::asset_db::AssetDatabase::default(), true)
                 }
                 Err(e) => {
                     log::warn!("uids.map бит ({e}) — скан с backfill .meta");
-                    Self::scan_asset_bases()
+                    let (reg, db) = Self::scan_asset_bases();
+                    (reg, db, false)
                 }
             },
-            Err(_) => Self::scan_asset_bases(),
+            Err(_) => {
+                let (reg, db) = Self::scan_asset_bases();
+                (reg, db, false)
+            }
         };
+        // Loose-моды: uid-карты модов домешиваются до set_global_uids —
+        // ensure_uid/runtime-only загрузчики должны видеть их с первого
+        // чтения. Без модов это no-op.
+        let uid_merge = crate::mods::merge_uids_into(&mut assets);
+        if uid_merge.added + uid_merge.rel_overrides + uid_merge.uid_conflicts > 0 {
+            log::info!(
+                "uids: моды +{} / override {} / конфликтов {}",
+                uid_merge.added,
+                uid_merge.rel_overrides,
+                uid_merge.uid_conflicts
+            );
+        }
+        if from_map || crate::mods::active().is_some() {
+            crate::asset_ids::set_global_uids(assets.clone());
+        }
         if !asset_db.stale.is_empty() {
             log::info!(
                 "ассетов изменилось со прошлого запуска: {}",
@@ -3100,7 +3118,9 @@ impl World {
             .ok()
             .filter(|p| !p.trim().is_empty())
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(crate::project::default_project_path);
+            .unwrap_or_else(|| {
+                crate::mods::project_path().unwrap_or_else(crate::project::default_project_path)
+            });
         let (project, project_error) = crate::project::ProjectSettings::load(&project_path);
         let path = std::env::var("GRAPHON_SCENE")
             .ok()

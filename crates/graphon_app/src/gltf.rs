@@ -236,6 +236,12 @@ pub fn load_gltf_skin_s(
 /// (сохранение .gui/.geb панелями) обязаны попасть в дерево ассетов,
 /// а не в CWD процесса.
 pub fn resolve_asset_path(path: &str) -> std::path::PathBuf {
+    // Loose-моды: победитель мода важнее базового файла, поэтому таблица
+    // монтирования проверяется ДО обычного `is_file()` (в плеере база
+    // лежит в CWD и иначе перекрыла бы мод).
+    if let Some(p) = crate::asset_mounts::resolve_asset(path) {
+        return p;
+    }
     resolve_asset_path_in(Path::new(crate::content_browser::ROOT), path)
 }
 

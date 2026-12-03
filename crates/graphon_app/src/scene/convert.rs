@@ -518,10 +518,15 @@ impl SceneData {
         Self::from_ges_with_used(doc, assets, used)
     }
 
-    /// Загрузка из файла (ошибка уже содержит путь).
+    /// Загрузка из файла (ошибка уже содержит путь). Путь проходит через
+    /// таблицу монтирования: мод может переопределить сцену/префаб по
+    /// rel-пути, не меняя uid-ссылки.
     pub fn load(path: &str, assets: &AssetRegistry) -> Result<Self, String> {
-        let src = fs::read_to_string(path).map_err(|e| format!("чтение {path}: {e}"))?;
-        Self::from_ges_str(&src, assets).map_err(|e| format!("{path}: {e}"))
+        let disk = crate::asset_mounts::resolve_asset(path)
+            .unwrap_or_else(|| std::path::PathBuf::from(path));
+        let src =
+            fs::read_to_string(&disk).map_err(|e| format!("чтение {}: {e}", disk.display()))?;
+        Self::from_ges_str(&src, assets).map_err(|e| format!("{}: {e}", disk.display()))
     }
 
     /// То же с внешним набором занятых id (см. [`SceneData::from_ges_str_with_used`]).
@@ -530,8 +535,12 @@ impl SceneData {
         assets: &AssetRegistry,
         used: &mut HashSet<u64>,
     ) -> Result<Self, String> {
-        let src = fs::read_to_string(path).map_err(|e| format!("чтение {path}: {e}"))?;
-        Self::from_ges_str_with_used(&src, assets, used).map_err(|e| format!("{path}: {e}"))
+        let disk = crate::asset_mounts::resolve_asset(path)
+            .unwrap_or_else(|| std::path::PathBuf::from(path));
+        let src =
+            fs::read_to_string(&disk).map_err(|e| format!("чтение {}: {e}", disk.display()))?;
+        Self::from_ges_str_with_used(&src, assets, used)
+            .map_err(|e| format!("{}: {e}", disk.display()))
     }
 
     /// Запись в файл (родительский каталог создаётся).

@@ -64,5 +64,8 @@ fn main() {
             .map(|p| p.display().to_string())
             .unwrap_or_default()
     );
+    // Loose-моды: до World::new, чтобы uid-реестр и mounts уже были готовы.
+    let mod_report = graphon_app::mods::init_player(&exe_dir);
+    mod_report.log();
     graphon_app::app::run(graphon_app::app::Mode::Player);
 }

@@ -12,6 +12,10 @@ use super::*;
 static NEXT_SCENE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn surface_audio_disk_path(key: &str) -> std::path::PathBuf {
+    // Loose-моды: звук поверхности может быть переопределён модом.
+    if let Some(p) = crate::asset_mounts::resolve_asset(key) {
+        return p;
+    }
     #[cfg(test)]
     {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -22,6 +26,13 @@ fn surface_audio_disk_path(key: &str) -> std::path::PathBuf {
     {
         std::path::PathBuf::from(key)
     }
+}
+
+/// rel от корня assets → путь на диске с учётом мод-оверлея (sky HDRI,
+/// шум/карта высот тумана). Без активной таблицы — прежний `assets/<rel>`.
+fn asset_disk_path(rel: &str) -> std::path::PathBuf {
+    crate::asset_mounts::resolve_rel(rel)
+        .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel))
 }
 
 impl World {
@@ -689,9 +700,7 @@ impl World {
         world.sky_mode = scene.sky_mode;
         world.sky_env_intensity = scene.sky_env_intensity;
         if let Some(rel) = &scene.sky_env_rel {
-            match crate::sky_env::load_env(
-                &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel),
-            ) {
+            match crate::sky_env::load_env(&asset_disk_path(rel)) {
                 Ok(a) => {
                     world.sky_env = Some(crate::sky_env::SkyEnvState {
                         rel: rel.clone(),
@@ -726,18 +735,14 @@ impl World {
         // Текстура шума тумана (ленты): декод luma8 — тот же контракт, что
         // у HDRI-неба; рендер заливает GPU-текстуру по ключу (ensure_fog_textures).
         if let Some(rel) = &scene.fog.noise {
-            match crate::fog_noise::load_fog_noise(
-                &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel),
-            ) {
+            match crate::fog_noise::load_fog_noise(&asset_disk_path(rel)) {
                 Ok(n) => world.fog_noise = Some(n),
                 Err(e) => log::warn!("Шум тумана «{rel}»: {e}"),
             }
         }
         // Карта высот (лента «рельеф» + маска реки): тот же формат.
         if let Some(rel) = &scene.fog.heightmap {
-            match crate::fog_noise::load_fog_noise(
-                &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel),
-            ) {
+            match crate::fog_noise::load_fog_noise(&asset_disk_path(rel)) {
                 Ok(n) => world.fog_heightmap = Some(n),
                 Err(e) => log::warn!("Карта высот тумана «{rel}»: {e}"),
             }

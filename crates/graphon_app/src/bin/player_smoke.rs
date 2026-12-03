@@ -4,6 +4,7 @@
 //! кадр. Запуск из корня репозитория:
 //! `cargo run -p graphon_app --bin player_smoke` (или с GRAPHON_SCENE=путь).
 
+use std::path::Path;
 use std::sync::mpsc;
 
 use graphon_app::behavior_graph::BgHost;
@@ -15,6 +16,12 @@ const HEIGHT: u32 = 720;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    // Loose-моды в смоуке: база — repo assets (CWD), моды — GRAPHON_MODS.
+    if let Ok(dir) = std::env::var("GRAPHON_MODS") {
+        let report = graphon_app::mods::init_smoke(Path::new("assets"), Path::new(&dir));
+        report.log();
+    }
 
     // Тот же выбор сцены, что у плеера: World::new читает GRAPHON_SCENE /
     // демо, дальше стартовая сцена project.gproj.
