@@ -340,6 +340,7 @@ fn main() {
     scene.particles.clear();
     scene.instances.clear();
     scene.objects.push(SceneObject {
+        nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
         grass: None,

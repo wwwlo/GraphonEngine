@@ -569,7 +569,7 @@ impl World {
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, o)| self.visible_in_editor(o.id))
+            .filter(|(_, o)| self.visible_in_editor(o.id) && !o.nav_source)
         {
             // Материал-ассет (43): задан — поверхность объекта полностью
             // определяется ассетом (PBR/текстура/шейдер/параметры); оверрайды
@@ -1264,7 +1264,7 @@ impl World {
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, object)| self.visible_in_editor(object.id))
+            .filter(|(_, object)| self.visible_in_editor(object.id) && !object.nav_source)
         {
             if let Some(field) = &object.grass {
                 used.insert((object.id, GRASS_MODEL_LAYER));
@@ -1757,6 +1757,7 @@ mod tests {
     fn parallel_scatter_models_match_serial_order_and_values() {
         let mut world = World::new();
         world.instances.push(WorldObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             id: crate::scene::new_scene_id(),

@@ -346,11 +346,14 @@ impl Builder {
                     None => (format!("{}#{}", self.source_rel, mesh_name), name),
                 };
                 let id = node_id(index);
+                let nav_source = crate::gltf::walk_source_of(&mesh_name)
+                    || node.name().is_some_and(crate::gltf::walk_source_of);
                 let ges = GesNode {
                     id,
                     name,
                     kind: GesKind::Mesh,
                     transform,
+                    nav_source,
                     mesh: Some(GesMesh {
                         sound_surfaces: Default::default(),
                         footsteps: None,
@@ -387,6 +390,7 @@ impl Builder {
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("Группа {}", self.groups));
                 let ges = GesNode {
+                    nav_source: false,
                     id,
                     name,
                     kind: GesKind::Group,
@@ -744,6 +748,24 @@ mod tests {
     }
 
     #[test]
+    fn walk_suffix_marks_node_and_mesh_in_prefab() {
+        let body = HIER_GLT
+            .replace("Красный", "Terrain_walk")
+            .replace("Bare", "Floor_WALK");
+        let t = TempAssets::new("walk", "walk.gltf", body.as_bytes());
+        with_cwd(&t.0, || {
+            let reg = AssetRegistry::scan(Path::new("assets"));
+            import_as_prefab("meshes/walk.gltf", &reg).expect("импорт");
+            let text = std::fs::read_to_string(t.0.join("assets/meshes/walk.gesp")).unwrap();
+            assert_eq!(text.matches("nav_source: true").count(), 2, "{text}");
+            let scene = SceneData::from_ges_str(&text, &reg).expect("prefab читается");
+            assert_eq!(scene.objects.len(), 2);
+            assert!(scene.objects.iter().all(|o| o.nav_source));
+            assert!(scene.objects.iter().all(|o| o.physics.is_none()));
+        });
+    }
+
+    #[test]
     fn hierarchy_materials_and_collapse() {
         let t = TempAssets::new("hier", "hier.gltf", HIER_GLT.as_bytes());
         with_cwd(&t.0, || {
@@ -755,6 +777,7 @@ mod tests {
 
             // Файл читается движком: структура и материалы на месте.
             let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/hier.gesp")).unwrap();
+            assert!(!doc_src.contains("nav_source:"), "false не сериализуется");
             let scene = SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается SceneData");
             assert_eq!(scene.objects.len(), 2);
             // Пустышки: корень с поворотом 90° вокруг Y, середина с +10 по X.

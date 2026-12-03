@@ -1268,6 +1268,7 @@ nodes: []
     fn tags_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,
@@ -1422,6 +1423,7 @@ nodes:
     fn layer_round_trip_and_patch() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,
@@ -1491,6 +1493,7 @@ nodes:
         let mut scene = scene_with_camera();
         scene.lights.last_mut().unwrap().cast_shadows = false;
         scene.objects.push(SceneObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,
@@ -2970,6 +2973,7 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects = (0..=MAX_INSTANCES)
             .map(|i| SceneObject {
+                nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
                 grass: None,
@@ -3674,6 +3678,7 @@ color_over_lifetime:
         let mut template = crate::scene::content_scene(
             "с частицами".into(),
             vec![crate::scene::SceneObject {
+                nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
                 grass: None,

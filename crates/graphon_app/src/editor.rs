@@ -2501,6 +2501,7 @@ mod tests {
     /// Малый шаблон: корень-куб (101) + ребёнок-сфера (102) + свет (103).
     fn test_template() -> crate::scene::SceneData {
         let root = SceneObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,
@@ -2559,6 +2560,7 @@ mod tests {
             canvas: None,
         };
         let child = SceneObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,
@@ -2700,6 +2702,7 @@ mod tests {
     fn prefab_patches_set_and_add_apply_on_spawn() {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let add_child = GesNode {
+            nav_source: false,
             id: 104,
             name: "Добавлен".into(),
             kind: Default::default(),

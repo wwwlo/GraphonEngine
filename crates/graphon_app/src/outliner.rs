@@ -1864,6 +1864,7 @@ mod tests {
         use graphon_render::snapshot::MaterialSnapshot;
         let t = glam::Mat4::IDENTITY;
         crate::world::WorldObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,

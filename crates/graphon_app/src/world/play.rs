@@ -863,6 +863,7 @@ impl World {
     ) -> u64 {
         let id = new_scene_id();
         let obj = WorldObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,
@@ -1577,6 +1578,9 @@ impl World {
         phys.set_layer_masks(self.project.layer_bitmasks());
         let mut bodies = 0usize;
         for o in &self.instances {
+            if o.nav_source {
+                continue;
+            }
             let Some(mut params) = o.physics else {
                 continue;
             };
@@ -3536,6 +3540,7 @@ mod physics_children {
         kind: graphon_physics::BodyKind,
     ) -> crate::world::WorldObject {
         crate::world::WorldObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,

@@ -287,6 +287,11 @@ impl World {
                         local: instance.transform,
                         instance,
                         physics,
+                        nav_source: scene
+                            .objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .is_some_and(|o| o.nav_source),
                         behavior_graph: bg_loaded
                             .iter()
                             .filter(|(oid, _, _, _)| *oid == id)

@@ -177,6 +177,7 @@ impl SceneData {
                    material: &SceneMaterial,
                    transparent: bool| {
             SceneObject {
+                nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
                 refl_probes: String::new(),

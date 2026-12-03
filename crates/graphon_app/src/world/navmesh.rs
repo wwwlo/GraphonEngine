@@ -180,26 +180,28 @@ impl World {
         crate::nav::find_path_partial(self.navmesh.as_ref()?, from, to)
     }
 
-    /// Треугольники статической геометрии для запекания: мировой
-    /// треугольный суп (grubейший LOD каждого статического объекта).
-    /// Пустой — статики нет (окно покажет ошибку запекания).
+    /// Треугольники для запекания: статические не-сенсорные тела и отдельные
+    /// `_walk`-источники. Обычная статика использует грубейший LOD, явный
+    /// walk-меш — исходную геометрию LOD0, чтобы не терять точность.
+    /// Пустой — источников нет (окно покажет ошибку запекания).
     pub fn collect_static_triangles(&self) -> Vec<[Vec3; 3]> {
         let mut out = Vec::new();
         for o in &self.instances {
-            let Some(params) = o.physics else {
-                continue;
-            };
-            if params.kind != graphon_physics::BodyKind::Static || params.sensor {
-                continue;
-            }
-            if !o.enabled {
+            let static_body = o.physics.is_some_and(|params| {
+                params.kind == graphon_physics::BodyKind::Static && !params.sensor
+            });
+            if !o.enabled || (!o.nav_source && !static_body) {
                 continue;
             }
             let asset = self.meshes.try_asset(o.instance.mesh);
             let Some(asset) = asset else {
                 continue;
             };
-            let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
+            let cpu = if o.nav_source {
+                &asset.cpu
+            } else {
+                asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu)
+            };
             let m = o.instance.transform;
             for tri in cpu.indices.chunks_exact(3) {
                 let v = |i: u32| {
@@ -222,6 +224,75 @@ mod tests {
         bg_registry, BehaviorGraph, BgNode, BgRuntime, ChaseState, MoveToPathState, MoveToRetry,
         NavJumpState,
     };
+
+    #[test]
+    fn walk_source_feeds_navmesh_but_not_render_gi_or_physics() {
+        let mut scene = crate::scene::SceneData::demo();
+        scene.objects.truncate(1);
+        let object = &mut scene.objects[0];
+        object.mesh = "cube".into();
+        object.nav_source = true;
+        object.physics = Some(crate::scene::GesPhysics::default());
+        object.ragdoll = false;
+        object.grass = None;
+        object.scatter = None;
+        object.behavior_graph.clear();
+        object.canvas = None;
+
+        let mut world = World::from_scene(&scene);
+        assert!(world.instances[0].nav_source);
+        assert!(
+            !world.collect_static_triangles().is_empty(),
+            "walk-нода со Static не дублирует источник"
+        );
+        let base = world
+            .meshes
+            .asset(world.instances[0].instance.mesh)
+            .cpu
+            .clone();
+        let expected = base.indices.len() / 3;
+        let coarse = graphon_render::mesh::CpuMesh {
+            indices: base.indices[..3].to_vec(),
+            ..base.clone()
+        };
+        let lod_mesh = Arc::make_mut(&mut world.meshes).push_full(
+            "walk_lods".into(),
+            graphon_render::mesh::LoadedMesh {
+                cpu: base,
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces: Vec::new(),
+                lods: vec![graphon_render::mesh::MeshLod {
+                    name: "walk_LOD1".into(),
+                    cpu: coarse,
+                    surfaces: Vec::new(),
+                }],
+                cols: Vec::new(),
+            },
+        );
+        world.instances[0].instance.mesh = lod_mesh;
+        assert_eq!(
+            world.collect_static_triangles().len(),
+            expected,
+            "явный walk-меш использует LOD0, а не последний LOD"
+        );
+        let snapshot = world.extract(1.0, 60.0, 0.1, 100.0);
+        assert!(snapshot.instances.is_empty(), "walk-нода не рендерится");
+        assert!(
+            world.collect_render_triangles().0.is_empty(),
+            "walk-нода не участвует в GI"
+        );
+        assert!(
+            world
+                .pick_surface_ex(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y)
+                .is_none(),
+            "скрытая walk-нода не перехватывает выделение и кисти"
+        );
+        world.start_play();
+        assert_eq!(world.physics_body_count(), 0, "walk-нода без физики");
+        world.stop_play();
+    }
 
     #[test]
     fn ai_debug_snapshot_reads_paths_chase_and_queue() {

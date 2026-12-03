@@ -220,6 +220,8 @@ pub struct SceneObject {
     pub transparent: bool,
     /// Физика ноды (этап 22): None — сущность вне симуляции.
     pub physics: Option<GesPhysics>,
+    /// Отдельная геометрия для navmesh (_walk): не рендер и не физика.
+    pub nav_source: bool,
     /// Ragdoll (В2-15): в Play скин-нода становится физической куклой.
     pub ragdoll: bool,
     /// Визуальные скрипты (этап 23b): пути .geb относительно корня
@@ -1325,6 +1327,9 @@ pub struct GesNode {
     pub reflection_probe: Option<GesReflectionProbe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
+    /// Источник navmesh из импортированной ноды/меша с суффиксом `_walk`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nav_source: bool,
     /// Ragdoll (В2-15): у скин-ноды в Play по скелету строятся капсульные
     /// тела + spherical-джойнты (kinematic, ждут активации через
     /// World::set_ragdoll_active). false не пишется — сцены без рэгдоллов
@@ -1403,6 +1408,7 @@ impl GesNode {
             fog_volume: None,
             reflection_probe: None,
             physics: None,
+            nav_source: false,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: Vec::new(),

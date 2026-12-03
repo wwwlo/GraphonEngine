@@ -126,7 +126,7 @@ impl World {
         let mut albedos = Vec::new();
         let mut emissives = Vec::new();
         for o in &self.instances {
-            if !o.enabled || o.instance.transparent {
+            if !o.enabled || o.nav_source || o.instance.transparent {
                 continue;
             }
             let Some(asset) = self.meshes.try_asset(o.instance.mesh) else {

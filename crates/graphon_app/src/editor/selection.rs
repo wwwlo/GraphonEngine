@@ -49,7 +49,7 @@ impl EditorSession {
                 hits.push((id, s.distance(center)));
             }
         };
-        for o in world.instances.iter() {
+        for o in world.instances.iter().filter(|o| !o.nav_source) {
             let asset = world.meshes.asset(o.instance.mesh);
             let r = asset.bounds_radius * crate::probe::max_column_norm(o.instance.transform);
             let p = o
@@ -435,6 +435,7 @@ impl EditorSession {
                     );
                     let idx = world.instances.len();
                     world.instances.push(WorldObject {
+                        nav_source: obj.nav_source,
                         sound_surfaces: Default::default(),
                         footsteps: None,
                         grass: None,

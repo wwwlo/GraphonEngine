@@ -529,6 +529,8 @@ pub struct WorldObject {
     /// Параметры физики (этап 22): None — сущность вне симуляции. Clone
     /// едет в undo-снимках и префаб-шаблонах вместе с объектом.
     pub physics: Option<graphon_physics::BodyParams>,
+    /// Отдельная геометрия для navmesh (_walk): не рендер и не физика.
+    pub nav_source: bool,
     /// Ragdoll (В2-15): скин-нода в Play становится физической куклой
     /// (капсулы по костям скелета, см. world/ragdoll.rs).
     pub ragdoll: bool,

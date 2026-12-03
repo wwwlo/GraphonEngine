@@ -241,6 +241,7 @@ impl World {
                     reflection_probe_anchor: 0,
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
+                nav_source: o.nav_source,
                 behavior_graph,
                 script_params: o.script_params.clone(),
                 enabled: o.enabled,
@@ -934,6 +935,7 @@ impl World {
                     reflection_probe_anchor: 0,
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
+                nav_source: t.nav_source,
                 behavior_graph: t
                     .behavior_graph
                     .iter()

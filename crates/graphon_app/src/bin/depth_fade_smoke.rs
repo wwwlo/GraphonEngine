@@ -223,6 +223,7 @@ fn main() {
     scene.instances.clear();
     scene.objects.retain(|o| o.name == "Пол");
     scene.objects.push(SceneObject {
+        nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
         refl_probes: String::new(),

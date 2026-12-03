@@ -533,6 +533,7 @@ impl EditorSession {
             surface_mats.insert(i as u32, sm);
         }
         let obj = WorldObject {
+            nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
             grass: None,

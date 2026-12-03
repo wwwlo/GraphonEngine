@@ -143,6 +143,7 @@ fn main() {
                 let m = Mat4::from_translation(vec3(c.x, 0.005, c.z))
                     * Mat4::from_scale(vec3(0.3, 0.01, 0.3));
                 world.instances.push(graphon_app::world::WorldObject {
+                    nav_source: false,
                     sound_surfaces: Default::default(),
                     footsteps: None,
                     grass: None,

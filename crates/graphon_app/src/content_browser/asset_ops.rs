@@ -1023,11 +1023,11 @@ pub(crate) fn builtin_tiles(
 pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
-            "Ассеты (glTF, blend, GEM, SpeedTree XML, PNG, JPG, TGA, GES, WAV)",
+            "Ассеты (glTF, blend, GEM, SpeedTree XML, PNG, JPG, TGA, GES, GENAV, WAV)",
             &[
                 "gltf", "glb", "blend", "gem", "xml", "gesk", "gskel", "gean", "png", "jpg",
-                "jpeg", "tga", "exr", "hdr", "ges", "gesp", "wav", "ogg", "mp3", "flac", "gsg",
-                "geb", "wgsl",
+                "jpeg", "tga", "exr", "hdr", "ges", "gesp", "genav", "wav", "ogg", "mp3", "flac",
+                "gsg", "geb", "wgsl",
             ],
         )
         .set_title("Импорт ассетов")

@@ -6,8 +6,10 @@
 //! пишет `assets/nav/<сцена>.genav` и привязывает сетку к сцене
 //! (navmesh_rel в .ges). Перезапекание перезаписывает тот же файл.
 
+use std::path::Path;
+
 use crate::editor::windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec};
-use crate::editor::{EditorSession, WIN_NAVMESH};
+use crate::editor::{EditorSession, NavmeshBakeStats, WIN_NAVMESH};
 use crate::nav::NavOffMeshLink;
 use crate::world::World;
 
@@ -123,7 +125,7 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     }
     ui.add_space(4.0);
     ui.label(
-        egui::RichText::new("Источник: статика (Static, не сенсор), грубейший LOD.")
+        egui::RichText::new("Источник: Static (не сенсор), грубейший LOD + _walk (LOD0).")
             .small()
             .weak(),
     );
@@ -135,6 +137,23 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     if bake.clicked() {
         bake_now(world, session);
     }
+    ui.horizontal(|ui| {
+        if ui
+            .button("Импорт…")
+            .on_hover_text("Загрузить .genav, скопировать в assets/nav и привязать")
+            .clicked()
+        {
+            import_navmesh_dialog(world, session);
+        }
+        if ui
+            .add_enabled(world.navmesh.is_some(), egui::Button::new("Экспорт…"))
+            .on_disabled_hover_text("Сначала запеките или импортируйте сетку")
+            .on_hover_text("Сохранить копию текущей сетки как .genav")
+            .clicked()
+        {
+            export_navmesh_dialog(world, session);
+        }
+    });
 
     // Результат последнего запекания.
     if let Some(result) = &session.navmesh_last_bake {
@@ -381,6 +400,102 @@ fn param_row_int(
     });
 }
 
+/// Прочитать и полностью провалидировать `.genav` до импорта в проект.
+fn read_navmesh_path(path: &Path) -> Result<crate::nav::NavMeshData, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let asset = crate::nav::NavMeshAsset::from_genav_str(&text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::nav::NavMeshData::from_asset(&asset)
+}
+
+/// Записать канонический `.genav` без изменения привязки текущей сцены.
+fn write_navmesh_path(path: &Path, data: &crate::nav::NavMeshData) -> Result<(), String> {
+    let text = data
+        .to_asset()
+        .to_genav_string()
+        .map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn navmesh_stats(data: &crate::nav::NavMeshData, millis: u128) -> NavmeshBakeStats {
+    NavmeshBakeStats {
+        cells: data.walkable_cells(),
+        polys: data.face_count(),
+        tris_equiv: data.walkable_cells() * 2,
+        islands: data.island_count,
+        area_m2: data.area_m2(),
+        millis,
+    }
+}
+
+fn import_navmesh_dialog(world: &mut World, session: &mut EditorSession) {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Навмеш GraphonEngine", &["genav"])
+        .set_title("Импорт навмеша")
+        .pick_file()
+    else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let result = (|| {
+        let data = read_navmesh_path(&path)?;
+        let config = data.config;
+        let Some((_, rel, _)) = crate::content_browser::asset_ops::import_copy(
+            Path::new(crate::content_browser::ROOT),
+            &path,
+            Some("nav"),
+        ) else {
+            return Err(format!("{}: не удалось скопировать ассет", path.display()));
+        };
+        world.set_navmesh(data, rel);
+        session.navmesh_config = config;
+        world.rescan_assets();
+        session.browser.invalidate();
+        session.refs_dirty = true;
+        Ok(navmesh_stats(
+            world
+                .navmesh
+                .as_ref()
+                .expect("сетка только что установлена"),
+            started.elapsed().as_millis(),
+        ))
+    })();
+    match result {
+        Ok(stats) => {
+            session.navmesh_last_bake = Some(Ok(stats));
+            session.add_toast(
+                crate::toast::Kind::Success,
+                "Навмеш импортирован и привязан",
+            );
+        }
+        Err(e) => {
+            session.navmesh_last_bake = Some(Err(e.clone()));
+            session.add_toast(crate::toast::Kind::Error, format!("Импорт навмеша: {e}"));
+        }
+    }
+}
+
+fn export_navmesh_dialog(world: &World, session: &mut EditorSession) {
+    let Some(nav) = world.navmesh.as_ref() else {
+        return;
+    };
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Навмеш GraphonEngine", &["genav"])
+        .set_title("Экспорт навмеша")
+        .set_file_name(format!("{}.genav", sanitize_stem(&world.scene_name)))
+        .save_file()
+    else {
+        return;
+    };
+    match write_navmesh_path(&path, nav) {
+        Ok(()) => session.add_toast(crate::toast::Kind::Success, "Навмеш экспортирован"),
+        Err(e) => {
+            session.navmesh_last_bake = Some(Err(e.clone()));
+            session.add_toast(crate::toast::Kind::Error, format!("Экспорт навмеша: {e}"));
+        }
+    }
+}
+
 /// Запекание: сбор статики → bake → запись `nav/<сцена>.genav` →
 /// привязка к миру. Результат — в сессию (окно показывает статистику
 /// или ошибку).
@@ -396,14 +511,7 @@ fn bake_now(world: &mut World, session: &mut EditorSession) {
     let t0 = std::time::Instant::now();
     match crate::nav::bake_with_links(&tris, &session.navmesh_config, &links) {
         Ok(data) => {
-            let stats = crate::editor::NavmeshBakeStats {
-                cells: data.walkable_cells(),
-                polys: data.face_count(),
-                tris_equiv: data.walkable_cells() * 2,
-                islands: data.island_count,
-                area_m2: data.area_m2(),
-                millis: t0.elapsed().as_millis(),
-            };
+            let stats = navmesh_stats(&data, t0.elapsed().as_millis());
             match write_navmesh_asset(world, &data) {
                 Ok(rel) => {
                     world.set_navmesh(data, rel);
@@ -522,7 +630,13 @@ mod tests {
         // Док рисуется сразу; плавающее окно — со второго кадра
         // (первый — sizing-пасс). «Связей нет.» — самая нижняя опора,
         // она ловит обрезку новой секции.
-        for needle in ["Off-mesh связи", "Запечь", "Связей нет."] {
+        for needle in [
+            "Off-mesh связи",
+            "Запечь",
+            "Импорт…",
+            "Экспорт…",
+            "Связей нет.",
+        ] {
             let texts = run(&mut session, &mut world, true);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -530,7 +644,13 @@ mod tests {
             );
         }
         run(&mut session, &mut world, false);
-        for needle in ["Off-mesh связи", "Запечь", "Связей нет."] {
+        for needle in [
+            "Off-mesh связи",
+            "Запечь",
+            "Импорт…",
+            "Экспорт…",
+            "Связей нет.",
+        ] {
             let texts = run(&mut session, &mut world, false);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -630,6 +750,54 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("Полигонов: 37")),
             "статистика в кадре: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn genav_file_io_round_trip_and_validation() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = TempDir(
+            std::env::temp_dir().join(format!("ge_genav_io_{}_{unique}", std::process::id())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("floor.genav");
+        let tris = [
+            [
+                glam::Vec3::new(0.0, 0.0, 0.0),
+                glam::Vec3::new(0.0, 0.0, 10.0),
+                glam::Vec3::new(10.0, 0.0, 10.0),
+            ],
+            [
+                glam::Vec3::new(0.0, 0.0, 0.0),
+                glam::Vec3::new(10.0, 0.0, 10.0),
+                glam::Vec3::new(10.0, 0.0, 0.0),
+            ],
+        ];
+        let data = crate::nav::bake(&tris, &crate::nav::NavBakeConfig::default()).unwrap();
+        write_navmesh_path(&path, &data).unwrap();
+        let loaded = read_navmesh_path(&path).unwrap();
+        assert_eq!(loaded.to_asset(), data.to_asset());
+
+        std::fs::write(&path, "kind: navmesh\nversion: 4\n").unwrap();
+        assert!(read_navmesh_path(&path).is_err(), "битый файл отклонён");
+        write_navmesh_path(&path, &data).unwrap();
+        let future =
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .replacen("version: 4", "version: 99", 1);
+        std::fs::write(&path, future).unwrap();
+        assert!(
+            read_navmesh_path(&path).is_err(),
+            "будущая версия отклонена"
         );
     }
 

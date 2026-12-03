@@ -624,6 +624,7 @@ impl SceneData {
         // родитель — корень с warn (поза уже локальная: у корней local = мир).
         for c in &self.cameras {
             let node = GesNode {
+                nav_source: false,
                 id: c.id,
                 name: c.name.clone(),
                 kind: GesKind::Camera,
@@ -926,6 +927,7 @@ impl SceneData {
         // в меш/пустышку, без — корень.
         for pn in &self.particles {
             let node = GesNode {
+                nav_source: false,
                 id: pn.id,
                 name: pn.name.clone(),
                 kind: GesKind::Particles,
@@ -1446,6 +1448,7 @@ pub(crate) fn tree_node(
                 },
                 instance: None,
                 physics: o.physics,
+                nav_source: o.nav_source,
                 ragdoll: o.ragdoll,
                 script_params: o.script_params.clone(),
                 behavior_graph: o
@@ -1531,6 +1534,7 @@ pub(crate) fn tree_node(
             }
             stack.remove(&g.id);
             GesNode {
+                nav_source: false,
                 id: g.id,
                 name: g.name.clone(),
                 kind: GesKind::Group,
@@ -1769,6 +1773,7 @@ pub(crate) fn walk_nodes(
                     sound_surfaces: mesh.sound_surfaces.clone(),
                     footsteps: mesh.footsteps.clone(),
                     physics: n.physics,
+                    nav_source: n.nav_source,
                     ragdoll: n.ragdoll,
                     script_params: n.script_params.clone(),
                     behavior_graph: n

@@ -756,6 +756,14 @@ pub fn collision_prefix_of(name: &str) -> Option<CollisionPrefix> {
     }
 }
 
+/// Нода/меш — отдельный источник геометрии для запекания навмеша.
+/// Регистр не важен; `_LODk` может следовать после `_walk`.
+pub fn walk_source_of(name: &str) -> bool {
+    let without_lod = crate::world::parse_lod_suffix(name).map(|(base, _)| base);
+    let base = without_lod.as_deref().unwrap_or(name);
+    base.len() > "_walk".len() && base.to_ascii_lowercase().ends_with("_walk")
+}
+
 /// Коллизионные формы базового меша `base` из ОТКРЫТОГО source (П3):
 /// субмеши с UCX_/UBX_/USP_-префиксом, чей хвост равен `base` — сначала
 /// точное совпадение, иначе хвост без «_NN»-номера куска (конвенция UE для
@@ -1940,6 +1948,15 @@ mod tests {
         );
         assert_eq!(collision_prefix_of("Box"), None);
         assert_eq!(collision_prefix_of("ucx"), None, "без хвоста — не прокси");
+    }
+
+    #[test]
+    fn walk_suffix_parse() {
+        assert!(walk_source_of("Terrain_walk"));
+        assert!(walk_source_of("Terrain_WALK_LOD0"));
+        assert!(!walk_source_of("_walk"), "нужна непустая база");
+        assert!(!walk_source_of("walkway"));
+        assert!(!walk_source_of("Terrain_walk_detail"));
     }
 
     /// Фикстура-генератор: визуальный Box + UCX_/UBX_/USP_-прокси; UBX-нода

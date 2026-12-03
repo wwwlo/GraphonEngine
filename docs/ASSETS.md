@@ -279,15 +279,17 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
   `post_params`, `compute_graphs`/`compute_params`.
 - `settings.navmesh` — необязательный rel-путь от `assets/` до запечённого
   `.genav`; читается миром при загрузке и сохраняется при `Ctrl+S`. Окно
-  «Навмеш» создаёт файл и привязывает его к сцене; там же авторские
-  off-mesh связи (`links`) создаются из выделения и удаляются, а перезапекание
-  сохраняет уже записанные связи. Пример с готовой сеткой —
-  `assets/scenes/ai_demo.ges` → `assets/nav/ai_demo.genav`.
+  «Навмеш» создаёт файл и привязывает его к сцене; «Импорт…» проверяет и
+  копирует внешний `.genav` в `assets/nav/`, а «Экспорт…» сохраняет копию
+  текущей сетки без смены привязки. Там же авторские off-mesh связи (`links`)
+  создаются из выделения и удаляются, а перезапекание сохраняет уже записанные
+  связи. Пример с готовой сеткой — `assets/scenes/ai_demo.ges` →
+  `assets/nav/ai_demo.genav`.
 - `nodes` — дерево (`children`) с `id`, `name`, `kind`, `transform` и
   payload-секциями: `mesh`, `light`, `decal`, `audio`, `particles`, `camera`,
-  `post_volume`, `fog_volume`, `reflection_probe`, `physics`, `ragdoll`,
-  `behavior_graph`, `canvas`, `instance`, `animation*`, `skeleton`, `tags`,
-  `layer`, `script_params`, `enabled` (`crates/graphon_app/src/scene/defs.rs:1287-1374`).
+  `post_volume`, `fog_volume`, `reflection_probe`, `physics`, `nav_source`,
+  `ragdoll`, `behavior_graph`, `canvas`, `instance`, `animation*`, `skeleton`,
+  `tags`, `layer`, `script_params`, `enabled` (`crates/graphon_app/src/scene/defs.rs:1287-1374`).
   В `mesh` также живут `sound_surfaces` и `footsteps` (см. ниже).
 - `kind` — `mesh | light | decal | audio | instance | particles | group |
   camera | post_volume | fog_volume | reflection_probe`
@@ -491,6 +493,13 @@ runtime-файлы, отдельной конверсии нет. Каталог
 | `.png` `.jpg` `.jpeg` `.tga` `.exr` `.hdr` | `.gtex` в `.runtimes` (пресет по постфиксу, мипы, POT, BC1/3/4/5) | `crates/graphon_app/src/texture_import.rs:18-33` |
 | `.wav` `.ogg` `.mp3` `.flac` | звук читается напрямую (symphonia) | `crates/graphon_app/src/asset_ids.rs:128-130` |
 | `.wgsl` | «Импорт как граф» → соседний `.gsg` | `crates/graphon_app/src/importer.rs:1522-1540` |
+
+При импорте glTF/GLB/Blend имя ноды или меша с регистронезависимым суффиксом
+`_walk` (включая `Floor_walk_LOD0`) выставляет ноде `nav_source: true`. Такой
+объект остаётся в иерархии и участвует в запекании навмеша по исходной LOD0,
+но не рендерится, не попадает в GI и не создаёт физическое тело. Флаг хранится
+в `.ges/.gesp` и переключается в инспекторе («Навмеш (_walk)»); для обычной
+статики по-прежнему достаточно `Static` без sensor.
 
 `.obj` и `.fbx` движок не читает. FBX конвертируется в GLB снаружи —
 `scripts/survarium_fbx_to_glb.py` (Blender), затем импортируется штатно.

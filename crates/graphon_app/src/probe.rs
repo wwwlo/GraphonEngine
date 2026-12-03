@@ -207,7 +207,7 @@ impl World {
         let obj = self.instances.get(index)?;
         // Выключенный или редакторски скрытый объект невидим
         // (ни пикинг, ни дропы).
-        if !self.visible_in_editor(obj.id) {
+        if !self.visible_in_editor(obj.id) || obj.nav_source {
             return None;
         }
         // Границы меша — из библиотеки (этап 7): центр описывающей

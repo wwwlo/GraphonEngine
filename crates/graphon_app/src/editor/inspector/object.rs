@@ -27,6 +27,9 @@ pub(crate) struct ObjectEdits {
     pub(crate) dirty_surface_params: bool,
     pub(crate) physics: Option<graphon_physics::BodyParams>,
     pub(crate) dirty_physics: bool,
+    /// Источник навмеша (_walk): скрыт из render/GI/physics.
+    pub(crate) nav_source: bool,
+    pub(crate) dirty_nav_source: bool,
     /// Рабочая копия оверрайда переменных скрипта (34d).
     pub(crate) script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
     pub(crate) dirty_script_params: bool,
@@ -107,6 +110,8 @@ impl ObjectEdits {
             dirty_surface_params: false,
             physics: obj.physics,
             dirty_physics: false,
+            nav_source: obj.nav_source,
+            dirty_nav_source: false,
             script_params: obj.script_params.clone(),
             dirty_script_params: false,
             tags: obj.tags.clone(),
@@ -140,6 +145,7 @@ impl ObjectEdits {
         if !(self.dirty_name
             || self.dirty_transform
             || self.dirty_physics
+            || self.dirty_nav_source
             || self.dirty_script_params
             || self.dirty_tags
             || self.dirty_surface
@@ -169,6 +175,9 @@ impl ObjectEdits {
         }
         if self.dirty_layer && world.instances[idx].layer != self.layer {
             world.instances[idx].layer = self.layer;
+        }
+        if self.dirty_nav_source && world.instances[idx].nav_source != self.nav_source {
+            world.instances[idx].nav_source = self.nav_source;
         }
         if self.dirty_ragdoll && world.instances[idx].ragdoll != self.ragdoll {
             world.instances[idx].ragdoll = self.ragdoll;
@@ -758,16 +767,25 @@ pub(crate) fn common_object_section(
         }
     });
     // Тени (38a): та же undo-механика, что у «Видимость».
-    let mut shadows = world.instances[idx].instance.cast_shadows;
-    if ui.checkbox(&mut shadows, "Отбрасывает тени").changed() {
-        let slot = EntitySlot::Object(idx);
-        let before_v = world.get_entity(slot);
-        world.instances[idx].instance.cast_shadows = shadows;
-        world.touch();
-        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-            session.push_entity_edit(world, slot, b, a);
+    ui.horizontal(|ui| {
+        let mut shadows = world.instances[idx].instance.cast_shadows;
+        if ui.checkbox(&mut shadows, "Отбрасывает тени").changed() {
+            let slot = EntitySlot::Object(idx);
+            let before_v = world.get_entity(slot);
+            world.instances[idx].instance.cast_shadows = shadows;
+            world.touch();
+            if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                session.push_entity_edit(world, slot, b, a);
+            }
         }
-    }
+        if ui
+            .checkbox(&mut edits.nav_source, "Навмеш (_walk)")
+            .on_hover_text("Только геометрия для запекания: без рендера, GI и физики")
+            .changed()
+        {
+            edits.dirty_nav_source = true;
+        }
+    });
     // Слой (ПР2): индекс в слоях проекта — в Play переводится в
     // collision_layer тела. Имена — из project.gproj, пустое — «Слой N».
     ui.horizontal(|ui| {
@@ -1940,6 +1958,7 @@ mod footsteps_ui_guard {
                     .collect()
             };
         let needles = [
+            "Навмеш (_walk)",
             "Звук шагов",
             "Поверхность объекта",
             "По vertex paint",
@@ -1971,6 +1990,7 @@ mod footsteps_ui_guard {
         let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
         for needle in [
+            "Навмеш (_walk)",
             "Звук шагов",
             "Поверхность объекта",
             "По vertex paint",
@@ -2012,6 +2032,21 @@ mod footsteps_ui_guard {
         crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo применён");
         assert!(world.instances[idx].sound_surfaces.default.is_empty());
         assert!(world.instances[idx].footsteps.is_none());
+    }
+
+    #[test]
+    fn nav_source_edit_is_undoable() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let idx = 0;
+        let mut edits = ObjectEdits::snapshot(&world.instances[idx], None);
+        edits.nav_source = true;
+        edits.dirty_nav_source = true;
+        edits.apply(&mut world, idx, &mut session);
+        assert!(world.instances[idx].nav_source);
+        let cmd = session.undo.pop().expect("undo-команда записана");
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo применён");
+        assert!(!world.instances[idx].nav_source);
     }
 }
 
