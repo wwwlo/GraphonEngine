@@ -29,9 +29,8 @@ pub(crate) fn settings_window_ui(
         // Высота с запасом под все секции: чекбоксы новых панелей
         // (Конвейер/Профайлер) иначе уезжают за валик скролла при
         // первом открытии (страж settings_window_visible_headless).
-        // 730 — после добавления «Камера редактора» (Скорость/сенса):
-        // без запаса «Каскады теней» в хвосте не пролезали.
-        .default_size([340.0, 730.0])
+        // 760 — запас под выбор цвета навмеша и нижнюю секцию «Панели».
+        .default_size([340.0, 760.0])
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -155,6 +154,13 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.show_icon_labels, "Подписи имён у значков");
             ui.checkbox(&mut session.show_camera_frustums, "Фрустумы камер");
             ui.checkbox(&mut session.gizmo_local, "Локальные оси гизмо");
+            ui.horizontal(|ui| {
+                ui.label("Цвет навмеша:");
+                ui.color_edit_button_srgba_unmultiplied(&mut session.navmesh_color)
+                    .on_hover_text(
+                        "Базовый цвет и прозрачность; насыщенный цвет даёт островам разные оттенки",
+                    );
+            });
         });
     egui::CollapsingHeader::new("Камера редактора")
         .id_salt("settings_editor_cam_section")
@@ -231,10 +237,21 @@ mod tests {
         session: &mut EditorSession,
         events: Vec<egui::Event>,
     ) -> Frame {
+        run_sized(ctx, world, session, events, 1600.0, 900.0)
+    }
+
+    fn run_sized(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        events: Vec<egui::Event>,
+        width: f32,
+        height: f32,
+    ) -> Frame {
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1600.0, 900.0),
+            egui::vec2(width, height),
         ));
         raw.events = events;
         let mut full = ctx.run_ui(raw, |ctx| settings_window_ui(ctx, world, session));
@@ -307,11 +324,28 @@ mod tests {
             "Режим окна",
             "Скорость",
             "Локальные оси гизмо",
+            "Цвет навмеша",
             "Панели",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "«{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        for (width, height) in [(1280.0, 720.0), (3840.0, 2160.0)] {
+            let f = run_sized(&ctx, &mut world, &mut session, vec![], width, height);
+            let label = f
+                .places
+                .iter()
+                .find(|(text, _)| text.contains("Цвет навмеша"))
+                .unwrap_or_else(|| panic!("цвет навмеша отсутствует при {width}x{height}"));
+            assert!(
+                label.1.left() >= 0.0
+                    && label.1.right() <= width
+                    && label.1.top() >= 0.0
+                    && label.1.bottom() <= height,
+                "цвет навмеша обрезан при {width}x{height}: {:?}",
+                label.1
             );
         }
     }

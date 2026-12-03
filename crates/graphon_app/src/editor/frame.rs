@@ -208,6 +208,8 @@ impl EditorUi {
                 show_skeleton: true,
                 show_colliders: true,
                 show_navmesh: true,
+                navmesh_color: crate::editor_settings::default_navmesh_color(),
+                show_ai_debug: false,
                 show_probes: true,
                 anim_object: None,
                 anim_fade: 0.4,
@@ -585,6 +587,9 @@ impl EditorUi {
             // слой; выделенный не рисуем — его с ручками размера ведёт
             // collider_overlay_ui ниже.
             colliders_overlay_ui(ctx, world, session);
+            // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
+            crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
+            crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
             // Объём световых проб (APV): каркас бокса сетки + точки проб;
             // вызов здесь — не повторять гэп оверлея навмеша (модуль есть,
             // тогл есть, а вызова в кадре не было).

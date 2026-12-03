@@ -1307,6 +1307,18 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         if rib_item(
             ui,
             true,
+            session.show_ai_debug,
+            RibIcon::AiDebug,
+            "ИИ",
+            "Пути, цели, блокировки и off-mesh переходы агентов в Play; HUD — очередь A*",
+        )
+        .clicked()
+        {
+            session.show_ai_debug = !session.show_ai_debug;
+        }
+        if rib_item(
+            ui,
+            true,
             session.show_probes,
             RibIcon::Probes,
             "пробы",
@@ -2012,13 +2024,24 @@ mod tests {
         session: &mut EditorSession,
         events: Vec<egui::Event>,
     ) -> Frame {
+        run_sized(ctx, world, session, events, 1920.0, 1080.0)
+    }
+
+    fn run_sized(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        events: Vec<egui::Event>,
+        width: f32,
+        height: f32,
+    ) -> Frame {
         let mut raw = egui::RawInput::default();
         // 1920×1080: ширина с запасом под самый широкий таб («Игра» +
         // «Качество» с ComboBox) — иначе правый край контента уходит за
         // screen_rect и пункты там не получают ховер/клик.
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1920.0, 1080.0),
+            egui::vec2(width, height),
         ));
         raw.events = events;
         let mut rect = None;
@@ -2833,6 +2856,44 @@ mod tests {
             click_events(&probe, "навмеш"),
         );
         assert!(session.show_navmesh, "повторный тогл возвращает оверлей");
+    }
+
+    /// AI-оверлей не меняет кадр по умолчанию и включается из группы
+    /// «Оверлеи» вместе с остальными визуальными диагностиками.
+    #[test]
+    fn ribbon_ai_debug_toggle() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        assert!(!session.show_ai_debug);
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|text| text == "ИИ"),
+            "пункт «ИИ» должен быть виден: {:?}",
+            probe.texts
+        );
+        run(&ctx, &mut world, &mut session, click_events(&probe, "ИИ"));
+        assert!(session.show_ai_debug);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "ИИ"));
+        assert!(!session.show_ai_debug);
+
+        for (width, height) in [(1280.0, 720.0), (3840.0, 2160.0)] {
+            let probe = run_sized(&ctx, &mut world, &mut session, vec![], width, height);
+            let label = probe
+                .places
+                .iter()
+                .find(|(text, _)| text == "ИИ")
+                .unwrap_or_else(|| panic!("«ИИ» отсутствует при {width}x{height}"));
+            assert!(
+                label.1.left() >= 0.0 && label.1.right() <= width,
+                "«ИИ» обрезан при {width}x{height}: {:?}",
+                label.1
+            );
+        }
     }
 
     /// Постоянный кластер (этап 5): ▶ Играть и 💾 Сохранить живут в строке

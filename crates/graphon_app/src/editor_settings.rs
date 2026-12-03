@@ -379,6 +379,13 @@ pub struct ViewportPrefs {
     /// Тумблер в ленте «Вид» → «Оверлеи».
     #[serde(default = "default_true")]
     pub show_navmesh: bool,
+    /// Базовый sRGB-цвет и прозрачность заливки навмеша.
+    #[serde(default = "default_navmesh_color")]
+    pub navmesh_color: [u8; 4],
+    /// Живые пути, цели и состояния агентов в Play. По умолчанию выключены,
+    /// чтобы новый оверлей не менял привычный кадр до явного включения.
+    #[serde(default)]
+    pub show_ai_debug: bool,
     /// Объём световых проб (APV): каркас бокса сетки + точки проб.
     /// Тумблер в ленте «Вид» → «Оверлеи». Старые настройки без поля
     /// читаются с дефолтом «включён».
@@ -393,6 +400,10 @@ fn default_grid_step() -> f32 {
     1.0
 }
 
+pub(crate) fn default_navmesh_color() -> [u8; 4] {
+    [217, 97, 97, 255]
+}
+
 impl Default for ViewportPrefs {
     fn default() -> Self {
         Self {
@@ -405,6 +416,8 @@ impl Default for ViewportPrefs {
             show_skeleton: true,
             show_colliders: true,
             show_navmesh: true,
+            navmesh_color: default_navmesh_color(),
+            show_ai_debug: false,
             show_probes: true,
             gizmo_local: false,
         }
@@ -1190,6 +1203,8 @@ mod tests {
         s.viewport.grid_step = 0.5;
         s.viewport.show_icons = false;
         s.viewport.show_icon_labels = true;
+        s.viewport.show_ai_debug = true;
+        s.viewport.navmesh_color = [12, 34, 56, 78];
         // Фрустумы и оси гизмо (вьюпорт): не-дефолты переживают раунд.
         s.viewport.show_camera_frustums = false;
         s.viewport.gizmo_local = true;
@@ -1296,6 +1311,8 @@ mod tests {
         assert!(loaded.ui.machine_window_docked);
         assert!(loaded.ui.scatter_window_open);
         assert!(loaded.viewport.show_grid);
+        assert!(!loaded.viewport.show_ai_debug);
+        assert_eq!(loaded.viewport.navmesh_color, default_navmesh_color());
         assert!(
             loaded.viewport.show_camera_frustums,
             "фрустумы включены по умолчанию"

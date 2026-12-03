@@ -85,9 +85,13 @@ mod combat_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use combat::ChaseState;
 pub use combat::{combat_defs, deal_damage, segment_trs, spread_dir, WeaponState};
 pub use exec::load_asset;
 pub use group::group_defs;
+pub(crate) use nav::MoveToRetry;
+#[cfg(test)]
+pub(crate) use nav::NavJumpState;
 pub use nav::{nav_defs, MoveToPathState};
 pub use perception::perception_defs;
 pub use ui::ui_defs;

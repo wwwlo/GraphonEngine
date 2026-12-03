@@ -35,6 +35,7 @@ use crate::world::{
     PostVolumeNode, PrefabInstance, SpotParams, World, WorldObject, FAR, FOV_DEG, NEAR,
 };
 
+pub mod ai_debug_overlay;
 mod brush;
 mod collider_gizmo;
 pub(crate) mod fonts;
@@ -131,6 +132,8 @@ pub fn test_session() -> EditorSession {
         show_skeleton: true,
         show_colliders: true,
         show_navmesh: true,
+        navmesh_color: crate::editor_settings::default_navmesh_color(),
+        show_ai_debug: false,
         show_probes: true,
         extra_selected: Vec::new(),
         locked: Default::default(),
@@ -1248,6 +1251,7 @@ mod tests {
         s.show_grid = false;
         s.grid_step = 2.0;
         s.show_icon_labels = true;
+        s.navmesh_color = [12, 34, 56, 78];
         // Фрустумы/оси гизмо (вьюпорт) и недавние сцены: не-дефолты.
         s.show_camera_frustums = false;
         s.gizmo_local = true;

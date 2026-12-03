@@ -64,6 +64,8 @@ pub enum RibIcon {
     /// Проволочные формы коллайдеров всех объектов с физикой.
     Colliders,
     Navmesh,
+    /// Живые пути, цели и состояния агентов в Play.
+    AiDebug,
     /// Объём световых проб (APV): сетка точек.
     Probes,
     Bookmark,
@@ -88,7 +90,7 @@ pub enum RibIcon {
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 62] = [
+    pub const ALL: [RibIcon; 63] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
@@ -134,6 +136,7 @@ impl RibIcon {
         RibIcon::Bones,
         RibIcon::Colliders,
         RibIcon::Navmesh,
+        RibIcon::AiDebug,
         RibIcon::Probes,
         RibIcon::Bookmark,
         RibIcon::CamReset,
@@ -862,6 +865,18 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
                 seg(p, b, d, s);
                 seg(p, d, a, s);
             }
+        }
+        RibIcon::AiDebug => {
+            // Путь из двух сегментов и кольцо цели в конце.
+            let a = pos2(cx - 7.0, cy + 5.0);
+            let b = pos2(cx - 1.0, cy - 3.0);
+            let target = pos2(cx + 6.0, cy + 1.0);
+            seg(p, a, b, s);
+            seg(p, b, target, s);
+            p.circle_filled(a, 2.0, color);
+            p.circle_filled(b, 1.7, color);
+            p.circle_stroke(target, 3.5, s);
+            p.circle_filled(target, 1.0, color);
         }
         RibIcon::Bookmark => {
             // Закладка-ленточка с вырезом.

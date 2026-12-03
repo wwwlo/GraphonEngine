@@ -334,6 +334,38 @@ nodes:
   - path: behaviors/ai_demo/patrol.geb
   tags:
   - ai.patrol
+- id: 70
+  name: Waypoint A
+  kind: group
+  transform:
+    pos:
+    - -12.0
+    - 0.0
+    - 8.0
+- id: 71
+  name: Waypoint B
+  kind: group
+  transform:
+    pos:
+    - 8.0
+    - 0.0
+    - -7.0
+- id: 72
+  name: Waypoint C
+  kind: group
+  transform:
+    pos:
+    - -12.0
+    - 0.0
+    - 0.0
+- id: 73
+  name: Waypoint D
+  kind: group
+  transform:
+    pos:
+    - -4.0
+    - 0.0
+    - 8.0
 - id: 30
   name: Страж — стена для проверки LOS
   kind: mesh

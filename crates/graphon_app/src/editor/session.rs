@@ -215,6 +215,10 @@ pub struct EditorSession {
     /// Запечённый навмеш сцены (.genav): заливка островов + границы
     /// треугольников. Только Edit; тумблер в ленте «Вид» → «Оверлеи».
     pub show_navmesh: bool,
+    /// Базовый цвет островов навмеша и непрозрачность заливки.
+    pub navmesh_color: [u8; 4],
+    /// Живые пути, цели, состояния и очередь A* агентов в Play.
+    pub show_ai_debug: bool,
     /// Объём световых проб (APV): каркас бокса сетки + точки проб
     /// (валидные зелёные/невалидные красные). Только Edit; тумблер в
     /// ленте «Вид» → «Оверлеи».
@@ -1239,6 +1243,8 @@ impl EditorSession {
             show_skeleton: self.show_skeleton,
             show_colliders: self.show_colliders,
             show_navmesh: self.show_navmesh,
+            navmesh_color: self.navmesh_color,
+            show_ai_debug: self.show_ai_debug,
             show_probes: self.show_probes,
             gizmo_local: self.gizmo_local,
         }
@@ -1349,6 +1355,8 @@ impl EditorSession {
         self.show_skeleton = vp.show_skeleton;
         self.show_colliders = vp.show_colliders;
         self.show_navmesh = vp.show_navmesh;
+        self.navmesh_color = vp.navmesh_color;
+        self.show_ai_debug = vp.show_ai_debug;
         self.show_probes = vp.show_probes;
         self.gizmo_local = vp.gizmo_local;
     }

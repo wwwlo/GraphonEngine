@@ -92,6 +92,33 @@ fn main() {
         graph
             .compile(&bg_registry())
             .unwrap_or_else(|e| panic!("{rel}: компиляция: {e}"));
+        if rel == "behaviors/ai_demo/patrol.geb" {
+            for (constant, get, move_to, entity) in [
+                (25, 26, 13, 70),
+                (27, 28, 14, 71),
+                (29, 30, 15, 72),
+                (31, 32, 16, 73),
+            ] {
+                let node = graph
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == constant)
+                    .unwrap_or_else(|| panic!("patrol: нет constant-entity {constant}"));
+                assert_eq!(node.kind, "constant-entity");
+                assert_eq!(node.param_i64("value", 0), entity);
+                for (from, to, to_port) in [(constant, get, 0), (get, move_to, 1)] {
+                    assert!(
+                        graph.edges.iter().any(|edge| {
+                            edge.from_node == from
+                                && edge.from_port == 0
+                                && edge.to_node == to
+                                && edge.to_port == to_port
+                        }),
+                        "patrol: нет связи {from} → {to}:{to_port}"
+                    );
+                }
+            }
+        }
         let canonical = graph.to_geb_string().expect("сериализация .geb");
         if bake && GRAPHS.contains(&rel.as_str()) {
             if canonical != text {
@@ -104,6 +131,23 @@ fn main() {
 
     let mut world = World::from_scene(&scene);
     world.project = project;
+    for (waypoint_id, name, expected) in [
+        (70, "Waypoint A", [-12.0, 0.0, 8.0]),
+        (71, "Waypoint B", [8.0, 0.0, -7.0]),
+        (72, "Waypoint C", [-12.0, 0.0, 0.0]),
+        (73, "Waypoint D", [-4.0, 0.0, 8.0]),
+    ] {
+        let waypoint = world
+            .groups
+            .iter()
+            .find(|group| group.id == waypoint_id)
+            .unwrap_or_else(|| panic!("сцена потеряла {name}"));
+        assert_eq!(waypoint.name, name);
+        assert_eq!(
+            waypoint.transform.w_axis.truncate(),
+            Vec3::from_array(expected)
+        );
+    }
 
     if bake {
         let triangles = world.collect_static_triangles();
@@ -197,6 +241,17 @@ fn main() {
         id(&world, "AI — боец отряда 2, слот вокруг цели"),
     ];
     let patrol_start = position(&world, patrol);
+    let patrol_waypoints = [70, 71, 72, 73].map(|waypoint_id| {
+        world
+            .groups
+            .iter()
+            .find(|group| group.id == waypoint_id)
+            .unwrap()
+            .transform
+            .w_axis
+            .truncate()
+    });
+    let mut waypoint_min_distance = [f32::INFINITY; 4];
     let mut previous_patrol = patrol_start;
     let mut patrol_distance = 0.0_f32;
     let guard_start = position(&world, guard);
@@ -213,12 +268,18 @@ fn main() {
     let frames = std::env::var("GRAPHON_SMOKE_FRAMES")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(1500);
+        .unwrap_or(3000);
     for _ in 0..frames {
         world.update(1.0 / 60.0);
         let current_patrol = position(&world, patrol);
         patrol_distance += current_patrol.distance(previous_patrol);
         previous_patrol = current_patrol;
+        for (index, waypoint) in patrol_waypoints.iter().enumerate() {
+            let distance =
+                glam::Vec2::new(current_patrol.x - waypoint.x, current_patrol.z - waypoint.z)
+                    .length();
+            waypoint_min_distance[index] = waypoint_min_distance[index].min(distance);
+        }
         for (index, agent) in chasers.iter().enumerate() {
             let current = position(&world, *agent);
             let previous = previous_chasers[index];
@@ -244,6 +305,13 @@ fn main() {
     let patrol_moved = patrol_distance;
     let guard_moved = guard_pos.distance(guard_start);
     assert!(patrol_moved > 3.0, "патруль прошёл {patrol_moved:.2} м");
+    for (index, distance) in waypoint_min_distance.iter().enumerate() {
+        let name = (b'A' + index as u8) as char;
+        assert!(
+            *distance <= 0.36,
+            "патруль не посетил Waypoint {name}: ближайшая дистанция {distance:.2} м"
+        );
+    }
     assert!(guard_moved > 2.0, "страж среагировал: {guard_moved:.2} м");
     for chaser in chasers {
         let distance = position(&world, chaser).distance(player_pos);

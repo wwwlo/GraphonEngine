@@ -10,7 +10,141 @@ use glam::Vec3;
 
 use super::World;
 
+/// Read-only снимок навигации ИИ для вьюпорта. Собирается из живого
+/// состояния behavior-нод и не участвует в симуляции или сейвах.
+#[derive(Clone, Debug, Default)]
+pub struct AiDebugSnapshot {
+    pub agents: Vec<AiDebugAgent>,
+    pub queued: usize,
+    pub ready: usize,
+    pub processed: usize,
+    pub budget: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct AiDebugAgent {
+    pub entity: u64,
+    pub node: u64,
+    pub name: String,
+    pub position: Vec3,
+    pub target_entity: Option<u64>,
+    pub target: Option<Vec3>,
+    pub waypoints: Vec<Vec3>,
+    pub current_waypoint: usize,
+    pub complete: bool,
+    pub moving: bool,
+    pub blocked: bool,
+    pub stuck_s: f32,
+    pub retries: u8,
+    pub nav_fails: u8,
+    /// До повторного запроса после Ready(None); None — не состояние отказа.
+    pub retry_in_s: Option<f32>,
+    pub traversals: Vec<graphon_behavior::BgOffMeshTraversal>,
+    pub active_jump: Option<(Vec3, Vec3)>,
+}
+
 impl World {
+    /// Текущие пути MoveTo/Chase и состояние общей очереди A*. Порядок
+    /// стабилен, несмотря на HashMap локальных состояний runtime.
+    pub fn ai_debug_snapshot(&self) -> AiDebugSnapshot {
+        let mut snapshot = AiDebugSnapshot {
+            queued: self.nav_queue.len(),
+            ready: self.nav_ready.len(),
+            processed: self.nav_paths_processed,
+            budget: self.nav_path_budget,
+            ..Default::default()
+        };
+        for play in &self.play_bg {
+            let Some(position) = self.world_transform_of(play.entity) else {
+                continue;
+            };
+            let position = position.w_axis.truncate();
+            let name = self
+                .entity_name_of(play.entity)
+                .unwrap_or_else(|| format!("#{}", play.entity));
+            for (&node, local) in &play.rt.local {
+                if let Some(path) = local.downcast_ref::<crate::behavior_graph::MoveToPathState>() {
+                    snapshot.agents.push(AiDebugAgent {
+                        entity: play.entity,
+                        node,
+                        name: name.clone(),
+                        position,
+                        target_entity: None,
+                        target: Some(path.target),
+                        current_waypoint: path.idx,
+                        complete: path.complete,
+                        moving: path.idx < path.waypoints.len(),
+                        blocked: path.needs_replan,
+                        stuck_s: path.stuck,
+                        retries: path.tries,
+                        nav_fails: 0,
+                        retry_in_s: None,
+                        active_jump: path.jump.as_ref().map(|jump| (jump.start, jump.end)),
+                        waypoints: path.waypoints.clone(),
+                        traversals: path.traversals.clone(),
+                    });
+                }
+                if let Some(retry) = local.downcast_ref::<crate::behavior_graph::MoveToRetry>() {
+                    snapshot.agents.push(AiDebugAgent {
+                        entity: play.entity,
+                        node,
+                        name: name.clone(),
+                        position,
+                        target_entity: None,
+                        target: Some(retry.target),
+                        waypoints: Vec::new(),
+                        current_waypoint: 0,
+                        complete: false,
+                        moving: false,
+                        blocked: true,
+                        stuck_s: 0.0,
+                        retries: 0,
+                        nav_fails: 0,
+                        retry_in_s: Some((retry.retry_at - self.play_time_s).max(0.0)),
+                        traversals: Vec::new(),
+                        active_jump: None,
+                    });
+                }
+                if let Some(chase) = local.downcast_ref::<crate::behavior_graph::ChaseState>() {
+                    let path = chase.path.as_ref();
+                    let target_entity = (chase.target != 0).then_some(chase.target);
+                    // Пунктир ведёт к текущей сущности; точка последнего
+                    // плана — fallback для уже удалённой цели.
+                    let target = target_entity
+                        .and_then(|target| {
+                            self.world_transform_of(target)
+                                .map(|transform| transform.w_axis.truncate())
+                        })
+                        .or_else(|| path.map(|path| path.target));
+                    snapshot.agents.push(AiDebugAgent {
+                        entity: play.entity,
+                        node,
+                        name: name.clone(),
+                        position,
+                        target_entity,
+                        target,
+                        current_waypoint: path.map_or(0, |path| path.idx),
+                        complete: path.is_none_or(|path| path.complete),
+                        moving: chase.moving,
+                        blocked: chase.blocked,
+                        stuck_s: path.map_or(chase.stuck, |path| chase.stuck.max(path.stuck)),
+                        retries: path.map_or(chase.replans, |path| chase.replans.max(path.tries)),
+                        nav_fails: chase.nav_fails,
+                        retry_in_s: None,
+                        waypoints: path.map_or_else(Vec::new, |path| path.waypoints.clone()),
+                        traversals: path.map_or_else(Vec::new, |path| path.traversals.clone()),
+                        active_jump: path
+                            .and_then(|path| path.jump.as_ref().map(|jump| (jump.start, jump.end))),
+                    });
+                }
+            }
+        }
+        snapshot
+            .agents
+            .sort_by_key(|agent| (agent.entity, agent.node));
+        snapshot
+    }
+
     /// Загрузка .genav в мир: декод сетки + запоминание rel-пути для
     /// записи в .ges. Битый файл — ошибка наружу, старый навмеш
     /// сохраняется (как у кривых).
@@ -76,5 +210,182 @@ impl World {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::behavior_graph::{
+        bg_registry, BehaviorGraph, BgNode, BgRuntime, ChaseState, MoveToPathState, MoveToRetry,
+        NavJumpState,
+    };
+
+    #[test]
+    fn ai_debug_snapshot_reads_paths_chase_and_queue() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let entity = world.instances[0].id;
+        let target_entity = world.instances[1].id;
+        let target = world
+            .world_transform_of(target_entity)
+            .unwrap()
+            .w_axis
+            .truncate();
+        let graph = BehaviorGraph {
+            nodes: vec![BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: "on-start".into(),
+                params: Default::default(),
+            }],
+            ..BehaviorGraph::new("AI debug")
+        };
+        let plan = Arc::new(graph.compile(&bg_registry()).unwrap());
+        let mut rt = BgRuntime::from_graph(&graph);
+        let traversal = graphon_behavior::BgOffMeshTraversal {
+            waypoint: 0,
+            start: Vec3::ZERO,
+            end: Vec3::new(2.0, 1.0, 0.0),
+            cost: 2.0,
+        };
+        let mut move_to = MoveToPathState::with_traversals(
+            Vec3::new(4.0, 0.0, 0.0),
+            vec![
+                Vec3::ZERO,
+                Vec3::new(2.0, 1.0, 0.0),
+                Vec3::new(4.0, 0.0, 0.0),
+            ],
+            false,
+            vec![traversal],
+        );
+        move_to.idx = 1;
+        move_to.stuck = 1.25;
+        move_to.tries = 2;
+        move_to.needs_replan = true;
+        move_to.jump = Some(NavJumpState::new(traversal, 3.0));
+        rt.local.insert(10, Box::new(move_to));
+
+        let mut chase = ChaseState {
+            target: target_entity,
+            // План устарел: снимок обязан показать текущую позу target_entity.
+            path: Some(MoveToPathState::new(
+                target - Vec3::X,
+                vec![Vec3::ZERO, target - Vec3::X],
+                true,
+            )),
+            moving: false,
+            blocked: true,
+            stuck: 0.75,
+            replans: 3,
+            nav_fails: 4,
+            ..Default::default()
+        };
+        chase.path.as_mut().unwrap().idx = 1;
+        rt.local.insert(20, Box::new(chase));
+        rt.local.insert(
+            30,
+            Box::new(MoveToRetry {
+                target: Vec3::NEG_X,
+                retry_at: 2.0,
+            }),
+        );
+        world.play_time_s = 0.5;
+        world.play_bg.push_back(crate::world::PlayBg {
+            entity,
+            graph_uid: 0,
+            plan,
+            rt,
+            tick_accum: 0.0,
+            pending_events: Vec::new(),
+            skipped_frame: false,
+        });
+        world.nav_queue.push_back((entity, 10, 0));
+        world.nav_ready.insert(
+            (entity, 20, 0),
+            crate::world::NavReady {
+                to: target,
+                path: None,
+                expires_at: 30.0,
+                woke: false,
+            },
+        );
+        world.nav_paths_processed = 3;
+        world.nav_path_budget = 4;
+
+        let snapshot = world.ai_debug_snapshot();
+        assert_eq!((snapshot.queued, snapshot.ready), (1, 1));
+        assert_eq!((snapshot.processed, snapshot.budget), (3, 4));
+        assert_eq!(snapshot.agents.len(), 3);
+        assert_eq!(snapshot.agents[0].node, 10);
+        assert_eq!(snapshot.agents[1].node, 20);
+        assert_eq!(snapshot.agents[2].node, 30);
+
+        let path = &snapshot.agents[0];
+        assert_eq!(path.entity, entity);
+        assert_eq!(path.current_waypoint, 1);
+        assert!(!path.complete && path.blocked);
+        assert_eq!(path.stuck_s, 1.25);
+        assert_eq!((path.retries, path.nav_fails), (2, 0));
+        assert_eq!(path.traversals, vec![traversal]);
+        assert_eq!(path.active_jump, Some((traversal.start, traversal.end)));
+
+        let chase = &snapshot.agents[1];
+        assert_eq!(chase.target_entity, Some(target_entity));
+        assert_eq!(chase.target, Some(target));
+        assert!(chase.complete && chase.blocked);
+        assert_eq!(chase.stuck_s, 0.75);
+        assert_eq!((chase.retries, chase.nav_fails), (3, 4));
+
+        let retry = &snapshot.agents[2];
+        assert_eq!(retry.target, Some(Vec3::NEG_X));
+        assert!(retry.blocked && !retry.moving);
+        assert_eq!(retry.retry_in_s, Some(1.5));
+        assert!(retry.waypoints.is_empty());
+    }
+
+    #[test]
+    fn ai_debug_snapshot_keeps_direct_chase_target() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let entity = world.instances[0].id;
+        let target_entity = world.instances[1].id;
+        let graph = BehaviorGraph::new("Direct chase");
+        let plan = Arc::new(graph.compile(&bg_registry()).unwrap());
+        let mut rt = BgRuntime::from_graph(&graph);
+        rt.local.insert(
+            7,
+            Box::new(ChaseState {
+                target: target_entity,
+                moving: true,
+                ..Default::default()
+            }),
+        );
+        world.play_bg.push_back(crate::world::PlayBg {
+            entity,
+            graph_uid: 0,
+            plan,
+            rt,
+            tick_accum: 0.0,
+            pending_events: Vec::new(),
+            skipped_frame: false,
+        });
+
+        let snapshot = world.ai_debug_snapshot();
+        assert_eq!(snapshot.agents.len(), 1);
+        let agent = &snapshot.agents[0];
+        assert!(agent.waypoints.is_empty());
+        assert!(agent.moving && agent.complete);
+        assert_eq!(agent.target_entity, Some(target_entity));
+        assert_eq!(
+            agent.target,
+            Some(
+                world
+                    .world_transform_of(target_entity)
+                    .unwrap()
+                    .w_axis
+                    .truncate()
+            )
+        );
     }
 }
