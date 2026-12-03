@@ -48,12 +48,16 @@ fn resolve_links(nav: &NavMeshData) -> Vec<ResolvedLink> {
         .filter_map(|link| {
             let from = locate_walkable(nav, Vec3::from_array(link.start))?;
             let to = locate_walkable(nav, Vec3::from_array(link.end))?;
+            let start = Vec3::from_array(link.start);
+            let end = Vec3::from_array(link.end);
             Some(ResolvedLink {
                 from,
                 to,
-                start: Vec3::from_array(link.start),
-                end: Vec3::from_array(link.end),
-                cost: link.cost.max(0.0),
+                start,
+                end,
+                // Цена не меньше реального размаха прыжка: иначе эвристика
+                // A* (евклид до цели) перестаёт быть допустимой.
+                cost: link.cost.max(0.0).max(start.distance(end)),
                 bidirectional: link.bidirectional,
             })
         })
@@ -212,15 +216,15 @@ pub fn find_path_partial_detailed(
     scratch.g[start as usize] = 0.0;
     scratch.heap.push(QueueState { f: 0.0, tri: start });
     let mut best = start;
-    let mut best_dist = closest_on_face(nav, start, to).1;
+    let mut best_score = face_score(nav, start, to);
     while let Some(QueueState { tri, .. }) = scratch.heap.pop() {
         if scratch.done[tri as usize] {
             continue;
         }
         scratch.done[tri as usize] = true;
-        let (_, dist) = closest_on_face(nav, tri, to);
-        if dist < best_dist {
-            best_dist = dist;
+        let score = face_score(nav, tri, to);
+        if score < best_score {
+            best_score = score;
             best = tri;
         }
         let c = nav.centroid(tri as usize);
@@ -313,6 +317,15 @@ fn locate_walkable(nav: &NavMeshData, p: Vec3) -> Option<u32> {
     None
 }
 
+/// Ближайшая точка навмеша для авторской точки: грань выбирается по Y,
+/// конец прижимается к плоскости грани (XZ внутри грани сохраняется).
+/// Используется при авторской правке off-mesh связей, чтобы концы прыжка
+/// лежали на своём этаже, а не в воздухе.
+pub fn snap_to_navmesh(nav: &NavMeshData, p: Vec3) -> Option<Vec3> {
+    let face = locate_walkable(nav, p)?;
+    Some(closest_on_face(nav, face, p).0)
+}
+
 /// Точка внутри грани в плоскости XZ.
 fn point_in_face(nav: &NavMeshData, face: u32, x: f32, z: f32) -> bool {
     const EPS: f32 = 1e-6;
@@ -394,6 +407,14 @@ fn closest_on_face(nav: &NavMeshData, face: u32, to: Vec3) -> (Vec3, f32) {
         }
     }
     best
+}
+
+/// 3D-близость грани к точке: XZ-расстояние до ближайшей точки грани плюс
+/// |высота плоскости грани в этой XZ − to.y|. Для fallback-выбора лучшей
+/// грани: XZ-only ошибочно берёт нижний пол под верхней площадкой.
+fn face_score(nav: &NavMeshData, face: u32, to: Vec3) -> f32 {
+    let (p, dist) = closest_on_face(nav, face, to);
+    dist + (p.y - to.y).abs()
 }
 
 /// Ближайшая точка отрезка (a,b) к (px,pz) в плоскости XZ.
@@ -583,22 +604,34 @@ fn funnel(nav: &NavMeshData, from: Vec3, corridor: &[u32], to: Vec3) -> Vec<Vec3
     // Концы — уже прижатые точки с высотой своих граней.
     corners.pop();
     let mut pts: Vec<Vec3> = vec![from];
-    pts.extend(
-        corners
-            .iter()
-            .map(|&(x, z)| Vec3::new(x, lift_corridor(nav, corridor, x, z), z)),
-    );
+    // Высота угла — только по двум граням его портала, ближайшей по Y к
+    // предыдущей точке. Весь коридор брать нельзя: пол под мостом входит
+    // в него и «притягивает» угол на чужой этаж.
+    let mut prev_y = from.y;
+    for &(x, z, portal) in corners.iter() {
+        let y = if portal >= 1 && portal < corridor.len() {
+            lift_corridor(nav, &[corridor[portal - 1], corridor[portal]], x, z, prev_y)
+        } else {
+            lift_corridor(nav, corridor, x, z, prev_y)
+        };
+        prev_y = y;
+        pts.push(Vec3::new(x, y, z));
+    }
     pts.push(to);
     pts
 }
 
-/// Высота в XZ по первой грани коридора, содержащей точку (портальный
-/// угол); вне граней — по ближайшей.
-fn lift_corridor(nav: &NavMeshData, corridor: &[u32], x: f32, z: f32) -> f32 {
+/// Высота в XZ по грани коридора, ближайшей по Y к `prev_y` (слой не
+/// перепрыгивает); вне граней — по ближайшей по XZ.
+fn lift_corridor(nav: &NavMeshData, corridor: &[u32], x: f32, z: f32, prev_y: f32) -> f32 {
     let mut best: Option<(u32, f32)> = None;
+    let mut nearest: Option<(u32, f32)> = None;
     for &f in corridor {
         if point_in_face(nav, f, x, z) {
-            return face_y(nav, f, x, z);
+            let dy = (face_y(nav, f, x, z) - prev_y).abs();
+            if best.is_none_or(|(bf, bd)| dy < bd || (dy == bd && f < bf)) {
+                best = Some((f, dy));
+            }
         }
         let poly = nav.face(f as usize);
         let mut d = f32::INFINITY;
@@ -608,21 +641,25 @@ fn lift_corridor(nav: &NavMeshData, corridor: &[u32], x: f32, z: f32) -> f32 {
             let (qx, qz) = closest_on_segment_2d(x, z, a.x, a.z, b.x, b.z);
             d = d.min(((qx - x).powi(2) + (qz - z).powi(2)).sqrt());
         }
-        if best.is_none_or(|(bf, bd)| d < bd || (d == bd && f < bf)) {
-            best = Some((f, d));
+        if nearest.is_none_or(|(bf, bd)| d < bd || (d == bd && f < bf)) {
+            nearest = Some((f, d));
         }
     }
-    best.map_or(0.0, |(f, _)| face_y(nav, f, x, z))
+    if let Some((f, _)) = best {
+        return face_y(nav, f, x, z);
+    }
+    nearest.map_or(prev_y, |(f, _)| face_y(nav, f, x, z))
 }
 
 /// Ядро funnel по списку порталов (детерминированный порядок, знаки —
 /// как у dtTriArea2 Detour под нашу CCW-ориентацию). Возвращает углы
-/// ломаной (без старта; конец — `to2`).
-fn funnel_portals(portals: &[((f32, f32), (f32, f32))], to2: (f32, f32)) -> Vec<(f32, f32)> {
+/// ломаной (без старта; конец — `to2`) вместе с индексом портала, чтобы
+/// вызывающий взял высоту только из двух граней этого портала.
+fn funnel_portals(portals: &[((f32, f32), (f32, f32))], to2: (f32, f32)) -> Vec<(f32, f32, usize)> {
     let area = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
         (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
     };
-    let mut out: Vec<(f32, f32)> = Vec::new();
+    let mut out: Vec<(f32, f32, usize)> = Vec::new();
     let mut apex = portals[0].0;
     let (mut left, mut right) = (apex, apex);
     let (mut left_idx, mut right_idx) = (0usize, 0usize);
@@ -636,7 +673,7 @@ fn funnel_portals(portals: &[((f32, f32), (f32, f32))], to2: (f32, f32)) -> Vec<
         // CCW-ориентацию: сужение — ВНУТРЬ (к левому лучу), не наружу.
         if area(apex, right, r) >= 0.0 {
             if area(apex, left, r) > 0.0 {
-                out.push(left);
+                out.push((left.0, left.1, left_idx));
                 apex = left;
                 i = left_idx;
                 left = apex;
@@ -650,7 +687,7 @@ fn funnel_portals(portals: &[((f32, f32), (f32, f32))], to2: (f32, f32)) -> Vec<
         // луча — corner-right.
         if area(apex, left, l) <= 0.0 {
             if area(apex, right, l) < 0.0 {
-                out.push(right);
+                out.push((right.0, right.1, right_idx));
                 apex = right;
                 i = right_idx;
                 left = apex;
@@ -662,7 +699,7 @@ fn funnel_portals(portals: &[((f32, f32), (f32, f32))], to2: (f32, f32)) -> Vec<
         }
         i += 1;
     }
-    out.push(to2);
+    out.push((to2.0, to2.1, portals.len() - 1));
     out
 }
 
@@ -887,6 +924,67 @@ mod tests {
                 .unwrap()
                 .first()
         );
+    }
+
+    #[test]
+    fn partial_path_two_levels_same_xz_prefers_matching_floor() {
+        // Пол 0..20×0..10 и настил на y=3 над ним же (x 6..20, z 2..8),
+        // соединены рампой x 2..6. Оба этажа — один остров.
+        let mut tris = floor_quad(0.0, 0.0, 20.0, 10.0, 0.0);
+        tris.extend([
+            [
+                Vec3::new(2.0, 0.0, 2.0),
+                Vec3::new(2.0, 0.0, 8.0),
+                Vec3::new(6.0, 3.0, 8.0),
+            ],
+            [
+                Vec3::new(2.0, 0.0, 2.0),
+                Vec3::new(6.0, 3.0, 8.0),
+                Vec3::new(6.0, 3.0, 2.0),
+            ],
+        ]);
+        tris.extend(floor_quad(6.0, 2.0, 20.0, 8.0, 3.0));
+        let nav = baked(&tris);
+        assert_eq!(nav.island_count, 1, "рампа соединяет этажи");
+        // Старт на полу; цель на высоте настила в 3 м за краем пола по z:
+        // locate не находит грань (вне окна 8 ячеек), работает fallback.
+        // В XZ ближе пол (3 м против 5 м у настила), но по 3D — настил.
+        let from = Vec3::new(1.0, 0.0, 5.0);
+        let to = Vec3::new(10.0, 3.0, 13.0);
+        // Сценарий действительно различает XZ- и 3D-выбор: нижний пол
+        // ближе в XZ, верхний — по сумме с разницей высот.
+        let floor = face_at(&nav, Vec3::new(10.0, 0.0, 9.5)).expect("нижняя грань");
+        let deck = face_at(&nav, Vec3::new(10.0, 3.0, 7.0)).expect("верхняя грань");
+        let floor_xz = closest_on_face(&nav, floor, to).1;
+        let deck_xz = closest_on_face(&nav, deck, to).1;
+        assert!(
+            floor_xz < deck_xz,
+            "пол ближе в XZ ({floor_xz} < {deck_xz}), но не по 3D"
+        );
+        let (pts, complete) = find_path_partial(&nav, from, to).expect("частичный путь");
+        assert!(!complete, "цель вне сетки");
+        let end = *pts.last().unwrap();
+        assert!(
+            end.y > 1.5,
+            "конец на верхнем этаже, а не на нижнем: {end:?}"
+        );
+    }
+
+    #[test]
+    fn funnel_lift_picks_face_nearest_previous_height() {
+        // Пол и настил в одной XZ: высота угла коридора — по грани,
+        // ближайшей к предыдущей точке, а не по первой в коридоре.
+        let mut tris = floor_quad(0.0, 0.0, 20.0, 10.0, 0.0);
+        tris.extend(floor_quad(6.0, 2.0, 20.0, 8.0, 3.0));
+        let nav = baked(&tris);
+        let floor = face_at(&nav, Vec3::new(10.0, 0.0, 5.0)).expect("нижняя грань");
+        let deck = face_at(&nav, Vec3::new(10.0, 3.0, 5.0)).expect("верхняя грань");
+        assert_ne!(floor, deck, "в одной XZ два этажа");
+        let corridor = [floor, deck];
+        let up = lift_corridor(&nav, &corridor, 10.0, 5.0, 3.0);
+        assert!((up - 3.0).abs() < 0.5, "угол остаётся на настиле: {up}");
+        let down = lift_corridor(&nav, &corridor, 10.0, 5.0, 0.0);
+        assert!(down.abs() < 0.5, "угол остаётся на полу: {down}");
     }
 
     #[test]

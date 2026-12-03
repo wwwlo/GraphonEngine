@@ -252,6 +252,7 @@ impl EditorUi {
                 nla_editor: Default::default(),
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
+                navmesh_link_status: None,
                 probe_last_bake: Default::default(),
                 probe_bake: None,
                 probe_selected: 0,

@@ -725,6 +725,19 @@ pub fn bake(triangles: &[[Vec3; 3]], config: &NavBakeConfig) -> Result<NavMeshDa
     Ok(layered_mesh(*config, origin, width, depth, spans))
 }
 
+/// Запекание с переносом авторских off-mesh связей: перезапекание сетки
+/// не должно стирать связи, привязанные пользователем. Связи копируются
+/// как есть (формат `.genav` v4 не меняется).
+pub fn bake_with_links(
+    triangles: &[[Vec3; 3]],
+    config: &NavBakeConfig,
+    links: &[NavOffMeshLink],
+) -> Result<NavMeshData, String> {
+    let mut data = bake(triangles, config)?;
+    data.links = links.to_vec();
+    Ok(data)
+}
+
 /// Слой спанов: XZ-маска и высота пола в каждой клетке слоя.
 struct SpanLayer {
     mask: Vec<bool>,
@@ -1926,6 +1939,27 @@ floors:
         span_counts[0] = u32::MAX;
         let err = NavMeshData::from_asset(&asset).expect_err("битый счётчик отклонён");
         assert!(err.contains("счётчик"), "{err}");
+    }
+
+    #[test]
+    fn bake_with_links_survives_rebake_and_round_trip() {
+        let tris = floor_quad(0.0, 0.0, 10.0, 10.0, 0.0);
+        let cfg = NavBakeConfig::default();
+        let link = NavOffMeshLink {
+            start: [1.0, 0.0, 1.0],
+            end: [9.0, 0.0, 9.0],
+            cost: 2.0,
+            bidirectional: true,
+        };
+        let nav = bake_with_links(&tris, &cfg, &[link]).unwrap();
+        assert_eq!(nav.links, vec![link], "связи перенесены в новую сетку");
+        let text = nav.to_asset().to_genav_string().unwrap();
+        let loaded =
+            NavMeshData::from_asset(&NavMeshAsset::from_genav_str(&text).unwrap()).unwrap();
+        assert_eq!(loaded.links, vec![link], "round-trip сохраняет связи");
+        // Повторное запекание с текущими связями их не стирает.
+        let rebaked = bake_with_links(&tris, &cfg, &loaded.links).unwrap();
+        assert_eq!(rebaked.links, vec![link], "перезапекание не теряет связи");
     }
 
     #[test]

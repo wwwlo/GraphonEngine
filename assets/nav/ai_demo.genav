@@ -47143,3 +47143,24 @@ poly_region:
 - 1
 - 1
 - 3
+links:
+- start:
+  - 2.2
+  - 0.0
+  - -7.0
+  end:
+  - 5.8
+  - 0.0
+  - -7.0
+  cost: 2.0
+  bidirectional: true
+- start:
+  - -8.0
+  - 0.0
+  - 1.5
+  end:
+  - -8.0
+  - 0.0
+  - 6.5
+  cost: 2.0
+  bidirectional: true

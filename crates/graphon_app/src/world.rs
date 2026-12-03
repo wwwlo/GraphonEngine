@@ -1265,11 +1265,20 @@ pub(crate) struct NavRequest {
     pub to: Vec3,
 }
 
+/// TTL готового ответа навигации. Ответ живёт, пока нода не заберёт его:
+/// LOD-граф тикается редко (`tick_interval`/`lod_interval` до
+/// [`graphon_behavior::BG_MAX_TICK_INTERVAL`] = 10 с), поэтому короткий TTL
+/// протухал раньше тика и граф не просыпался. 30 с — 3× запас над максимумом.
+pub(crate) const NAV_READY_TTL: f32 = 30.0;
+
 pub(crate) struct NavReady {
     pub to: Vec3,
     pub path: Option<crate::nav::NavDetailedPath>,
-    /// Короткий TTL против осиротевших ответов из уже неактивной ветки.
+    /// TTL против осиротевших ответов из уже неактивной ветки.
     pub expires_at: f32,
+    /// Граф уже разбужен этим ответом: повторно LOD-тик не форсируем,
+    /// иначе непотреблённый ответ держал бы граф в покадровом темпе весь TTL.
+    pub woke: bool,
 }
 
 /// Игровой мир: симуляция.
@@ -2576,7 +2585,7 @@ impl crate::behavior_graph::BgHost for World {
         let target_pos = self.bg_self_pos(target)?;
         // Мёртвые/вышедшие агенты освобождают слот сразу, не дожидаясь TTL:
         // их из мира Play уже удалили, поза не находится.
-        let dead: Vec<u64> = self
+        let dead: std::collections::HashSet<u64> = self
             .bg_slots
             .get(&target)
             .map(|cs| {

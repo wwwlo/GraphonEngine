@@ -133,9 +133,9 @@ nodes:
   kind: constant-vec3
   params:
     value:
-    - -4.0
+    - 8.0
     - 0.0
-    - 0.0
+    - -7.0
 - id: 19
   pos:
   - 440.0

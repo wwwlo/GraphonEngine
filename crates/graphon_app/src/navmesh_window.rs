@@ -8,6 +8,7 @@
 
 use crate::editor::windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec};
 use crate::editor::{EditorSession, WIN_NAVMESH};
+use crate::nav::NavOffMeshLink;
 use crate::world::World;
 
 const NAVMESH_SPEC: DockSpec = DockSpec {
@@ -157,6 +158,186 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
             }
         }
     }
+
+    // Авторские off-mesh связи (прыжки между участками сетки).
+    ui.add_space(8.0);
+    ui.separator();
+    ui.label(egui::RichText::new("Off-mesh связи").strong());
+    let mut add_clicked = false;
+    let mut remove_index = None;
+    let links = world
+        .navmesh
+        .as_ref()
+        .map(|nav| nav.links.clone())
+        .unwrap_or_default();
+    let can_add =
+        world.navmesh.is_some() && session.selected.is_some() && !session.extra_selected.is_empty();
+    if ui
+        .add_enabled(can_add, egui::Button::new("+ Связь из выделения"))
+        .on_hover_text("Якорь выделения → первый объект мультиселекта (Ctrl+клик)")
+        .clicked()
+    {
+        add_clicked = true;
+    }
+    if links.is_empty() {
+        ui.label(egui::RichText::new("Связей нет.").small().weak());
+    } else {
+        // Ограниченная высота: список связей не раздувает окно.
+        egui::ScrollArea::vertical()
+            .id_salt("navmesh_off_mesh_links")
+            .max_height(120.0)
+            .show(ui, |ui| {
+                for (i, link) in links.iter().enumerate() {
+                    // Узкие строки: вертикальная ScrollArea тянется за
+                    // шириной контента и иначе раздула бы окно.
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!(
+                            "({:.1},{:.1})→({:.1},{:.1})",
+                            link.start[0], link.start[2], link.end[0], link.end[2]
+                        ));
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Удалить связь")
+                            .clicked()
+                        {
+                            remove_index = Some(i);
+                        }
+                    });
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "цена {:.1} · {}",
+                            link.cost,
+                            if link.bidirectional {
+                                "туда-обратно"
+                            } else {
+                                "в одну сторону"
+                            }
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
+            });
+    }
+    if let Some(status) = &session.navmesh_link_status {
+        match status {
+            Ok(message) => ui.label(egui::RichText::new(message).small().weak()),
+            Err(e) => ui.colored_label(
+                egui::Color32::from_rgb(230, 120, 100),
+                format!("Ошибка: {e}"),
+            ),
+        };
+    }
+    if add_clicked {
+        session.navmesh_link_status = Some(add_link_from_selection(world, session));
+    }
+    if let Some(index) = remove_index {
+        session.navmesh_link_status = Some(remove_link_and_persist(world, index));
+    }
+}
+
+/// Связь по текущему выделению: якорь (`session.selected` — индекс в
+/// `world.instances`) → первый объект мультиселекта. None — нет пары или
+/// мировой позиции. Чистый расчёт, без записи файла.
+fn off_mesh_link_from_selection(world: &World, session: &EditorSession) -> Option<NavOffMeshLink> {
+    let anchor = world.instances.get(session.selected?)?.id;
+    let other = *session.extra_selected.first()?;
+    if anchor == other {
+        return None;
+    }
+    let start = world.world_transform_of(anchor)?.w_axis.truncate();
+    let end = world.world_transform_of(other)?.w_axis.truncate();
+    Some(NavOffMeshLink {
+        start: start.to_array(),
+        end: end.to_array(),
+        cost: 1.0,
+        bidirectional: true,
+    })
+}
+
+/// Прижать концы авторской связи к навмешу: иначе объект с пивотом в
+/// центре/над полом даёт прыжок в воздух или связь, которую `resolve_links`
+/// молча выбросит. Ошибка — точка вне сетки (спираль locate 8 ячеек).
+fn prepare_link_for_navmesh(
+    nav: &crate::nav::NavMeshData,
+    link: NavOffMeshLink,
+) -> Result<NavOffMeshLink, String> {
+    let start = crate::nav::snap_to_navmesh(nav, glam::Vec3::from_array(link.start))
+        .ok_or_else(|| "начало связи вне навмеша".to_string())?;
+    let end = crate::nav::snap_to_navmesh(nav, glam::Vec3::from_array(link.end))
+        .ok_or_else(|| "конец связи вне навмеша".to_string())?;
+    Ok(NavOffMeshLink {
+        start: start.to_array(),
+        end: end.to_array(),
+        ..link
+    })
+}
+
+/// Добавить связь в сетку мира (без записи файла). false — сетки нет.
+#[cfg(test)]
+fn add_off_mesh_link(world: &mut World, link: NavOffMeshLink) -> bool {
+    match world.navmesh.as_mut() {
+        Some(nav) => {
+            std::sync::Arc::make_mut(nav).links.push(link);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Удалить связь по индексу из сетки мира (без записи файла).
+#[cfg(test)]
+fn remove_off_mesh_link(world: &mut World, index: usize) -> Option<NavOffMeshLink> {
+    let nav = world.navmesh.as_mut()?;
+    let data = std::sync::Arc::make_mut(nav);
+    (index < data.links.len()).then(|| data.links.remove(index))
+}
+
+/// «+ Связь из выделения»: создать, прижать к сетке, записать `.genav`
+/// и только после успешной записи заменить `world.navmesh`.
+fn add_link_from_selection(world: &mut World, session: &EditorSession) -> Result<String, String> {
+    let Some(link) = off_mesh_link_from_selection(world, session) else {
+        return Err("Выберите второй объект (Ctrl+клик).".to_string());
+    };
+    let Some(nav) = world.navmesh.clone() else {
+        return Err("Сетка не запечена — сначала «Запечь».".to_string());
+    };
+    let link = prepare_link_for_navmesh(&nav, link)?;
+    let mut data = (*nav).clone();
+    data.links.push(link);
+    persist_navmesh_data(world, &data)?;
+    world.navmesh = Some(std::sync::Arc::new(data));
+    Ok("Связь добавлена.".to_string())
+}
+
+/// «×»: удалить связь, записать `.genav` и только после успеха заменить
+/// `world.navmesh` (ошибка записи не оставляет память и диск вразнобой).
+fn remove_link_and_persist(world: &mut World, index: usize) -> Result<String, String> {
+    let Some(nav) = world.navmesh.clone() else {
+        return Err("Сетка не запечена — сначала «Запечь».".to_string());
+    };
+    let mut data = (*nav).clone();
+    if index >= data.links.len() {
+        return Err(format!("Связь #{} не найдена.", index + 1));
+    }
+    data.links.remove(index);
+    persist_navmesh_data(world, &data)?;
+    world.navmesh = Some(std::sync::Arc::new(data));
+    Ok("Связь удалена.".to_string())
+}
+
+/// Перезапись текущего `.genav` по готовым данным; без привязки — новый
+/// файл (`write_navmesh_asset`) и rel в мире. Вызывать до замены
+/// `world.navmesh`, чтобы ошибка не меняла память.
+fn persist_navmesh_data(world: &mut World, data: &crate::nav::NavMeshData) -> Result<(), String> {
+    match world.navmesh_rel.clone() {
+        Some(rel) => write_navmesh_rel(&rel, data),
+        None => {
+            let rel = write_navmesh_asset(world, data)?;
+            world.navmesh_rel = Some(rel);
+            Ok(())
+        }
+    }
 }
 
 /// Строка параметра: подпись + DragValue + суффикс.
@@ -204,9 +385,16 @@ fn param_row_int(
 /// привязка к миру. Результат — в сессию (окно показывает статистику
 /// или ошибку).
 fn bake_now(world: &mut World, session: &mut EditorSession) {
+    session.navmesh_link_status = None;
     let tris = world.collect_static_triangles();
+    // Авторские off-mesh связи переживают перезапекание (runtime-ассет).
+    let links = world
+        .navmesh
+        .as_ref()
+        .map(|nav| nav.links.clone())
+        .unwrap_or_default();
     let t0 = std::time::Instant::now();
-    match crate::nav::bake(&tris, &session.navmesh_config) {
+    match crate::nav::bake_with_links(&tris, &session.navmesh_config, &links) {
         Ok(data) => {
             let stats = crate::editor::NavmeshBakeStats {
                 cells: data.walkable_cells(),
@@ -231,20 +419,40 @@ fn bake_now(world: &mut World, session: &mut EditorSession) {
 /// Запись .genav в assets/nav/<сцена>.genav (перезапись при повторе —
 /// перезапекание того же уровня должно обновлять тот же файл).
 fn write_navmesh_asset(world: &World, data: &crate::nav::NavMeshData) -> Result<String, String> {
-    use crate::asset_ids::{ensure_uid, MetaKind};
     let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
     let dir = root.join("nav");
     std::fs::create_dir_all(&dir).map_err(|e| format!("nav/: {e}"))?;
     let stem = sanitize_stem(&world.scene_name);
     let rel = format!("nav/{stem}.genav");
+    write_navmesh_rel(&rel, data)?;
+    Ok(rel)
+}
+
+/// Перезапись .genav по готовому rel (авторские правки связей).
+/// При неудаче `.meta` возвращает прежний файл, чтобы вызывающий не
+/// заменял `world.navmesh` при расхождении с диском.
+fn write_navmesh_rel(rel: &str, data: &crate::nav::NavMeshData) -> Result<(), String> {
+    use crate::asset_ids::{ensure_uid, MetaKind};
+    let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
     let text = data
         .to_asset()
         .to_genav_string()
         .map_err(|e| format!("сериализация: {e}"))?;
-    std::fs::write(root.join(&rel), text).map_err(|e| format!("{rel}: {e}"))?;
-    ensure_uid(root.join(&rel).as_path(), MetaKind::NavMesh)
-        .ok_or_else(|| format!("{rel}: не удалось записать .meta"))?;
-    Ok(rel)
+    let path = root.join(rel);
+    let previous = std::fs::read(&path).ok();
+    std::fs::write(&path, text).map_err(|e| format!("{rel}: {e}"))?;
+    if ensure_uid(path.as_path(), MetaKind::NavMesh).is_none() {
+        match previous {
+            Some(bytes) => {
+                let _ = std::fs::write(&path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        return Err(format!("{rel}: не удалось записать .meta"));
+    }
+    Ok(())
 }
 
 /// Имя сцены для имени файла: буквы/цифры/-/_, остальное — '_', кап 32.
@@ -299,20 +507,22 @@ mod tests {
             full.shapes
                 .iter()
                 .filter_map(|c| match &c.shape {
-                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    // Текст ниже clip_rect панели/окна в кадр не попадает:
+                    // без intersects страж пропускал бы обрезанный хвост.
+                    egui::epaint::Shape::Text(t)
+                        if c.clip_rect
+                            .intersects(egui::Rect::from_min_size(t.pos, t.galley.size())) =>
+                    {
+                        Some(t.galley.job.text.clone())
+                    }
                     _ => None,
                 })
                 .collect()
         };
         // Док рисуется сразу; плавающее окно — со второго кадра
-        // (первый — sizing-пасс). Опорные подписи — снизу предполагаемого
-        // сгиба: новые строки «Полимеша» и статистика.
-        for needle in [
-            "Мин. площадь региона",
-            "Допуск упрощения",
-            "Запечь",
-            "Источник: статика",
-        ] {
+        // (первый — sizing-пасс). «Связей нет.» — самая нижняя опора,
+        // она ловит обрезку новой секции.
+        for needle in ["Off-mesh связи", "Запечь", "Связей нет."] {
             let texts = run(&mut session, &mut world, true);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -320,18 +530,66 @@ mod tests {
             );
         }
         run(&mut session, &mut world, false);
-        for needle in [
-            "Мин. площадь региона",
-            "Допуск упрощения",
-            "Запечь",
-            "Источник: статика",
-        ] {
+        for needle in ["Off-mesh связи", "Запечь", "Связей нет."] {
             let texts = run(&mut session, &mut world, false);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "float: «{needle}» пропал: {texts:?}"
             );
         }
+    }
+
+    /// Населённый список связей виден в доке: строка цены внутри
+    /// ScrollArea попадает в кадр и не обрезается.
+    #[test]
+    fn navmesh_window_shows_off_mesh_links() {
+        let mut session = crate::editor::test_session();
+        session.navmesh_window_open = true;
+        session.navmesh_window_docked = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::empty());
+        let tris: Vec<[glam::Vec3; 3]> = vec![[
+            glam::Vec3::new(0.0, 0.0, 0.0),
+            glam::Vec3::new(0.0, 0.0, 10.0),
+            glam::Vec3::new(10.0, 0.0, 10.0),
+        ]];
+        let mut nav = crate::nav::bake(&tris, &crate::nav::NavBakeConfig::default()).unwrap();
+        nav.links.push(NavOffMeshLink {
+            start: [2.0, 0.0, 8.0],
+            end: [8.0, 0.0, 9.0],
+            cost: 1.0,
+            bidirectional: true,
+        });
+        world.set_navmesh(nav, "nav/test.genav".into());
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                docked_ui(ui, &mut world, &mut session);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t)
+                    if c.clip_rect
+                        .intersects(egui::Rect::from_min_size(t.pos, t.galley.size())) =>
+                {
+                    Some(t.galley.job.text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("цена 1.0")),
+            "строка связи видна: {texts:?}"
+        );
     }
 
     /// Статистика последнего запекания показывается под кнопкой.
@@ -373,5 +631,72 @@ mod tests {
             texts.iter().any(|t| t.contains("Полигонов: 37")),
             "статистика в кадре: {texts:?}"
         );
+    }
+
+    /// Чистые хелперы авторских связей: создание из выделения, добавление
+    /// и удаление в сетке мира — без записи .genav на диск.
+    #[test]
+    fn off_mesh_link_helpers_create_add_remove() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        assert!(world.instances.len() >= 2, "в демо-сцене есть объекты");
+        let mut session = crate::editor::test_session();
+        let anchor_id = world.instances[0].id;
+        let other_id = world.instances[1].id;
+        session.selected = Some(0);
+        session.extra_selected = vec![other_id];
+        let link = off_mesh_link_from_selection(&world, &session).expect("связь из выделения");
+        let anchor_pos = world
+            .world_transform_of(anchor_id)
+            .unwrap()
+            .w_axis
+            .truncate();
+        let other_pos = world
+            .world_transform_of(other_id)
+            .unwrap()
+            .w_axis
+            .truncate();
+        assert_eq!(link.start, anchor_pos.to_array());
+        assert_eq!(link.end, other_pos.to_array());
+        assert_eq!(link.cost, 1.0);
+        assert!(link.bidirectional, "связь по умолчанию двусторонняя");
+
+        // Без второго выделения связи нет.
+        session.extra_selected.clear();
+        assert!(off_mesh_link_from_selection(&world, &session).is_none());
+
+        // Нет сетки — добавить нельзя.
+        assert!(!add_off_mesh_link(&mut world, link));
+
+        let tris: Vec<[glam::Vec3; 3]> = vec![[
+            glam::Vec3::new(0.0, 0.0, 0.0),
+            glam::Vec3::new(0.0, 0.0, 10.0),
+            glam::Vec3::new(10.0, 0.0, 10.0),
+        ]];
+        let nav = crate::nav::bake(&tris, &crate::nav::NavBakeConfig::default()).unwrap();
+        world.set_navmesh(nav, "nav/test.genav".into());
+        // Авторские концы прижимаются к полу (пивот объекта может быть выше).
+        let raw = NavOffMeshLink {
+            start: [2.0, 5.0, 8.0],
+            end: [8.0, 5.0, 9.0],
+            cost: 1.0,
+            bidirectional: true,
+        };
+        let snapped =
+            prepare_link_for_navmesh(world.navmesh.as_ref().unwrap(), raw).expect("прижатие");
+        assert!(snapped.start[1].abs() < 1e-3, "{snapped:?}");
+        assert!(snapped.end[1].abs() < 1e-3, "{snapped:?}");
+        let outside = NavOffMeshLink {
+            start: [50.0, 0.0, 50.0],
+            ..raw
+        };
+        assert!(
+            prepare_link_for_navmesh(world.navmesh.as_ref().unwrap(), outside).is_err(),
+            "точка вне сетки отклоняется"
+        );
+        assert!(add_off_mesh_link(&mut world, link));
+        assert_eq!(world.navmesh.as_ref().unwrap().links, vec![link]);
+        assert_eq!(remove_off_mesh_link(&mut world, 0), Some(link));
+        assert!(world.navmesh.as_ref().unwrap().links.is_empty());
+        assert_eq!(remove_off_mesh_link(&mut world, 0), None);
     }
 }

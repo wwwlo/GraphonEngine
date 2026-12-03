@@ -13,6 +13,19 @@ enum BgCamPose<'a> {
     Node(usize),
 }
 
+/// Метаданные сущности для планировщика графов (один проход по пулам за
+/// кадр вместо линейного поиска по instances/lights/groups/cameras для
+/// каждого графа). Это снимок начала прохода: `SetEnabled` другой сущности
+/// из графа применится к её тику со следующего прохода.
+struct BgEntityMeta {
+    is_camera: bool,
+    is_light: bool,
+    is_group: bool,
+    /// Для instances — их флаг enabled; у прочих типов всегда true.
+    enabled: bool,
+    pos: Vec3,
+}
+
 impl World {
     /// Шаг симуляции: орбита камеры, орбита тёплого света, аниматоры,
     /// поведения, физика. Прыгун демо-сцены — не здесь: его траекторию
@@ -552,17 +565,32 @@ impl World {
         }
         const FIXED: f32 = PLAY_FIXED_DT;
         self.physics_accum = (self.physics_accum + dt).min(FIXED * 4.0);
+        let has_fixed = self
+            .play_bg
+            .iter()
+            .any(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed);
         while self.physics_accum >= FIXED {
-            let previous: Vec<(u64, Mat4)> = self
-                .play_bg
-                .iter()
-                .filter(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
-                .filter_map(|p| {
-                    self.entity_local_parent_of(p.entity)
-                        .map(|(local, _)| (p.entity, local))
-                })
-                .collect();
-            self.play_fixed_previous.extend(previous);
+            if has_fixed {
+                // Один id→local по инстансам за fixed-проход вместо
+                // entity_local_parent_of (поиск по id) на каждый fixed-граф.
+                // Записи по одной на граф, дубликаты допустимы — как раньше.
+                let locals: std::collections::HashMap<u64, Mat4> =
+                    self.instances.iter().map(|o| (o.id, o.local)).collect();
+                let previous: Vec<(u64, Mat4)> = self
+                    .play_bg
+                    .iter()
+                    .filter(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+                    .filter_map(|p| {
+                        locals
+                            .get(&p.entity)
+                            .copied()
+                            // Не-инстанс сущность (свет/камера/пустышка) — редкий путь.
+                            .or_else(|| self.entity_local_parent_of(p.entity).map(|(l, _)| l))
+                            .map(|local| (p.entity, local))
+                    })
+                    .collect();
+                self.play_fixed_previous.extend(previous);
+            }
             if let Some(phys) = self.play_physics.as_mut() {
                 phys.step(FIXED);
             }
@@ -1103,15 +1131,15 @@ impl World {
             )
         }
         if self.bg_spatial_stamp != self.play_time_s {
+            // instance.transform — уже композированный мир (recompute_hierarchy):
+            // прямой доступ вместо world_transform_of (поиск по id) на каждый инстанс.
             let entries: Vec<_> = self
                 .instances
                 .iter()
                 .filter(|o| o.enabled)
-                .filter_map(|o| {
-                    self.world_transform_of(o.id).map(|m| {
-                        let p = m.w_axis.truncate();
-                        (cell(p), o.id, p)
-                    })
+                .map(|o| {
+                    let p = o.instance.transform.w_axis.truncate();
+                    (cell(p), o.id, p)
                 })
                 .collect();
             self.bg_spatial.clear();
@@ -1977,40 +2005,109 @@ impl World {
         events: &mut Vec<GameEvent>,
         bg_events: &mut Vec<crate::behavior_graph::BgEvent>,
     ) -> bool {
+        // Нет графов этого расписания — не строим карты сущностей зря
+        // (fixed-проход вызывается каждый физический подшаг).
+        if !self.play_bg.iter().any(|p| p.plan.schedule == schedule) {
+            return false;
+        }
         let camera_pos = self.view_basis().eye;
+        // Один проход по пулам за кадр: тип/включённость/поза каждой
+        // сущности — без линейного поиска по каждому тику графа.
+        let active_camera = if self.playing {
+            self.play_source_camera_id()
+        } else {
+            None
+        };
+        let mut meta: std::collections::HashMap<u64, BgEntityMeta> =
+            std::collections::HashMap::with_capacity(
+                self.instances.len() + self.lights.len() + self.groups.len() + self.cameras.len(),
+            );
+        for o in &self.instances {
+            meta.insert(
+                o.id,
+                BgEntityMeta {
+                    is_camera: false,
+                    is_light: false,
+                    is_group: false,
+                    enabled: o.enabled,
+                    pos: o.instance.transform.w_axis.truncate(),
+                },
+            );
+        }
+        for l in &self.lights {
+            meta.insert(
+                l.id,
+                BgEntityMeta {
+                    is_camera: false,
+                    is_light: true,
+                    is_group: false,
+                    enabled: true,
+                    pos: l.transform.w_axis.truncate(),
+                },
+            );
+        }
+        for g in &self.groups {
+            meta.insert(
+                g.id,
+                BgEntityMeta {
+                    is_camera: false,
+                    is_light: false,
+                    is_group: true,
+                    enabled: true,
+                    pos: g.transform.w_axis.truncate(),
+                },
+            );
+        }
+        for c in &self.cameras {
+            // Активная камера Play живёт в play_cam (как bg_self_pos).
+            meta.insert(
+                c.id,
+                BgEntityMeta {
+                    is_camera: true,
+                    is_light: false,
+                    is_group: false,
+                    enabled: true,
+                    pos: if active_camera == Some(c.id) {
+                        self.play_cam.pos
+                    } else {
+                        c.transform.w_axis.truncate()
+                    },
+                },
+            );
+        }
         let count = self.play_bg.len();
         let mut matched = false;
         for _ in 0..count {
             let mut entry = self.play_bg.pop_front().expect("count зафиксирован");
             let entity = entry.entity;
+            let ent = meta.get(&entity);
+            let is_camera = ent.is_some_and(|m| m.is_camera);
             if entry.plan.schedule != schedule
-                || camera_filter
-                    .is_some_and(|wanted| self.cameras.iter().any(|c| c.id == entity) != wanted)
+                || camera_filter.is_some_and(|wanted| is_camera != wanted)
             {
                 self.play_bg.push_back(entry);
                 continue;
             }
             // Сущность-скрипт — объект, камера (35b), огонь или пустышка
             // (анимация света).
-            let is_camera = self.cameras.iter().any(|c| c.id == entity);
-            let is_light = self.lights.iter().any(|l| l.id == entity);
-            let is_group = self.groups.iter().any(|g| g.id == entity);
-            let obj = self.instances.iter().find(|o| o.id == entity);
-            if obj.is_none() && !is_camera && !is_light && !is_group {
+            let is_light = ent.is_some_and(|m| m.is_light);
+            let is_group = ent.is_some_and(|m| m.is_group);
+            if ent.is_none() {
                 // Сущность уничтожена чужим скриптом — хвост не нужен.
                 continue;
             }
-            if !is_camera && !is_light && !is_group && !obj.is_some_and(|o| o.enabled) {
+            if !is_camera && !is_light && !is_group && !ent.is_some_and(|m| m.enabled) {
                 self.play_bg.push_back(entry);
                 continue;
             }
             matched = true;
             // AI-LOD: Frame-граф тикается с ручным и дистанционным
             // интервалом; пропущенные кадры копят dt и события шины.
-            let camera_distance = self
-                .bg_self_pos(entity)
-                .map(|pos| (pos - camera_pos).length())
-                .unwrap_or(0.0);
+            // Render-модель (интерполяция камер) — точнее пула.
+            let camera_distance = match self.play_camera_render_models.get(&entity) {
+                Some(m) => (m.w_axis.truncate() - camera_pos).length(),
+                None => ent.map(|m| (m.pos - camera_pos).length()).unwrap_or(0.0),
+            };
             let tick_interval = if schedule == crate::behavior_graph::BgSchedule::Frame {
                 entry.plan.tick_interval_at(camera_distance)
             } else {
@@ -2022,9 +2119,15 @@ impl World {
                 // Путь мог быть посчитан после прошлого тика. Даём графу
                 // забрать его сразу: иначе у движущейся цели следующий LOD-тик
                 // отбросит ответ как устаревший и запрос будет гоняться вечно.
-                let path_ready = self.nav_ready.keys().any(|(requester, graph, _)| {
-                    *requester == entity && *graph == entry.plan.plan_uid
-                });
+                // Будим ровно один раз: иначе непотреблённый (осиротевший)
+                // ответ форсировал бы покадровый тик весь TTL.
+                let mut path_ready = false;
+                for ((requester, graph, _), ready) in self.nav_ready.iter_mut() {
+                    if *requester == entity && *graph == entry.plan.plan_uid && !ready.woke {
+                        ready.woke = true;
+                        path_ready = true;
+                    }
+                }
                 if entry.tick_accum + 1e-6 < tick_interval && !path_ready {
                     // Шину кадра отдадим в конце прохода: события более
                     // поздних графов тоже должны попасть в очередь.
@@ -2095,12 +2198,10 @@ impl World {
                     }
                 }
             }
-            // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
-            let alive = self.instances.iter().any(|o| o.id == entity)
-                || self.cameras.iter().any(|c| c.id == entity)
-                || self.lights.iter().any(|l| l.id == entity)
-                || self.groups.iter().any(|g| g.id == entity);
-            if alive {
+            // Уничтожение отложено до дренажа play_remove, поэтому снимок
+            // meta (сделанный на старте прохода) отвечает на вопрос живости
+            // без повторного скана пулов на каждый граф.
+            if meta.contains_key(&entity) {
                 self.play_bg.push_back(entry);
             }
         }
@@ -2154,7 +2255,10 @@ impl World {
                 crate::world::NavReady {
                     to: request.to,
                     path,
-                    expires_at: self.play_time_s + 0.1,
+                    // Не 0.1: готовый путь должен доживать до LOD-тика графа
+                    // (до BG_MAX_TICK_INTERVAL) и будить его.
+                    expires_at: self.play_time_s + crate::world::NAV_READY_TTL,
+                    woke: false,
                 },
             );
             self.nav_paths_processed += 1;

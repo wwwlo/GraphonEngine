@@ -8196,6 +8196,7 @@ fn graph_tick_interval_wakes_for_ready_nav_path() {
             to: glam::Vec3::ZERO,
             path: None,
             expires_at,
+            woke: false,
         },
     );
     world.play_bg_tick(1.0 / 60.0);
@@ -8211,6 +8212,77 @@ fn graph_tick_interval_wakes_for_ready_nav_path() {
         world.nav_ready.is_empty(),
         "непрочитанный ответ не будит граф вечно"
     );
+}
+
+/// LOD-граф с tick_interval=2 c: готовый путь с TTL `NAV_READY_TTL`
+/// доживает до тика и будит граф. Прежний TTL 0.1 с протухал раньше
+/// LOD-тика (интервал может доходить до BG_MAX_TICK_INTERVAL = 10 c).
+#[test]
+fn graph_tick_interval_2s_ready_nav_path_survives_until_tick() {
+    use graphon_behavior::BgHost;
+
+    let floor = vec![
+        [
+            glam::vec3(0.0, 0.0, 0.0),
+            glam::vec3(0.0, 0.0, 12.0),
+            glam::vec3(12.0, 0.0, 12.0),
+        ],
+        [
+            glam::vec3(0.0, 0.0, 0.0),
+            glam::vec3(12.0, 0.0, 12.0),
+            glam::vec3(12.0, 0.0, 0.0),
+        ],
+    ];
+    let nav = crate::nav::bake(&floor, &crate::nav::NavBakeConfig::default()).unwrap();
+    let (mut world, id) = world_with_object();
+    world.navmesh = Some(std::sync::Arc::new(nav));
+    world.playing = true;
+    attach_graph(&mut world, id, &interval_graph(2.0));
+    let uid = world.play_bg[0].plan.plan_uid;
+    assert!(matches!(
+        world.nav_path_request(
+            id,
+            uid,
+            2,
+            glam::vec3(1.0, 0.0, 1.0),
+            glam::vec3(9.0, 0.0, 9.0)
+        ),
+        crate::behavior_graph::BgNavPathResult::Pending
+    ));
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(
+        world.bg_var_f32(id, "n"),
+        Some(1.0),
+        "готовый путь будит LOD-граф в ближайшем кадре"
+    );
+    let ready = world
+        .nav_ready
+        .get(&(id, uid, 2))
+        .expect("ответ ждёт потребления");
+    assert!(
+        ready.expires_at - (91.0 / 60.0) >= graphon_behavior::BG_MAX_TICK_INTERVAL,
+        "оставшийся TTL перекрывает максимальный LOD-интервал"
+    );
+    // 1.5 c кадров: прежний TTL 0.1 c давно истёк бы. Ответ будит граф
+    // ровно один раз, а не каждый кадр.
+    for _ in 0..90 {
+        world.play_bg_tick(1.0 / 60.0);
+    }
+    assert_eq!(
+        world.bg_var_f32(id, "n"),
+        Some(1.0),
+        "непотреблённый ответ не форсирует покадровый тик"
+    );
+    assert!(
+        world.nav_ready.contains_key(&(id, uid, 2)),
+        "ответ доживает до LOD-тика, а не протухает за 0.1 c"
+    );
+    // Ещё 0.55 c — штатный LOD-тик через 2 c, ответ всё ещё ждёт ноду.
+    for _ in 0..33 {
+        world.play_bg_tick(1.0 / 60.0);
+    }
+    assert_eq!(world.bg_var_f32(id, "n"), Some(2.0), "LOD-тик через 2 c");
+    assert!(world.nav_ready.contains_key(&(id, uid, 2)));
 }
 
 /// Дистанционный LOD разрежает только дальнюю сущность, копит dt и

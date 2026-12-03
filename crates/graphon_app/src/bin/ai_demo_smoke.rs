@@ -113,7 +113,16 @@ fn main() {
             height: 1.8,
             ..Default::default()
         };
-        let nav = graphon_app::nav::bake(&triangles, &config).expect("запекание ai_demo");
+        let nav = graphon_app::nav::bake_with_links(
+            &triangles,
+            &config,
+            world
+                .navmesh
+                .as_ref()
+                .map(|nav| nav.links.as_slice())
+                .unwrap_or_default(),
+        )
+        .expect("запекание ai_demo");
         assert!(nav.walkable_cells() > 1_000, "достаточная площадь сетки");
         let nav_path = assets.join("nav/ai_demo.genav");
         let text = nav
@@ -137,6 +146,32 @@ fn main() {
     assert!(
         world.navmesh.is_some(),
         "навмеш загружен из settings.navmesh; для пересборки используйте --bake"
+    );
+    let nav = world.navmesh.as_ref().expect("навмеш");
+    assert_eq!(nav.links.len(), 2, "демо-навмеш хранит две off-mesh связи");
+    let jump = graphon_app::nav::find_path_detailed(
+        nav,
+        glam::vec3(2.2, 0.0, -7.0),
+        glam::vec3(5.8, 0.0, -7.0),
+        &mut graphon_app::nav::NavPathScratch::default(),
+    )
+    .expect("путь через стену LOS");
+    assert_eq!(
+        jump.traversals.len(),
+        1,
+        "путь через стену использует off-mesh прыжок"
+    );
+    let patrol_jump = graphon_app::nav::find_path_detailed(
+        nav,
+        glam::vec3(-12.0, 0.0, 8.0),
+        glam::vec3(8.0, 0.0, -7.0),
+        &mut graphon_app::nav::NavPathScratch::default(),
+    )
+    .expect("путь патруля через стену");
+    assert_eq!(
+        patrol_jump.traversals.len(),
+        1,
+        "патруль использует off-mesh прыжок"
     );
     let patrol_path = world.nav_find_path(glam::vec3(-12.0, 0.0, 8.0), glam::vec3(-4.0, 0.0, 0.0));
     assert!(
@@ -178,7 +213,7 @@ fn main() {
     let frames = std::env::var("GRAPHON_SMOKE_FRAMES")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(900);
+        .unwrap_or(1500);
     for _ in 0..frames {
         world.update(1.0 / 60.0);
         let current_patrol = position(&world, patrol);

@@ -266,7 +266,9 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
   `post_params`, `compute_graphs`/`compute_params`.
 - `settings.navmesh` — необязательный rel-путь от `assets/` до запечённого
   `.genav`; читается миром при загрузке и сохраняется при `Ctrl+S`. Окно
-  «Навмеш» создаёт файл и привязывает его к сцене. Пример с готовой сеткой —
+  «Навмеш» создаёт файл и привязывает его к сцене; там же авторские
+  off-mesh связи (`links`) создаются из выделения и удаляются, а перезапекание
+  сохраняет уже записанные связи. Пример с готовой сеткой —
   `assets/scenes/ai_demo.ges` → `assets/nav/ai_demo.genav`.
 - `nodes` — дерево (`children`) с `id`, `name`, `kind`, `transform` и
   payload-секциями: `mesh`, `light`, `decal`, `audio`, `particles`, `camera`,

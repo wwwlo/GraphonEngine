@@ -37,6 +37,7 @@ fn chase_graph() -> BehaviorGraph {
 
 #[test]
 fn ai_64_agents_budget_and_movement_smoke() {
+    let started = std::time::Instant::now();
     let mut world = World::from_scene(&SceneData::demo());
     let floor = vec![
         [
@@ -106,9 +107,10 @@ fn ai_64_agents_budget_and_movement_smoke() {
     std::fs::write(
         "artifacts/ai_64_agents_perf.csv",
         format!(
-            "agents,budget,queue_after_16,moved_after_120\n64,4,{},{}\n",
+            "agents,budget,queue_after_16,moved_after_120,wall_ms\n64,4,{},{},{}\n",
             world.nav_queue.len(),
-            moved
+            moved,
+            started.elapsed().as_millis()
         ),
     )
     .unwrap();

@@ -2471,13 +2471,15 @@ mod tests {
             "список сцен не виден: {:?}",
             f.texts
         );
-        // Клик по другой сцене: переключение, попап закрылся, сцена чиста.
+        // Клик по видимой сцене списка: переключение, попап закрылся, сцена
+        // чиста. Берём верхний элемент: в assets/scenes много сцен, и
+        // play_smoke уходит ниже 300-пиксельного валика ScrollArea.
         let probe = run(&ctx, &mut world, &mut session, vec![]);
         run(
             &ctx,
             &mut world,
             &mut session,
-            click_events(&probe, "play_smoke"),
+            click_events(&probe, "anim_smoke"),
         );
         assert!(
             session.ribbon.popup.is_none(),
@@ -2487,7 +2489,7 @@ mod tests {
             world
                 .scene_path
                 .replace('\\', "/")
-                .ends_with("assets/scenes/play_smoke.ges"),
+                .ends_with("assets/scenes/anim_smoke.ges"),
             "открыта выбранная сцена: {}",
             world.scene_path
         );
