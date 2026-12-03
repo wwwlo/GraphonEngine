@@ -14,7 +14,7 @@ use glam::Vec3;
 use super::asset::{
     pack_walk, unpack_walk, NavBakeConfig, NavMeshAsset, NavOffMeshLink, GENAV_VERSION,
 };
-use super::contours::trace_contours;
+use super::contours::trace_contours_with_floors;
 use super::polymesh::{build_islands, build_polymesh};
 use super::regions::{build_regions, distance_field};
 
@@ -867,7 +867,7 @@ fn polymesh_from_layer(
     if regs.count == 0 {
         return None;
     }
-    let loops = trace_contours(&regs, walk, w, d, config.simplify_error);
+    let loops = trace_contours_with_floors(&regs, walk, w, d, config.simplify_error, Some(floors));
     let mesh = build_polymesh(&loops);
     if mesh.polys.is_empty() {
         return None;

@@ -9,8 +9,9 @@
 //! по повторным вершинам на простые петли.
 //!
 //! Упрощение — Ramer–Douglas–Peucker с порогом `simplify_eps` (в ячейках):
-//! внутренние точки прямых стен схлопываются, вершины на стыке с другим
-//! проходимым регионом (будущие порталы) помечены hard и не удаляются.
+//! внутренние точки прямых стен схлопываются. RDP сохраняет hard-вершины
+//! порталов; последующий точный проход удаляет их коллинеарные середины
+//! только на плоских участках и без смены соседнего региона.
 
 use std::collections::HashMap;
 
@@ -25,6 +26,8 @@ pub struct ContourLoop {
     pub hard: Vec<bool>,
     /// Дырка (обход по часовой, shoelace-площадь < 0).
     pub hole: bool,
+    /// Все окрестности вершин плоские: безопасна оптимизация без detail mesh.
+    pub flat: bool,
     /// Идентификатор региона.
     pub region: u32,
 }
@@ -46,6 +49,20 @@ pub fn trace_contours(
     width: usize,
     depth: usize,
     simplify_eps: f32,
+) -> Vec<ContourLoop> {
+    trace_contours_with_floors(regions, walk, width, depth, simplify_eps, None)
+}
+
+/// Вариант для запекания: без detail mesh нельзя выбрасывать единственные
+/// образцы высоты на наклонных границах, поэтому там коллинеарные hard-точки
+/// сохраняются. На плоских участках упрощение полное.
+pub fn trace_contours_with_floors(
+    regions: &Regions,
+    walk: &[bool],
+    width: usize,
+    depth: usize,
+    simplify_eps: f32,
+    floors: Option<&[Option<f32>]>,
 ) -> Vec<ContourLoop> {
     // Граничные рёбра по регионам — за один проход по ячейкам.
     let mut by_region: Vec<Vec<Edge>> = vec![Vec::new(); regions.count as usize + 1];
@@ -107,13 +124,20 @@ pub fn trace_contours(
                 continue;
             }
             let mut hard = hard_vertices(&pts, regions, walk, width, depth, r as u32);
-            let pts = simplify_closed(&pts, &hard, simplify_eps);
+            let simplified = simplify_closed(&pts, &hard, simplify_eps);
+            let foreign = foreign_regions(&simplified, regions, walk, width, depth, r as u32);
+            let flat = flat_vertices(&simplified, floors, width, depth);
+            let pts = simplify_collinear(&simplified, &foreign, &flat);
             hard = hard_vertices(&pts, regions, walk, width, depth, r as u32);
             let hole = signed_area(&pts) < 0.0;
+            let flat = flat_vertices(&pts, floors, width, depth)
+                .into_iter()
+                .all(|flat| flat);
             out.push(ContourLoop {
                 pts,
                 hard,
                 hole,
+                flat,
                 region: r as u32,
             });
         }
@@ -214,7 +238,23 @@ fn hard_vertices(
     depth: usize,
     region: u32,
 ) -> Vec<bool> {
-    let mut hard = vec![false; pts.len()];
+    foreign_regions(pts, regions, walk, width, depth, region)
+        .iter()
+        .map(|ids| !ids.is_empty())
+        .collect()
+}
+
+/// Соседние проходимые регионы у каждого угла. Порядок канонический, чтобы
+/// одинаковые участки портала одинаково упрощались с обеих сторон.
+fn foreign_regions(
+    pts: &[(i32, i32)],
+    regions: &Regions,
+    walk: &[bool],
+    width: usize,
+    depth: usize,
+    region: u32,
+) -> Vec<Vec<u32>> {
+    let mut out = vec![Vec::new(); pts.len()];
     for (i, &(cx, cz)) in pts.iter().enumerate() {
         for dz in -1..=0i64 {
             for dx in -1..=0i64 {
@@ -223,13 +263,90 @@ fn hard_vertices(
                     continue;
                 }
                 let c = z as usize * width + x as usize;
-                if walk[c] && regions.id[c] != 0 && regions.id[c] != region {
-                    hard[i] = true;
+                let id = regions.id[c];
+                if walk[c] && id != 0 && id != region && !out[i].contains(&id) {
+                    out[i].push(id);
                 }
             }
         }
+        out[i].sort_unstable();
     }
-    hard
+    out
+}
+
+/// Плоская ли окрестность угла. Без высот (unit-тесты контуров) геометрия
+/// считается плоской. На перепаде высот точка становится образцом detail.
+fn flat_vertices(
+    pts: &[(i32, i32)],
+    floors: Option<&[Option<f32>]>,
+    width: usize,
+    depth: usize,
+) -> Vec<bool> {
+    let Some(floors) = floors else {
+        return vec![true; pts.len()];
+    };
+    pts.iter()
+        .map(|&(cx, cz)| {
+            let mut level: Option<f32> = None;
+            for dz in -1..=0i64 {
+                for dx in -1..=0i64 {
+                    let (x, z) = (cx as i64 + dx, cz as i64 + dz);
+                    if x < 0 || z < 0 || x >= width as i64 || z >= depth as i64 {
+                        continue;
+                    }
+                    let Some(h) = floors[z as usize * width + x as usize] else {
+                        continue;
+                    };
+                    if level.is_some_and(|old| (old - h).abs() > 1e-4) {
+                        return false;
+                    }
+                    level = Some(h);
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+/// Снять избыточные точки с прямых участков после RDP. В отличие от общего
+/// RDP здесь можно удалять hard-точки, но только если набор соседних регионов
+/// не меняется: концы порталов и стыки разных соседей остаются на месте.
+fn simplify_collinear(pts: &[(i32, i32)], foreign: &[Vec<u32>], flat: &[bool]) -> Vec<(i32, i32)> {
+    debug_assert_eq!(pts.len(), foreign.len());
+    debug_assert_eq!(pts.len(), flat.len());
+    let mut pts = pts.to_vec();
+    let mut foreign = foreign.to_vec();
+    let mut flat = flat.to_vec();
+    while pts.len() > 3 {
+        let mut remove = None;
+        for i in 0..pts.len() {
+            let prev = (i + pts.len() - 1) % pts.len();
+            let next = (i + 1) % pts.len();
+            if foreign[i] != foreign[prev]
+                || foreign[i] != foreign[next]
+                || !flat[i]
+                || !flat[prev]
+                || !flat[next]
+            {
+                continue;
+            }
+            let (a, b, c) = (pts[prev], pts[i], pts[next]);
+            let cross = (b.0 as i64 - a.0 as i64) * (c.1 as i64 - a.1 as i64)
+                - (b.1 as i64 - a.1 as i64) * (c.0 as i64 - a.0 as i64);
+            let between = (b.0 as i64 - a.0 as i64) * (b.0 as i64 - c.0 as i64)
+                + (b.1 as i64 - a.1 as i64) * (b.1 as i64 - c.1 as i64)
+                <= 0;
+            if cross == 0 && between {
+                remove = Some(i);
+                break;
+            }
+        }
+        let Some(i) = remove else { break };
+        pts.remove(i);
+        foreign.remove(i);
+        flat.remove(i);
+    }
+    pts
 }
 
 /// Shoelace-площадь петли (в квадратах ячеек; > 0 — CCW).
@@ -395,6 +512,34 @@ mod tests {
             let hard_n = l.hard.iter().filter(|&&h| h).count();
             assert!(hard_n >= 2, "порталы двери hard: {:?}", l.pts);
         }
+    }
+
+    #[test]
+    fn collinear_hard_middle_removed_portal_ends_stay() {
+        let pts = vec![(0, 0), (1, 0), (2, 0), (3, 0), (3, 2), (0, 2)];
+        let foreign = vec![vec![], vec![1], vec![1], vec![1], vec![], vec![]];
+        let flat = vec![true; pts.len()];
+        let area = signed_area(&pts);
+        let out = simplify_collinear(&pts, &foreign, &flat);
+        assert!(!out.contains(&(2, 0)), "середина прямого портала удалена");
+        assert!(out.contains(&(1, 0)) && out.contains(&(3, 0)));
+        assert_eq!(signed_area(&out), area, "форма и площадь не изменились");
+
+        let mut sloped = flat;
+        sloped[2] = false;
+        let out = simplify_collinear(&pts, &foreign, &sloped);
+        assert_eq!(out, pts, "образцы высоты и их соседи сохранены");
+    }
+
+    #[test]
+    fn collinear_simplification_keeps_height_flags_aligned() {
+        let pts = vec![(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (4, 2), (0, 2)];
+        let foreign = vec![Vec::new(); pts.len()];
+        let flat = vec![true, true, true, false, false, true, true];
+        let out = simplify_collinear(&pts, &foreign, &flat);
+        assert!(out.contains(&(3, 0)), "не-плоский образец высоты сохранён");
+        assert!(out.contains(&(2, 0)) && out.contains(&(4, 0)));
+        assert!(!out.contains(&(1, 0)));
     }
 
     #[test]

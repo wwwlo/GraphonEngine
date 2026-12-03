@@ -32,7 +32,8 @@ pub struct Polymesh {
     pub island_count: u32,
 }
 
-/// Построение полимеша из контуров всех регионов.
+/// Построение полимеша из контуров всех регионов. Плоские петли используют
+/// кратчайшую диагональ; наклонные сохраняют высотные образцы и старый порядок.
 pub fn build_polymesh(loops: &[ContourLoop]) -> Polymesh {
     // Группировка по регионам: внешние петли и их дырки.
     let mut by_region: HashMap<u32, (Vec<&ContourLoop>, Vec<&ContourLoop>)> = HashMap::new();
@@ -77,8 +78,17 @@ pub fn build_polymesh(loops: &[ContourLoop]) -> Polymesh {
             holes = rest;
 
             let woven = weave(&outer.pts, &my_holes);
-            let tris = ear_clip(&woven);
+            let flat_loop = outer.flat && my_holes.iter().all(|hole| hole.flat);
+            let tris = ear_clip_impl(&woven, flat_loop);
             for t in &tris {
+                let (a, b, c) = (
+                    woven[t[0] as usize],
+                    woven[t[1] as usize],
+                    woven[t[2] as usize],
+                );
+                if cross2(a, b, c) == 0 {
+                    continue;
+                }
                 let g: Vec<u32> = t
                     .iter()
                     .map(|&li| {
@@ -271,15 +281,23 @@ fn cross2(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> i64 {
 }
 
 /// Ear-clipping триангуляция слабо-простой петли (CCW; при CW — разворот).
+/// Как в Recast, из всех допустимых ушей выбирается кратчайшая диагональ.
+/// Нулевые вершины снимаются без треугольника, а не превращаются в веер.
 /// Возвращает треугольники локальных индексов.
+#[cfg(test)]
 fn ear_clip(positions: &[(i32, i32)]) -> Vec<[u32; 3]> {
+    ear_clip_impl(positions, true)
+}
+
+fn ear_clip_impl(positions: &[(i32, i32)], flat_loop: bool) -> Vec<[u32; 3]> {
     let mut pts: Vec<(i32, i32)> = positions.to_vec();
     let mut area = 0i64;
     for i in 0..pts.len() {
         let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
         area += a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64;
     }
-    if area < 0 {
+    let reversed = area < 0;
+    if reversed {
         pts.reverse();
     }
     let n = pts.len();
@@ -287,7 +305,7 @@ fn ear_clip(positions: &[(i32, i32)]) -> Vec<[u32; 3]> {
     let mut remaining = n;
     let mut tris = Vec::new();
     while remaining > 3 {
-        let mut clipped = false;
+        let mut best: Option<(i64, usize, usize, usize)> = None;
         for i in 0..n {
             if !alive[i] {
                 continue;
@@ -324,25 +342,82 @@ fn ear_clip(positions: &[(i32, i32)]) -> Vec<[u32; 3]> {
             if blocked {
                 continue;
             }
+            let diagonal = (a.0 as i64 - c.0 as i64).pow(2) + (a.1 as i64 - c.1 as i64).pow(2);
+            let replace = match best {
+                None => true,
+                Some((best_diagonal, ..)) => flat_loop && diagonal < best_diagonal,
+            };
+            if replace {
+                best = Some((diagonal, p, i, q));
+            }
+        }
+        if let Some((_, p, i, q)) = best {
             tris.push([p as u32, i as u32, q as u32]);
             alive[i] = false;
             remaining -= 1;
-            clipped = true;
-            break;
+            continue;
         }
-        if !clipped {
-            // Дегенерат: добить веером от первой живой (защита от зацикливания).
-            log::warn!("navmesh/polymesh: ear clip дегенерат, веер");
-            let chain: Vec<usize> = (0..n).filter(|&i| alive[i]).collect();
-            for w in 1..chain.len() - 1 {
-                tris.push([chain[0] as u32, chain[w] as u32, chain[w + 1] as u32]);
+
+        // Коллинеарная середина или совпадающий с соседом угол не несут
+        // площади. Удаляем по одному и повторяем поиск нормального уха.
+        let mut pruned = false;
+        for i in 0..n {
+            if !alive[i] {
+                continue;
             }
-            break;
+            let mut p = i;
+            loop {
+                p = (p + n - 1) % n;
+                if alive[p] {
+                    break;
+                }
+            }
+            let mut q = i;
+            loop {
+                q = (q + 1) % n;
+                if alive[q] {
+                    break;
+                }
+            }
+            let (a, b, c) = (pts[p], pts[i], pts[q]);
+            let between = (b.0 as i64 - a.0 as i64) * (b.0 as i64 - c.0 as i64)
+                + (b.1 as i64 - a.1 as i64) * (b.1 as i64 - c.1 as i64)
+                <= 0;
+            if flat_loop && cross2(a, b, c) == 0 && between {
+                alive[i] = false;
+                remaining -= 1;
+                pruned = true;
+                break;
+            }
         }
+        if pruned {
+            continue;
+        }
+
+        // Действительно неподдерживаемый самопересекающийся остаток: старая
+        // аварийная ветка остаётся последней защитой от потери покрытия.
+        log::warn!("navmesh/polymesh: ear clip дегенерат, веер");
+        let chain: Vec<usize> = (0..n).filter(|&i| alive[i]).collect();
+        for w in 1..chain.len() - 1 {
+            tris.push([chain[0] as u32, chain[w] as u32, chain[w + 1] as u32]);
+        }
+        break;
     }
     let last: Vec<usize> = (0..n).filter(|&i| alive[i]).collect();
     if last.len() == 3 {
         tris.push([last[0] as u32, last[1] as u32, last[2] as u32]);
+    }
+    if reversed {
+        for t in &mut tris {
+            let [a, b, c] = *t;
+            // Индексы возвращаем в исходном массиве. Смена направления петли
+            // уже учтена ремапом, поэтому порядок вершин треугольника сохраняем.
+            *t = [
+                (n - 1 - a as usize) as u32,
+                (n - 1 - b as usize) as u32,
+                (n - 1 - c as usize) as u32,
+            ];
+        }
     }
     tris
 }
@@ -367,6 +442,9 @@ fn merge_polys(
                     (p[(e + 1) % p.len()], p[e])
                 };
                 if let Some(&(qi, _qe)) = edges.get(&key) {
+                    if regions[pi] != regions[qi] {
+                        continue;
+                    }
                     if let Some(merged) = try_merge(&polys[pi], &polys[qi], key, verts) {
                         found = Some((pi, qi, merged));
                         break 'outer;
@@ -602,5 +680,85 @@ mod tests {
         }
         assert!(portals > 0, "порталы между регионами есть");
         assert!(portals % 2 == 0, "порталы парные: {portals}");
+    }
+
+    #[test]
+    fn ear_clip_prefers_shortest_diagonal() {
+        let pts = [(0, 0), (100, 0), (100, 1), (0, 2)];
+        let tris = ear_clip(&pts);
+        assert_eq!(tris[0], [0, 1, 2], "первым срезается ближайшее ухо");
+        let conservative = ear_clip_impl(&pts, false);
+        assert_eq!(
+            conservative[0],
+            [3, 0, 1],
+            "склоны сохраняют старый порядок"
+        );
+        let area: i64 = tris
+            .iter()
+            .map(|t| cross2(pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]))
+            .sum();
+        assert_eq!(area, 300);
+    }
+
+    #[test]
+    fn degenerate_contour_vertices_do_not_reach_mesh() {
+        for flat in [true, false] {
+            let loops = [ContourLoop {
+                pts: vec![(0, 0), (0, 0), (2, 0), (2, 0), (2, 2), (0, 2)],
+                hard: vec![false; 6],
+                hole: false,
+                flat,
+                region: 1,
+            }];
+            let m = build_polymesh(&loops);
+            let mut area = 0i64;
+            for p in &m.polys {
+                let unique: std::collections::HashSet<u32> = p.iter().copied().collect();
+                assert_eq!(unique.len(), p.len(), "повторные индексы: {p:?}");
+                assert!(p.len() >= 3 && p.len() <= MAX_POLY_VERTS);
+                for i in 0..p.len() {
+                    let a = m.verts[p[i] as usize];
+                    let b = m.verts[p[(i + 1) % p.len()] as usize];
+                    let c = m.verts[p[(i + 2) % p.len()] as usize];
+                    assert!(cross2(a, b, c) >= 0, "вогнутый полигон: {p:?}");
+                    area += a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64;
+                }
+            }
+            assert_eq!(area, 8, "flat={flat}: площадь квадрата сохранена");
+        }
+    }
+
+    #[test]
+    fn clockwise_outer_returns_original_ccw_geometry() {
+        let loops = [ContourLoop {
+            pts: vec![(0, 0), (0, 2), (2, 2), (2, 0)],
+            hard: vec![false; 4],
+            hole: false,
+            flat: true,
+            region: 1,
+        }];
+        let m = build_polymesh(&loops);
+        assert_eq!(m.polys.len(), 1);
+        assert_eq!(m.polys[0].len(), 4);
+        let p = &m.polys[0];
+        let area: i64 = (0..p.len())
+            .map(|i| {
+                let a = m.verts[p[i] as usize];
+                let b = m.verts[p[(i + 1) % p.len()] as usize];
+                a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64
+            })
+            .sum();
+        assert_eq!(area, 8, "CW вход нормализован в исходных индексах");
+    }
+
+    #[test]
+    fn merge_does_not_cross_regions() {
+        let verts = [(0, 0), (1, 0), (0, 1), (1, 1)];
+        let (polys, adj, regions) =
+            merge_polys(vec![vec![0, 1, 2], vec![1, 3, 2]], vec![1, 2], &verts);
+        assert_eq!(polys.len(), 2, "регионы нельзя объединять");
+        assert_eq!(regions, vec![1, 2]);
+        assert_eq!(adj[0][1], 1, "портал между регионами сохранён");
+        assert_eq!(adj[1][2], 0);
     }
 }
