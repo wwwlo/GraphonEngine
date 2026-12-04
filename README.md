@@ -1,13 +1,51 @@
-# GraphonEngine
+<div align="center">
+  <img src="website/assets/graphon-mark.svg" width="144" height="144" alt="Логотип GraphonEngine">
 
-Собственный 3D-движок на Rust + wgpu. Спецификация конвейера рендера —
-[docs/RENDER_PIPELINE.md](docs/RENDER_PIPELINE.md) («лучшее» из Flax, Bevy,
-Unigine и доклада Tiny Glade).
+  <h1>GraphonEngine</h1>
+
+  <p><strong>Создавайте свои миры на Rust.</strong></p>
+
+  <p>
+    Windows-first 3D-движок с редактором, Shader Graph, behavior-графами,<br>
+    физикой, звуком и игровым UI — в одном живом workspace.
+  </p>
+
+  <p>
+    <a href="docs/GETTING_STARTED.md"><strong>Быстрый старт</strong></a> ·
+    <a href="docs/ARCHITECTURE.md"><strong>Архитектура</strong></a> ·
+    <a href="docs/RENDER_PIPELINE.md"><strong>Рендер</strong></a> ·
+    <a href="#документация"><strong>Документация</strong></a>
+  </p>
+
+  <p>
+    <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Rust 2021"></a>
+    <a href="crates/graphon_gfx"><img src="https://img.shields.io/badge/wgpu-30-495057?style=flat-square" alt="wgpu 30"></a>
+    <a href="docs/GETTING_STARTED.md"><img src="https://img.shields.io/badge/platform-Windows--first-0078D4?style=flat-square&amp;logo=windows&amp;logoColor=white" alt="Windows-first"></a>
+    <a href="Cargo.toml"><img src="https://img.shields.io/badge/license-MIT-F99A28?style=flat-square" alt="Лицензия MIT"></a>
+  </p>
+</div>
+
+---
+
+## Возможности
+
+- **Рендер:** wgpu 30 и WGSL, GBuffer, кластерный свет, CSM, TAA, SSR, SSRTGI,
+  froxel-туман, отражения, FSR 1.0 и reference path tracer.
+- **Редактор:** сцены и иерархия, Content Browser, hot reload, материалы,
+  Shader Graph, игровой UI и Play Mode с возвратом исходного состояния.
+- **Gameplay:** behavior-графы `.geb`, физика на базе Jolt, персонаж,
+  последовательности `.geseq`, сейвы и runtime-моды.
+- **Звук:** OpenAL Soft + EFX, эмиттеры, шины, реверберация, эхо и окклюзия.
+- **Сборка игры:** автономный плеер, упаковка runtime-ассетов и дельта-патчи.
 
 ## Сборка и запуск
 
+Нужны стабильный Rust и Windows. Для обычной работы достаточно debug-сборки:
+
 ```bash
-cargo run --release -p graphon_app
+git clone https://github.com/wwwlo/GraphonEngine.git
+cd GraphonEngine
+cargo run -p graphon_app
 ```
 
 Управление: `Tab` — цикл debug view modes, `Esc` — выход.
