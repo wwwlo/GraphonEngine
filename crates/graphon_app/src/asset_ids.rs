@@ -101,6 +101,10 @@ pub enum MetaKind {
     /// («Машина: играть»): цель входит по своей кривой, остальные активные
     /// гаснут каждый по своей кривой fade_out. Назначается аниматору.
     AnimMachine,
+    /// Постановочная последовательность (.geseq): треки камеры, объектов,
+    /// света/поста, анимации и событий. Сцена ссылается uid-ом в
+    /// `settings.sequence`; Play разыгрывает таймлайн.
+    Sequence,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -140,6 +144,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gecube" => Some(MetaKind::ReflectionProbeCubemap),
         "genla" => Some(MetaKind::NlaComposition),
         "geam" => Some(MetaKind::AnimMachine),
+        "geseq" => Some(MetaKind::Sequence),
         _ => None,
     }
 }

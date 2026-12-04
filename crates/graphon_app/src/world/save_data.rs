@@ -178,6 +178,13 @@ pub struct PlayCameraSave {
     pub pos: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
+    /// Крен (радианы); старые сейвы без поля читаются с 0.
+    #[serde(default, skip_serializing_if = "roll_is_zero")]
+    pub roll: f32,
+}
+
+fn roll_is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl From<PlayCamera> for PlayCameraSave {
@@ -186,6 +193,7 @@ impl From<PlayCamera> for PlayCameraSave {
             pos: [c.pos.x, c.pos.y, c.pos.z],
             yaw: c.yaw,
             pitch: c.pitch,
+            roll: c.roll,
         }
     }
 }
@@ -196,6 +204,7 @@ impl From<PlayCameraSave> for PlayCamera {
             pos: vec3(c.pos[0], c.pos[1], c.pos[2]),
             yaw: c.yaw,
             pitch: c.pitch,
+            roll: c.roll,
         }
     }
 }
@@ -1070,6 +1079,7 @@ mod tests {
             pos: vec3(1.0, 2.0, 3.0),
             yaw: 0.7,
             pitch: -0.2,
+            roll: 0.15,
         };
 
         let save = w1.capture_save("slot1").unwrap();
@@ -1102,6 +1112,33 @@ mod tests {
         // Рантайм.
         assert_eq!(w2.play_time_s, 42.5);
         assert_eq!(w2.play_cam, w1.play_cam);
+    }
+
+    /// Сейв без поля roll (старый формат) читается с креном 0; нулевой roll
+    /// при обратной записи не появляется.
+    #[test]
+    fn play_camera_save_without_roll_defaults_zero() {
+        let yaml = format!(
+            "version: {}\nname: legacy\nscene: \"\"\nges: \"{{}}\"\n\
+             runtime:\n  play_time_s: 1.0\n  play_cam:\n    pos: [1.0, 2.0, 3.0]\n    yaw: 0.5\n    pitch: -0.1\n",
+            GESAVE_VERSION
+        );
+        let save = SaveFile::from_yaml(&yaml).unwrap();
+        let cam: PlayCamera = save.runtime.play_cam.expect("камера в сейве").into();
+        assert_eq!(cam.roll, 0.0);
+        let out = save.to_yaml().unwrap();
+        assert!(!out.contains("roll:"), "нулевой roll не пишется: {out}");
+        // Ненулевой roll переживает round-trip.
+        let mut save = save;
+        save.runtime.play_cam = Some(PlayCameraSave {
+            pos: [1.0, 2.0, 3.0],
+            yaw: 0.5,
+            pitch: -0.1,
+            roll: 0.3,
+        });
+        let back = SaveFile::from_yaml(&save.to_yaml().unwrap()).unwrap();
+        let cam: PlayCamera = back.runtime.play_cam.unwrap().into();
+        assert!((cam.roll - 0.3).abs() < 1e-6);
     }
 
     /// Сейв будущей версии читается отказом, а не тихим искажением.

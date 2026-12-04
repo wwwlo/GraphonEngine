@@ -55,6 +55,7 @@ pub(crate) mod ragdoll;
 mod reflection_probe;
 mod render_prefs;
 mod save_data;
+pub(crate) mod sequence;
 mod surface;
 pub(crate) mod ui;
 mod view_filter;
@@ -672,13 +673,15 @@ pub struct CameraNode {
 }
 
 /// Поза игровой камеры в Play (этап 21c): yaw/pitch как у свободной камеры
-/// редактора — та же математика camera_dir. Инициализируется из активной
+/// редактора — та же математика camera_dir; `roll` — крен вокруг направления
+/// взгляда (радианы, 0 — up мировой Y). Инициализируется из активной
 /// камеры-сущности либо из текущей позы редактора.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayCamera {
     pub pos: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    pub roll: f32,
 }
 
 /// Параметры прожектора (этап 36). Направление задано углами в конвенции
@@ -1319,6 +1322,9 @@ pub struct World {
     pub textures_data: Arc<TextureLibrary>,
     /// Библиотека звука (этап 11b): процедурные тоны + WAV сцены.
     pub audio_buffers: Arc<graphon_audio::AudioLibrary>,
+    /// Ключи звуков, которых нет на диске: `ensure_audio_buffer` не
+    /// перечитывает их и не warn-ит повторно на каждом кадре скраба.
+    pub(crate) missing_audio_buffers: std::collections::BTreeSet<String>,
     /// Equirect-окружения нод «Окружение (equirect)» (SG26f): ленивая
     /// регистрация по пути (декод .exr/.hdr при первом запекании);
     /// RefCell — bake_graph(&self), extract каждый кадр. Индекс слоя едет
@@ -1885,6 +1891,69 @@ pub struct World {
     /// (копия SceneData.ui_doc) и рантайм документа. RefCell: extract(&self)
     /// печёт кадр (bake) в снапшот, ввод и свойства — из обработчиков app.
     pub ui_doc: Option<String>,
+    /// Постановочная последовательность сцены (`.geseq`): ссылка из
+    /// settings, загруженный ассет и rel-путь. Play разыгрывает таймлайн;
+    /// редактор — превью. Пусто — обычная сцена.
+    pub sequence_ref: Option<crate::scene::GesRef>,
+    /// Список последовательностей сцены (Э9) и активный индекс. `sequence_ref`/
+    /// `sequence_asset`/`sequence_rel` — рантайм активной записи; открытый файл
+    /// панели может отличаться от активного.
+    pub sequence_refs: Vec<crate::scene::GesRef>,
+    pub sequence_active: usize,
+    /// Тейк каждого файла `sequence_refs` (параллельный вектор; длина
+    /// нормализуется к числу refs). Play играет все файлы слоями.
+    pub sequence_takes: Vec<usize>,
+    /// Активный тейк внутри активной `.geseq` (0 — «Основной»); зеркало
+    /// `sequence_takes[sequence_active]`.
+    pub sequence_take: usize,
+    /// Загруженный активный ассет (панель/undo) и rel.
+    pub sequence_asset: Option<crate::sequence::SequenceAsset>,
+    pub sequence_rel: Option<String>,
+    /// Композиция Play: все файлы сцены с их тейками, порядок = порядок
+    /// списка (позже перекрывает раньше). Собирается при загрузке/правках
+    /// сцены, не в снимок мира.
+    pub(crate) sequence_layers: Vec<crate::world::sequence::SequenceLayer>,
+    /// Рантайм-плеер Play (время/аккумулятор); вне Play — None.
+    /// В снимок мира не входит: Stop восстанавливает контент, плеер снят.
+    pub(crate) sequence_play: Option<crate::world::sequence::SequencePlayback>,
+    /// Аккумулятор fixed-шага секвенции, секунды.
+    pub(crate) sequence_accum: f32,
+    /// Live-record из Play (этап Э7): активная запись поз. Runtime-only,
+    /// в снимок мира не входит.
+    pub(crate) sequence_record: Option<crate::world::sequence::SequenceRecord>,
+    /// Аккумулятор fixed-шага записи, секунды.
+    pub(crate) sequence_record_accum: f32,
+    /// Готовые треки записи до merge в черновик панели, с адресом записи
+    /// (rel `.geseq` + сцена). Стоп Play без панели тоже финализирует
+    /// запись — ключи здесь не теряются; кап очереди — в `world/sequence.rs`.
+    pub(crate) sequence_record_pending: Vec<crate::world::sequence::SequenceRecordPending>,
+    /// Скраб превью секвенции (Э11): инстансы с замороженными аниматорами
+    /// и бэкап их состояния на старте превью. Runtime-only, в снимок мира
+    /// не входит — восстановление делает `sequence_scrub_end`/`stop_preview`.
+    pub(crate) seq_scrub_active: bool,
+    pub(crate) seq_scrub_instances: Vec<usize>,
+    /// Желаемое состояние скраба (инстанс, слой, клип) прошлого шага:
+    /// изменившийся слой восстанавливается из per-layer бэкапа, иначе клип
+    /// будущего cue оставался бы на «ушедшем» слое.
+    pub(crate) seq_scrub_applied_layers: Vec<(usize, usize, String)>,
+    /// Неизвестные клипы, о которых уже предупредили на этом превью:
+    /// иначе warn спамил бы каждый шаг скраба.
+    pub(crate) seq_scrub_warned_clips: std::collections::BTreeSet<String>,
+    /// Бэкап `Animator` (NLA вынут в `seq_scrub_nla_backup`): только
+    /// затронутые инстансы.
+    pub(crate) seq_scrub_backup: std::collections::BTreeMap<usize, Animator>,
+    /// Бэкап КОНКРЕТНОГО слоя аниматора на старте скраба: изменившийся
+    /// (инстанс, слой) восстанавливается поштучно, не сбрасывая другие
+    /// слои того же инстанса. None — слоя не было (создан скрабом).
+    pub(crate) seq_scrub_layer_backup:
+        std::collections::BTreeMap<(usize, usize), Option<graphon_render::anim::AnimLayer>>,
+    /// NLA-плейбек инстансов на старте превью: на скрабе оверлей снят,
+    /// иначе перекрыл бы позу seek.
+    pub(crate) seq_scrub_nla_backup: std::collections::BTreeMap<usize, Option<NlaPlayback>>,
+    /// Базовые `view_camera`/активная камера на старте превью: кат назад
+    /// (нет ключа <= t) возвращает их, а не залипает на будущей камере.
+    pub(crate) seq_scrub_view_camera: Option<u64>,
+    pub(crate) seq_scrub_active_camera: Option<usize>,
     /// Язык локализации UI (Этап 4.8, копия SceneData.ui_lang): rebuild_ui
     /// резолвит `@key` в Text/Button по словарю `assets/ui/loc/<ui_lang>.yaml`.
     pub ui_lang: String,
@@ -2967,6 +3036,15 @@ pub struct WorldSnapshot {
     pub fog_volume_nodes: Vec<FogVolumeNode>,
     /// Reflection-пробы — та же причина, что у туманных объёмов.
     pub reflection_probe_nodes: Vec<ReflectionProbeNode>,
+    /// Свет/окружение/пост/туман: секвенция и скрипты Play пишут их
+    /// (`apply_sequence_property`) — без снимка Stop/превью оставляли бы
+    /// кадр таймлайна в мире, а Ctrl+S сохранял бы его.
+    pub sun: DirectionalSnapshot,
+    pub ambient_sky: Vec3,
+    pub ambient_ground: Vec3,
+    pub exposure: f32,
+    pub post: PostSettingsSnapshot,
+    pub fog: graphon_render::snapshot::FogSettingsSnapshot,
     pub time_s: f32,
     /// UI-состояние мира: подмены контента в Play («Играть из стартовой»,
     /// нода «Загрузить сцену») меняют ui_doc/ui_src вместе с миром — без
@@ -2977,6 +3055,25 @@ pub struct WorldSnapshot {
     pub ui_doc: Option<String>,
     pub ui_lang: String,
     pub ui_src: std::collections::BTreeMap<String, graphon_ui::UiDocument>,
+    /// Секвенция сцены: «Играть из стартовой»/нода «Загрузить сцену»
+    /// подменяют мир целиком, Stop обязан вернуть ссылки/тейки/слои
+    /// редакторской сцены, иначе панель и Ctrl+S получат чужую постановку.
+    pub sequence: SequenceAuthoringState,
+}
+
+/// Авторское состояние секвенции сцены, переживающее Stop/превью:
+/// ссылки файлов, активный файл, тейки по файлам, загруженный активный
+/// ассет и рантайм-слои композиции.
+#[derive(Clone, Debug, Default)]
+pub struct SequenceAuthoringState {
+    pub sequence_ref: Option<crate::scene::GesRef>,
+    pub sequence_refs: Vec<crate::scene::GesRef>,
+    pub sequence_active: usize,
+    pub sequence_takes: Vec<usize>,
+    pub sequence_take: usize,
+    pub sequence_asset: Option<crate::sequence::SequenceAsset>,
+    pub sequence_rel: Option<String>,
+    pub sequence_layers: Vec<crate::world::sequence::SequenceLayer>,
 }
 
 /// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).

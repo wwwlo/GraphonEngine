@@ -249,6 +249,14 @@ impl EditorUi {
                 machine_saved_text: None,
                 machine_graph_mode: false,
                 machine_graph_positions: std::collections::HashMap::new(),
+                sequence_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("sequence"),
+                sequence_docked: false,
+                sequence_editing: None,
+                sequence_draft: None,
+                sequence_draft_rel: None,
+                sequence_saved_text: None,
+                sequence_editor: Default::default(),
+                sequence_preview: None,
                 machine_graph_selected: None,
                 machine_graph_selected_state: None,
                 nla_editor: Default::default(),
@@ -486,50 +494,53 @@ impl EditorUi {
         // В Play гизмо скрыто — редактирование сцены приостановлено.
         // В режиме кисти (П5b) и расселения (Э1) гизмо скрывается — ЛКМ
         // красит/сажает, не драгает.
-        let gizmo_node =
-            if world.playing || session.tool == Tool::Brush || session.tool == Tool::Scatter {
-                None
-            } else if let Some(i) = session.selected.filter(|i| *i < world.instances.len()) {
-                Some(GizmoNode::Object(i))
-            } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
-                Some(GizmoNode::Group(i))
-            } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
-                Some(GizmoNode::Light(i))
-            } else if let Some(i) = session
-                .selected_emitter
-                .filter(|i| *i < world.emitters.len())
-            {
-                // 39: полный родитель — гизмо у эмиттера всегда (правится
-                // локальная поза, set_world_transform_batch переводит в local).
-                Some(GizmoNode::Emitter(i))
-            } else if let Some(i) = session
-                .selected_particles
-                .filter(|i| *i < world.particles.len())
-            {
-                Some(GizmoNode::Particles(i))
-            } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
-                Some(GizmoNode::Decal(i))
-            } else if let Some(i) = session
-                .selected_post_volume
-                .filter(|i| *i < world.post_volumes.len())
-            {
-                Some(GizmoNode::PostVolume(i))
-            } else if let Some(i) = session
-                .selected_fog_volume
-                .filter(|i| *i < world.fog_volume_nodes.len())
-            {
-                Some(GizmoNode::FogVolume(i))
-            } else if let Some(i) = session
-                .selected_reflection_probe
-                .filter(|i| *i < world.reflection_probe_nodes.len())
-            {
-                Some(GizmoNode::ReflectionProbe(i))
-            } else {
-                session
-                    .selected_camera
-                    .filter(|i| *i < world.cameras.len())
-                    .map(GizmoNode::Camera)
-            };
+        let gizmo_node = if world.playing
+            || session.tool == Tool::Brush
+            || session.tool == Tool::Scatter
+            || session.sequence_editor.preview
+        {
+            None
+        } else if let Some(i) = session.selected.filter(|i| *i < world.instances.len()) {
+            Some(GizmoNode::Object(i))
+        } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
+            Some(GizmoNode::Group(i))
+        } else if let Some(i) = session.selected_light.filter(|i| *i < world.lights.len()) {
+            Some(GizmoNode::Light(i))
+        } else if let Some(i) = session
+            .selected_emitter
+            .filter(|i| *i < world.emitters.len())
+        {
+            // 39: полный родитель — гизмо у эмиттера всегда (правится
+            // локальная поза, set_world_transform_batch переводит в local).
+            Some(GizmoNode::Emitter(i))
+        } else if let Some(i) = session
+            .selected_particles
+            .filter(|i| *i < world.particles.len())
+        {
+            Some(GizmoNode::Particles(i))
+        } else if let Some(i) = session.selected_decal.filter(|i| *i < world.decals.len()) {
+            Some(GizmoNode::Decal(i))
+        } else if let Some(i) = session
+            .selected_post_volume
+            .filter(|i| *i < world.post_volumes.len())
+        {
+            Some(GizmoNode::PostVolume(i))
+        } else if let Some(i) = session
+            .selected_fog_volume
+            .filter(|i| *i < world.fog_volume_nodes.len())
+        {
+            Some(GizmoNode::FogVolume(i))
+        } else if let Some(i) = session
+            .selected_reflection_probe
+            .filter(|i| *i < world.reflection_probe_nodes.len())
+        {
+            Some(GizmoNode::ReflectionProbe(i))
+        } else {
+            session
+                .selected_camera
+                .filter(|i| *i < world.cameras.len())
+                .map(GizmoNode::Camera)
+        };
         // Физический размер вьюпорта — точка спавна новых объектов (луч из
         // центра экрана в землю). egui работает в points, мир — в пикселях.
         let win_px = {
@@ -683,6 +694,7 @@ impl EditorUi {
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
             let nla_rect = crate::nla_editor::docked_ui(ctx, world, session);
             let machine_rect = crate::machine_editor::docked_ui(ctx, world, session);
+            let sequence_rect = crate::sequence_editor::docked_ui(ctx, world, session);
             let scatter_rect =
                 crate::editor::scatter_window::docked_ui(ctx, world, session, &previews);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
@@ -708,6 +720,7 @@ impl EditorUi {
                 navmesh_rect,
                 nla_rect,
                 machine_rect,
+                sequence_rect,
                 scatter_rect,
             ]
             .into_iter()
@@ -908,6 +921,13 @@ impl EditorUi {
             crate::nla_editor::float_ui(ctx, world, session);
             // Анимационная машина .geam: записи с кривыми смешивания.
             crate::machine_editor::float_ui(ctx, world, session);
+            // Последовательность .geseq: таймлайн сцены (док/окно).
+            crate::sequence_editor::float_ui(ctx, world, session);
+            // Панель закрыта — превью-снимок снять (иначе мир остался бы
+            // в кадре таймлайна без единой точки возврата).
+            if !session.sequence_open && session.sequence_editor.preview {
+                crate::sequence_editor::stop_preview(world, session);
+            }
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             // world — подписи пресетов R/G/B/A из каталога поверхностей.
             crate::editor::brush::panel_ui(ctx, world, session);

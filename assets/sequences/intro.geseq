@@ -1,0 +1,50 @@
+version: 1
+name: intro
+duration: 5.0
+tracks:
+  - kind: camera
+    entity: 100
+    keys:
+      - t: 0.0
+        pos: [4.0, 2.5, 4.0]
+        yaw: -2.356
+        pitch: -0.294
+        fov: 50.0
+      - t: 2.5
+        pos: [2.5, 2.0, 3.0]
+        yaw: -2.447
+        pitch: -0.10
+        fov: 55.0
+      - t: 5.0
+        pos: [0.0, 1.8, 2.4]
+        yaw: 3.1416
+        pitch: -0.395
+        fov: 60.0
+  - kind: camera_cut
+    keys:
+      - t: 0.0
+        camera: 100
+  - kind: transform
+    entity: 2
+    keys:
+      - t: 0.0
+        pos: [0.0, 0.8, 0.0]
+        rot: [0.0, 0.6, 0.0]
+      - t: 2.5
+        pos: [0.0, 1.6, 0.0]
+        rot: [0.0, 1.6, 0.0]
+      - t: 5.0
+        pos: [0.0, 0.8, 0.0]
+        rot: [0.0, 2.6, 0.0]
+  - kind: property
+    entity: 0
+    path: post.exposure
+    keys:
+      - t: 0.0
+        value: 1.0
+      - t: 5.0
+        value: 1.6
+  - kind: event
+    events:
+      - t: 1.0
+        name: intro_start

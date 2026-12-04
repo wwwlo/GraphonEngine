@@ -17,6 +17,22 @@ impl EditorSession {
             log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
             return;
         }
+        // Превью последовательности держит в мире кадр таймлайна, не
+        // авторскую сцену: его нельзя записывать в .ges (как запрет в Play).
+        if self.sequence_editor.preview {
+            log::warn!(
+                "сохранение при открытом превью последовательности заблокировано — остановите превью (■)"
+            );
+            // Warn-тост — один раз за превью: повторные Ctrl+S не спамят.
+            if !self.sequence_editor.preview_save_warned {
+                self.sequence_editor.preview_save_warned = true;
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    "Превью последовательности: остановите превью (■), чтобы сохранить сцену",
+                );
+            }
+            return;
+        }
         let scene = SceneData::from_world(world);
         let (obj_count, light_count) = (scene.objects.len(), scene.lights.len());
         match scene.save_ges(&self.scene_path, Some(&world.assets)) {
@@ -78,6 +94,12 @@ impl EditorSession {
         if world.playing {
             log::warn!("загрузка в Play заблокирована — выйдите из Play (Esc/F5)");
             return false;
+        }
+        // Превью секвенции — снять до смены сцены: снимок восстанавливается
+        // в СТАРОЙ сцене, иначе мир новой сцены остался бы «поставленным»
+        // кадром таймлайна.
+        if self.sequence_editor.preview {
+            crate::sequence_editor::stop_preview(world, self);
         }
         // Реестр в мир должен попасть ДО спавна инстансов (этап 18):
         // uid-ссылки резолвятся при спавне, прежний from_scene терял
@@ -162,6 +184,11 @@ impl EditorSession {
         if world.playing {
             self.exit_play(world);
         } else {
+            // Превью секвенции — снять до снимка Play: иначе Stop вернул
+            // бы не авторскую сцену, а кадр таймлайна.
+            if self.sequence_editor.preview {
+                crate::sequence_editor::stop_preview(world, self);
+            }
             self.play_snapshot = Some(world.snapshot());
             world.start_play();
         }
@@ -226,6 +253,11 @@ impl EditorSession {
         if world.playing {
             self.exit_play(world);
         }
+        // Превью секвенции — снять до снимка Play: иначе Stop вернул бы
+        // кадр таймлайна, а не авторскую сцену.
+        if self.sequence_editor.preview {
+            crate::sequence_editor::stop_preview(world, self);
+        }
         self.play_snapshot = Some(world.snapshot());
         world.start_play();
         if let Err(e) = world.apply_save(save) {
@@ -273,6 +305,18 @@ impl EditorSession {
             log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
             return;
         }
+        // Превью — до диалога и смены пути: «Сохранить как» не должно
+        // перенацелить сцену на новый файл, если запись всё равно запрещена.
+        if self.sequence_editor.preview {
+            log::warn!(
+                "сохранение при открытом превью последовательности заблокировано — остановите превью (■)"
+            );
+            self.add_toast(
+                crate::toast::Kind::Warn,
+                "Превью последовательности: остановите превью (■), чтобы сохранить сцену как",
+            );
+            return;
+        }
         let Some(file) = rfd::FileDialog::new()
             .add_filter("Сцены GraphonEngine", &["ges"])
             .set_title("Сохранить сцену как")
@@ -312,6 +356,11 @@ impl EditorSession {
     /// переживает (миру нужен для последующих импортов).
     pub(crate) fn new_scene_now(&mut self, world: &mut World) {
         self.exit_play(world);
+        // Превью секвенции — снять до замены контента: снимок возвращает
+        // авторскую сцену, а не кладёт кадр таймлайна в новую.
+        if self.sequence_editor.preview {
+            crate::sequence_editor::stop_preview(world, self);
+        }
         // Уходящая сцена: снимок камеры — как при загрузке другой сцены.
         let prev_scene = world.scene_path.clone();
         if !prev_scene.is_empty() {
@@ -352,6 +401,19 @@ impl EditorSession {
         };
         if world.playing {
             log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
+            return false;
+        }
+        // Активная сцена пишется из живого мира, а при превью там кадр
+        // таймлайна: запись отклоняется. Неактивные сцены пишутся
+        // подмножеством своих сущностей и превью не задеты.
+        if handle == self.active_scene && self.sequence_editor.preview {
+            log::warn!(
+                "сохранение при открытом превью последовательности заблокировано — остановите превью (■)"
+            );
+            self.add_toast(
+                crate::toast::Kind::Warn,
+                "Превью последовательности: остановите превью (■), чтобы сохранить сцену",
+            );
             return false;
         }
         let path = self.scenes[idx].path.clone();
@@ -417,6 +479,12 @@ impl EditorSession {
             }
         };
         self.load_error = None;
+        // Файл прочитан и распарсен — загрузка возможна, превью можно снять
+        // (битый/отсутствующий файл превью не гасит). Снимок восстанавливает
+        // авторский мир и не смешивается с новой сценой.
+        if self.sequence_editor.preview {
+            crate::sequence_editor::stop_preview(world, self);
+        }
         // Временный мир — обычный from_scene_in: вся логика спавна
         // (префабы/шейдеры/материалы/аниматоры) переиспользуется как есть.
         // Миграция inline-кривых частиц → .gecv — как у обычной загрузки.
@@ -474,9 +542,15 @@ impl EditorSession {
         world: &mut World,
         handle: super::scenes::SceneHandle,
     ) {
+        // Устаревший handle не должен гасить превью: сначала валидность.
         let Some(idx) = self.scene_index(handle) else {
             return;
         };
+        // Превью секвенции — снять до удаления сущностей: снимок не должен
+        // воскрешать закрытую сцену или стирать кадр таймлайна поверх.
+        if self.sequence_editor.preview {
+            crate::sequence_editor::stop_preview(world, self);
+        }
         // Ракурс закрываемой сцены — в кэш сессии (вернётся при повторном
         // открытии, как при переключении сцен).
         if !self.scenes[idx].path.is_empty() {
@@ -610,6 +684,11 @@ impl EditorSession {
     /// сцены — берётся ДО подмены контента стартовой, иначе Stop вернул бы
     /// редактор к стартовой, а не к открытой сцене.
     fn enter_play_start_scene(&mut self, world: &mut World, path: &str) {
+        // Превью секвенции — снять до снимка возврата: PlayReturn обязан
+        // держать авторскую сцену, а не кадр таймлайна.
+        if self.sequence_editor.preview {
+            crate::sequence_editor::stop_preview(world, self);
+        }
         let ret = PlayReturn {
             snap: world.snapshot(),
             scene_path: self.scene_path.clone(),
@@ -1164,6 +1243,55 @@ mod tests {
         let _ = std::fs::remove_file(&path_b);
     }
 
+    /// E1-1: неактивная сцена сохраняет СВОИ последовательности/активный
+    /// файл/тейк, а не живые refs активной сцены из мира.
+    #[test]
+    fn subset_save_keeps_scene_own_sequences() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_a = dir.join(format!("ge_ms_seq_a_{pid}.ges"));
+        let path_b = dir.join(format!("ge_ms_seq_b_{pid}.ges"));
+        let ref_of = |p: &str| crate::scene::GesRef {
+            uid: 0,
+            path: p.into(),
+        };
+
+        let mut scene_a = SceneData::demo();
+        scene_a.name = "MS-SEQ-A".into();
+        scene_a.objects.truncate(2);
+        scene_a.sequences = vec![ref_of("sequences/a1.geseq"), ref_of("sequences/a2.geseq")];
+        scene_a.active_sequence = 1;
+        scene_a.active_take = 2;
+        scene_a.sequence = Some(ref_of("sequences/a2.geseq"));
+        scene_a.save_ges(path_a.to_str().unwrap(), None).unwrap();
+
+        let mut scene_b = scene_a.clone();
+        scene_b.name = "MS-SEQ-B".into();
+        scene_b.sequences = vec![ref_of("sequences/b.geseq")];
+        scene_b.active_sequence = 0;
+        scene_b.active_take = 1;
+        scene_b.sequence = Some(ref_of("sequences/b.geseq"));
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut world = World::from_scene(&scene_a);
+        let mut session = test_session();
+        session.reset_scenes(path_a.to_string_lossy().into_owned(), &scene_a, &world);
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        let handle_b = session.scenes[1].handle;
+        let idx_b = session.scene_index(handle_b).unwrap();
+        session.scenes[idx_b].dirty = true;
+        assert!(session.save_scene_by_handle(&mut world, handle_b));
+
+        let saved = SceneData::load(path_b.to_str().unwrap(), &world.assets).unwrap();
+        assert_eq!(saved.sequences, scene_b.sequences);
+        assert_eq!(saved.active_sequence, 0);
+        assert_eq!(saved.active_take, 1);
+        assert_eq!(saved.sequence, Some(ref_of("sequences/b.geseq")));
+
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+    }
+
     /// Правки посторонних ассетов (.gsg и т.п.) сцену не пачкают: граф
     /// живёт в своём файле и в .ges не пишется.
     #[test]
@@ -1182,5 +1310,349 @@ mod tests {
             }],
         });
         assert!(session.is_dirty(), "batch с контентной командой — грязно");
+    }
+
+    /// C1: «Сохранить как» при превью выходит ДО диалога/смены пути —
+    /// реестр и путь сессии остаются прежними.
+    #[test]
+    fn save_scene_as_blocked_before_path_change_on_preview() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let old = "old_scene.ges".to_string();
+        session.scene_path = old.clone();
+        session.active_scene_mut().path = old.clone();
+        session.sequence_editor.preview = true;
+        session.save_scene_as(&mut world);
+        assert_eq!(session.scene_path, old, "путь сессии не подменён");
+        assert_eq!(
+            session.active_scene_ref().path,
+            old,
+            "путь сцены в реестре не подменён"
+        );
+        assert!(session.sequence_editor.preview, "превью не снято молча");
+    }
+
+    /// C1: save_all_dirty при превью не пишет грязную активную сцену:
+    /// false, файл прежний, dirty сохранён.
+    #[test]
+    fn save_all_dirty_blocked_for_active_preview() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let tmp = std::env::temp_dir().join(format!(
+            "ge_seq_preview_save_all_{}.ges",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        session.scene_path = tmp.to_string_lossy().into_owned();
+        let p = session.scene_path.clone();
+        session.active_scene_mut().path = p;
+        session.save_scene(&world);
+        let before = std::fs::read_to_string(&tmp).expect("файл записан");
+        session.mark_dirty();
+        session.sequence_editor.preview = true;
+        assert!(
+            !session.save_all_dirty(&mut world),
+            "сохранение активной при превью отклонено"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&tmp).unwrap(),
+            before,
+            "файл не изменился"
+        );
+        assert!(session.is_dirty(), "dirty не снят");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// C1: при превью НЕактивная сцена сохраняется подмножеством —
+    /// запрет касается только активной (кадр таймлайна в живом мире).
+    #[test]
+    fn inactive_scene_saves_during_preview() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_a = dir.join(format!("ge_seq_prev_inact_a_{pid}.ges"));
+        let path_b = dir.join(format!("ge_seq_prev_inact_b_{pid}.ges"));
+        let mut scene = SceneData::demo();
+        scene.name = "MS-A".into();
+        scene.objects.truncate(2);
+        scene.save_ges(path_a.to_str().unwrap(), None).unwrap();
+        let mut scene_b = scene.clone();
+        scene_b.name = "MS-B".into();
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes(path_a.to_string_lossy().into_owned(), &scene, &world);
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        let handle_b = session.scenes[1].handle;
+        let idx_b = session.scene_index(handle_b).unwrap();
+        session.scenes[idx_b].dirty = true;
+        session.sequence_editor.preview = true;
+        assert!(
+            session.save_scene_by_handle(&mut world, handle_b),
+            "неактивная сцена сохраняется при превью"
+        );
+        assert!(!session.scenes[session.scene_index(handle_b).unwrap()].dirty);
+        let saved = SceneData::load(path_b.to_str().unwrap(), &world.assets).unwrap();
+        assert_eq!(saved.name, "MS-B");
+        assert_eq!(saved.objects.len(), 2);
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// B2: Ctrl+S при открытом превью последовательности не пишет кадр
+    /// таймлайна в .ges и не снимает dirty (как запрет в Play).
+    #[test]
+    fn save_scene_blocked_during_sequence_preview() {
+        let mut session = test_session();
+        let world = World::from_scene(&SceneData::demo());
+        let tmp =
+            std::env::temp_dir().join(format!("ge_seq_preview_save_{}.ges", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        session.scene_path = tmp.to_string_lossy().into_owned();
+        let p = session.scene_path.clone();
+        session.active_scene_mut().path = p;
+        session.save_scene(&world);
+        let before = std::fs::read_to_string(&tmp).expect("файл записан");
+        session.mark_dirty();
+        session.sequence_editor.preview = true;
+        let toasts_before = session.toasts.len();
+        session.save_scene(&world);
+        assert_eq!(
+            std::fs::read_to_string(&tmp).unwrap(),
+            before,
+            "файл при превью не изменился"
+        );
+        assert!(session.is_dirty(), "dirty не снят — сохранение отклонено");
+        assert!(session.sequence_editor.preview, "превью не снимается молча");
+        // D4: Warn-тост — один на превью; второй Ctrl+S не спамит.
+        let toasts = session.toasts.len();
+        assert_eq!(toasts, toasts_before + 1, "один Warn-тост за превью");
+        assert!(session.sequence_editor.preview_save_warned);
+        session.save_scene(&world);
+        assert_eq!(
+            session.toasts.len(),
+            toasts,
+            "повторный save_scene тост не добавляет"
+        );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// B3: смена сцены при открытом превью сначала восстанавливает старый
+    /// мир, поэтому новая сцена не остаётся «поставленной» кадром.
+    #[test]
+    fn load_scene_from_now_stops_sequence_preview() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let author_exposure = world.exposure;
+        session.sequence_preview = Some(crate::sequence_editor::SequencePreview {
+            snapshot: world.snapshot(),
+            view_camera: world.view_camera,
+            scene_name: world.scene_name.clone(),
+        });
+        session.sequence_editor.preview = true;
+        // Кадр таймлайна в старом мире.
+        world.exposure = author_exposure + 1.0;
+        assert!(session.load_scene_from_now(&mut world, &repo_scene("play_smoke.ges")));
+        assert!(!session.sequence_editor.preview, "превью завершено");
+        assert!(session.sequence_preview.is_none(), "снимок израсходован");
+        assert_ne!(world.scene_name, "Демо-сцена фазы 1", "сцена сменилась");
+        assert!(
+            (world.exposure - (author_exposure + 1.0)).abs() > 1e-6,
+            "мир новой сцены не поставлен кадром таймлайна: {}",
+            world.exposure
+        );
+    }
+
+    /// Открыть превью снимающим снимком текущего мира.
+    fn arm_preview(session: &mut EditorSession, world: &World) {
+        session.sequence_preview = Some(crate::sequence_editor::SequencePreview {
+            snapshot: world.snapshot(),
+            view_camera: world.view_camera,
+            scene_name: world.scene_name.clone(),
+        });
+        session.sequence_editor.preview = true;
+    }
+
+    /// C2: новая сцена при открытом превью сначала снимает превью: снимок
+    /// не воскрешает авторские сущности, а кадр таймлайна не остаётся.
+    #[test]
+    fn new_scene_now_stops_sequence_preview() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let author_exposure = world.exposure;
+        arm_preview(&mut session, &world);
+        world.exposure = author_exposure + 1.0;
+        session.new_scene_now(&mut world);
+        assert!(!session.sequence_editor.preview, "превью снято");
+        assert!(session.sequence_preview.is_none(), "снимок израсходован");
+        assert!(world.instances.is_empty(), "снимок не воскресил сущности");
+        assert!(
+            (world.exposure - (author_exposure + 1.0)).abs() > 1e-6,
+            "кадр таймлайна не остался в новой сцене: {}",
+            world.exposure
+        );
+    }
+
+    /// C2: аддитивная загрузка при превью снимает превью до добавки —
+    /// база не теряется, кадр таймлайна не попадает в новый мир.
+    #[test]
+    fn load_scene_additive_stops_sequence_preview() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_b = dir.join(format!("ge_seq_prev_add_{pid}.ges"));
+        let mut scene_b = SceneData::demo();
+        scene_b.name = "ADD".into();
+        scene_b.objects.truncate(2);
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let author_exposure = world.exposure;
+        let base_entities = world.instances.len();
+        session.reset_scenes(world.scene_path.clone(), &SceneData::demo(), &world);
+        arm_preview(&mut session, &world);
+        world.exposure = author_exposure + 1.0;
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        assert!(!session.sequence_editor.preview, "превью снято");
+        assert!(session.sequence_preview.is_none(), "снимок израсходован");
+        assert_eq!(
+            world.instances.len(),
+            base_entities + 2,
+            "база + аддитивная сцена"
+        );
+        assert!(
+            (world.exposure - author_exposure).abs() < 1e-6,
+            "превью вернуло авторский мир: {}",
+            world.exposure
+        );
+        let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// D3: битый/отсутствующий файл аддитивной загрузки не гасит превью —
+    /// сначала чтение/парсинг, потом stop_preview.
+    #[test]
+    fn load_scene_additive_missing_file_keeps_sequence_preview() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        arm_preview(&mut session, &world);
+        session.load_scene_additive(
+            &mut world,
+            "assets/scenes/definitely_missing_ge_seq_file.ges",
+        );
+        assert!(session.sequence_editor.preview, "превью не снято");
+        assert!(session.sequence_preview.is_some(), "снимок не израсходован");
+        assert!(session.load_error.is_some(), "ошибка загрузки записана");
+    }
+
+    /// C2: закрытие сцены при превью снимает превью до удаления сущностей:
+    /// снимок не воскрешает закрытую сцену и не стирает кадр таймлайна.
+    #[test]
+    fn close_scene_now_stops_sequence_preview() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_a = dir.join(format!("ge_seq_prev_cls_a_{pid}.ges"));
+        let path_b = dir.join(format!("ge_seq_prev_cls_b_{pid}.ges"));
+        let mut scene_a = SceneData::demo();
+        scene_a.name = "MS-A".into();
+        scene_a.objects.truncate(2);
+        scene_a.save_ges(path_a.to_str().unwrap(), None).unwrap();
+        let mut scene_b = scene_a.clone();
+        scene_b.name = "MS-B".into();
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut world = World::from_scene(&scene_a);
+        let author_exposure = world.exposure;
+        let base_entities = world.instances.len();
+        let mut session = test_session();
+        session.reset_scenes(path_a.to_string_lossy().into_owned(), &scene_a, &world);
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        let handle_b = session.scenes[1].handle;
+        arm_preview(&mut session, &world);
+        world.exposure = author_exposure + 1.0;
+        session.close_scene_now(&mut world, handle_b);
+        assert!(!session.sequence_editor.preview, "превью снято");
+        assert!(session.sequence_preview.is_none(), "снимок израсходован");
+        assert_eq!(
+            world.instances.len(),
+            base_entities,
+            "осталась только базовая сцена"
+        );
+        assert!(
+            (world.exposure - author_exposure).abs() < 1e-6,
+            "превью вернуло авторский мир: {}",
+            world.exposure
+        );
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// D3: устаревший handle закрытия не гасит превью — валидность раньше
+    /// stop_preview.
+    #[test]
+    fn close_scene_now_stale_handle_keeps_sequence_preview() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        session.reset_scenes(world.scene_path.clone(), &SceneData::demo(), &world);
+        arm_preview(&mut session, &world);
+        session.close_scene_now(&mut world, 999_999);
+        assert!(session.sequence_editor.preview, "превью не снято");
+        assert!(session.sequence_preview.is_some(), "снимок не израсходован");
+    }
+
+    /// B4: «продолжить с сейва» из превью снимает превью ДО снимка Play —
+    /// Stop возвращает авторский мир, а не кадр таймлайна.
+    #[test]
+    fn play_from_save_from_preview_keeps_author_snapshot() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let author_exposure = world.exposure;
+        session.sequence_preview = Some(crate::sequence_editor::SequencePreview {
+            snapshot: world.snapshot(),
+            view_camera: world.view_camera,
+            scene_name: world.scene_name.clone(),
+        });
+        session.sequence_editor.preview = true;
+        world.exposure = author_exposure + 1.0;
+        let empty = World::from_scene(&SceneData::empty());
+        let save = empty.capture_save("preview-play").unwrap();
+        session.start_play_with_save(&mut world, &save);
+        assert!(!session.sequence_editor.preview, "превью снято до снимка");
+        assert!(session.sequence_preview.is_none());
+        session.exit_play(&mut world);
+        assert!(
+            (world.exposure - author_exposure).abs() < 1e-6,
+            "Stop вернул кадр превью: {} != {author_exposure}",
+            world.exposure
+        );
+    }
+
+    /// B4: вход «из стартовой» при открытом превью тоже снимает превью до
+    /// снимка возврата; Stop отдаёт авторский мир.
+    #[test]
+    fn play_start_scene_from_preview_keeps_author_snapshot() {
+        let mut session = test_session();
+        let mut world = World::from_scene(&SceneData::demo());
+        let author_exposure = world.exposure;
+        world.project.start_scene = Some(crate::scene::GesRef {
+            uid: 0,
+            path: repo_scene("demo.ges"),
+        });
+        session.sequence_preview = Some(crate::sequence_editor::SequencePreview {
+            snapshot: world.snapshot(),
+            view_camera: world.view_camera,
+            scene_name: world.scene_name.clone(),
+        });
+        session.sequence_editor.preview = true;
+        world.exposure = author_exposure + 1.0;
+        session.play_start_scene(&mut world);
+        assert!(world.playing, "вход в Play из стартовой");
+        assert!(!session.sequence_editor.preview);
+        assert!(session.sequence_preview.is_none());
+        session.exit_play(&mut world);
+        assert!(
+            (world.exposure - author_exposure).abs() < 1e-6,
+            "Stop вернул кадр превью: {} != {author_exposure}",
+            world.exposure
+        );
     }
 }

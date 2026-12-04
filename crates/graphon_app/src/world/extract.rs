@@ -22,30 +22,38 @@ impl World {
     /// forward из геометрии взгляда (направление живёт в ТРЕТЬЕЙ СТРОКЕ
     /// view-матрицы — читаем из тех же данных, что `camera()`).
     pub(crate) fn view_basis(&self) -> crate::particles::ViewBasis {
-        // Источник вида — тот же, что у кадра (35c: просмотр через камеру
-        // сцены тоже крутил бы билборды частиц).
-        let (eye, forward) = if self.playing {
+        // Play: базис камеры целиком — с креном (billboard-оси кадра
+        // совпадают с картинкой); forward тот же, что у camera_dir.
+        if self.playing {
             let play_cam = self.play_cam;
-            (play_cam.pos, camera_dir(play_cam.yaw, play_cam.pitch))
-        } else if let Some(vid) = self.view_camera {
-            self.cameras
-                .iter()
-                .find(|c| c.id == vid)
-                .map(|c| {
-                    let f = -c.transform.z_axis.truncate();
-                    (
-                        c.transform.w_axis.truncate(),
-                        if f.length_squared() > 1e-8 {
-                            f.normalize()
-                        } else {
-                            Vec3::NEG_Z
-                        },
-                    )
-                })
-                .unwrap_or_else(|| self.editor_view_basis())
-        } else {
-            self.editor_view_basis()
-        };
+            let m = camera_basis_roll(play_cam.pos, play_cam.yaw, play_cam.pitch, play_cam.roll);
+            return crate::particles::ViewBasis {
+                eye: play_cam.pos,
+                forward: camera_dir(play_cam.yaw, play_cam.pitch),
+                right: m.x_axis.truncate(),
+                up: m.y_axis.truncate(),
+            };
+        }
+        // Источник вида — тот же, что у кадра (35c: просмотр через камеру
+        // сцены тоже крутил бы билборды частиц). Поза ноды целиком: оси
+        // берутся из её матрицы, поэтому крен секвенции виден и в превью.
+        if let Some(vid) = self.view_camera {
+            if let Some(c) = self.cameras.iter().find(|c| c.id == vid) {
+                let f = -c.transform.z_axis.truncate();
+                let forward = if f.length_squared() > 1e-8 {
+                    f.normalize()
+                } else {
+                    Vec3::NEG_Z
+                };
+                return crate::particles::ViewBasis {
+                    eye: c.transform.w_axis.truncate(),
+                    forward,
+                    right: c.transform.x_axis.truncate().normalize_or_zero(),
+                    up: c.transform.y_axis.truncate().normalize_or_zero(),
+                };
+            }
+        }
+        let (eye, forward) = self.editor_view_basis();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         crate::particles::ViewBasis {

@@ -67,6 +67,13 @@ pub(crate) fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
 /// pitch = asin(f.y)) восстанавливает ровно те же углы. Тангаж клампится
 /// до ±89° у вызывающих — горизонтальная составляющая не вырождена.
 pub(crate) fn camera_basis(pos: Vec3, yaw: f32, pitch: f32) -> Mat4 {
+    camera_basis_roll(pos, yaw, pitch, 0.0)
+}
+
+/// Базис камеры с креном вокруг направления взгляда: right/up поворачиваются
+/// на `roll` вокруг forward (радианы). Эквивалент `look_at_mat4` с
+/// `up = Quat::from_axis_angle(f, roll) * Vec3::Y`. roll = 0 — [`camera_basis`].
+pub(crate) fn camera_basis_roll(pos: Vec3, yaw: f32, pitch: f32, roll: f32) -> Mat4 {
     let f = camera_dir(yaw, pitch);
     let r = vec3(-f.z, 0.0, f.x);
     let r = if r.length_squared() > 1e-8 {
@@ -75,8 +82,42 @@ pub(crate) fn camera_basis(pos: Vec3, yaw: f32, pitch: f32) -> Mat4 {
         Vec3::X
     };
     let z = -f;
-    let y = z.cross(r);
+    let mut y = z.cross(r);
+    let mut r = r;
+    if roll != 0.0 {
+        let q = glam::Quat::from_axis_angle(f, roll);
+        r = q * r;
+        y = q * y;
+    }
     Mat4::from_cols(r.extend(0.0), y.extend(0.0), z.extend(0.0), pos.extend(1.0))
+}
+
+/// Разложение мировой матрицы камеры в `(pos, yaw, pitch, roll)` — обратное
+/// [`camera_basis_roll`]: forward = −z, yaw/pitch как у `start_play`, крен —
+/// угол right-вектора относительно базового right/up (без крена).
+pub(crate) fn camera_pose_decompose(m: Mat4) -> (Vec3, f32, f32, f32) {
+    let pos = m.w_axis.truncate();
+    let f = -m.z_axis.truncate();
+    let f = if f.length_squared() > 1e-8 {
+        f.normalize()
+    } else {
+        Vec3::NEG_Z
+    };
+    let yaw = f.z.atan2(f.x);
+    let pitch = f.y.clamp(-1.0, 1.0).asin();
+    // Базовые оси без крена: right — горизонталь, up — их перпендикуляр.
+    let base = camera_basis_roll(pos, yaw, pitch, 0.0);
+    let r0 = base.x_axis.truncate();
+    let y0 = base.y_axis.truncate();
+    let y = m.y_axis.truncate();
+    let y = if y.length_squared() > 1e-8 {
+        y.normalize()
+    } else {
+        y0
+    };
+    // y = cos(roll)·y0 + sin(roll)·r0 (поворот вокруг forward).
+    let roll = y.dot(r0).atan2(y.dot(y0));
+    (pos, yaw, pitch, roll)
 }
 
 /// Направление НА солнце из азимута и высоты (градусы). Конвенция сцены
@@ -493,7 +534,9 @@ impl World {
             let (fov, near, far) = self.play_view_params();
             let play_cam = self.play_cam;
             let f = camera_dir(play_cam.yaw, play_cam.pitch);
-            let v = glam::camera::rh::view::look_at_mat4(play_cam.pos, play_cam.pos + f, Vec3::Y);
+            // Крен — поворот up-вектора камеры вокруг forward.
+            let up = glam::Quat::from_axis_angle(f, play_cam.roll) * Vec3::Y;
+            let v = glam::camera::rh::view::look_at_mat4(play_cam.pos, play_cam.pos + f, up);
             // Проекция — из активной камеры-сущности: ortho-нода даёт ortho.
             let proj = self
                 .play_source_camera()
@@ -519,7 +562,15 @@ impl World {
                 } else {
                     Vec3::NEG_Z
                 };
-                let v = glam::camera::rh::view::look_at_mat4(position, position + f, Vec3::Y);
+                // up — из позы ноды (несёт крен, записанный секвенцией);
+                // дефолт — мировой Y для вырожденной матрицы.
+                let up = c.transform.y_axis.truncate();
+                let up = if up.length_squared() > 1e-8 {
+                    up.normalize()
+                } else {
+                    Vec3::Y
+                };
+                let v = glam::camera::rh::view::look_at_mat4(position, position + f, up);
                 let proj = c.proj_mat(aspect_ratio);
                 return (position, v, proj);
             }
@@ -599,5 +650,109 @@ impl World {
             c.active = Some(i) == idx;
         }
         self.touch();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// decompose(camera_basis_roll) возвращает те же позицию/направление/крен:
+    /// пересобранная матрица совпадает с исходной (углы могут отличаться на
+    /// 2π, поэтому сравниваем матрицы).
+    #[test]
+    fn camera_basis_roll_round_trips_through_decompose() {
+        let pos = vec3(1.5, -2.0, 7.0);
+        for (yaw, pitch, roll) in [
+            (0.0, 0.0, 0.0),
+            (0.8, -0.4, 0.5),
+            (2.9, 0.6, -1.2),
+            (-1.3, -0.7, std::f32::consts::PI),
+        ] {
+            let m = camera_basis_roll(pos, yaw, pitch, roll);
+            let (p, y, pi, r) = camera_pose_decompose(m);
+            assert!((p - pos).length() < 1e-5, "позиция");
+            let back = camera_basis_roll(p, y, pi, r);
+            let (a, b) = (m.to_cols_array(), back.to_cols_array());
+            for i in 0..16 {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-4,
+                    "yaw={yaw} pitch={pitch} roll={roll}: ось {i} {} vs {}",
+                    a[i],
+                    b[i]
+                );
+            }
+            // Без крена decompose даёт 0.
+            let flat = camera_pose_decompose(camera_basis(pos, yaw, pitch));
+            assert!(flat.3.abs() < 1e-4, "roll без крена = 0: {}", flat.3);
+        }
+    }
+
+    /// Play-вид с креном: up наклонён (не мировой Y), forward прежний.
+    #[test]
+    fn play_view_applies_roll_to_up_only() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.playing = true;
+        world.play_cam = PlayCamera {
+            pos: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.5,
+        };
+        let (_, view, _) = world.camera(16.0 / 9.0, 50.0, 0.1, 100.0);
+        // Строки view: right, up, −forward.
+        let forward = -view.row(2).truncate();
+        let up = view.row(1).truncate();
+        assert!(
+            (forward - camera_dir(0.0, 0.0)).length() < 1e-5,
+            "forward не меняется креном: {forward:?}"
+        );
+        let expected_up = glam::Quat::from_axis_angle(camera_dir(0.0, 0.0), 0.5) * Vec3::Y;
+        assert!(
+            (up - expected_up).length() < 1e-5,
+            "up наклонён вокруг forward: {up:?} vs {expected_up:?}"
+        );
+        assert!(up.dot(Vec3::Y) < 0.99, "крен реально наклоняет up");
+    }
+
+    /// Превью секвенции («смотреть через камеру»): up тоже из позы ноды —
+    /// крен, записанный в матрицу, виден в Edit-виде.
+    #[test]
+    fn view_through_camera_respects_node_roll() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let m = camera_basis_roll(Vec3::new(0.0, 0.0, -5.0), 0.0, 0.0, 0.5);
+        world.cameras.push(crate::world::CameraNode {
+            tags: Vec::new(),
+            id: 300,
+            name: "preview".into(),
+            parent: None,
+            local: m,
+            transform: m,
+            fov: 50.0,
+            near: 0.1,
+            far: 100.0,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
+            fly: false,
+            speed: 6.0,
+            sensitivity: 2.2,
+            active: false,
+            behavior_graph: Vec::new(),
+            script_params: std::collections::BTreeMap::new(),
+            canvas: None,
+        });
+        world.view_camera = Some(300);
+        let (_, view, _) = world.camera(16.0 / 9.0, 50.0, 0.1, 100.0);
+        let forward = -view.row(2).truncate();
+        let up = view.row(1).truncate();
+        assert!(
+            (forward - camera_dir(0.0, 0.0)).length() < 1e-5,
+            "forward прежний: {forward:?}"
+        );
+        let expected_up = glam::Quat::from_axis_angle(camera_dir(0.0, 0.0), 0.5) * Vec3::Y;
+        assert!(
+            (up - expected_up).length() < 1e-4,
+            "up из позы ноды: {up:?} vs {expected_up:?}"
+        );
     }
 }

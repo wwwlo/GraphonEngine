@@ -1392,6 +1392,8 @@ fn classify_by_extension() {
     assert_eq!(subdir_of(AssetKind::NlaComposition), "anims");
     assert_eq!(classify("rig.geam"), Some(AssetKind::AnimMachine));
     assert_eq!(subdir_of(AssetKind::AnimMachine), "anims");
+    assert_eq!(classify("intro.geseq"), Some(AssetKind::Sequence));
+    assert_eq!(subdir_of(AssetKind::Sequence), "sequences");
     assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
     assert_eq!(classify("run.gean"), Some(AssetKind::AnimationClip));
     assert_eq!(

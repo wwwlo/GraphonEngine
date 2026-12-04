@@ -479,6 +479,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         // (строка не добавляется).
         ui.checkbox(&mut session.nla_window_open, WIN_NLA);
         ui.checkbox(&mut session.machine_window_open, WIN_MACHINE);
+        ui.checkbox(&mut session.sequence_open, WIN_SEQUENCE);
     });
     // Сглаживание и денойз: вес истории TAA и фильтры трассировщика.
     // Без world.touch(): ручки не мутируют контент сцены, сброс
@@ -2009,6 +2010,9 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     }
     if toggle(ui, session.anim_open, WIN_ANIM, &paint_anim_icon) {
         session.anim_open = !session.anim_open;
+    }
+    if toggle(ui, session.sequence_open, WIN_SEQUENCE, &paint_history_icon) {
+        session.sequence_open = !session.sequence_open;
     }
     if toggle(
         ui,

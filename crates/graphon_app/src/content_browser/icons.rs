@@ -320,6 +320,7 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
         AssetKind::NavMesh => paint_navmesh_big(p, rect),
         AssetKind::NlaComposition => paint_nla_big(p, rect),
         AssetKind::AnimMachine => paint_machine_big(p, rect),
+        AssetKind::Sequence => paint_sequence_big(p, rect),
         AssetKind::InputMap => {
             // Клавиатура: контур + три «клавиши» (та же грамматика, что у
             // пиктограммы окна в рельсе).
@@ -439,6 +440,48 @@ pub(crate) fn paint_machine_big(p: &egui::Painter, rect: Rect) {
     for w in pts.windows(2) {
         p.line_segment([w[0], w[1]], stroke);
     }
+}
+
+/// Большая иконка .geseq в тайле браузера: линейка дорожек и ключи.
+pub(crate) fn paint_sequence_big(p: &egui::Painter, rect: Rect) {
+    use egui::vec2;
+    let r = rect.shrink(rect.width().min(rect.height()) * 0.16);
+    let accent = crate::theme::ACCENT;
+    // Три дорожки.
+    for i in 0..3 {
+        let y = r.top() + r.height() * (0.2 + i as f32 * 0.28);
+        p.line_segment(
+            [egui::pos2(r.left(), y), egui::pos2(r.right(), y)],
+            egui::Stroke::new(1.0, Color32::from_gray(70)),
+        );
+    }
+    // Ключи-ромбы на дорожках.
+    let keys = [
+        (0.15, 0.2),
+        (0.45, 0.2),
+        (0.3, 0.48),
+        (0.72, 0.48),
+        (0.55, 0.76),
+    ];
+    for (fx, fy) in keys {
+        let c = egui::pos2(r.left() + r.width() * fx, r.top() + r.height() * fy);
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(-3.0, 0.0),
+                c + vec2(0.0, -3.0),
+                c + vec2(3.0, 0.0),
+                c + vec2(0.0, 3.0),
+            ],
+            accent,
+            egui::Stroke::NONE,
+        ));
+    }
+    // Playhead.
+    let px = r.left() + r.width() * 0.6;
+    p.line_segment(
+        [egui::pos2(px, r.top()), egui::pos2(px, r.bottom())],
+        egui::Stroke::new(1.4, Color32::from_rgb(0xf5, 0xa6, 0x23)),
+    );
 }
 
 /// Большая иконка .genav в тайле браузера: соты из треугольников

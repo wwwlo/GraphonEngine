@@ -11,6 +11,20 @@ use super::*;
 /// переживает смену мира, даже когда обе сцены не правились.
 static NEXT_SCENE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Ключ звука → нормализованный ключ библиотеки (`assets/...`). Пустые и
+/// `procedural:` — не ассеты (None). Один вид ключа у загрузки и у событий
+/// секвенции, иначе `buffer_for_region` не находит буфер.
+pub(crate) fn normalize_audio_buffer_key(key: &str) -> Option<String> {
+    let key = key.trim();
+    if key.is_empty() || key.starts_with("procedural:") {
+        return None;
+    }
+    Some(format!(
+        "assets/{}",
+        key.strip_prefix("assets/").unwrap_or(key)
+    ))
+}
+
 fn surface_audio_disk_path(key: &str) -> std::path::PathBuf {
     // Loose-моды: звук поверхности может быть переопределён модом.
     if let Some(p) = crate::asset_mounts::resolve_asset(key) {
@@ -55,7 +69,11 @@ impl World {
         let project = std::mem::take(&mut self.project);
         let project_error = self.project_load_error.take();
         let project_path = std::mem::take(&mut self.project_path);
+        // Незабранная live-record — вне контента сцены: смена сцены не
+        // должна терять готовый take (панель заберёт его по своему адресу).
+        let sequence_record_pending = std::mem::take(&mut self.sequence_record_pending);
         *self = Self::from_scene_in(scene, &assets);
+        self.sequence_record_pending = sequence_record_pending;
         self.apply_render_prefs(&render);
         self.asset_db = asset_db;
         self.project = project;
@@ -92,6 +110,9 @@ impl World {
             }
             match graphon_audio::buffer::load_audio(surface_audio_disk_path(&key)) {
                 Ok(asset) => {
+                    // Файл появился после неудачной загрузки: снимаем
+                    // пометку, иначе ensure_audio_buffer продолжит молчать.
+                    self.missing_audio_buffers.remove(&key);
                     Arc::make_mut(&mut self.audio_buffers).push(
                         key,
                         asset.samples,
@@ -100,6 +121,41 @@ impl World {
                     );
                 }
                 Err(e) => log::warn!("звук поверхности «{key}»: {e}"),
+            }
+        }
+    }
+
+    /// Догружает один звук в аудиобиблиотеку мира по ключу ассета
+    /// (`assets/x.wav`, `x.wav`). `procedural:`/пустые и уже загруженные
+    /// пропускаются; ошибка чтения — warn, мир живёт без буфера. Нужен
+    /// событиям секвенции: их звуки не приходят из эмиттеров сцены, а
+    /// `buffer_for_region` ищет буфер по нормализованному ключу.
+    pub(crate) fn ensure_audio_buffer(&mut self, key: &str) {
+        let Some(key) = normalize_audio_buffer_key(key) else {
+            return;
+        };
+        if self.audio_buffers.id_of(&key).is_some() {
+            self.missing_audio_buffers.remove(&key);
+            return;
+        }
+        // Отсутствующий файл запоминаем: скраб событий зовёт это каждый
+        // шаг, повторное чтение и warn на каждом кадре не нужны.
+        if self.missing_audio_buffers.contains(&key) {
+            return;
+        }
+        match graphon_audio::buffer::load_audio(surface_audio_disk_path(&key)) {
+            Ok(asset) => {
+                self.missing_audio_buffers.remove(&key);
+                Arc::make_mut(&mut self.audio_buffers).push(
+                    key,
+                    asset.samples,
+                    asset.freq,
+                    asset.channels,
+                );
+            }
+            Err(e) => {
+                log::warn!("звук секвенции «{key}»: {e}");
+                self.missing_audio_buffers.insert(key);
             }
         }
     }
@@ -348,6 +404,7 @@ impl World {
             textures,
             textures_data,
             audio_buffers,
+            missing_audio_buffers: std::collections::BTreeSet::new(),
             sg_envs: std::cell::RefCell::new(crate::sky_env::SgEnvRegistry::default()),
             groups: {
                 let gs: Vec<GroupNode> = scene
@@ -504,6 +561,7 @@ impl World {
                 pos: Vec3::ZERO,
                 yaw: 0.0,
                 pitch: 0.0,
+                roll: 0.0,
             },
             play_camera_render_models: HashMap::new(),
             play_camera_bg_events: Vec::new(),
@@ -671,6 +729,28 @@ impl World {
             navmesh: None,
             navmesh_rel: None,
             ui_doc: scene.ui_doc.clone(),
+            sequence_ref: scene.sequence.clone(),
+            sequence_refs: scene.sequences.clone(),
+            sequence_active: scene.active_sequence as usize,
+            sequence_takes: scene.sequence_takes.iter().map(|t| *t as usize).collect(),
+            sequence_take: scene.active_take as usize,
+            sequence_asset: None,
+            sequence_rel: None,
+            sequence_layers: Vec::new(),
+            sequence_play: None,
+            sequence_accum: 0.0,
+            sequence_record: None,
+            sequence_record_accum: 0.0,
+            sequence_record_pending: Vec::new(),
+            seq_scrub_active: false,
+            seq_scrub_instances: Vec::new(),
+            seq_scrub_applied_layers: Vec::new(),
+            seq_scrub_warned_clips: std::collections::BTreeSet::new(),
+            seq_scrub_backup: std::collections::BTreeMap::new(),
+            seq_scrub_layer_backup: std::collections::BTreeMap::new(),
+            seq_scrub_nla_backup: std::collections::BTreeMap::new(),
+            seq_scrub_view_camera: None,
+            seq_scrub_active_camera: None,
             ui_lang: scene.ui_lang.clone(),
             ui: std::cell::RefCell::new(None),
             ui_src: std::collections::BTreeMap::new(),
@@ -764,6 +844,9 @@ impl World {
         // world/ui.rs; шрифты из assets/fonts, «default» → roboto-regular.ttf).
         // Рендерит и в редакторе (смок без Play), интерактивен в Play.
         super::ui::load_scene_ui(&mut world);
+        // Постановочная последовательность (.geseq): ссылка из settings,
+        // uid резолвится реестром; ошибка — warn, сцена живёт без неё.
+        world.load_scene_sequence(assets);
         // Объёмы световых проб (.gepv): геометрия сеток уже в мире (поле
         // выше), декод запечённых SH + валидности — тот же путь, что у
         // навмеша: ассет на вольюм, живёт и в редакторе (оверлей), и

@@ -111,6 +111,15 @@ pub(crate) enum Command {
         before: String,
         after: String,
     },
+    /// Правка последовательности (.geseq): снапшоты YAML-текста; жест
+    /// drag'а схлопывает непрерывные правки в один шаг. Файл на диск
+    /// пишет только явное «Сохранить» панели.
+    Sequence {
+        rel: String,
+        gesture: u64,
+        before: String,
+        after: String,
+    },
     /// Правка игрового UI (Этап 2, docs/ui.md): снапшоты YAML-текста .gui.
     /// Применение — пересборка рантайма активного документа (без диска;
     /// файл пишет кнопка «Сохранить» панели).
@@ -393,6 +402,7 @@ fn cmd_touches_scene(cmd: &Command) -> bool {
         Command::ShaderGraph { .. }
         | Command::BehaviorGraph { .. }
         | Command::MaterialAsset { .. }
+        | Command::Sequence { .. }
         | Command::PaintStroke { .. }
         | Command::AnimClip { .. }
         | Command::AnimClipAdd { .. }
@@ -724,6 +734,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
             | Command::BehaviorGraph { .. }
             | Command::UiDocument { .. }
             | Command::MaterialAsset { .. }
+            | Command::Sequence { .. }
     );
     if !is_graph {
         return None;
@@ -771,6 +782,14 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref after,
             } => {
                 world.store_material_asset(rel, if undo { before } else { after })?;
+            }
+            Command::Sequence {
+                ref rel,
+                gesture: _,
+                ref before,
+                ref after,
+            } => {
+                world.store_sequence_asset(rel, if undo { before } else { after })?;
             }
             _ => unreachable!("is_graph отсёк чужие варианты"),
         }
@@ -1304,6 +1323,7 @@ impl EditorSession {
         if let Some(last) = self.undo.last_mut() {
             if is_same(last) {
                 replace_after(last);
+                self.redo.clear();
                 return;
             }
         }
@@ -2069,6 +2089,37 @@ impl EditorSession {
         );
     }
 
+    /// Правка последовательности (.geseq): merge по (rel, gesture) —
+    /// drag ключа/поля поглощается одной командой.
+    pub(crate) fn push_sequence(
+        &mut self,
+        rel: String,
+        gesture: u64,
+        before: String,
+        after: String,
+    ) {
+        self.merge_push(
+            |c| {
+                matches!(c, Command::Sequence { rel: last_rel, gesture: last_g, after: last_after, .. }
+                    if *last_rel == rel && *last_g == gesture && last_after.as_str() == before.as_str())
+            },
+            |c| {
+                if let Command::Sequence {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::Sequence {
+                rel: rel.clone(),
+                gesture,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
     /// Назначить шейдер-граф объекту (SG5): cmd + touch. Перекрывает
     /// оверрайды поверхностей (41b) — undo их возвращает.
     pub fn assign_shader(&mut self, world: &mut World, instance: usize, uid: u64) {
@@ -2633,6 +2684,15 @@ impl EditorSession {
 
     /// Отмена последней команды.
     pub fn undo(&mut self, world: &mut World) {
+        if let Some(Command::Sequence { rel, .. }) = self.undo.last() {
+            if world.sequence_record_take_for(rel).is_some() {
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    "Undo последовательности недоступно во время записи: сначала нажмите «■ Стоп»",
+                );
+                return;
+            }
+        }
         let Some(cmd) = self.undo.pop() else {
             log::info!("undo: история пуста");
             return;
@@ -2647,6 +2707,9 @@ impl EditorSession {
                     }
                     Command::ShaderGraph { rel, before, .. } => {
                         self.refresh_shader_graph_panel(rel, before);
+                    }
+                    Command::Sequence { rel, before, .. } => {
+                        self.refresh_sequence_draft(rel, before);
                     }
                     _ => {}
                 }
@@ -2667,6 +2730,15 @@ impl EditorSession {
 
     /// Повтор отменённой команды.
     pub fn redo(&mut self, world: &mut World) {
+        if let Some(Command::Sequence { rel, .. }) = self.redo.last() {
+            if world.sequence_record_take_for(rel).is_some() {
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    "Redo последовательности недоступно во время записи: сначала нажмите «■ Стоп»",
+                );
+                return;
+            }
+        }
         let Some(cmd) = self.redo.pop() else {
             log::info!("redo: нечего возвращать");
             return;
@@ -2679,6 +2751,9 @@ impl EditorSession {
                     }
                     Command::ShaderGraph { rel, after, .. } => {
                         self.refresh_shader_graph_panel(rel, after);
+                    }
+                    Command::Sequence { rel, after, .. } => {
+                        self.refresh_sequence_draft(rel, after);
                     }
                     _ => {}
                 }
@@ -2755,6 +2830,26 @@ impl EditorSession {
         self.shader_panel.mat_preview_seq += 1;
     }
 
+    /// Открытый черновик «Последовательности» по rel перечитывается из
+    /// снапшота undo/redo-команды: apply_command меняет World, но без этого
+    /// панель продолжала бы показывать отменённую версию. `sequence_saved_text`
+    /// не трогаем — dirty-маркер обязан отразить расхождение с диском.
+    fn refresh_sequence_draft(&mut self, rel: &str, text: &str) {
+        if self.sequence_draft_rel.as_deref() != Some(rel) {
+            return;
+        }
+        match crate::sequence::SequenceAsset::from_geseq_str(text) {
+            Ok(asset) => {
+                self.sequence_editor.sanitize_after_external_edit(&asset);
+                self.sequence_draft = Some(asset);
+                self.sequence_editor.dirty_text = None;
+            }
+            Err(e) => {
+                log::warn!("undo/redo: снапшот последовательности «{rel}» не читается: {e}")
+            }
+        }
+    }
+
     /// Вкладка дизайнера UI по rel (активная или в стэше): пересбор
     /// рантайма из текста undo/redo-команды. Открытого документа нет —
     /// мир уже обновлён apply_command, здесь нечего делать.
@@ -2821,6 +2916,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         BehaviorAssign { .. } => "Скрипт сущности".into(),
         ShaderGraph { .. } => "Правка шейдер-графа".into(),
         MaterialAsset { .. } => "Правка материала .gmat".into(),
+        Sequence { .. } => "Правка последовательности".into(),
         BehaviorGraph { .. } => "Правка визуального скрипта".into(),
         UiDocument { .. } => "Правка интерфейса".into(),
         Particles { .. } => "Правка частиц".into(),

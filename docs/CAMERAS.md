@@ -52,12 +52,17 @@
 
 - `start_play` компилирует .geb и для камер (прежде скрипты камер молча
   терялись при загрузке — `from_ges` их игнорировал).
-- Поза Play (`play_cam`, yaw/pitch) — источник истины кадра: fly-полёт,
+- Поза Play (`play_cam`, yaw/pitch/roll) — источник истины кадра: fly-полёт,
   `camera-look-at`, редирект self-операций (set-position/translate)
   активной камеры. В конце кадра `sync_play_camera_to_node` пишет позу
-  обратно в ноду активной камеры (`camera_basis` из yaw/pitch, local через
-  инверс родителя) — камера едет в аутлайнере/иконках, как в Unity.
-  Stop откатывает снимком (`WorldSnapshot` клонирует cameras).
+  обратно в ноду активной камеры (`camera_basis_roll` из yaw/pitch/roll,
+  local через инверс родителя) — камера едет в аутлайнере/иконках, как в
+  Unity. `roll` вращает up камеры вокруг forward: view в Play строится
+  `look_at_mat4` с `up = Quat::from_axis_angle(f, roll) * Vec3::Y`, forward
+  (`camera_dir`) крен не меняет. Старт Play раскладывает позу ноды тем же
+  разложением (`camera_pose_decompose`: forward = −z, yaw/pitch + крен
+  relative базового right/up). Stop откатывает снимком
+  (`WorldSnapshot` клонирует cameras).
 - `get-camera-yaw`/`camera-look-at` не изменились — демо
   fps_controller/follow_player совместимы.
 - Fixed/physics-позы интерполируются в `RenderSnapshot` по аккумулятору;
@@ -119,10 +124,31 @@
 - `camera_basis` (world/camera.rs) — единственный способ собрать матрицу
   из yaw/pitch: конвенция углов atan2(z, x) не совпадает с `trs()`
   (YXZ-эйлеры), compose через trs смотрел мимо цели (старый баг прицела
-  add_camera, починен 35b).
+  add_camera, починен 35b). С креном — `camera_basis_roll`; обратное
+  разложение матрицы камеры (для ⏺/live-record/writeback) —
+  `camera_pose_decompose`, оно возвращает `(pos, yaw, pitch, roll)` и
+  round-trip'ится с `camera_basis_roll`.
 - Аудио-слушатель читает взгляд из третьей СТРОКИ view-матрицы
   (колонку читать нельзя).
 - `CameraNode` в `recompute_hierarchy` участвует в общей parent-child v2;
   циклы запрещены валидацией, как у остальных типов.
 - Удаление объекта/пустышки запекает мировую позу камерам-детям
   (`detach_camera_children`).
+
+
+## Камера в постановочной последовательности (`.geseq`)
+
+Трек `kind: camera` задаёт позу/`fov` камеры-сущности по ключам; трек
+`kind: camera_cut` переключает активную камеру step-ключами; трек
+`kind: camera_shake` добавляет детерминированный аддитивный офсет позы
+(позиция + yaw/pitch + отдельная амплитуда крена) к камере своего `entity` —
+в Play и превью, и для неактивной камеры; шум — value noise без
+RNG-состояния. В Play секвенция применяется последней (после камерных
+графов) и пишет `play_cam` активной камеры; в Edit-превью кат выставляет
+`view_camera`, скраб показывает кадр без Play. Кат назад (у превью ещё нет
+ключа `≤ t`) возвращает базовые `view_camera`/активную камеру, снятые на
+старте скраба. Поза — yaw/pitch/roll
+(конвенция `PlayCamera`), `look_at` — id цели. Композиция: файлы сцены
+играют слоями, поза/`fov`/кат камеры — last-wins по порядку слоёв, а
+`camera_shake` всех слоёв суммируется.
+Подробности — [SEQUENCES.md](SEQUENCES.md).

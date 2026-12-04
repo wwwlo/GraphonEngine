@@ -113,6 +113,14 @@ impl World {
         // применение после — play_machine_anim берёт &mut self.
         let mut machine_pending: Vec<super::MachineEnded> = Vec::new();
         for animator in &mut self.animators {
+            // Скраб превью секвенции (Э11): затронутые аниматоры не тикают —
+            // позу задаёт seek панели, а не время/шины. Play их будит.
+            if !self.playing
+                && self.seq_scrub_active
+                && self.seq_scrub_instances.contains(&animator.instance)
+            {
+                continue;
+            }
             // Цели поз-модификаторов (32a): мир → пространство скелета,
             // цели-сущности — по позиции на этот кадр.
             if !animator.controller.modifiers.is_empty() {
@@ -526,6 +534,9 @@ impl World {
         self.play_camera_render_models = self.play_render_models();
         self.play_camera_bg_tick_and_finish(dt);
         self.play_camera_render_models.clear();
+        // Секвенция (`.geseq`): после физики и камерных скриптов, до
+        // финального recompute — позы/камеры/свойства перекрывают графы.
+        self.sequence_update(dt);
 
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
@@ -1843,17 +1854,14 @@ impl World {
         }
         self.play_cam = match self.play_source_camera() {
             Some(c) => {
-                // Взгляд камеры — вдоль −Z (look_at-конвенция trs()).
-                let f = -c.transform.z_axis.truncate();
-                let f = if f.length_squared() > 1e-8 {
-                    f.normalize()
-                } else {
-                    Vec3::NEG_Z
-                };
+                // Взгляд камеры — вдоль −Z (look_at-конвенция trs());
+                // decompose отдаёт yaw/pitch/крен относительно этого взгляда.
+                let (pos, yaw, pitch, roll) = camera_pose_decompose(c.transform);
                 PlayCamera {
-                    pos: c.transform.w_axis.truncate(),
-                    yaw: f.z.atan2(f.x),
-                    pitch: f.y.clamp(-1.0, 1.0).asin(),
+                    pos,
+                    yaw,
+                    pitch,
+                    roll,
                 }
             }
             None => {
@@ -1867,6 +1875,7 @@ impl World {
                     pos: eye,
                     yaw: dir.z.atan2(dir.x),
                     pitch: dir.y.clamp(-1.0, 1.0).asin(),
+                    roll: 0.0,
                 }
             }
         };
@@ -1886,6 +1895,9 @@ impl World {
             .collect();
         self.play_render_serial = 0;
         *self.play_render_cache.get_mut() = PlayRenderCache::default();
+        // Секвенция сцены: плеер на t=0 + кадр/кат/события t=0. После
+        // инициализации play_cam — трек активной камеры перекрывает её.
+        self.start_sequence_play();
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
             [
@@ -1929,6 +1941,7 @@ impl World {
         // делает World::restore из снимка редактора.
         self.play_physics = None;
         self.physics_accum = 0.0;
+        self.stop_sequence_play();
         self.play_render_serial = 0;
         *self.play_render_cache.get_mut() = PlayRenderCache::default();
         self.play_camera_render_models.clear();
@@ -2789,6 +2802,7 @@ impl World {
             pos: eye,
             yaw: dir.z.atan2(dir.x),
             pitch: dir.y.clamp(-1.0, 1.0).asin(),
+            roll: 0.0,
         };
     }
 
@@ -3436,9 +3450,9 @@ impl World {
     }
 
     /// Поза play_cam → активная камера-сущность (35b, write-through):
-    /// мировой базис из yaw/pitch (camera_basis — согласован с decompose
-    /// start_play), local — через инверс родителя. Дети у камеры невозможны
-    /// (лист иерархии) — recompute не нужен.
+    /// мировой базис из yaw/pitch/roll (camera_basis_roll — согласован с
+    /// camera_pose_decompose start_play), local — через инверс родителя.
+    /// Дети у камеры невозможны (лист иерархии) — recompute не нужен.
     pub(crate) fn sync_play_camera_to_node(&mut self) {
         let Some(src_id) = self.play_source_camera_id() else {
             return;
@@ -3446,7 +3460,12 @@ impl World {
         let Some(idx) = self.cameras.iter().position(|c| c.id == src_id) else {
             return;
         };
-        let world_m = camera_basis(self.play_cam.pos, self.play_cam.yaw, self.play_cam.pitch);
+        let world_m = camera_basis_roll(
+            self.play_cam.pos,
+            self.play_cam.yaw,
+            self.play_cam.pitch,
+            self.play_cam.roll,
+        );
         let (parent, cam_id) = match self.cameras.get(idx) {
             Some(c) => (c.parent, c.id),
             None => (None, 0),
@@ -3477,10 +3496,17 @@ impl World {
             animators: self.animators.clone(),
             fog_volume_nodes: self.fog_volume_nodes.clone(),
             reflection_probe_nodes: self.reflection_probe_nodes.clone(),
+            sun: self.sun,
+            ambient_sky: self.ambient_sky,
+            ambient_ground: self.ambient_ground,
+            exposure: self.exposure,
+            post: self.post,
+            fog: self.fog.clone(),
             time_s: self.time_s,
             ui_doc: self.ui_doc.clone(),
             ui_lang: self.ui_lang.clone(),
             ui_src: self.ui_src.clone(),
+            sequence: self.sequence_authoring_state(),
         }
     }
 
@@ -3500,6 +3526,14 @@ impl World {
         self.animators = s.animators;
         self.fog_volume_nodes = s.fog_volume_nodes;
         self.reflection_probe_nodes = s.reflection_probe_nodes;
+        // Свет/окружение/пост/туман секвенция пишет как свойства кадра —
+        // снимок возвращает авторские значения (возврат exposure/post и пр.).
+        self.sun = s.sun;
+        self.ambient_sky = s.ambient_sky;
+        self.ambient_ground = s.ambient_ground;
+        self.exposure = s.exposure;
+        self.post = s.post;
+        self.fog = s.fog;
         self.time_s = s.time_s;
         // UI-состояние возвращается вместе с контентом: подмены в Play
         // («Играть из стартовой», «Загрузить сцену») меняли ui_doc/ui_src
@@ -3508,6 +3542,9 @@ impl World {
         self.ui_doc = s.ui_doc;
         self.ui_lang = s.ui_lang;
         self.ui_src = s.ui_src;
+        // Секвенция — из редакторской сцены: подмена мира в Play не должна
+        // оставлять чужие refs/тейки/слои после Stop.
+        self.restore_sequence_authoring(s.sequence);
         self.rebuild_ui();
         self.particle_sim = crate::particles::ParticleSimulator::default();
         self.particle_frame = Default::default();

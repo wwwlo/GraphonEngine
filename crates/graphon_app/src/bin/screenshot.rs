@@ -107,6 +107,14 @@ fn main() {
                 .unwrap_or(1.15),
         );
         world.update(1.0 / 60.0);
+        // Секвенсор (.geseq): GRAPHON_SEQ_TIME=N — поза сцены на N секунд
+        // таймлайна (A/B-снимки камеры/света/поста без Play).
+        if let Ok(t) = std::env::var("GRAPHON_SEQ_TIME") {
+            match t.parse::<f32>() {
+                Ok(t) => world.sequence_seek(t),
+                Err(_) => log::warn!("GRAPHON_SEQ_TIME: ожидалось число секунд"),
+            }
+        }
         // Play mode (этап 21/22): GRAPHON_PLAY=1 — рендер из игровой камеры
         // + физическая симуляция (тела .ges падают в сеттле). Хук ДО
         // GRAPHON_SETTLE: куб успевает упасть до снимка.

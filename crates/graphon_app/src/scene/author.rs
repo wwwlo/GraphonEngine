@@ -847,7 +847,7 @@ impl SceneData {
     /// Мир-настройки из другой сцены (сейв неактивной, МС-3): сущности не
     /// трогаем — только «Мир»: солнце/ambient/небо/туман/SSAO/экспозиция/
     /// физика/глобальное аудио/пост/compute-цепочки и их параметры/ракурс
-    /// камеры/кастомные параметры/туманные объёмы/имя.
+    /// камеры/кастомные параметры/туманные объёмы/последовательности/имя.
     pub fn apply_settings_from(&mut self, src: &Self) {
         self.name = src.name.clone();
         self.camera = src.camera;
@@ -866,6 +866,13 @@ impl SceneData {
         self.navmesh_rel = src.navmesh_rel.clone();
         self.ui_doc = src.ui_doc.clone();
         self.ui_lang = src.ui_lang.clone();
+        // Последовательности (Э9–Э11): у неактивной сцены свои refs/активный
+        // файл/тейк, а не живые значения активной сцены в мире.
+        self.sequence = src.sequence.clone();
+        self.sequences = src.sequences.clone();
+        self.active_sequence = src.active_sequence;
+        self.active_take = src.active_take;
+        self.sequence_takes = src.sequence_takes.clone();
         self.probe_volumes = src.probe_volumes.clone();
         self.reflection_probes = src.reflection_probes.clone();
         self.fog_volumes = src.fog_volumes.clone();
@@ -1043,6 +1050,11 @@ impl SceneData {
             sky_env_intensity: trim_zero(world.sky_env_intensity),
             navmesh_rel: world.navmesh_rel.clone(),
             ui_doc: world.ui_doc.clone(),
+            sequence: world.sequence_ref.clone(),
+            sequences: world.sequence_refs.clone(),
+            active_sequence: world.sequence_active as u32,
+            active_take: world.sequence_take as u32,
+            sequence_takes: world.sequence_takes.iter().map(|t| *t as u32).collect(),
             ui_lang: world.ui_lang.clone(),
             probe_volumes: world
                 .probe_volumes
@@ -1242,6 +1254,11 @@ pub(crate) fn content_scene(
         sky_env_intensity: 1.0,
         navmesh_rel: None,
         ui_doc: None,
+        sequence: None,
+        sequences: Vec::new(),
+        active_sequence: 0,
+        active_take: 0,
+        sequence_takes: Vec::new(),
         probe_volumes: Vec::new(),
         reflection_probes: Vec::new(),
         fog_volumes: Vec::new(),

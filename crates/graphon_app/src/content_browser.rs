@@ -178,6 +178,10 @@ const COL_MTIME: f32 = 105.0;
 
 /// Включённые типы в фильтре сетки (этап 15e, Unigine-стиль: чипы типов).
 /// Serde — секция ui.browser_filters настроек редактора (этап 27).
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct KindFilters {
     pub mesh: bool,
@@ -203,6 +207,9 @@ pub struct KindFilters {
     pub nla: bool,
     /// Анимационные машины (.geam) — записи с кривыми смешивания.
     pub anim_machine: bool,
+    /// Последовательности (.geseq) — таймлайн постановочной сцены.
+    #[serde(default = "default_true")]
+    pub sequence: bool,
 }
 
 impl Default for KindFilters {
@@ -223,6 +230,7 @@ impl Default for KindFilters {
             navmesh: true,
             nla: true,
             anim_machine: true,
+            sequence: true,
         }
     }
 }
@@ -250,6 +258,7 @@ impl KindFilters {
             AssetKind::NavMesh => self.navmesh,
             AssetKind::NlaComposition => self.nla,
             AssetKind::AnimMachine => self.anim_machine,
+            AssetKind::Sequence => self.sequence,
         }
     }
 
@@ -369,6 +378,10 @@ pub enum AssetKind {
     /// клип + свои кривые входа/выхода; переходы гоняет behavior-граф.
     /// Двойной клик — окно «Анимационная машина»; во вьюпорт не спавнится.
     AnimMachine,
+    /// Последовательность .geseq: таймлайн сцены (камеры/объекты/свет/
+    /// пост/анимация/события); двойной клик — окно «Последовательность»,
+    /// назначение сцене — кнопкой панели.
+    Sequence,
     ShaderFunction,
 }
 
@@ -500,6 +513,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "genav" => Some(AssetKind::NavMesh),
         "genla" => Some(AssetKind::NlaComposition),
         "geam" => Some(AssetKind::AnimMachine),
+        "geseq" => Some(AssetKind::Sequence),
         _ => None,
     }
 }
@@ -527,6 +541,8 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::NavMesh => "nav",
         // Монтажи анимации — рядом с клипами/скелетами.
         AssetKind::NlaComposition | AssetKind::AnimMachine => "anims",
+        // Последовательности — свой каталог постановочных сцен.
+        AssetKind::Sequence => "sequences",
         AssetKind::Folder => "",
     }
 }
@@ -1701,6 +1717,15 @@ fn browser_body_ui(
                         }
                         // Анимационная машина .geam — записи на скелет с
                         // кривыми входа/выхода (переходы гоняет скрипт).
+                        // Последовательность .geseq — таймлайн сцены.
+                        if ui
+                            .button("Создать последовательность")
+                            .on_hover_text("Новый ассет .geseq: таймлайн сцены")
+                            .clicked()
+                        {
+                            crate::content_browser::asset_ops::new_sequence_file(session, &cwd);
+                            ui.close();
+                        }
                         if ui
                             .button("Создать анимационную машину")
                             .on_hover_text(

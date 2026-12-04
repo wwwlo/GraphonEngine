@@ -4625,6 +4625,7 @@ fn camera_ray_follows_play_cam() {
         pos: glam::vec3(1.0, 2.0, 3.0),
         yaw: 0.7,
         pitch: -0.2,
+        roll: 0.0,
     };
     // SetVarVec3 читает порт 0 CameraRay («откуда»).
     let mut g = BehaviorGraph::new("глаз");

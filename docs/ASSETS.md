@@ -154,7 +154,7 @@ material_mode: extract        # режим материалов glTF-импор�
 | `gmat` / `gdm` | Material / DecalMaterial |
 | `geb` / `gui` | BehaviorGraph / UiDocument |
 | `wgsl` | ShaderCode |
-| `gecv` / `geim` / `genav` / `gepv` / `gecube` / `genla` / `geam` | Curve / InputMap / NavMesh / LightProbeVolume / ReflectionProbeCubemap / NlaComposition / AnimMachine |
+| `gecv` / `geim` / `genav` / `gepv` / `gecube` / `genla` / `geam` / `geseq` | Curve / InputMap / NavMesh / LightProbeVolume / ReflectionProbeCubemap / NlaComposition / AnimMachine / Sequence |
 
 Расширения, которых нет в списке (`.ttf`, `.gtex`, `.yaml`, `.bin`, `.ico`),
 ассетами не считаются: `.meta` им не заводится, в браузере/реестре их нет.
@@ -250,6 +250,7 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 | `.gsf` | граф-функция (`kind: function`) | 2 (та же SG) | `crates/graphon_render/src/shader_graph/model.rs:516-519` |
 | `.gesave` | сейв рантайма | `GESAVE_VERSION = 1` | `crates/graphon_app/src/world/save_data.rs:14`; [SAVES.md](SAVES.md) |
 | `.geam` | анимационная машина: записи + переходы | `GEAM_VERSION = 1` | `crates/graphon_app/src/anim_machine.rs:16` |
+| `.geseq` | таймлайн постановочной сцены: тейки (камеры/объекты/свет/пост/события) | `SEQ_VERSION = 2` | `crates/graphon_app/src/sequence.rs` |
 | `.gecv` | кривая/градиент (tag `kind: curve`) | без поля версии | `crates/graphon_app/src/curve.rs:18` |
 | `.geim` | карта ввода | `GEIM_VERSION = 1` | `crates/graphon_app/src/input_map.rs:20` |
 | `.genav` | запечённый навмеш и off-mesh связи | `GENAV_VERSION = 4` | `crates/graphon_app/src/nav/asset.rs:20` |
@@ -262,7 +263,7 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 | `.gean` | набор клипов, привязка к скелету по имени | magic `GEAN`, v1 | `crates/graphon_render/src/gem.rs:98-112` |
 | `.gtex` | runtime-текстура (контейнер уровней) | `GTEX_VERSION = 1` | `crates/graphon_app/src/tex_codec.rs:17` |
 
-`.gepv`/`.genav`/`.geim`/`.geam`/`.gecv` — «файл = рантайм»: YAML читается
+`.gepv`/`.genav`/`.geim`/`.geam`/`.gecv`/`.geseq` — «файл = рантайм»: YAML читается
 непосредственно, отдельной конверсии нет (`crates/graphon_app/src/probes/asset.rs:1-12`,
 `crates/graphon_app/src/nav/asset.rs:1-12`, `crates/graphon_app/src/input_map.rs:1-9`).
 
@@ -571,6 +572,7 @@ assets/Grass/.runtimes/01/013872be34a63b8f.gtex                    # uid (тек
 | `.gui` | пересборка рантайма, если документ активен/канвас/фрагмент (`crates/graphon_app/src/world/ui.rs:296-312`) |
 | `.wgsl` | регенерация соседнего `.gsg` (`regen_wgsl_graph_if_exists`, `crates/graphon_app/src/importer.rs:1688`) или перезагрузка рукописного шейдера |
 | `.gecv`, `.genla`, `.geam` | перезагрузка в библиотеку мира |
+| `.geseq` | перезагрузка сцены/назначения (`settings.sequence`/`sequences`): активный файл — в рантайм панели, неактивный слой композиции — в свой слой |
 | `.ges`, `.gesp`, `.geb`, `.geim` | только запись в базе; контент подхватывается при загрузке/перезапуске графа |
 
 Гвард от лишней работы: если хэш контента совпал с `.meta`, дорогая

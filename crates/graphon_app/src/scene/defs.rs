@@ -112,6 +112,23 @@ pub struct SceneData {
     /// уровня. None — UI нет; рантайм (шрифты+раскладка) собирается при
     /// загрузке сцены.
     pub ui_doc: Option<String>,
+    /// Постановочная последовательность (.geseq): uid+путь. None — Play
+    /// играет сцену как есть; загрузка — `world/load.rs`, рантайм —
+    /// `world/sequence.rs`. Зеркалит активный ref из `sequences`.
+    pub sequence: Option<GesRef>,
+    /// Список последовательностей сцены (Э9): несколько `.geseq` на сцену.
+    /// Пусто — секвенции нет. Легаси `sequence` мигрирует сюда при чтении.
+    pub sequences: Vec<GesRef>,
+    /// Активная последовательность (индекс в `sequences`) — файл, который
+    /// открыт/правится; Play играет ВСЕ файлы списка слоями (порядок = приоритет).
+    pub active_sequence: u32,
+    /// Активный тейк внутри активной `.geseq` (0 — «Основной»). Зеркало
+    /// `sequence_takes[active_sequence]`.
+    pub active_take: u32,
+    /// Тейк каждого файла списка `sequences` (параллельный вектор; длина
+    /// нормализуется к числу refs). Пусто/0 — «Основной». Легаси-сцена без
+    /// вектора: активный тейк берётся из `active_take`.
+    pub sequence_takes: Vec<u32>,
     /// Язык локализации UI (Этап 4.8): словарь `assets/ui/loc/<ui_lang>.yaml`
     /// резолвит `@key` в Text/Button при rebuild_ui. Дефолт "ru".
     pub ui_lang: String,
@@ -785,6 +802,26 @@ pub struct GesSettings {
     /// Игровой UI: rel-путь `.gui` (settings.ui_doc).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_doc: Option<String>,
+    /// Постановочная последовательность `.geseq` (uid+путь): Play
+    /// разыгрывает таймлайн; нет — сцена играется как есть. Канонически
+    /// пишется активный ref; старая версия читает только его.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<GesRef>,
+    /// Список последовательностей сцены (Э9): >1 пишется, один — только
+    /// `sequence` (совместимость старых движков).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequences: Vec<GesRef>,
+    /// Активная последовательность (индекс); 0 не пишется.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub active_sequence: u32,
+    /// Активный тейк активной `.geseq`; 0 — «Основной», не пишется.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub active_take: u32,
+    /// Тейки по файлам `sequences` (параллельный вектор). Пишется, только
+    /// если хотя бы один тейк не «Основной»; длина на чтении дополняется
+    /// нулями до числа refs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequence_takes: Vec<u32>,
     /// Локализация UI (Этап 4.8): код языка — словарь `assets/ui/loc/<lang>.yaml`
     /// резолвит `@key` в Text/Button. Дефолт "ru" — в .ges не пишется.
     #[serde(
@@ -2686,6 +2723,71 @@ impl Default for SceneCanvas {
 
 pub(crate) fn is_zero_u(v: &u64) -> bool {
     *v == 0
+}
+
+pub(crate) fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Нормализация ссылок на последовательности (Э9): легаси `sequence`
+/// мигрирует в список из одного, активный индекс клампится, `sequence`
+/// зеркалит активный ref. Одна реализация для сцены, писателя `.ges` и
+/// мира — иначе миграция/кламп расходятся между чтением, записью и
+/// рантаймом.
+pub(crate) fn normalize_sequence_refs(
+    sequence: &mut Option<GesRef>,
+    sequences: &mut Vec<GesRef>,
+    active_sequence: &mut usize,
+    sequence_takes: &mut Vec<u32>,
+    active_take: &mut u32,
+) {
+    if sequences.is_empty() {
+        if let Some(r) = sequence.as_ref() {
+            if !r.path.is_empty() {
+                sequences.push(r.clone());
+            }
+        }
+    }
+    if sequences.is_empty() {
+        *active_sequence = 0;
+        *sequence = None;
+        sequence_takes.clear();
+        *active_take = 0;
+        return;
+    }
+    let idx = (*active_sequence).min(sequences.len() - 1);
+    *active_sequence = idx;
+    *sequence = Some(sequences[idx].clone());
+    // Тейки по файлам композиции: легаси-сцена без вектора берёт активный
+    // тейк из `active_take`; вектор на чтении дополняется нулями.
+    if sequence_takes.is_empty() {
+        sequence_takes.resize(sequences.len(), 0);
+        if *active_take > 0 {
+            sequence_takes[idx] = *active_take;
+        }
+    } else {
+        sequence_takes.resize(sequences.len(), 0);
+        *active_take = sequence_takes[idx];
+    }
+    sequence_takes.truncate(sequences.len());
+}
+
+impl SceneData {
+    /// Нормализация списка последовательностей (Э9): легаси `sequence`
+    /// мигрирует в список из одного, активный индекс клампится, `sequence`
+    /// зеркалит активный ref. Один источник истины — `sequences`, `sequence`
+    /// остаётся производным зеркалом для старого формата/рантайма.
+    pub fn normalize_sequences(&mut self) {
+        let mut idx = self.active_sequence as usize;
+        normalize_sequence_refs(
+            &mut self.sequence,
+            &mut self.sequences,
+            &mut idx,
+            &mut self.sequence_takes,
+            &mut self.active_take,
+        );
+        self.active_sequence = idx as u32;
+    }
 }
 
 pub(crate) fn is_zero_u8(v: &u8) -> bool {

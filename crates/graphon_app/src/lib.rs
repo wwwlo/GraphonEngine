@@ -59,6 +59,8 @@ pub mod ribbon_icons;
 pub mod rt_preview;
 pub mod scatter_noise;
 pub mod scene;
+pub mod sequence;
+pub mod sequence_editor;
 pub mod sg_blackboard;
 pub mod sg_details;
 pub mod sg_node_preview;

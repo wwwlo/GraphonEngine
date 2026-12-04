@@ -374,6 +374,15 @@ impl World {
                 .load_machine_asset(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // Последовательность (.geseq): активный файл сцены перечитывается
+            // в рантайм, чужой — только запись в базе (docs/ASSETS.md).
+            Some(crate::content_browser::AssetKind::Sequence) => {
+                self.reload_sequence_if_active(root, rel)
+                    .map_err(|e| format!("реимпорт {rel}: {e}"))?;
+                self.refresh_asset_record_in(root, rel)
+                    .map(|_| ())
+                    .ok_or_else(|| format!("реимпорт {rel}: файл не читается"))
+            }
             // Сцены/префабы — только данные: контент читается при загрузке.
             Some(_) => self
                 .refresh_asset_record_in(root, rel)
@@ -714,19 +723,34 @@ impl World {
                 .and_then(|n| n.to_str())
                 .unwrap_or(crate::content_browser::ROOT)
         );
-        let Some(_) = self.audio_buffers.id_of(&name) else {
+        // Незагруженный звук реимпортится, только если он ждал появления
+        // файла (ensure_audio_buffer пометил ключ missing): иначе контракт
+        // «не загружен — обновляется запись» остаётся прежним.
+        let was_missing = self.missing_audio_buffers.contains(&name);
+        let loaded = self.audio_buffers.id_of(&name).is_some();
+        if !loaded && !was_missing {
             self.refresh_asset_record_in(root, rel);
             log::info!("реимпорт {rel}: звук не загружен — обновлена запись");
             return Ok(());
-        };
+        }
         let asset =
             graphon_audio::buffer::load_audio(path).map_err(|e| format!("реимпорт {rel}: {e}"))?;
-        Arc::make_mut(&mut self.audio_buffers).replace(
-            &name,
-            asset.samples,
-            asset.freq,
-            asset.channels,
-        );
+        if loaded {
+            Arc::make_mut(&mut self.audio_buffers).replace(
+                &name,
+                asset.samples,
+                asset.freq,
+                asset.channels,
+            );
+        } else {
+            Arc::make_mut(&mut self.audio_buffers).push(
+                name.clone(),
+                asset.samples,
+                asset.freq,
+                asset.channels,
+            );
+        }
+        self.missing_audio_buffers.remove(&name);
         self.refresh_asset_record_in(root, rel);
         self.touch();
         log::info!("реимпорт {rel}: буфер обновлён");

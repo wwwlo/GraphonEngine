@@ -153,6 +153,38 @@ impl RefsIndex {
                 .collect();
             register_uses(&mut index, &rel, uses);
         }
+        // Последовательности (.geseq): звуки событий — типизированный
+        // разбор модели, а не строковая эвристика: формат известен.
+        let mut sequences = Vec::new();
+        walk_sequences(root, "", &mut sequences);
+        for rel in sequences {
+            let path = root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                log::warn!("индекс ссылок: {rel} не читается");
+                continue;
+            };
+            let Ok(seq) = crate::sequence::SequenceAsset::from_geseq_str(&text) else {
+                log::warn!("индекс ссылок: {rel} не разбирается как .geseq");
+                continue;
+            };
+            let mut uses: Vec<String> = Vec::new();
+            // Звуки событий ВСЕХ тейков (Э9): сборка тянет файл целиком,
+            // поэтому звуки неактивного тейка тоже в замыкании.
+            for take in 0..seq.take_count() {
+                for track in seq.take_tracks(take) {
+                    if let crate::sequence::SeqTrack::Event { events } = track {
+                        for ev in events {
+                            if let Some(sound) = &ev.sound {
+                                if let Some(asset) = asset_rel_from_key(&sound.buffer) {
+                                    uses.push(asset);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            register_uses(&mut index, &rel, uses);
+        }
         for rel in files {
             let path = root.join(&rel);
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -230,6 +262,14 @@ impl RefsIndex {
             // Небо (Б2): HDRI и sky-граф — без них сцена в билде теряет небо.
             for key in scene.sky_env_rel.iter().chain(scene.sky_graph_rel.iter()) {
                 if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            // Постановочные последовательности (.geseq, Э9): сцена может
+            // ссылаться на несколько файлов сразу — каждый в uses_of, дальше
+            // сборка идёт по uses_of самих .geseq (звуки всех тейков).
+            for r in &scene.sequences {
+                if let Some(asset) = asset_rel_from_key(&r.path) {
                     uses.push(asset);
                 }
             }
@@ -500,6 +540,35 @@ fn walk_behavior_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Обход дерева: только .geseq — звуки событий последовательности (Б2).
+fn walk_sequences(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        if ft.is_dir() {
+            walk_sequences(root, &child, out);
+        } else if name.ends_with(".geseq") {
+            out.push(child);
+        }
+    }
+}
+
 /// Запись направлений индекса для одного файла (общий хвост обходчиков).
 fn register_uses(index: &mut RefsIndex, rel: &str, mut uses: Vec<String>) {
     uses.sort();
@@ -519,10 +588,10 @@ fn register_uses(index: &mut RefsIndex, rel: &str, mut uses: Vec<String>) {
 /// ссылок нод: ложные срабатывания для сборщика безвредны (файла нет —
 /// предупреждение), а новые типы нод (LoadScene и пр.) покрываются сразу.
 fn asset_strings_from_yaml(text: &str) -> Vec<String> {
-    const EXTS: [&str; 25] = [
+    const EXTS: [&str; 26] = [
         ".png", ".jpg", ".jpeg", ".tga", ".exr", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".glb",
         ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gmat", ".gdm", ".geb", ".gsf",
-        ".wgsl", ".gean", ".gskel", ".gesk",
+        ".wgsl", ".gean", ".gskel", ".gesk", ".geseq",
     ];
     fn walk(v: &serde_yaml_ng::Value, out: &mut Vec<String>) {
         match v {
@@ -862,6 +931,133 @@ nodes:
                 .iter()
                 .all(|r| !r.starts_with("procedural:")),
             "procedural:* не ассет"
+        );
+    }
+
+    /// Постановочная последовательность (Б2): сцена → .geseq → звук
+    /// события. Оба направления видны — сборка тянет .geseq по uses_of
+    /// сцены, а его звуки — по uses_of самого .geseq.
+    #[test]
+    fn sequence_and_event_sounds_in_index() {
+        let t = TempDir::new("sequence_refs");
+        std::fs::create_dir_all(t.0.join("scenes")).unwrap();
+        std::fs::create_dir_all(t.0.join("sequences")).unwrap();
+        std::fs::create_dir_all(t.0.join("sounds")).unwrap();
+        std::fs::write(
+            t.0.join("sequences/intro.geseq"),
+            concat!(
+                "version: 1\nname: intro\nduration: 2\ntracks:\n",
+                "  - kind: event\n    events:\n",
+                "      - { t: 0.5, name: door, sound: { buffer: \"sounds/door.wav\" } }\n",
+                "      - { t: 0.6, sound: { buffer: \"procedural:ping\" } }\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(t.0.join("sounds/door.wav"), b"wav").unwrap();
+        std::fs::write(
+            t.0.join("scenes/main.ges"),
+            concat!(
+                "scene:\n  version: 1\n  name: t\nsettings:\n",
+                "  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n",
+                "  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n",
+                "  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\n",
+                "  sequence: { uid: 0, path: \"sequences/intro.geseq\" }\n",
+                "nodes: []\n",
+            ),
+        )
+        .unwrap();
+
+        let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.users_of("sequences/intro.geseq"),
+            &["scenes/main.ges".to_string()][..],
+            "сцена → .geseq"
+        );
+        assert_eq!(
+            index.uses_of("scenes/main.ges"),
+            &["sequences/intro.geseq".to_string()][..],
+            "uses_of сцены"
+        );
+        assert_eq!(
+            index.users_of("sounds/door.wav"),
+            &["sequences/intro.geseq".to_string()][..],
+            ".geseq → звук события"
+        );
+        assert_eq!(
+            index.uses_of("sequences/intro.geseq"),
+            &["sounds/door.wav".to_string()][..],
+            "procedural:* не ассет"
+        );
+    }
+
+    /// Э9: сцена ссылается на несколько `.geseq`, звуки событий собраны
+    /// из ВСЕХ тейков каждого файла.
+    #[test]
+    fn sequences_list_and_all_takes_in_index() {
+        let t = TempDir::new("sequences_takes");
+        std::fs::create_dir_all(t.0.join("scenes")).unwrap();
+        std::fs::create_dir_all(t.0.join("sequences")).unwrap();
+        std::fs::create_dir_all(t.0.join("sounds")).unwrap();
+        std::fs::write(
+            t.0.join("sequences/first.geseq"),
+            concat!(
+                "version: 2\nname: first\nduration: 2\ntracks: []\n",
+                "takes:\n",
+                "  - name: take2\n    duration: 3\n    tracks:\n",
+                "      - kind: event\n        events:\n",
+                "          - { t: 0.5, sound: { buffer: \"sounds/take2.wav\" } }\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            t.0.join("sequences/second.geseq"),
+            concat!(
+                "version: 1\nname: second\nduration: 1\ntracks:\n",
+                "  - kind: event\n    events:\n",
+                "      - { t: 0.5, sound: { buffer: \"sounds/second.wav\" } }\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(t.0.join("sounds/take2.wav"), b"wav").unwrap();
+        std::fs::write(t.0.join("sounds/second.wav"), b"wav").unwrap();
+        std::fs::write(
+            t.0.join("scenes/main.ges"),
+            concat!(
+                "scene:\n  version: 1\n  name: t\nsettings:\n",
+                "  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n",
+                "  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n",
+                "  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\n",
+                "  sequence: { uid: 0, path: \"sequences/first.geseq\" }\n",
+                "  sequences:\n",
+                "    - { uid: 0, path: \"sequences/first.geseq\" }\n",
+                "    - { uid: 0, path: \"sequences/second.geseq\" }\n",
+                "  active_sequence: 1\n",
+                "nodes: []\n",
+            ),
+        )
+        .unwrap();
+
+        let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.uses_of("scenes/main.ges"),
+            &[
+                "sequences/first.geseq".to_string(),
+                "sequences/second.geseq".to_string()
+            ][..],
+            "сцена видит все .geseq списка"
+        );
+        assert_eq!(
+            index.uses_of("sequences/first.geseq"),
+            &["sounds/take2.wav".to_string()][..],
+            "звук неактивного тейка тоже в замыкании"
+        );
+        assert_eq!(
+            index.uses_of("sequences/second.geseq"),
+            &["sounds/second.wav".to_string()][..]
+        );
+        assert_eq!(
+            index.users_of("sounds/take2.wav"),
+            &["sequences/first.geseq".to_string()][..]
         );
     }
 }

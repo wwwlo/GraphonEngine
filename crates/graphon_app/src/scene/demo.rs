@@ -235,6 +235,11 @@ impl SceneData {
             // ui_doc не задаём: ui/demo.gui удалён (4c5ede0), ссылка
             // WARN'ила при каждой загрузке демо/мир из неё.
             ui_doc: None,
+            sequence: None,
+            sequences: Vec::new(),
+            active_sequence: 0,
+            active_take: 0,
+            sequence_takes: Vec::new(),
             ui_lang: crate::scene::default_ui_lang(),
             child_order: Default::default(),
             name: "Демо-сцена фазы 1".to_string(),

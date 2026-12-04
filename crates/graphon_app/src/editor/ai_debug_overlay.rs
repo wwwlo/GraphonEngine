@@ -335,6 +335,7 @@ mod tests {
             pos: eye,
             yaw,
             pitch,
+            roll: 0.0,
         };
         world.playing = true;
         let graph = BehaviorGraph::new("AI debug overlay");

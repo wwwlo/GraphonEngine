@@ -561,6 +561,17 @@ pub struct EditorSession {
     pub machine_draft_rel: Option<String>,
     /// Текст последнего сохранённого состояния (для «● не сохранено»).
     pub machine_saved_text: Option<String>,
+    /// Окно «Последовательность» (.geseq): таймлайн сцены. Черновик/сейв —
+    /// как у «Анимационной машины»; превью-снимок живёт в `sequence_preview`.
+    pub sequence_open: bool,
+    pub sequence_docked: bool,
+    pub sequence_editing: Option<String>,
+    pub sequence_draft: Option<crate::sequence::SequenceAsset>,
+    pub sequence_draft_rel: Option<String>,
+    pub sequence_saved_text: Option<String>,
+    pub sequence_editor: crate::sequence_editor::SequenceEditorState,
+    /// Снимок мира до превью-скраббинга (восстанавливается на ■/закрытии).
+    pub sequence_preview: Option<crate::sequence_editor::SequencePreview>,
     /// Этап I: режим визуального графа и session-only раскладка/выбор.
     pub machine_graph_mode: bool,
     pub machine_graph_positions: std::collections::HashMap<String, egui::Pos2>,
@@ -1201,6 +1212,9 @@ impl EditorSession {
             machine_window_open: self.machine_window_open,
             machine_window_docked: self.machine_window_docked,
             machine_editing: self.machine_editing.clone(),
+            sequence_open: self.sequence_open,
+            sequence_docked: self.sequence_docked,
+            sequence_editing: self.sequence_editing.clone(),
             tool: self.tool.key().to_string(),
             scatter_window_open: self.scatter_window_open,
             scatter_window_docked: self.scatter_window_docked,
@@ -1333,6 +1347,9 @@ impl EditorSession {
             self.machine_window_open = ui.machine_window_open;
             self.machine_window_docked = ui.machine_window_docked;
             self.machine_editing = ui.machine_editing.clone();
+            self.sequence_open = ui.sequence_open;
+            self.sequence_docked = ui.sequence_docked;
+            self.sequence_editing = ui.sequence_editing.clone();
             self.tool = crate::editor::brush::Tool::from_key(&ui.tool);
             self.scatter_window_open = ui.scatter_window_open;
             self.scatter_window_docked = ui.scatter_window_docked;

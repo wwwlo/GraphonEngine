@@ -120,6 +120,7 @@ cargo test -p graphon_render --lib shader_code::tests::repo_examples_validate
 - Сейвы: `docs/SAVES.md`.
 - Камеры/управление: `docs/CAMERAS.md`, `docs/HOTKEYS.md`.
 - Behavior-графы: `docs/BEHAVIOR_GRAPHS.md`.
+- Последовательности: `docs/SEQUENCES.md`.
 - Физика: `docs/PHYSICS.md`.
 - Аудио: `docs/AUDIO.md`.
 - Ассеты/форматы: `docs/ASSETS.md`.

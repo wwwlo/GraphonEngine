@@ -246,6 +246,7 @@ fn viewport_asset_drop_preview(
         | AssetKind::ShaderFunction
         | AssetKind::NlaComposition
         | AssetKind::AnimMachine
+        | AssetKind::Sequence
         | AssetKind::Curve => (
             false,
             format!("{} не размещается во viewport", kind_name(drag.kind)),
@@ -798,6 +799,14 @@ pub(crate) fn drop_payload(
                 drag.label
             ),
         ),
+        // Последовательность (.geseq): назначается сцене кнопкой в её окне.
+        AssetKind::Sequence => unsupported_drop(
+            session,
+            format!(
+                "Последовательность «{}» назначается сцене кнопкой в окне «Последовательность»",
+                drag.label
+            ),
+        ),
         // Спавнящееся по умолчанию (меш, в т.ч. встроенные примитивы):
         // пачка выделения спавнится пачкой в точку дропа.
         _ => {
@@ -1156,6 +1165,9 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
         // аниматору догружает её (load_machine_asset по полю сцены / ноде
         // «Машина: назначить»), как у .genla.
         AssetKind::AnimMachine => {}
+        // Последовательность (.geseq): данные без загрузки — окно читает
+        // черновик с диска, мир — по ссылке settings.sequence.
+        AssetKind::Sequence => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
@@ -1269,8 +1281,12 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
                     asset.duration_secs(),
                     asset.channels
                 );
+                let key = format!("{ROOT}/{rel}");
+                // Импорт снимает пометку «файла не было»: события секвенции
+                // должны подхватить звук без перезагрузки сцены.
+                world.missing_audio_buffers.remove(&key);
                 Arc::make_mut(&mut world.audio_buffers).push(
-                    format!("{ROOT}/{rel}"),
+                    key,
                     asset.samples,
                     asset.freq,
                     asset.channels,
@@ -1931,6 +1947,51 @@ pub(crate) fn new_nla_file(session: &mut EditorSession, dir: &str) {
     log::info!("создана NLA-композиция: {rel}");
 }
 
+/// «Создать последовательность» (ПКМ по пустому месту браузера): пустой
+/// .geseq-ассет (дорожек нет — добавляются в окне «Последовательность»)
+/// в показанной папке + sidecar .meta с uid.
+pub(crate) fn new_sequence_file(session: &mut EditorSession, dir: &str) {
+    let root = PathBuf::from(ROOT);
+    let stem = "Новая последовательность";
+    let mut rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            format!("{stem}.geseq")
+        } else {
+            format!("{stem} ({}).geseq", i + 1)
+        };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !root.join(&candidate).exists() {
+            rel = candidate;
+            break;
+        }
+    }
+    if rel.is_empty() {
+        return;
+    }
+    let path = root.join(&rel);
+    let text = match crate::sequence::SequenceAsset::new_empty("Последовательность")
+        .to_geseq_string()
+    {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("создание {rel}: сериализация: {e}");
+            return;
+        }
+    };
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("создание {rel}: {e}");
+        return;
+    }
+    crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Sequence);
+    session.browser.listing = None;
+    log::info!("создана последовательность: {rel}");
+}
+
 /// «Создать анимационную машину» (ПКМ по пустому месту браузера): пустой
 /// .geam-ассет (записей нет — добавляются в окне «Анимационная машина»)
 /// в показанной папке + sidecar .meta с uid. Двойной клик открывает окно.
@@ -2059,6 +2120,7 @@ pub(crate) fn asset_context_menu(
                 | AssetKind::Curve
                 | AssetKind::NlaComposition
                 | AssetKind::AnimMachine
+                | AssetKind::Sequence
         ) && ui.button("⟳ Реимпорт").on_hover_text("Перечитать ассет с диска на месте").clicked()
         {
             match world.reimport_asset(rel) {

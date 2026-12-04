@@ -1012,6 +1012,34 @@ impl SceneData {
         // child_order — id без записи остаются в порядке сборки.
         apply_hierarchy_order(&mut nodes, &self.child_order);
 
+        // Последовательности сцены (Э9): та же нормализация, что у чтения
+        // и мира (легаси `sequence` → список, кламп активного). Активный
+        // ref пишется в `sequence` (совместимость старых движков), список —
+        // только при >1.
+        let mut sequence = self.sequence.clone();
+        let mut sequences = self.sequences.clone();
+        let mut active_sequence = self.active_sequence as usize;
+        let mut sequence_takes = self.sequence_takes.clone();
+        let mut active_take = self.active_take;
+        crate::scene::normalize_sequence_refs(
+            &mut sequence,
+            &mut sequences,
+            &mut active_sequence,
+            &mut sequence_takes,
+            &mut active_take,
+        );
+        let active_sequence_ref = sequence;
+        let has_sequence = !sequences.is_empty();
+        let sequences_out = if sequences.len() > 1 {
+            sequences
+        } else {
+            Vec::new()
+        };
+        let sequence_takes_out = if has_sequence && sequence_takes.iter().any(|t| *t > 0) {
+            sequence_takes
+        } else {
+            Vec::new()
+        };
         GesDocument {
             scene: GesHeader {
                 version: GES_VERSION,
@@ -1035,6 +1063,11 @@ impl SceneData {
                 sky_intensity: self.sky_env_intensity,
                 navmesh: self.navmesh_rel.clone(),
                 ui_doc: self.ui_doc.clone(),
+                sequence: active_sequence_ref,
+                sequences: sequences_out,
+                active_sequence: active_sequence as u32,
+                active_take: if has_sequence { active_take } else { 0 },
+                sequence_takes: sequence_takes_out,
                 ui_lang: self.ui_lang.clone(),
                 probe_volume: None,
                 probe_volume_rel: None,
@@ -1136,6 +1169,14 @@ impl SceneData {
             sky_graph_rel: doc.settings.sky_graph.clone(),
             sky_env_intensity: doc.settings.sky_intensity,
             ui_doc: doc.settings.ui_doc.clone(),
+            // Э9: список последовательностей; легаси `sequence` мигрирует
+            // в список одной записью, `sequence`-зеркало выставит
+            // normalize_sequences ниже.
+            sequence: doc.settings.sequence.clone(),
+            sequences: doc.settings.sequences.clone(),
+            active_sequence: doc.settings.active_sequence,
+            active_take: doc.settings.active_take,
+            sequence_takes: doc.settings.sequence_takes.clone(),
             ui_lang: doc.settings.ui_lang.clone(),
             navmesh_rel: doc.settings.navmesh.clone(),
             // Мультивольюмы (этап 2) + миграция легаси-полей этапа 1:
@@ -1246,6 +1287,7 @@ impl SceneData {
                 .collect(),
             warnings: version_warn.into_iter().collect(),
         };
+        out.normalize_sequences();
         out.post_graphs = doc
             .settings
             .post_graphs
@@ -2740,6 +2782,11 @@ impl SceneData {
             sky_env_rel: None,
             navmesh_rel: None,
             ui_doc: None,
+            sequence: None,
+            sequences: Vec::new(),
+            active_sequence: 0,
+            active_take: 0,
+            sequence_takes: Vec::new(),
             ui_lang: crate::scene::default_ui_lang(),
             probe_volumes: Vec::new(),
             reflection_probes: Vec::new(),

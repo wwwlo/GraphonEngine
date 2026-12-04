@@ -182,6 +182,12 @@ pub struct UiPrefs {
     pub machine_window_docked: bool,
     #[serde(default)]
     pub machine_editing: Option<String>,
+    #[serde(default)]
+    pub sequence_open: bool,
+    #[serde(default)]
+    pub sequence_docked: bool,
+    #[serde(default)]
+    pub sequence_editing: Option<String>,
     /// Активный инструмент вьюпорта и состояние окна «Расселение».
     #[serde(default)]
     pub tool: String,
@@ -316,6 +322,9 @@ impl Default for UiPrefs {
             machine_window_open: false,
             machine_window_docked: true,
             machine_editing: None,
+            sequence_open: false,
+            sequence_docked: false,
+            sequence_editing: None,
             tool: String::new(),
             scatter_window_open: true,
             scatter_window_docked: false,

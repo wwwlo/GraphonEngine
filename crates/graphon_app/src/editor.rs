@@ -99,6 +99,7 @@ pub const WIN_INPUT: &str = "Ввод";
 pub const WIN_NAVMESH: &str = "Навмеш";
 pub const WIN_NLA: &str = "НЛА";
 pub const WIN_MACHINE: &str = "Анимационная машина";
+pub const WIN_SEQUENCE: &str = "Последовательность";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -189,6 +190,14 @@ pub fn test_session() -> EditorSession {
         machine_graph_positions: std::collections::HashMap::new(),
         machine_graph_selected: None,
         machine_graph_selected_state: None,
+        sequence_open: false,
+        sequence_docked: false,
+        sequence_editing: None,
+        sequence_draft: None,
+        sequence_draft_rel: None,
+        sequence_saved_text: None,
+        sequence_editor: Default::default(),
+        sequence_preview: None,
         nla_editor: Default::default(),
         navmesh_config: Default::default(),
         navmesh_last_bake: None,

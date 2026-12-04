@@ -427,6 +427,7 @@ pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::NavMesh => "Навмеш",
         AssetKind::NlaComposition => "NLA-композиция",
         AssetKind::AnimMachine => "Анимационная машина",
+        AssetKind::Sequence => "Последовательность",
         AssetKind::Folder => "Папка",
     }
 }
@@ -524,6 +525,7 @@ pub(crate) fn entry_tiles(
         AssetKind::NavMesh => navmesh_tile(ui, world, session, e),
         AssetKind::NlaComposition => nla_tile(ui, world, session, e),
         AssetKind::AnimMachine => machine_tile(ui, world, session, e),
+        AssetKind::Sequence => sequence_tile(ui, world, session, e),
         AssetKind::Folder => folder_tile(ui, world, session, e),
         AssetKind::Mesh => mesh_entry_tiles(ui, world, session, previews, e),
         AssetKind::Texture => texture_tile(ui, world, session, e),
@@ -747,6 +749,33 @@ fn machine_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         session.machine_window_open = true;
     }
     // Драг — груз .geam: дроп на «Аниматор:» в инспекторе.
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
+}
+
+/// Последовательность .geseq: двойной клик — окно «Последовательность»
+/// (таймлайн сцены); во вьюпорт не спавнится.
+fn sequence_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetEntry,
+) {
+    let rel = e.rel.clone();
+    let resp = tile_frame(
+        ui,
+        session,
+        e.kind,
+        (e.size, e.modified),
+        &rel,
+        &e.name,
+        e.rel.clone(),
+        |p, r| {
+            crate::content_browser::icons::paint_sequence_big(p, r);
+        },
+    );
+    if resp.double_clicked() {
+        crate::sequence_editor::request_open_sequence(world, session, rel.clone());
+    }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }
 
