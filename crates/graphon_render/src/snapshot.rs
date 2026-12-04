@@ -1395,8 +1395,8 @@ pub struct FogNoiseSnapshot {
 /// Максимум партикл-систем в сцене: слоты read-only storage-таблицы
 /// параметров + пулы CPU-симуляции.
 pub const MAX_PARTICLE_SYSTEMS: usize = 16;
-/// Параметры системы для shaders/particles.wgsl: 4 × vec4f.
-pub const PARTICLE_SYSTEM_FLOATS: usize = 16;
+/// Параметры системы для shaders/particles.wgsl: 5 × vec4f.
+pub const PARTICLE_SYSTEM_FLOATS: usize = 20;
 pub const PARTICLE_SYSTEM_PARAMS_BYTES: u64 = (PARTICLE_SYSTEM_FLOATS * 4) as u64;
 
 // ─── Частицы (этап 17) ───────────────────────────────────────────────────
@@ -1503,6 +1503,8 @@ pub struct ParticleDraw {
     pub cast_shadows: bool,
     /// Запись движения самой частицы и камеры в velocity target.
     pub motion_vectors: bool,
+    /// Hashed alpha test с бинарным покрытием и MASK_BIT_ALPHA_HASH для TAA.
+    pub alpha_hashed: bool,
     /// Общий порог alpha для depth/shadow variants.
     pub alpha_cutoff: f32,
     /// Particle Shader Graph (.gsg kind=particle); 0 — встроенный pipeline.

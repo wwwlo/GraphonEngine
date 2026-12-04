@@ -7,6 +7,9 @@
 //! flow-фазы, normal и custom lighting, DepthFade→coverage), явный
 //! distortion-граф HotAir, A/B на одном simulation frame и runtime-прогон
 //! depth_write/motion_vectors; PNG — `vfx_smoke_particle_sg_*.png`.
+//! `GRAPHON_PARTICLE_HASHED=1` — hashed Alpha + автоматические depth/motion,
+//! TAA on/off, velocity/depth/shadow A/B; с `GRAPHON_PARTICLE_SG=1` тот же
+//! сценарий исполняется через Particle SG. PNG — `vfx_smoke_*hashed*.png`.
 
 use std::sync::mpsc;
 
@@ -131,6 +134,37 @@ fn main() {
         });
     }
 
+    let particle_hashed = std::env::var("GRAPHON_PARTICLE_HASHED").as_deref() == Ok("1");
+    assert!(
+        !particle_hashed || mode != ParticleSgMode::Extended,
+        "hashed smoke использует built-in или GRAPHON_PARTICLE_SG=1, не extended"
+    );
+    if particle_hashed {
+        let params = &mut world.particles[smoke].params;
+        params.alpha_hashed = true;
+        // Автоматические производные проверяются из намеренно выключенных
+        // авторских флагов, а не из заранее подготовленной фикстуры.
+        params.depth_write = false;
+        params.motion_vectors = false;
+        params.cast_shadows = true;
+        world.lights.push(graphon_app::world::PointLight {
+            id: 9_305,
+            name: "vfx smoke hashed point shadow".into(),
+            local: glam::Mat4::from_translation(glam::Vec3::new(1.5, 2.5, 1.0)),
+            transform: glam::Mat4::from_translation(glam::Vec3::new(1.5, 2.5, 1.0)),
+            radius: 12.0,
+            cast_shadows: true,
+            ..Default::default()
+        });
+        world.taa_enabled = true;
+        world.dlaa_enabled = false;
+        world.auto_exposure_enabled = false;
+        world.gi_accum_enabled = false;
+        world.ssr_enabled = false;
+        world.fog_enabled = false;
+        world.shadow_taa_enabled = false;
+    }
+
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -203,6 +237,12 @@ fn main() {
                 "distortion strength override получил страницу SG"
             );
         }
+        if particle_hashed && world.particles[smoke].params.alpha_hashed {
+            let draw = &snapshot.particles.draws[smoke];
+            assert!(draw.alpha_hashed, "hashed-флаг дошёл до snapshot");
+            assert!(draw.depth_write, "hashed автоматически включает depth");
+            assert!(draw.motion_vectors, "hashed автоматически включает motion");
+        }
         let commands = renderer.render(
             &device,
             &queue,
@@ -246,6 +286,10 @@ fn main() {
         .iter()
         .any(|d| { d.flow_layer > graphon_render::textures::MISSING_TEXTURE_LAYER }));
     assert!(frame.draws.iter().any(|d| d.distortion_layer > 0));
+    if particle_hashed {
+        run_hashed_checks(&mut world, smoke, mode, &full, &mut render);
+        return;
+    }
     save_png(
         match mode {
             ParticleSgMode::Off => "vfx_smoke_full",
@@ -404,6 +448,139 @@ fn main() {
 
     log::info!(
         "VFX smoke ok: flipbook={flipbook_frames:?}, distortion diff={distortion_diff}, normal diff={normal_diff}, flow diff={flow_diff}; artifacts/vfx_smoke_*.png"
+    );
+}
+
+fn run_hashed_checks(
+    world: &mut World,
+    smoke: usize,
+    mode: ParticleSgMode,
+    initial: &[u8],
+    render: &mut impl FnMut(&mut World, bool) -> Vec<u8>,
+) {
+    let prefix = match mode {
+        ParticleSgMode::Off => "vfx_smoke_particle_hashed",
+        ParticleSgMode::Basic => "vfx_smoke_particle_sg_hashed",
+        ParticleSgMode::Extended => unreachable!("extended hashed smoke отклонён выше"),
+    };
+
+    // Неподвижная симуляция: TAA-джиттер продолжается, поэтому кадр обязан
+    // сойтись несмотря на смену стохастического силуэта в depth/mask.
+    let mut converged = initial.to_vec();
+    for _ in 0..16 {
+        converged = render(world, false);
+    }
+    let settled = render(world, false);
+    let static_diff = frame_diff(&converged, &settled);
+    assert!(
+        static_diff < 4.0,
+        "hashed+TAA не стабилизировался: mean RGB diff={static_diff:.3}"
+    );
+    save_png(&format!("{prefix}_taa_on"), &converged);
+
+    world.taa_enabled = false;
+    let raw = render(world, false);
+    let temporal_diff = diff_pixels(&converged, &raw);
+    assert!(
+        temporal_diff > 20,
+        "TAA должен сглаживать сырой hashed-кадр: diff={temporal_diff}"
+    );
+    save_png(&format!("{prefix}_taa_off"), &raw);
+
+    // На том же simulation frame обычный Alpha сохраняет полупрозрачный blend.
+    world.particles[smoke].params.alpha_hashed = false;
+    world.update(0.0);
+    let blended = render(world, false);
+    let coverage_diff = diff_pixels(&raw, &blended);
+    assert!(
+        coverage_diff > 20,
+        "hashed и обычный Alpha обязаны различаться: diff={coverage_diff}"
+    );
+    save_png(&format!("{prefix}_alpha_blend"), &blended);
+
+    world.taa_enabled = true;
+    let mut blended_converged = blended.clone();
+    for _ in 0..16 {
+        blended_converged = render(world, false);
+    }
+    let alpha_mean_diff = frame_diff(&converged, &blended_converged);
+    assert!(
+        alpha_mean_diff < 8.0,
+        "temporal mean hashed не соответствует Alpha blend: mean RGB diff={alpha_mean_diff:.3}"
+    );
+    save_png(&format!("{prefix}_alpha_blend_taa"), &blended_converged);
+
+    // Автоматический motion: при выключении hashed авторский motion=false,
+    // поэтому Velocity A/B проверяет именно производный hashed pipeline.
+    world.particles[smoke].params.alpha_hashed = true;
+    world.update(0.0);
+    world.debug_view = DebugView::Velocity;
+    let velocity_on = render(world, true);
+    world.particles[smoke].params.alpha_hashed = false;
+    world.update(0.0);
+    let velocity_off = render(world, false);
+    let velocity_diff = diff_pixels(&velocity_on, &velocity_off);
+    assert!(
+        velocity_diff > 20,
+        "hashed обязан писать velocity после среза: diff={velocity_diff}"
+    );
+    save_png(&format!("{prefix}_velocity_on"), &velocity_on);
+    save_png(&format!("{prefix}_velocity_off"), &velocity_off);
+
+    world.particles[smoke].params.alpha_hashed = true;
+    world.update(0.0);
+    world.debug_view = DebugView::Depth;
+    let depth_on = render(world, false);
+    world.particles[smoke].params.alpha_hashed = false;
+    world.update(0.0);
+    let depth_off = render(world, false);
+    let depth_diff = diff_pixels(&depth_on, &depth_off);
+    assert!(
+        depth_diff > 20,
+        "hashed обязан писать merged depth: diff={depth_diff}"
+    );
+    save_png(&format!("{prefix}_depth_on"), &depth_on);
+    save_png(&format!("{prefix}_depth_off"), &depth_off);
+
+    // CSM использует тот же world hash и mip-floor; добавленный выше point
+    // light дополнительно исполняет point-shadow hashed pipeline на кадрах.
+    world.particles[smoke].params.alpha_hashed = true;
+    world.particles[smoke].params.cast_shadows = true;
+    world.update(0.0);
+    world.debug_view = DebugView::ShadowAtlas;
+    let shadow_on = render(world, false);
+    world.particles[smoke].params.cast_shadows = false;
+    world.update(0.0);
+    let shadow_off = render(world, false);
+    let shadow_diff = diff_pixels(&shadow_on, &shadow_off);
+    assert!(
+        shadow_diff > 20,
+        "hashed caster обязан менять CSM atlas: diff={shadow_diff}"
+    );
+    save_png(&format!("{prefix}_shadow_on"), &shadow_on);
+    save_png(&format!("{prefix}_shadow_off"), &shadow_off);
+
+    // Caster остаётся включённым: это A/B именно hashed и cutoff веток
+    // particles_shadow.wgsl, а не повтор проверки «есть ли тень вообще».
+    world.particles[smoke].params.cast_shadows = true;
+    world.particles[smoke].params.alpha_hashed = false;
+    world.particles[smoke].params.alpha_cutoff = 0.5;
+    world.update(0.0);
+    let shadow_cutoff = render(world, false);
+    let shadow_mode_diff = diff_pixels(&shadow_on, &shadow_cutoff);
+    assert!(
+        shadow_mode_diff > 20,
+        "hashed shadow обязана отличаться от cutoff shadow: diff={shadow_mode_diff}"
+    );
+    save_png(&format!("{prefix}_shadow_cutoff"), &shadow_cutoff);
+
+    world.particles[smoke].params.alpha_hashed = true;
+    world.particles[smoke].params.cast_shadows = true;
+    world.taa_enabled = true;
+    world.debug_view = DebugView::Final;
+    world.update(0.0);
+    log::info!(
+        "Particle hashed ok: static={static_diff:.3}, temporal={temporal_diff}, coverage={coverage_diff}, alpha_mean={alpha_mean_diff:.3}, velocity={velocity_diff}, depth={depth_diff}, shadow={shadow_diff}, shadow_mode={shadow_mode_diff}; artifacts/{prefix}_*.png"
     );
 }
 
@@ -723,6 +900,19 @@ fn install_particle_graph(world: &mut World, smoke: usize) -> u64 {
 fn force_sg_identity_rehash(world: &mut World) {
     world.invalidate_sg_identity_cache();
     world.touch();
+}
+
+fn frame_diff(a: &[u8], b: &[u8]) -> f32 {
+    let sum: u64 = a
+        .chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .map(|(x, y)| {
+            (x[0] as i32 - y[0] as i32).unsigned_abs() as u64
+                + (x[1] as i32 - y[1] as i32).unsigned_abs() as u64
+                + (x[2] as i32 - y[2] as i32).unsigned_abs() as u64
+        })
+        .sum();
+    sum as f32 / (WIDTH * HEIGHT) as f32 / 3.0
 }
 
 fn diff_pixels(a: &[u8], b: &[u8]) -> usize {

@@ -1365,6 +1365,7 @@ impl Renderer {
                 params[i + 13] = if d.cast_shadows { 1.0 } else { 0.0 };
                 params[i + 14] = if d.motion_vectors { 1.0 } else { 0.0 };
                 params[i + 15] = d.alpha_cutoff;
+                params[i + 16] = if d.alpha_hashed { 1.0 } else { 0.0 };
             }
             uploads.write_buffer(
                 self.resources.particle_params_buffer(),

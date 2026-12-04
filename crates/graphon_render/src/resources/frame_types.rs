@@ -199,6 +199,7 @@ pub(crate) struct ParticleVariant {
     pub merged_depth_pipeline: Option<RenderPipeline>,
     pub motion_pipeline: Option<RenderPipeline>,
     pub depth_motion_pipeline: Option<RenderPipeline>,
+    pub hashed_pipeline: Option<RenderPipeline>,
     pub distortion_pipeline: Option<RenderPipeline>,
     /// Теневой depth-only пайплайн particle caster'ов (CSM, шаблон
     /// particles_shadow.wgsl, группа 0 — bgl_shadow_sg_vp). None — ошибка
@@ -616,6 +617,7 @@ pub struct FrameResources {
     pub particle_merged_depth_pipeline: RenderPipeline,
     pub particle_motion_pipeline: RenderPipeline,
     pub particle_depth_motion_pipeline: RenderPipeline,
+    pub particle_hashed_pipeline: RenderPipeline,
     pub particle_distortion_pipeline: RenderPipeline,
     /// Частицы в тенях: built-in alpha-only caster'ы (CSM и грани точечных).
     pub(crate) particle_shadow_pipeline: RenderPipeline,
@@ -1300,6 +1302,7 @@ pub(crate) struct FramePipelines {
     pub(crate) particle_merged_depth_pipeline: RenderPipeline,
     pub(crate) particle_motion_pipeline: RenderPipeline,
     pub(crate) particle_depth_motion_pipeline: RenderPipeline,
+    pub(crate) particle_hashed_pipeline: RenderPipeline,
     pub(crate) particle_distortion_pipeline: RenderPipeline,
     /// Built-in частицы в тенях (CSM и грани точечных): depth-only
     /// alpha-only шаблон particles_shadow.wgsl.

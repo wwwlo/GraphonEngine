@@ -40,6 +40,7 @@ pub(crate) struct GeometryPipelines {
     pub(crate) particle_merged_depth_pipeline: RenderPipeline,
     pub(crate) particle_motion_pipeline: RenderPipeline,
     pub(crate) particle_depth_motion_pipeline: RenderPipeline,
+    pub(crate) particle_hashed_pipeline: RenderPipeline,
     pub(crate) particle_distortion_pipeline: RenderPipeline,
     /// Built-in caster'ы частиц в тенях: CSM и грани точечных (alpha-only
     /// depth, группа 0 — bgl_shadow_sg_vp вместо bgl_frame).
@@ -158,6 +159,7 @@ pub(crate) fn create_particle_pipeline(
     fragment_entry: &str,
     depth_write: bool,
     motion_vectors: bool,
+    hashed_alpha: bool,
 ) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(label),
@@ -202,6 +204,18 @@ pub(crate) fn create_particle_pipeline(
                     format: gbuffer_spec::VELOCITY_FORMAT,
                     blend: None,
                     write_mask: if motion_vectors {
+                        ColorWrites::ALL
+                    } else {
+                        ColorWrites::empty()
+                    },
+                }),
+                // Hashed-частицы отмечают стохастический силуэт для TAA.
+                // Остальные pipelines имеют attachment, но не затирают ID и
+                // материальные биты уже записанной геометрии.
+                Some(ColorTargetState {
+                    format: TextureFormat::R32Uint,
+                    blend: None,
+                    write_mask: if hashed_alpha {
                         ColorWrites::ALL
                     } else {
                         ColorWrites::empty()
@@ -990,6 +1004,7 @@ impl GeometryPipelines {
             "fs_particles",
             false,
             false,
+            false,
         );
         let particle_depth_pipeline = create_particle_pipeline(
             device,
@@ -1000,6 +1015,7 @@ impl GeometryPipelines {
             "vs_particles",
             "fs_particles_depth",
             true,
+            false,
             false,
         );
         let particle_merged_depth_pipeline = create_particle_merged_depth_pipeline(
@@ -1019,6 +1035,7 @@ impl GeometryPipelines {
             "fs_particles_motion",
             false,
             true,
+            false,
         );
         let particle_depth_motion_pipeline = create_particle_pipeline(
             device,
@@ -1030,6 +1047,19 @@ impl GeometryPipelines {
             "fs_particles_depth_motion",
             true,
             true,
+            false,
+        );
+        let particle_hashed_pipeline = create_particle_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_particles,
+            &particle_shader,
+            "particles hashed alpha + depth + motion + mask",
+            "vs_particles_motion",
+            "fs_particles_hashed_motion",
+            true,
+            true,
+            true,
         );
         let particle_distortion_pipeline = create_particle_pipeline(
             device,
@@ -1039,6 +1069,7 @@ impl GeometryPipelines {
             "particles distortion",
             "vs_particles_distortion",
             "fs_particles_distortion",
+            false,
             false,
             false,
         );
@@ -1087,6 +1118,7 @@ impl GeometryPipelines {
             particle_merged_depth_pipeline,
             particle_motion_pipeline,
             particle_depth_motion_pipeline,
+            particle_hashed_pipeline,
             particle_distortion_pipeline,
             particle_shadow_pipeline,
             particle_shadow_point_pipeline,

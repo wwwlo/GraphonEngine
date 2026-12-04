@@ -2435,6 +2435,7 @@ impl FrameResources {
                 merged_depth_pipeline: None,
                 motion_pipeline: None,
                 depth_motion_pipeline: None,
+                hashed_pipeline: None,
                 distortion_pipeline: None,
                 shadow: None,
                 point_shadow: None,
@@ -2467,6 +2468,7 @@ impl FrameResources {
             "fs_particles",
             false,
             false,
+            false,
         );
         let depth_pipeline = super::frame_init::create_particle_pipeline(
             device,
@@ -2477,6 +2479,7 @@ impl FrameResources {
             "vs_particles",
             "fs_particles_depth",
             true,
+            false,
             false,
         );
         let merged_depth_pipeline = super::frame_init::create_particle_merged_depth_pipeline(
@@ -2496,6 +2499,7 @@ impl FrameResources {
             "fs_particles_motion",
             false,
             true,
+            false,
         );
         let depth_motion_pipeline = super::frame_init::create_particle_pipeline(
             device,
@@ -2505,6 +2509,19 @@ impl FrameResources {
             &label,
             "vs_particles_motion",
             "fs_particles_depth_motion",
+            true,
+            true,
+            false,
+        );
+        let hashed_pipeline = super::frame_init::create_particle_pipeline(
+            device,
+            &self.bgl_frame,
+            &self.bgl_particles,
+            &module,
+            &label,
+            "vs_particles_motion",
+            "fs_particles_hashed_motion",
+            true,
             true,
             true,
         );
@@ -2518,6 +2535,7 @@ impl FrameResources {
             "fs_particles_distortion",
             false,
             false,
+            false,
         );
         let mut variant = match captured_validation_error(device, guard) {
             Some(e) => return error(e),
@@ -2529,6 +2547,7 @@ impl FrameResources {
                 merged_depth_pipeline: Some(merged_depth_pipeline),
                 motion_pipeline: Some(motion_pipeline),
                 depth_motion_pipeline: Some(depth_motion_pipeline),
+                hashed_pipeline: Some(hashed_pipeline),
                 distortion_pipeline: Some(distortion_pipeline),
                 // Тень собирается отдельной ошибкой ниже: валидные color/
                 // distortion/depth/motion пайплайны при ней не обнуляются.

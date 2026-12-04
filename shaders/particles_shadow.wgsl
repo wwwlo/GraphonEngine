@@ -36,6 +36,8 @@ struct ParticleSystem {
     flags: vec4f,
     // x = depth write, y = cast shadows, z = motion vectors, w = alpha cutoff.
     variants: vec4f,
+    // x = hashed alpha, yzw reserved.
+    hashing: vec4f,
 };
 
 struct Particle {
@@ -260,11 +262,12 @@ fn particle_shadow_alpha(in: ParticleShadowVsOut) -> f32 {
         );
         flow_blend = abs(fract(in.lifetime_t) * 2.0 - 1.0);
     }
+    let color_layer = i32(system.layers.x + 0.5);
     var color = textureSampleLevel(
         material_tex,
         material_sampler,
         uv0,
-        i32(system.layers.x + 0.5),
+        color_layer,
         0.0,
     );
     if (flow_enabled) {
@@ -272,10 +275,32 @@ fn particle_shadow_alpha(in: ParticleShadowVsOut) -> f32 {
             material_tex,
             material_sampler,
             uv1,
-            i32(system.layers.x + 0.5),
+            color_layer,
             0.0,
         );
         color = mix(color, color1, flow_blend);
+    }
+    // Паритет mip-floor с color-проходом: сглаживается только альфа среза.
+    if (system.hashing.x > 0.5 && color_layer > 0) {
+        let texel = vec2f(textureDimensions(material_tex, 0));
+        var cut_alpha = textureSampleLevel(
+            material_tex,
+            material_sampler,
+            uv0,
+            color_layer,
+            alpha_cut_lod(uv0, texel),
+        ).a;
+        if (flow_enabled) {
+            let cut_alpha1 = textureSampleLevel(
+                material_tex,
+                material_sampler,
+                uv1,
+                color_layer,
+                alpha_cut_lod(uv1, texel),
+            ).a;
+            cut_alpha = mix(cut_alpha, cut_alpha1, flow_blend);
+        }
+        color.a = cut_alpha;
     }
     color *= in.color;
     //%SG_BEGIN%
@@ -289,7 +314,11 @@ fn particle_shadow_cutout(in: ParticleShadowVsOut) {
     // Срез альфы системы (variants.w): порог материала, как у
     // depth-энтри particles.wgsl, но без soft-depth и coverage.
     let alpha = particle_shadow_alpha(in);
-    if (alpha < system.variants.w) {
+    if (system.hashing.x > 0.5) {
+        if (!hashed_alpha_keep(alpha, in.world)) {
+            discard;
+        }
+    } else if (alpha < system.variants.w) {
         discard;
     }
 }

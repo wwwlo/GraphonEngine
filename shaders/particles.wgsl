@@ -26,6 +26,8 @@ struct ParticleSystem {
     flags: vec4f,
     // x = depth write, y = cast shadows, z = motion vectors, w = alpha cutoff.
     variants: vec4f,
+    // x = hashed alpha, yzw reserved.
+    hashing: vec4f,
 };
 
 struct Particle {
@@ -54,6 +56,7 @@ struct ParticleVsOut {
     @location(7) @interpolate(flat) lifetime_t: f32,
     @location(8) clip_now: vec4f,
     @location(9) prev_clip: vec4f,
+    @location(10) world: vec3f,
 };
 
 fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut {
@@ -63,6 +66,7 @@ fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut 
     out.pos = vec4f(0.0, 0.0, 2.0, 1.0);
     out.clip_now = out.pos;
     out.prev_clip = out.pos;
+    out.world = vec3f(0.0);
     out.uv = vec2f(0.0);
     out.color = vec4f(0.0);
     out.tangent = vec3f(1.0, 0.0, 0.0);
@@ -107,6 +111,7 @@ fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut 
     let tangent = normalize(xdir - normal * dot(xdir, normal));
 
     out.pos = frame.view_proj * vec4f(world, 1.0);
+    out.world = world;
     out.clip_now = out.pos;
     out.prev_clip = out.pos;
     // corner.y растёт вверх, а V текстуры — вниз от её верхнего левого угла.
@@ -268,11 +273,12 @@ fn particle_shade(in: ParticleVsOut) -> ParticleShade {
         );
         flow_blend = abs(fract(in.lifetime_t) * 2.0 - 1.0);
     }
+    let color_layer = i32(system.layers.x + 0.5);
     var color = textureSampleLevel(
         material_tex,
         material_sampler,
         uv0,
-        i32(system.layers.x + 0.5),
+        color_layer,
         0.0,
     );
     if (flow_enabled) {
@@ -280,10 +286,34 @@ fn particle_shade(in: ParticleVsOut) -> ParticleShade {
             material_tex,
             material_sampler,
             uv1,
-            i32(system.layers.x + 0.5),
+            color_layer,
             0.0,
         );
         color = mix(color, color1, flow_blend);
+    }
+    // Hashed alpha: микродеталь маски вблизи усредняется mip-floor'ом,
+    // RGB остаётся резким. Ветка одинакова для всей системы, а все
+    // производные и выборки выполняются до discard.
+    if (system.hashing.x > 0.5 && color_layer > 0) {
+        let texel = vec2f(textureDimensions(material_tex, 0));
+        var cut_alpha = textureSampleLevel(
+            material_tex,
+            material_sampler,
+            uv0,
+            color_layer,
+            alpha_cut_lod(uv0, texel),
+        ).a;
+        if (flow_enabled) {
+            let cut_alpha1 = textureSampleLevel(
+                material_tex,
+                material_sampler,
+                uv1,
+                color_layer,
+                alpha_cut_lod(uv1, texel),
+            ).a;
+            cut_alpha = mix(cut_alpha, cut_alpha1, flow_blend);
+        }
+        color.a = cut_alpha;
     }
     color *= in.color;
 
@@ -337,6 +367,14 @@ fn particle_fragment_color(in: ParticleVsOut, cutout: bool) -> vec4f {
     // Порт lighting умножен и встроенным дефолтом (1 — unlit), и светом графа.
     let color = vec4f(shade.color.rgb * shade.lighting, shade.color.a);
     let alpha = soft_coverage(in.pos, color.a, system.layers.y) * shade.coverage;
+    if (system.hashing.x > 0.5) {
+        if (!hashed_alpha_keep(alpha, in.world)) {
+            discard;
+        }
+        // Вероятность выживания уже несёт исходную альфу: повторное
+        // premultiply на неё дало бы двойное ослабление покрытия.
+        return vec4f(color.rgb, 1.0);
+    }
     if (cutout && alpha < system.variants.w) {
         discard;
     }
@@ -367,12 +405,16 @@ struct ParticleMotionOut {
     @location(1) velocity: vec2f,
 };
 
+fn particle_velocity(in: ParticleVsOut) -> vec2f {
+    let ndc_now = in.clip_now.xy / in.clip_now.w;
+    let ndc_prev = in.prev_clip.xy / in.prev_clip.w;
+    return ndc_now - ndc_prev;
+}
+
 fn particle_motion_out(in: ParticleVsOut, cutout: bool) -> ParticleMotionOut {
     var out: ParticleMotionOut;
     out.color = particle_fragment_color(in, cutout);
-    let ndc_now = in.clip_now.xy / in.clip_now.w;
-    let ndc_prev = in.prev_clip.xy / in.prev_clip.w;
-    out.velocity = ndc_now - ndc_prev;
+    out.velocity = particle_velocity(in);
     return out;
 }
 
@@ -384,6 +426,27 @@ fn fs_particles_motion(in: ParticleVsOut) -> ParticleMotionOut {
 @fragment
 fn fs_particles_depth_motion(in: ParticleVsOut) -> ParticleMotionOut {
     return particle_motion_out(in, true);
+}
+
+struct ParticleHashedMotionOut {
+    @location(0) color: vec4f,
+    @location(1) velocity: vec2f,
+    @location(2) mask: vec4u,
+};
+
+// Hashed Alpha всегда использует depth+motion pipeline. Бит 30 попадает и в
+// текущую маску, и в её TAA-снимок; строгая валидация истории релаксится на
+// обеих сторонах стохастического силуэта.
+@fragment
+fn fs_particles_hashed_motion(in: ParticleVsOut) -> ParticleHashedMotionOut {
+    var out: ParticleHashedMotionOut;
+    out.color = particle_fragment_color(in, true);
+    out.velocity = particle_velocity(in);
+    // Выживший бинарный фрагмент — новый передний surface: его mask заменяет
+    // ID/post/forward-биты фона. Отброшенные фрагменты сохраняют фон через
+    // LoadOp::Load, а не-хэш pipelines имеют mask write mask NONE.
+    out.mask = vec4u(MASK_BIT_ALPHA_HASH);
+    return out;
 }
 
 @fragment

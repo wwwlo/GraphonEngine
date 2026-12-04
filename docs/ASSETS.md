@@ -331,7 +331,15 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
   в YAML, поэтому старые сцены сохраняют read-only depth, отсутствие теней и
   прежний TAA. `alpha_cutoff` (дефолт 0.5) задаёт срез только для depth/shadow;
   цветовой alpha/additive blend порог не использует. Distortion в depth/velocity
-  не пишет.
+  не пишет;
+- `alpha_hashed` — opt-in hashed alpha только для `blend: alpha`. Итоговая альфа
+  после soft/SG coverage становится бинарным стохастическим покрытием через общий
+  с mesh мировой hash и mip-floor; TAA сглаживает зерно. Режим автоматически
+  включает `depth_write` и `motion_vectors`, игнорирует `alpha_cutoff`, пишет
+  `MASK_BIT_ALPHA_HASH`; CSM/point shadows используют общий мировой hash и
+  mip-floor, но soft-depth и SG coverage в тенях не применяются. Additive и
+  Distortion флаг игнорируют. Это параметр партикл-ноды, а не generic-флаг
+  `.gmat`; дефолт `false` в YAML не сериализуется.
 
 Собранный пример — `assets/scenes/particle_vfx.ges`: Flame (`bonfire_flame_1`,
 4×4, additive), Smoke (`smoke1` + `smoke1_nmap` + flow `pfx_distortion`, alpha),
@@ -343,6 +351,10 @@ HotAir (`hot_air_seq`, 4×4 + `pfx_distortion`, distortion). GPU A/B —
 проверяет graph flow/фазы, DepthFade, normal/custom lighting, explicit Distortion
 и opt-in depth/motion/CSM shadows с A/B PNG; два добавленных теневых point light
 проверяют point-shadow pipeline и sel offset второго источника. Артефакты — `artifacts/vfx_smoke_particle_sg_*.png`.
+`GRAPHON_PARTICLE_HASHED=1` включает отдельный hashed-сценарий с TAA on/off,
+velocity/depth/shadow A/B и новыми `artifacts/vfx_smoke_particle_hashed_*.png`;
+в сочетании с `GRAPHON_PARTICLE_SG=1` тот же сценарий проверяет SG pipeline и
+пишет `artifacts/vfx_smoke_particle_sg_hashed_*.png`.
 Готовый textured alpha-материал —
 `assets/materials/demo_particle_alpha.gmat`; его граф сохраняет общий
 flipbook/flow/premultiplied-путь и подходит для A/B с built-in.

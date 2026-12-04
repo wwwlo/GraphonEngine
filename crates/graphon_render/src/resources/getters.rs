@@ -85,15 +85,21 @@ impl FrameResources {
         static_key: u64,
         depth_write: bool,
         motion_vectors: bool,
+        alpha_hashed: bool,
     ) -> Option<&RenderPipeline> {
         self.particle_variants
             .iter()
             .find(|v| v.uid == uid && v.static_key == static_key)
-            .and_then(|v| match (depth_write, motion_vectors) {
-                (false, false) => v.pipeline.as_ref(),
-                (true, false) => v.depth_pipeline.as_ref(),
-                (false, true) => v.motion_pipeline.as_ref(),
-                (true, true) => v.depth_motion_pipeline.as_ref(),
+            .and_then(|v| {
+                if alpha_hashed {
+                    return v.hashed_pipeline.as_ref();
+                }
+                match (depth_write, motion_vectors) {
+                    (false, false) => v.pipeline.as_ref(),
+                    (true, false) => v.depth_pipeline.as_ref(),
+                    (false, true) => v.motion_pipeline.as_ref(),
+                    (true, true) => v.depth_motion_pipeline.as_ref(),
+                }
             })
     }
 

@@ -843,7 +843,7 @@ mod particles_section_guard {
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1600.0, 1200.0),
+            egui::vec2(1600.0, 1280.0),
         ));
         raw.events = events;
         let mut full = ctx.run_ui(raw, |ctx| {
@@ -907,7 +907,7 @@ mod particles_section_guard {
                 // остаётся штатной (280), где раньше обрезались кнопки пикера.
                 session.capture_float_rect(
                     crate::editor::WIN_DETAILS,
-                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(280.0, 1180.0)),
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(280.0, 1240.0)),
                 );
             }
             let _ = run_details(&ctx, &mut world, &mut session, docked, Vec::new());
@@ -941,6 +941,7 @@ mod particles_section_guard {
             for needle in [
                 "Flow map",
                 "Сила потока",
+                "Дизеринг альфы",
                 "Запись глубины",
                 "Отбрасывать тени",
                 "Векторы движения",

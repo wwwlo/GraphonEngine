@@ -89,8 +89,13 @@
   текстуры. Object/mesh-входы, `Scene Color`, point-light/probe-ноды, vertex
   stage и рукописный particle WGSL не поддерживаются. Ошибка или чужой класс
   используют встроенный pipeline. Depth/shadow/motion variants включаются
-  настройками particle system и используют её `alpha_cutoff`; они не
-  активируются неявно самим наличием графа. Shadow codegen редуцирует граф
+  настройками particle system и обычно используют её `alpha_cutoff`; они не
+  активируются неявно самим наличием графа. `alpha_hashed` у Alpha-системы —
+  исключение: автоматически включает depth+motion, заменяет cutoff общим
+  `hashed_alpha_keep` от мировой позиции после итоговых SG alpha/coverage и
+  soft-depth, даёт бинарное покрытие и пишет mask-бит для TAA. Встроенная
+  albedo-альфа и тень используют общий `alpha_cut_lod`; произвольные texture
+  samples в пользовательском графе управляются самим графом. Shadow codegen редуцирует граф
   только до `alpha`; DepthFade и Screen Position в этом поддереве запрещены,
   поскольку камерные глубина/координаты не имеют смысла в атласе теней. Такая ошибка оставляет built-in
   shadow, но не отменяет валидный color-вариант.

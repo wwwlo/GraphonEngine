@@ -208,7 +208,7 @@ pub fn run(ctx: &mut FrameContext) {
         .particles
         .draws
         .iter()
-        .any(|d| d.shader != 0 || d.depth_write || d.motion_vectors);
+        .any(|d| d.shader != 0 || d.depth_write || d.motion_vectors || d.alpha_hashed);
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("particles premultiplied"),
@@ -224,6 +224,15 @@ pub fn run(ctx: &mut FrameContext) {
             }),
             Some(wgpu::RenderPassColorAttachment {
                 view: &rt.velocity,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.mask,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
@@ -264,14 +273,19 @@ pub fn run(ctx: &mut FrameContext) {
                     draw.sg_statics_key,
                     draw.depth_write,
                     draw.motion_vectors,
+                    draw.alpha_hashed,
                 )
             })
             .flatten();
-        let builtin = match (draw.depth_write, draw.motion_vectors) {
-            (false, false) => &ctx.resources.particle_pipeline,
-            (true, false) => &ctx.resources.particle_depth_pipeline,
-            (false, true) => &ctx.resources.particle_motion_pipeline,
-            (true, true) => &ctx.resources.particle_depth_motion_pipeline,
+        let builtin = if draw.alpha_hashed {
+            &ctx.resources.particle_hashed_pipeline
+        } else {
+            match (draw.depth_write, draw.motion_vectors) {
+                (false, false) => &ctx.resources.particle_pipeline,
+                (true, false) => &ctx.resources.particle_depth_pipeline,
+                (false, true) => &ctx.resources.particle_motion_pipeline,
+                (true, true) => &ctx.resources.particle_depth_motion_pipeline,
+            }
         };
         let (pipeline, params_offset) = match graph_pipeline {
             Some(pipeline) => (
@@ -417,6 +431,15 @@ pub fn run_distortion(ctx: &mut FrameContext) {
                 },
                 depth_slice: None,
             }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.mask,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
         ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
@@ -482,6 +505,7 @@ mod tests {
             depth_write: false,
             cast_shadows: false,
             motion_vectors: false,
+            alpha_hashed: false,
             alpha_cutoff: 0.5,
             shader: 0,
             sg_params_key: 0,

@@ -582,6 +582,40 @@ fn alpha_hash_mask_bit_plumbed() {
     }
 }
 
+/// Particle hashed alpha использует тот же мировой хэш и mip-floor, что mesh.
+/// Color/depth/motion/merged делят particle_fragment_color, а выделенный
+/// depth+motion entry пишет velocity и бит 30 только для выживших фрагментов.
+#[test]
+fn particle_hashed_alpha_contract() {
+    let view = crate::shader_graph::PARTICLES_WGSL;
+    let shadow = crate::shader_graph::PARTICLES_SHADOW_WGSL;
+    for (path, src) in [("particles.wgsl", view), ("particles_shadow.wgsl", shadow)] {
+        assert!(src.contains("hashing: vec4f"), "{path}: GPU-флаг hashed");
+        assert!(src.contains("alpha_cut_lod("), "{path}: mip-floor альфы");
+        assert!(
+            src.contains("hashed_alpha_keep("),
+            "{path}: общий мировой хэш"
+        );
+    }
+    assert!(
+        view.contains("return vec4f(color.rgb, 1.0);"),
+        "выживший hashed Alpha-фрагмент имеет бинарное покрытие"
+    );
+    let entry = view
+        .split_once("fn fs_particles_hashed_motion")
+        .expect("hashed depth+motion entry")
+        .1;
+    assert!(entry.contains("particle_fragment_color(in, true)"));
+    assert!(entry.contains("particle_velocity(in)"));
+    assert!(entry.contains("vec4u(MASK_BIT_ALPHA_HASH)"));
+
+    let pipelines = include_str!("frame_init/pipelines_geometry.rs");
+    assert!(pipelines.contains("format: TextureFormat::R32Uint"));
+    assert!(pipelines.contains("write_mask: if hashed_alpha"));
+    let graph = include_str!("../render_graph.rs");
+    assert_eq!(graph.matches("\"particles\", \"mask\"").count(), 2);
+}
+
 /// SSR-промахи трассируются и шейдятся в world-space: и BVH-fallback, и
 /// reflection probes обязаны получать мировую нормаль. View-space нормаль из
 /// GBuffer без inv_view поворачивала отражённый луч вместе с камерой — при

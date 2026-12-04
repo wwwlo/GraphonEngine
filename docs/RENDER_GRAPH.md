@@ -53,10 +53,13 @@ feedback-петли предыдущего кадра пунктирными д�
   `scene_color` после `volumetric_fog`, а `forward_transparent` ниже повторно
   копирует обновлённый `fogged` для стекла — feedback-петли внутри pass нет.
   Основной `particles` дополнительно объявляет Load/Store `depth`, `depth_fade`,
-  `depth_merged` и `velocity`: сначала всегда выполняется копия
+  `depth_merged`, `velocity` и `mask`: сначала всегда выполняется копия
   `rt.depth → depth_fade` для любой видимой particle-системы (включая
   distortion-only), затем cutout/motion pipelines пишут свои targets. Обычный
-  pipeline имеет depth write off и velocity mask NONE. Второй depth-only
+  pipeline имеет depth write off, а pipelines без motion/hashed — соответственно
+  velocity/mask write NONE. Hashed Alpha использует depth+motion+mask variant:
+  выживший бинарный фрагмент пишет `MASK_BIT_ALPHA_HASH` и заменяет собой
+  ID/post/forward-биты фона, отброшенный сохраняет фон через Load. Второй depth-only
   проход дописывает частицы в `depth_merged` с Load после стекла; уже завершённые
   SSR/GI это не меняет, поздние DOF/debug получают объединённую глубину.
   Soft/DepthFade читают копию `depth_fade`, а не записываемый `rt.depth`.

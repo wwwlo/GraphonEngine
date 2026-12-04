@@ -516,6 +516,10 @@ pub struct ParticleParams {
     /// read-only, поэтому флаг по умолчанию выключен и не сериализуется.
     #[serde(default, skip_serializing_if = "is_false")]
     pub depth_write: bool,
+    /// Hashed alpha для Alpha-частиц: бинарное стохастическое покрытие,
+    /// автоматически включает depth write и motion vectors.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alpha_hashed: bool,
     /// Отбрасывать cutout-тени в CSM и point-shadow атласы.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cast_shadows: bool,
@@ -674,6 +678,7 @@ impl Default for ParticleParams {
             distortion_strength: default_distortion_strength(),
             soft: default_soft(),
             depth_write: false,
+            alpha_hashed: false,
             cast_shadows: false,
             motion_vectors: false,
             alpha_cutoff: default_alpha_cutoff(),
@@ -1092,6 +1097,7 @@ impl ParticleSimulator {
                     .id_of(k)
                     .unwrap_or(graphon_render::textures::MISSING_TEXTURE_LAYER),
             };
+            let alpha_hashed = p.alpha_hashed && p.blend == ParticleBlend::Alpha;
             frame.draws.push(ParticleDraw {
                 count,
                 system: i as u32,
@@ -1109,9 +1115,10 @@ impl ParticleSimulator {
                 normal_strength: p.normal_strength,
                 flow_strength: p.flow_strength,
                 distortion_strength: p.distortion_strength,
-                depth_write: p.depth_write,
+                depth_write: p.depth_write || alpha_hashed,
                 cast_shadows: p.cast_shadows,
-                motion_vectors: p.motion_vectors,
+                motion_vectors: p.motion_vectors || alpha_hashed,
+                alpha_hashed,
                 alpha_cutoff: p.alpha_cutoff,
                 shader: 0,
                 sg_params_key: 0,
@@ -1606,10 +1613,12 @@ mod tests {
         assert!(p.material.is_none());
         assert_eq!(p.distortion_strength, 0.03);
         assert!(!p.depth_write && !p.cast_shadows && !p.motion_vectors);
+        assert!(!p.alpha_hashed);
         assert_eq!(p.alpha_cutoff, 0.5);
         // Полный round-trip дефолтов: писатель-читатель одной схемы.
         let text = serde_yaml_ng::to_string(&p).unwrap();
         assert!(!text.contains("depth_write"));
+        assert!(!text.contains("alpha_hashed"));
         assert!(!text.contains("cast_shadows"));
         assert!(!text.contains("motion_vectors"));
         assert!(!text.contains("alpha_cutoff"));
@@ -1618,6 +1627,7 @@ mod tests {
 
         let variants = ParticleParams {
             depth_write: true,
+            alpha_hashed: true,
             cast_shadows: true,
             motion_vectors: true,
             alpha_cutoff: 0.25,
@@ -1626,6 +1636,53 @@ mod tests {
         let text = serde_yaml_ng::to_string(&variants).unwrap();
         let back: ParticleParams = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back, variants);
+    }
+
+    #[test]
+    fn hashed_alpha_implies_depth_and_motion_only_for_alpha_blend() {
+        let textures = graphon_render::textures::TextureLibrary::with_white_layer();
+        let curves = std::collections::HashMap::new();
+        let view = ViewBasis {
+            eye: Vec3::Z * 5.0,
+            forward: Vec3::NEG_Z,
+            right: Vec3::X,
+            up: Vec3::Y,
+        };
+        for blend in [
+            ParticleBlend::Alpha,
+            ParticleBlend::Additive,
+            ParticleBlend::Distortion,
+        ] {
+            let node = crate::world::ParticlesNode {
+                id: 91,
+                name: "hashed test".into(),
+                tags: Vec::new(),
+                parent: None,
+                local: Mat4::IDENTITY,
+                transform: Mat4::IDENTITY,
+                params: ParticleParams {
+                    blend,
+                    alpha_hashed: true,
+                    spawn_rate: 0.0,
+                    ..ParticleParams::default()
+                },
+            };
+            let mut sim = ParticleSimulator::default();
+            let frame = sim.update(
+                std::slice::from_ref(&node),
+                &[Mat4::IDENTITY],
+                view,
+                &textures,
+                &textures,
+                &curves,
+                0.0,
+            );
+            let draw = &frame.draws[0];
+            let enabled = blend == ParticleBlend::Alpha;
+            assert_eq!(draw.alpha_hashed, enabled, "blend={blend:?}");
+            assert_eq!(draw.depth_write, enabled, "blend={blend:?}");
+            assert_eq!(draw.motion_vectors, enabled, "blend={blend:?}");
+        }
     }
 
     /// Формы эмиссии читаются из YAML с тегом kind.

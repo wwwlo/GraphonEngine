@@ -305,7 +305,14 @@ pub(crate) fn inspect_particles(
                     "Искажение (горячий воздух)",
                 );
             });
-        dirty |= params.blend != blend_before;
+        if params.blend != blend_before {
+            if params.blend != crate::particles::ParticleBlend::Alpha {
+                // Скрытый флаг не должен оставаться в YAML и неожиданно
+                // включиться при возврате к Alpha.
+                params.alpha_hashed = false;
+            }
+            dirty = true;
+        }
         dirty |= drag_f32(ui, "Мягкость краёв", &mut params.soft, 0.02);
         params.soft = params.soft.max(0.0);
 
@@ -418,19 +425,43 @@ pub(crate) fn inspect_particles(
             }
         } else {
             ui.separator();
+            let hashed_active =
+                params.blend == crate::particles::ParticleBlend::Alpha && params.alpha_hashed;
+            if params.blend == crate::particles::ParticleBlend::Alpha {
+                dirty |= ui
+                    .checkbox(&mut params.alpha_hashed, "Дизеринг альфы")
+                    .on_hover_text(
+                        "Hashed alpha: стохастическое покрытие сглаживается TAA; глубина и векторы движения включаются автоматически",
+                    )
+                    .changed();
+            }
             dirty |= ui
-                .checkbox(&mut params.depth_write, "Запись глубины")
-                .on_hover_text("Cutout-глубина для последующих прозрачных проходов и TAA")
+                .add_enabled(
+                    !hashed_active,
+                    egui::Checkbox::new(&mut params.depth_write, "Запись глубины"),
+                )
+                .on_hover_text(if hashed_active {
+                    "Включается автоматически дизерингом альфы"
+                } else {
+                    "Cutout-глубина для последующих прозрачных проходов и TAA"
+                })
                 .changed();
             dirty |= ui
                 .checkbox(&mut params.cast_shadows, "Отбрасывать тени")
                 .on_hover_text("Cutout CSM и тени точечных источников")
                 .changed();
             dirty |= ui
-                .checkbox(&mut params.motion_vectors, "Векторы движения")
-                .on_hover_text("Движение частицы и камеры в velocity для TAA")
+                .add_enabled(
+                    !hashed_active,
+                    egui::Checkbox::new(&mut params.motion_vectors, "Векторы движения"),
+                )
+                .on_hover_text(if hashed_active {
+                    "Включаются автоматически дизерингом альфы"
+                } else {
+                    "Движение частицы и камеры в velocity для TAA"
+                })
                 .changed();
-            if params.depth_write || params.cast_shadows {
+            if (params.depth_write || params.cast_shadows) && !hashed_active {
                 dirty |= drag_f32(ui, "Порог альфа-среза", &mut params.alpha_cutoff, 0.01);
             }
         }
