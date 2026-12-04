@@ -1,0 +1,699 @@
+version: 2
+kind: surface
+name: Oren-Nayar + Cook-Torrance
+params:
+- name: AmbientStrength
+  default: 0.35
+  range:
+  - 0.0
+  - 2.0
+- name: BaseColor
+  default:
+  - 0.8
+  - 0.8
+  - 0.8
+  - 1.0
+- name: Metallic
+  default: 0.0
+  range:
+  - 0.0
+  - 1.0
+- name: Roughness
+  default: 0.45
+  range:
+  - 0.045
+  - 1.0
+nodes:
+- id: 1
+  pos:
+  - 4500.0
+  - 0.0
+  kind: surface-output
+  defaults:
+    custom_lighting: '2.0'
+- id: 2
+  pos:
+  - 0.0
+  - 0.0
+  kind: sample-texture
+- id: 3
+  pos:
+  - 0.0
+  - 190.0
+  kind: param-color
+  name: BaseColor
+- id: 4
+  pos:
+  - 250.0
+  - 0.0
+  kind: multiply
+- id: 5
+  pos:
+  - 0.0
+  - 380.0
+  kind: param-scalar
+  name: Roughness
+- id: 6
+  pos:
+  - 0.0
+  - 570.0
+  kind: param-scalar
+  name: Metallic
+- id: 7
+  pos:
+  - 0.0
+  - 760.0
+  kind: normal
+- id: 8
+  pos:
+  - 0.0
+  - 950.0
+  kind: view-direction
+- id: 9
+  pos:
+  - 0.0
+  - 1140.0
+  kind: sun-direction
+- id: 10
+  pos:
+  - 0.0
+  - 1330.0
+  kind: sun-color
+- id: 11
+  pos:
+  - 0.0
+  - 1520.0
+  kind: world-pos
+- id: 12
+  pos:
+  - 250.0
+  - 190.0
+  kind: shadow-atten
+- id: 13
+  pos:
+  - 500.0
+  - 0.0
+  kind: function-call
+  name: oren_nayar_cook_torrance
+  uid: 0
+  path: shader_graphs/functions/oren_nayar_cook_torrance.gsf
+  args:
+  - name: n
+    ty: vec3f
+    default: ''
+  - name: l
+    ty: vec3f
+    default: ''
+  - name: v
+    ty: vec3f
+    default: ''
+  - name: albedo
+    ty: vec3f
+    default: ''
+  - name: roughness
+    ty: f32
+    default: '0.5'
+  - name: metallic
+    ty: f32
+    default: '0.0'
+  rets:
+  - name: contrib
+    ty: vec3f
+    default: ''
+- id: 14
+  pos:
+  - 500.0
+  - 190.0
+  kind: multiply
+- id: 15
+  pos:
+  - 750.0
+  - 0.0
+  kind: multiply
+- id: 16
+  pos:
+  - 0.0
+  - 1710.0
+  kind: ambient-ground
+- id: 17
+  pos:
+  - 0.0
+  - 1900.0
+  kind: ambient-sky
+- id: 18
+  pos:
+  - 250.0
+  - 380.0
+  kind: split-vec3
+- id: 19
+  pos:
+  - 0.0
+  - 2090.0
+  kind: constant-scalar
+  value: 0.5
+- id: 20
+  pos:
+  - 500.0
+  - 380.0
+  kind: multiply
+- id: 21
+  pos:
+  - 750.0
+  - 190.0
+  kind: add
+- id: 22
+  pos:
+  - 1000.0
+  - 0.0
+  kind: saturate
+- id: 23
+  pos:
+  - 1250.0
+  - 0.0
+  kind: lerp
+- id: 24
+  pos:
+  - 0.0
+  - 2280.0
+  kind: param-scalar
+  name: AmbientStrength
+- id: 25
+  pos:
+  - 1500.0
+  - 0.0
+  kind: multiply
+- id: 26
+  pos:
+  - 1750.0
+  - 0.0
+  kind: multiply
+- id: 27
+  pos:
+  - 0.0
+  - 2470.0
+  kind: num-point-lights
+- id: 28
+  pos:
+  - 0.0
+  - 2660.0
+  kind: constant-color
+  value:
+  - 0.0
+  - 0.0
+  - 0.0
+- id: 29
+  pos:
+  - 250.0
+  - 570.0
+  kind: repeat-input
+  zone: 29
+- id: 30
+  pos:
+  - 3750.0
+  - 0.0
+  kind: repeat-output
+  zone: 29
+- id: 31
+  pos:
+  - 500.0
+  - 570.0
+  kind: point-light-by-index
+- id: 32
+  pos:
+  - 0.0
+  - 2850.0
+  kind: world-pos
+- id: 33
+  pos:
+  - 0.0
+  - 3040.0
+  kind: normal
+- id: 34
+  pos:
+  - 0.0
+  - 3230.0
+  kind: view-direction
+- id: 35
+  pos:
+  - 750.0
+  - 380.0
+  kind: subtract
+- id: 36
+  pos:
+  - 1000.0
+  - 190.0
+  kind: dot
+- id: 37
+  pos:
+  - 1250.0
+  - 190.0
+  kind: sqrt
+- id: 38
+  pos:
+  - 0.0
+  - 3420.0
+  kind: constant-scalar
+  value: 1e-8
+- id: 39
+  pos:
+  - 1250.0
+  - 380.0
+  kind: max
+- id: 40
+  pos:
+  - 1500.0
+  - 190.0
+  kind: inverse-sqrt
+- id: 41
+  pos:
+  - 1750.0
+  - 190.0
+  kind: multiply
+- id: 42
+  pos:
+  - 1500.0
+  - 380.0
+  kind: point-light-falloff
+- id: 43
+  pos:
+  - 2000.0
+  - 0.0
+  kind: spot-atten
+- id: 44
+  pos:
+  - 500.0
+  - 760.0
+  kind: point-shadow-atten
+- id: 45
+  pos:
+  - 1500.0
+  - 570.0
+  kind: step
+- id: 46
+  pos:
+  - 0.0
+  - 3610.0
+  kind: sample-texture
+- id: 47
+  pos:
+  - 0.0
+  - 3800.0
+  kind: param-color
+  name: BaseColor
+- id: 48
+  pos:
+  - 250.0
+  - 760.0
+  kind: multiply
+- id: 49
+  pos:
+  - 0.0
+  - 3990.0
+  kind: param-scalar
+  name: Roughness
+- id: 50
+  pos:
+  - 0.0
+  - 4180.0
+  kind: param-scalar
+  name: Metallic
+- id: 51
+  pos:
+  - 2000.0
+  - 190.0
+  kind: function-call
+  name: oren_nayar_cook_torrance
+  uid: 0
+  path: shader_graphs/functions/oren_nayar_cook_torrance.gsf
+  args:
+  - name: n
+    ty: vec3f
+    default: ''
+  - name: l
+    ty: vec3f
+    default: ''
+  - name: v
+    ty: vec3f
+    default: ''
+  - name: albedo
+    ty: vec3f
+    default: ''
+  - name: roughness
+    ty: f32
+    default: '0.5'
+  - name: metallic
+    ty: f32
+    default: '0.0'
+  rets:
+  - name: contrib
+    ty: vec3f
+    default: ''
+- id: 52
+  pos:
+  - 2250.0
+  - 0.0
+  kind: multiply
+- id: 53
+  pos:
+  - 2500.0
+  - 0.0
+  kind: multiply
+- id: 54
+  pos:
+  - 2750.0
+  - 0.0
+  kind: multiply
+- id: 55
+  pos:
+  - 3000.0
+  - 0.0
+  kind: multiply
+- id: 56
+  pos:
+  - 3250.0
+  - 0.0
+  kind: multiply
+- id: 57
+  pos:
+  - 3500.0
+  - 0.0
+  kind: add
+- id: 58
+  pos:
+  - 4000.0
+  - 0.0
+  kind: add
+- id: 59
+  pos:
+  - 4250.0
+  - 0.0
+  kind: add
+edges:
+- from_node: 4
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 1
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 1
+  to_port: 2
+- from_node: 59
+  from_port: 0
+  to_node: 1
+  to_port: 3
+- from_node: 2
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 4
+  to_port: 1
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 13
+  to_port: 2
+- from_node: 4
+  from_port: 0
+  to_node: 13
+  to_port: 3
+- from_node: 5
+  from_port: 0
+  to_node: 13
+  to_port: 4
+- from_node: 6
+  from_port: 0
+  to_node: 13
+  to_port: 5
+- from_node: 10
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 14
+  to_port: 1
+- from_node: 13
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 14
+  from_port: 0
+  to_node: 15
+  to_port: 1
+- from_node: 7
+  from_port: 0
+  to_node: 18
+  to_port: 0
+- from_node: 18
+  from_port: 1
+  to_node: 20
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 20
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 21
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 21
+  to_port: 1
+- from_node: 21
+  from_port: 0
+  to_node: 22
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 23
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 23
+  to_port: 1
+- from_node: 22
+  from_port: 0
+  to_node: 23
+  to_port: 2
+- from_node: 23
+  from_port: 0
+  to_node: 25
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 25
+  to_port: 1
+- from_node: 25
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 24
+  from_port: 0
+  to_node: 26
+  to_port: 1
+- from_node: 27
+  from_port: 0
+  to_node: 29
+  to_port: 0
+- from_node: 28
+  from_port: 0
+  to_node: 29
+  to_port: 1
+- from_node: 57
+  from_port: 0
+  to_node: 30
+  to_port: 0
+- from_node: 29
+  from_port: 0
+  to_node: 31
+  to_port: 0
+- from_node: 31
+  from_port: 0
+  to_node: 35
+  to_port: 0
+- from_node: 32
+  from_port: 0
+  to_node: 35
+  to_port: 1
+- from_node: 35
+  from_port: 0
+  to_node: 36
+  to_port: 0
+- from_node: 35
+  from_port: 0
+  to_node: 36
+  to_port: 1
+- from_node: 36
+  from_port: 0
+  to_node: 37
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 39
+  to_port: 0
+- from_node: 38
+  from_port: 0
+  to_node: 39
+  to_port: 1
+- from_node: 39
+  from_port: 0
+  to_node: 40
+  to_port: 0
+- from_node: 35
+  from_port: 0
+  to_node: 41
+  to_port: 0
+- from_node: 40
+  from_port: 0
+  to_node: 41
+  to_port: 1
+- from_node: 37
+  from_port: 0
+  to_node: 42
+  to_port: 0
+- from_node: 31
+  from_port: 1
+  to_node: 42
+  to_port: 1
+- from_node: 29
+  from_port: 0
+  to_node: 43
+  to_port: 0
+- from_node: 41
+  from_port: 0
+  to_node: 43
+  to_port: 1
+- from_node: 29
+  from_port: 0
+  to_node: 44
+  to_port: 0
+- from_node: 32
+  from_port: 0
+  to_node: 44
+  to_port: 1
+- from_node: 33
+  from_port: 0
+  to_node: 44
+  to_port: 2
+- from_node: 37
+  from_port: 0
+  to_node: 45
+  to_port: 0
+- from_node: 31
+  from_port: 1
+  to_node: 45
+  to_port: 1
+- from_node: 46
+  from_port: 0
+  to_node: 48
+  to_port: 0
+- from_node: 47
+  from_port: 0
+  to_node: 48
+  to_port: 1
+- from_node: 33
+  from_port: 0
+  to_node: 51
+  to_port: 0
+- from_node: 41
+  from_port: 0
+  to_node: 51
+  to_port: 1
+- from_node: 34
+  from_port: 0
+  to_node: 51
+  to_port: 2
+- from_node: 48
+  from_port: 0
+  to_node: 51
+  to_port: 3
+- from_node: 49
+  from_port: 0
+  to_node: 51
+  to_port: 4
+- from_node: 50
+  from_port: 0
+  to_node: 51
+  to_port: 5
+- from_node: 42
+  from_port: 0
+  to_node: 52
+  to_port: 0
+- from_node: 43
+  from_port: 0
+  to_node: 52
+  to_port: 1
+- from_node: 52
+  from_port: 0
+  to_node: 53
+  to_port: 0
+- from_node: 44
+  from_port: 0
+  to_node: 53
+  to_port: 1
+- from_node: 53
+  from_port: 0
+  to_node: 54
+  to_port: 0
+- from_node: 45
+  from_port: 0
+  to_node: 54
+  to_port: 1
+- from_node: 31
+  from_port: 2
+  to_node: 55
+  to_port: 0
+- from_node: 54
+  from_port: 0
+  to_node: 55
+  to_port: 1
+- from_node: 51
+  from_port: 0
+  to_node: 56
+  to_port: 0
+- from_node: 55
+  from_port: 0
+  to_node: 56
+  to_port: 1
+- from_node: 29
+  from_port: 1
+  to_node: 57
+  to_port: 0
+- from_node: 56
+  from_port: 0
+  to_node: 57
+  to_port: 1
+- from_node: 15
+  from_port: 0
+  to_node: 58
+  to_port: 0
+- from_node: 30
+  from_port: 0
+  to_node: 58
+  to_port: 1
+- from_node: 58
+  from_port: 0
+  to_node: 59
+  to_port: 0
+- from_node: 26
+  from_port: 0
+  to_node: 59
+  to_port: 1

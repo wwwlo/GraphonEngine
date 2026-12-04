@@ -1,0 +1,10 @@
+version: 1
+name: Oren-Nayar + Cook-Torrance
+shader:
+  uid: 0
+  path: shader_graphs/oren_nayar_cook_torrance.gsg
+params:
+  AmbientStrength: 0.35
+  BaseColor: [0.8, 0.8, 0.8, 1.0]
+  Metallic: 0.0
+  Roughness: 0.45
