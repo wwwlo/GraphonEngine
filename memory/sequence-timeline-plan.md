@@ -16,10 +16,13 @@ metadata:
 скраб. Сверху добавлена композиция слоёв (см. ниже).
 
 ## Что сделано
-- `crates/graphon_app/src/sequence.rs`: `SequenceAsset` (`SEQ_VERSION = 2`),
+- `crates/graphon_app/src/sequence.rs`: `SequenceAsset` (`SEQ_VERSION = 3`),
   `SeqTake`, `SeqTrack` (camera/transform/camera_cut/camera_shake/property/
   anim/event), easing, сортировка/санитайз `t`, catmull-rom, look-at, roll
   камеры (кратчайшая дуга), `CameraSample`, канонический YAML, `merge_recorded_tracks`.
+- `.geseq` v3: `bindings` — локальные слоты → теги сущностей сцены; без
+  binding число остаётся legacy-id. Рантайм резолвит camera/shake/transform/
+  property/anim/cut/look_at/event.at, поэтому постановка не зависит от id сцены.
 - Сцена: `GesSettings`/`SceneData` — `sequence` (легаси) + `sequences`,
   `active_sequence`, `active_take`, `sequence_takes` (тейк каждого файла);
   единая `normalize_sequence_refs` (миграция, длина takes, кламп);

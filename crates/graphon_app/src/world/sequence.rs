@@ -2709,6 +2709,7 @@ mod tests {
         world.sequence_asset = Some(SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "dup-camera".into(),
             duration: 2.0,
@@ -2763,6 +2764,7 @@ mod tests {
         let asset = |second_fov: Option<f32>| SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "dup-fov".into(),
             duration: 2.0,
@@ -2948,6 +2950,7 @@ mod tests {
         world.sequence_asset = Some(SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "roll-look".into(),
             duration: 1.0,
@@ -3388,6 +3391,7 @@ mod tests {
         world.sequence_asset = Some(SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "cut".into(),
             duration: 5.0,
@@ -3658,6 +3662,7 @@ mod tests {
         world.sequence_asset = Some(SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "cuts".into(),
             duration: 3.0,
@@ -3976,6 +3981,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "иерархия".into(),
             duration: 1.0,
@@ -4379,6 +4385,7 @@ mod tests {
         SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "scrub".into(),
             duration: 4.0,
@@ -4507,6 +4514,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "layers".into(),
             duration: 4.0,
@@ -4562,6 +4570,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "events".into(),
             duration: 2.0,
@@ -4638,6 +4647,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "cut".into(),
             duration: 4.0,
@@ -4713,6 +4723,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "layers".into(),
             duration: 4.0,
@@ -4764,6 +4775,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "event_pos".into(),
             duration: 1.0,
@@ -4821,6 +4833,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "sound".into(),
             duration: 1.0,
@@ -4878,6 +4891,7 @@ mod tests {
         let asset = SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "sound".into(),
             duration: 1.0,
