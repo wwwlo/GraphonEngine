@@ -1561,6 +1561,12 @@ pub enum SgNodeKind {
     /// VsOut.color (умножение альбедо, маски, покраска листвы).
     VertexColor,
 
+    // ── Входы Volume host ──
+    /// Мировая точка текущего шага raymarch. Только Volume-графы.
+    VolumePosition,
+    /// Нормализованные локальные координаты bounds [0,1]^3.
+    VolumeUVW,
+
     // ── Текстуры ──
     /// Назначенная объёму 3D-текстура плотности. Только Volume-графы.
     VolumeTexture,

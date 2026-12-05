@@ -264,6 +264,8 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "Шероховатость материала",
             SgNodeKind::ObjectMetalness => "Металличность материала",
             SgNodeKind::ObjectEmissive => "Свечение материала",
+            SgNodeKind::VolumePosition => "Volume Position",
+            SgNodeKind::VolumeUVW => "Volume UVW",
             SgNodeKind::VolumeTexture => "Текстура объёма 3D",
             SgNodeKind::SampleTexture { .. } => "Образец текстуры",
             SgNodeKind::SampleTextureLayer { .. } => "Образец текстуры (слой)",
@@ -556,6 +558,8 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "Шероховатость материала объекта.",
             SgNodeKind::ObjectMetalness => "Металличность материала объекта.",
             SgNodeKind::ObjectEmissive => "Свечение материала объекта.",
+            SgNodeKind::VolumePosition => "Мировая позиция текущей точки raymarch внутри локального объёма.",
+            SgNodeKind::VolumeUVW => "Локальные координаты текущей точки внутри bounds, нормализованные в 0..1.",
             SgNodeKind::VolumeTexture => "Сэмплирует назначенную объёму 3D-текстуру плотности по uvw.",
             SgNodeKind::VolumeOutput => "Выход объёма: density, albedo рассеяния, emission и anisotropy.",
             SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
@@ -2686,7 +2690,9 @@ impl SgNodeKind {
             SgNodeKind::TangentWorld
             | SgNodeKind::VertexPosition
             | SgNodeKind::VertexNormal
-            | SgNodeKind::VertexTangent => &[SgType::Vec3],
+            | SgNodeKind::VertexTangent
+            | SgNodeKind::VolumePosition
+            | SgNodeKind::VolumeUVW => &[SgType::Vec3],
             // Цвет частицы (П4): vec4 (RGB + альфа).
             SgNodeKind::VertexColor | SgNodeKind::ParticleColor => &[SgType::Vec4],
             // Частица (этап 6): одиночный UV и мировая нормаль.
@@ -2951,6 +2957,8 @@ impl SgNodeKind {
                 | SgNodeKind::RoundedRect
                 | SgNodeKind::Polygon
                 | SgNodeKind::Dither
+                | SgNodeKind::VolumePosition
+                | SgNodeKind::VolumeUVW
                 | SgNodeKind::VolumeTexture
                 | SgNodeKind::VolumeOutput
                 | SgNodeKind::SurfaceOutput
@@ -3008,7 +3016,13 @@ impl SgNodeKind {
     /// Discard (SG24d) там же: это стейтмент, у шаблонного кодогена
     /// выражений для него нет.
     pub fn volume_only(&self) -> bool {
-        matches!(self, SgNodeKind::VolumeTexture | SgNodeKind::VolumeOutput)
+        matches!(
+            self,
+            SgNodeKind::VolumePosition
+                | SgNodeKind::VolumeUVW
+                | SgNodeKind::VolumeTexture
+                | SgNodeKind::VolumeOutput
+        )
     }
 
     pub fn volume_allowed(&self) -> bool {
@@ -3348,6 +3362,8 @@ impl SgNodeKind {
                 "in.tangent.w * normalize(cross(in.normal, in.tangent.xyz))".into()
             }
             SgNodeKind::Time => "frame.params.x".into(),
+            SgNodeKind::VolumePosition => "in.world".into(),
+            SgNodeKind::VolumeUVW => "(in.local * 0.5 + vec3f(0.5))".into(),
             SgNodeKind::ObjectAlbedo => "object.albedo.rgb".into(),
             SgNodeKind::ObjectRoughness => "object.params.x".into(),
             SgNodeKind::ObjectMetalness => "object.params.y".into(),
@@ -4153,6 +4169,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ParticleUv,
             || SgNodeKind::ParticleFlow,
             || SgNodeKind::ParticleWorldNormal,
+            || SgNodeKind::VolumePosition,
+            || SgNodeKind::VolumeUVW,
             || SgNodeKind::WorldPos,
             || SgNodeKind::Normal,
             || SgNodeKind::LocalPosition,
