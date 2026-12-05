@@ -11,7 +11,8 @@
 // линейную дистанцию/радиус через @frag_depth.
 //
 // Группа 0 — bgl_shadow_sg_vp: b1 cascade_vp, b2 sel (позиция огня + 1/радиус
-// для граней), b4 материальный массив, b6 сэмплер, b9 data-массив карт.
+// для граней), b4 материальный массив, b6 сэмплер, b9 data-массив карт,
+// b12 — g_depth основной камеры для Screen Position/DepthFade.
 // Группа 1 — bgl_particles: записи частиц и параметры систем; страницу
 // sg_params (b4) добавляет кодоген графам с параметрами.
 
@@ -22,6 +23,30 @@
 @group(0) @binding(4) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(6) var material_sampler: sampler;
 @group(0) @binding(9) var material_data_tex: texture_2d_array<f32>;
+@group(0) @binding(12) var g_depth: texture_depth_2d;
+
+fn shadow_camera_uv(camera_pos: vec4f) -> vec2f {
+    return camera_pos.xy / camera_pos.w * vec2f(0.5, -0.5) + vec2f(0.5);
+}
+
+fn shadow_depth_fade(camera_pos: vec4f, distance: f32) -> f32 {
+    let uv = shadow_camera_uv(camera_pos);
+    if (camera_pos.w <= 1e-6
+        || any(uv < vec2f(0.0))
+        || any(uv >= vec2f(1.0)))
+    {
+        return 1.0;
+    }
+    let dims = textureDimensions(g_depth);
+    let pix = min(vec2i(uv * vec2f(dims)), vec2i(dims) - vec2i(1));
+    let scene_depth = textureLoad(g_depth, pix, 0);
+    let frag_depth = camera_pos.z / camera_pos.w;
+    return smoothstep(
+        0.0,
+        max(distance, 1e-5),
+        linear_depth(scene_depth) - linear_depth(frag_depth),
+    );
+}
 
 @group(1) @binding(0) var<storage, read> particles: array<Particle>;
 @group(1) @binding(1) var<storage, read> systems: array<ParticleSystem>;
@@ -65,6 +90,7 @@ struct ParticleShadowVsOut {
     @location(6) @interpolate(flat) flipbook_frame: f32,
     @location(7) @interpolate(flat) lifetime_t: f32,
     @location(8) world: vec3f,
+    @location(9) camera_pos: vec4f,
 };
 
 // Дегенеративный квад: все вершины в одной точке вне clip-объёма (z=2) —
@@ -81,6 +107,7 @@ fn particle_shadow_degenerate() -> ParticleShadowVsOut {
     out.flipbook_frame = 0.0;
     out.lifetime_t = 0.0;
     out.world = vec3f(0.0);
+    out.camera_pos = out.pos;
     return out;
 }
 
@@ -155,6 +182,7 @@ fn vs_particles_shadow(in: VsIn, @builtin(instance_index) ii: u32) -> ParticleSh
     let billboard = particle_shadow_billboard(p, in.corner);
     out.pos = cascade_vp * vec4f(billboard.world, 1.0);
     out.world = billboard.world;
+    out.camera_pos = frame.view_proj * vec4f(billboard.world, 1.0);
     out.uv = vec2f(in.corner.x + 0.5, 0.5 - in.corner.y);
     out.color = p.color;
     out.tangent = billboard.tangent;
@@ -177,6 +205,7 @@ fn vs_particles_point_shadow(in: VsIn, @builtin(instance_index) ii: u32) -> Part
     let billboard = particle_shadow_billboard(p, in.corner);
     out.pos = particle_point_shadow_pos(billboard.world);
     out.world = billboard.world;
+    out.camera_pos = frame.view_proj * vec4f(billboard.world, 1.0);
     out.uv = vec2f(in.corner.x + 0.5, 0.5 - in.corner.y);
     out.color = p.color;
     out.tangent = billboard.tangent;
