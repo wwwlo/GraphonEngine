@@ -67,6 +67,9 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
             for def in ui_defs() {
                 r.register(def);
             }
+            for def in sequence_nodes::sequence_defs() {
+                r.register(def);
+            }
             Arc::new(r)
         })
         .clone()
@@ -78,6 +81,7 @@ mod group;
 mod migrate;
 mod nav;
 mod perception;
+mod sequence_nodes;
 mod ui;
 
 #[cfg(test)]

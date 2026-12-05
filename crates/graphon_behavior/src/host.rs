@@ -317,6 +317,25 @@ pub trait BgHost {
     fn entity_targetable(&self, _id: u64) -> bool {
         true
     }
+    /// Управление назначенной сцене постановочной последовательностью.
+    fn sequence_start(&mut self, _rel: &str) -> bool {
+        false
+    }
+    fn sequence_stop(&mut self) -> bool {
+        false
+    }
+    fn sequence_pause(&mut self) -> bool {
+        false
+    }
+    fn sequence_resume(&mut self) -> bool {
+        false
+    }
+    fn sequence_seek_time(&mut self, _time: f32) -> bool {
+        false
+    }
+    fn sequence_is_playing(&self) -> bool {
+        false
+    }
     /// Сдвиг сущности (дельта к позиции).
     fn translate(&mut self, id: u64, delta: glam::Vec3);
     /// Поворот сущности (дельта к Эйлеру YXZ, градусы).

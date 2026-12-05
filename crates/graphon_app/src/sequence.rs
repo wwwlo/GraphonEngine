@@ -26,6 +26,9 @@ pub struct SequenceAsset {
     pub name: String,
     /// Длительность шкалы, секунды. Ключи за пределами клампятся.
     pub duration: f32,
+    /// Старые ассеты запускаются при входе в Play; false — только по графу.
+    #[serde(default = "default_autoplay", skip_serializing_if = "is_autoplay")]
+    pub autoplay: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<SeqTrack>,
     /// Дополнительные тейки (Э9): корневые `duration`/`tracks` — тейк 0
@@ -51,6 +54,14 @@ fn default_version() -> u32 {
     SEQ_VERSION
 }
 
+fn default_autoplay() -> bool {
+    true
+}
+
+fn is_autoplay(value: &bool) -> bool {
+    *value
+}
+
 /// Заимствующая обёртка канонической записи: те же поля/порядок/serde-
 /// атрибуты, что у [`SequenceAsset`], но без клона ассета ради version bump
 /// (панель зовёт запись каждый кадр для dirty).
@@ -59,6 +70,8 @@ struct GeseqRef<'a> {
     version: u32,
     name: &'a str,
     duration: f32,
+    #[serde(skip_serializing_if = "is_autoplay")]
+    autoplay: bool,
     #[serde(skip_serializing_if = "slice_is_empty")]
     tracks: &'a [SeqTrack],
     #[serde(skip_serializing_if = "slice_is_empty")]
@@ -75,6 +88,7 @@ impl SequenceAsset {
             version: SEQ_VERSION,
             name: name.into(),
             duration: 10.0,
+            autoplay: true,
             tracks: Vec::new(),
             takes: Vec::new(),
         }
@@ -87,6 +101,7 @@ impl SequenceAsset {
             version: self.version.max(SEQ_VERSION),
             name: &self.name,
             duration: self.duration,
+            autoplay: self.autoplay,
             tracks: &self.tracks,
             takes: &self.takes,
         })
@@ -1359,6 +1374,19 @@ tracks:
         assert_eq!(active_cut(&cuts, 2.5), Some(10));
         assert_eq!(active_cut(&cuts, 3.0), Some(20));
         assert_eq!(active_cut(&cuts, -1.0), None);
+    }
+
+    #[test]
+    fn sequence_autoplay_round_trip() {
+        let mut asset = SequenceAsset::new_empty("manual");
+        assert!(asset.autoplay);
+        let text = asset.to_geseq_string().unwrap();
+        assert!(!text.contains("autoplay"));
+        assert!(SequenceAsset::from_geseq_str(&text).unwrap().autoplay);
+        asset.autoplay = false;
+        let text = asset.to_geseq_string().unwrap();
+        assert!(text.contains("autoplay: false"));
+        assert!(!SequenceAsset::from_geseq_str(&text).unwrap().autoplay);
     }
 
     #[test]

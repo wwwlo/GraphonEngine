@@ -2191,6 +2191,30 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    fn sequence_start(&mut self, rel: &str) -> bool {
+        self.play_named_sequence(rel)
+    }
+
+    fn sequence_stop(&mut self) -> bool {
+        self.stop_current_sequence()
+    }
+
+    fn sequence_pause(&mut self) -> bool {
+        self.pause_current_sequence()
+    }
+
+    fn sequence_resume(&mut self) -> bool {
+        self.resume_current_sequence()
+    }
+
+    fn sequence_seek_time(&mut self, time: f32) -> bool {
+        self.seek_current_sequence(time)
+    }
+
+    fn sequence_is_playing(&self) -> bool {
+        self.sequence_playback().is_some_and(|(_, playing, _)| playing)
+    }
+
     /// Игровой UI (Этап 1, docs/ui.md): запись свойства элемента канваса
     /// (ноды ui-set-*). BgValue → UiValue по типам (цвета через .geb —
     /// волной data-binding/дизайнера). Этап 3: сущность с компонентом

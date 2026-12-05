@@ -28,6 +28,34 @@ pub struct SequencePlayback {
     pub time: f32,
     pub playing: bool,
     pub finished: bool,
+    selection: SequenceSelection,
+}
+
+/// Один транспорт: автозапускаемая композиция либо выбранный файл сцены.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SequenceSelection {
+    #[default]
+    Auto,
+    Layer(usize),
+    Direct,
+}
+
+impl SequenceSelection {
+    fn includes(self, index: usize, asset: &SequenceAsset) -> bool {
+        match self {
+            Self::Auto => asset.autoplay,
+            Self::Layer(selected) => index == selected,
+            Self::Direct => false,
+        }
+    }
+
+    fn includes_direct(self, asset: &SequenceAsset) -> bool {
+        match self {
+            Self::Auto => asset.autoplay,
+            Self::Direct => true,
+            Self::Layer(_) => false,
+        }
+    }
 }
 
 /// Загруженный слой композиции Play: файл сцены, его тейк и ассет.
@@ -1055,98 +1083,222 @@ impl World {
         });
     }
 
-    /// Вход в Play: плеер на t=0, применение кадра 0 и событий t=0.
+    /// Вход в Play: только слои с разрешённым автозапуском.
     pub(crate) fn start_sequence_play(&mut self) {
+        self.sequence_play = None;
         self.sequence_accum = 0.0;
-        // Композиция: играют все файлы сцены слоями. Если слоёв нет, но
-        // активный ассет задан напрямую (тесты/черновик) — один слой.
-        if self.sequence_layers.is_empty() && self.sequence_asset.is_none() {
-            self.sequence_play = None;
-            return;
-        }
         if let Some(asset) = self.sequence_asset.as_ref() {
             self.sequence_take = self.sequence_take.min(asset.take_count().saturating_sub(1));
         }
+        let has_auto = if self.sequence_layers.is_empty() {
+            self.sequence_asset.as_ref().is_some_and(|asset| asset.autoplay)
+        } else {
+            self.sequence_layers.iter().any(|layer| layer.asset.autoplay)
+        };
+        if has_auto {
+            self.start_selected_sequence(SequenceSelection::Auto);
+        }
+    }
+
+    /// Запуск назначенного сцене файла по rel-пути, независимо от autoplay.
+    /// Выбор тейка остаётся в настройках сцены. Не меняет authoring-слои.
+    pub fn play_named_sequence(&mut self, rel: &str) -> bool {
+        if !self.playing {
+            return false;
+        }
+        let key = super::graph_rel_key(rel);
+        if key.is_empty() {
+            return false;
+        }
+        let selection = if let Some(index) = self
+            .sequence_layers
+            .iter()
+            .position(|layer| super::graph_rel_key(&layer.rel) == key)
+        {
+            SequenceSelection::Layer(index)
+        } else if self.sequence_layers.is_empty()
+            && self.sequence_asset.is_some()
+            && self.sequence_rel.as_deref().is_some_and(|path| super::graph_rel_key(path) == key)
+        {
+            SequenceSelection::Direct
+        } else {
+            return false;
+        };
+        self.stop_current_sequence();
+        self.start_selected_sequence(selection);
+        true
+    }
+
+    fn start_selected_sequence(&mut self, selection: SequenceSelection) {
+        self.sequence_accum = 0.0;
         self.sequence_play = Some(SequencePlayback {
             time: 0.0,
             playing: true,
             finished: false,
+            selection,
         });
-        self.apply_sequence_time(0.0);
-        // События/триггеры ровно на t=0 — первый fixed-шаг их бы пропустил.
+        self.apply_play_sequence_time(0.0);
+        self.emit_sequence_lifecycle("sequence-started");
         self.fire_sequence_events(-1e-4, 0.0);
     }
 
-    /// Выход из Play: плеер снят (контент вернёт WorldSnapshot). Запись
-    /// финализируется здесь же — панель для стопа не нужна.
+    pub fn pause_current_sequence(&mut self) -> bool {
+        let Some(playback) = self.sequence_play.as_mut() else {
+            return false;
+        };
+        if !playback.playing || playback.finished {
+            return false;
+        }
+        playback.playing = false;
+        self.sequence_accum = 0.0;
+        true
+    }
+
+    pub fn resume_current_sequence(&mut self) -> bool {
+        let Some(playback) = self.sequence_play.as_mut() else {
+            return false;
+        };
+        if playback.playing || playback.finished {
+            return false;
+        }
+        playback.playing = true;
+        self.sequence_accum = 0.0;
+        true
+    }
+
+    /// Seek поз/свойств, без событий и без повторного запуска клипов.
+    pub fn seek_current_sequence(&mut self, time: f32) -> bool {
+        let Some(playback) = self.sequence_play else {
+            return false;
+        };
+        if playback.finished || !time.is_finite() {
+            return false;
+        }
+        let time = time.clamp(0.0, self.play_sequence_duration(playback.selection));
+        if let Some(playback) = self.sequence_play.as_mut() {
+            playback.time = time;
+        }
+        self.sequence_accum = 0.0;
+        self.apply_play_sequence_time(time);
+        true
+    }
+
+    /// Игровой Stop оставляет последнюю позу; выход из Play откатывает снимок.
+    pub fn stop_current_sequence(&mut self) -> bool {
+        if !self.sequence_play.is_some_and(|playback| !playback.finished) {
+            return false;
+        }
+        self.emit_sequence_lifecycle("sequence-stopped");
+        self.sequence_play = None;
+        self.sequence_accum = 0.0;
+        self.finish_sequence_record();
+        true
+    }
+
+    fn emit_sequence_lifecycle(&mut self, event: &str) {
+        let Some(playback) = self.sequence_play else {
+            return;
+        };
+        let rel = match playback.selection {
+            SequenceSelection::Auto => None,
+            SequenceSelection::Layer(index) => self.sequence_layers.get(index).map(|l| l.rel.as_str()),
+            SequenceSelection::Direct => self.sequence_rel.as_deref(),
+        };
+        let name = match rel {
+            Some(rel) => format!("{event}:{}", super::graph_rel_key(rel)),
+            None => event.to_string(),
+        };
+        let position = self.sequence_frame_camera_pos().to_array();
+        let camera = self.play_source_camera_id().unwrap_or(0);
+        self.post_event(&name, 0, playback.time, false, position, camera);
+    }
+
+    fn play_sequence_duration(&self, selection: SequenceSelection) -> f32 {
+        if self.sequence_layers.is_empty() {
+            self.sequence_asset
+                .as_ref()
+                .filter(|asset| selection.includes_direct(asset))
+                .map(|asset| asset.take_duration(self.sequence_take))
+                .unwrap_or(0.0)
+        } else {
+            self.sequence_layers
+                .iter()
+                .enumerate()
+                .filter(|(index, layer)| selection.includes(*index, &layer.asset))
+                .map(|(_, layer)| layer.asset.take_duration(layer.take))
+                .fold(0.0f32, f32::max)
+        }
+    }
+
+    fn apply_play_sequence_time(&mut self, time: f32) {
+        let Some(playback) = self.sequence_play else {
+            return;
+        };
+        let layers = std::mem::take(&mut self.sequence_layers);
+        if !layers.is_empty() {
+            let sources: Vec<(usize, &SequenceAsset)> = layers
+                .iter()
+                .enumerate()
+                .filter(|(index, layer)| playback.selection.includes(*index, &layer.asset))
+                .map(|(_, layer)| (layer.take, &layer.asset))
+                .collect();
+            if !sources.is_empty() {
+                self.apply_sources_frame(&sources, time);
+            }
+            self.sequence_layers = layers;
+        } else if let Some(asset) = self.sequence_asset.take() {
+            if playback.selection.includes_direct(&asset) {
+                self.apply_sequence_frame(&asset, self.sequence_take, time);
+            }
+            self.sequence_asset = Some(asset);
+        }
+    }
+
+    /// Выход из Play: плеер снят (контент вернёт WorldSnapshot).
     pub(crate) fn stop_sequence_play(&mut self) {
         self.finish_sequence_record();
         self.sequence_play = None;
         self.sequence_accum = 0.0;
     }
 
-    /// Шаг Play: время секвенции идёт фиксированными шагами (кап 4 за
-    /// кадр), позы применяются один раз на кадр в конце шагов.
+    /// Fixed-часы; поза применяется после камерных графов каждый кадр.
     pub(crate) fn sequence_update(&mut self, dt: f32) {
-        // Live-record идёт своим fixed-шагом и не зависит от плеера:
-        // сцена без `.geseq` тоже пишется.
         self.sequence_record_update(dt);
-        let Some(pb) = self.sequence_play else {
+        let Some(playback) = self.sequence_play else {
             return;
         };
-        if !pb.playing {
+        if playback.finished {
             return;
         }
-        // Длительность композиции — максимум по слоям; каждый слой после
-        // своего конца держит последний ключ (сэмплеры клампят край).
-        let duration = if self.sequence_layers.is_empty() {
-            self.sequence_asset
-                .as_ref()
-                .map(|a| a.take_duration(self.sequence_take))
-                .unwrap_or(0.0)
-        } else {
-            self.sequence_layers
-                .iter()
-                .map(|l| l.asset.take_duration(l.take))
-                .fold(0.0f32, f32::max)
-        };
-        if duration <= 0.0 && self.sequence_layers.is_empty() && self.sequence_asset.is_none() {
+        if !playback.playing {
+            self.apply_play_sequence_time(playback.time);
             return;
         }
+        let duration = self.play_sequence_duration(playback.selection);
         self.sequence_accum = (self.sequence_accum + dt).min(PLAY_FIXED_DT * 4.0);
-        let mut applied = false;
-        while self.sequence_accum >= PLAY_FIXED_DT {
-            let prev = self.sequence_play.map(|p| p.time).unwrap_or(0.0);
-            let next = (prev + PLAY_FIXED_DT).min(duration);
-            if next <= prev + 1e-6 {
-                if let Some(p) = self.sequence_play.as_mut() {
-                    p.playing = false;
-                    p.finished = true;
-                }
-                self.finish_sequence_record();
-                self.sequence_accum = 0.0;
+        let mut time = playback.time;
+        while self.sequence_accum >= PLAY_FIXED_DT && time < duration {
+            let next = (time + PLAY_FIXED_DT).min(duration);
+            if next <= time {
+                time = duration;
                 break;
             }
-            if let Some(p) = self.sequence_play.as_mut() {
-                p.time = next;
-            }
-            self.fire_sequence_events(prev, next);
+            self.fire_sequence_events(time, next);
+            time = next;
             self.sequence_accum -= PLAY_FIXED_DT;
-            applied = true;
-            if next >= duration - 1e-6 {
-                if let Some(p) = self.sequence_play.as_mut() {
-                    p.playing = false;
-                    p.finished = true;
-                }
-                // Конец секвенции закрывает и live-record (ключи в pending).
-                self.finish_sequence_record();
-                self.sequence_accum = 0.0;
-                break;
-            }
         }
-        if applied {
-            let t = self.sequence_play.map(|p| p.time).unwrap_or(0.0);
-            self.apply_sequence_time(t);
+        let finished = time >= duration;
+        if let Some(playback) = self.sequence_play.as_mut() {
+            playback.time = time;
+            playback.playing = !finished;
+            playback.finished = finished;
+        }
+        self.apply_play_sequence_time(time);
+        if finished {
+            // Сначала финальный кадр/кат, только потом событие с позой камеры.
+            self.emit_sequence_lifecycle("sequence-finished");
+            self.finish_sequence_record();
+            self.sequence_accum = 0.0;
         }
     }
 
@@ -1982,11 +2134,16 @@ impl World {
     fn fire_sequence_events(&mut self, from: f32, to: f32) {
         let mut events: Vec<(f32, usize, SeqEvent)> = Vec::new();
         let mut cues: Vec<(f32, usize, u64, String, f32, u32)> = Vec::new();
+        let selection = self.sequence_play.map(|playback| playback.selection);
         let layers = std::mem::take(&mut self.sequence_layers);
         if layers.is_empty() {
             let Some(asset) = self.sequence_asset.take() else {
                 return;
             };
+            if selection.is_some_and(|selection| !selection.includes_direct(&asset)) {
+                self.sequence_asset = Some(asset);
+                return;
+            }
             let take = self.sequence_take.min(asset.take_count().saturating_sub(1));
             for track in asset.take_tracks(take) {
                 match track {
@@ -2010,6 +2167,9 @@ impl World {
             self.sequence_asset = Some(asset);
         } else {
             for (slot, layer) in layers.iter().enumerate() {
+                if selection.is_some_and(|selection| !selection.includes(slot, &layer.asset)) {
+                    continue;
+                }
                 for track in layer.asset.take_tracks(layer.take) {
                     match track {
                         SeqTrack::Event { events: list } => {
@@ -2274,6 +2434,7 @@ mod tests {
             ease: SeqEase::Linear,
         }];
         SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "shake".into(),
@@ -2309,6 +2470,7 @@ mod tests {
 
     fn asset() -> SequenceAsset {
         SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "test".into(),
@@ -2454,6 +2616,7 @@ mod tests {
         let a_pos = Vec3::new(0.0, 2.0, -5.0);
         let b_pos = Vec3::new(7.0, 3.0, -2.0);
         world.sequence_asset = Some(SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "dup-camera".into(),
@@ -2507,6 +2670,7 @@ mod tests {
             }],
         };
         let asset = |second_fov: Option<f32>| SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "dup-fov".into(),
@@ -2691,6 +2855,7 @@ mod tests {
         world.set_active_camera(Some(0));
         world.playing = true;
         world.sequence_asset = Some(SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "roll-look".into(),
@@ -2761,6 +2926,72 @@ mod tests {
             keys.first().map(|k| k.roll)
         );
         world.stop_play();
+    }
+
+    #[test]
+    fn manual_sequence_isolated_and_finishes_with_final_camera() {
+        let mut world = world_with_sequence();
+        push_camera(&mut world, 200, Vec3::ZERO);
+        world.playing = true;
+        let mut manual = asset();
+        manual.autoplay = false;
+        if let SeqTrack::Camera { keys, .. } = &mut manual.tracks[1] {
+            let mut last = keys[0].clone();
+            last.t = 2.0;
+            last.pos = [9.0, 3.0, -2.0];
+            keys.push(last);
+        }
+        let mut auto = SequenceAsset::new_empty("auto");
+        auto.duration = 0.25;
+        world.sequence_layers = vec![
+            SequenceLayer {
+                rel: "sequences/auto.geseq".into(),
+                take: 0,
+                asset: auto,
+            },
+            SequenceLayer {
+                rel: "sequences/manual.geseq".into(),
+                take: 0,
+                asset: manual,
+            },
+        ];
+        world.start_sequence_play();
+        assert_eq!(world.play_sequence_duration(SequenceSelection::Auto), 0.25);
+        assert!(world.play_named_sequence("assets/sequences/manual.geseq"));
+        assert!(!world.play_named_sequence("sequences/missing.geseq"));
+        assert!(world.pause_current_sequence());
+        world.sequence_update(PLAY_FIXED_DT);
+        assert_eq!(world.sequence_playback(), Some((0.0, false, false)));
+        assert!(world.seek_current_sequence(1.0));
+        assert!(world.resume_current_sequence());
+        for _ in 0..120 {
+            world.sequence_update(PLAY_FIXED_DT);
+        }
+        assert_eq!(world.sequence_playback(), Some((2.0, false, true)));
+        let events = world.drain_game_events();
+        let finished: Vec<_> = events.iter().filter_map(|event| match event {
+            GameEvent::Custom { name, vec3, .. }
+                if name == "sequence-finished:sequences/manual.geseq" => Some(*vec3),
+            _ => None,
+        }).collect();
+        assert_eq!(finished, vec![[9.0, 3.0, -2.0]]);
+        world.sequence_update(PLAY_FIXED_DT);
+        assert!(world.drain_game_events().is_empty());
+        assert!(world.play_named_sequence("sequences/manual.geseq"));
+        assert!(world.stop_current_sequence());
+        assert_eq!(world.sequence_playback(), None);
+        assert!(!world.resume_current_sequence());
+    }
+
+    #[test]
+    fn manual_only_asset_does_not_autoplay() {
+        let mut world = world_with_sequence();
+        world.playing = true;
+        world.sequence_asset.as_mut().unwrap().autoplay = false;
+        world.start_sequence_play();
+        assert_eq!(world.sequence_playback(), None);
+        assert!(world.play_named_sequence("sequences/test.geseq"));
+        assert_eq!(world.sequence_playback(), Some((0.0, true, false)));
     }
 
     #[test]
@@ -3024,6 +3255,7 @@ mod tests {
         push_camera(&mut world, 200, Vec3::new(0.0, 2.0, -5.0));
         push_camera(&mut world, 201, Vec3::new(5.0, 2.0, -5.0));
         world.sequence_asset = Some(SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "cut".into(),
@@ -3293,6 +3525,7 @@ mod tests {
         push_camera(&mut world, 200, Vec3::new(0.0, 2.0, -5.0));
         push_camera(&mut world, 201, Vec3::new(5.0, 2.0, -5.0));
         world.sequence_asset = Some(SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "cuts".into(),
@@ -3610,6 +3843,7 @@ mod tests {
             ease: SeqEase::Linear,
         };
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "иерархия".into(),
@@ -4012,6 +4246,7 @@ mod tests {
 
     fn anim_asset(entity: u64, cues: Vec<AnimCue>) -> SequenceAsset {
         SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "scrub".into(),
@@ -4139,6 +4374,7 @@ mod tests {
         let (mut world, instance, entity) = skinned_world();
         // Отдельные дорожки: два слоя одного инстанса живут одновременно.
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "layers".into(),
@@ -4193,6 +4429,7 @@ mod tests {
     fn scrub_fires_events_forward_only_and_sounds() {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "events".into(),
@@ -4268,6 +4505,7 @@ mod tests {
             ease: SeqEase::Linear,
         };
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "cut".into(),
@@ -4342,6 +4580,7 @@ mod tests {
     fn scrub_back_drops_future_cue_on_other_layer() {
         let (mut world, instance, entity) = skinned_world();
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "layers".into(),
@@ -4392,6 +4631,7 @@ mod tests {
         push_camera(&mut world, 777, Vec3::new(3.0, 2.0, 1.0));
         world.view_camera = Some(777);
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "event_pos".into(),
@@ -4448,6 +4688,7 @@ mod tests {
             "пометка missing снята"
         );
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "sound".into(),
@@ -4504,6 +4745,7 @@ mod tests {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let missing = "assets/sounds/__e15_missing__.wav";
         let asset = SequenceAsset {
+            autoplay: true,
             version: SEQ_VERSION,
             takes: Vec::new(),
             name: "sound".into(),

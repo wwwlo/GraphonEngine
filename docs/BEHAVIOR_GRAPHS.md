@@ -316,3 +316,12 @@ cargo run -p graphon_app --bin ai_demo_smoke
   резолвится по строковой таблице имён.
 - `InstanceSnapshot.behavior_graph` (Option<u64>) — анимационный uid,
   к списку скриптов отношения не имеет.
+
+### Постановочные последовательности
+
+Ноды `play-sequence` (параметр `sequence`: назначенный сцене rel-путь
+`.geseq`), `stop-sequence`, `pause-sequence`, `resume-sequence`,
+`seek-sequence` (секунды), `is-sequence-playing` и
+`on-sequence-started` / `on-sequence-finished` / `on-sequence-stopped`.
+Последние имеют выходы времени, позиции камеры, id камеры и пути.
+Подробнее: [SEQUENCES.md](SEQUENCES.md#запуск-из-игры-behavior-graph).
