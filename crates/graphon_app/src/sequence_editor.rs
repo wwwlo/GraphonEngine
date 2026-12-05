@@ -778,6 +778,18 @@ fn toolbar(
     // Тейки (Э9): селектор, добавление/удаление/переименование. Активный
     // тейк сцены — тот, что играет Play; панель переключает и его.
     take_row(ui, world, session, asset, rel, take);
+    let mut autoplay = asset.autoplay;
+    if ui.checkbox(&mut autoplay, "Автозапуск в Play")
+        .on_hover_text("Снимите для запуска кнопкой или нодой Play Sequence")
+        .changed()
+    {
+        let before = asset.to_geseq_string().unwrap_or_default();
+        asset.autoplay = autoplay;
+        let after = asset.to_geseq_string().unwrap_or_default();
+        let gesture = session.sequence_editor.gesture_for(9003);
+        session.push_sequence(rel.to_string(), gesture, before, after);
+        session.sequence_editor.dirty_text = None;
+    }
     // Список последовательностей сцены: активный/открытый, «Снять».
     scene_sequences_row(ui, world, session, rel);
 }
@@ -1216,6 +1228,23 @@ fn add_track_menu(
     }
     if let Some(idx) = session.selected {
         if let Some(o) = world.instances.get(idx) {
+            for (path, label) in [
+                ("entity.enabled", "Включение объекта"),
+                ("interactable.enabled", "Включение взаимодействия"),
+            ] {
+                if path == "interactable.enabled" && o.interactable.is_none() {
+                    continue;
+                }
+                let exists = asset.take_tracks(take).iter().any(|track| {
+                    matches!(track, SeqTrack::Property { entity, path: p, .. } if *entity == o.id && p == path)
+                });
+                if ui.add_enabled(!exists, egui::Button::new(label)).clicked() {
+                    push_track(session, asset, rel, take, SeqTrack::Property {
+                        entity: o.id, path: path.into(), keys: Vec::new(),
+                    });
+                    ui.close();
+                }
+            }
             let has_transform = asset
                 .take_tracks(take)
                 .iter()
@@ -2035,7 +2064,8 @@ fn track_label(world: &World, track: &SeqTrack) -> String {
             if *entity == 0 {
                 format!("Сцена · {path}")
             } else {
-                format!("Свет · {} · {path}", entity_name(world, *entity))
+                let kind = if path.starts_with("light.") { "Свет" } else { "Объект" };
+                format!("{kind} · {} · {path}", entity_name(world, *entity))
             }
         }
         SeqTrack::Anim { entity, .. } => format!("Анимация · {}", entity_name(world, *entity)),
@@ -3319,6 +3349,7 @@ mod layout_tests {
             let _ = run_panel_texts(&ctx, &mut world, &mut session, Vec::new());
             let initial = run_panel_texts(&ctx, &mut world, &mut session, Vec::new());
             assert!(initial.iter().any(|(t, _)| t.contains("Сохранить")));
+            assert!(initial.iter().any(|(t, _)| t.contains("Автозапуск в Play")));
             assert!(!initial.iter().any(|(t, _)| t.contains("Ключ:")));
             let at = initial
                 .iter()

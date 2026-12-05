@@ -496,6 +496,13 @@ impl World {
                 _ => None,
             };
         }
+        if path == "entity.enabled" || path == "interactable.enabled" {
+            let object = self.instances.iter().find(|o| o.id == entity)?;
+            return match path {
+                "entity.enabled" => Some(SeqValue::Bool(object.enabled)),
+                _ => object.interactable.as_ref().map(|c| SeqValue::Bool(c.enabled)),
+            };
+        }
         let light = self.lights.iter().find(|l| l.id == entity)?;
         match path {
             "light.intensity" => Some(SeqValue::F32(light.intensity)),
@@ -2021,7 +2028,9 @@ impl World {
             }
         }
 
-        // 6) Свойства мира/света: last-wins по порядку слоёв/треков.
+        // 6) Свойства: last-wins. Для enabled применяем только последнее
+        // значение, иначе конфликтующие слои пересоздавали бы тело каждый кадр.
+        let mut enabled_values = BTreeMap::new();
         for tracks in &track_lists {
             for track in *tracks {
                 let SeqTrack::Property { entity, path, keys } = track else {
@@ -2033,8 +2042,15 @@ impl World {
                 if !property_path_known(*entity, path) {
                     continue;
                 }
-                self.apply_sequence_property(*entity, path, value);
+                if path == "entity.enabled" || path == "interactable.enabled" {
+                    enabled_values.insert((*entity, path.as_str()), value);
+                } else {
+                    self.apply_sequence_property(*entity, path, value);
+                }
             }
+        }
+        for ((entity, path), value) in enabled_values {
+            self.apply_sequence_property(entity, path, value);
         }
     }
 
@@ -2145,6 +2161,22 @@ impl World {
                 _ => {}
             }
             return;
+        }
+        match (path, value) {
+            ("entity.enabled", SeqValue::Bool(enabled)) => {
+                self.bg_set_enabled(entity, enabled);
+                return;
+            }
+            ("interactable.enabled", SeqValue::Bool(enabled)) => {
+                if let Some(component) = self.instances.iter_mut()
+                    .find(|o| o.id == entity)
+                    .and_then(|o| o.interactable.as_mut())
+                {
+                    component.enabled = enabled;
+                }
+                return;
+            }
+            _ => {}
         }
         let Some(light) = self.lights.iter_mut().find(|l| l.id == entity) else {
             return;
@@ -4964,5 +4996,36 @@ mod tests {
             world.sequence_rel(),
             Some(super::graph_rel_key(&b).as_str())
         );
+    }
+}
+
+#[cfg(test)]
+mod gameplay_property_tests {
+    use super::*;
+    use crate::sequence::PropertyKey;
+
+    #[test]
+    fn sequence_entity_enabled_steps_and_restores_snapshot() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let id = world.instances[0].id;
+        let snapshot = world.snapshot();
+        let mut asset = SequenceAsset::new_empty("visibility");
+        asset.duration = 2.0;
+        asset.tracks = vec![SeqTrack::Property {
+            entity: id, path: "entity.enabled".into(),
+            keys: vec![
+                PropertyKey { t: 0.0, value: SeqValue::Bool(false), ease: SeqEase::Step },
+                PropertyKey { t: 1.0, value: SeqValue::Bool(true), ease: SeqEase::Step },
+            ],
+        }];
+        world.sequence_asset = Some(asset);
+        world.apply_sequence_time(0.5);
+        assert!(!world.instances[0].enabled);
+        world.apply_sequence_time(1.0);
+        assert!(world.instances[0].enabled);
+        world.apply_sequence_time(0.0);
+        assert!(!world.instances[0].enabled);
+        world.restore(snapshot);
+        assert!(world.instances[0].enabled);
     }
 }

@@ -478,6 +478,7 @@ pub fn property_path_known(entity: u64, path: &str) -> bool {
         matches!(
             path,
             "light.intensity" | "light.color" | "light.radius" | "light.cast_shadows"
+                | "entity.enabled" | "interactable.enabled"
         )
     }
 }
@@ -1501,6 +1502,9 @@ tracks:
         assert!(property_path_known(0, "sun.color"));
         assert!(!property_path_known(0, "post.unknown"));
         assert!(property_path_known(5, "light.intensity"));
+        assert!(property_path_known(5, "entity.enabled"));
+        assert!(property_path_known(5, "interactable.enabled"));
+        assert!(!property_path_known(0, "entity.enabled"));
         assert!(!property_path_known(5, "sun.azimuth"));
     }
 

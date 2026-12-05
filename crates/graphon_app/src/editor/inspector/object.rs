@@ -72,6 +72,8 @@ pub(crate) struct ObjectEdits {
     /// Риг шагов: None — система выключена (как в .ges).
     pub(crate) footsteps: Option<crate::scene::FootstepRig>,
     pub(crate) dirty_footsteps: bool,
+    pub(crate) interactable: Option<crate::scene::Interactable>,
+    pub(crate) dirty_interactable: bool,
 }
 
 impl ObjectEdits {
@@ -136,6 +138,8 @@ impl ObjectEdits {
             dirty_sound_surfaces: false,
             footsteps: obj.footsteps.clone(),
             dirty_footsteps: false,
+            interactable: obj.interactable.clone(),
+            dirty_interactable: false,
         }
     }
 
@@ -156,7 +160,8 @@ impl ObjectEdits {
             || self.dirty_grass
             || self.dirty_canvas
             || self.dirty_sound_surfaces
-            || self.dirty_footsteps)
+            || self.dirty_footsteps
+            || self.dirty_interactable)
         {
             return;
         }
@@ -224,6 +229,9 @@ impl ObjectEdits {
             }
             if self.dirty_footsteps {
                 obj.footsteps = self.footsteps.clone();
+            }
+            if self.dirty_interactable {
+                obj.interactable = self.interactable.clone();
             }
         }
         if self.dirty_canvas {
@@ -471,6 +479,30 @@ pub(crate) fn inspect_object(
     // Звук шагов (footsteps): привязки submesh к project-поверхностям и
     // риг шагов — авторские поля объекта, общий ObjectEdits/undo.
     footsteps_section_ui(ui, world, idx, &mut edits);
+    section_ui(ui, "obj_interactable", "Взаимодействие", |ui| {
+        let mut present = edits.interactable.is_some();
+        if ui.checkbox(&mut present, "Компонент взаимодействия").changed() {
+            edits.interactable = present.then(crate::scene::Interactable::default);
+            edits.dirty_interactable = true;
+        }
+        if let Some(component) = edits.interactable.as_mut() {
+            edits.dirty_interactable |= ui.checkbox(&mut component.enabled, "Доступно").changed();
+            edits.dirty_interactable |= ui.add(
+                egui::DragValue::new(&mut component.distance)
+                    .speed(0.05).range(0.0..=100.0).prefix("Дальность, м "),
+            ).changed();
+            ui.label("Действие ввода");
+            edits.dirty_interactable |= ui.add(
+                egui::TextEdit::singleline(&mut component.action).desired_width(140.0),
+            ).changed();
+            ui.label("Подсказка игроку");
+            edits.dirty_interactable |= ui.add(
+                egui::TextEdit::singleline(&mut component.prompt).desired_width(140.0),
+            ).changed();
+            edits.dirty_interactable |= ui.checkbox(&mut component.one_shot, "Одноразовое").changed();
+            ui.small("Нужен физический коллайдер объекта или его дочерней ноды");
+        }
+    });
     let surface_title = session
         .selected_surface
         .map(|s| {
@@ -1923,6 +1955,7 @@ mod footsteps_ui_guard {
         session.details.open = true;
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         world.instances[0].sound_surfaces.default = "ground".into();
+        world.instances[0].interactable = Some(crate::scene::Interactable::default());
         world.instances[0].footsteps = Some(crate::scene::FootstepRig {
             left_bone: "foot_l".into(),
             right_bone: "foot_r".into(),
@@ -1969,6 +2002,9 @@ mod footsteps_ui_guard {
             "Пороги, м/с",
             "Длина шага, м",
             "риг работает в Play",
+            "Компонент взаимодействия",
+            "Подсказка игроку",
+            "Одноразовое",
         ];
         // Док-панель: секция идёт до огромной секции «Материал» — высокий
         // экран, чтобы проверять полный хвост без клипа ScrollArea.
@@ -1997,6 +2033,9 @@ mod footsteps_ui_guard {
             "Шаги (риг)",
             "Пороги, м/с",
             "Длина шага, м",
+            "Компонент взаимодействия",
+            "Подсказка игроку",
+            "Одноразовое",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -2024,14 +2063,18 @@ mod footsteps_ui_guard {
             ..crate::scene::FootstepRig::default()
         });
         edits.dirty_footsteps = true;
+        edits.interactable = Some(crate::scene::Interactable::default());
+        edits.dirty_interactable = true;
         edits.apply(&mut world, idx, &mut session);
         assert_eq!(world.instances[idx].sound_surfaces.default, "rock");
         assert!(world.instances[idx].sound_surfaces.vertex_paint);
         assert!(world.instances[idx].footsteps.is_some());
+        assert!(world.instances[idx].interactable.is_some());
         let cmd = session.undo.pop().expect("undo-команда записана");
         crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo применён");
         assert!(world.instances[idx].sound_surfaces.default.is_empty());
         assert!(world.instances[idx].footsteps.is_none());
+        assert!(world.instances[idx].interactable.is_none());
     }
 
     #[test]
