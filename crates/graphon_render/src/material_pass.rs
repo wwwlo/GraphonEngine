@@ -22,6 +22,16 @@ pub enum PassPhase {
     PostFogging,
 }
 
+/// Способ исполнения pass-list entry. Fullscreen сохраняет тот же layout
+/// attachments/reads, но вместо mesh-дро выполняет один полноэкранный
+/// треугольник на материал.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PassExecution {
+    #[default]
+    Geometry,
+    Fullscreen,
+}
+
 /// Кадровые цели, которые материал может читать/писать. Внутренние
 /// TAA/SSR/PT/post scratch-таргеты сюда не входят.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -179,6 +189,7 @@ pub struct PassDepthLayout {
 #[derive(Clone, Debug, Default)]
 pub struct MaterialPassLayout {
     pub phase: PassPhase,
+    pub execution: PassExecution,
     pub colors: Vec<PassColorLayout>,
     pub depth: Option<PassDepthLayout>,
     pub reads: Vec<PassReadLayout>,
@@ -393,6 +404,14 @@ mod tests {
             ..Default::default()
         };
         assert!(l.validate().unwrap_err().contains("stencil"));
+    }
+
+    #[test]
+    fn execution_changes_layout_hash() {
+        let geometry = MaterialPassLayout::default();
+        let mut fullscreen = MaterialPassLayout::default();
+        fullscreen.execution = PassExecution::Fullscreen;
+        assert_ne!(geometry.hash(), fullscreen.hash());
     }
 
     #[test]

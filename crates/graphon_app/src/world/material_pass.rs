@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use graphon_render::material_pass::{
-    FrameTarget, MaterialPassLayout, PassColorLayout, PassDepthLayout, PassPhase, PassReadAccess,
-    PassReadLayout, PassReadType, PassTarget,
+    FrameTarget, MaterialPassLayout, PassColorLayout, PassDepthLayout, PassExecution, PassPhase,
+    PassReadAccess, PassReadLayout, PassReadType, PassTarget,
 };
 use graphon_render::snapshot::{
     InstanceSnapshot, MaterialPassSnapshot, MaterialPipelineSnapshot, MaterialTargetSnapshot,
@@ -20,8 +20,9 @@ use wgpu::{
 use crate::graphon_material::{
     GraphonMaterial, MaterialPassBlend, MaterialPassBlendComponent, MaterialPassBlendFactor,
     MaterialPassBlendOp, MaterialPassColorWrite, MaterialPassCompare, MaterialPassDepth,
-    MaterialPassFormat, MaterialPassLoad, MaterialPassPhase, MaterialPassRead, MaterialPassStencil,
-    MaterialPassStencilFace, MaterialPassStencilOp, MaterialPassStore, MaterialPassTarget,
+    MaterialPassExecution, MaterialPassFormat, MaterialPassLoad, MaterialPassPhase,
+    MaterialPassRead, MaterialPassStencil, MaterialPassStencilFace, MaterialPassStencilOp,
+    MaterialPassStore, MaterialPassTarget,
 };
 
 use super::World;
@@ -511,6 +512,7 @@ impl World {
         }
         Ok(MaterialPassLayout {
             phase: phase_of(p.phase),
+            execution: execution_of(p.execution),
             colors,
             depth,
             reads,
@@ -610,6 +612,13 @@ fn phase_of(p: MaterialPassPhase) -> PassPhase {
         MaterialPassPhase::PreLighting => PassPhase::PreLighting,
         MaterialPassPhase::PostLighting => PassPhase::PostLighting,
         MaterialPassPhase::PostFogging => PassPhase::PostFogging,
+    }
+}
+
+fn execution_of(execution: MaterialPassExecution) -> PassExecution {
+    match execution {
+        MaterialPassExecution::Geometry => PassExecution::Geometry,
+        MaterialPassExecution::Fullscreen => PassExecution::Fullscreen,
     }
 }
 
@@ -844,6 +853,7 @@ mod tests {
             path: "shader_graphs/pass.gsg".into(),
         });
         pass.phase = MaterialPassPhase::PostLighting;
+        pass.execution = MaterialPassExecution::Fullscreen;
         pass.color.push(MaterialPassColorTarget {
             target: MaterialPassTarget::Frame(MaterialFrameTarget::GiApplied),
             load: MaterialPassLoad::Load,
@@ -884,6 +894,7 @@ mod tests {
         assert_eq!(p.shader, shader);
         assert_eq!(p.layout.colors.len(), 1);
         assert_eq!(p.layout.phase, PassPhase::PostLighting);
+        assert_eq!(p.layout.execution, PassExecution::Fullscreen);
         assert_eq!(p.layout.depth.as_ref().map(|d| d.write), Some(false));
         assert!(snap.surface_graphs.iter().any(|g| g.uid == shader));
     }

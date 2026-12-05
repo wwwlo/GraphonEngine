@@ -5,6 +5,7 @@ const MATERIAL_PASS_WGSL: &str = include_str!("../../../../../shaders/material_p
 fn layout_one_color() -> crate::material_pass::MaterialPassLayout {
     crate::material_pass::MaterialPassLayout {
         phase: crate::material_pass::PassPhase::PostLighting,
+        execution: crate::material_pass::PassExecution::Geometry,
         colors: vec![crate::material_pass::PassColorLayout {
             target: crate::material_pass::PassTarget::Frame(
                 crate::material_pass::FrameTarget::GiApplied,
@@ -40,6 +41,25 @@ fn empty_material_pass_generates_valid_mrt_wgsl() {
     assert!(src.contains("mp_out.color0"));
     assert!(!src.contains(SG_PASS_OUT_FIELDS));
     assert!(!src.contains(SG_PASS_READ_DECLS));
+}
+
+#[test]
+fn fullscreen_material_pass_generates_valid_vertex_entry() {
+    let g = ShaderGraph::new_material_pass("fullscreen", 1, false);
+    let mut layout = layout_one_color();
+    layout.execution = crate::material_pass::PassExecution::Fullscreen;
+    let src = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout,
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("fn vs_material_pass_fullscreen"));
+    assert!(src.contains("out.pos = vec4f(xy, 0.0, 1.0)"));
 }
 
 #[test]

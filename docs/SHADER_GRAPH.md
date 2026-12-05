@@ -642,9 +642,11 @@ surface/glass/post/compute/sky) и в свободных графах.
 ## 8e. Многопроходные материалы (MaterialPass)
 
 `.gmat` v2 несёт `passes`/`targets`; каждый проход — `.gsg` класса
-`material-pass` или raw `.wgsl`. Выход `material-pass-output` — по пину на
-color target плюс опциональный `@builtin(frag_depth)`; `pass-target-read`
-читает цель из `reads` (group 2, экранный UV по умолчанию). Pass-list
+`material-pass` или raw `.wgsl`. `execution` выбирает `geometry` (дефолт,
+повтор mesh draw) или `fullscreen` (один fullscreen triangle на material/pass;
+узловой `.gsg`, raw v1 остаётся geometry-only). Выход `material-pass-output`
+— по пину на color target плюс опциональный `@builtin(frag_depth)`;
+`pass-target-read` читает цель из `reads` (group 2, экранный UV по умолчанию). Pass-list
 исполняется в трёх фиксированных anchor-стадиях:
 `material_passes_pre_light`, `material_passes_post_light`,
 `material_passes_post_fog`. Поддерживаются MRT, custom RGBA/uint/depth

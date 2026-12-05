@@ -611,6 +611,11 @@ impl Renderer {
         // cs_shadow_cull их из списков отсекает — двойного дро нет.
         let mut shadow_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut mp_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        // Fullscreen-pass исполняется один раз на материал/pass. Значение —
+        // (params_key, representative instance, mesh, lod); instance нужен
+        // общему geometry_sg-контракту (object/material параметры).
+        let mut mp_fullscreen: std::collections::BTreeMap<usize, (u64, u32, u32, u8)> =
+            std::collections::BTreeMap::new();
         let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut fwd_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
@@ -737,6 +742,14 @@ impl Renderer {
                     let Some(&vi) = self.resources.material_pass_variant_of.get(&key) else {
                         continue;
                     };
+                    if p.layout.execution
+                        == crate::material_pass::PassExecution::Fullscreen
+                    {
+                        mp_fullscreen
+                            .entry(vi)
+                            .or_insert((p.params_key, i as u32, inst.mesh.0, lod));
+                        continue;
+                    }
                     let bucket_key = (vi, inst.mesh.0, inst.section, p.params_key, lod);
                     let idx = match mp_bucket_of.get(&bucket_key) {
                         Some(&idx) => idx,
@@ -1179,6 +1192,59 @@ impl Renderer {
             }
             mp_slot += 1;
             cursor = end;
+        }
+
+        // Fullscreen MaterialPass: один синтетический slot на pass/material.
+        // В slot[0] лежит репрезентативный видимый инстанс, чтобы общий
+        // geometry_sg контракт продолжал давать object/material параметры;
+        // сам render pass выполнит draw(3) без vertex/index buffers.
+        let mut fullscreen_entries: Vec<_> = mp_fullscreen.into_iter().collect();
+        fullscreen_entries.sort_by_key(|(vi, _)| {
+            let v = &self.resources.material_pass_variants[*vi];
+            (v.material_uid, v.order, *vi)
+        });
+        for (vi, (key, instance, mesh, lod)) in fullscreen_entries {
+            if mp_slot >= resources::MAX_MATERIAL_PASS_DRAWS {
+                log::warn!(
+                    "MaterialPass-слоты исчерпаны ({}): fullscreen-хвост не нарисован",
+                    resources::MAX_MATERIAL_PASS_DRAWS
+                );
+                break;
+            }
+            let region_slot =
+                resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
+            region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize] = instance;
+
+            let page = *mp_page_of.entry((vi, key)).or_insert_with(|| {
+                let p = resources::SG_MATERIAL_PASS_PARAM_BASE + mp_page_next;
+                mp_page_next += 1;
+                p
+            });
+            let shader = self.resources.material_pass_variants[vi].shader;
+            let page_src = page_of_entry.get(&(shader, key)).copied();
+            self.resources
+                .material_pass_draws
+                .push(resources::MaterialPassDraw {
+                    variant: vi,
+                    mesh,
+                    byte_offset: resources::cull_material_pass_slot_bytes(
+                        mesh_count as u64,
+                        mp_slot,
+                    ),
+                    params_offset: resources::sg_params_page_offset(page),
+                    count: 1,
+                    first_index: 0,
+                    index_count: 0,
+                    lod,
+                    depth: 0.0,
+                });
+            if let Some(src) = page_src {
+                if page < resources::SG_PARAMS_PAGES {
+                    pages[page * page_floats..page * page_floats + page_floats]
+                        .copy_from_slice(src);
+                }
+            }
+            mp_slot += 1;
         }
 
         // Reads собираются только после draw-list: так внешний custom target,

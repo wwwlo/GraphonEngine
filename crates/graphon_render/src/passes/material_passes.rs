@@ -1,9 +1,9 @@
 //! Стадии `material_passes_*`: исполнение pass-list многопроходных
 //! материалов. Каждый pass — отдельный render pass с собственными color/
-//! depth/stencil вложениями; геометрия — те же mesh-инстансы, что и у
-//! базового материала.
+//! depth/stencil вложениями. Geometry-проходы повторяют mesh-инстансы,
+//! fullscreen-проходы выполняют один полноэкранный треугольник на материал.
 
-use crate::material_pass::{MaterialPassLayout, PassPhase, PassTarget};
+use crate::material_pass::{MaterialPassLayout, PassExecution, PassPhase, PassTarget};
 use crate::resources::{FrameResources, MaterialPassDraw, MaterialPassVariant};
 use crate::stage::FrameContext;
 
@@ -191,7 +191,7 @@ fn run_variant(ctx: &mut FrameContext<'_>, vi: usize) {
     let Some(variant) = ctx.resources.material_pass_variants.get(vi) else {
         return;
     };
-    let (Some(pipe), Some(pipe_skinned)) = (&variant.pipeline, &variant.pipeline_skinned) else {
+    let Some(pipe) = &variant.pipeline else {
         return;
     };
     let layout = &variant.layout;
@@ -261,21 +261,40 @@ fn run_variant(ctx: &mut FrameContext<'_>, vi: usize) {
     if let Some(d) = layout.depth.as_ref().filter(|d| d.stencil.is_some()) {
         pass.set_stencil_reference(d.reference);
     }
-    for gd in ctx
-        .resources
-        .material_pass_draws
-        .iter()
-        .filter(|d| d.variant == vi)
-    {
-        draw_one(
-            &mut pass,
-            ctx.resources,
-            gd,
-            layout,
-            pipe,
-            pipe_skinned,
-            read_group,
-        );
+
+    match layout.execution {
+        PassExecution::Geometry => {
+            let Some(pipe_skinned) = &variant.pipeline_skinned else {
+                return;
+            };
+            for gd in ctx
+                .resources
+                .material_pass_draws
+                .iter()
+                .filter(|d| d.variant == vi)
+            {
+                draw_one(
+                    &mut pass,
+                    ctx.resources,
+                    gd,
+                    layout,
+                    pipe,
+                    pipe_skinned,
+                    read_group,
+                );
+            }
+        }
+        PassExecution::Fullscreen => {
+            let Some(gd) = ctx
+                .resources
+                .material_pass_draws
+                .iter()
+                .find(|d| d.variant == vi)
+            else {
+                return;
+            };
+            draw_fullscreen(&mut pass, ctx.resources, gd, pipe, read_group);
+        }
     }
 }
 
@@ -335,6 +354,25 @@ fn draw_one<'a>(
         0,
         0..gd.count,
     );
+}
+
+fn draw_fullscreen<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    resources: &'a FrameResources,
+    gd: &MaterialPassDraw,
+    pipe: &'a wgpu::RenderPipeline,
+    read_group: &'a Option<wgpu::BindGroup>,
+) {
+    pass.set_pipeline(pipe);
+    pass.set_bind_group(
+        1,
+        resources.geometry_sg(),
+        &[gd.byte_offset, gd.params_offset],
+    );
+    if let Some(group) = read_group {
+        pass.set_bind_group(2, group, &[]);
+    }
+    pass.draw(0..3, 0..1);
 }
 
 #[cfg(test)]

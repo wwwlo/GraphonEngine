@@ -22,7 +22,7 @@ pub const STARTER_GLASS: &str = include_str!("../../../shaders/starter_glass.wgs
 pub const STARTER_POST: &str = include_str!("../../../shaders/starter_post.wgsl");
 /// Стартер compute-класса (пасс полного экрана стека сцены).
 pub const STARTER_COMPUTE: &str = include_str!("../../../shaders/starter_compute.wgsl");
-/// Стартер MaterialPass-класса (v1: один color target, без reads).
+/// Стартер MaterialPass-класса (v1: geometry-only, один color target, без reads).
 pub const STARTER_MATERIAL_PASS: &str = include_str!("../../../shaders/starter_material_pass.wgsl");
 
 /// Стартер под класс (создание ассета в браузере, SG16c).

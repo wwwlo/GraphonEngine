@@ -72,6 +72,10 @@ passes:
 - `phase` — `pre_lighting` (после gbuffer, до decals), `post_lighting`
   (после forward_lit, до particles), `post_fogging` (после
   particles_distortion, до forward_transparent).
+- `execution` — `geometry` (дефолт: повторно рисуется геометрия материала)
+  или `fullscreen` (один полноэкранный треугольник на pass/material).
+  Поле `geometry` не сериализуется, поэтому старые `.gmat` сохраняют
+  прежнюю семантику без миграции версии.
 - Имена проходов внутри одного `.gmat` уникальны: `after` и runtime-кэш
   адресуют проход по имени; дубли считаются ошибкой.
 - `after` — явные зависимости; `uid/pass` или имя прохода того же
@@ -100,18 +104,25 @@ passes:
 - Vertex-стадия — тот же `VertexOutput`, что у Surface.
 - `.gsf`/Branch/Repeat/параметры/константы работают через общий кодоген.
 - Рукописный `.wgsl` класса требует `vs_mesh`, `vs_mesh_skinned`,
-  `fs_material_pass`; v1 принимает ровно один vec4 color без reads
-  (MRT/layout group(2) — через узловой `.gsg`).
+  `fs_material_pass`; v1 принимает ровно один vec4 color без reads и
+  остаётся `execution: geometry`-only. Fullscreen/MRT/layout group(2) —
+  через узловой `.gsg`.
 
 ## 3. Исполнение
 
 - `material_passes_pre_light` идёт после `gbuffer` и до `decals`.
 - `material_passes_post_light` — после `forward_lit`, до `particles`.
 - `material_passes_post_fog` — после `particles_distortion`, до стекла.
-- Каждый пасс — отдельный render pass; draw-бакеты — те же mesh/section/LOD,
-  инстансы одного `.gmat` рисуются всеми его проходами. Для order-dependent
-  blend (`alpha`/`premultiplied`/custom) инстансы сортируются глобально
+- Каждый пасс — отдельный render pass. `execution: geometry` использует те же
+  mesh/section/LOD draw-бакеты; для order-dependent blend
+  (`alpha`/`premultiplied`/custom) инстансы сортируются глобально
   back-to-front до повторного батчинга соседних одинаковых draw-state.
+- `execution: fullscreen` выполняется ровно один раз, если MaterialPass
+  draw-list содержит хотя бы один активный инстанс этого материала.
+  Vertex/index buffers не используются: рисуется fullscreen triangle. Один
+  репрезентативный активный инстанс сохраняет общий object/material контракт
+  SG; `UV` в этом режиме — экранный UV, а mesh/local/world-атрибуты
+  синтетические и не должны использоваться как per-instance данные.
 - Чтение внешнего custom target выполняется только если его producer реально
   имеет исполняемый draw в текущем кадре; target-cache не выдаёт молча данные
   прошлого кадра после исчезновения producer'а.
@@ -137,7 +148,8 @@ passes:
 ## 5. Редактор
 
 В инспекторе материала (`.gmat`) секция «Проходы материала»:
-`base_pass`, список проходов, имя/фаза/шейдер, ссылки ↑/↓/✕, переключение
+`base_pass`, список проходов, имя/фаза/`geometry|fullscreen`/шейдер,
+ссылки ↑/↓/✕, переключение
 открытия графа, быстрый `+ depth` и `+ Проход` (overlay в `gi_applied`).
 Custom targets/MRT/reads — в YAML `.gmat`; pin-состав графа должен
 соответствовать числу color targets. Ошибки класса/отсутствия шейдера
@@ -146,7 +158,8 @@ Custom targets/MRT/reads — в YAML `.gmat`; pin-состав графа дол
 ## 6. Смоук
 
 `cargo run -p graphon_app --bin material_pass_smoke` — базовая сцена +
-два прохода: custom RGBA16F + custom depth/stencil, второй пасс читает
-первый и пишет `gi_applied`. Отдельный A/B проверяет, что смешанный
+geometry writer в custom RGBA16F + custom depth/stencil, затем fullscreen
+reader читает custom target и пишет `gi_applied`. Отдельный A/B проверяет,
+что смешанный
 sectioned/whole-mesh мир с `base_pass: false` и пустым pass-list совпадает
 с миром без этих инстансов. Результат — `artifacts/material_pass_smoke.png`.

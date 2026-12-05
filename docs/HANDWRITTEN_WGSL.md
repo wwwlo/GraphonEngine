@@ -13,7 +13,7 @@
 | Класс | Обязательные entry | Выход фрагмента | Назначение |
 |---|---|---|---|
 | Surface | `vs_mesh` + `vs_mesh_skinned` + `fs_gbuffer` | 6 MRT gbuffer | непрозрачные материалы |
-| MaterialPass | `vs_mesh` + `vs_mesh_skinned` + `fs_material_pass` | 1×vec4 (v1 raw) | многопроходный материал; MRT/reads — через узловой `.gsg` |
+| MaterialPass | `vs_mesh` + `vs_mesh_skinned` + `fs_material_pass` | 1×vec4 (v1 raw) | geometry-only; fullscreen/MRT/reads — через узловой `.gsg` |
 | Glass | `vs_glass` + `fs_glass` | 1×RGBA16F | прозрачные (color replace) |
 | Post | `fs_post` (`vs_fullscreen` из common) | 1×RGBA16F | цепочка пост-стека |
 | Compute | `cs_main` @workgroup_size(8,8,1) | storage-запись | стек сцены (вместо GTAO) |
