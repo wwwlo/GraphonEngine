@@ -28,7 +28,8 @@
 // cascade_vp b1, sel b2 (объём: id меша / позиция огня + 1/радиус),
 // shadow_list b3, материальный массив b4 (+ общий сэмплер b6), shadow_time
 // b7 (dither среза), точечные огни b8, data-массив карт b9, clamp-сэмплер
-// b10. Каскадные VS sel/shadow_list не читают (CPU-дро идёт по cull-слоту
+// b10, g_depth основной камеры b12. Каскадные VS sel/shadow_list не читают
+// (CPU-дро идёт по cull-слоту
 // группы 1), point-VS читают sel — объявлены для всего модуля.
 @group(0) @binding(1) var<uniform> cascade_vp: mat4x4f;
 @group(0) @binding(2) var<uniform> sel: array<vec4<u32>, 2u>;
@@ -44,6 +45,34 @@
 // синий шум, время — золотое сечение по кадрам (shadow_time.y). Сэмплер —
 // material_sampler (Repeat, тайл бесшовен).
 @group(0) @binding(11) var blue_noise: texture_2d<f32>;
+// Глубина основной камеры: Screen Position/DepthFade в ShadowCaster
+// работают в camera-space, а не в координатах shadow-atlas.
+@group(0) @binding(12) var g_depth: texture_depth_2d;
+
+fn shadow_camera_uv(camera_pos: vec4f) -> vec2f {
+    return camera_pos.xy / camera_pos.w * vec2f(0.5, -0.5) + vec2f(0.5);
+}
+
+fn shadow_depth_fade(camera_pos: vec4f, distance: f32) -> f32 {
+    let uv = shadow_camera_uv(camera_pos);
+    // Кастер вне основной камеры не имеет осмысленного scene-depth:
+    // не вырезаем его тень экранным fade.
+    if (camera_pos.w <= 1e-6
+        || any(uv < vec2f(0.0))
+        || any(uv >= vec2f(1.0)))
+    {
+        return 1.0;
+    }
+    let dims = textureDimensions(g_depth);
+    let pix = min(vec2i(uv * vec2f(dims)), vec2i(dims) - vec2i(1));
+    let scene_depth = textureLoad(g_depth, pix, 0);
+    let frag_depth = camera_pos.z / camera_pos.w;
+    return smoothstep(
+        0.0,
+        max(distance, 1e-5),
+        linear_depth(scene_depth) - linear_depth(frag_depth),
+    );
+}
 
 // Группа 1 — geometry_sg БЕЗ теневого атласа (b6/b7 лейаута свободны:
 // таргет пасса бинд-группой не сэмплится). Нумерация совпадает с
@@ -75,8 +104,9 @@ struct VsInSgShadowSkin {
     @location(6) color: vec4f,
 };
 
-// Варьинги теневого VS: позиция + контекст фрагмента графа. Локации 0..5,
-// кастомные интерполяторы (SG27g) — с 8 (каноничная раскладка кодогена).
+// Варьинги теневого VS: позиция + контекст фрагмента графа. Локации 0..6,
+// camera_pos — clip-позиция основной камеры; кастомные интерполяторы
+// (SG27g) — с 8 (каноничная раскладка кодогена).
 struct VsOutSgShadow {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
@@ -85,6 +115,7 @@ struct VsOutSgShadow {
     @location(3) tangent: vec4f,
     @location(4) color: vec4f,
     @location(5) @interpolate(flat) obj: u32,
+    @location(6) camera_pos: vec4f,
     //%SG_VSOUT_EXTRA%
 };
 
@@ -205,6 +236,7 @@ fn vs_sg_shadow(
     var out: VsOutSgShadow;
     out.pos = cascade_vp * world;
     out.world = world.xyz;
+    out.camera_pos = frame.view_proj * world;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
@@ -236,6 +268,7 @@ fn vs_sg_shadow_skinned(
     var out: VsOutSgShadow;
     out.pos = cascade_vp * world;
     out.world = world.xyz;
+    out.camera_pos = frame.view_proj * world;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
@@ -274,6 +307,7 @@ fn vs_sg_point_shadow(
     var out: VsOutSgShadow;
     out.pos = sg_point_shadow_vertex(world_node.xyz);
     out.world = world_node.xyz;
+    out.camera_pos = frame.view_proj * world_node;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
@@ -304,6 +338,7 @@ fn vs_sg_point_shadow_skinned(
     var out: VsOutSgShadow;
     out.pos = sg_point_shadow_vertex(world_node.xyz);
     out.world = world_node.xyz;
+    out.camera_pos = frame.view_proj * world_node;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
