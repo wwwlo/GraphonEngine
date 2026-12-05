@@ -2566,9 +2566,9 @@ impl FrameResources {
     /// particles_shadow.wgsl, блок графа редуцирован до порта «Альфа»
     /// (sg_particle_alpha). Ошибка кодогена/валидации — (None, None):
     /// теневые пассы рисуют built-in пайплайном кадра, color-пайплайны
-    /// варианта остаются живыми. DepthFade в поддереве альфы даёт ошибку
-    /// кодогена (глубины камеры в теневом шаблоне нет) — это осознанный
-    /// отказ от «молчаливой» камерной глубины, а не падение варианта.
+    /// варианта остаются живыми. ScreenPosition/DepthFade используют
+    /// отдельный camera_pos varying; g_depth приходит из bgl_particles b2,
+    /// то есть семантика экранных нод совпадает с основным particle-pass.
     fn compile_particle_shadow_pipelines(
         &self,
         device: &Device,
