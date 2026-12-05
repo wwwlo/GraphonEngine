@@ -144,6 +144,80 @@ fn sg19_function_emission_and_validation() {
 }
 
 #[test]
+fn sg19_shadow_screen_position_gets_main_camera_hidden_arg() {
+    let mut function = ShaderGraph::new_function("shadow_uv_x");
+    function.nodes[0].kind = SgNodeKind::FunctionOutput {
+        outputs: vec![SgFnPin {
+            name: "out".into(),
+            ty: "f32".into(),
+            default: String::new(),
+        }],
+    };
+    function
+        .nodes
+        .push(SgNode::new(2, [40.0, 40.0], SgNodeKind::ScreenPosition));
+    function
+        .nodes
+        .push(SgNode::new(3, [240.0, 40.0], SgNodeKind::SplitVec2));
+    function.edges.push(SgEdge {
+        from_node: 2,
+        from_port: 0,
+        to_node: 3,
+        to_port: 0,
+    });
+    function.edges.push(SgEdge {
+        from_node: 3,
+        from_port: 0,
+        to_node: 1,
+        to_port: 0,
+    });
+
+    let mut g = ShaderGraph::new_surface("shadow-function-camera-pos");
+    let out_id = g.nodes[0].id;
+    g.nodes.push(SgNode::new(
+        10,
+        [240.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "shadow_uv_x".into(),
+            uid: 78,
+            path: "shader_graphs/functions/shadow_uv_x.gsf".into(),
+            args: Vec::new(),
+            rets: vec![SgFnPin {
+                name: "out".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    // SurfaceOutput alpha — порт 6; только эта цепочка попадает в shadow.
+    g.edges.push(SgEdge {
+        from_node: 10,
+        from_port: 0,
+        to_node: out_id,
+        to_port: 6,
+    });
+
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![(
+            "shader_graphs/functions/shadow_uv_x.gsf",
+            78,
+            function,
+        )]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains(
+        "fn sg_fn_shadow_uv_x(sg_shadow_camera_pos: vec4f) -> f32 {"
+    ));
+    assert!(src.contains("shadow_camera_uv(sg_shadow_camera_pos)"));
+    assert!(src.contains("sg_fn_shadow_uv_x(in.camera_pos)"));
+}
+
+#[test]
 fn sg19_function_missing_is_error_variant() {
     let g = caller_graph();
     let err = fragment_source_with(
