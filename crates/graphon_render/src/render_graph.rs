@@ -338,6 +338,13 @@ fn build_topology() -> Topology {
             internal: false,
         },
         ResourceNode {
+            id: "sss_profile",
+            title: "SSS profile + custom diffuse",
+            format: "RGBA32Uint",
+            size_hint: "full",
+            internal: true,
+        },
+        ResourceNode {
             id: "depth",
             title: "Глубина",
             format: "D32F",
@@ -694,7 +701,13 @@ fn build_topology() -> Topology {
     w(&mut topo, "point_shadow", "point_shadow_atlas");
     w(&mut topo, "gbuffer", "light_buffer");
     for res in [
-        "gbuffer0", "gbuffer1", "gbuffer2", "depth", "velocity", "mask",
+        "gbuffer0",
+        "gbuffer1",
+        "gbuffer2",
+        "sss_profile",
+        "depth",
+        "velocity",
+        "mask",
     ] {
         w(&mut topo, "gbuffer", res);
     }
@@ -911,6 +924,7 @@ fn build_topology() -> Topology {
         "gbuffer0",
         "gbuffer1",
         "gbuffer2",
+        "sss_profile",
         "mask",
         "depth",
         "ssao",

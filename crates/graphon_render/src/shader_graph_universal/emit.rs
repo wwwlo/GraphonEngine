@@ -1360,6 +1360,21 @@ pub fn free_source_surface(
     if !has("sg_translucency") {
         block.push_str("    let sg_translucency = 0.0;\n");
     }
+    if !has("sg_subsurface_weight") {
+        block.push_str("    let sg_subsurface_weight = sg_translucency;\n");
+    }
+    if !has("sg_subsurface_color") {
+        block.push_str("    let sg_subsurface_color = vec3f(1.0);\n");
+    }
+    if !has("sg_subsurface_radius") {
+        block.push_str("    let sg_subsurface_radius = 0.035;\n");
+    }
+    if !has("sg_thickness") {
+        block.push_str("    let sg_thickness = 0.0;\n");
+    }
+    if !has("sg_custom_diffuse") {
+        block.push_str("    let sg_custom_diffuse = vec3f(0.0);\n");
+    }
 
     // Инжекция в %SG-блок шаблона. Точное совпадение маркеров: текст
     // шаблона УПОМИНАЕТ маркеры в комментарии над блоком — contains()

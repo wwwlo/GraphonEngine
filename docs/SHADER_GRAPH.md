@@ -690,3 +690,15 @@ depth-форматах, чтение целей другого `.gmat` и явн
   material.shader из сцен — SG7e).
 - Переменованные ноды (SG10a) и параметры/статы покрыты юнит-тестами
   кодогена; GPU-смоук — sg_smoke (surface+post за один кадр).
+
+### Independent subsurface scattering (Surface Output)
+
+| Input | Type | Default | Meaning |
+|---|---|---|---|
+| Subsurface Weight | float | 0 | Fraction of diffuse light sent to SSS (0–1) |
+| Subsurface Color | vec3 | white | Linear RGB tint of the scattered contribution (0–1) |
+| Subsurface Radius | float | 0.035 | World-space diffusion radius in metres |
+| Thickness | float | 0 | Thickness in metres; nonzero limits the depth gate and attenuates Translucency |
+| Custom Diffuse | vec3 | black | Linear HDR diffuse lighting calculated by the graph, used in Custom Lighting mode |
+
+Translucency remains a separate transmission input. Graph format v3 appends the new ports without changing the existing indices; v2 graphs loaded from GSG copy an existing Translucency connection/default to Subsurface Weight to retain legacy diffusion. The new Custom Lighting preset routes its diffuse lighting to Custom Diffuse, not Emissive. Existing emission is not automatically reclassified. Keep emission and specular in Emissive. Screen-space diffusion runs in the standard deferred path, not forward or transparent shading; a custom deferred-light override is responsible for its own lighting.

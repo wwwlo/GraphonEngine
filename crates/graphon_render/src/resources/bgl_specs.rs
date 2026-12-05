@@ -989,6 +989,7 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
         // снятия ограничений, shading.wgsl, флаг debug_extra.z): основной
         // кадр ходит через экранный shadow_vis — биндится основной атлас.
         depth_tex_entry(15),
+        uint_tex_entry(16),
     ]
 }
 
@@ -2553,7 +2554,7 @@ mod tests {
             7 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 16),
+        ("bgl_light", 17),
         ("bgl_forward_light", 11),
         ("bgl_env_spec", 11),
         ("bgl_sky", 3),

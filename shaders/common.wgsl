@@ -652,3 +652,45 @@ fn sg_nrm_to_world(n_t: vec3f, n: vec3f, t: vec4f) -> vec3f {
     let b = cross(n, tt) * t.w;
     return normalize(tt * n_t.x + b * n_t.y + n * n_t.z);
 }
+
+// Material-specific SSS contract. Packed integer target avoids filtering the
+// per-pixel profile, and keeps emissive/specular out of the diffuse layer.
+const SSS_DEFAULT_RADIUS: f32 = 0.035;
+struct SssProfile {
+    color: vec3f,
+    weight: f32,
+    radius: f32,
+    thickness: f32,
+    custom_diffuse: vec3f,
+}
+fn pack_sss_profile(weight: f32, color: vec3f, radius: f32, thickness: f32, custom_diffuse: vec3f) -> vec4u {
+    let hdr = clamp(custom_diffuse, vec3f(0.0), vec3f(65504.0));
+    return vec4u(
+        pack4x8unorm(vec4f(color, weight)),
+        pack2x16float(clamp(vec2f(radius, thickness), vec2f(0.0), vec2f(65504.0))),
+        pack2x16float(hdr.rg),
+        pack2x16float(vec2f(hdr.b, 1.0)),
+    );
+}
+fn unpack_sss_profile(data: vec4u, legacy_trans: f32) -> SssProfile {
+    // All-zero clear / old handwritten shader: preserve the old profile.
+    if (data.w == 0u) {
+        return SssProfile(vec3f(1.0), saturate(legacy_trans), SSS_DEFAULT_RADIUS, 0.0, vec3f(0.0));
+    }
+    let rgba = unpack4x8unorm(data.x);
+    let extent = unpack2x16float(data.y);
+    return SssProfile(rgba.rgb, rgba.a, extent.x, extent.y,
+        vec3f(unpack2x16float(data.z), unpack2x16float(data.w).x));
+}
+fn sss_transmission(trans: f32, profile: SssProfile) -> f32 {
+    // Thickness is optical path length (metres). Zero retains legacy thin
+    // surface transmission; nonzero attenuates it using Beer-Lambert.
+    return saturate(trans) * exp(-profile.thickness / max(profile.radius, 1e-5));
+}
+
+fn sss_profile_transmission(trans: f32, data: vec4u) -> f32 {
+    return sss_transmission(trans, unpack_sss_profile(data, trans));
+}
+fn sss_profile_diffuse(data: vec4u) -> vec3f {
+    return unpack_sss_profile(data, 0.0).custom_diffuse;
+}

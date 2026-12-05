@@ -40,7 +40,7 @@ impl SssTargets {
             TextureUsages::empty(),
         );
         let group = |label, input: &TextureView| {
-            let views = [input, &rt.gbuffer1, &rt.depth, &rt.mask];
+            let views = [input, &rt.gbuffer1, &rt.depth, &rt.mask, &rt.sss_profile];
             let entries: Vec<_> = views
                 .iter()
                 .enumerate()
@@ -119,23 +119,20 @@ fn graph_may_scatter(frame: &crate::snapshot::SgFrameGraph) -> bool {
         if !matches!(node.kind, SgNodeKind::SurfaceOutput) {
             return false;
         }
-        let Some(port) = node
-            .kind
-            .inputs()
-            .iter()
-            .position(|p| p.name == "translucency")
-        else {
-            return false;
-        };
-        frame
-            .graph
-            .edges
-            .iter()
-            .any(|e| e.to_node == node.id && e.to_port == port as u32)
-            || node
-                .defaults
-                .get("translucency")
-                .is_some_and(|s| s.trim().parse::<f32>().map_or(true, |v| v > 0.0))
+        ["subsurface_weight", "translucency"].iter().any(|name| {
+            let Some(port) = node.kind.inputs().iter().position(|p| p.name == *name) else {
+                return false;
+            };
+            frame
+                .graph
+                .edges
+                .iter()
+                .any(|e| e.to_node == node.id && e.to_port == port as u32)
+                || node
+                    .defaults
+                    .get(*name)
+                    .is_some_and(|s| s.trim().parse::<f32>().map_or(true, |v| v > 0.0))
+        })
     })
 }
 
@@ -168,6 +165,7 @@ impl SssDiffusion {
             TextureSampleType::Float { filterable: false },
             TextureSampleType::Float { filterable: false },
             TextureSampleType::Depth,
+            TextureSampleType::Uint,
             TextureSampleType::Uint,
         ];
         let entries: Vec<_> = sample_types

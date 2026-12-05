@@ -145,6 +145,7 @@ struct ForwardFillOut {
     @location(1) gbuffer0: vec4f,
     @location(2) gbuffer1: vec4f,
     @location(4) velocity: vec4f,
+    @location(6) sss_profile: vec4u,
     @location(5) mask: vec4u,
 };
 
@@ -228,6 +229,11 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     let sg_translucency = object.params2.x;
+    let sg_subsurface_weight = sg_translucency;
+    let sg_subsurface_color = vec3f(1.0);
+    let sg_subsurface_radius = 0.035;
+    let sg_thickness = 0.0;
+    let sg_custom_diffuse = vec3f(0.0);
     //%SG_END%
 
     // Срез альфы — как mesh_forward.wgsl (cutoff | hashed по params6).
@@ -263,5 +269,6 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
         mask_val |= MASK_BIT_ALPHA_HASH;
     }
     out.mask = vec4u(mask_val);
+    out.sss_profile = vec4u(0u);
     return out;
 }

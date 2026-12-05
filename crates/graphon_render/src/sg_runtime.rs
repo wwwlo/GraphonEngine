@@ -180,6 +180,7 @@ pub enum RtView {
     GNormalRough,
     /// rt.gbuffer2 (металличность).
     GMetal,
+    SssProfile,
     /// rt.depth (главная глубина).
     GDepth,
     /// Атлас каскадных теней.
@@ -277,6 +278,7 @@ impl RtView {
             | RtView::GMetal
             | RtView::ShadowVis
             | RtView::SsaoTex => "texture_2d<f32>",
+            RtView::SssProfile => "texture_2d<u32>",
             RtView::GDepth | RtView::ShadowAtlas | RtView::PointAtlas => "texture_depth_2d",
         }
     }
@@ -299,6 +301,7 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
         "g_albedo_ao" => SgResourceSource::RtView(RtView::GAlbedoAo),
         "g_normal_rough" => SgResourceSource::RtView(RtView::GNormalRough),
         "g_metal" => SgResourceSource::RtView(RtView::GMetal),
+        "g_sss_profile" => SgResourceSource::RtView(RtView::SssProfile),
         "g_depth" => SgResourceSource::RtView(RtView::GDepth),
         "shadow_atlas" => SgResourceSource::RtView(RtView::ShadowAtlas),
         "point_atlas" => SgResourceSource::RtView(RtView::PointAtlas),

@@ -121,7 +121,7 @@ fn render_last(
             let mut graph = ShaderGraph::new_surface("SSS smoke");
             graph.nodes[0]
                 .defaults
-                .insert("translucency".into(), "1.0".into());
+                .insert("subsurface_weight".into(), "1.0".into());
             snapshot.surface_graphs.push(SgFrameGraph {
                 uid,
                 graph,

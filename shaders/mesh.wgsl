@@ -174,6 +174,7 @@ struct GBufferOut {
     @location(2) gbuffer1: vec4f,   // octa-нормаль(view) + roughness
     @location(3) gbuffer2: vec4f,   // metalness, f0, shading model
     @location(4) velocity: vec4f,   // NDC-дельта для TAA (RG16F)
+    @location(6) sss_profile: vec4u,
     @location(5) mask: vec4u,       // Material Mask R32U: биты пост-эффектов
 };
 
@@ -241,6 +242,11 @@ struct SgSurfaceVals {
     n_view: vec3f,
     shading_model: f32,
     translucency: f32,
+    subsurface_weight: f32,
+    subsurface_color: vec3f,
+    subsurface_radius: f32,
+    thickness: f32,
+    custom_diffuse: vec3f,
 };
 
 fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
@@ -349,6 +355,11 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     // webray-стекло — в deferred это даёт стеклу лёгкий просвет); граф
     // задаёт маску портом translucency сам.
     let sg_translucency = object.params2.x;
+    let sg_subsurface_weight = sg_translucency;
+    let sg_subsurface_color = vec3f(1.0);
+    let sg_subsurface_radius = 0.035;
+    let sg_thickness = 0.0;
+    let sg_custom_diffuse = vec3f(0.0);
     //%SG_END%
 
     // Срез альфы (листва) — общий хелпер alpha_cut. Паритет с forward
@@ -365,6 +376,11 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     surface.n_view = n_view;
     surface.shading_model = sg_shading_model;
     surface.translucency = sg_translucency;
+    surface.subsurface_weight = sg_subsurface_weight;
+    surface.subsurface_color = sg_subsurface_color;
+    surface.subsurface_radius = sg_subsurface_radius;
+    surface.thickness = sg_thickness;
+    surface.custom_diffuse = sg_custom_diffuse;
     return surface;
 }
 
@@ -426,6 +442,11 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
         mask_val |= MASK_BIT_ALPHA_HASH;
     }
     out.mask = vec4u(mask_val);
+    out.sss_profile = pack_sss_profile(
+        surface.subsurface_weight, surface.subsurface_color,
+        surface.subsurface_radius, surface.thickness,
+        select(vec3f(0.0), surface.custom_diffuse, surface.shading_model >= 0.25),
+    );
     return out;
 }
 

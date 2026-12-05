@@ -12,7 +12,7 @@
 
 | Класс | Обязательные entry | Выход фрагмента | Назначение |
 |---|---|---|---|
-| Surface | `vs_mesh` + `vs_mesh_skinned` + `fs_gbuffer` | 6 MRT gbuffer | непрозрачные материалы |
+| Surface | `vs_mesh` + `vs_mesh_skinned` + `fs_gbuffer` | 7 MRT gbuffer | непрозрачные материалы |
 | MaterialPass | `vs_mesh` + `vs_mesh_skinned` + `fs_material_pass` | 1×vec4 (v1 raw) | geometry-only; fullscreen/MRT/reads — через узловой `.gsg` |
 | Glass | `vs_glass` + `fs_glass` | 1×RGBA16F | прозрачные (color replace) |
 | Post | `fs_post` (`vs_fullscreen` из common) | 1×RGBA16F | цепочка пост-стека |
@@ -166,7 +166,7 @@ scene_color в post — ≤ 4 на эффект · compute 2D-воркгрупп
 
 | Файл | Класс | Демонстрирует |
 |---|---|---|
-| `shaders/starter_surface.wgsl` | surface | минимальный каркас, 6 MRT |
+| `shaders/starter_surface.wgsl` | surface | минимальный каркас, 7 MRT |
 | `shaders/starter_material_pass.wgsl` | material pass | один color target, mesh-входы |
 | `shaders/starter_glass.wgsl` | glass | forward-прозрачный каркас |
 | `shaders/starter_post.wgsl` | post | минимальный пост-каркас |
@@ -179,3 +179,14 @@ scene_color в post — ≤ 4 на эффект · compute 2D-воркгрупп
 Примеры валидируются тестом `shader_code::tests::repo_examples_validate`
 (класс в имени файла обязан совпасть с опознанным). Создание своего:
 браузер → контекст-меню папки → «Новый рукописный шейдер ▸».
+
+### SSS profile attachment
+
+Surface fragments now have an additional `@location(6) sss_profile: vec4u` output (RGBA32Uint).
+Handwritten shaders should explicitly initialize this output on every return:
+`out.sss_profile = vec4u(0u);` for a surface without a custom profile, or
+`pack_sss_profile(weight, color, radius, thickness, custom_diffuse)` from common.wgsl.
+Legacy six-output shaders are still accepted by the source validator, but do not
+guarantee initialization of the seventh attachment when overlapping other geometry.
+Update those shaders before using them with SSS. The starter and bundled examples
+have been updated.

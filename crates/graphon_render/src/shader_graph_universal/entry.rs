@@ -165,7 +165,12 @@ pub fn wgsl_to_free_graph(
              let n_view = (frame.view * vec4f(sg_normal, 0.0)).xyz;\n    \
              let sg_shading_model = 0.0;\n    \
              let sg_alpha = 1.0;\n    \
-             let sg_translucency = 0.0;\n";
+             let sg_translucency = 0.0;\n    \
+             let sg_subsurface_weight = sg_translucency;\n    \
+             let sg_subsurface_color = vec3f(1.0);\n    \
+             let sg_subsurface_radius = 0.035;\n    \
+             let sg_thickness = 0.0;\n    \
+             let sg_custom_diffuse = vec3f(0.0);\n";
         let probe = inject_sg_blocks(template, stub, &vblock, "").map_err(reason_of)?;
         crate::shader_graph::validate_wgsl(&probe).map_err(|reason| {
             eprintln!(

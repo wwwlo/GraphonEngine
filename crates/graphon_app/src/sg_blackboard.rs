@@ -1252,7 +1252,7 @@ fn stage_input_row(ui: &mut egui::Ui, kind: &SgNodeKind, hint: &str) {
 }
 
 /// WGSL-имена финалов surface-выхода (пин → переменная кодогена).
-const SURFACE_OUT_WGSL: [(&str, &str); 8] = [
+const SURFACE_OUT_WGSL: [(&str, &str); 13] = [
     ("base_color", "sg_albedo"),
     ("roughness", "sg_rough"),
     ("metallic", "sg_metal"),
@@ -1263,6 +1263,11 @@ const SURFACE_OUT_WGSL: [(&str, &str); 8] = [
     ("alpha", "sg_alpha"),
     // Просвечивание (листва): маска SSS → gbuffer2.a.
     ("translucency", "sg_translucency"),
+    ("subsurface_weight", "sg_subsurface_weight"),
+    ("subsurface_color", "sg_subsurface_color"),
+    ("subsurface_radius", "sg_subsurface_radius"),
+    ("thickness", "sg_thickness"),
+    ("custom_diffuse", "sg_custom_diffuse"),
 ];
 
 /// WGSL-имена финалов glass-выхода (SG52): пин → переменная кодогена.

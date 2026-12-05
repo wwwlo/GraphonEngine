@@ -89,6 +89,7 @@ struct OverrideOut {
     @location(2) gbuffer1: vec4f,
     @location(3) gbuffer2: vec4f,
     @location(4) velocity: vec4f,
+    @location(6) sss_profile: vec4u,
     @location(5) mask: vec4u,
 };
 
@@ -225,6 +226,7 @@ fn fs_override(in: OverrideVertex) -> OverrideOut {
         vec4f(0.0),
         vec4f(0.0),
         vec4f(0.0),
+        vec4u(0u),
         vec4u(0u),
     );
 }

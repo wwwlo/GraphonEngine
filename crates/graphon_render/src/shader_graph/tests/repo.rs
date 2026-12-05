@@ -92,12 +92,19 @@ fn repo_demo_gsg_is_canonical_and_valid() {
         };
         let g =
             ShaderGraph::from_gsg_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(
-            g.to_gsg_string().unwrap(),
-            text,
-            "{} не каноничен",
-            path.display()
-        );
+        let canonical = g.to_gsg_string().unwrap();
+        if text.starts_with("version: 3") {
+            assert_eq!(canonical, text, "{} is not canonical", path.display());
+        } else {
+            // Legacy assets are migrated on load; the migrated form must be stable.
+            assert_eq!(
+                ShaderGraph::from_gsg_str(&canonical)
+                    .unwrap()
+                    .to_gsg_string()
+                    .unwrap(),
+                canonical
+            );
+        }
         let template = template_for(g.kind).unwrap().0;
         // 42a: layout — снапшоты самих repo-графов (каноничность не
         // зависит от layout'а «Мира»).

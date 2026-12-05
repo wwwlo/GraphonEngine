@@ -6,6 +6,7 @@
 @group(1) @binding(1) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(2) var g_metal: texture_2d<f32>;
 @group(1) @binding(3) var g_depth: texture_depth_2d;
+@group(1) @binding(16) var g_sss_profile: texture_2d<u32>;
 
 struct SssLightOut {
     @location(0) local_light: vec4f,
@@ -34,8 +35,14 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
     let g0 = textureLoad(g_albedo_ao, pix, 0);
     let g1 = textureLoad(g_normal_rough, pix, 0);
     let g2 = textureLoad(g_metal, pix, 0);
-    // Custom Lighting is already written as emissive; never scatter it.
-    if (g2.b * 2.0 >= 0.25) { return out; }
+    let profile = unpack_sss_profile(textureLoad(g_sss_profile, pix, 0), g2.a);
+    // Custom Lighting has a separate linear HDR diffuse output. Emissive
+    // and specular remain in the original local light buffer.
+    if (g2.b * 2.0 >= 0.25) {
+        out.local_light = vec4f(profile.custom_diffuse * (1.0 - profile.weight), 1.0);
+        out.diffuse = vec4f(profile.custom_diffuse, profile.weight);
+        return out;
+    }
 
     let world = world_pos(in.uv, depth);
     let n = g1_normal_world(g1);
@@ -45,8 +52,8 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
     let metal = g2.r;
     let rough = g1_rough(g0, g1);
     let f0 = mix(vec3f(0.04), albedo, metal);
-    let trans = saturate(g2.a);
-    let weight = trans * (1.0 - metal);
+    let trans = sss_transmission(g2.a, profile);
+    let weight = profile.weight * (1.0 - metal);
     let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0.0).r, in.uv);
 
     // Non-SSS pixels use exactly the existing lighting implementation.

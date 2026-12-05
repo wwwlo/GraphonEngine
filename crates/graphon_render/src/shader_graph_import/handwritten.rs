@@ -550,7 +550,7 @@ pub(crate) fn parse_fs_body(
     line0: usize,
     body: &[String],
 ) -> Result<Vec<Option<Rhs>>, SgImportError> {
-    let mut finals: Vec<Option<Rhs>> = vec![None; 8];
+    let mut finals: Vec<Option<Rhs>> = vec![None; 13];
     // Многострочная форма discard из шаблона (срез альфы): «if (...) {» /
     // «discard;» / «}» — узлов не требует, шаблон переэмитит сам.
     let mut in_discard = false;
@@ -590,6 +590,32 @@ pub(crate) fn parse_fs_body(
             continue;
         }
         // Канонический velocity — в шаблоне, узлов не требует.
+        if t.starts_with("out.sss_profile = ") {
+            continue;
+        }
+        let mut matched_sss = false;
+        for (index, name) in [
+            "sg_subsurface_weight",
+            "sg_subsurface_color",
+            "sg_subsurface_radius",
+            "sg_thickness",
+            "sg_custom_diffuse",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if let Some(rest) = t
+                .strip_prefix(&format!("let {name} = "))
+                .and_then(|r| r.strip_suffix(';'))
+            {
+                finals[8 + index] = Some(bp_rhs(bp, rest)?);
+                matched_sss = true;
+                break;
+            }
+        }
+        if matched_sss {
+            continue;
+        }
         if t == "let ndc_now = in.clip_now.xy / in.clip_now.w;"
             || t == "let ndc_prev = in.clip_prev.xy / in.clip_prev.w;"
         {

@@ -60,6 +60,7 @@ pub struct RenderTargets {
     /// Текстура gbuffer1 (диагностика: CPU-реплей SSAO; источник копии декалей).
     pub gbuffer1_tex: Texture,
     pub gbuffer2: TextureView,
+    pub sss_profile: TextureView,
     /// Текстура gbuffer2 (источник копии для декалей).
     pub gbuffer2_tex: Texture,
     /// Копии GBuffer0/1/2 (50a): декаль читает прежние значения каналов и
@@ -363,6 +364,13 @@ impl RenderTargets {
             gbuf_formats[1],
             internal,
         ));
+        let (_, sss_profile) = rt_texture(
+            device,
+            "sss profile",
+            TextureFormat::Rgba32Uint,
+            internal,
+            TextureUsages::empty(),
+        );
         let (gbuffer2_tex, gbuffer2) = rt_texture(
             device,
             "gbuffer2",
@@ -763,6 +771,7 @@ impl RenderTargets {
             gbuffer1,
             gbuffer1_tex,
             gbuffer2,
+            sss_profile,
             gbuffer2_tex,
             decal_copies,
             depth,

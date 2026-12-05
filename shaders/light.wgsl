@@ -15,6 +15,7 @@
 @group(1) @binding(2) var g_metal: texture_2d<f32>;
 @group(1) @binding(3) var g_depth: texture_depth_2d;
 @group(1) @binding(4) var shadow_atlas: texture_depth_2d;
+@group(1) @binding(16) var g_sss_profile: texture_2d<u32>;
 
 @fragment
 fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
@@ -41,7 +42,8 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     let f0 = mix(vec3f(0.04), albedo, metal);
     // Просвечивание (SG-T2): маска SSS из gbuffer2.a (forward-пасс берёт её
     // из записи инстанса — params2.x).
-    let trans = g2.a;
+    let profile = textureLoad(g_sss_profile, pix, 0);
+    let trans = sss_profile_transmission(g2.a, profile);
 
     let v = normalize(frame.camera_pos.xyz - world);
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
@@ -77,7 +79,7 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
         return vec4f(vec3f(count / 8.0), 1.0);
     }
 
-    var result = vec3f(0.0);
+    var result = sss_profile_diffuse(profile);
 
     // Кастомное освещение (SG12): shading model из gbuffer2.b, код ×0.5
     // (RGBA8 unorm). 1+ — граф сам посчитал прямой свет в emissive:

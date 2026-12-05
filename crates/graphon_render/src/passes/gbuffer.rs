@@ -373,6 +373,15 @@ pub fn run(ctx: &mut FrameContext) {
                 },
                 depth_slice: None,
             }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.sss_profile,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
         ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,

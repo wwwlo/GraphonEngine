@@ -122,6 +122,7 @@ struct GBufferOut {
     @location(2) gbuffer1: vec4f,   // окт-нормаль(view) + roughness
     @location(3) gbuffer2: vec4f,   // metalness, f0, shading model
     @location(4) velocity: vec4f,   // NDC-дельта для TAA
+    @location(6) sss_profile: vec4u,
     @location(5) mask: vec4u,       // биты пост-эффектов
 };
 
@@ -157,5 +158,6 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     out.gbuffer2 = vec4f(clamp(object.params.y, 0.0, 1.0), 0.04, 0.0, 1.0);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     out.mask = vec4u(0u);
+    out.sss_profile = vec4u(0u);
     return out;
 }

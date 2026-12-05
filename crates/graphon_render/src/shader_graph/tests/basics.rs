@@ -66,7 +66,7 @@ fn custom_lighting_preset_generates_valid_surface() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg_shading_model = 2.0;"));
     assert!(src.contains("let sg_albedo = sg4_0;"));
-    assert!(src.contains("let sg_emissive = sg36_0;"));
+    assert!(src.contains("let sg_custom_diffuse = sg36_0;"));
     // Свет считается в графе: тень атласа и цикл точечных присутствуют.
     assert!(src.contains("sg_custom_shadow"));
     assert!(src.contains("for ("));
@@ -800,3 +800,25 @@ fn node_collapse_flags_yaml_roundtrip() {
 // ─── Sky-графы: бейк неба ────────────────────────────────────────────────
 
 const SKY_WGSL: &str = include_str!("../../../../../shaders/sky_graph.wgsl");
+
+#[test]
+fn sss_weight_is_independent_and_legacy_graphs_migrate() {
+    let mut g = ShaderGraph::new_surface("sss");
+    g.nodes[0]
+        .defaults
+        .insert("translucency".into(), "0.75".into());
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_translucency = 0.75;"));
+    assert!(src.contains("let sg_subsurface_weight = 0.0;"));
+    g.version = 2;
+    let legacy = ShaderGraph::from_gsg_str(&g.to_gsg_string().unwrap()).unwrap();
+    assert_eq!(legacy.version, SG_VERSION);
+    assert_eq!(
+        legacy.nodes[0]
+            .defaults
+            .get("subsurface_weight")
+            .map(String::as_str),
+        Some("0.75")
+    );
+}

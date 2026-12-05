@@ -334,7 +334,7 @@ fn sg_blend_state(b: crate::shader_graph::SgBlend) -> Option<BlendState> {
 
 /// MRT-цели gbuffer-пайплайна (общие дефолтному пути и surface-вариантам).
 /// Форматы GBuffer — по режиму нормалей (gbuffer_formats).
-fn gbuffer_target_states(mode: gbuffer_spec::NormalsMode) -> [Option<ColorTargetState>; 6] {
+fn gbuffer_target_states(mode: gbuffer_spec::NormalsMode) -> [Option<ColorTargetState>; 7] {
     let formats = gbuffer_spec::gbuffer_formats(mode);
     [
         Some(ColorTargetState {
@@ -367,6 +367,11 @@ fn gbuffer_target_states(mode: gbuffer_spec::NormalsMode) -> [Option<ColorTarget
             blend: None,
             write_mask: ColorWrites::ALL,
         }),
+        Some(ColorTargetState {
+            format: TextureFormat::Rgba32Uint,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        }),
     ]
 }
 
@@ -389,7 +394,7 @@ pub(crate) fn gbuffer_late_target_states() -> [Option<ColorTargetState>; 1] {
 /// мусор, который forward-пасс перезапишет. Глубина пишется штатно.
 pub(crate) fn gbuffer_fill_target_states(
     mode: gbuffer_spec::NormalsMode,
-) -> [Option<ColorTargetState>; 6] {
+) -> [Option<ColorTargetState>; 7] {
     let mut targets = gbuffer_target_states(mode);
     for t in &mut targets[..4] {
         if let Some(t) = t {
@@ -410,7 +415,7 @@ pub(crate) fn gbuffer_fill_target_states(
 /// SG — mesh_forward_fill.wgsl fs_forward_fill).
 pub(crate) fn gbuffer_fill_target_states_normals(
     mode: gbuffer_spec::NormalsMode,
-) -> [Option<ColorTargetState>; 6] {
+) -> [Option<ColorTargetState>; 7] {
     let mut targets = gbuffer_fill_target_states(mode);
     if let Some(t) = &mut targets[2] {
         t.write_mask = ColorWrites::ALL;

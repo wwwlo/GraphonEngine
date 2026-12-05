@@ -2374,6 +2374,7 @@ impl FrameResources {
             S::RtView(RtView::GAlbedoAo) => BindingResource::TextureView(&rt.gbuffer0),
             S::RtView(RtView::GNormalRough) => BindingResource::TextureView(&rt.gbuffer1),
             S::RtView(RtView::GMetal) => BindingResource::TextureView(&rt.gbuffer2),
+            S::RtView(RtView::SssProfile) => BindingResource::TextureView(&rt.sss_profile),
             S::RtView(RtView::GDepth) => BindingResource::TextureView(&rt.depth),
             S::RtView(RtView::ShadowAtlas) => BindingResource::TextureView(atlas),
             S::RtView(RtView::PointAtlas) => BindingResource::TextureView(point_atlas),

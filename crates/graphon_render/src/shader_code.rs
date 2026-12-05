@@ -43,7 +43,7 @@ pub fn starter(kind: SgKind) -> &'static str {
         SgKind::Free => unreachable!("starter(Free): у свободного графа нет рукописного шаблона"),
         SgKind::Particle => {
             unreachable!("starter(Particle): рукописный particle-класс не поддержан")
-        },
+        }
         SgKind::Volume => unreachable!("starter(Volume): volume-хост только узловой .gsg"),
     }
 }
@@ -652,11 +652,17 @@ fn check_entry_io(module: &naga::Module, kind: SgKind) -> Result<(), String> {
                 entry_by_name(module, "vs_mesh_skinned").expect("detect"),
                 SKIN_VERTEX_INPUT,
             )?;
-            check_fragment_output(
-                module,
-                entry_by_name(module, "fs_gbuffer").expect("detect"),
-                &GBUFFER_TARGETS,
-            )
+            let entry = entry_by_name(module, "fs_gbuffer").expect("detect");
+            let mut targets = GBUFFER_TARGETS.to_vec();
+            if let Some(result) = &entry.function.result {
+                if io_fields(module, std::iter::once((result.ty, result.binding.clone())))
+                    .iter()
+                    .any(|(location, _)| *location == 6)
+                {
+                    targets.push((6, Scalar::Vec4U));
+                }
+            }
+            check_fragment_output(module, entry, &targets)
         }
         SgKind::MaterialPass => {
             check_vertex_input(

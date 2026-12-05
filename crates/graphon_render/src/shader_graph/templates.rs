@@ -546,6 +546,11 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
                 // Просвечивание (листва): маска SSS → gbuffer2.a →
                 // backlight-термин light.wgsl.
                 "sg_translucency",
+                "sg_subsurface_weight",
+                "sg_subsurface_color",
+                "sg_subsurface_radius",
+                "sg_thickness",
+                "sg_custom_diffuse",
             ],
         )),
         // У MaterialPass финалы динамические (по color targets пасса) —
@@ -567,7 +572,10 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
             ],
         )),
         SgKind::Compute => Ok((COMPUTE_WGSL, &["sg_color"])),
-        SgKind::Volume => Ok((VOLUME_WGSL, &["sg_density", "sg_albedo", "sg_emission", "sg_anisotropy"])),
+        SgKind::Volume => Ok((
+            VOLUME_WGSL,
+            &["sg_density", "sg_albedo", "sg_emission", "sg_anisotropy"],
+        )),
         SgKind::Function => Err(format!(
             "{kind:?}: у функции нет своего шаблона — эмиссия через FunctionCall"
         )),

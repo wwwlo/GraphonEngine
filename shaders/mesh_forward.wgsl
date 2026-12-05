@@ -262,7 +262,13 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     // Просвечивание (backlight): маска из записи инстанса (params2.x —
     // «Пропускание» × «Сила просвета», как gbuffer2.a у deferred).
+    let sg_shading_model = 0.0;
     let sg_translucency = object.params2.x;
+    let sg_subsurface_weight = sg_translucency;
+    let sg_subsurface_color = vec3f(1.0);
+    let sg_subsurface_radius = 0.035;
+    let sg_thickness = 0.0;
+    let sg_custom_diffuse = vec3f(0.0);
     //%SG_END%
 
     // Срез альфы (листва): режимы материала (params6.y): 0 — жёсткий порог
@@ -297,7 +303,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     let f0 = mix(vec3f(0.04), sg_albedo, metal);
     let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, screen_uv, 0.0).r, screen_uv);
 
-    var result = sg_emissive;
+    var result = sg_emissive + select(vec3f(0.0), sg_custom_diffuse, sg_shading_model >= 0.25);
     if (frame.sun_dir.w > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
         result += sun_lighting(n, l, v, f0, rough, sg_albedo, metal, sg_translucency, in.world, view_dist, screen_uv);

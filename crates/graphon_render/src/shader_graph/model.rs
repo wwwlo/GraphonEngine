@@ -6,7 +6,7 @@ use std::fmt;
 /// Версия формата .gsg (несовместимые правки модели — инкремент).
 /// SG8 (v2): секция `params` — именованные параметры графа; их значения
 /// едут в uniform-странице кадра и в структуру варианта не входят.
-pub const SG_VERSION: u32 = 2;
+pub const SG_VERSION: u32 = 3;
 
 /// Тип значения на порту. Скаляр на векторном входе сплатится.
 /// Bool-семейство (SG13b) — результат сравнений и вход select/any/all:
@@ -3611,7 +3611,7 @@ impl ShaderGraph {
                 from_node: 36,
                 from_port: 0,
                 to_node: 1,
-                to_port: 3,
+                to_port: 12,
             },
             // Шероховатость параметром → выход roughness.
             SgEdge {
@@ -3624,6 +3624,9 @@ impl ShaderGraph {
         g.nodes[0]
             .defaults
             .insert("custom_lighting".into(), "2.0".into());
+        g.nodes[0]
+            .defaults
+            .insert("emissive".into(), "vec3f(0.0)".into());
         g.params = vec![
             SgParam {
                 name: "Tint".into(),
@@ -3695,6 +3698,31 @@ impl ShaderGraph {
         migrate_legacy_loop_yaml(&mut value);
         let mut g: Self = serde_yaml_ng::from_value(value)?;
         g.migrate_custom_expr();
+        if g.version < 3 {
+            for node in &mut g.nodes {
+                if !matches!(node.kind, SgNodeKind::SurfaceOutput) {
+                    continue;
+                }
+                if node.defaults.contains_key("subsurface_weight")
+                    || g.edges
+                        .iter()
+                        .any(|e| e.to_node == node.id && e.to_port == 8)
+                {
+                    continue;
+                }
+                if let Some(edge) = g
+                    .edges
+                    .iter()
+                    .find(|e| e.to_node == node.id && e.to_port == 7)
+                    .copied()
+                {
+                    g.edges.push(SgEdge { to_port: 8, ..edge });
+                } else if let Some(value) = node.defaults.get("translucency").cloned() {
+                    node.defaults.insert("subsurface_weight".into(), value);
+                }
+            }
+            g.version = SG_VERSION;
+        }
         Ok(crate::shader_graph::expand_repeat_cores(&g))
     }
 

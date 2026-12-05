@@ -2494,6 +2494,31 @@ impl SgNodeKind {
                     ty: SgType::Scalar,
                     default: "0.0",
                 },
+                SgPort {
+                    name: "subsurface_weight",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "subsurface_color",
+                    ty: SgType::Vec3,
+                    default: "vec3f(1.0)",
+                },
+                SgPort {
+                    name: "subsurface_radius",
+                    ty: SgType::Scalar,
+                    default: "0.035",
+                },
+                SgPort {
+                    name: "thickness",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "custom_diffuse",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0)",
+                },
             ],
             // Стекло (выход): tint — цвет (смесь проб прелюды по умолчанию
             // выводится в sg_glass_color), alpha — альфа (SG52; оживает при
