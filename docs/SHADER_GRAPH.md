@@ -97,9 +97,12 @@
   soft-depth, даёт бинарное покрытие и пишет mask-бит для TAA. Встроенная
   albedo-альфа и тень используют общий `alpha_cut_lod`; произвольные texture
   samples в пользовательском графе управляются самим графом. Shadow codegen редуцирует граф
-  только до `alpha`; DepthFade и Screen Position в этом поддереве запрещены,
-  поскольку камерные глубина/координаты не имеют смысла в атласе теней. Такая ошибка оставляет built-in
-  shadow, но не отменяет валидный color-вариант.
+  только до `alpha`. `Screen Position` в shadow-варианте читает отдельный
+  `camera_pos` varying (clip-позиция основной камеры), поэтому координаты
+  shadow-atlas в граф не протекают. Для Particle `DepthFade` использует тот
+  же main-camera `g_depth` из `bgl_particles b2`; активный caster с таким
+  графом форсирует ранний Z-prepass + копию `rt.depth_fade` до CSM/point-shadow,
+  чтобы depth была из текущего кадра.
 
 ## 3. Рантайм
 
