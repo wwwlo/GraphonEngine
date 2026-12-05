@@ -601,10 +601,11 @@ fn particle_shadow_flow_alpha_naga() {
     assert!(src.contains("let sg_particle_alpha = sg3_0;"));
 }
 
-/// DepthFade/ScreenPosition в тени частиц: кодоген даёт понятную ошибку,
-/// а color-вариант (там камерные g_depth/in.pos есть) продолжает собираться.
+/// DepthFade/ScreenPosition в тени частиц читают основную камеру:
+/// VS передаёт camera_pos отдельным varying, DepthFade берёт g_depth из
+/// bgl_particles b2. Координаты shadow-atlas в эти ноды не протекают.
 #[test]
-fn particle_shadow_camera_inputs_are_rejected_not_atlas_silent() {
+fn particle_shadow_camera_inputs_use_main_camera() {
     for (i, kind) in [SgNodeKind::DepthFade, SgNodeKind::ScreenPosition]
         .into_iter()
         .enumerate()
@@ -620,13 +621,23 @@ fn particle_shadow_camera_inputs_are_rejected_not_atlas_silent() {
             g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SplitVec2));
             vec![e(2, 0, 3, 0), e(3, 0, 1, 1)]
         };
-        assert!(
-            matches!(
-                generate_shadow(&g),
-                Err(SgError::NodeKindForbidden { node: 2, .. })
-            ),
-            "case {i}"
-        );
+        let shadow = generate_shadow(&g).unwrap();
+        validate_wgsl(&shadow).unwrap();
+        assert!(shadow.contains("@group(1) @binding(2) var g_depth: texture_depth_2d;"));
+        assert!(shadow.contains("@location(9) camera_pos: vec4f;"));
+        assert!(shadow.contains(
+            "out.camera_pos = frame.view_proj * vec4f(billboard.world, 1.0);"
+        ));
+        if i == 0 {
+            assert!(shadow.contains("shadow_depth_fade(in.camera_pos, 0.5)"));
+            assert!(!shadow.contains(
+                "linear_depth(textureLoad(g_depth, vec2i(in.pos.xy), 0))"
+            ));
+        } else {
+            assert!(shadow.contains("shadow_camera_uv(in.camera_pos)"));
+            assert!(!shadow.contains("(in.pos.xy * frame.viewport.zw)"));
+        }
+        // Обычный color-вариант сохраняет прежнюю семантику in.pos.
         validate_wgsl(&generate(&g).unwrap()).unwrap();
     }
 }
@@ -712,6 +723,9 @@ fn particle_shadow_template_contract() {
         "system.layers.z > 1.5",
         "@group(0) @binding(1) var<uniform> cascade_vp: mat4x4f;",
         "@group(0) @binding(2) var<uniform> sel: array<vec4<u32>, 2u>;",
+        "@group(1) @binding(2) var g_depth: texture_depth_2d;",
+        "@location(9) camera_pos: vec4f;",
+        "shadow_depth_fade(",
     ] {
         assert!(
             PARTICLES_SHADOW_WGSL.contains(marker),
