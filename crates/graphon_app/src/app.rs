@@ -442,7 +442,9 @@ impl App {
             report_slot: graphon_render::render_graph::report_slot(),
             occlusion_slot: graphon_render::render_graph::occlusion_slot(),
             editor: None,
-            audio: graphon_audio::AudioSystem::new(),
+            audio: graphon_audio::AudioSystem::new_with_device(
+                settings.audio_output_device.as_deref(),
+            ),
             world,
             last_frame: Instant::now(),
             held_chords: Default::default(),
@@ -719,6 +721,7 @@ impl App {
         current.window.native_frame = editor.session.window_prefs.native_frame;
         current.window.mode = editor.session.window_prefs.mode;
         current.window.video_mode = editor.session.window_prefs.video_mode;
+        current.audio_output_device = editor.session.audio_output_device.clone();
         // Запись безусловно: прогон один, за сессию напрямую мутации
         // (закладки) тоже должны попасть в файл.
         self.settings = current;
@@ -1025,6 +1028,16 @@ impl App {
         if let Some(m) = session_mode {
             if m != self.window_mode {
                 self.set_window_mode(m);
+            }
+        }
+
+        // Перечисление устройств — вне egui, только по запросу.
+        if let Some(editor) = &mut self.editor {
+            if std::mem::take(&mut editor.session.audio_output_refresh)
+                || (editor.session.settings_open && editor.session.audio_output_devices.is_none())
+            {
+                editor.session.audio_output_devices =
+                    Some(graphon_audio::AudioDevice::output_devices());
             }
         }
 
@@ -1695,6 +1708,9 @@ impl ApplicationHandler for App {
             // живого окна, native_frame/mode забираются отсюда. Само окно
             // сеем тоже — рантайм-переключение режима из секции «Окно».
             editor.session.window_prefs = self.settings.window.clone();
+            editor.session.audio_output_device = self.settings.audio_output_device.clone();
+            editor.session.audio_output_active =
+                self.audio.device().map(|device| device.device_name.clone());
             editor.session.window = Some(Arc::clone(&window));
             // Управление камерой редактора — рабочая копия для окна «Настройки».
             editor.session.editor_cam = self.settings.editor_cam;

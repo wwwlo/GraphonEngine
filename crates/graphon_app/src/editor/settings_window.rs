@@ -132,6 +132,10 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 );
             ui.small("рамка применится после перезапуска редактора");
         });
+    egui::CollapsingHeader::new("Аудио")
+        .id_salt("settings_audio_section")
+        .default_open(false)
+        .show(ui, |ui| audio_output_ui(ui, session));
     egui::CollapsingHeader::new("Вьюпорт")
         .id_salt("settings_viewport_section")
         .default_open(true)
@@ -217,6 +221,72 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             // умолчанию свёрнута, чтобы окно не разрасталось.
             crate::editor_hotkeys::settings_section_ui(ui, session);
         });
+}
+
+fn short_device_name(name: &str) -> String {
+    if name.chars().count() > 32 {
+        format!("{}…", name.chars().take(31).collect::<String>())
+    } else {
+        name.to_owned()
+    }
+}
+
+fn audio_output_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
+    const DEFAULT_OUTPUT: &str = "По умолчанию (система)";
+    ui.label("Устройство вывода");
+    let selected = session
+        .audio_output_device
+        .as_deref()
+        .unwrap_or(DEFAULT_OUTPUT);
+    let response = egui::ComboBox::from_id_salt("audio_output_device")
+        .width(240.0)
+        .selected_text(short_device_name(selected))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut session.audio_output_device, None, DEFAULT_OUTPUT);
+            if let Some(Ok(devices)) = &session.audio_output_devices {
+                for name in devices {
+                    ui.selectable_value(
+                        &mut session.audio_output_device,
+                        Some(name.clone()),
+                        short_device_name(name),
+                    )
+                    .on_hover_text(name.as_str());
+                }
+            }
+        });
+    response.response.on_hover_text(
+        session
+            .audio_output_device
+            .as_deref()
+            .unwrap_or(DEFAULT_OUTPUT),
+    );
+    match &session.audio_output_devices {
+        Some(Ok(devices)) => {
+            if devices.is_empty() {
+                ui.small("Устройства вывода не найдены");
+            } else if session
+                .audio_output_device
+                .as_ref()
+                .is_some_and(|name| !devices.contains(name))
+            {
+                ui.small("Выбранное устройство недоступно");
+            }
+        }
+        Some(Err(error)) => {
+            ui.small("Список устройств недоступен")
+                .on_hover_text(error.as_str());
+        }
+        None => {
+            ui.small("Список устройств ещё не получен");
+        }
+    }
+    if ui.button("Обновить список").clicked() {
+        session.audio_output_refresh = true;
+    }
+    let active = session.audio_output_active.as_deref().unwrap_or("нет звука");
+    ui.small(format!("Активное: {}", short_device_name(active)))
+        .on_hover_text(active);
+    ui.small("Выбор применится после перезапуска редактора");
 }
 
 #[cfg(test)]
@@ -348,6 +418,45 @@ mod tests {
                 label.1
             );
         }
+    }
+
+    #[test]
+    fn audio_output_section_visible_headless() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.settings_open = true;
+        session.audio_output_devices = Some(Ok(vec!["USB headphones".into()]));
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let click = click_at(&f.places, "Аудио");
+        run(&ctx, &mut world, &mut session, click);
+        for _ in 0..8 {
+            run(&ctx, &mut world, &mut session, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        for needle in [
+            "Устройство вывода",
+            "Обновить список",
+            "Активное:",
+            "перезапуска",
+        ] {
+            assert!(
+                f.places.iter().any(|(text, _)| text.contains(needle)),
+                "{needle}"
+            );
+        }
+        let click = click_at(&f.places, "По умолчанию (система)");
+        run(&ctx, &mut world, &mut session, click);
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let click = click_at(&f.places, "USB headphones");
+        run(&ctx, &mut world, &mut session, click);
+        assert_eq!(session.audio_output_device.as_deref(), Some("USB headphones"));
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let click = click_at(&f.places, "Обновить список");
+        run(&ctx, &mut world, &mut session, click);
+        assert!(session.audio_output_refresh);
     }
 
     /// Клик по чекбоксу «Нативная рамка ОС» правит рабочую копию секции

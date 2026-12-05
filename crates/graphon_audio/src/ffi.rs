@@ -75,6 +75,7 @@ pub mod consts {
     pub const ALC_MINOR_VERSION: i32 = 0x1001;
     pub const ALC_DEFAULT_DEVICE_SPECIFIER: i32 = 0x1004;
     pub const ALC_DEVICE_SPECIFIER: i32 = 0x1005;
+    pub const ALC_ALL_DEVICES_SPECIFIER: i32 = 0x1013;
     pub const ALC_NO_ERROR: i32 = 0;
     pub const ALC_INVALID_DEVICE: i32 = 0xA001;
     pub const ALC_INVALID_CONTEXT: i32 = 0xA002;

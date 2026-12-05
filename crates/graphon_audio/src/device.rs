@@ -4,7 +4,7 @@
 //! [`crate::system::AudioSystem`] обязан создаваться и использоваться из
 //! одного потока (главного). Drop корректно уничтожает контекст и устройство.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 
@@ -14,7 +14,7 @@ use crate::ffi::{self, consts, ALCcontext, ALCdevice};
 pub struct AudioDevice {
     device: *mut ALCdevice,
     context: *mut ALCcontext,
-    /// Имя устройства вывода (ALC_DEVICE_SPECIFIER).
+    /// Имя фактического устройства вывода.
     pub device_name: String,
     /// Строка версии AL (driver/реализация).
     pub al_version: String,
@@ -42,13 +42,45 @@ impl AudioDevice {
     /// Ошибка — нормальный исход (нет аудиовыхода/занято): вызывающий
     /// переходит в режим «движок без звука».
     pub fn open() -> Result<Self, String> {
+        Self::open_named(None)
+    }
+
+    /// Список устройств вывода без открытия устройства или контекста.
+    pub fn output_devices() -> Result<Vec<String>, String> {
         let api = ffi::api().map_err(|e| e.to_string())?;
         unsafe {
-            let device = (api.alcOpenDevice)(ptr::null());
+            let device = ptr::null_mut();
+            let specifier =
+                if (api.alcIsExtensionPresent)(device, c"ALC_ENUMERATE_ALL_EXT".as_ptr()) != 0 {
+                    consts::ALC_ALL_DEVICES_SPECIFIER
+                } else if (api.alcIsExtensionPresent)(device, c"ALC_ENUMERATION_EXT".as_ptr()) != 0 {
+                    consts::ALC_DEVICE_SPECIFIER
+                } else {
+                    return Err("перечисление устройств OpenAL недоступно".into());
+                };
+            let list = (api.alcGetString)(device, specifier);
+            if list.is_null() {
+                return Err("OpenAL не вернул список устройств".into());
+            }
+            Ok(parse_device_list(list))
+        }
+    }
+
+    /// None выбирает системное устройство; Some — точное имя из списка.
+    pub fn open_named(name: Option<&str>) -> Result<Self, String> {
+        let name_c = name
+            .map(CString::new)
+            .transpose()
+            .map_err(|_| "имя аудиоустройства содержит NUL".to_string())?;
+        let api = ffi::api().map_err(|e| e.to_string())?;
+        unsafe {
+            let device =
+                (api.alcOpenDevice)(name_c.as_ref().map_or(ptr::null(), |name| name.as_ptr()));
             if device.is_null() {
                 let e = (api.alcGetError)(device);
                 return Err(format!(
-                    "alcOpenDevice: устройство по умолчанию не открылось ({})",
+                    "alcOpenDevice: устройство «{}» не открылось ({})",
+                    name.unwrap_or("по умолчанию"),
                     ffi::alc_error_name(e)
                 ));
             }
@@ -74,7 +106,16 @@ impl AudioDevice {
                 return Err(format!("alcMakeContextCurrent: {}", ffi::alc_error_name(e)));
             }
 
-            let device_name = c_string((api.alcGetString)(device, consts::ALC_DEVICE_SPECIFIER))
+            let specifier = if (api.alcIsExtensionPresent)(
+                ptr::null_mut(),
+                c"ALC_ENUMERATE_ALL_EXT".as_ptr(),
+            ) != 0
+            {
+                consts::ALC_ALL_DEVICES_SPECIFIER
+            } else {
+                consts::ALC_DEVICE_SPECIFIER
+            };
+            let device_name = c_string((api.alcGetString)(device, specifier))
                 .unwrap_or_else(|| "<без имени>".into());
             let al_version = c_string((api.alGetString)(consts::AL_VERSION))
                 .unwrap_or_else(|| "<без версии>".into());
@@ -129,7 +170,23 @@ impl Drop for AudioDevice {
     }
 }
 
-/// C-строка → String (null-указатель и невалидная UTF-8 → None).
+/// OpenAL возвращает последовательность C-строк с дополнительным NUL в конце.
+/// Указатель должен быть действительным до конца списка (контракт ALC).
+unsafe fn parse_device_list(mut list: *const c_char) -> Vec<String> {
+    let mut names = Vec::new();
+    while !list.is_null() && *list != 0 {
+        let name = CStr::from_ptr(list);
+        if let Ok(name) = name.to_str() {
+            if !names.iter().any(|entry| entry == name) {
+                names.push(name.to_owned());
+            }
+        }
+        list = list.add(name.to_bytes_with_nul().len());
+    }
+    names
+}
+
+/// C-строка → String (null-указатель → None).
 fn c_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -153,8 +210,22 @@ fn hrtf_status_name(status: c_int) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::hrtf_status_name;
+    use super::{hrtf_status_name, parse_device_list};
     use crate::ffi::consts;
+
+    #[test]
+    fn output_device_list_parses_utf8_and_deduplicates() {
+        let bytes = "Speakers\0Наушники\0Speakers\0\0";
+        let names = unsafe { parse_device_list(bytes.as_ptr().cast()) };
+        assert_eq!(names, ["Speakers", "Наушники"]);
+        let empty = unsafe { parse_device_list(c"".as_ptr()) };
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn invalid_device_name_is_rejected_without_opening() {
+        assert!(super::AudioDevice::open_named(Some("bad\0name")).is_err());
+    }
 
     /// Все статусы HRTF из заголовка дают не-panic имя (панель показывает).
     #[test]
