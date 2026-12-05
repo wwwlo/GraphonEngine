@@ -1377,6 +1377,7 @@ fn surface_block_mode(
         SgStage::Fragment,
         env.fn_names,
         env.fn_object_params6w,
+        env.fn_shadow_camera_pos,
         env.custom,
         graph.kind,
         prune_ports.as_deref(),
