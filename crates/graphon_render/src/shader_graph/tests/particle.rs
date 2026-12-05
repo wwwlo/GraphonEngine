@@ -624,15 +624,11 @@ fn particle_shadow_camera_inputs_use_main_camera() {
         let shadow = generate_shadow(&g).unwrap();
         validate_wgsl(&shadow).unwrap();
         assert!(shadow.contains("@group(1) @binding(2) var g_depth: texture_depth_2d;"));
-        assert!(shadow.contains("@location(9) camera_pos: vec4f;"));
-        assert!(shadow.contains(
-            "out.camera_pos = frame.view_proj * vec4f(billboard.world, 1.0);"
-        ));
+        assert!(shadow.contains("@location(9) camera_pos: vec4f,"));
+        assert!(shadow.contains("out.camera_pos = frame.view_proj * vec4f(billboard.world, 1.0);"));
         if i == 0 {
             assert!(shadow.contains("shadow_depth_fade(in.camera_pos, 0.5)"));
-            assert!(!shadow.contains(
-                "linear_depth(textureLoad(g_depth, vec2i(in.pos.xy), 0))"
-            ));
+            assert!(!shadow.contains("linear_depth(textureLoad(g_depth, vec2i(in.pos.xy), 0))"));
         } else {
             assert!(shadow.contains("shadow_camera_uv(in.camera_pos)"));
             assert!(!shadow.contains("(in.pos.xy * frame.viewport.zw)"));
@@ -750,7 +746,7 @@ fn particle_shadow_template_contract() {
         "@group(0) @binding(1) var<uniform> cascade_vp: mat4x4f;",
         "@group(0) @binding(2) var<uniform> sel: array<vec4<u32>, 2u>;",
         "@group(1) @binding(2) var g_depth: texture_depth_2d;",
-        "@location(9) camera_pos: vec4f;",
+        "@location(9) camera_pos: vec4f,",
         "shadow_depth_fade(",
     ] {
         assert!(
