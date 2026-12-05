@@ -1,4 +1,5 @@
 //! RenderTargets: цветные/depth-таргеты кадра и их пересоздание при ресайзе (этап R2: механический вынос из resources.rs без изменения логики).
+use super::directional_sh::{gi_buffer_size, DirectionalShResources};
 use super::*;
 
 /// Таргет с мип-цепочкой: базовое вью на ВСЮ цепочку (сэмплинг с LOD —
@@ -128,6 +129,8 @@ pub struct RenderTargets {
     pub gi_hist: TextureView,
     /// Текстура накопителя (приёмник копии).
     pub gi_hist_tex: Texture,
+    /// Optional directional GI storage; no allocation until requested.
+    directional_sh: Option<DirectionalShResources>,
     /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
     /// отражённой графовой пробы по roughness (см. scene_color_mips).
     pub gi_applied: TextureView,
@@ -257,6 +260,30 @@ pub struct RenderTargets {
 }
 
 impl RenderTargets {
+    /// Allocates all SH sets on first use; subsequent calls reuse them.
+    /// Must be called after ensure_size, before encoding directional passes.
+    pub fn ensure_directional_sh(
+        &mut self,
+        device: &Device,
+    ) -> Result<&DirectionalShResources, &'static str> {
+        if self.directional_sh.is_none() {
+            self.directional_sh = Some(DirectionalShResources::new(device, self.full_size)?);
+        }
+        Ok(self
+            .directional_sh
+            .as_ref()
+            .expect("SH resources initialized"))
+    }
+
+    pub fn directional_sh(&self) -> Option<&DirectionalShResources> {
+        self.directional_sh.as_ref()
+    }
+
+    /// Drop GPU allocations on mode disable. Re-enable starts with invalid history.
+    pub fn release_directional_sh(&mut self) {
+        self.directional_sh = None;
+    }
+
     /// Ручка таргета для readback-миниатюры (RG-d): метки — label таргетов
     /// ("light buffer", "gbuffer0", "depth", "taa a"…).
     pub fn readback_source(&self, label: &str) -> Option<(Texture, TextureFormat, (u32, u32))> {
@@ -684,7 +711,7 @@ impl RenderTargets {
         // ¼-рез + temporal-накопление + TAA этого не требует; развязано
         // от render scale.
         let (gi, gi_tex, gi_hist, gi_hist_tex, gi_applied, gi_applied_mips) = {
-            let gi_size = (full.0.max(4) / 4, full.1.max(4) / 4);
+            let gi_size = gi_buffer_size(full);
             let (gi_tex, gi_view) = rt_texture(
                 device,
                 "gi irradiance",
@@ -817,6 +844,7 @@ impl RenderTargets {
             gi_tex,
             gi_hist,
             gi_hist_tex,
+            directional_sh: None,
             gi_applied,
             gi_applied_mips,
             fogged,

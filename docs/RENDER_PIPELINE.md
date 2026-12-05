@@ -645,3 +645,42 @@ Legacy backlight не меняется. GPU-проверка — `cargo run -p g
 parse + validate всех функций через compute harness);
 `cargo run -p graphon_app --bin directional_sh_smoke` (GPU, аналитические
 поля, знаки, PDF, APV L2/L1, линейный бленд).
+
+
+## Directional SH GI — этап 2 (GPU-ресурсы)
+
+`RenderTargets::ensure_directional_sh(device)` лениво создаёт
+`DirectionalShResources`; обычный RGB GI не выделяет эти ресурсы и не
+запускает дополнительных проходов. `release_directional_sh()` освобождает
+набор. При `FrameResources::ensure_size` выделенный набор пересоздаётся
+с пустой историей; невыделенный остаётся отсутствующим. Размер GI общий
+с RGB: max(full_width,4)/4 × max(full_height,4)/4 (целочисленно),
+независимо от internal/SSAA.
+
+| MRT location | Current | History | Filtered | Alpha |
+|---|---|---|---|---|
+| 0 | gi_sh_0 | gi_sh_history_0 | gi_sh_filtered_0 | sample count, 0 = invalid |
+| 1 | gi_sh_y | gi_sh_history_y | gi_sh_filtered_y | confidence [0,1] |
+| 2 | gi_sh_z | gi_sh_history_z | gi_sh_filtered_z | reserved, 0 |
+| 3 | gi_sh_x | gi_sh_history_x | gi_sh_filtered_x | reserved, 0 |
+
+Каждая из 12 текстур — отдельный RGBA16Float, 1 mip, 1 sample,
+RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC | COPY_DST. RGB хранит
+знаковые коэффициенты иррадианса E после свёртки, не E/π. Не зависит от
+выбранного формата LightBuffer. Логический объём — 96 Б на GI-тексель
+(11.87 МиБ при 1920×1080; без накладных расходов GPU).
+
+`gi_sh_mrt.wgsl` задаёт единый контракт GiShMrt, pack/unpack;
+`create_directional_sh_pipeline` — фабрика четырёх MRT без blending.
+`gi_sh_copy.wgsl` / `DirectionalShResources::copy` выполняют точное
+копирование четырёх выходов одним fullscreen draw (textureLoad без
+фильтрации); запрещён feedback при совпадении наборов. `clear` очищает
+выбранный набор прозрачным нулём, включая счётчик. Bind groups
+создаются вместе с текстурами. Это инфраструктура, а не новый проход
+в default_stages; динамическая трассировка и temporal/filter остаются
+этапами 3–5.
+
+Приёмка: `cargo test -p graphon_render --lib directional_sh` (размер,
+порядок, уникальные имена и Naga validation);
+`cargo run -p graphon_app --bin directional_sh_targets_smoke` (GPU:
+FP16 signed MRT, metadata, copy, clear, resize и disable/re-enable).

@@ -36,6 +36,7 @@ pub(crate) mod blue_noise;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;
+pub mod directional_sh;
 mod ensure;
 mod frame_init;
 mod frame_types;
@@ -99,6 +100,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     (
         "spherical_harmonics.wgsl",
         include_str!("../../../shaders/spherical_harmonics.wgsl"),
+    ),
+    (
+        "gi_sh_mrt.wgsl",
+        include_str!("../../../shaders/gi_sh_mrt.wgsl"),
     ),
     (
         "shading.wgsl",

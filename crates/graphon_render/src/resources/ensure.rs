@@ -863,6 +863,7 @@ impl FrameResources {
 
     pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) -> bool {
         if self.rt.size != internal || self.rt.full_size != full {
+            let had_directional_sh = self.rt.directional_sh().is_some();
             self.rt = RenderTargets::new(
                 device,
                 self.target_format,
@@ -870,6 +871,12 @@ impl FrameResources {
                 full,
                 self.normals_mode,
             );
+            // Keep the opt-in allocation across resize, but never carry stale SH history.
+            if had_directional_sh {
+                if let Err(error) = self.rt.ensure_directional_sh(device) {
+                    log::warn!("Directional SH resize: {error}");
+                }
+            }
             self.sss_diffusion.rebuild_targets(device, &self.rt);
             // Поколения: overlay_view может пересоздать таргеты до encode —
             // рендерер обязан увидеть смену и сбросить историю/shared-init.
