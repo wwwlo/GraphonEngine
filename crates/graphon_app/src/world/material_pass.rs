@@ -2,7 +2,7 @@
 //! render-снапшот. Здесь только данные и проверки; аллокация текстур,
 //! пайплайны и порядок проходов — в `graphon_render`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use graphon_render::material_pass::{
     FrameTarget, MaterialPassLayout, PassColorLayout, PassDepthLayout, PassPhase, PassReadAccess,
@@ -70,6 +70,11 @@ impl World {
                 scale: t.scale.clamp(0.25, 1.0),
             })
             .collect();
+        let mut name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in &mat.passes {
+            *name_counts.entry(p.name.as_str()).or_default() += 1;
+        }
+
         let mut passes = Vec::new();
         let mut graphs = Vec::new();
         for (order, p) in mat.passes.iter().enumerate() {
@@ -86,6 +91,14 @@ impl World {
                 after: p.after.clone(),
                 error: None,
             };
+            if name_counts.get(p.name.as_str()).copied().unwrap_or(0) > 1 {
+                pass.error = Some(format!(
+                    "проход «{}»: имя повторяется в pass-list — имена проходов должны быть уникальны",
+                    p.name
+                ));
+                passes.push(pass);
+                continue;
+            }
             let Some(shader_uid) = p.shader.as_ref().and_then(|r| self.shader_uid_of_ref(r)) else {
                 pass.error = Some(format!("проход «{}»: шейдер не найден", p.name));
                 passes.push(pass);
@@ -99,14 +112,19 @@ impl World {
                 passes.push(pass);
                 continue;
             }
-            if let Some(e) = self.validate_after(uid, mat, p) {
+            if let Some(e) = self.validate_after(uid, mat, order, p) {
+                pass.error = Some(e);
+                passes.push(pass);
+                continue;
+            }
+            if let Some(e) = self.validate_read_dependencies(uid, mat, order, p) {
                 pass.error = Some(e);
                 passes.push(pass);
                 continue;
             }
             pass.shader = shader_uid;
-            let mut entries =
-                self.sg_frame_entries(std::iter::once((shader_uid, p.params.clone())));
+            let params = self.material_pass_params(shader_uid, p);
+            let mut entries = self.sg_frame_entries(std::iter::once((shader_uid, params)));
             if let Some(entry) = entries.pop() {
                 pass.identity_hash = entry.identity_hash;
                 pass.params_key = entry.params_key;
@@ -130,14 +148,46 @@ impl World {
         )
     }
 
+    fn material_pass_params(
+        &self,
+        shader_uid: u64,
+        p: &crate::graphon_material::GraphonMaterialPass,
+    ) -> BTreeMap<String, graphon_render::shader_graph::SgParamValue> {
+        use graphon_render::shader_graph::SgParamValue;
+
+        let mut params = p.params.clone();
+        if p.keywords.is_empty() {
+            return params;
+        }
+        let mut matched = 0usize;
+        if let Some(graph) = self.shader_graphs.get(&shader_uid) {
+            for param in &graph.params {
+                if param.is_static
+                    && p.keywords.contains(&param.name)
+                    && matches!(param.default, SgParamValue::Bool(_))
+                {
+                    params.insert(param.name.clone(), SgParamValue::Bool(true));
+                    matched += 1;
+                }
+            }
+        }
+        if matched != p.keywords.len() {
+            log::warn!(
+                "MaterialPass «{}»: {} keywords не совпали со стат-bool графа — игнорируются",
+                p.name,
+                p.keywords.len() - matched
+            );
+        }
+        params
+    }
+
     fn validate_after(
         &self,
         uid: u64,
         mat: &GraphonMaterial,
+        order: usize,
         p: &crate::graphon_material::GraphonMaterialPass,
     ) -> Option<String> {
-        let local: std::collections::BTreeSet<&str> =
-            mat.passes.iter().map(|x| x.name.as_str()).collect();
         for a in &p.after {
             if let Some((owner, name)) = a.split_once('/') {
                 let Some(owner) = owner.parse::<u64>().ok() else {
@@ -152,23 +202,152 @@ impl World {
                         p.name
                     ));
                 };
-                if !other.passes.iter().any(|x| x.name == name) {
+                let found: Vec<_> = other
+                    .passes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| x.name == name)
+                    .collect();
+                if found.is_empty() {
                     return Some(format!(
                         "проход «{}»: after «{a}» — у материала нет прохода «{name}»",
                         p.name
                     ));
                 }
-            } else if !local.contains(a.as_str()) {
+                if found.len() > 1 {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» неоднозначен — имя «{name}» повторяется",
+                        p.name
+                    ));
+                }
+                let (producer_order, producer) = found[0];
+                if phase_rank(producer.phase) > phase_rank(p.phase) {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» указывает на более позднюю фазу",
+                        p.name
+                    ));
+                }
+                if owner == uid && producer.phase == p.phase {
+                    if producer_order == order {
+                        return Some(format!(
+                            "проход «{}»: after не может ссылаться на сам проход",
+                            p.name
+                        ));
+                    }
+                    if producer_order > order {
+                        return Some(format!(
+                            "проход «{}»: after «{a}» ссылается на более поздний проход той же фазы и создаёт цикл порядка",
+                            p.name
+                        ));
+                    }
+                }
+            } else {
+                let found: Vec<_> = mat
+                    .passes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| x.name == *a)
+                    .collect();
+                if found.is_empty() {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» — нет такого прохода в материале uid {uid}",
+                        p.name
+                    ));
+                }
+                if found.len() > 1 {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» неоднозначен — имя прохода повторяется",
+                        p.name
+                    ));
+                }
+                let (producer_order, producer) = found[0];
+                if producer_order == order {
+                    return Some(format!(
+                        "проход «{}»: after не может ссылаться на сам проход",
+                        p.name
+                    ));
+                }
+                if phase_rank(producer.phase) > phase_rank(p.phase) {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» указывает на более позднюю фазу",
+                        p.name
+                    ));
+                }
+                if producer.phase == p.phase && producer_order > order {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» ссылается на более поздний проход той же фазы и создаёт цикл порядка",
+                        p.name
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    fn validate_read_dependencies(
+        &self,
+        uid: u64,
+        mat: &GraphonMaterial,
+        order: usize,
+        p: &crate::graphon_material::GraphonMaterialPass,
+    ) -> Option<String> {
+        for read in &p.reads {
+            let MaterialPassTarget::Custom { custom } = &read.target else {
+                continue;
+            };
+            let (owner, source) = if let Some(ext) = &read.material {
+                let Some(owner) = self.external_material_uid(ext) else {
+                    return Some(format!(
+                        "проход «{}»: read «{}» — внешний материал не найден",
+                        p.name, read.name
+                    ));
+                };
+                let Some(source) = self.materials.get(&owner) else {
+                    return Some(format!(
+                        "проход «{}»: read «{}» — внешний материал uid {owner} не загружен",
+                        p.name, read.name
+                    ));
+                };
+                (owner, source)
+            } else {
+                (uid, mat)
+            };
+
+            let writers: Vec<_> = source
+                .passes
+                .iter()
+                .enumerate()
+                .filter(|(_, writer)| pass_writes_custom(writer, custom))
+                .collect();
+            if writers.is_empty() {
+                continue;
+            }
+
+            if owner == uid
+                && writers.iter().any(|(writer_order, writer)| {
+                    writer.phase == p.phase && *writer_order >= order
+                })
+            {
                 return Some(format!(
-                    "проход «{}»: after «{a}» — нет такого прохода в материале uid {uid}",
-                    p.name
+                    "проход «{}»: read «{}» читает custom:{custom} до его записи в той же фазе",
+                    p.name, read.name
+                ));
+            }
+
+            if !writers
+                .iter()
+                .any(|(_, writer)| phase_rank(writer.phase) <= phase_rank(p.phase))
+            {
+                return Some(format!(
+                    "проход «{}»: read «{}» читает custom:{custom}, который пишется только в более поздней фазе",
+                    p.name, read.name
                 ));
             }
         }
         None
     }
 
-    fn shader_uid_of_ref(&self, r: &crate::scene::GesRef) -> Option<u64> {
+    fn shader_uid_of_ref(    fn shader_uid_of_ref(&self, r: &crate::scene::GesRef) -> Option<u64> {
         if r.uid != 0
             && (self.shader_graphs.contains_key(&r.uid) || self.shader_codes.contains_key(&r.uid))
         {
@@ -395,6 +574,35 @@ impl World {
             FrameTarget::Mask => TextureFormat::R32Uint,
         }
     }
+}
+
+fn phase_rank(p: MaterialPassPhase) -> u8 {
+    match p {
+        MaterialPassPhase::PreLighting => 0,
+        MaterialPassPhase::PostLighting => 1,
+        MaterialPassPhase::PostFogging => 2,
+    }
+}
+
+fn pass_writes_custom(
+    pass: &crate::graphon_material::GraphonMaterialPass,
+    custom: &str,
+) -> bool {
+    pass.color.iter().any(|color| {
+        matches!(
+            &color.target,
+            MaterialPassTarget::Custom { custom: name } if name == custom
+        )
+    }) || pass
+        .depth
+        .as_ref()
+        .and_then(|depth| depth.target.as_ref())
+        .is_some_and(|target| {
+            matches!(
+                target,
+                MaterialPassTarget::Custom { custom: name } if name == custom
+            )
+        })
 }
 
 fn phase_of(p: MaterialPassPhase) -> PassPhase {
@@ -679,6 +887,87 @@ mod tests {
         assert_eq!(p.layout.depth.as_ref().map(|d| d.write), Some(false));
         assert!(snap.surface_graphs.iter().any(|g| g.uid == shader));
     }
+    #[test]
+    fn duplicate_pass_names_are_rejected() {
+        let world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut mat = GraphonMaterial::new("duplicates");
+        mat.passes.push(GraphonMaterialPass::new("same"));
+        mat.passes.push(GraphonMaterialPass::new("same"));
+
+        let (pipeline, _) = world.material_pipeline_of(77, &mat);
+        assert_eq!(pipeline.passes.len(), 2);
+        assert!(pipeline.passes.iter().all(|p| {
+            p.error
+                .as_deref()
+                .is_some_and(|e| e.contains("имя повторяется"))
+        }));
+    }
+
+    #[test]
+    fn after_cannot_point_to_later_phase() {
+        let world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut early = GraphonMaterialPass::new("early");
+        early.phase = MaterialPassPhase::PreLighting;
+        early.after.push("late".into());
+        let mut late = GraphonMaterialPass::new("late");
+        late.phase = MaterialPassPhase::PostLighting;
+        let mut mat = GraphonMaterial::new("phase");
+        mat.passes.push(early);
+        mat.passes.push(late);
+
+        let err = world
+            .validate_after(77, &mat, 0, &mat.passes[0])
+            .expect("future dependency must be rejected");
+        assert!(err.contains("более позднюю фазу"), "{err}");
+    }
+
+    #[test]
+    fn material_pass_keywords_enable_static_bool() {
+        use graphon_render::shader_graph::{SgParam, SgParamValue};
+
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let shader = 0xF21E_0000_0000_0210;
+        let mut graph = graphon_render::ShaderGraph::new_material_pass("kw", 1, false);
+        graph.params.push(SgParam {
+            name: "use_detail".into(),
+            default: SgParamValue::Bool(false),
+            is_static: true,
+            range: None,
+            exposed: true,
+            options: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
+        world.shader_graphs.insert(shader, graph);
+
+        let mut pass = GraphonMaterialPass::new("kw");
+        pass.shader = Some(crate::scene::GesRef {
+            uid: shader,
+            path: "shader_graphs/kw.gsg".into(),
+        });
+        pass.keywords.insert("use_detail".into());
+        pass.color.push(MaterialPassColorTarget {
+            target: MaterialPassTarget::Frame(MaterialFrameTarget::Gbuffer0),
+            load: MaterialPassLoad::Load,
+            store: MaterialPassStore::Store,
+            blend: crate::graphon_material::MaterialPassBlend::Replace,
+            write: Default::default(),
+            clear: None,
+        });
+        let mut mat = GraphonMaterial::new("kw");
+        mat.passes.push(pass);
+
+        let (pipeline, graphs) = world.material_pipeline_of(78, &mat);
+        assert!(pipeline.passes[0].error.is_none(), "{:?}", pipeline.passes[0].error);
+        let frame_graph = graphs.iter().find(|g| g.uid == shader).expect("frame graph");
+        assert!(matches!(
+            frame_graph.statics.get("use_detail"),
+            Some(SgParamValue::Bool(true))
+        ));
+    }
+
 }
 
 fn read_type_of(format: TextureFormat) -> PassReadType {

@@ -72,8 +72,12 @@ passes:
 - `phase` — `pre_lighting` (после gbuffer, до decals), `post_lighting`
   (после forward_lit, до particles), `post_fogging` (после
   particles_distortion, до forward_transparent).
+- Имена проходов внутри одного `.gmat` уникальны: `after` и runtime-кэш
+  адресуют проход по имени; дубли считаются ошибкой.
 - `after` — явные зависимости; `uid/pass` или имя прохода того же
   материала. Внутри материала порядок pass-list уже задаёт зависимость.
+  Ссылка на более позднюю фазу или более поздний проход той же фазы
+  отклоняется при extract, а не превращается в циклический runtime-порядок.
 - `reads.name` — имя ноды `pass-target-read`; `material` — внешний `.gmat`
   (его custom target). Порядок `reads` = binding'и group(2).
 
@@ -105,7 +109,12 @@ passes:
 - `material_passes_post_light` — после `forward_lit`, до `particles`.
 - `material_passes_post_fog` — после `particles_distortion`, до стекла.
 - Каждый пасс — отдельный render pass; draw-бакеты — те же mesh/section/LOD,
-  инстансы одного `.gmat` рисуются всеми его проходами.
+  инстансы одного `.gmat` рисуются всеми его проходами. Для order-dependent
+  blend (`alpha`/`premultiplied`/custom) инстансы сортируются глобально
+  back-to-front до повторного батчинга соседних одинаковых draw-state.
+- Чтение внешнего custom target выполняется только если его producer реально
+  имеет исполняемый draw в текущем кадре; target-cache не выдаёт молча данные
+  прошлого кадра после исчезновения producer'а.
 - Внутри фазы pass'ы сортируются как DAG (`after` + порядок материала);
   цикл откатывает порядок к каноническому с WARN.
 - Ошибка компиляции/layout'а пропускает пасс, остальные живут; базовый

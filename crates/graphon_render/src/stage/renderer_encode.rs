@@ -1,6 +1,25 @@
 //! Renderer: cull-данные графов, энкод стадий, геттеры таргетов (этап R6: механический вынос из stage.rs без изменения логики).
 use super::*;
 
+type MaterialPassInstance = (usize, u32, u32, u64, u8, u32, f32);
+
+fn sort_material_pass_instances<F>(items: &mut [MaterialPassInstance], order_dependent: F)
+where
+    F: Fn(usize) -> bool,
+{
+    items.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            if order_dependent(a.0) {
+                b.6.partial_cmp(&a.6)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.5.cmp(&b.5))
+            } else {
+                (a.1, a.2, a.3, a.4, a.5).cmp(&(b.1, b.2, b.3, b.4, b.5))
+            }
+        })
+    });
+}
+
 /// Срез рендерера для одного диапазона стадий (этап 4). Все поля `Sync`:
 /// параллельный энкод делит его между scoped-воркерами. Мутации ресурсов
 /// кадра запрещены — пассы копят их в [`RangeSideEffects`].
@@ -528,7 +547,6 @@ impl Renderer {
             &snapshot.material_pipelines,
             self.frame_index,
         );
-        self.resources.build_material_pass_groups(device);
         // Универсальный пасс (SG21c): свободный граф-замена deferred light.
         // Сначала — заливка пользовательских текстур свободных графов
         // (хвост SG24e): подмена заглушки изображением из библиотек снапшота.
@@ -943,15 +961,6 @@ impl Renderer {
         // свой (gbuffer opaque front-to-back кулисой, см. draw_list.rs).
         crate::draw_list::sort_transparent_glass(&mut self.resources.glass_graph_draws);
         crate::draw_list::sort_transparent_glass(&mut self.resources.planar_glass_draws);
-        // MaterialPass: порядок вариантов (материал/проход) — главный ключ,
-        // внутри прохода — back-to-front для блендинга.
-        self.resources.material_pass_draws.sort_by(|a, b| {
-            a.variant.cmp(&b.variant).then_with(|| {
-                b.depth
-                    .partial_cmp(&a.depth)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-        });
         // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
         // вариантов с forward-бакетами этого кадра (compile_surface_variant
         // их не собирает). Строго после построения списков: forward_graph_
@@ -1049,29 +1058,79 @@ impl Renderer {
                 shadow_slot += 1;
             }
         }
-        // MaterialPass: draw-бакеты в отдельный регион cull-буфера и страницы
-        // параметров. Слоты идут после теневого региона, чтобы не разойтись
-        // с surface/shadow раскладкой.
+        // MaterialPass: порядок alpha/premultiplied должен быть корректен
+        // не только между draw-чанками, но и внутри instanced draw. Поэтому
+        // сначала разворачиваем бакеты до отдельных инстансов, сортируем
+        // blended-варианты глобально back-to-front, а затем снова батчим
+        // только соседние записи с одинаковым draw-state.
+        let mut mp_instances: Vec<MaterialPassInstance> = Vec::new();
+        for (vi, mesh, section, key, lod, indices) in &mp_buckets {
+            for &instance in indices {
+                let depth = snapshot
+                    .instances
+                    .get(instance as usize)
+                    .map(|inst| {
+                        (inst.model.w_axis.truncate() - snapshot.camera.position).length_squared()
+                    })
+                    .unwrap_or(0.0);
+                mp_instances.push((*vi, *mesh, *section, *key, *lod, instance, depth));
+            }
+        }
+        sort_material_pass_instances(&mut mp_instances, |vi| {
+            self.resources
+                .material_pass_variants
+                .get(vi)
+                .is_some_and(|v| {
+                    v.layout
+                        .colors
+                        .iter()
+                        .any(|c| c.blend != wgpu::BlendState::REPLACE)
+                })
+        });
+
         let mut mp_slot = 0usize;
         let mut mp_page_of: HashMap<(usize, u64), usize> = HashMap::new();
         let mut mp_page_next = 0usize;
-        'mp: for (vi, mesh, section, key, lod, indices) in mp_buckets.iter() {
-            let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
+        let mut cursor = 0usize;
+        'mp: while cursor < mp_instances.len() {
+            let first = mp_instances[cursor];
+            let (vi, mesh, section, key, lod, _, depth) = first;
+            let max_end = (cursor + resources::GRAPH_SLOT_ENTRIES as usize).min(mp_instances.len());
+            let mut end = cursor + 1;
+            while end < max_end {
+                let next = mp_instances[end];
+                if (next.0, next.1, next.2, next.3, next.4)
+                    != (vi, mesh, section, key, lod)
+                {
+                    break;
+                }
+                end += 1;
+            }
+
+            if mp_slot >= resources::MAX_MATERIAL_PASS_DRAWS {
+                log::warn!(
+                    "MaterialPass-слоты исчерпаны ({}): хвост не нарисован",
+                    resources::MAX_MATERIAL_PASS_DRAWS
+                );
+                break 'mp;
+            }
+
+            let asset = snapshot.meshes.asset(crate::mesh::MeshId(mesh));
             let base_range = |level: usize| {
-                if *section == resources::WHOLE_MESH_SECTION {
+                if section == resources::WHOLE_MESH_SECTION {
                     asset.lod_absolute_range(level)
                 } else {
-                    asset.lod_absolute_surface_range(level, *section as usize)
+                    asset.lod_absolute_surface_range(level, section as usize)
                 }
                 .unwrap_or((0, 0))
             };
-            let (first_index, index_count) = match (tess_n2.get(mesh).copied(), *lod) {
+            let (first_index, index_count) = match (tess_n2.get(&mesh).copied(), lod) {
                 (Some(n2), 0) => {
-                    let (f, c) = if *section == resources::WHOLE_MESH_SECTION {
+                    let (f, c) = if section == resources::WHOLE_MESH_SECTION {
                         (0u64, asset.lod_index_count(0) as u64)
                     } else {
                         asset
-                            .surface_range(*section as usize)
+                            .surface_range(section as usize)
                             .map(|(f, c)| (f as u64, c as u64))
                             .unwrap_or((0, 0))
                     };
@@ -1080,59 +1139,53 @@ impl Renderer {
                 (Some(_), l) => base_range((l as usize).saturating_sub(1)),
                 (None, l) => base_range(l as usize),
             };
-            let page = *mp_page_of.entry((*vi, *key)).or_insert_with(|| {
+
+            let region_slot =
+                resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
+            let dst = &mut region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
+                ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + (end - cursor)];
+            for (dst, item) in dst.iter_mut().zip(&mp_instances[cursor..end]) {
+                *dst = item.5;
+            }
+
+            let page = *mp_page_of.entry((vi, key)).or_insert_with(|| {
                 let p = resources::SG_MATERIAL_PASS_PARAM_BASE + mp_page_next;
                 mp_page_next += 1;
                 p
             });
-            let shader = self.resources.material_pass_variants[*vi].shader;
-            let page_src = page_of_entry.get(&(shader, *key)).copied();
-            for chunk in indices.chunks(resources::GRAPH_SLOT_ENTRIES as usize) {
-                if mp_slot >= resources::MAX_MATERIAL_PASS_DRAWS {
-                    log::warn!(
-                        "MaterialPass-слоты исчерпаны ({}): хвост не нарисован",
-                        resources::MAX_MATERIAL_PASS_DRAWS
-                    );
-                    break 'mp;
+            let shader = self.resources.material_pass_variants[vi].shader;
+            let page_src = page_of_entry.get(&(shader, key)).copied();
+            self.resources
+                .material_pass_draws
+                .push(resources::MaterialPassDraw {
+                    variant: vi,
+                    mesh,
+                    byte_offset: resources::cull_material_pass_slot_bytes(
+                        mesh_count as u64,
+                        mp_slot,
+                    ),
+                    params_offset: resources::sg_params_page_offset(page),
+                    count: (end - cursor) as u32,
+                    first_index,
+                    index_count,
+                    lod,
+                    depth,
+                });
+            if let Some(src) = page_src {
+                if page < resources::SG_PARAMS_PAGES {
+                    pages[page * page_floats..page * page_floats + page_floats]
+                        .copy_from_slice(src);
                 }
-                let region_slot =
-                    resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
-                region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
-                    ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
-                    .copy_from_slice(chunk);
-                let depth = indices
-                    .first()
-                    .and_then(|&i| snapshot.instances.get(i as usize))
-                    .map(|inst| {
-                        (inst.model.w_axis.truncate() - snapshot.camera.position).length_squared()
-                    })
-                    .unwrap_or(0.0);
-                self.resources
-                    .material_pass_draws
-                    .push(resources::MaterialPassDraw {
-                        variant: *vi,
-                        mesh: *mesh,
-                        byte_offset: resources::cull_material_pass_slot_bytes(
-                            mesh_count as u64,
-                            mp_slot,
-                        ),
-                        params_offset: resources::sg_params_page_offset(page),
-                        count: chunk.len() as u32,
-                        first_index,
-                        index_count,
-                        lod: *lod,
-                        depth,
-                    });
-                if let Some(src) = page_src {
-                    if page < resources::SG_PARAMS_PAGES {
-                        pages[page * page_floats..page * page_floats + page_floats]
-                            .copy_from_slice(src);
-                    }
-                }
-                mp_slot += 1;
             }
+            mp_slot += 1;
+            cursor = end;
         }
-        self.last_prep_breakdown.graph_instances = self
+
+        // Reads собираются только после draw-list: так внешний custom target,
+        // производитель которого в этом кадре не рисуется/не скомпилировался,
+        // не может молча отдать содержимое старого кадра из target-cache.
+        self.resources.build_material_pass_groups(device);
+        self.last_prep_breakdown.graph_instances =        self.last_prep_breakdown.graph_instances = self
             .resources
             .graph_draws
             .iter()
@@ -1675,5 +1728,38 @@ impl Renderer {
     /// GBuffer1 (нормали, диагностика CPU-реплея).
     pub fn main_gbuffer1(&self) -> &wgpu::Texture {
         &self.resources.rt.gbuffer1_tex
+    }
+}
+
+#[cfg(test)]
+mod material_pass_order_tests {
+    use super::*;
+
+    #[test]
+    fn blended_material_pass_instances_are_global_back_to_front() {
+        let mut items: Vec<MaterialPassInstance> = vec![
+            (0, 1, 0, 10, 0, 1, 4.0),
+            (0, 2, 0, 20, 0, 2, 25.0),
+            (0, 1, 0, 10, 0, 3, 9.0),
+        ];
+        sort_material_pass_instances(&mut items, |vi| vi == 0);
+        assert_eq!(
+            items.iter().map(|x| x.5).collect::<Vec<_>>(),
+            vec![2, 3, 1]
+        );
+    }
+
+    #[test]
+    fn replace_material_pass_instances_still_batch_by_draw_state() {
+        let mut items: Vec<MaterialPassInstance> = vec![
+            (0, 2, 0, 20, 0, 2, 25.0),
+            (0, 1, 0, 10, 0, 3, 9.0),
+            (0, 1, 0, 10, 0, 1, 4.0),
+        ];
+        sort_material_pass_instances(&mut items, |_| false);
+        assert_eq!(
+            items.iter().map(|x| x.5).collect::<Vec<_>>(),
+            vec![1, 3, 2]
+        );
     }
 }

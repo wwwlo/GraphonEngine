@@ -3168,6 +3168,26 @@ impl FrameResources {
 
     /// Bind groups группы 2 для reads: views кадровых/material targets.
     pub(crate) fn build_material_pass_groups(&mut self, device: &Device) {
+        let mut active_custom = std::collections::HashSet::new();
+        for draw in &self.material_pass_draws {
+            let Some(variant) = self.material_pass_variants.get(draw.variant) else {
+                continue;
+            };
+            if variant.error.is_some() || variant.pipeline.is_none() {
+                continue;
+            }
+            for color in &variant.layout.colors {
+                if matches!(color.target, crate::material_pass::PassTarget::Custom { .. }) {
+                    active_custom.insert(color.target.clone());
+                }
+            }
+            if let Some(depth) = &variant.layout.depth {
+                if matches!(depth.target, crate::material_pass::PassTarget::Custom { .. }) {
+                    active_custom.insert(depth.target.clone());
+                }
+            }
+        }
+
         self.material_pass_groups.clear();
         for v in &self.material_pass_variants {
             let Some(bgl) = &v.read_bgl else {
@@ -3184,6 +3204,11 @@ impl FrameResources {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, r)| {
+                    if matches!(r.target, crate::material_pass::PassTarget::Custom { .. })
+                        && !active_custom.contains(&r.target)
+                    {
+                        return None;
+                    }
                     let view = self.material_pass_target_view(&r.target)?;
                     Some(wgpu::BindGroupEntry {
                         binding: i as u32,
@@ -3204,7 +3229,7 @@ impl FrameResources {
         }
     }
 
-    fn material_pass_target_view(
+    fn material_pass_target_view(    fn material_pass_target_view(
         &self,
         target: &crate::material_pass::PassTarget,
     ) -> Option<&wgpu::TextureView> {
