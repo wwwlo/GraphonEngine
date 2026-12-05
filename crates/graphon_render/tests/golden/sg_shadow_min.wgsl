@@ -45,6 +45,12 @@
 // material_sampler (Repeat, тайл бесшовен).
 @group(0) @binding(11) var blue_noise: texture_2d<f32>;
 
+// Screen Position в ShadowCaster обязан смотреть в основную камеру, а не
+// в shadow-atlas. camera_pos приходит отдельным varying из теневого VS.
+fn shadow_camera_uv(camera_pos: vec4f) -> vec2f {
+    return camera_pos.xy / camera_pos.w * vec2f(0.5, -0.5) + vec2f(0.5);
+}
+
 // Группа 1 — geometry_sg БЕЗ теневого атласа (b6/b7 лейаута свободны:
 // таргет пасса бинд-группой не сэмплится). Нумерация совпадает с
 // bgl_geometry_sg — кодогенные шапки (sg_params g1b3, кастомные параметры
@@ -75,8 +81,9 @@ struct VsInSgShadowSkin {
     @location(6) color: vec4f,
 };
 
-// Варьинги теневого VS: позиция + контекст фрагмента графа. Локации 0..5,
-// кастомные интерполяторы (SG27g) — с 8 (каноничная раскладка кодогена).
+// Варьинги теневого VS: позиция + контекст фрагмента графа. Локации 0..6,
+// camera_pos — clip-позиция основной камеры; кастомные интерполяторы
+// (SG27g) — с 8 (каноничная раскладка кодогена).
 struct VsOutSgShadow {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
@@ -85,6 +92,7 @@ struct VsOutSgShadow {
     @location(3) tangent: vec4f,
     @location(4) color: vec4f,
     @location(5) @interpolate(flat) obj: u32,
+    @location(6) camera_pos: vec4f,
 };
 
 // Палитра скиннинга: Σ wᵢ · M[jointᵢ] (как в mesh.wgsl).
@@ -190,6 +198,7 @@ fn vs_sg_shadow(
     var out: VsOutSgShadow;
     out.pos = cascade_vp * world;
     out.world = world.xyz;
+    out.camera_pos = frame.view_proj * world;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
@@ -219,6 +228,7 @@ fn vs_sg_shadow_skinned(
     var out: VsOutSgShadow;
     out.pos = cascade_vp * world;
     out.world = world.xyz;
+    out.camera_pos = frame.view_proj * world;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
@@ -255,6 +265,7 @@ fn vs_sg_point_shadow(
     var out: VsOutSgShadow;
     out.pos = sg_point_shadow_vertex(world_node.xyz);
     out.world = world_node.xyz;
+    out.camera_pos = frame.view_proj * world_node;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
@@ -283,6 +294,7 @@ fn vs_sg_point_shadow_skinned(
     var out: VsOutSgShadow;
     out.pos = sg_point_shadow_vertex(world_node.xyz);
     out.world = world_node.xyz;
+    out.camera_pos = frame.view_proj * world_node;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
     out.tangent = vec4f(
         normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
