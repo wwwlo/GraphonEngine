@@ -8545,3 +8545,85 @@ fn squad_blackboard_and_slots_in_world() {
         "мёртвый агент слот не держит"
     );
 }
+
+/// Сквозной путь: пользовательское событие кнопки запускает .geseq,
+/// а событие завершения передаёт координаты камеры в действие графа.
+#[test]
+fn gameplay_sequence_graph_moves_entity_on_finish() {
+    let (mut world, entity) = world_with_object();
+    world.playing = true;
+    world.play_cam.pos = glam::Vec3::new(4.0, 5.0, 6.0);
+    let rel = "sequences/button.geseq";
+    let mut asset = crate::sequence::SequenceAsset::new_empty("button");
+    asset.autoplay = false;
+    asset.duration = 0.1;
+    world.sequence_asset = Some(asset);
+    world.sequence_rel = Some(rel.into());
+    world.start_sequence_play();
+    assert_eq!(world.sequence_playback(), None);
+
+    let mut graph = BehaviorGraph::new("button sequence");
+    graph.nodes = vec![
+        raw_params(
+            1,
+            0.0,
+            0.0,
+            "on-event",
+            &[("event", BgParamValue::Str("button-pressed".into()))],
+        ),
+        raw_params(
+            2,
+            150.0,
+            0.0,
+            "play-sequence",
+            &[("sequence", BgParamValue::Str(rel.into()))],
+        ),
+        raw_params(
+            3,
+            0.0,
+            150.0,
+            "on-sequence-finished",
+            &[("sequence", BgParamValue::Str(rel.into()))],
+        ),
+        raw(4, 150.0, 150.0, "set-position"),
+    ];
+    graph.edges = vec![e(1, 0, 2, 0), e(3, 0, 4, 0), e(3, 2, 4, 1)];
+    let plan = graph.compile(&bg_registry()).unwrap();
+    let mut runtime = BgRuntime::from_graph(&graph);
+    let input = InputState::default();
+
+    run(
+        &mut world,
+        entity,
+        &plan,
+        &mut runtime,
+        &input,
+        &[BgEvent::new("button-pressed", 0, entity, [])],
+        1.0 / 60.0,
+        0.0,
+    );
+    assert_eq!(world.sequence_playback(), Some((0.0, true, false)));
+    for _ in 0..12 {
+        world.sequence_update(1.0 / 60.0);
+    }
+    assert_eq!(world.sequence_playback(), Some((0.1, false, true)));
+    let events: Vec<_> = world
+        .drain_game_events()
+        .iter()
+        .map(crate::world::bg_event_of)
+        .collect();
+    run(
+        &mut world,
+        entity,
+        &plan,
+        &mut runtime,
+        &input,
+        &events,
+        1.0 / 60.0,
+        0.2,
+    );
+    assert_eq!(
+        world.bg_self_pos(entity),
+        Some(glam::Vec3::new(4.0, 5.0, 6.0))
+    );
+}

@@ -1091,7 +1091,9 @@ impl World {
             self.sequence_take = self.sequence_take.min(asset.take_count().saturating_sub(1));
         }
         let has_auto = if self.sequence_layers.is_empty() {
-            self.sequence_asset.as_ref().is_some_and(|asset| asset.autoplay)
+            self.sequence_asset
+                .as_ref()
+                .is_some_and(|asset| asset.autoplay)
         } else {
             self.sequence_layers.iter().any(|layer| layer.asset.autoplay)
         };
@@ -1118,7 +1120,10 @@ impl World {
             SequenceSelection::Layer(index)
         } else if self.sequence_layers.is_empty()
             && self.sequence_asset.is_some()
-            && self.sequence_rel.as_deref().is_some_and(|path| super::graph_rel_key(path) == key)
+            && self
+                .sequence_rel
+                .as_deref()
+                .is_some_and(|path| super::graph_rel_key(path) == key)
         {
             SequenceSelection::Direct
         } else {
@@ -1201,7 +1206,9 @@ impl World {
         };
         let rel = match playback.selection {
             SequenceSelection::Auto => None,
-            SequenceSelection::Layer(index) => self.sequence_layers.get(index).map(|l| l.rel.as_str()),
+            SequenceSelection::Layer(index) => {
+                self.sequence_layers.get(index).map(|layer| layer.rel.as_str())
+            }
             SequenceSelection::Direct => self.sequence_rel.as_deref(),
         };
         let name = match rel {
@@ -2941,8 +2948,24 @@ mod tests {
             last.pos = [9.0, 3.0, -2.0];
             keys.push(last);
         }
+        manual.tracks.push(SeqTrack::Event {
+            events: vec![SeqEvent {
+                t: 0.0,
+                name: "manual-cue".into(),
+                sound: None,
+                at: 0,
+            }],
+        });
         let mut auto = SequenceAsset::new_empty("auto");
         auto.duration = 0.25;
+        auto.tracks.push(SeqTrack::Event {
+            events: vec![SeqEvent {
+                t: 0.0,
+                name: "auto-cue".into(),
+                sound: None,
+                at: 0,
+            }],
+        });
         world.sequence_layers = vec![
             SequenceLayer {
                 rel: "sequences/auto.geseq".into(),
@@ -2957,7 +2980,25 @@ mod tests {
         ];
         world.start_sequence_play();
         assert_eq!(world.play_sequence_duration(SequenceSelection::Auto), 0.25);
+        let events = world.drain_game_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::Custom { name, .. } if name == "auto-cue"
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            GameEvent::Custom { name, .. } if name == "manual-cue"
+        )));
         assert!(world.play_named_sequence("assets/sequences/manual.geseq"));
+        let events = world.drain_game_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::Custom { name, .. } if name == "manual-cue"
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            GameEvent::Custom { name, .. } if name == "auto-cue"
+        )));
         assert!(!world.play_named_sequence("sequences/missing.geseq"));
         assert!(world.pause_current_sequence());
         world.sequence_update(PLAY_FIXED_DT);
@@ -2969,11 +3010,17 @@ mod tests {
         }
         assert_eq!(world.sequence_playback(), Some((2.0, false, true)));
         let events = world.drain_game_events();
-        let finished: Vec<_> = events.iter().filter_map(|event| match event {
-            GameEvent::Custom { name, vec3, .. }
-                if name == "sequence-finished:sequences/manual.geseq" => Some(*vec3),
-            _ => None,
-        }).collect();
+        let finished: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::Custom { name, vec3, .. }
+                    if name == "sequence-finished:sequences/manual.geseq" =>
+                {
+                    Some(*vec3)
+                }
+                _ => None,
+            })
+            .collect();
         assert_eq!(finished, vec![[9.0, 3.0, -2.0]]);
         world.sequence_update(PLAY_FIXED_DT);
         assert!(world.drain_game_events().is_empty());

@@ -2212,7 +2212,8 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn sequence_is_playing(&self) -> bool {
-        self.sequence_playback().is_some_and(|(_, playing, _)| playing)
+        self.sequence_playback()
+            .is_some_and(|(_, playing, _)| playing)
     }
 
     /// Игровой UI (Этап 1, docs/ui.md): запись свойства элемента канваса

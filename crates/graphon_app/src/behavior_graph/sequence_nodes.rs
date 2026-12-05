@@ -230,7 +230,9 @@ impl BgNodeDef for SequenceEvent {
             2 => Some(BgValue::Vec3(event.vec3_of("vec3"))),
             3 => Some(BgValue::Entity(event.entity_of("entity"))),
             4 => Some(BgValue::Str(
-                self.event_path(&event.name).unwrap_or_default().to_string(),
+                self.event_path(&event.name)
+                    .unwrap_or_default()
+                    .to_string(),
             )),
             _ => None,
         }
