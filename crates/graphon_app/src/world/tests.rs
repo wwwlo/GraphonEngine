@@ -6996,8 +6996,7 @@ fn cinematic_button_asset_full_cycle() {
             &AssetRegistry::empty(),
         )
         .unwrap();
-        // Графы движения здесь не нужны: тестируем сам сценарий без
-        // зависимости от CWD/загрузки ассетов и гравитации контроллера.
+        // Графы движения здесь не нужны: тестируем сам сценарий без CWD.
         for object in &mut scene.objects {
             object.behavior_graph.clear();
         }
@@ -7012,10 +7011,14 @@ fn cinematic_button_asset_full_cycle() {
         ))
         .unwrap();
         world.behavior_graphs.insert(9977, graph);
+        let button = world.find_by_tag("cinematic.button", false)[0];
+        let player = world.find_by_tag("player", false)[0];
+        let cinematic_camera = world.find_by_tag("cinematic.camera", false)[0];
+        let arrival = world.find_by_tag("cinematic.arrival", false)[0];
         world
             .instances
             .iter_mut()
-            .find(|o| o.id == 10)
+            .find(|o| o.id == button)
             .unwrap()
             .behavior_graph = vec![9977];
         world.sequence_asset = Some(
@@ -7026,18 +7029,20 @@ fn cinematic_button_asset_full_cycle() {
         );
         world.sequence_rel = Some(REL.into());
         world.start_play();
-        assert_eq!(world.active_camera(), 3);
+        let return_camera = world.active_camera();
+        assert_ne!(return_camera, 0);
         assert!(world.player_control_enabled());
         assert!(!world.sequence_is_playing());
-        let initial = world.bg_self_pos(2).unwrap();
+        let initial = world.bg_self_pos(player).unwrap();
+        let arrival_pos = world.world_transform_of(arrival).unwrap().w_axis.truncate();
         let mut input = InputState::default();
         input.set_action("interact", true);
         world.play_update(&input, DT);
         world.update(DT);
         assert!(world.sequence_is_playing());
         assert!(!world.player_control_enabled());
-        assert_eq!(world.active_camera(), 100);
-        assert!(!world.instances.iter().find(|o| o.id == 2).unwrap().enabled);
+        assert_eq!(world.active_camera(), cinematic_camera);
+        assert!(!world.instances.iter().find(|o| o.id == player).unwrap().enabled);
         input.end_frame();
         if cancel {
             assert!(world.stop_current_sequence());
@@ -7048,18 +7053,18 @@ fn cinematic_button_asset_full_cycle() {
         }
         assert!(!world.sequence_is_playing());
         assert!(world.player_control_enabled());
-        assert_eq!(world.active_camera(), 3);
-        assert!(world.instances.iter().find(|o| o.id == 2).unwrap().enabled);
-        let expected = if cancel {
-            initial
-        } else {
-            vec3(8.0, 1.2, -4.0)
-        };
-        assert!(world.bg_self_pos(2).unwrap().abs_diff_eq(expected, 0.01));
+        assert_eq!(world.active_camera(), return_camera);
+        assert!(world.instances.iter().find(|o| o.id == player).unwrap().enabled);
+        let expected = if cancel { initial } else { arrival_pos };
+        assert!(world.bg_self_pos(player).unwrap().abs_diff_eq(expected, 0.01));
         assert!(world
-            .physics_body_position(2)
+            .physics_body_position(player)
             .unwrap()
             .abs_diff_eq(expected, 0.01));
+        assert!(world.find_by_tag("cinematic.actor", false).is_empty());
+        assert!(world
+            .find_by_tag("cinematic.return_camera", false)
+            .is_empty());
         world.stop_play();
     }
 }

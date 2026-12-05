@@ -164,7 +164,8 @@ impl World {
         let controls_camera = |asset: &SequenceAsset, take: usize| {
             asset.take_tracks(take).iter().any(|track| match track {
                 SeqTrack::Camera { entity, keys, .. } => {
-                    !keys.is_empty() && active == Some(*entity)
+                    !keys.is_empty()
+                        && active == Some(self.resolve_sequence_entity(asset, *entity))
                 }
                 SeqTrack::CameraCut { keys } => !keys.is_empty(),
                 _ => false,
@@ -1492,11 +1493,10 @@ impl World {
                 let SeqTrack::Event { events } = track else {
                     continue;
                 };
-                fired.extend(
-                    events_between(events, from, to)
-                        .into_iter()
-                        .map(|ev| (ev.t, slot, ev.clone())),
-                );
+                fired.extend(events_between(events, from, to).into_iter().map(|ev| {
+                    let event = self.resolve_sequence_event(asset, ev);
+                    (event.t, slot, event)
+                }));
             }
         }
         fired.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -1547,7 +1547,8 @@ impl World {
                 let SeqTrack::Anim { entity, keys } = track else {
                     continue;
                 };
-                if let Some(inst) = self.instances.iter().position(|o| o.id == *entity) {
+                let entity = self.resolve_sequence_entity(a, *entity);
+                if let Some(inst) = self.instances.iter().position(|o| o.id == entity) {
                     instances.push(inst);
                     for k in keys {
                         pairs.insert((inst, k.layer as usize));
@@ -1722,7 +1723,8 @@ impl World {
                 let SeqTrack::Anim { entity, keys } = track else {
                     continue;
                 };
-                let Some(inst) = self.instances.iter().position(|o| o.id == *entity) else {
+                let entity = self.resolve_sequence_entity(asset, *entity);
+                let Some(inst) = self.instances.iter().position(|o| o.id == entity) else {
                     continue;
                 };
                 let Some(cue) = keys
@@ -1870,42 +1872,30 @@ impl World {
     /// перекрывает ранний (трансформы/камеры/каты/свойства last-wins),
     /// тряска камер складывается.
     fn apply_sources_frame(&mut self, sources: &[(usize, &SequenceAsset)], t: f32) {
-        let track_lists: Vec<&[SeqTrack]> = sources
-            .iter()
-            .map(|(take, asset)| asset.take_tracks(*take))
-            .collect();
         let mut batch: Vec<(EntitySlot, Mat4)> = Vec::new();
         let mut camera_poses: Vec<(usize, Vec3, f32, f32, f32)> = Vec::new();
         let mut look_at_cameras: Vec<(usize, Vec3, f32, u64)> = Vec::new();
 
         // 1) Трансформы объектов/пустышек/света.
-        for tracks in &track_lists {
-            for track in *tracks {
+        for (take, asset) in sources {
+            for track in asset.take_tracks(*take) {
                 if let SeqTrack::Transform { entity, keys } = track {
                     let Some((pos, rot, scale)) = sample_transform(keys, t) else {
                         continue;
                     };
-                    if let Some(slot) = self.slot_of_any(*entity) {
+                    let entity = self.resolve_sequence_entity(asset, *entity);
+                    if let Some(slot) = self.slot_of_any(entity) {
                         batch.push((slot, trs(pos, rot, scale)));
                     }
                 }
             }
         }
-        // 2) Камеры: поза и FOV. Дубли Camera-трека одной камеры — побеждает
-        // последний трек (как у катов): план по камере собирается last-wins,
-        // иначе нода получила бы последний (batch), а play_cam — первый.
-        // look_at — вторым проходом, после применения трансформов целей.
-        // План по камере: last-wins и для позы, и для fov. `None` у финального
-        // плана = секвенция fov не меняет (не подхватываем fov раннего дубля).
+
+        // 2) Камеры: поза и FOV. Binding резолвится до last-wins.
         let mut camera_plans: Vec<(usize, crate::sequence::CameraSample, Option<u64>)> = Vec::new();
-        for tracks in &track_lists {
-            for track in *tracks {
-                let SeqTrack::Camera {
-                    entity,
-                    spline,
-                    keys,
-                } = track
-                else {
+        for (take, asset) in sources {
+            for track in asset.take_tracks(*take) {
+                let SeqTrack::Camera { entity, spline, keys } = track else {
                     continue;
                 };
                 let sampled = if *spline {
@@ -1916,10 +1906,17 @@ impl World {
                 let Some(sample) = sampled else {
                     continue;
                 };
-                let Some(idx) = self.cameras.iter().position(|c| c.id == *entity) else {
+                let entity = self.resolve_sequence_entity(asset, *entity);
+                let Some(idx) = self.cameras.iter().position(|c| c.id == entity) else {
                     continue;
                 };
-                let plan = (idx, sample, (sample.look_at != 0).then_some(sample.look_at));
+                let look_at = if sample.look_at == 0 {
+                    None
+                } else {
+                    let target = self.resolve_sequence_entity(asset, sample.look_at);
+                    (target != 0).then_some(target)
+                };
+                let plan = (idx, sample, look_at);
                 if let Some(slot) = camera_plans.iter_mut().find(|(i, ..)| *i == idx) {
                     *slot = plan;
                 } else {
@@ -1928,17 +1925,15 @@ impl World {
             }
         }
         for (idx, sample, look_at) in camera_plans {
-            // fov — только из финального плана (дубли треков не копят fov).
             if let Some(fov) = sample.fov {
                 self.cameras[idx].fov = fov.clamp(1.0, 170.0);
             }
             if let Some(look_at) = look_at {
                 look_at_cameras.push((idx, sample.pos, sample.roll, look_at));
             } else {
-                // Тряска — аддитивный офсет финальной позы камеры.
                 let camera_id = self.cameras[idx].id;
                 let (off_pos, off_yaw, off_pitch, off_roll) =
-                    shake_offset_sources(&track_lists, camera_id, t);
+                    self.sequence_shake_offset(sources, camera_id, t);
                 let pos = sample.pos + off_pos;
                 let yaw = sample.yaw + off_yaw;
                 let pitch = sample.pitch + off_pitch;
@@ -1954,7 +1949,7 @@ impl World {
             self.apply_transform_batch_ordered(batch);
         }
 
-        // 3) look_at: цель уже в текущей позе (после batch/recompute).
+        // 3) look_at: цель уже в текущей позе.
         if !look_at_cameras.is_empty() {
             let mut second: Vec<(EntitySlot, Mat4)> = Vec::new();
             for (idx, pos, roll, target) in look_at_cameras {
@@ -1962,10 +1957,9 @@ impl World {
                 else {
                     continue;
                 };
-                // Финальная поза look_at тоже получает офсет тряски.
                 let camera_id = self.cameras.get(idx).map(|c| c.id).unwrap_or(0);
                 let (off_pos, off_yaw, off_pitch, off_roll) =
-                    shake_offset_sources(&track_lists, camera_id, t);
+                    self.sequence_shake_offset(sources, camera_id, t);
                 let pos = pos + off_pos;
                 let dir = target_pos - pos;
                 if dir.length_squared() < 1e-8 {
@@ -1974,7 +1968,6 @@ impl World {
                 let dir = dir.normalize();
                 let yaw = dir.z.atan2(dir.x) + off_yaw;
                 let pitch = dir.y.clamp(-1.0, 1.0).asin() + off_pitch;
-                // look_at задаёт направление; крен вращает up вокруг него.
                 let roll = roll + off_roll;
                 camera_poses.push((idx, pos, yaw, pitch, roll));
                 second.push((
@@ -1987,21 +1980,19 @@ impl World {
             }
         }
 
-        // 4) Кат: активная камера (эксклюзивно). Дубли CameraCut не теряются:
-        // среди всех треков берётся ключ с максимальным t ≤ текущего, при
-        // равенстве — из более позднего трека/слоя. В превью — «смотреть
-        // через камеру»; в Play вид берётся из play_source_camera.
+        // 4) Кат: активная камера; camera в ключе тоже является слотом.
         let mut cut_id: Option<u64> = None;
         let mut cut_best = f32::NEG_INFINITY;
-        for tracks in &track_lists {
-            for track in *tracks {
+        for (take, asset) in sources {
+            for track in asset.take_tracks(*take) {
                 let SeqTrack::CameraCut { keys } = track else {
                     continue;
                 };
                 for k in keys {
                     if k.t <= t && k.t >= cut_best {
                         cut_best = k.t;
-                        cut_id = Some(k.camera);
+                        let camera = self.resolve_sequence_entity(asset, k.camera);
+                        cut_id = (camera != 0).then_some(camera);
                     }
                 }
             }
@@ -2017,11 +2008,8 @@ impl World {
             }
         }
 
-        // 5) Активная камера: поза в play_cam (Play) или в ноду (превью
-        // уже получила позу выше). Нет трека у активной — после ката
-        // переносим позу ноды в play_cam.
-        let active_id = self.play_source_camera_id();
-        if let Some(active_id) = active_id {
+        // 5) Активная камера.
+        if let Some(active_id) = self.play_source_camera_id() {
             let track_pose = camera_poses
                 .iter()
                 .find(|(idx, ..)| self.cameras.get(*idx).map(|c| c.id) == Some(active_id))
@@ -2040,24 +2028,24 @@ impl World {
             }
         }
 
-        // 6) Свойства: last-wins. Для enabled применяем только последнее
-        // значение, иначе конфликтующие слои пересоздавали бы тело каждый кадр.
+        // 6) Свойства: last-wins.
         let mut enabled_values = BTreeMap::new();
-        for tracks in &track_lists {
-            for track in *tracks {
+        for (take, asset) in sources {
+            for track in asset.take_tracks(*take) {
                 let SeqTrack::Property { entity, path, keys } = track else {
                     continue;
                 };
                 let Some(value) = sample_property_for_path(keys, path, t) else {
                     continue;
                 };
-                if !property_path_known(*entity, path) {
+                let entity = self.resolve_sequence_entity(asset, *entity);
+                if !property_path_known(entity, path) {
                     continue;
                 }
                 if path == "entity.enabled" || path == "interactable.enabled" {
-                    enabled_values.insert((*entity, path.as_str()), value);
+                    enabled_values.insert((entity, path.as_str()), value);
                 } else {
-                    self.apply_sequence_property(*entity, path, value);
+                    self.apply_sequence_property(entity, path, value);
                 }
             }
         }
@@ -2236,17 +2224,17 @@ impl World {
             for track in asset.take_tracks(take) {
                 match track {
                     SeqTrack::Event { events: list } => {
-                        events.extend(
-                            events_between(list, from, to)
-                                .into_iter()
-                                .map(|ev| (ev.t, 0, ev.clone())),
-                        );
+                        events.extend(events_between(list, from, to).into_iter().map(|ev| {
+                            let event = self.resolve_sequence_event(&asset, ev);
+                            (event.t, 0, event)
+                        }));
                     }
                     SeqTrack::Anim { entity, keys } => {
+                        let entity = self.resolve_sequence_entity(&asset, *entity);
                         cues.extend(
                             anim_cues_between(keys, from, to)
                                 .into_iter()
-                                .map(|c| (c.t, 0, *entity, c.clip.clone(), c.fade, c.layer)),
+                                .map(|c| (c.t, 0, entity, c.clip.clone(), c.fade, c.layer)),
                         );
                     }
                     _ => {}
@@ -2261,18 +2249,16 @@ impl World {
                 for track in layer.asset.take_tracks(layer.take) {
                     match track {
                         SeqTrack::Event { events: list } => {
-                            events.extend(
-                                events_between(list, from, to)
-                                    .into_iter()
-                                    .map(|ev| (ev.t, slot, ev.clone())),
-                            );
+                            events.extend(events_between(list, from, to).into_iter().map(|ev| {
+                                let event = self.resolve_sequence_event(&layer.asset, ev);
+                                (event.t, slot, event)
+                            }));
                         }
                         SeqTrack::Anim { entity, keys } => {
-                            cues.extend(
-                                anim_cues_between(keys, from, to)
-                                    .into_iter()
-                                    .map(|c| (c.t, slot, *entity, c.clip.clone(), c.fade, c.layer)),
-                            );
+                            let entity = self.resolve_sequence_entity(&layer.asset, *entity);
+                            cues.extend(anim_cues_between(keys, from, to).into_iter().map(|c| {
+                                (c.t, slot, entity, c.clip.clone(), c.fade, c.layer)
+                            }));
                         }
                         _ => {}
                     }
@@ -2376,6 +2362,56 @@ impl World {
         }
     }
 
+    /// Резолв локального слота секвенции в сущность текущей сцены.
+    /// Без binding число остаётся legacy-id. Нулевой слот не биндуется.
+    pub(crate) fn resolve_sequence_entity(&self, asset: &SequenceAsset, entity: u64) -> u64 {
+        if entity == 0 {
+            return 0;
+        }
+        let Some(tag) = asset.bindings.get(&entity) else {
+            return entity;
+        };
+        self.find_by_tag(tag, false).into_iter().next().unwrap_or(0)
+    }
+
+    fn resolve_sequence_event(&self, asset: &SequenceAsset, event: &SeqEvent) -> SeqEvent {
+        let mut event = event.clone();
+        event.at = self.resolve_sequence_entity(asset, event.at);
+        event
+    }
+
+    fn sequence_shake_offset(
+        &self,
+        sources: &[(usize, &SequenceAsset)],
+        entity: u64,
+        t: f32,
+    ) -> (Vec3, f32, f32, f32) {
+        let mut acc = (Vec3::ZERO, 0.0f32, 0.0f32, 0.0f32);
+        for (take, asset) in sources {
+            for track in asset.take_tracks(*take) {
+                let SeqTrack::CameraShake {
+                    entity: slot,
+                    keys,
+                } = track
+                else {
+                    continue;
+                };
+                if self.resolve_sequence_entity(asset, *slot) != entity {
+                    continue;
+                }
+                if let Some((pos, yaw, pitch, roll)) =
+                    sample_camera_shake_seeded(keys, t, entity)
+                {
+                    acc.0 += pos;
+                    acc.1 += yaw;
+                    acc.2 += pitch;
+                    acc.3 += roll;
+                }
+            }
+        }
+        acc
+    }
+
     /// Слот сущности любого пула по стабильному id (трансформы секвенции).
     fn slot_of_any(&self, id: u64) -> Option<EntitySlot> {
         if let Some(i) = self.instances.iter().position(|o| o.id == id) {
@@ -2446,41 +2482,6 @@ fn compose_sources<'a>(
     out
 }
 
-/// Офсет тряски камеры `entity` на момент `t`: сумма всех CameraShake-
-/// треков этой камеры (дубли не теряются). Без трека/ключей — нули.
-fn shake_offset(tracks: &[SeqTrack], entity: u64, t: f32) -> (Vec3, f32, f32, f32) {
-    let mut acc = (Vec3::ZERO, 0.0f32, 0.0f32, 0.0f32);
-    for track in tracks {
-        let SeqTrack::CameraShake { entity: e, keys } = track else {
-            continue;
-        };
-        if *e != entity {
-            continue;
-        }
-        if let Some((pos, yaw, pitch, roll)) = sample_camera_shake_seeded(keys, t, entity) {
-            acc.0 += pos;
-            acc.1 += yaw;
-            acc.2 += pitch;
-            acc.3 += roll;
-        }
-    }
-    acc
-}
-
-/// Тряска всех слоёв композиции для камеры `entity`: аддитивно, как дубли
-/// CameraShake внутри одного файла.
-fn shake_offset_sources(lists: &[&[SeqTrack]], entity: u64, t: f32) -> (Vec3, f32, f32, f32) {
-    let mut acc = (Vec3::ZERO, 0.0f32, 0.0f32, 0.0f32);
-    for tracks in lists {
-        let off = shake_offset(tracks, entity, t);
-        acc.0 += off.0;
-        acc.1 += off.1;
-        acc.2 += off.2;
-        acc.3 += off.3;
-    }
-    acc
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2524,6 +2525,7 @@ mod tests {
         SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "shake".into(),
             duration: 2.0,
@@ -2560,6 +2562,7 @@ mod tests {
         SequenceAsset {
             autoplay: true,
             version: SEQ_VERSION,
+            bindings: std::collections::BTreeMap::new(),
             takes: Vec::new(),
             name: "test".into(),
             duration: 2.0,

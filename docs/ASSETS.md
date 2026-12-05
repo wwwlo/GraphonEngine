@@ -250,7 +250,7 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 | `.gsf` | граф-функция (`kind: function`) | 2 (та же SG) | `crates/graphon_render/src/shader_graph/model.rs:516-519` |
 | `.gesave` | сейв рантайма | `GESAVE_VERSION = 1` | `crates/graphon_app/src/world/save_data.rs:14`; [SAVES.md](SAVES.md) |
 | `.geam` | анимационная машина: записи + переходы | `GEAM_VERSION = 1` | `crates/graphon_app/src/anim_machine.rs:16` |
-| `.geseq` | таймлайн постановочной сцены: тейки (камеры/объекты/свет/пост/события) | `SEQ_VERSION = 2` | `crates/graphon_app/src/sequence.rs` |
+| `.geseq` | таймлайн постановочной сцены: тейки (камеры/объекты/свет/пост/события) | `SEQ_VERSION = 3` | `crates/graphon_app/src/sequence.rs` |
 | `.gecv` | кривая/градиент (tag `kind: curve`) | без поля версии | `crates/graphon_app/src/curve.rs:18` |
 | `.geim` | карта ввода | `GEIM_VERSION = 1` | `crates/graphon_app/src/input_map.rs:20` |
 | `.genav` | запечённый навмеш и off-mesh связи | `GENAV_VERSION = 4` | `crates/graphon_app/src/nav/asset.rs:20` |

@@ -1,7 +1,8 @@
 //! Ассет постановочной последовательности `.geseq`: таймлайн сцены.
 //!
-//! Треки привязаны к стабильным id сущностей `.ges` (камеры, объекты,
-//! пустышки, свет) либо к глобальным настройкам сцены (`property`).
+//! Треки используют локальные числовые слоты. Без `bindings` слот остаётся
+//! стабильным id сущности `.ges` (legacy); с `bindings` он резолвится по
+//! тегу сцены, поэтому один `.geseq` можно переиспользовать между сценами.
 //! Формат нативный, как у `.geam`/`.gecv`: файл и есть рантайм.
 //! Каноническая запись — [`SequenceAsset::to_geseq_string`], круговой
 //! тест внизу.
@@ -13,8 +14,9 @@
 
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-pub const SEQ_VERSION: u32 = 2;
+pub const SEQ_VERSION: u32 = 3;
 
 /// Канонический ассет последовательности `.geseq`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -29,6 +31,10 @@ pub struct SequenceAsset {
     /// Старые ассеты запускаются при входе в Play; false — только по графу.
     #[serde(default = "default_autoplay", skip_serializing_if = "is_autoplay")]
     pub autoplay: bool,
+    /// Опциональная привязка локального слота треков к тегу сущности сцены.
+    /// Без binding число сохраняет legacy-семантику прямого id сущности.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<SeqTrack>,
     /// Дополнительные тейки (Э9): корневые `duration`/`tracks` — тейк 0
@@ -72,6 +78,8 @@ struct GeseqRef<'a> {
     duration: f32,
     #[serde(skip_serializing_if = "is_autoplay")]
     autoplay: bool,
+    #[serde(skip_serializing_if = "bindings_ref_is_empty")]
+    bindings: &'a BTreeMap<u64, String>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     tracks: &'a [SeqTrack],
     #[serde(skip_serializing_if = "slice_is_empty")]
@@ -82,6 +90,10 @@ fn slice_is_empty<T>(v: &[T]) -> bool {
     v.is_empty()
 }
 
+fn bindings_ref_is_empty(v: &&BTreeMap<u64, String>) -> bool {
+    v.is_empty()
+}
+
 impl SequenceAsset {
     pub fn new_empty(name: impl Into<String>) -> Self {
         Self {
@@ -89,6 +101,7 @@ impl SequenceAsset {
             name: name.into(),
             duration: 10.0,
             autoplay: true,
+            bindings: BTreeMap::new(),
             tracks: Vec::new(),
             takes: Vec::new(),
         }
@@ -102,6 +115,7 @@ impl SequenceAsset {
             name: &self.name,
             duration: self.duration,
             autoplay: self.autoplay,
+            bindings: &self.bindings,
             tracks: &self.tracks,
             takes: &self.takes,
         })
@@ -913,6 +927,8 @@ mod tests {
     fn geseq_round_trip_keeps_tracks_and_defaults() {
         let mut asset = SequenceAsset::new_empty("intro");
         asset.duration = 12.0;
+        asset.bindings.insert(42, "cinematic.camera".into());
+        asset.bindings.insert(7, "cinematic.actor".into());
         asset.tracks = vec![
             SeqTrack::Camera {
                 entity: 42,
@@ -981,7 +997,9 @@ mod tests {
             },
         ];
         let text = asset.to_geseq_string().unwrap();
-        assert!(text.starts_with("version: 2"));
+        assert!(text.starts_with("version: 3"));
+        assert!(text.contains("cinematic.camera"));
+        assert!(text.contains("cinematic.actor"));
         // Дефолты опущены.
         assert!(!text.contains("ease: linear"));
         assert!(!text.contains("scale:"));
@@ -991,9 +1009,9 @@ mod tests {
         assert_eq!(asset, back);
     }
 
-    /// Старый v1-файл без roll читается с дефолтом 0; запись — уже v2.
+    /// Старый v1-файл без roll читается с дефолтом 0; запись — уже v3.
     #[test]
-    fn geseq_v1_reads_zero_roll_and_writes_v2() {
+    fn geseq_v1_reads_zero_roll_and_writes_v3() {
         let text = r#"
 version: 1
 name: legacy
@@ -1018,16 +1036,16 @@ tracks:
             panic!("не camera_shake");
         };
         assert_eq!(keys[0].roll, 0.0);
-        // Перезапись файла — версия ассета уже v2 (если её выставили).
+        // Перезапись файла — версия ассета уже v3 (если её выставили).
         let mut asset = asset;
         asset.version = SEQ_VERSION;
         let out = asset.to_geseq_string().unwrap();
-        assert!(out.starts_with("version: 2"));
+        assert!(out.starts_with("version: 3"));
         assert!(!out.contains("roll:"));
     }
 
     #[test]
-    fn geseq_v1_writes_v2_without_version_mutation() {
+    fn geseq_v1_writes_v3_without_version_mutation() {
         let text = r#"
 version: 1
 name: legacy
@@ -1046,7 +1064,7 @@ takes:
         // Заимствующая запись поднимает версию, не клонируя и не мутируя
         // ассет (панель зовёт её каждый кадр для dirty).
         let out = asset.to_geseq_string().unwrap();
-        assert!(out.starts_with("version: 2"), "{out}");
+        assert!(out.starts_with("version: 3"), "{out}");
         assert_eq!(asset.version, 1, "to_geseq_string не мутирует ассет");
         assert_eq!(asset.to_geseq_string().unwrap(), out);
     }
@@ -1803,9 +1821,9 @@ tracks:
         assert!((v - 0.0).abs() < 1e-5, "линейно: {v}");
     }
 
-    /// v1-файл с новыми полями (roll/тейки) записывается уже как v2.
+    /// v1-файл с новыми полями (roll/тейки) записывается уже как v3.
     #[test]
-    fn geseq_writer_bumps_v1_with_new_fields_to_v2() {
+    fn geseq_writer_bumps_v1_with_new_fields_to_v3() {
         let text = r#"
 version: 1
 name: legacy_new
@@ -1823,9 +1841,9 @@ takes:
         let asset = SequenceAsset::from_geseq_str(text).unwrap();
         assert_eq!(asset.version, 1, "чтение не переписывает версию");
         let out = asset.to_geseq_string().unwrap();
-        assert!(out.starts_with("version: 2"), "{out}");
+        assert!(out.starts_with("version: 3"), "{out}");
         assert!(out.contains("roll:"));
         assert!(out.contains("takes:"));
-        assert_eq!(SequenceAsset::from_geseq_str(&out).unwrap().version, 2);
+        assert_eq!(SequenceAsset::from_geseq_str(&out).unwrap().version, 3);
     }
 }

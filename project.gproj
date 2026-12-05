@@ -15,6 +15,11 @@ tags:
 - ai.guard
 - ai.enemy
 - ai.squad
+- cinematic.button
+- cinematic.camera
+- cinematic.arrival
+- cinematic.actor
+- cinematic.return_camera
 build:
   output_dir: C:/Users/Lis/Documents/Новая папка
 audio:
