@@ -1,0 +1,58 @@
+Command: cargo fmt --all -- --check
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\load.rs:798:
+             .collect();
+         for (i, rel) in volume_refs {
+             match world.load_shader_graph(&rel) {
+[31m-                Ok(uid) if world
+[0m[31m-                    .shader_graphs
+[0m[31m-                    .get(&uid)
+[0m[31m-                    .is_some_and(|g| g.kind == graphon_render::SgKind::Volume) =>
+[0m[32m+                Ok(uid)
+[0m[32m+                    if world
+[0m[32m+                        .shader_graphs
+[0m[32m+                        .get(&uid)
+[0m[32m+                        .is_some_and(|g| g.kind == graphon_render::SgKind::Volume) =>
+[0m                 {
+                     world.fog_volume_nodes[i].shader = uid;
+                 }
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\load.rs:808:
+[31m-                Ok(_) => log::warn!("volume-граф «{rel}» — класс не Volume, используется legacy fog"),
+[0m[32m+                Ok(_) => {
+[0m[32m+                    log::warn!("volume-граф «{rel}» — класс не Volume, используется legacy fog")
+[0m[32m+                }
+[0m                 Err(e) => log::warn!("volume-граф «{rel}»: {e}"),
+             }
+         }
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_render\src\passes\volumetric_fog.rs:74:
+     pass.draw(0..3, 0..1);
+ }
+ 
+[31m-
+[0m /// Shader Graph Volume: premultiplied Beer-Lambert result is composited
+ /// after the legacy froxel pass into the same TAA input/reactive mask.
+ fn volume_apply(ctx: &mut FrameContext) {
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_render\src\passes\volumetric_fog.rs:111:
+     });
+     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+     for draw in &ctx.resources.volume_runtime.draws {
+[31m-        let Some(pipeline) = ctx.resources.volume_runtime.variants
+[0m[32m+        let Some(pipeline) = ctx
+[0m[32m+            .resources
+[0m[32m+            .volume_runtime
+[0m[32m+            .variants
+[0m             .get(draw.variant)
+             .and_then(|v| v.pipeline.as_ref())
+         else {
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_render\src\shader_graph_import\tests.rs:495:
+         n(2, 0.0, 0.0, SgNodeKind::Normal),
+         n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+     ];
+[31m-    g.edges = vec![
+[0m[31m-        e(2, 0, 1, 1),
+[0m[31m-        e(1, 0, 0, 3),
+[0m[31m-        e(3, 0, 0, 5),
+[0m[31m-    ];
+[0m[32m+    g.edges = vec![e(2, 0, 1, 1), e(1, 0, 0, 3), e(3, 0, 0, 5)];
+[0m     let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
+     let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
+     assert!(src.contains("sg_custom_shadow(in.world, sg2_0)"));

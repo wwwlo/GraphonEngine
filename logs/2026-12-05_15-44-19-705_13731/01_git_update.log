@@ -1,0 +1,19 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+   6ab0a586..5fe151b5  master     -> origin/master
+Updating 6ab0a586..5fe151b5
+Fast-forward
+ crates/graphon_app/src/editor/windows.rs           | 10 +++-----
+ crates/graphon_app/src/world/sequence.rs           | 28 +++++++++++-----------
+ crates/graphon_app/src/world/tests.rs              | 23 +++++++++++++++---
+ crates/graphon_render/src/resources/getters.rs     |  6 +----
+ .../src/shader_graph/tests/functions.rs            |  4 +---
+ .../src/shader_graph/tests/particle.rs             | 12 ++++------
+ 6 files changed, 43 insertions(+), 40 deletions(-)
+
+Current commit:
+5fe151b5 Apply rustfmt to cinematic world tests

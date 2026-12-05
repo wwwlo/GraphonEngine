@@ -1,0 +1,22 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+   5fe151b5..90c1a8e7  master     -> origin/master
+Updating 5fe151b5..90c1a8e7
+Fast-forward
+ crates/graphon_render/src/shader_graph/catalog.rs  |  23 ++-
+ crates/graphon_render/src/shader_graph/codegen.rs  |  39 +++--
+ crates/graphon_render/src/shader_graph/model.rs    |   6 +-
+ .../graphon_render/src/shader_graph/templates.rs   | 187 +++++++++++++++++----
+ .../src/shader_graph/tests/lighting.rs             |  39 ++++-
+ .../src/shader_graph_import/matchers/calls.rs      |  28 ++-
+ .../src/shader_graph_import/tests.rs               |  34 ++++
+ .../tests/golden/surface_custom_lighting.wgsl      | 137 +++++++++++++--
+ docs/SHADER_GRAPH.md                               |  13 +-
+ 9 files changed, 426 insertions(+), 80 deletions(-)
+
+Current commit:
+90c1a8e7 Implement full Shadow Attenuation node
