@@ -248,6 +248,8 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::ParticleUv
         | SgNodeKind::ParticleFlow
         | SgNodeKind::ParticleWorldNormal
+        | SgNodeKind::VolumePosition
+        | SgNodeKind::VolumeUVW
         | SgNodeKind::WorldPos
         | SgNodeKind::Normal
         | SgNodeKind::LocalPosition
