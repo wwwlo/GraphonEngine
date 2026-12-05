@@ -1,0 +1,53 @@
+---
+name: cinematic-scenes-topic
+description: Постановочные in-game сцены GE — секвенсор и UI-исправления
+  закоммичены 58ca3d5; открыт запуск .geseq из игры/графа; видео-вывод не относится
+metadata:
+  node_type: memory
+  type: project
+  originSessionId: sess_d0d43776-08ea-4e7e-bf7f-f62c3542bb32
+---
+
+# Постановочные сцены (in-game)
+
+Аудит по коду на 2026-12-03, HEAD master `54ed528`. Вопрос был «чего не хватает для постановочных сцен».
+
+Уточнение пользователя (2026-12-03): «постановочные сцены» — разыгранная in-game сцена, а не кат-сцена/кино для записи. Видео-вывод к задаче не относится, в пробелы и план его не включать.
+
+## Уже есть
+- Камеры-сущности: активная, fov/near/far, орто, вложенность, Ctrl+E, скрипты `.geb`, camera-look-at/set-camera-fov.
+- Play F5/F6/F10, детерминированный `anim_seek`, окончательный PNG/фотосерия.
+- Скелетная анимация: клипы `.gean`, машина `.geam`, NLA+IK/aim, blend spaces, root motion, слои, клипы/ключи в `anim_editor`.
+- Пост: DoF v1, bloom, ACES, grade sat/contrast/temp, CA, grain, vignette, letterbox, flares, автоэкспозиция, пост-вольюмы.
+- Свет: солнце, точки/споты, CSM, куб-тени, GI/APV, SSR, пробы, fog; частицы/декали/стекло/SG.
+- Звук: эмиттеры, шины, EFX, звуковые ноды, footsteps.
+
+## Пробелы (приоритет)
+- **P0 секвенсор — закрыт 2026-12-03.** `.geseq` + Play-рантайм + панель; детали в [[sequence-timeline-plan]].
+- **P0 камера-треки — базовые закрыты.** Spline/look-at/кат, shake и roll есть; per-camera DoF/RT и нода `set-active-camera` в `.geb` — открыты.
+- **P0 запись действия — реализована.** Live-record из Play пишет камеру и выбранные сущности каждый fixed-шаг; только активный файл и позы, события/свойства/клипы/shake не записываются. Видео-вывод не требуется.
+- **P1 анимация свойств.** `.geseq` property-треки покрывают свет/пост/солнце/fog; `AnimCurve` остаётся внутри skin-клипов, морф-веса не анимируются и не идут в GPU (только статический `GRAPHON_MORPH`).
+- **P1 актёрский пайплайн.** Нет retargeting; редакторский спавн не создаёт `Animator` (актёр оживает после перезагрузки сцены); стартовые слои не применяются к инстансам префабов; ragdoll не активируется из графа.
+- **P2 звук/картинка.** Нет музыкального таймлайна и синхронизации с секвенцией, доплер не работает, стриминга нет; нет motion blur, 3D LUT/кривых, area lights; пост не per-camera.
+
+## 2026-12-04: data-driven сценарий «кнопка → пролёт → персонаж»
+
+Запрос: персонаж нажимает кнопку, кнопка запускает пролёт камеры по `.geseq`, в точке остановки камеры появляется персонаж — без хардкода. Аудит кода/доков.
+
+Не хватает:
+- **Запуск `.geseq` из игры/графа — жёсткий блокер.** `start_sequence_play` вызывается только из `start_play` и `pub(crate)`; все `sequence_refs` сцены играют сразу при входе в Play (`docs/SEQUENCES.md`). Ноды «играть секвенцию» нет; нода `sequence` в графах — потоковое «оба выхода по очереди».
+- Сигнала `SequenceFinished`/`CameraStopped` в шине: только флаг `SequencePlayback.finished` для поллинга и ручной event-трек. Автоматического события «камера остановилась» нет.
+- Спавна актёра: `spawn-object` создаёт процедурный меш без `Animator` (skinned-меш в rest-позе), без материала/графа и без выходного id — только `NEXT_OUT`.
+- Треков enable/visibility/spawn: `SeqTrack` — только camera/camera_shake/transform/camera_cut/property/anim/event; property-whitelist без `visible`/`enabled`.
+- Системы интерактива: action `interact` (E) объявлен в input map, но движком не читается; нет ноды Raycast/OnInteract и подсветки.
+
+Обходы без кода (данные + графы):
+- Кнопка: `.geb` на объекте-кнопке — `on-key("interact")` → расстояние от `camera-ray` до себя → `send-event`.
+- Появление персонажа: предразмещённый **disabled** skinned-объект (аниматоры создаются при загрузке сцены для всех инстансов) → `on-event` → `set-position` → `set-enabled(true)` → `play-anim` (нода играет на target entity). Выключенные объекты не рендерятся.
+- Точка остановки: event-трек в конце camera-трека; событие с `at: 0` несёт `vec3` = позиция `play_cam` в этот момент (`play_sequence_event`).
+
+Минимальные доработки: `BgHost::sequence_play(path, take, time)`/`stop`/`seek` + ноды и отключаемый автозапуск (`autoplay: false` у sequence-ref); `GameEvent::SequenceFinished`; `spawn-object` с выходом id и `Animator` для skinned-меша (или нода `SpawnPrefab` по `.ges`); трек `enable`/`visibility` в `.geseq`.
+
+**Why:** это вертикальный срез, после которого постановку можно разыгрывать в движке; остальное (motion blur, LUT, retargeting) — следующий слой.
+
+**How to apply:** при планировании постановочных сцен начинать с P0; не предлагать запись видео как часть задачи; сверять статус с [[animation-topic]], [[editor-ui-topic]] и [[taa-postfx-topic]].
