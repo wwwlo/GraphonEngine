@@ -11,9 +11,9 @@
 // линейную дистанцию/радиус через @frag_depth.
 //
 // Группа 0 — bgl_shadow_sg_vp: b1 cascade_vp, b2 sel (позиция огня + 1/радиус
-// для граней), b4 материальный массив, b6 сэмплер, b9 data-массив карт,
-// b12 — g_depth основной камеры для Screen Position/DepthFade.
-// Группа 1 — bgl_particles: записи частиц и параметры систем; страницу
+// для граней), b4 материальный массив, b6 сэмплер, b9 data-массив карт.
+// Группа 1 — bgl_particles: записи частиц и параметры систем, b2 —
+// g_depth основной камеры; страницу
 // sg_params (b4) добавляет кодоген графам с параметрами.
 
 #import "common.wgsl"
@@ -23,7 +23,6 @@
 @group(0) @binding(4) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(6) var material_sampler: sampler;
 @group(0) @binding(9) var material_data_tex: texture_2d_array<f32>;
-@group(0) @binding(12) var g_depth: texture_depth_2d;
 
 fn shadow_camera_uv(camera_pos: vec4f) -> vec2f {
     return camera_pos.xy / camera_pos.w * vec2f(0.5, -0.5) + vec2f(0.5);
@@ -50,6 +49,7 @@ fn shadow_depth_fade(camera_pos: vec4f, distance: f32) -> f32 {
 
 @group(1) @binding(0) var<storage, read> particles: array<Particle>;
 @group(1) @binding(1) var<storage, read> systems: array<ParticleSystem>;
+@group(1) @binding(2) var g_depth: texture_depth_2d;
 
 struct ParticleSystem {
     // x = albedo layer, y = soft depth, z = mode (0 alpha, 1 additive,
