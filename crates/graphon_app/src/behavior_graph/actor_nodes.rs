@@ -2,12 +2,12 @@
 use std::sync::Arc;
 
 use graphon_behavior::{
-    data_in, exec_port, BgNode, BgNodeCategory, BgNodeDef, BgPort, BgValue, ExecCx, EXEC_IN,
-    EXEC_NEXT,
+    data_in, data_out, exec_port, BgNode, BgNodeCategory, BgNodeDef, BgPort, BgType, BgValue,
+    EvalCx, ExecCx, EXEC_IN, EXEC_NEXT,
 };
 
 pub(super) fn actor_defs() -> Vec<Arc<dyn BgNodeDef>> {
-    vec![Arc::new(TeleportEntity)]
+    vec![Arc::new(TeleportEntity), Arc::new(SpawnPrefab)]
 }
 
 struct TeleportEntity;
@@ -50,5 +50,51 @@ impl BgNodeDef for TeleportEntity {
         } else {
             cx.walk_to(1);
         }
+    }
+}
+
+struct SpawnPrefab;
+
+impl BgNodeDef for SpawnPrefab {
+    fn kind_id(&self) -> &'static str {
+        "spawn-prefab"
+    }
+
+    fn title(&self) -> &'static str {
+        "Создать префаб"
+    }
+
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+
+    fn inputs(&self) -> &'static [BgPort] {
+        const IN: &[BgPort] = &[
+            EXEC_IN,
+            data_in("путь .gesp", BgValue::Str(String::new())),
+            data_in("позиция", BgValue::Vec3([0.0; 3])),
+        ];
+        IN
+    }
+
+    fn outputs(&self) -> &'static [BgPort] {
+        const OUT: &[BgPort] = &[EXEC_NEXT, exec_port("ошибка"), data_out("объект", BgType::Entity)];
+        OUT
+    }
+
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        let path = cx.eval_in_str(1);
+        let position = glam::Vec3::from_array(cx.eval_in_vec3(2));
+        let id = cx.host.spawn_prefab(&path, position);
+        cx.set_payload(id);
+        if id != 0 {
+            cx.next();
+        } else {
+            cx.walk_to(1);
+        }
+    }
+
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        (port == 2).then(|| BgValue::Entity(cx.payload::<u64>().copied().unwrap_or(0)))
     }
 }

@@ -63,6 +63,111 @@ impl World {
         ))
     }
 
+    /// Игровой спавн актёра. Возвращает id корневого меша, не id инстанса.
+    pub fn spawn_gameplay_prefab(&mut self, rel: &str, position: Vec3) -> Result<u64, String> {
+        if !self.playing || !position.is_finite() {
+            return Err("спавн доступен только в Play с конечной позицией".into());
+        }
+        let path = std::path::Path::new(rel);
+        if path.is_absolute()
+            || path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
+            || path.extension().and_then(|e| e.to_str()) != Some("gesp")
+        {
+            return Err("ожидается относительный путь .gesp".into());
+        }
+        let source = GesRef { uid: 0, path: rel.to_string() };
+        let rel = crate::scene::resolve_ref(&self.assets, &source);
+        let disk = crate::asset_mounts::resolve_rel(&rel)
+            .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel));
+        let template = SceneData::load(disk.to_str().unwrap_or(&rel), &self.assets)?;
+        self.spawn_gameplay_template(&rel, &template, position)
+    }
+
+    pub(crate) fn spawn_gameplay_template(
+        &mut self,
+        rel: &str,
+        template: &SceneData,
+        position: Vec3,
+    ) -> Result<u64, String> {
+        if !self.playing || !position.is_finite() {
+            return Err("невалидный игровой спавн".into());
+        }
+        // Текущий prefab pipeline не поддерживает камеры и вложенные
+        // префабы; не создаём частично загруженного актёра.
+        if !template.cameras.is_empty() || !template.post_volumes.is_empty()
+            || !template.objects.iter().any(|o| o.parent.is_none())
+            || template.objects.iter().any(|o| o.ragdoll)
+        {
+            return Err("нужен корневой меш; камеры, пост-вольюмы и ragdoll пока не поддерживаются".into());
+        }
+        let first = self.instances.len();
+        let uid = self.assets.uid_of(rel).unwrap_or(0);
+        let instance_id = self.spawn_prefab_from_template(
+            new_scene_id(), rel, uid, rel.to_string(), template, &[],
+            Mat4::from_translation(position),
+        );
+        let instance = self.prefab_instances.iter()
+            .find(|instance| instance.instance_id == instance_id)
+            .expect("только что созданный инстанс");
+        let root = instance.root_entity;
+        let ids = instance.entity_ids.clone();
+
+        for index in first..self.instances.len() {
+            let object = &self.instances[index];
+            if let Some(physics) = self.play_physics.as_mut() {
+                Self::add_play_object_body(&self.meshes, physics, object);
+            }
+            if let Some(skin) = self.meshes.skin_of(object.instance.mesh) {
+                let mut controller = LayeredAnimator::new(skin.skeleton.rest_local.clone());
+                controller.set_modifiers(skin.modifiers.clone());
+                if !skin.clips.is_empty() {
+                    controller.play_on(0, 0, 0.5);
+                }
+                self.animators.push(Animator {
+                    instance: index, mesh: object.instance.mesh, controller,
+                    nla: None, machine: None, skeleton_asset: None,
+                });
+            }
+        }
+        // Стартовые клипы/NLA/машина/скелет по стабильным id шаблона.
+        for object in &template.objects {
+            let id = crate::scene::derived_id(instance_id, object.id);
+            let Some(index) = self.instances.iter().position(|o| o.id == id) else {
+                continue;
+            };
+            self.apply_object_start_animation(index, object);
+            if let Some(reference) = &object.animation_nla {
+                if let Err(error) = self.play_nla(index, &reference.path) {
+                    log::warn!("prefab NLA: {error}");
+                }
+            }
+            if let Some(reference) = &object.animation_machine {
+                if let Err(error) = self.set_machine(index, &reference.path) {
+                    log::warn!("prefab machine: {error}");
+                }
+            }
+            if let Some(reference) = &object.skeleton {
+                if let Err(error) = self.assign_skeleton(index, &reference.path) {
+                    log::warn!("prefab skeleton: {error}");
+                }
+            }
+        }
+        for id in ids {
+            let assignment = self.instances.iter().find(|o| o.id == id)
+                .map(|o| (o.behavior_graph.clone(), o.script_params.clone()))
+                .or_else(|| self.groups.iter().find(|o| o.id == id)
+                    .map(|o| (o.behavior_graph.clone(), o.script_params.clone())))
+                .or_else(|| self.lights.iter().find(|o| o.id == id)
+                    .map(|o| (o.behavior_graph.clone(), o.script_params.clone())));
+            if let Some((uids, params)) = assignment {
+                self.start_assigned_graphs(id, uids, &params);
+            }
+        }
+        self.tag_version = self.tag_version.wrapping_add(1);
+        self.bg_spatial_stamp = f32::NEG_INFINITY;
+        Ok(root)
+    }
+
     /// Спавн из загруженного шаблона: патчи применяются к КОПИИ (кэш
     /// шаблона остаётся чистым), id сущностей деривируются из
     /// (instance_id, template_id), трансформ инстанса композируется с
@@ -439,14 +544,16 @@ impl World {
                 if meshes.id_of(mesh_ref).is_some() {
                     continue;
                 }
-                match load_file_mesh(mesh_ref) {
-                    Ok((name, cpu)) => {
-                        log::info!(
-                            "меш «{name}»: {} вершин, {} индексов (из префаба)",
-                            cpu.vertices.len(),
-                            cpu.indices.len()
-                        );
-                        meshes.push(name, cpu);
+                match load_file_mesh_full(mesh_ref) {
+                    Ok((name, loaded)) => {
+                        if meshes.id_of(&name).is_none() {
+                            meshes.push_full(name.clone(), loaded);
+                        }
+                        if name != mesh_ref {
+                            if let Some(id) = meshes.id_of(&name) {
+                                meshes.add_alias(mesh_ref.to_string(), id);
+                            }
+                        }
                     }
                     Err(e) => log::warn!("{e} — куб-заглушка"),
                 }

@@ -2510,6 +2510,16 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_set_enabled(id, on);
     }
 
+    fn spawn_prefab(&mut self, path: &str, position: glam::Vec3) -> u64 {
+        match self.spawn_gameplay_prefab(path, position) {
+            Ok(id) => id,
+            Err(error) => {
+                log::warn!("spawn prefab: {error}");
+                0
+            }
+        }
+    }
+
     fn teleport(&mut self, id: u64, position: glam::Vec3, clear_velocity: bool) -> bool {
         self.teleport_entity(id, position, clear_velocity)
     }

@@ -6949,3 +6949,19 @@ fn teleport_entity_resets_physics_and_uses_parent_local() {
     assert!(!world.teleport_entity(99999, Vec3::ZERO, true));
     world.stop_play();
 }
+
+#[test]
+fn gameplay_prefab_creates_root_and_body() {
+    let mut scene = SceneData::empty();
+    scene.objects.push(walker_object(8123, [0.0; 3]));
+    let mut world = World::from_scene(&SceneData::empty());
+    world.start_play();
+    let position = vec3(10.0, 3.0, 2.0);
+    let id = world.spawn_gameplay_template("prefabs/test.gesp", &scene, position).unwrap();
+    assert_ne!(id, 0);
+    assert!(world.bg_self_pos(id).unwrap().abs_diff_eq(position, TOL));
+    assert!(world.physics_body_position(id).unwrap().abs_diff_eq(position, TOL));
+    let second = world.spawn_gameplay_template("prefabs/test.gesp", &scene, position).unwrap();
+    assert_ne!(id, second);
+    world.stop_play();
+}

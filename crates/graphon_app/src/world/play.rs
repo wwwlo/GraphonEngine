@@ -1289,6 +1289,23 @@ impl World {
         Some(plan)
     }
 
+    pub(super) fn start_assigned_graphs(
+        &mut self,
+        id: u64,
+        uids: Vec<u64>,
+        params: &BTreeMap<String, crate::behavior_graph::BgValue>,
+    ) {
+        for uid in uids {
+            let Some(plan) = self.bg_plan(uid) else { continue };
+            let Some(graph) = self.behavior_graphs.get(&uid) else { continue };
+            self.play_bg.push_back(PlayBg {
+                entity: id, graph_uid: uid,
+                rt: crate::behavior_graph::BgRuntime::from_graph_with(graph, params),
+                plan, tick_accum: 0.0, pending_events: Vec::new(), skipped_frame: false,
+            });
+        }
+    }
+
     /// Назначить .geb заспавненной сущности (этап 47): загрузка + компиляция
     /// + запись в play_bg немедленно — актёр тикается со следующего кадра.
     pub fn attach_behavior(&mut self, id: u64, path: &str) -> Result<(), String> {
@@ -1754,28 +1771,10 @@ impl World {
             .chain(light_assigned)
             .chain(group_assigned)
         {
-            if !enabled {
-                continue;
-            }
-            // Несколько скриптов на сущность — тикаются в порядке списка.
-            for uid in uids {
-                let Some(plan) = self.bg_plan(uid) else {
-                    continue;
-                };
-                let Some(g) = self.behavior_graphs.get(&uid) else {
-                    log::warn!("play: скрипт {uid} не загружен (сущность {id})");
-                    continue;
-                };
-                self.play_bg.push_back(PlayBg {
-                    entity: id,
-                    graph_uid: uid,
-                    rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
-                    plan,
-                    tick_accum: 0.0,
-                    pending_events: Vec::new(),
-                    skipped_frame: false,
-                });
-            }
+            // Disabled-графы компилируются, но планировщик не тикает их
+            // до включения (OnStart сработает при первом доступном тике).
+            let _ = enabled;
+            self.start_assigned_graphs(id, uids, &params);
         }
         if !self.play_bg.is_empty() {
             log::info!(

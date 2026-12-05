@@ -388,6 +388,10 @@ pub trait BgHost {
     /// Телепорт сущности в точку (масштаб 1, поворот сохраняется).
     fn set_position(&mut self, id: u64, pos: glam::Vec3);
     /// Мгновенный перенос с синхронизацией физики; false — отказ хоста.
+    fn spawn_prefab(&mut self, _path: &str, _position: glam::Vec3) -> u64 {
+        0
+    }
+
     fn teleport(&mut self, _id: u64, _position: glam::Vec3, _clear_velocity: bool) -> bool {
         false
     }
