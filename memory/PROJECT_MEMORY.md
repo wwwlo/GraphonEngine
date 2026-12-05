@@ -48,7 +48,7 @@
 
 - `memory/PROJECT_MEMORY.md` является основным кратким файлом долговременного контекста проекта.
 - Детальные технические спецификации остаются в `docs/`; этот файл не должен становиться их копией.
-- MaterialPass поддерживает `execution: geometry|fullscreen`: fullscreen выполняется одним треугольником на видимый материал и переиспользует MRT/reads/DAG; основной контракт — `docs/MATERIAL_PASSES.md`.
+- MaterialPass поддерживает `execution: geometry|fullscreen`: fullscreen выполняется одним треугольником на активный material/pass и переиспользует MRT/reads/DAG; основной контракт — `docs/MATERIAL_PASSES.md`.
 
 ## Открытые вопросы
 
