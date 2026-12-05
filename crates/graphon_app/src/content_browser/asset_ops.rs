@@ -364,7 +364,7 @@ pub(crate) fn slot_accepts(kind: AssetKind, slot: crate::world::EntitySlot) -> b
             EntitySlot::Object(_) | EntitySlot::Group(_) | EntitySlot::Camera(_)
         ),
         AssetKind::Texture => matches!(slot, EntitySlot::Decal(_) | EntitySlot::FogVolume(_)),
-        AssetKind::DecalMaterial => matches!(slot, EntitySlot::Decal(_))
+        AssetKind::DecalMaterial => matches!(slot, EntitySlot::Decal(_)),
         _ => false,
     }
 }

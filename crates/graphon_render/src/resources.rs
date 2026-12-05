@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry,
     BindingResource, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
     BufferBinding, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
     CompareFunction, ComputePipeline, ComputePipelineDescriptor, DepthStencilState, Device,
