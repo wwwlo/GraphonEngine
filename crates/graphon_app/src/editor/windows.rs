@@ -86,6 +86,27 @@ pub(crate) fn docked_window_ui(
     docked: bool,
     body: impl FnOnce(&mut egui::Ui),
 ) -> Option<egui::Rect> {
+    docked_window_ui_with_saved_size(cfg, ui, open, docked, None, body).map(|out| out.shown)
+}
+
+/// Результат док-панели с размером, который безопасно писать в настройки.
+/// `persist_size` не уменьшается из-за временно маленького экрана.
+pub(crate) struct DockOutcome {
+    pub shown: egui::Rect,
+    pub persist_size: f32,
+}
+
+/// Вариант [`docked_window_ui`] для панели, размер которой должен переживать
+/// новый egui Context / перезапуск редактора. `saved_size` используется как
+/// начальная «здоровая» величина и как default_size до появления PanelState.
+pub(crate) fn docked_window_ui_with_saved_size(
+    cfg: &DockSpec,
+    ui: &mut egui::Ui,
+    open: bool,
+    docked: bool,
+    saved_size: Option<f32>,
+    body: impl FnOnce(&mut egui::Ui),
+) -> Option<DockOutcome> {
     if !(open && docked) {
         return None;
     }
@@ -95,21 +116,29 @@ pub(crate) fn docked_window_ui(
     };
     let avail_before = ui.available_rect_before_wrap().size()[axis];
     let good_key = egui::Id::new(cfg.panel_id).with("dock_good_size");
-    let good: Option<f32> = ui.ctx().data_mut(|d| d.get_persisted(good_key));
+    let stored_good: Option<f32> = ui.ctx().data_mut(|d| d.get_persisted(good_key));
+    let saved_size = saved_size.filter(|v| v.is_finite() && *v >= cfg.panel_min);
+    // Даже при первом кадре на маленьком экране у нас есть «здоровая»
+    // величина: сохранённая из настроек либо штатный default.
+    let mut good = stored_good
+        .or(saved_size)
+        .unwrap_or(cfg.panel_default)
+        .max(cfg.panel_min);
+    if stored_good.is_none() {
+        ui.ctx().data_mut(|d| d.insert_persisted(good_key, good));
+    }
     // PanelState лежит в ctx.data под СЫРЫМ id панели (соль "__resize" —
     // только у виджета ручки ресайза, не у состояния). Страж
     // docked_panel_height_survives_small_screen ловит смену ключа egui.
     let bar_id = egui::Id::new(cfg.panel_id);
-    if let Some(g) = good {
-        if avail_before >= g {
-            if let Some(st) = egui::PanelState::load(ui.ctx(), bar_id) {
-                if st.size()[axis] < g - 1.0 {
-                    let mut r = st.outer_rect;
-                    r.max[axis] = r.min[axis] + g;
-                    ui.ctx().data_mut(|d| {
-                        d.insert_persisted(bar_id, egui::PanelState { outer_rect: r })
-                    });
-                }
+    if avail_before >= good {
+        if let Some(st) = egui::PanelState::load(ui.ctx(), bar_id) {
+            if st.size()[axis] < good - 1.0 {
+                let mut r = st.outer_rect;
+                r.max[axis] = r.min[axis] + good;
+                ui.ctx().data_mut(|d| {
+                    d.insert_persisted(bar_id, egui::PanelState { outer_rect: r })
+                });
             }
         }
     }
@@ -120,16 +149,20 @@ pub(crate) fn docked_window_ui(
     };
     let resp = panel
         .resizable(true)
-        .default_size(cfg.panel_default)
+        .default_size(good)
         .min_size(cfg.panel_min)
         .show(ui, body);
     // «Здоровая» высота: панель не уперлась в потолок доступного
     // (упёрлась — это ужатие экраном, а не выбор пользователя).
     let h = resp.response.rect.size()[axis];
     if h < avail_before - 1.0 {
-        ui.ctx().data_mut(|d| d.insert_persisted(good_key, h));
+        good = h;
+        ui.ctx().data_mut(|d| d.insert_persisted(good_key, good));
     }
-    Some(resp.response.rect)
+    Some(DockOutcome {
+        shown: resp.response.rect,
+        persist_size: good,
+    })
 }
 
 /// Итог плавающей части пары: показано ли окно и новые значения флагов.
