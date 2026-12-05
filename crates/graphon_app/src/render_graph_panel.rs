@@ -1035,10 +1035,9 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
             );
         }
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
-        // Z-prepass: depth-only проход перед gbuffer (ранний z-reject
-        // по overdraw gbuffer) — гейт кадра snapshot.z_prepass_enabled.
-        // Сцена с mesh-blend материалами форсирует prepass независимо от
-        // тоггла (копия его глубины — источник fade).
+        // Z-prepass: depth-only проход перед тенями/gbuffer. Обычно
+        // гейт — snapshot.z_prepass_enabled; mesh-blend и активный particle
+        // ShadowCaster с DepthFade форсируют его независимо от тоггла.
         "depth_prepass" => flag(ui, &mut world.z_prepass_enabled, "Z-prepass"),
         // Mesh blend (depth fade у opaque): мастер-выключатель — выкл
         // зануляет fade_distance материалов в extract (бит-в-бит как раньше).
