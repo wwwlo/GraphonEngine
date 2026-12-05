@@ -213,6 +213,10 @@ pub struct UiPrefs {
     pub outliner_docked: bool,
     #[serde(default = "default_true")]
     pub browser_docked: bool,
+    /// Высота закреплённого нижнего Content Browser в points. None у старых
+    /// настроек — используется штатный размер DockSpec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_dock_height: Option<f32>,
     #[serde(default)]
     pub main_docked: bool,
     #[serde(default)]
@@ -334,6 +338,7 @@ impl Default for UiPrefs {
             details_docked: true,
             outliner_docked: true,
             browser_docked: true,
+            browser_dock_height: None,
             main_docked: false,
             history_docked: false,
             anim_docked: false,
