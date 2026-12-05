@@ -24,4 +24,3 @@ tracks:
     path: entity.enabled
     keys:
       - { t: 0.0, value: false }
-      - { t: 3.0, value: true }
