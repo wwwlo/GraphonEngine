@@ -1230,6 +1230,7 @@ impl EditorSession {
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
             browser_docked: self.browser.docked,
+            browser_dock_height: self.browser.dock_height,
             main_docked: self.main_docked,
             history_docked: self.history_docked,
             console_docked: self.console_docked,
@@ -1314,6 +1315,7 @@ impl EditorSession {
         if !panel_env {
             self.browser.open = ui.browser_open;
             self.browser.docked = ui.browser_docked;
+            self.browser.dock_height = ui.browser_dock_height;
             if self.browser.cwd_rel() != ui.browser_cwd {
                 self.browser.navigate(&ui.browser_cwd);
             }
