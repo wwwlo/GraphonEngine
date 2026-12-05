@@ -62,3 +62,11 @@ mesh.interactable с физическим лучом, дистанцией, acti
 Cargo/fmt/clippy/runtime не запускались: нет toolchain в среде.
 Открыто: инспектор Interactable и autoplay, HUD, управление вводом/камерой,
 телепорт/спавн актёра, IK, интеграционная сцена.
+
+Этап 3: добавлены set/get-active-camera, get-camera-transform,
+set-player-control, set-camera-control, get-control-state. Глобальный
+игровой ввод очищается в Frame/Fixed без паузы мира; Timeline удерживает
+ручной вид до Stop/Finish, в том числе на паузе. Явный возврат
+контроля из графа после телепорта. Сейв транспорта/блокировок не
+реализован, при новом Play блокировки сбрасываются. Blend/Attach,
+телепорт/спавн, инспекторы и интеграционная сцена ещё открыты.

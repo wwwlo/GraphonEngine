@@ -94,7 +94,7 @@ impl World {
     }
 
     pub(crate) fn update_interaction(&mut self) {
-        let next = if self.playing {
+        let next = if self.playing && self.player_control_enabled {
             self.trace_interaction()
         } else {
             None

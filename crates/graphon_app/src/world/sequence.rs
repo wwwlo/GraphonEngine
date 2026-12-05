@@ -151,6 +151,38 @@ impl World {
         self.sequence_play.map(|p| (p.time, p.playing, p.finished))
     }
 
+    /// Выбранный транспорт владеет видом, пока не закончился (включая
+    /// паузу). Неактивные/ручные слои не захватывают управление.
+    pub(crate) fn sequence_owns_camera(&self) -> bool {
+        let Some(playback) = self.sequence_play else {
+            return false;
+        };
+        if playback.finished {
+            return false;
+        }
+        let active = self.play_source_camera_id();
+        let controls_camera = |asset: &SequenceAsset, take: usize| {
+            asset.take_tracks(take).iter().any(|track| match track {
+                SeqTrack::Camera { entity, keys, .. } => {
+                    !keys.is_empty() && active == Some(*entity)
+                }
+                SeqTrack::CameraCut { keys } => !keys.is_empty(),
+                _ => false,
+            })
+        };
+        if self.sequence_layers.is_empty() {
+            self.sequence_asset.as_ref().is_some_and(|asset| {
+                playback.selection.includes_direct(asset)
+                    && controls_camera(asset, self.sequence_take)
+            })
+        } else {
+            self.sequence_layers.iter().enumerate().any(|(index, layer)| {
+                playback.selection.includes(index, &layer.asset)
+                    && controls_camera(&layer.asset, layer.take)
+            })
+        }
+    }
+
     /// rel-путь загруженной последовательности (для панели/сейва).
     pub fn sequence_rel(&self) -> Option<&str> {
         self.sequence_rel.as_deref()
@@ -1142,6 +1174,9 @@ impl World {
             finished: false,
             selection,
         });
+        if self.sequence_owns_camera() {
+            self.play_cam_manual = false;
+        }
         self.apply_play_sequence_time(0.0);
         self.emit_sequence_lifecycle("sequence-started");
         self.fire_sequence_events(-1e-4, 0.0);

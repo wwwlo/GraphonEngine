@@ -349,3 +349,11 @@ cargo run -p graphon_app --bin ai_demo_smoke
 а последовательность — `autoplay: false`. Подсказка доступна как данные,
 отрисовку HUD задаёт автор графа. Инспектор компонента и автоматическое
 выравнивание руки персонажа — следующие этапы.
+
+### Камеры и управление игроком
+
+`set-active-camera`, `get-active-camera`, `get-camera-transform`,
+`set-player-control`, `set-camera-control`, `get-control-state`.
+У действий выход 0 — успех, 1 — ошибка. Блокировки не приостанавливают
+Behavior Graph: события завершения секвенции продолжают приходить.
+См. [CAMERAS.md](CAMERAS.md#управление-камерой-из-behavior-graph).

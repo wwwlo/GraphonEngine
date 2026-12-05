@@ -1571,6 +1571,7 @@ impl World {
             return;
         }
         self.playing = true;
+        self.reset_play_controls();
         self.interaction_focus = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
         self.play_cam_manual = false;
@@ -1942,6 +1943,7 @@ impl World {
         // Физический мир и поведения снесены: восстановление трансформов
         // делает World::restore из снимка редактора.
         self.play_physics = None;
+        self.reset_play_controls();
         self.interaction_focus = None;
         self.physics_accum = 0.0;
         self.stop_sequence_play();
@@ -2095,6 +2097,9 @@ impl World {
                 },
             );
         }
+        let input_epoch = self.player_control_epoch;
+        let mut blocked_input = input.clone();
+        blocked_input.release_all();
         let count = self.play_bg.len();
         let mut matched = false;
         for _ in 0..count {
@@ -2183,11 +2188,17 @@ impl World {
             } else {
                 None
             };
+            // Даже если предыдущий граф выключил/включил управление в этом
+            // проходе, не выдаём следующему графу уже погашенные грани.
+            let input_allowed = self.player_control_enabled
+                && input_epoch == self.player_control_epoch
+                && (!is_camera
+                    || (self.camera_control_enabled && !self.sequence_owns_camera()));
             let frame = crate::behavior_graph::BgFrame {
                 dt: tick_dt,
                 play_time,
                 root_plan_uid: uid,
-                input,
+                input: if input_allowed { input } else { &blocked_input },
                 events: tick_events,
                 trace: self.bg_trace,
                 debug: debug.as_ref(),
@@ -3401,6 +3412,46 @@ impl World {
             .map(|(uid, _)| *uid)
     }
 
+    /// Сброс сессионных блокировок: start/stop Play и смена сцены.
+    fn reset_play_controls(&mut self) {
+        self.player_control_enabled = true;
+        self.camera_control_enabled = true;
+        self.player_control_epoch = 0;
+        self.play_input_state.release_all();
+        self.play_fixed_input_state.release_all();
+    }
+
+    /// Графы продолжат получать события и dt, но без действий/осей ввода.
+    pub fn set_play_player_control(&mut self, enabled: bool) -> bool {
+        if !self.playing {
+            return false;
+        }
+        if self.player_control_enabled == enabled {
+            return true;
+        }
+        self.player_control_enabled = enabled;
+        if !enabled {
+            self.player_control_epoch = self.player_control_epoch.wrapping_add(1);
+            self.play_input_state.release_all();
+            self.play_fixed_input_state.release_all();
+            self.play_cam_manual = false;
+        }
+        true
+    }
+
+    /// Ручной взгляд/полёт и ввод camera-графов. Скриптовое движение
+    /// камер и Timeline не блокируются.
+    pub fn set_play_camera_control(&mut self, enabled: bool) -> bool {
+        if !self.playing {
+            return false;
+        }
+        self.camera_control_enabled = enabled;
+        if !enabled {
+            self.play_cam_manual = false;
+        }
+        true
+    }
+
     /// Шаг Play: поведение активной камеры из [`InputState`] (этап 21d —
     /// первая «летающая» камера). Взгляд едет только от накопленных дельт
     /// мыши (их копит main.rs при захвате курсора), оси — от клавиш.
@@ -3412,7 +3463,15 @@ impl World {
         }
         // Снимок ввода кадра — поведениями (FpsController и пр.).
         self.play_input_state = input.clone();
+        if !self.player_control_enabled {
+            self.play_input_state.release_all();
+            self.play_fixed_input_state.release_all();
+            return;
+        }
         self.play_fixed_input_state.latch_fixed_frame(input);
+        if !self.camera_control_enabled || self.sequence_owns_camera() {
+            return;
+        }
         let (speed_base, sens) = match self.play_source_camera() {
             Some(c) => (c.speed, c.sensitivity * 0.001),
             None => (CAMERA_SPEED, Self::PLAY_CAM_SENS),

@@ -649,6 +649,47 @@ impl World {
         self.play_source_camera().map(|c| c.id)
     }
 
+    /// Игровая поза камеры: 0 — текущий вид, иначе id камеры-сущности.
+    pub fn game_camera_pose(&self, id: u64) -> Option<PlayCamera> {
+        if self.playing && (id == 0 || self.play_source_camera_id() == Some(id)) {
+            return Some(self.play_cam);
+        }
+        let id = if id == 0 {
+            self.play_source_camera_id()?
+        } else {
+            id
+        };
+        self.game_camera_node_pose(id)
+    }
+
+    /// Cut из графа. Сохраняет позу старой камеры и сразу читает новую.
+    /// Timeline с camera/cut-треком владеет видом до Stop/Finish.
+    pub fn activate_play_camera(&mut self, id: u64) -> bool {
+        if !self.playing || self.sequence_owns_camera() {
+            return false;
+        }
+        let Some(index) = self.cameras.iter().position(|camera| camera.id == id) else {
+            return false;
+        };
+        if self.play_source_camera_id() == Some(id) {
+            self.set_active_camera(Some(index));
+            return true;
+        }
+        self.sync_play_camera_to_node();
+        self.set_active_camera(Some(index));
+        if let Some(pose) = self.game_camera_node_pose(id) {
+            self.play_cam = pose;
+        }
+        self.play_cam_manual = false;
+        true
+    }
+
+    fn game_camera_node_pose(&self, id: u64) -> Option<PlayCamera> {
+        let camera = self.cameras.iter().find(|camera| camera.id == id)?;
+        let (pos, yaw, pitch, roll) = camera_pose_decompose(camera.transform);
+        Some(PlayCamera { pos, yaw, pitch, roll })
+    }
+
     /// Эксклюзивная установка активной камеры (35b, «Main Camera» Unity):
     /// у прочих active снимается. None — снять со всех (выбор вернётся к
     /// правилу «первая fly»).

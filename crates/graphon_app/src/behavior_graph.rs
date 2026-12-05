@@ -73,11 +73,15 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
             for def in interaction_nodes::interaction_defs() {
                 r.register(def);
             }
+            for def in camera_nodes::camera_defs() {
+                r.register(def);
+            }
             Arc::new(r)
         })
         .clone()
 }
 
+mod camera_nodes;
 mod combat;
 mod exec;
 mod group;

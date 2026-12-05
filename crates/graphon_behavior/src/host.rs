@@ -330,6 +330,36 @@ pub trait BgHost {
         false
     }
 
+    /// Активная игровая камера (0 — свободный вид/нет сущности).
+    fn active_camera(&self) -> u64 {
+        0
+    }
+
+    fn activate_camera(&mut self, _camera: u64) -> bool {
+        false
+    }
+
+    /// Позиция и yaw/pitch/roll в радианах, 0 — текущий вид.
+    fn camera_pose(&self, _camera: u64) -> Option<(glam::Vec3, f32, f32, f32)> {
+        None
+    }
+
+    fn set_player_control(&mut self, _enabled: bool) -> bool {
+        false
+    }
+
+    fn set_camera_control(&mut self, _enabled: bool) -> bool {
+        false
+    }
+
+    fn player_control_enabled(&self) -> bool {
+        true
+    }
+
+    fn camera_control_enabled(&self) -> bool {
+        true
+    }
+
     /// Управление назначенной сцене постановочной последовательностью.
     fn sequence_start(&mut self, _rel: &str) -> bool {
         false

@@ -1508,6 +1508,12 @@ pub struct World {
     pub(crate) skeleton_warned: std::collections::HashMap<usize, u64>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
+    /// Явная блокировка игрового ввода, не пауза симуляции.
+    player_control_enabled: bool,
+    /// При блокировке старый снимок ввода текущего прохода недействителен.
+    player_control_epoch: u64,
+    /// Ручной полёт/взгляд и ввод camera-графов.
+    camera_control_enabled: bool,
     /// Текущий доступный объект по лучу камеры, только в Play.
     interaction_focus: Option<interaction::InteractionFocus>,
     /// Latch ввода до первого fixed-шага: грани нажатий не теряются.
@@ -2195,6 +2201,38 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    fn active_camera(&self) -> u64 {
+        self.play_source_camera_id().unwrap_or(0)
+    }
+
+    fn activate_camera(&mut self, camera: u64) -> bool {
+        self.activate_play_camera(camera)
+    }
+
+    fn camera_pose(&self, camera: u64) -> Option<(glam::Vec3, f32, f32, f32)> {
+        self.game_camera_pose(camera)
+            .map(|pose| (pose.pos, pose.yaw, pose.pitch, pose.roll))
+    }
+
+    fn set_player_control(&mut self, enabled: bool) -> bool {
+        self.set_play_player_control(enabled)
+    }
+
+    fn set_camera_control(&mut self, enabled: bool) -> bool {
+        self.set_play_camera_control(enabled)
+    }
+
+    fn player_control_enabled(&self) -> bool {
+        self.playing && self.player_control_enabled
+    }
+
+    fn camera_control_enabled(&self) -> bool {
+        self.playing
+            && self.player_control_enabled
+            && self.camera_control_enabled
+            && !self.sequence_owns_camera()
+    }
+
     fn focused_interactable(&self) -> u64 {
         self.interaction_focus.map_or(0, |focus| focus.target)
     }

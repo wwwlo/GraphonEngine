@@ -6820,3 +6820,114 @@ fn interactable_respects_occlusion_range_and_press_edge() {
     )));
     world.stop_play();
 }
+
+/// Cut сохраняет живую позу исходной камеры; Timeline запрещает
+/// конкурирующий cut, ручной ввод и освобождает вид на Finish/Stop.
+#[test]
+fn gameplay_camera_cut_and_timeline_ownership() {
+    use crate::behavior_graph::BgHost;
+    use crate::sequence::{CameraKey, CutKey, SeqTrack, SequenceAsset};
+
+    let mut scene = scene_with_camera();
+    let mut second = scene.cameras[0].clone();
+    second.id = 101;
+    second.pos = [10.0, 2.0, 0.0];
+    second.active = false;
+    scene.cameras.push(second);
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos = vec3(3.0, 4.0, 5.0);
+    assert!(world.activate_camera(101));
+    assert_eq!(world.active_camera(), 101);
+    assert!(world.play_cam.pos.abs_diff_eq(vec3(10.0, 2.0, 0.0), TOL));
+    assert!(world.activate_camera(100));
+    assert!(world.play_cam.pos.abs_diff_eq(vec3(3.0, 4.0, 5.0), TOL));
+    assert!(!world.activate_camera(9999));
+    assert_eq!(world.active_camera(), 100);
+
+    let rel = "sequences/camera-control.geseq";
+    let mut asset = SequenceAsset::new_empty("camera control");
+    asset.autoplay = false;
+    asset.duration = 0.1;
+    asset.tracks = vec![
+        SeqTrack::CameraCut {
+            keys: vec![CutKey { t: 0.0, camera: 101 }],
+        },
+        SeqTrack::Camera {
+            entity: 101,
+            spline: false,
+            keys: vec![CameraKey {
+                t: 0.0,
+                pos: [7.0, 8.0, 9.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                roll: 0.0,
+                fov: None,
+                look_at: 0,
+                ease: Default::default(),
+            }],
+        },
+    ];
+    world.sequence_asset = Some(asset);
+    world.sequence_rel = Some(rel.into());
+    assert!(world.play_named_sequence(rel));
+    assert_eq!(world.active_camera(), 101);
+    assert!(!world.camera_control_enabled());
+    assert!(world.pause_current_sequence());
+    assert!(!world.activate_camera(100));
+    let pose = world.play_cam;
+    let mut input = InputState::default();
+    input.move_forward = 1.0;
+    input.look = (100.0, 0.0);
+    world.play_update(&input, 1.0);
+    assert_eq!(world.play_cam, pose);
+    assert!(world.resume_current_sequence());
+    for _ in 0..12 {
+        world.sequence_update(1.0 / 60.0);
+    }
+    assert!(world.camera_control_enabled());
+    assert!(world.activate_camera(100));
+    assert!(world.play_named_sequence(rel));
+    assert!(world.stop_current_sequence());
+    assert!(world.activate_camera(100));
+    world.stop_play();
+}
+
+/// Блокировки раздельны, не поглощают симуляцию и не оставляют
+/// latched fixed-ввод после отключения игрока.
+#[test]
+fn gameplay_control_gates_clear_input_and_reset_on_play() {
+    use crate::behavior_graph::BgHost;
+    let mut world = World::from_scene(&scene_with_camera());
+    world.start_play();
+    let pose = world.play_cam;
+    let mut input = InputState::default();
+    input.move_forward = 1.0;
+    input.look = (100.0, 0.0);
+    input.set_action("interact", true);
+    assert!(world.set_camera_control(false));
+    world.play_update(&input, 1.0);
+    assert_eq!(world.play_cam, pose);
+    assert!(world.play_input_state.pressed("interact"));
+    assert!(world.player_control_enabled());
+    assert!(!world.camera_control_enabled());
+    assert!(world.set_player_control(false));
+    assert!(!world.play_fixed_input_state.pressed("interact"));
+    world.play_update(&input, 1.0);
+    assert!(!world.play_input_state.pressed("interact"));
+    assert_eq!(world.play_input_state.move_forward, 0.0);
+    assert_eq!(world.play_fixed_input_state.look, (0.0, 0.0));
+    assert!(world.set_player_control(true));
+    assert!(!world.play_input_state.pressed("interact"));
+    assert!(world.set_camera_control(true));
+    input.end_frame();
+    world.play_update(&input, 1.0);
+    assert_ne!(world.play_cam, pose);
+    assert!(!world.play_input_state.pressed("interact"));
+    assert!(world.set_player_control(false));
+    world.stop_play();
+    world.start_play();
+    assert!(world.player_control_enabled());
+    assert!(world.camera_control_enabled());
+    world.stop_play();
+}

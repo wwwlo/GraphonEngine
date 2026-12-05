@@ -8689,3 +8689,49 @@ fn interactable_event_starts_sequence_on_target_only() {
     );
     assert_eq!(world.sequence_playback(), Some((0.0, true, false)));
 }
+
+/// Графы компилируют переключатели управления и получают живую позу
+/// активной камеры через data-выход.
+#[test]
+fn camera_control_nodes_compile_and_toggle_player_input() {
+    let (mut world, entity) = world_with_object();
+    world.playing = true;
+    world.play_cam.pos = glam::Vec3::new(4.0, 5.0, 6.0);
+    let mut graph = BehaviorGraph::new("camera control");
+    graph.nodes = vec![
+        raw(1, 0.0, 0.0, "on-start"),
+        raw(2, 150.0, 0.0, "set-player-control"),
+        raw_params(
+            3,
+            0.0,
+            150.0,
+            "constant-bool",
+            &[("value", BgParamValue::Bool(false))],
+        ),
+        raw(4, 300.0, 0.0, "set-position"),
+        raw(5, 150.0, 150.0, "get-camera-transform"),
+        raw(6, 450.0, 0.0, "get-control-state"),
+        raw(7, 450.0, 150.0, "get-active-camera"),
+        raw(8, 600.0, 0.0, "set-active-camera"),
+        raw(9, 600.0, 150.0, "set-camera-control"),
+    ];
+    graph.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 4, 0), e(5, 0, 4, 1)];
+    let plan = graph.compile(&bg_registry()).unwrap();
+    let mut runtime = BgRuntime::from_graph(&graph);
+    let input = InputState::default();
+    run(
+        &mut world,
+        entity,
+        &plan,
+        &mut runtime,
+        &input,
+        &[],
+        1.0 / 60.0,
+        0.0,
+    );
+    assert!(!world.player_control_enabled());
+    assert_eq!(
+        world.bg_self_pos(entity),
+        Some(glam::Vec3::new(4.0, 5.0, 6.0))
+    );
+}
