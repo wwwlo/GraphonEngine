@@ -2439,6 +2439,7 @@ impl FrameResources {
                 distortion_pipeline: None,
                 shadow: None,
                 point_shadow: None,
+                shadow_uses_depth_fade: false,
             }
         };
         let (template, _) = match template_for(SgKind::Particle) {
@@ -2553,12 +2554,14 @@ impl FrameResources {
                 // distortion/depth/motion пайплайны при ней не обнуляются.
                 shadow: None,
                 point_shadow: None,
+                shadow_uses_depth_fade: false,
             },
         };
-        let (shadow, point_shadow) =
+        let (shadow, point_shadow, shadow_uses_depth_fade) =
             self.compile_particle_shadow_pipelines(device, &label, graph, statics, fns, custom);
         variant.shadow = shadow;
         variant.point_shadow = point_shadow;
+        variant.shadow_uses_depth_fade = shadow_uses_depth_fade;
         variant
     }
 
@@ -2577,7 +2580,7 @@ impl FrameResources {
         statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
         fns: &dyn crate::shader_graph::SgFnSource,
         custom: &crate::shader_graph::SgCustomParams,
-    ) -> (Option<RenderPipeline>, Option<RenderPipeline>) {
+    ) -> (Option<RenderPipeline>, Option<RenderPipeline>, bool) {
         use crate::shader_graph::{self, PARTICLES_SHADOW_WGSL};
         let src = match shader_graph::shadow_fragment_source(
             PARTICLES_SHADOW_WGSL,
@@ -2589,12 +2592,16 @@ impl FrameResources {
             Ok(s) => s,
             Err(e) => {
                 log::warn!("PARTICLE ТЕНЬ {label}: {e}");
-                return (None, None);
+                return (None, None, false);
             }
         };
+        // Ищем именно вызов из сгенерированного shadow-alpha блока:
+        // определение helper'а имеет сигнатуру camera_pos, поэтому не
+        // считается. Такой детект учитывает prune до Alpha и функции .gsf.
+        let uses_depth_fade = src.contains("shadow_depth_fade(in.camera_pos,");
         if let Err(e) = shader_graph::validate_wgsl(&src) {
             log::warn!("PARTICLE ТЕНЬ {label}: {e}");
-            return (None, None);
+            return (None, None, false);
         }
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} shadow")),
@@ -2622,9 +2629,9 @@ impl FrameResources {
         match captured_validation_error(device, guard) {
             Some(e) => {
                 log::warn!("PARTICLE ТЕНЬ {label}: {e}");
-                (None, None)
+                (None, None, false)
             }
-            None => (Some(csm), Some(point)),
+            None => (Some(csm), Some(point), uses_depth_fade),
         }
     }
 
