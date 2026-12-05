@@ -2924,6 +2924,14 @@ impl FrameResources {
             }
         };
         let module = if let Some(code) = &entry.code {
+            // Рукописный MaterialPass v1 остаётся geometry-only: fullscreen
+            // требует общего VsOut-контракта кодогена material_pass.wgsl.
+            if layout.execution == crate::material_pass::PassExecution::Fullscreen {
+                return error_variant(
+                    "рукописный MaterialPass v1 не поддерживает execution=fullscreen; используй .gsg"
+                        .into(),
+                );
+            }
             // Рукописный MaterialPass v1: один vec4 color, без reads и MRT —
             // layout-специфичный контракт group(2) для raw ещё не проверяется.
             if layout.colors.len() != 1 || !layout.reads.is_empty() {
@@ -2997,42 +3005,74 @@ impl FrameResources {
             stencil: d.stencil.clone().unwrap_or_default(),
             bias: Default::default(),
         });
-        let primitive = PrimitiveState {
-            cull_mode: sg_cull_mode(layout.cull),
-            ..Default::default()
-        };
-        let static_buffers = [Some(vertex_layout())];
-        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
-        let make = |entry_point: &str, skinned: bool| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(&format!("{label} {entry_point}")),
-                layout: Some(&pipe_layout),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(entry_point),
-                    buffers: if skinned {
-                        &skinned_buffers[..]
-                    } else {
-                        &static_buffers[..]
-                    },
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_material_pass"),
-                    targets: &targets,
-                    compilation_options: Default::default(),
-                }),
-                primitive,
-                depth_stencil: depth_stencil.clone(),
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipe = make("vs_mesh", false);
-        let pipe_skinned = make("vs_mesh_skinned", true);
+        let (pipe, pipe_skinned) = match layout.execution {
+            crate::material_pass::PassExecution::Geometry => {
+                let static_buffers = [Some(vertex_layout())];
+                let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+                let make = |entry_point: &str, skinned: bool| {
+                    device.create_render_pipeline(&RenderPipelineDescriptor {
+                        label: Some(&format!("{label} {entry_point}")),
+                        layout: Some(&pipe_layout),
+                        vertex: VertexState {
+                            module: &module,
+                            entry_point: Some(entry_point),
+                            buffers: if skinned {
+                                &skinned_buffers[..]
+                            } else {
+                                &static_buffers[..]
+                            },
+                            compilation_options: Default::default(),
+                        },
+                        fragment: Some(FragmentState {
+                            module: &module,
+                            entry_point: Some("fs_material_pass"),
+                            targets: &targets,
+                            compilation_options: Default::default(),
+                        }),
+                        primitive: PrimitiveState {
+                            cull_mode: sg_cull_mode(layout.cull),
+                            ..Default::default()
+                        },
+                        depth_stencil: depth_stencil.clone(),
+                        multisample: Default::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                };
+                (
+                    make("vs_mesh", false),
+                    Some(make("vs_mesh_skinned", true)),
+                )
+            }
+            crate::material_pass::PassExecution::Fullscreen => {
+                let pipe = device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some(&format!("{label} vs_material_pass_fullscreen")),
+                    layout: Some(&pipe_layout),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some("vs_material_pass_fullscreen"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_material_pass"),
+                        targets: &targets,
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: PrimitiveState {
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: depth_stencil.clone(),
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                (pipe, None)
+            }
+        };
         match captured_validation_error(device, guard) {
             Some(e) => {
                 let mut v = error_variant(e);
@@ -3048,7 +3088,7 @@ impl FrameResources {
                 phase: layout.phase,
                 layout: layout.clone(),
                 pipeline: Some(pipe),
-                pipeline_skinned: Some(pipe_skinned),
+                pipeline_skinned: pipe_skinned,
                 read_bgl,
                 error: None,
             },
