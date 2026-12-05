@@ -745,6 +745,9 @@ pub struct EditorSettings {
     /// Геометрия окна ОС (этап 27).
     #[serde(default)]
     pub window: WindowPrefs,
+    /// Выход OpenAL для редактора; None — системный по умолчанию.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output_device: Option<String>,
     /// Панели и окна UI (этап 27).
     #[serde(default)]
     pub ui: UiPrefs,
@@ -957,6 +960,19 @@ fn toggle_string(list: &mut Vec<String>, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_output_device_settings_round_trip() {
+        let mut settings: EditorSettings = serde_yaml_ng::from_str("{}").unwrap();
+        assert!(settings.audio_output_device.is_none());
+        assert!(!serde_yaml_ng::to_string(&settings)
+            .unwrap()
+            .contains("audio_output_device:"));
+        settings.audio_output_device = Some("Наушники (USB)".into());
+        let serialized = serde_yaml_ng::to_string(&settings).unwrap();
+        let restored: EditorSettings = serde_yaml_ng::from_str(&serialized).unwrap();
+        assert_eq!(restored.audio_output_device, settings.audio_output_device);
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {
