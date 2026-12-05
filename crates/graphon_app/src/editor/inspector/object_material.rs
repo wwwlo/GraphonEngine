@@ -458,8 +458,8 @@ fn material_passes_ui(
     use crate::content_browser::AssetKind;
     use crate::graphon_material::{
         GraphonMaterialPass, MaterialFrameTarget, MaterialPassBlend, MaterialPassColorTarget,
-        MaterialPassCompare, MaterialPassDepth, MaterialPassLoad, MaterialPassPhase,
-        MaterialPassStore, MaterialPassTarget,
+        MaterialPassCompare, MaterialPassDepth, MaterialPassExecution, MaterialPassLoad,
+        MaterialPassPhase, MaterialPassStore, MaterialPassTarget,
     };
     let mut dirty = false;
     section_ui(ui, "mat_passes", "Проходы материала", |ui| {
@@ -513,6 +513,25 @@ fn material_passes_ui(
                                 }
                             }
                         });
+                    egui::ComboBox::from_id_salt(("mat_pass_execution", i))
+                        .selected_text(p.execution.label())
+                        .show_ui(ui, |ui| {
+                            for execution in [
+                                MaterialPassExecution::Geometry,
+                                MaterialPassExecution::Fullscreen,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut p.execution,
+                                        execution,
+                                        execution.label(),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                            }
+                        });
                 });
                 let path = p.shader.as_ref().map(|g| g.path.clone());
                 ui.horizontal(|ui| {
@@ -554,7 +573,8 @@ fn material_passes_ui(
                 }
                 ui.horizontal(|ui| {
                     ui.label(format!(
-                        "цели: {} · чтения: {} · {}",
+                        "{} · цели: {} · чтения: {} · {}",
+                        p.execution.label(),
                         p.color.len(),
                         p.reads.len(),
                         p.depth.as_ref().map_or("без depth", |_| "с depth")
