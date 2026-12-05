@@ -50,19 +50,14 @@ impl AudioDevice {
         let api = ffi::api().map_err(|e| e.to_string())?;
         unsafe {
             let device = ptr::null_mut();
-            let specifier = if (api.alcIsExtensionPresent)(
-                device, c"ALC_ENUMERATE_ALL_EXT".as_ptr(),
-            ) != 0
-            {
-                consts::ALC_ALL_DEVICES_SPECIFIER
-            } else if (api.alcIsExtensionPresent)(
-                device, c"ALC_ENUMERATION_EXT".as_ptr(),
-            ) != 0
-            {
-                consts::ALC_DEVICE_SPECIFIER
-            } else {
-                return Err("перечисление устройств OpenAL недоступно".into());
-            };
+            let specifier =
+                if (api.alcIsExtensionPresent)(device, c"ALC_ENUMERATE_ALL_EXT".as_ptr()) != 0 {
+                    consts::ALC_ALL_DEVICES_SPECIFIER
+                } else if (api.alcIsExtensionPresent)(device, c"ALC_ENUMERATION_EXT".as_ptr()) != 0 {
+                    consts::ALC_DEVICE_SPECIFIER
+                } else {
+                    return Err("перечисление устройств OpenAL недоступно".into());
+                };
             let list = (api.alcGetString)(device, specifier);
             if list.is_null() {
                 return Err("OpenAL не вернул список устройств".into());
@@ -79,9 +74,8 @@ impl AudioDevice {
             .map_err(|_| "имя аудиоустройства содержит NUL".to_string())?;
         let api = ffi::api().map_err(|e| e.to_string())?;
         unsafe {
-            let device = (api.alcOpenDevice)(
-                name_c.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
-            );
+            let device =
+                (api.alcOpenDevice)(name_c.as_ref().map_or(ptr::null(), |name| name.as_ptr()));
             if device.is_null() {
                 let e = (api.alcGetError)(device);
                 return Err(format!(
@@ -217,6 +211,7 @@ fn hrtf_status_name(status: c_int) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{hrtf_status_name, parse_device_list};
+    use crate::ffi::consts;
 
     #[test]
     fn output_device_list_parses_utf8_and_deduplicates() {
@@ -231,7 +226,6 @@ mod tests {
     fn invalid_device_name_is_rejected_without_opening() {
         assert!(super::AudioDevice::open_named(Some("bad\0name")).is_err());
     }
-    use crate::ffi::consts;
 
     /// Все статусы HRTF из заголовка дают не-panic имя (панель показывает).
     #[test]
