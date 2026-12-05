@@ -100,6 +100,7 @@ impl FrameResources {
         normals_mode: crate::passes::gbuffer::NormalsMode,
     ) -> Self {
         let layouts = Self::create_layouts(device);
+        let volume_runtime = VolumeRuntime::new(device);
         // HDRI-небо: пустая 1×1 (процедурное небо) — ensure_sky_env заменит
         // при непустом снапшоте и пересоберёт sky-группу.
         let sky_env_tex = device.create_texture(&TextureDescriptor {
@@ -1357,6 +1358,7 @@ impl FrameResources {
             frame_shadow_slots: Vec::new(),
             frame_shadow_total: 0,
             surface_variants: Vec::new(),
+            volume_runtime,
             material_pass_variants: Vec::new(),
             material_pass_variant_of: HashMap::new(),
             material_pass_groups: Vec::new(),

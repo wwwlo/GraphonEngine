@@ -752,6 +752,10 @@ impl SceneData {
                 radius: trim_zero(v.radius),
                 tint: v.tint,
                 density: trim_zero(v.density),
+                shader: v.shader.clone(),
+                texture: v.texture.clone(),
+                atlas: v.atlas,
+                steps: v.steps,
             });
             let mut node = Some(node);
             if let Some(pid) = v.parent.filter(|p| *p != v.id) {
@@ -2041,6 +2045,10 @@ pub(crate) fn walk_nodes(
                         radius: default_fog_volume_radius(),
                         tint: default_fog_volume_tint(),
                         density: default_fog_volume_density(),
+                        shader: None,
+                        texture: None,
+                        atlas: default_volume_atlas(),
+                        steps: default_volume_steps(),
                     }
                 });
                 out.fog_volumes.push(SceneFogVolume {
@@ -2055,6 +2063,10 @@ pub(crate) fn walk_nodes(
                     radius: g.radius,
                     tint: g.tint,
                     density: g.density,
+                    shader: g.shader,
+                    texture: g.texture,
+                    atlas: g.atlas,
+                    steps: g.steps,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }

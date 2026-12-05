@@ -909,14 +909,13 @@ impl Renderer {
         // dt кадра — скорость адаптации автоэкспозиции (первый кадр: от нуля).
         let dt = (snapshot.time_s - self.prev_time_s).max(1e-3);
         self.prev_time_s = snapshot.time_s;
-        let post_params = build_post_params(
-            &snapshot.post,
-            dt,
-            snapshot
-                .fog_volumes
-                .len()
-                .min(crate::snapshot::MAX_FOG_VOLUMES),
-        );
+        let legacy_fog_volume_count = snapshot
+            .fog_volumes
+            .iter()
+            .filter(|v| v.shader == 0)
+            .take(crate::snapshot::MAX_FOG_VOLUMES)
+            .count();
+        let post_params = build_post_params(&snapshot.post, dt, legacy_fog_volume_count);
         uploads.write_buffer(
             &self.resources.post_params_buffer,
             0,
@@ -928,6 +927,7 @@ impl Renderer {
         for (i, fv) in snapshot
             .fog_volumes
             .iter()
+            .filter(|v| v.shader == 0)
             .take(crate::snapshot::MAX_FOG_VOLUMES)
             .enumerate()
         {

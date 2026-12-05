@@ -28,6 +28,8 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         && (panel_kind == SgKind::Sky || !k.sky_only())
         && (panel_kind == SgKind::Particle || !k.particle_only())
         && (panel_kind != SgKind::Particle || k.particle_allowed())
+        && (panel_kind == SgKind::Volume || !k.volume_only())
+        && (panel_kind != SgKind::Volume || k.volume_allowed())
         && (matches!(panel_kind, SgKind::Surface | SgKind::MaterialPass)
             || (panel_kind == SgKind::Function
                 && matches!(
@@ -229,6 +231,9 @@ pub(crate) fn spawnable_categories(
     if !statics.is_empty() {
         cats.push(("Переключатели".to_string(), statics));
     }
+    if panel_kind == SgKind::Volume {
+        cats.push(("Объём".to_string(), vec![SgNodeKind::VolumeTexture]));
+    }
     // Параметры (SG8) — по ноде на объявленное имя.
     let params_cat: Vec<SgNodeKind> = params
         .iter()
@@ -259,6 +264,7 @@ pub(crate) fn spawnable_categories(
         SgKind::Sky => &[SgNodeKind::SkyOutput],
         SgKind::Compute => &[SgNodeKind::ComputeOutput],
         SgKind::Particle => &[SgNodeKind::ParticleOutput],
+        SgKind::Volume => &[SgNodeKind::VolumeOutput],
         SgKind::Function => &[SgNodeKind::FunctionOutput {
             outputs: Vec::new(),
         }],

@@ -521,6 +521,8 @@ pub enum SgKind {
     Particle,
     /// Compute-пасс на весь экран (SG15): стек сцены, пинг-понг chain.
     Compute,
+    /// Объёмный материал: density/scattering внутри локального объёма.
+    Volume,
     /// Граф-функция (SG19, ассет .gsf): сам пайплайна не имеет — его тело
     /// кодоген эмитит как `fn sg_fn_*` в consumers' исходник (нода
     /// FunctionCall surface-графа). Выход — нода FunctionOutput.
@@ -1560,6 +1562,8 @@ pub enum SgNodeKind {
     VertexColor,
 
     // ── Текстуры ──
+    /// Назначенная объёму 3D-текстура плотности. Только Volume-графы.
+    VolumeTexture,
     /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
     /// UV меша; выходы rgb (vec3, линейный после sRGB-декода) и alpha.
     /// mip — режим выборки ([`SgMipMode`]), порт «sampler» принимает
@@ -2296,6 +2300,8 @@ pub enum SgNodeKind {
     },
 
     // ── Выход (ровно одна нода на граф, класс по kind графа) ──
+    /// density, scattering albedo, emission и HG anisotropy.
+    VolumeOutput,
     SurfaceOutput,
     /// Выход прохода многопроходного материала: по пину на color target
     /// (vec4f, кодоген адаптирует под формат) + опциональный frag_depth.
@@ -3055,6 +3061,18 @@ impl ShaderGraph {
         let mut g = Self::new_surface(name);
         g.kind = SgKind::Particle;
         g.nodes = vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::ParticleOutput)];
+        g
+    }
+
+    /// Объёмный граф: density по умолчанию берётся из 3D-текстуры.
+    pub fn new_volume(name: &str) -> Self {
+        let mut g = Self::new_surface(name);
+        g.kind = SgKind::Volume;
+        g.nodes = vec![
+            SgNode::new(1, [80.0, 140.0], SgNodeKind::VolumeTexture),
+            SgNode::new(2, [400.0, 160.0], SgNodeKind::VolumeOutput),
+        ];
+        g.edges = vec![SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }];
         g
     }
 

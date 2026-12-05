@@ -960,7 +960,9 @@ fn shader_graph_tile(
         .map(|gr| {
             !matches!(
                 gr.kind,
-                graphon_render::SgKind::Compute | graphon_render::SgKind::MaterialPass
+                graphon_render::SgKind::Compute
+                    | graphon_render::SgKind::MaterialPass
+                    | graphon_render::SgKind::Volume
             )
         })
         .unwrap_or(true);

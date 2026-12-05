@@ -981,6 +981,7 @@ impl Renderer {
             reset_history: false,
             ui: None,
             compute_graphs: Vec::new(),
+            volume_graphs: Vec::new(),
             sky_graph: None,
             fn_graphs: Vec::new(),
             material_pipelines: Vec::new(),

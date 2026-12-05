@@ -533,6 +533,7 @@ impl Renderer {
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
         );
+        crate::resources::prepare_volume_runtime(&mut self.resources, device, queue, snapshot);
         // Многопроходные материалы: варианты, material-local targets и
         // bind groups чтения. Draw-бакеты собираются ниже вместе с SG.
         self.resources.ensure_material_pass_variants(

@@ -479,6 +479,19 @@ impl World {
             }
         }
         let mut surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
+        let volume_entries = self.sg_frame_entries(
+            self.fog_volume_nodes
+                .iter()
+                .filter(|v| {
+                    v.shader != 0
+                        && self.visible_in_editor(v.id)
+                        && self
+                            .shader_graphs
+                            .get(&v.shader)
+                            .is_some_and(|g| g.kind == graphon_render::SgKind::Volume)
+                })
+                .map(|v| (v.shader, BTreeMap::new())),
+        );
         let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
             (
                 *uid,
@@ -1238,7 +1251,7 @@ impl World {
                 .iter()
                 .filter(|v| self.visible_in_editor(v.id))
                 .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
-                .map(|v| v.snapshot())
+                .map(|v| v.snapshot(&self.textures))
                 .collect(),
             fog: self.fog.clone(),
             fog_noise: self.fog_noise.as_ref().map(|n| {
@@ -1259,6 +1272,7 @@ impl World {
             }),
             // Шейдер-графы кадра (SG2/SG8): записи со страницами параметров.
             surface_graphs: surface_entries,
+            volume_graphs: volume_entries,
             // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
             // текстуры и параметры тоже доступны.
             post_graphs: post_entries,

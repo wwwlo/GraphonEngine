@@ -1369,6 +1369,7 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         matches!(
             k,
             SgNodeKind::SurfaceOutput
+                | SgNodeKind::VolumeOutput
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
                 | SgNodeKind::ComputeOutput

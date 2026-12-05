@@ -43,7 +43,8 @@ pub fn starter(kind: SgKind) -> &'static str {
         SgKind::Free => unreachable!("starter(Free): у свободного графа нет рукописного шаблона"),
         SgKind::Particle => {
             unreachable!("starter(Particle): рукописный particle-класс не поддержан")
-        }
+        },
+        SgKind::Volume => unreachable!("starter(Volume): volume-хост только узловой .gsg"),
     }
 }
 
@@ -117,6 +118,7 @@ fn required_entries(kind: SgKind) -> &'static [(&'static str, naga::ShaderStage)
         SgKind::Function => &[], // .gsf — не рукописный шейдер, проверки нет
         SgKind::Free => &[],     // свободный граф (SG20a) — свои entry, проверок нет
         SgKind::Particle => &[], // particle host — только узловой .gsg
+        SgKind::Volume => &[],   // volume host — только узловой .gsg
     }
 }
 
@@ -334,6 +336,7 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
         SgKind::Free => vec![],
         // Рукописный particle host не поддержан.
         SgKind::Particle => vec![],
+        SgKind::Volume => vec![],
     };
     all.extend(group1);
     all
@@ -711,6 +714,7 @@ fn check_entry_io(module: &naga::Module, kind: SgKind) -> Result<(), String> {
         // Свободный граф (SG20a) — свои entry/ресурсы, не проверяется.
         SgKind::Free => Ok(()),
         SgKind::Particle => Ok(()),
+        SgKind::Volume => Ok(()),
     }
 }
 

@@ -207,6 +207,13 @@ impl SceneData {
                 }
             }
         }
+        for v in &self.fog_volumes {
+            if let Some(t) = &v.texture {
+                if !out.contains(&t.as_str()) {
+                    out.push(t);
+                }
+            }
+        }
         out
     }
 
@@ -288,6 +295,13 @@ impl SceneData {
                     if !out.contains(&sh.as_str()) {
                         out.push(sh);
                     }
+                }
+            }
+        }
+        for v in &self.fog_volumes {
+            if let Some(sh) = &v.shader {
+                if !out.contains(&sh.as_str()) {
+                    out.push(sh);
                 }
             }
         }
@@ -648,6 +662,11 @@ impl SceneData {
                 radius: v.radius,
                 tint: v.tint,
                 density: v.density,
+                shader: 0,
+                shader_rel: v.shader.clone(),
+                texture: v.texture.clone(),
+                atlas: v.atlas,
+                steps: v.steps,
             })
             .collect()
     }
@@ -1119,6 +1138,10 @@ impl SceneData {
                         radius: v.radius,
                         tint: v.tint,
                         density: v.density,
+                        shader: v.shader_rel.clone(),
+                        texture: v.texture.clone(),
+                        atlas: v.atlas,
+                        steps: v.steps,
                     }
                 })
                 .collect(),
@@ -1929,6 +1952,10 @@ pub(crate) fn author_fog_volume(world: &World, idx: usize) -> Option<SceneFogVol
         radius: v.radius,
         tint: v.tint,
         density: v.density,
+        shader: v.shader_rel.clone(),
+        texture: v.texture.clone(),
+        atlas: v.atlas,
+        steps: v.steps,
     })
 }
 

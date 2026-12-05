@@ -36,6 +36,7 @@ pub fn run(ctx: &mut FrameContext) {
     drop(compute);
 
     fog_apply(ctx, parity);
+    volume_apply(ctx);
 }
 
 fn fog_apply(ctx: &mut FrameContext, parity: u32) {
@@ -71,4 +72,53 @@ fn fog_apply(ctx: &mut FrameContext, parity: u32) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     pass.set_bind_group(1, ctx.resources.fog_apply_group(parity), &[]);
     pass.draw(0..3, 0..1);
+}
+
+
+/// Shader Graph Volume: premultiplied Beer-Lambert result is composited
+/// after the legacy froxel pass into the same TAA input/reactive mask.
+fn volume_apply(ctx: &mut FrameContext) {
+    if ctx.resources.volume_runtime.draws.is_empty() {
+        return;
+    }
+    let stamp = ctx.gpu_stamp("sg volume");
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("sg volume"),
+        color_attachments: &[
+            Some(wgpu::RenderPassColorAttachment {
+                view: &ctx.resources.rt.fogged,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &ctx.resources.rt.fog_mask,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            }),
+        ],
+        depth_stencil_attachment: None,
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    for draw in &ctx.resources.volume_runtime.draws {
+        let Some(pipeline) = ctx.resources.volume_runtime.variants
+            .get(draw.variant)
+            .and_then(|v| v.pipeline.as_ref())
+        else {
+            continue;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, &draw.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }

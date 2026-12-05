@@ -1121,6 +1121,8 @@ pub struct RenderSnapshot {
     /// компилирует варианты пайплайнов (кэш по uid+структуре — правки кода
     /// графа перекомпилируются, правки значений нет).
     pub surface_graphs: Vec<SgFrameGraph>,
+    /// Локальные объёмные материалы, компилируемые отдельным raymarch-host.
+    pub volume_graphs: Vec<SgFrameGraph>,
     /// Пост-графы кадра (SG4): цепочка по порядку, последний пишет
     /// light_buffer (composite ниже не меняется).
     pub post_graphs: Vec<SgFrameGraph>,
@@ -1323,6 +1325,11 @@ pub struct FogVolumeSnapshot {
     pub tint: Vec3,
     /// Пиковая плотность в центре (1/м).
     pub density: f32,
+    /// 0 = legacy froxel; иначе UID Volume Shader Graph.
+    pub shader: u64,
+    pub texture_layer: Option<u32>,
+    pub atlas: [u32; 2],
+    pub steps: u32,
 }
 
 /// Максимум туманных объёмов в кадре (uniform-буфер 16 × 32 Б).

@@ -197,17 +197,29 @@ fn viewport_asset_drop_preview(
     let count = drag_asset_count(world, session, drag);
     let (valid, action) = match drag.kind {
         AssetKind::Mesh => (true, format!("Создать объектов: {count}")),
+        AssetKind::Texture if session.selected_fog_volume.is_some() => {
+            (true, "Назначить 3D density atlas объёму".to_string())
+        }
         AssetKind::Texture if texture_drag_decal_target(world, session).is_some() => {
             (true, "Назначить текстуру декали".to_string())
         }
         AssetKind::Texture => (true, format!("Создать объектов: {count}")),
         AssetKind::Sound => (true, format!("Создать эмиттеров: {count}")),
         AssetKind::Prefab => (true, format!("Создать префабов: {count}")),
-        AssetKind::Material | AssetKind::ShaderGraph | AssetKind::ShaderCode => {
+        AssetKind::Material | AssetKind::ShaderCode => {
             if session.selected.is_some() {
                 (true, format!("Назначить «{}» объекту", drag.label))
             } else {
                 (false, "Сначала выделите объект".to_string())
+            }
+        }
+        AssetKind::ShaderGraph => {
+            if session.selected_fog_volume.is_some() {
+                (true, format!("Назначить Volume-граф «{}»", drag.label))
+            } else if session.selected.is_some() {
+                (true, format!("Назначить «{}» объекту", drag.label))
+            } else {
+                (false, "Выделите объект или туманный объём".to_string())
             }
         }
         AssetKind::BehaviorGraph => {
@@ -336,8 +348,9 @@ pub(crate) fn spawn_drag_accepts(drag: &DragAsset, key: &str) -> bool {
 pub(crate) fn slot_accepts(kind: AssetKind, slot: crate::world::EntitySlot) -> bool {
     use crate::world::EntitySlot;
     match kind {
-        AssetKind::Material | AssetKind::ShaderGraph | AssetKind::ShaderCode => {
-            matches!(slot, EntitySlot::Object(_))
+        AssetKind::Material | AssetKind::ShaderCode => matches!(slot, EntitySlot::Object(_)),
+        AssetKind::ShaderGraph => {
+            matches!(slot, EntitySlot::Object(_) | EntitySlot::FogVolume(_))
         }
         AssetKind::BehaviorGraph => matches!(
             slot,
@@ -350,9 +363,8 @@ pub(crate) fn slot_accepts(kind: AssetKind, slot: crate::world::EntitySlot) -> b
             slot,
             EntitySlot::Object(_) | EntitySlot::Group(_) | EntitySlot::Camera(_)
         ),
-        AssetKind::Texture | AssetKind::DecalMaterial => {
-            matches!(slot, EntitySlot::Decal(_))
-        }
+        AssetKind::Texture => matches!(slot, EntitySlot::Decal(_) | EntitySlot::FogVolume(_)),
+        AssetKind::DecalMaterial => matches!(slot, EntitySlot::Decal(_))
         _ => false,
     }
 }
@@ -380,6 +392,20 @@ pub(crate) fn assign_drag_to_slot(
     let target = world.entity_name(slot);
     match drag.kind {
         AssetKind::ShaderGraph => {
+            if let EntitySlot::FogVolume(index) = slot {
+                let uid = world.load_shader_graph(&drag.key).map_err(|e| e.to_string())?;
+                if world.shader_kind_of(uid) != Some(graphon_render::SgKind::Volume) {
+                    return Err("Для туманного объёма нужен Shader Graph класса Volume".to_string());
+                }
+                let before = world.get_entity(slot).ok_or_else(|| "Объём исчез из сцены".to_string())?;
+                let mut after = world.fog_volume_nodes[index].clone();
+                after.shader = uid;
+                after.shader_rel = Some(drag.key.clone());
+                world.set_entity(slot, crate::world::EntityValue::FogVolume(after.clone()));
+                world.touch();
+                session.push_entity_edit(world, slot, before, crate::world::EntityValue::FogVolume(after));
+                return Ok(format!("Volume-граф «{}» → {target}", drag.label));
+            }
             let rel = new_material_asset(world, session, &drag.key);
             if rel.is_empty() {
                 return Err(format!("Не удалось создать материал из «{}»", drag.label));
@@ -466,11 +492,30 @@ pub(crate) fn assign_drag_to_slot(
             }
             Ok(format!("Интерфейс «{}» → {target}", drag.label))
         }
-        AssetKind::Texture => {
-            let EntitySlot::Decal(index) = slot else {
-                unreachable!("slot_accepts проверил тип");
-            };
-            assign_texture_to_decal(world, session, index, &drag.key)
+        AssetKind::Texture => match slot {
+            EntitySlot::Decal(index) => assign_texture_to_decal(world, session, index, &drag.key),
+            EntitySlot::FogVolume(index) => {
+                let key = format!("{ROOT}/{}", drag.key);
+                if world.textures.id_of(&key).is_none() {
+                    let (rgba, w, h, mips) =
+                        crate::texture_import::load_texture_for_library(&key)
+                            .map_err(|e| e.to_string())?;
+                    Arc::make_mut(&mut world.textures).push_mips(
+                        key.clone(), &rgba, w, h, &mips
+                    );
+                }
+                let before = world.get_entity(slot)
+                    .ok_or_else(|| "Объём исчез из сцены".to_string())?;
+                let mut after = world.fog_volume_nodes[index].clone();
+                after.texture = Some(key);
+                world.set_entity(slot, crate::world::EntityValue::FogVolume(after.clone()));
+                world.touch();
+                session.push_entity_edit(
+                    world, slot, before, crate::world::EntityValue::FogVolume(after)
+                );
+                Ok(format!("Density atlas «{}» → {target}", drag.label))
+            }
+            _ => unreachable!("slot_accepts проверил тип"),
         }
         AssetKind::DecalMaterial => {
             let EntitySlot::Decal(index) = slot else {
@@ -512,13 +557,26 @@ fn assign_drag_to_viewport(
 ) -> Result<String, String> {
     use crate::world::EntitySlot;
     let (slot, surface) = match drag.kind {
-        AssetKind::Material | AssetKind::ShaderGraph => (
+        AssetKind::Material => (
             session
                 .selected
                 .map(EntitySlot::Object)
                 .ok_or_else(|| "Сначала выделите объект".to_string())?,
             session.selected_surface,
         ),
+        AssetKind::ShaderGraph => {
+            if let Some(index) = session.selected_fog_volume {
+                (EntitySlot::FogVolume(index), None)
+            } else {
+                (
+                    session
+                        .selected
+                        .map(EntitySlot::Object)
+                        .ok_or_else(|| "Выделите объект или туманный объём".to_string())?,
+                    session.selected_surface,
+                )
+            }
+        },
         AssetKind::ShaderCode => (
             session
                 .selected
@@ -761,6 +819,17 @@ pub(crate) fn drop_payload(
         // albedo → normal → mr), без материала — новый .gdm в assets/decals/.
         // Без выделенной декали — прежний спавн меша с текстурой.
         AssetKind::Texture => {
+            if let Some(index) = session.selected_fog_volume {
+                let result = assign_drag_to_slot(
+                    world,
+                    session,
+                    &drag,
+                    crate::world::EntitySlot::FogVolume(index),
+                    None,
+                );
+                report_assignment(session, result);
+                return;
+            }
             // Назначение декали — по гружённому ключу, как раньше.
             if texture_drag_decal_target(world, session).is_some() {
                 let result = assign_drag_to_viewport(world, session, &drag);
@@ -1515,6 +1584,7 @@ pub(crate) fn new_shader_code(
         // не имеют.
         SgKind::Function | SgKind::Free => "function",
         SgKind::Particle => "particle",
+        SgKind::Volume => "volume",
     };
     let root = PathBuf::from(ROOT);
     let mut rel = String::new();
@@ -1747,6 +1817,7 @@ pub(crate) enum MaterialPreset {
     Surface,
     Unlit,
     CustomLighting,
+    Volume,
     Function,
 }
 
@@ -1765,6 +1836,7 @@ pub(crate) fn new_shader_graph_asset(
         MaterialPreset::Surface => ("Новый шейдер-граф", "gsg"),
         MaterialPreset::Unlit => ("Новый unlit шейдер-граф", "gsg"),
         MaterialPreset::CustomLighting => ("Новый custom lighting шейдер-граф", "gsg"),
+        MaterialPreset::Volume => ("Новый объёмный шейдер-граф", "gsg"),
         MaterialPreset::Function => ("Новая шейдер-функция", "gsf"),
     };
     let mut gsg_rel = String::new();
@@ -1795,6 +1867,7 @@ pub(crate) fn new_shader_graph_asset(
         MaterialPreset::Surface => graphon_render::ShaderGraph::new_surface(&stem),
         MaterialPreset::Unlit => graphon_render::ShaderGraph::new_unlit(&stem),
         MaterialPreset::CustomLighting => graphon_render::ShaderGraph::new_custom_lighting(&stem),
+        MaterialPreset::Volume => graphon_render::ShaderGraph::new_volume(&stem),
         MaterialPreset::Function => graphon_render::ShaderGraph::new_function(&stem),
     };
     if let Err(e) = std::fs::write(root.join(&gsg_rel), g.to_gsg_string().unwrap_or_default()) {

@@ -28,6 +28,13 @@ pub struct FogVolumeNode {
     pub tint: [f32; 3],
     /// Пиковая плотность в центре (1/м).
     pub density: f32,
+    /// 0 = legacy froxel-volume; иначе UID Volume-графа.
+    pub shader: u64,
+    pub shader_rel: Option<String>,
+    /// PNG-атлас row-major Z-срезов плотности.
+    pub texture: Option<String>,
+    pub atlas: [u32; 2],
+    pub steps: u32,
 }
 
 impl Default for FogVolumeNode {
@@ -42,6 +49,11 @@ impl Default for FogVolumeNode {
             radius: 2.0,
             tint: [1.0, 1.0, 1.0],
             density: 0.1,
+            shader: 0,
+            shader_rel: None,
+            texture: None,
+            atlas: [8, 8],
+            steps: 48,
         }
     }
 }
@@ -49,12 +61,19 @@ impl Default for FogVolumeNode {
 impl FogVolumeNode {
     /// Снапшот для рендера: центр — мировая поза (после
     /// recompute_hierarchy), остальное — как есть.
-    pub fn snapshot(&self) -> graphon_render::snapshot::FogVolumeSnapshot {
+    pub fn snapshot(
+        &self,
+        textures: &graphon_render::textures::TextureLibrary,
+    ) -> graphon_render::snapshot::FogVolumeSnapshot {
         graphon_render::snapshot::FogVolumeSnapshot {
             center: self.transform.col(3).truncate(),
-            radius: self.radius,
+            radius: self.radius.max(0.01),
             tint: Vec3::from_array(self.tint),
-            density: self.density,
+            density: self.density.max(0.0),
+            shader: self.shader,
+            texture_layer: self.texture.as_deref().and_then(|n| textures.id_of(n)),
+            atlas: [self.atlas[0].max(1), self.atlas[1].max(1)],
+            steps: self.steps.clamp(4, 64),
         }
     }
 }

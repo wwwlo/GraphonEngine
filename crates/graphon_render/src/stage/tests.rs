@@ -54,6 +54,7 @@ mod pt_scene_tests {
             ui: None,
             time_s: 0.0,
             compute_graphs: Vec::new(),
+            volume_graphs: Vec::new(),
             sky_graph: None,
             fn_graphs: Vec::new(),
             material_pipelines: Vec::new(),
@@ -322,6 +323,10 @@ mod pt_scene_tests {
                 radius: 5.0,
                 tint: Vec3::ONE,
                 density: 0.5,
+                shader: 0,
+                texture_layer: None,
+                atlas: [8, 8],
+                steps: 48,
             }]
         };
         let mut vol_a = base();

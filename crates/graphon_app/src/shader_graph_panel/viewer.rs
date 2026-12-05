@@ -163,6 +163,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
     match kind {
         // Выход (master-нода ASE — зелёная).
         SgNodeKind::SurfaceOutput
+        | SgNodeKind::VolumeOutput
         | SgNodeKind::MaterialPassOutput { .. }
         | SgNodeKind::PassTargetRead { .. }
         | SgNodeKind::GlassOutput
@@ -195,7 +196,8 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::ParamGlobal { .. }
         | SgNodeKind::ParamArray { .. } => C::Param,
         // Текстуры и экран — охра.
-        SgNodeKind::SampleTexture { .. }
+        SgNodeKind::VolumeTexture
+        | SgNodeKind::SampleTexture { .. }
         | SgNodeKind::SampleTextureLayer { .. }
         | SgNodeKind::MaterialLayer
         | SgNodeKind::ConstantTexture { .. }

@@ -1254,7 +1254,7 @@ pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
     let binding = match kind {
         SgKind::Surface | SgKind::MaterialPass => 3,
         SgKind::Glass => 5,
-        SgKind::Post | SgKind::Sky | SgKind::Particle => 4,
+        SgKind::Post | SgKind::Sky | SgKind::Particle | SgKind::Volume => 4,
         SgKind::Compute => 5,
         // Функция своей страницы не имеет (параметры запрещены, SG19).
         SgKind::Function => 3,
@@ -2522,6 +2522,7 @@ impl<'g> Codegen<'g> {
                 SgKind::Sky => SgNodeKind::SkyOutput,
                 SgKind::Particle => SgNodeKind::ParticleOutput,
                 SgKind::Compute => SgNodeKind::ComputeOutput,
+                SgKind::Volume => SgNodeKind::VolumeOutput,
                 SgKind::Function => SgNodeKind::FunctionOutput {
                     outputs: Vec::new(),
                 },
@@ -3158,6 +3159,10 @@ impl<'g> Codegen<'g> {
                 } else {
                     Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
                 }
+            } else if class == SgKind::Volume && !kind.volume_allowed() {
+                Some("нода недоступна в Volume-графе: только параметры, math, позиция/время/камера/свет и volume-ноды".to_string())
+            } else if class != SgKind::Volume && kind.volume_only() {
+                Some("нода доступна только Volume-графам".to_string())
             } else if class == SgKind::Particle && !kind.particle_allowed() {
                 Some(
                     "нода недоступна в particle-графе: разрешены параметры, math, UV/Time, Particle-входы (UV/flow/нормаль), depth-fade, экранная позиция, sun/ambient и baked/param textures без отдельного сэмплера"

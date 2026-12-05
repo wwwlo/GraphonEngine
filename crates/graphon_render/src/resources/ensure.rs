@@ -1275,7 +1275,10 @@ impl FrameResources {
     ) {
         let fn_source = FrameFnSource(fns);
         for fg in frames {
-            if matches!(fg.graph.kind, SgKind::Particle | SgKind::MaterialPass) {
+            if matches!(
+                fg.graph.kind,
+                SgKind::Particle | SgKind::MaterialPass | SgKind::Volume
+            ) {
                 continue;
             }
             // Ключ варианта — (uid, стат-хэш). Рукописный код (SG16): хэш
@@ -3407,6 +3410,11 @@ impl FrameResources {
                 uid,
                 static_key,
                 "MaterialPass компилируется через ensure_material_pass_variants".into(),
+            ),
+            SgKind::Volume => Self::error_variant(
+                uid,
+                static_key,
+                "Volume компилируется через volume runtime".into(),
             ),
             // Свободные графы (SG20a): конвертер без рантайма до SG21;
             // исполнение из собственной ресурсной таблицы появится с

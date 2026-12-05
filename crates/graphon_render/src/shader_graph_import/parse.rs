@@ -1480,6 +1480,7 @@ impl BlockParse {
             SgKind::Sky => SgNodeKind::SkyOutput,
             SgKind::Compute => SgNodeKind::ComputeOutput,
             SgKind::Particle => SgNodeKind::ParticleOutput,
+            SgKind::Volume => SgNodeKind::VolumeOutput,
             // .gsf (SG19) шаблонным путём не импортируется.
             SgKind::Function => SgNodeKind::FunctionOutput {
                 outputs: Vec::new(),

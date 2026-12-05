@@ -69,6 +69,7 @@ fn details_graph_ui(
                     SgKind::Post => "пост-обработка",
                     SgKind::Sky => "небо",
                     SgKind::Compute => "вычисления",
+                    SgKind::Volume => "объём",
                     SgKind::Function => "функция",
                     SgKind::Free => "свободный",
                     SgKind::Particle => "частицы",
@@ -81,6 +82,7 @@ fn details_graph_ui(
                         (SgKind::Post, "пост-обработка"),
                         (SgKind::Sky, "небо"),
                         (SgKind::Compute, "вычисления"),
+                        (SgKind::Volume, "объём"),
                         (SgKind::Particle, "частицы"),
                         // Свободный (SG24e-фикс): класс рукописного графа —
                         // конвертация шаблонного разрешена (entry сеется
@@ -398,6 +400,7 @@ pub(crate) fn replace_class_output(panel: &mut PanelState) {
                     | SgNodeKind::SkyOutput
                     | SgNodeKind::ComputeOutput
                     | SgNodeKind::ParticleOutput
+                    | SgNodeKind::VolumeOutput
                     | SgNodeKind::FunctionOutput { .. }
                     | SgNodeKind::FreeOutput { .. }
                     | SgNodeKind::FreeVertexOutput
@@ -432,6 +435,7 @@ pub(crate) fn replace_class_output(panel: &mut PanelState) {
         SgKind::Sky => SgNodeKind::SkyOutput,
         SgKind::Compute => SgNodeKind::ComputeOutput,
         SgKind::Particle => SgNodeKind::ParticleOutput,
+        SgKind::Volume => SgNodeKind::VolumeOutput,
         SgKind::Function => SgNodeKind::FunctionOutput {
             outputs: Vec::new(),
         },

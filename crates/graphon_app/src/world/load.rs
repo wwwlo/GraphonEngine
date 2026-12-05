@@ -788,6 +788,28 @@ impl World {
             // дерева пишет сюда же.
             child_order: scene.child_order.clone(),
         };
+        // Volume-графы локальных объёмов резолвятся после сборки World:
+        // loader Shader Graph пишет в общий реестр мира, а нода хранит uid.
+        let volume_refs: Vec<(usize, String)> = world
+            .fog_volume_nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.shader_rel.clone().map(|rel| (i, rel)))
+            .collect();
+        for (i, rel) in volume_refs {
+            match world.load_shader_graph(&rel) {
+                Ok(uid) if world
+                    .shader_graphs
+                    .get(&uid)
+                    .is_some_and(|g| g.kind == graphon_render::SgKind::Volume) =>
+                {
+                    world.fog_volume_nodes[i].shader = uid;
+                }
+                Ok(_) => log::warn!("volume-граф «{rel}» — класс не Volume, используется legacy fog"),
+                Err(e) => log::warn!("volume-граф «{rel}»: {e}"),
+            }
+        }
+
         // Небо (нода «Мир»): режим и яркость — сразу из сейва; HDRI
         // декодируется из rel-пути, sky-граф резолвится в uid с проверкой
         // класса (тот же путь, что у пикера в инспекторе).

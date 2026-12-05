@@ -517,6 +517,8 @@ pub const PARTICLES_WGSL: &str = include_str!("../../../../shaders/particles.wgs
 pub const PARTICLES_SHADOW_WGSL: &str = include_str!("../../../../shaders/particles_shadow.wgsl");
 /// Шаблон compute-пасса (графы [`SgKind::Compute`], SG15).
 pub const COMPUTE_WGSL: &str = include_str!("../../../../shaders/compute_graph.wgsl");
+/// Volume host: depth-aware local raymarch.
+pub const VOLUME_WGSL: &str = include_str!("../../../../shaders/volume_graph.wgsl");
 /// Шаблон прохода многопроходного материала (SgKind::MaterialPass):
 /// mesh-вершины + динамический fragment output под color targets пасса.
 pub const MATERIAL_PASS_WGSL: &str = include_str!("../../../../shaders/material_pass.wgsl");
@@ -565,6 +567,7 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
             ],
         )),
         SgKind::Compute => Ok((COMPUTE_WGSL, &["sg_color"])),
+        SgKind::Volume => Ok((VOLUME_WGSL, &["sg_density", "sg_albedo", "sg_emission", "sg_anisotropy"])),
         SgKind::Function => Err(format!(
             "{kind:?}: у функции нет своего шаблона — эмиссия через FunctionCall"
         )),

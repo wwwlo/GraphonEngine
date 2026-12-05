@@ -796,6 +796,8 @@ pub struct FrameResources {
     /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
     /// из которых они собраны (правка графа — перекомпиляция).
     pub(crate) surface_variants: Vec<SurfaceVariant>,
+    /// Универсальные локальные Volume-графы и draw-группы кадра.
+    pub(crate) volume_runtime: VolumeRuntime,
     /// Скомпилированные варианты MaterialPass.
     pub(crate) material_pass_variants: Vec<MaterialPassVariant>,
     /// Ключ варианта → индекс; сбрасывается очисткой variants.

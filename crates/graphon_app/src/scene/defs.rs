@@ -1152,6 +1152,14 @@ pub struct SceneFogVolume {
     pub tint: [f32; 3],
     /// Пиковая плотность в центре (1/м).
     pub density: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    #[serde(default = "default_volume_atlas", skip_serializing_if = "is_default_volume_atlas")]
+    pub atlas: [u32; 2],
+    #[serde(default = "default_volume_steps", skip_serializing_if = "is_default_volume_steps")]
+    pub steps: u32,
 }
 
 /// Легаси-формат локальных туманных объёмов в `settings.fog_volumes`
@@ -1687,7 +1695,20 @@ pub struct GesFogVolume {
         skip_serializing_if = "is_default_fog_volume_density"
     )]
     pub density: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    #[serde(default = "default_volume_atlas", skip_serializing_if = "is_default_volume_atlas")]
+    pub atlas: [u32; 2],
+    #[serde(default = "default_volume_steps", skip_serializing_if = "is_default_volume_steps")]
+    pub steps: u32,
 }
+
+pub(crate) fn default_volume_atlas() -> [u32; 2] { [8, 8] }
+pub(crate) fn is_default_volume_atlas(v: &[u32; 2]) -> bool { *v == [8, 8] }
+pub(crate) fn default_volume_steps() -> u32 { 48 }
+pub(crate) fn is_default_volume_steps(v: &u32) -> bool { *v == 48 }
 
 pub(crate) fn default_fog_volume_radius() -> f32 {
     2.0

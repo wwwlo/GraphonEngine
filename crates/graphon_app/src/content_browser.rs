@@ -1629,6 +1629,14 @@ fn browser_body_ui(
                             new_shader_graph_asset(world, session, &cwd, MaterialPreset::Surface);
                             ui.close();
                         }
+                        if ui
+                            .button("Создать объёмный Shader Graph")
+                            .on_hover_text("Volume .gsg: локальный туман, облака и дым с 3D raymarch")
+                            .clicked()
+                        {
+                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Volume);
+                            ui.close();
+                        }
                         // Создать шейдер-функцию (SG19, Unity Create > Sub
                         // Graph): .gsf без своего пайплайна — вызывается из
                         // шаблонных графов нодой FunctionCall.

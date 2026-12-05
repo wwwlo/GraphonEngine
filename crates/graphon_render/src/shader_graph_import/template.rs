@@ -502,6 +502,7 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         SgKind::Glass,
         SgKind::Post,
         SgKind::Particle,
+        SgKind::Volume,
         SgKind::Sky,
         SgKind::Compute,
     ] {

@@ -264,6 +264,7 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "Шероховатость материала",
             SgNodeKind::ObjectMetalness => "Металличность материала",
             SgNodeKind::ObjectEmissive => "Свечение материала",
+            SgNodeKind::VolumeTexture => "Текстура объёма 3D",
             SgNodeKind::SampleTexture { .. } => "Образец текстуры",
             SgNodeKind::SampleTextureLayer { .. } => "Образец текстуры (слой)",
             SgNodeKind::SampleObject => "Сэмпл текстуры-объекта",
@@ -466,6 +467,7 @@ impl SgNodeKind {
             SgNodeKind::PostOutput => "Пост (выход)",
             SgNodeKind::SkyOutput => "Небо (выход)",
             SgNodeKind::ParticleOutput => "Частица (выход)",
+            SgNodeKind::VolumeOutput => "Объём (выход)",
             SgNodeKind::ComputeOutput => "Compute (выход)",
             SgNodeKind::VertexOutput => "Вершина (выход)",
             SgNodeKind::FunctionOutput { .. } => "Функция (выход)",
@@ -554,6 +556,8 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "Шероховатость материала объекта.",
             SgNodeKind::ObjectMetalness => "Металличность материала объекта.",
             SgNodeKind::ObjectEmissive => "Свечение материала объекта.",
+            SgNodeKind::VolumeTexture => "Сэмплирует назначенную объёму 3D-текстуру плотности по uvw.",
+            SgNodeKind::VolumeOutput => "Выход объёма: density, albedo рассеяния, emission и anisotropy.",
             SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
             SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
             // Планарное отражение (Этап 5; доработка Этап 9 — вход «Смещение»
@@ -1321,6 +1325,10 @@ impl SgNodeKind {
             default: "vec3f(0.0)",
         }];
         match self {
+            SgNodeKind::VolumeTexture => &[
+                SgPort { name: "uvw", ty: SgType::Vec3, default: "in.local * 0.5 + vec3f(0.5)" },
+                SgPort { name: "level", ty: SgType::Scalar, default: "0.0" },
+            ],
             // Частица (этап 6): flow-UV системы, UV flipbook-атласа и TBN.
             // Порты — обычные WGSL-значения; хост-параметры (frame/tiles)
             // берутся из varyings/таблицы систем в хелперах particles.wgsl.
@@ -2420,6 +2428,12 @@ impl SgNodeKind {
             // тип определяет ребро (панель пускает любой, кодоген
             // полиморфен).
             SgNodeKind::Reroute => SCALAR_IN,
+            SgNodeKind::VolumeOutput => &[
+                SgPort { name: "density", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "albedo", ty: SgType::Vec3, default: "vec3f(1.0)" },
+                SgPort { name: "emission", ty: SgType::Vec3, default: "vec3f(0.0)" },
+                SgPort { name: "anisotropy", ty: SgType::Scalar, default: "0.0" },
+            ],
             SgNodeKind::SurfaceOutput => &[
                 SgPort {
                     name: "base_color",
@@ -2686,6 +2700,7 @@ impl SgNodeKind {
             | SgNodeKind::ObjectRoughness
             | SgNodeKind::ObjectMetalness
             | SgNodeKind::ObjectEmissive => &[SgType::Scalar],
+            SgNodeKind::VolumeTexture => &[SgType::Scalar],
             SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. }
@@ -2839,6 +2854,7 @@ impl SgNodeKind {
             SgNodeKind::ConstantVec2 { .. } => &[],
             // Виртуальный выход как у Constant* (инлайн в позицию выражения).
             SgNodeKind::NamedConst { .. } => &[],
+            SgNodeKind::VolumeOutput => &[],
             SgNodeKind::SurfaceOutput => &[],
             SgNodeKind::MaterialPassOutput { .. } => &[],
             SgNodeKind::GlassOutput => &[],
@@ -2935,6 +2951,8 @@ impl SgNodeKind {
                 | SgNodeKind::RoundedRect
                 | SgNodeKind::Polygon
                 | SgNodeKind::Dither
+                | SgNodeKind::VolumeTexture
+                | SgNodeKind::VolumeOutput
                 | SgNodeKind::SurfaceOutput
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
@@ -2989,6 +3007,44 @@ impl SgNodeKind {
     /// классов нет (палитра их им не показывает, смена класса — блок).
     /// Discard (SG24d) там же: это стейтмент, у шаблонного кодогена
     /// выражений для него нет.
+    pub fn volume_only(&self) -> bool {
+        matches!(self, SgNodeKind::VolumeTexture | SgNodeKind::VolumeOutput)
+    }
+
+    pub fn volume_allowed(&self) -> bool {
+        if self.volume_only() { return true; }
+        if self.compute_only() || self.vertex_only() || self.free_only() || self.sky_only() || self.particle_only() {
+            return false;
+        }
+        !matches!(self,
+            SgNodeKind::ObjectAlbedo | SgNodeKind::ObjectRoughness | SgNodeKind::ObjectMetalness |
+            SgNodeKind::ObjectEmissive | SgNodeKind::TangentWorld | SgNodeKind::BitangentWorld |
+            SgNodeKind::TangentNormalToWorld | SgNodeKind::SampleTexture { .. } |
+            SgNodeKind::SampleTextureLayer { .. } | SgNodeKind::ConstantTexture { .. } |
+            SgNodeKind::BakedTexture { .. } | SgNodeKind::ParamTexture { .. } |
+            SgNodeKind::MaterialLayer | SgNodeKind::SamplerState { .. } |
+            SgNodeKind::TextureObject { .. } | SgNodeKind::SampleObject |
+            SgNodeKind::SampleNormal { .. } | SgNodeKind::NormalFromHeight { .. } |
+            SgNodeKind::TriplanarTexture { .. } | SgNodeKind::TriplanarBaked { .. } |
+            SgNodeKind::SceneColor | SgNodeKind::SceneDepth | SgNodeKind::SampleTextureLevel |
+            SgNodeKind::TextureLoad | SgNodeKind::TextureDimensions | SgNodeKind::DepthLoad |
+            SgNodeKind::Gbuffer1Load | SgNodeKind::PyramidLoad | SgNodeKind::TextureLevels |
+            SgNodeKind::ChainLoad | SgNodeKind::ScreenProbe { .. } | SgNodeKind::DepthFade |
+            SgNodeKind::PlanarReflection | SgNodeKind::SampleCubemap { .. } |
+            SgNodeKind::BakedCubemap { .. } | SgNodeKind::NumPointLights |
+            SgNodeKind::PointLightByIndex | SgNodeKind::ShadowAtten | SgNodeKind::SpotAtten |
+            SgNodeKind::PointShadowAtten | SgNodeKind::SampleIrradiance |
+            SgNodeKind::SampleReflectionProbe | SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr |
+            SgNodeKind::Dpdx | SgNodeKind::Dpdy | SgNodeKind::Fwidth | SgNodeKind::Ellipse |
+            SgNodeKind::RoundedRect | SgNodeKind::Polygon | SgNodeKind::Dither |
+            SgNodeKind::SurfaceOutput | SgNodeKind::MaterialPassOutput { .. } |
+            SgNodeKind::PassTargetRead { .. } | SgNodeKind::GlassOutput | SgNodeKind::PostOutput |
+            SgNodeKind::SkyOutput | SgNodeKind::ParticleOutput | SgNodeKind::ComputeOutput |
+            SgNodeKind::SurfaceParameters { .. } | SgNodeKind::MaterialParameters { .. } |
+            SgNodeKind::ParamGlobal { .. } | SgNodeKind::ParamArray { .. }
+        )
+    }
+
     /// Нода только класса Sky: пины/прелюд живут в шаблоне sky_graph.wgsl
     /// (sg_sky_dir), остальным классам не показываются и запрещены кодогеном.
     pub fn sky_only(&self) -> bool {
@@ -3360,6 +3416,12 @@ impl SgNodeKind {
     /// Выборки текстур и чтение кадра сцены.
     fn expr_texture(&self, ins: &[String], out: usize) -> Option<String> {
         Some(match self {
+            SgNodeKind::VolumeTexture => {
+                return Some(format!(
+                    "textureSampleLevel(volume_tex, volume_sampler, clamp({}, vec3f(0.0), vec3f(1.0)), max({}, 0.0)).r",
+                    ins[0], ins[1]
+                ));
+            }
             SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. } => {
