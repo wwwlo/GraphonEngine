@@ -263,8 +263,7 @@ impl VolumeRuntime {
                 for y in 0..tile_h {
                     let src = (((sy + y) * crate::textures::TEXTURE_SIZE + sx) * 4) as usize;
                     let dst = z as usize * image_stride + y as usize * stride;
-                    packed[dst..dst + row_bytes]
-                        .copy_from_slice(&asset.rgba[src..src + row_bytes]);
+                    packed[dst..dst + row_bytes].copy_from_slice(&asset.rgba[src..src + row_bytes]);
                 }
             }
             let size = Extent3d {
