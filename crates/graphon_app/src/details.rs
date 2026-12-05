@@ -368,7 +368,7 @@ nodes:
                 // должна попадать в кадр, а не в сгиб (иглы снизу сгиба).
                 raw.screen_rect = Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1600.0, 1200.0),
+                    egui::vec2(1600.0, 1800.0),
                 ));
                 let mut full = ctx.run_ui(raw, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {

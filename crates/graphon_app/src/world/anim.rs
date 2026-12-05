@@ -410,10 +410,18 @@ impl World {
         }
     }
 
-    pub(super) fn apply_object_start_animation(&mut self, idx: usize, obj: &crate::scene::SceneObject) {
+    pub(super) fn apply_object_start_animation(
+        &mut self,
+        idx: usize,
+        obj: &crate::scene::SceneObject,
+    ) {
         let Some(anim) = &obj.animation else { return };
-        let Some(animator) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
-        let Some(skin) = self.meshes.skin_of(animator.mesh) else { return };
+        let Some(animator) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
+        let Some(skin) = self.meshes.skin_of(animator.mesh) else {
+            return;
+        };
         animator.controller.stop_all(0.0);
         for (li, entry) in anim.layers.iter().enumerate() {
             let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {

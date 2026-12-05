@@ -779,7 +779,8 @@ fn toolbar(
     // тейк сцены — тот, что играет Play; панель переключает и его.
     take_row(ui, world, session, asset, rel, take);
     let mut autoplay = asset.autoplay;
-    if ui.checkbox(&mut autoplay, "Автозапуск в Play")
+    if ui
+        .checkbox(&mut autoplay, "Автозапуск в Play")
         .on_hover_text("Снимите для запуска кнопкой или нодой Play Sequence")
         .changed()
     {
@@ -1239,9 +1240,17 @@ fn add_track_menu(
                     matches!(track, SeqTrack::Property { entity, path: p, .. } if *entity == o.id && p == path)
                 });
                 if ui.add_enabled(!exists, egui::Button::new(label)).clicked() {
-                    push_track(session, asset, rel, take, SeqTrack::Property {
-                        entity: o.id, path: path.into(), keys: Vec::new(),
-                    });
+                    push_track(
+                        session,
+                        asset,
+                        rel,
+                        take,
+                        SeqTrack::Property {
+                            entity: o.id,
+                            path: path.into(),
+                            keys: Vec::new(),
+                        },
+                    );
                     ui.close();
                 }
             }
@@ -2064,7 +2073,11 @@ fn track_label(world: &World, track: &SeqTrack) -> String {
             if *entity == 0 {
                 format!("Сцена · {path}")
             } else {
-                let kind = if path.starts_with("light.") { "Свет" } else { "Объект" };
+                let kind = if path.starts_with("light.") {
+                    "Свет"
+                } else {
+                    "Объект"
+                };
                 format!("{kind} · {} · {path}", entity_name(world, *entity))
             }
         }

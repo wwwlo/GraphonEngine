@@ -429,7 +429,11 @@ impl World {
                                 f32: fired.clip as f32,
                                 flag: false,
                                 vec3: self.instances[animator.instance]
-                                    .instance.transform.w_axis.truncate().to_array(),
+                                    .instance
+                                    .transform
+                                    .w_axis
+                                    .truncate()
+                                    .to_array(),
                                 entity,
                             });
                         }
@@ -1310,12 +1314,20 @@ impl World {
         params: &BTreeMap<String, crate::behavior_graph::BgValue>,
     ) {
         for uid in uids {
-            let Some(plan) = self.bg_plan(uid) else { continue };
-            let Some(graph) = self.behavior_graphs.get(&uid) else { continue };
+            let Some(plan) = self.bg_plan(uid) else {
+                continue;
+            };
+            let Some(graph) = self.behavior_graphs.get(&uid) else {
+                continue;
+            };
             self.play_bg.push_back(PlayBg {
-                entity: id, graph_uid: uid,
+                entity: id,
+                graph_uid: uid,
                 rt: crate::behavior_graph::BgRuntime::from_graph_with(graph, params),
-                plan, tick_accum: 0.0, pending_events: Vec::new(), skipped_frame: false,
+                plan,
+                tick_accum: 0.0,
+                pending_events: Vec::new(),
+                skipped_frame: false,
             });
         }
     }
@@ -2133,8 +2145,7 @@ impl World {
             // проходе, не выдаём следующему графу уже погашенные грани.
             let input_allowed = self.player_control_enabled
                 && input_epoch == self.player_control_epoch
-                && (!is_camera
-                    || (self.camera_control_enabled && !self.sequence_owns_camera()));
+                && (!is_camera || (self.camera_control_enabled && !self.sequence_owns_camera()));
             let frame = crate::behavior_graph::BgFrame {
                 dt: tick_dt,
                 play_time,
@@ -2739,8 +2750,7 @@ impl World {
             // (масштаб запекает add_body_hull).
             let asset = meshes.asset(o.instance.mesh);
             let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
-            let verts: Vec<[f32; 3]> =
-                cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
+            let verts: Vec<[f32; 3]> = cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
             if verts.is_empty() {
                 log::warn!("физика: «{}» — меш без вершин, hull пропущен", o.name);
                 return false;
@@ -2786,7 +2796,11 @@ impl World {
         let Some(index) = self.instances.iter().position(|o| o.id == id) else {
             return false;
         };
-        if self.ragdolls.get(&index).is_some_and(|ragdoll| ragdoll.active) {
+        if self
+            .ragdolls
+            .get(&index)
+            .is_some_and(|ragdoll| ragdoll.active)
+        {
             return false;
         }
         let object = &self.instances[index];
@@ -2828,7 +2842,9 @@ impl World {
                     break;
                 }
                 if parent == id {
-                    self.play_cam.pos = self.cameras.iter()
+                    self.play_cam.pos = self
+                        .cameras
+                        .iter()
                         .find(|c| c.id == camera)
                         .map_or(self.play_cam.pos, |c| c.transform.w_axis.truncate());
                     break;

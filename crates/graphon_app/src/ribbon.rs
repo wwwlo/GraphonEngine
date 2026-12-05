@@ -2490,7 +2490,7 @@ mod tests {
             f.texts
         );
         assert!(
-            f.texts.iter().any(|t| t.contains("play_smoke")),
+            f.texts.iter().any(|t| t.contains("anim_smoke")),
             "список сцен не виден: {:?}",
             f.texts
         );

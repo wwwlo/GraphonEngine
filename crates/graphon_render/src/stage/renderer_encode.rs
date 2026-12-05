@@ -742,12 +742,13 @@ impl Renderer {
                     let Some(&vi) = self.resources.material_pass_variant_of.get(&key) else {
                         continue;
                     };
-                    if p.layout.execution
-                        == crate::material_pass::PassExecution::Fullscreen
-                    {
-                        mp_fullscreen
-                            .entry(vi)
-                            .or_insert((p.params_key, i as u32, inst.mesh.0, lod));
+                    if p.layout.execution == crate::material_pass::PassExecution::Fullscreen {
+                        mp_fullscreen.entry(vi).or_insert((
+                            p.params_key,
+                            i as u32,
+                            inst.mesh.0,
+                            lod,
+                        ));
                         continue;
                     }
                     let bucket_key = (vi, inst.mesh.0, inst.section, p.params_key, lod);
@@ -1112,9 +1113,7 @@ impl Renderer {
             let mut end = cursor + 1;
             while end < max_end {
                 let next = mp_instances[end];
-                if (next.0, next.1, next.2, next.3, next.4)
-                    != (vi, mesh, section, key, lod)
-                {
+                if (next.0, next.1, next.2, next.3, next.4) != (vi, mesh, section, key, lod) {
                     break;
                 }
                 end += 1;
@@ -1809,10 +1808,7 @@ mod material_pass_order_tests {
             (0, 1, 0, 10, 0, 3, 9.0),
         ];
         sort_material_pass_instances(&mut items, |vi| vi == 0);
-        assert_eq!(
-            items.iter().map(|x| x.5).collect::<Vec<_>>(),
-            vec![2, 3, 1]
-        );
+        assert_eq!(items.iter().map(|x| x.5).collect::<Vec<_>>(), vec![2, 3, 1]);
     }
 
     #[test]
@@ -1823,9 +1819,6 @@ mod material_pass_order_tests {
             (0, 1, 0, 10, 0, 1, 4.0),
         ];
         sort_material_pass_instances(&mut items, |_| false);
-        assert_eq!(
-            items.iter().map(|x| x.5).collect::<Vec<_>>(),
-            vec![1, 3, 2]
-        );
+        assert_eq!(items.iter().map(|x| x.5).collect::<Vec<_>>(), vec![1, 3, 2]);
     }
 }

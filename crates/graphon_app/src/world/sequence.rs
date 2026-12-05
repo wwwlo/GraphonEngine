@@ -176,10 +176,13 @@ impl World {
                     && controls_camera(asset, self.sequence_take)
             })
         } else {
-            self.sequence_layers.iter().enumerate().any(|(index, layer)| {
-                playback.selection.includes(index, &layer.asset)
-                    && controls_camera(&layer.asset, layer.take)
-            })
+            self.sequence_layers
+                .iter()
+                .enumerate()
+                .any(|(index, layer)| {
+                    playback.selection.includes(index, &layer.asset)
+                        && controls_camera(&layer.asset, layer.take)
+                })
         }
     }
 
@@ -500,7 +503,10 @@ impl World {
             let object = self.instances.iter().find(|o| o.id == entity)?;
             return match path {
                 "entity.enabled" => Some(SeqValue::Bool(object.enabled)),
-                _ => object.interactable.as_ref().map(|c| SeqValue::Bool(c.enabled)),
+                _ => object
+                    .interactable
+                    .as_ref()
+                    .map(|c| SeqValue::Bool(c.enabled)),
             };
         }
         let light = self.lights.iter().find(|l| l.id == entity)?;
@@ -1134,7 +1140,9 @@ impl World {
                 .as_ref()
                 .is_some_and(|asset| asset.autoplay)
         } else {
-            self.sequence_layers.iter().any(|layer| layer.asset.autoplay)
+            self.sequence_layers
+                .iter()
+                .any(|layer| layer.asset.autoplay)
         };
         if has_auto {
             self.start_selected_sequence(SequenceSelection::Auto);
@@ -1232,7 +1240,10 @@ impl World {
 
     /// Игровой Stop оставляет последнюю позу; выход из Play откатывает снимок.
     pub fn stop_current_sequence(&mut self) -> bool {
-        if !self.sequence_play.is_some_and(|playback| !playback.finished) {
+        if !self
+            .sequence_play
+            .is_some_and(|playback| !playback.finished)
+        {
             return false;
         }
         self.emit_sequence_lifecycle("sequence-stopped");
@@ -1248,9 +1259,10 @@ impl World {
         };
         let rel = match playback.selection {
             SequenceSelection::Auto => None,
-            SequenceSelection::Layer(index) => {
-                self.sequence_layers.get(index).map(|layer| layer.rel.as_str())
-            }
+            SequenceSelection::Layer(index) => self
+                .sequence_layers
+                .get(index)
+                .map(|layer| layer.rel.as_str()),
             SequenceSelection::Direct => self.sequence_rel.as_deref(),
         };
         let name = match rel {
@@ -2168,7 +2180,9 @@ impl World {
                 return;
             }
             ("interactable.enabled", SeqValue::Bool(enabled)) => {
-                if let Some(component) = self.instances.iter_mut()
+                if let Some(component) = self
+                    .instances
+                    .iter_mut()
                     .find(|o| o.id == entity)
                     .and_then(|o| o.interactable.as_mut())
                 {
@@ -5012,10 +5026,19 @@ mod gameplay_property_tests {
         let mut asset = SequenceAsset::new_empty("visibility");
         asset.duration = 2.0;
         asset.tracks = vec![SeqTrack::Property {
-            entity: id, path: "entity.enabled".into(),
+            entity: id,
+            path: "entity.enabled".into(),
             keys: vec![
-                PropertyKey { t: 0.0, value: SeqValue::Bool(false), ease: SeqEase::Step },
-                PropertyKey { t: 1.0, value: SeqValue::Bool(true), ease: SeqEase::Step },
+                PropertyKey {
+                    t: 0.0,
+                    value: SeqValue::Bool(false),
+                    ease: SeqEase::Step,
+                },
+                PropertyKey {
+                    t: 1.0,
+                    value: SeqValue::Bool(true),
+                    ease: SeqEase::Step,
+                },
             ],
         }];
         world.sequence_asset = Some(asset);

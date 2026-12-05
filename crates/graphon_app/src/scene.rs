@@ -4341,7 +4341,13 @@ fn interactable_component_round_trips() {
     });
     let text = scene.to_ges_string(None).unwrap();
     let loaded = SceneData::from_ges_str(&text, &registry).unwrap();
-    assert_eq!(loaded.objects[0].interactable, scene.objects[0].interactable);
+    assert_eq!(
+        loaded.objects[0].interactable,
+        scene.objects[0].interactable
+    );
     let world = World::from_scene(&loaded);
-    assert_eq!(world.instances[0].interactable, scene.objects[0].interactable);
+    assert_eq!(
+        world.instances[0].interactable,
+        scene.objects[0].interactable
+    );
 }

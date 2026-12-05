@@ -1,9 +1,9 @@
 //! Behavior Graph: адресные события и управление Interactable.
-use std::sync::Arc;
 use graphon_behavior::{
     data_in, data_out, exec_port, BgEvent, BgFrame, BgNode, BgNodeCategory, BgNodeDef, BgPort,
     BgRuntime, BgType, BgValue, EvalCx, ExecCx, EXEC_IN, EXEC_NEXT,
 };
+use std::sync::Arc;
 
 pub(super) fn interaction_defs() -> Vec<Arc<dyn BgNodeDef>> {
     vec![

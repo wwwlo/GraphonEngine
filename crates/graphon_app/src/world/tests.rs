@@ -6851,7 +6851,10 @@ fn gameplay_camera_cut_and_timeline_ownership() {
     asset.duration = 0.1;
     asset.tracks = vec![
         SeqTrack::CameraCut {
-            keys: vec![CutKey { t: 0.0, camera: 101 }],
+            keys: vec![CutKey {
+                t: 0.0,
+                camera: 101,
+            }],
         },
         SeqTrack::Camera {
             entity: 101,
@@ -6942,9 +6945,15 @@ fn teleport_entity_resets_physics_and_uses_parent_local() {
     world.start_play();
     let destination = vec3(5.0, 8.0, 1.0);
     assert!(world.teleport_entity(9003, destination, true));
-    assert!(world.physics_body_position(9003).unwrap().abs_diff_eq(destination, TOL));
+    assert!(world
+        .physics_body_position(9003)
+        .unwrap()
+        .abs_diff_eq(destination, TOL));
     world.recompute_hierarchy();
-    assert!(world.bg_self_pos(9003).unwrap().abs_diff_eq(destination, TOL));
+    assert!(world
+        .bg_self_pos(9003)
+        .unwrap()
+        .abs_diff_eq(destination, TOL));
     assert!(!world.teleport_entity(9003, Vec3::splat(f32::NAN), true));
     assert!(!world.teleport_entity(99999, Vec3::ZERO, true));
     world.stop_play();
@@ -6957,11 +6966,18 @@ fn gameplay_prefab_creates_root_and_body() {
     let mut world = World::from_scene(&SceneData::empty());
     world.start_play();
     let position = vec3(10.0, 3.0, 2.0);
-    let id = world.spawn_gameplay_template("prefabs/test.gesp", &scene, position).unwrap();
+    let id = world
+        .spawn_gameplay_template("prefabs/test.gesp", &scene, position)
+        .unwrap();
     assert_ne!(id, 0);
     assert!(world.bg_self_pos(id).unwrap().abs_diff_eq(position, TOL));
-    assert!(world.physics_body_position(id).unwrap().abs_diff_eq(position, TOL));
-    let second = world.spawn_gameplay_template("prefabs/test.gesp", &scene, position).unwrap();
+    assert!(world
+        .physics_body_position(id)
+        .unwrap()
+        .abs_diff_eq(position, TOL));
+    let second = world
+        .spawn_gameplay_template("prefabs/test.gesp", &scene, position)
+        .unwrap();
     assert_ne!(id, second);
     world.stop_play();
 }
@@ -6996,10 +7012,18 @@ fn cinematic_button_asset_full_cycle() {
         ))
         .unwrap();
         world.behavior_graphs.insert(9977, graph);
-        world.instances.iter_mut().find(|o| o.id == 10).unwrap().behavior_graph = vec![9977];
-        world.sequence_asset = Some(crate::sequence::SequenceAsset::from_geseq_str(
-            include_str!("../../../../assets/sequences/cinematic_button.geseq"),
-        ).unwrap());
+        world
+            .instances
+            .iter_mut()
+            .find(|o| o.id == 10)
+            .unwrap()
+            .behavior_graph = vec![9977];
+        world.sequence_asset = Some(
+            crate::sequence::SequenceAsset::from_geseq_str(include_str!(
+                "../../../../assets/sequences/cinematic_button.geseq"
+            ))
+            .unwrap(),
+        );
         world.sequence_rel = Some(REL.into());
         world.start_play();
         assert_eq!(world.active_camera(), 3);
@@ -7026,9 +7050,16 @@ fn cinematic_button_asset_full_cycle() {
         assert!(world.player_control_enabled());
         assert_eq!(world.active_camera(), 3);
         assert!(world.instances.iter().find(|o| o.id == 2).unwrap().enabled);
-        let expected = if cancel { initial } else { vec3(8.0, 1.2, -4.0) };
+        let expected = if cancel {
+            initial
+        } else {
+            vec3(8.0, 1.2, -4.0)
+        };
         assert!(world.bg_self_pos(2).unwrap().abs_diff_eq(expected, 0.01));
-        assert!(world.physics_body_position(2).unwrap().abs_diff_eq(expected, 0.01));
+        assert!(world
+            .physics_body_position(2)
+            .unwrap()
+            .abs_diff_eq(expected, 0.01));
         world.stop_play();
     }
 }

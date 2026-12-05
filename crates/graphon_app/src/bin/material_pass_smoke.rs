@@ -10,9 +10,8 @@ use graphon_app::graphon_material::{
     GraphonMaterial, GraphonMaterialPass, MaterialFrameTarget, MaterialPassColorTarget,
     MaterialPassCompare, MaterialPassDepth, MaterialPassExecution, MaterialPassFormat,
     MaterialPassLoad, MaterialPassPhase, MaterialPassRead, MaterialPassReadAccess,
-    MaterialPassStencil,
-    MaterialPassStencilFace, MaterialPassStencilOp, MaterialPassStore, MaterialPassTarget,
-    MaterialPassTargetSpec,
+    MaterialPassStencil, MaterialPassStencilFace, MaterialPassStencilOp, MaterialPassStore,
+    MaterialPassTarget, MaterialPassTargetSpec,
 };
 use graphon_app::world::World;
 use graphon_render::shader_graph::{SgFnPin, SgKind, SgNode, SgNodeKind, SgPassReadAccess};

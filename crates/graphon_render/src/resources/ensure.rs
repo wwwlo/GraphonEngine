@@ -3040,10 +3040,7 @@ impl FrameResources {
                         cache: None,
                     })
                 };
-                (
-                    make("vs_mesh", false),
-                    Some(make("vs_mesh_skinned", true)),
-                )
+                (make("vs_mesh", false), Some(make("vs_mesh_skinned", true)))
             }
             crate::material_pass::PassExecution::Fullscreen => {
                 let pipe = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -3217,12 +3214,18 @@ impl FrameResources {
                 continue;
             }
             for color in &variant.layout.colors {
-                if matches!(color.target, crate::material_pass::PassTarget::Custom { .. }) {
+                if matches!(
+                    color.target,
+                    crate::material_pass::PassTarget::Custom { .. }
+                ) {
                     active_custom.insert(color.target.clone());
                 }
             }
             if let Some(depth) = &variant.layout.depth {
-                if matches!(depth.target, crate::material_pass::PassTarget::Custom { .. }) {
+                if matches!(
+                    depth.target,
+                    crate::material_pass::PassTarget::Custom { .. }
+                ) {
                     active_custom.insert(depth.target.clone());
                 }
             }

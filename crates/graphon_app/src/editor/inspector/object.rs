@@ -479,30 +479,45 @@ pub(crate) fn inspect_object(
     // Звук шагов (footsteps): привязки submesh к project-поверхностям и
     // риг шагов — авторские поля объекта, общий ObjectEdits/undo.
     footsteps_section_ui(ui, world, idx, &mut edits);
-    section_ui(ui, "obj_interactable", "Взаимодействие", |ui| {
-        let mut present = edits.interactable.is_some();
-        if ui.checkbox(&mut present, "Компонент взаимодействия").changed() {
-            edits.interactable = present.then(crate::scene::Interactable::default);
-            edits.dirty_interactable = true;
-        }
-        if let Some(component) = edits.interactable.as_mut() {
-            edits.dirty_interactable |= ui.checkbox(&mut component.enabled, "Доступно").changed();
-            edits.dirty_interactable |= ui.add(
-                egui::DragValue::new(&mut component.distance)
-                    .speed(0.05).range(0.0..=100.0).prefix("Дальность, м "),
-            ).changed();
-            ui.label("Действие ввода");
-            edits.dirty_interactable |= ui.add(
-                egui::TextEdit::singleline(&mut component.action).desired_width(140.0),
-            ).changed();
-            ui.label("Подсказка игроку");
-            edits.dirty_interactable |= ui.add(
-                egui::TextEdit::singleline(&mut component.prompt).desired_width(140.0),
-            ).changed();
-            edits.dirty_interactable |= ui.checkbox(&mut component.one_shot, "Одноразовое").changed();
-            ui.small("Нужен физический коллайдер объекта или его дочерней ноды");
-        }
-    });
+    section_ui(
+        ui,
+        "obj_interactable",
+        "Взаимодействие",
+        |ui| {
+            let mut present = edits.interactable.is_some();
+            if ui
+                .checkbox(&mut present, "Компонент взаимодействия")
+                .changed()
+            {
+                edits.interactable = present.then(crate::scene::Interactable::default);
+                edits.dirty_interactable = true;
+            }
+            if let Some(component) = edits.interactable.as_mut() {
+                edits.dirty_interactable |=
+                    ui.checkbox(&mut component.enabled, "Доступно").changed();
+                edits.dirty_interactable |= ui
+                    .add(
+                        egui::DragValue::new(&mut component.distance)
+                            .speed(0.05)
+                            .range(0.0..=100.0)
+                            .prefix("Дальность, м "),
+                    )
+                    .changed();
+                ui.label("Действие ввода");
+                edits.dirty_interactable |= ui
+                    .add(egui::TextEdit::singleline(&mut component.action).desired_width(140.0))
+                    .changed();
+                ui.label("Подсказка игроку");
+                edits.dirty_interactable |= ui
+                    .add(egui::TextEdit::singleline(&mut component.prompt).desired_width(140.0))
+                    .changed();
+                edits.dirty_interactable |= ui
+                    .checkbox(&mut component.one_shot, "Одноразовое")
+                    .changed();
+                ui.small("Нужен физический коллайдер объекта или его дочерней ноды");
+            }
+        },
+    );
     let surface_title = session
         .selected_surface
         .map(|s| {

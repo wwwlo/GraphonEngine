@@ -53,7 +53,8 @@ impl AudioDevice {
             let specifier =
                 if (api.alcIsExtensionPresent)(device, c"ALC_ENUMERATE_ALL_EXT".as_ptr()) != 0 {
                     consts::ALC_ALL_DEVICES_SPECIFIER
-                } else if (api.alcIsExtensionPresent)(device, c"ALC_ENUMERATION_EXT".as_ptr()) != 0 {
+                } else if (api.alcIsExtensionPresent)(device, c"ALC_ENUMERATION_EXT".as_ptr()) != 0
+                {
                     consts::ALC_DEVICE_SPECIFIER
                 } else {
                     return Err("перечисление устройств OpenAL недоступно".into());
@@ -106,15 +107,14 @@ impl AudioDevice {
                 return Err(format!("alcMakeContextCurrent: {}", ffi::alc_error_name(e)));
             }
 
-            let specifier = if (api.alcIsExtensionPresent)(
-                ptr::null_mut(),
-                c"ALC_ENUMERATE_ALL_EXT".as_ptr(),
-            ) != 0
-            {
-                consts::ALC_ALL_DEVICES_SPECIFIER
-            } else {
-                consts::ALC_DEVICE_SPECIFIER
-            };
+            let specifier =
+                if (api.alcIsExtensionPresent)(ptr::null_mut(), c"ALC_ENUMERATE_ALL_EXT".as_ptr())
+                    != 0
+                {
+                    consts::ALC_ALL_DEVICES_SPECIFIER
+                } else {
+                    consts::ALC_DEVICE_SPECIFIER
+                };
             let device_name = c_string((api.alcGetString)(device, specifier))
                 .unwrap_or_else(|| "<без имени>".into());
             let al_version = c_string((api.alGetString)(consts::AL_VERSION))

@@ -477,8 +477,12 @@ pub fn property_path_known(entity: u64, path: &str) -> bool {
     } else {
         matches!(
             path,
-            "light.intensity" | "light.color" | "light.radius" | "light.cast_shadows"
-                | "entity.enabled" | "interactable.enabled"
+            "light.intensity"
+                | "light.color"
+                | "light.radius"
+                | "light.cast_shadows"
+                | "entity.enabled"
+                | "interactable.enabled"
         )
     }
 }

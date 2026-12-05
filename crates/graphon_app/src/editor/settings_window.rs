@@ -283,7 +283,10 @@ fn audio_output_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
     if ui.button("Обновить список").clicked() {
         session.audio_output_refresh = true;
     }
-    let active = session.audio_output_active.as_deref().unwrap_or("нет звука");
+    let active = session
+        .audio_output_active
+        .as_deref()
+        .unwrap_or("нет звука");
     ui.small(format!("Активное: {}", short_device_name(active)))
         .on_hover_text(active);
     ui.small("Выбор применится после перезапуска редактора");
@@ -452,7 +455,10 @@ mod tests {
         let f = run(&ctx, &mut world, &mut session, vec![]);
         let click = click_at(&f.places, "USB headphones");
         run(&ctx, &mut world, &mut session, click);
-        assert_eq!(session.audio_output_device.as_deref(), Some("USB headphones"));
+        assert_eq!(
+            session.audio_output_device.as_deref(),
+            Some("USB headphones")
+        );
         let f = run(&ctx, &mut world, &mut session, vec![]);
         let click = click_at(&f.places, "Обновить список");
         run(&ctx, &mut world, &mut session, click);

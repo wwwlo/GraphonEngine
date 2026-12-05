@@ -687,7 +687,12 @@ impl World {
     fn game_camera_node_pose(&self, id: u64) -> Option<PlayCamera> {
         let camera = self.cameras.iter().find(|camera| camera.id == id)?;
         let (pos, yaw, pitch, roll) = camera_pose_decompose(camera.transform);
-        Some(PlayCamera { pos, yaw, pitch, roll })
+        Some(PlayCamera {
+            pos,
+            yaw,
+            pitch,
+            roll,
+        })
     }
 
     /// Эксклюзивная установка активной камеры (35b, «Main Camera» Unity):

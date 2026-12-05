@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use graphon_behavior::{
     data_in, data_out, exec_port, BgEvent, BgFrame, BgNode, BgNodeCategory, BgNodeDef,
-    BgParamDefault, BgParamSpec, BgParamType, BgPort, BgRuntime, BgType, BgValue, EvalCx,
-    ExecCx, EXEC_IN, EXEC_NEXT,
+    BgParamDefault, BgParamSpec, BgParamType, BgPort, BgRuntime, BgType, BgValue, EvalCx, ExecCx,
+    EXEC_IN, EXEC_NEXT,
 };
 
 pub(super) fn sequence_defs() -> Vec<Arc<dyn BgNodeDef>> {
@@ -37,13 +37,12 @@ pub(super) fn sequence_defs() -> Vec<Arc<dyn BgNodeDef>> {
 const ACTION_IN: &[BgPort] = &[EXEC_IN];
 const SEEK_IN: &[BgPort] = &[EXEC_IN, data_in("время, с", BgValue::F32(0.0))];
 const ACTION_OUT: &[BgPort] = &[EXEC_NEXT, exec_port("ошибка")];
-const PATH_PARAM: &[BgParamSpec] = &[BgParamSpec::with_default(
-    "sequence",
-    BgParamType::Str,
-    BgParamDefault::Str(""),
-)
-.with_label("последовательность")
-.with_hint("sequences/intro.geseq")];
+const PATH_PARAM: &[BgParamSpec] =
+    &[
+        BgParamSpec::with_default("sequence", BgParamType::Str, BgParamDefault::Str(""))
+            .with_label("последовательность")
+            .with_hint("sequences/intro.geseq"),
+    ];
 
 enum SequenceAction {
     Play,
@@ -230,9 +229,7 @@ impl BgNodeDef for SequenceEvent {
             2 => Some(BgValue::Vec3(event.vec3_of("vec3"))),
             3 => Some(BgValue::Entity(event.entity_of("entity"))),
             4 => Some(BgValue::Str(
-                self.event_path(&event.name)
-                    .unwrap_or_default()
-                    .to_string(),
+                self.event_path(&event.name).unwrap_or_default().to_string(),
             )),
             _ => None,
         }

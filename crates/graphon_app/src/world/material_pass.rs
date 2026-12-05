@@ -325,9 +325,9 @@ impl World {
             }
 
             if owner == uid
-                && writers.iter().any(|(writer_order, writer)| {
-                    writer.phase == p.phase && *writer_order >= order
-                })
+                && writers
+                    .iter()
+                    .any(|(writer_order, writer)| writer.phase == p.phase && *writer_order >= order)
             {
                 return Some(format!(
                     "проход «{}»: read «{}» читает custom:{custom} до его записи в той же фазе",
@@ -586,10 +586,7 @@ fn phase_rank(p: MaterialPassPhase) -> u8 {
     }
 }
 
-fn pass_writes_custom(
-    pass: &crate::graphon_material::GraphonMaterialPass,
-    custom: &str,
-) -> bool {
+fn pass_writes_custom(pass: &crate::graphon_material::GraphonMaterialPass, custom: &str) -> bool {
     pass.color.iter().any(|color| {
         matches!(
             &color.target,
@@ -971,14 +968,20 @@ mod tests {
         mat.passes.push(pass);
 
         let (pipeline, graphs) = world.material_pipeline_of(78, &mat);
-        assert!(pipeline.passes[0].error.is_none(), "{:?}", pipeline.passes[0].error);
-        let frame_graph = graphs.iter().find(|g| g.uid == shader).expect("frame graph");
+        assert!(
+            pipeline.passes[0].error.is_none(),
+            "{:?}",
+            pipeline.passes[0].error
+        );
+        let frame_graph = graphs
+            .iter()
+            .find(|g| g.uid == shader)
+            .expect("frame graph");
         assert!(matches!(
             frame_graph.statics.get("use_detail"),
             Some(SgParamValue::Bool(true))
         ));
     }
-
 }
 
 fn read_type_of(format: TextureFormat) -> PassReadType {

@@ -13,7 +13,9 @@ pub(super) struct InteractionFocus {
 
 impl World {
     fn interaction_actor(&self) -> u64 {
-        let mut current = self.play_source_camera_id().and_then(|id| self.parent_of_id(id));
+        let mut current = self
+            .play_source_camera_id()
+            .and_then(|id| self.parent_of_id(id));
         let mut visited = BTreeSet::new();
         while let Some(id) = current {
             if !visited.insert(id) {

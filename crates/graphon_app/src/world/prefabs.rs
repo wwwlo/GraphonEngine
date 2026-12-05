@@ -70,12 +70,20 @@ impl World {
         }
         let path = std::path::Path::new(rel);
         if path.is_absolute()
-            || path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
+            || path.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::Prefix(_)
+                )
+            })
             || path.extension().and_then(|e| e.to_str()) != Some("gesp")
         {
             return Err("ожидается относительный путь .gesp".into());
         }
-        let source = GesRef { uid: 0, path: rel.to_string() };
+        let source = GesRef {
+            uid: 0,
+            path: rel.to_string(),
+        };
         let rel = crate::scene::resolve_ref(&self.assets, &source);
         let disk = crate::asset_mounts::resolve_rel(&rel)
             .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel));
@@ -94,20 +102,30 @@ impl World {
         }
         // Текущий prefab pipeline не поддерживает камеры и вложенные
         // префабы; не создаём частично загруженного актёра.
-        if !template.cameras.is_empty() || !template.post_volumes.is_empty()
+        if !template.cameras.is_empty()
+            || !template.post_volumes.is_empty()
             || !template.instances.is_empty()
             || !template.objects.iter().any(|o| o.parent.is_none())
             || template.objects.iter().any(|o| o.ragdoll)
         {
-            return Err("нужен корневой меш; камеры, пост-вольюмы и ragdoll пока не поддерживаются".into());
+            return Err(
+                "нужен корневой меш; камеры, пост-вольюмы и ragdoll пока не поддерживаются".into(),
+            );
         }
         let first = self.instances.len();
         let uid = self.assets.uid_of(rel).unwrap_or(0);
         let instance_id = self.spawn_prefab_from_template(
-            new_scene_id(), rel, uid, rel.to_string(), template, &[],
+            new_scene_id(),
+            rel,
+            uid,
+            rel.to_string(),
+            template,
+            &[],
             Mat4::from_translation(position),
         );
-        let instance = self.prefab_instances.iter()
+        let instance = self
+            .prefab_instances
+            .iter()
             .find(|instance| instance.instance_id == instance_id)
             .expect("только что созданный инстанс");
         let root = instance.root_entity;
@@ -125,8 +143,12 @@ impl World {
                     controller.play_on(0, 0, 0.5);
                 }
                 self.animators.push(Animator {
-                    instance: index, mesh: object.instance.mesh, controller,
-                    nla: None, machine: None, skeleton_asset: None,
+                    instance: index,
+                    mesh: object.instance.mesh,
+                    controller,
+                    nla: None,
+                    machine: None,
+                    skeleton_asset: None,
                 });
             }
         }
@@ -154,12 +176,23 @@ impl World {
             }
         }
         for id in ids {
-            let assignment = self.instances.iter().find(|o| o.id == id)
+            let assignment = self
+                .instances
+                .iter()
+                .find(|o| o.id == id)
                 .map(|o| (o.behavior_graph.clone(), o.script_params.clone()))
-                .or_else(|| self.groups.iter().find(|o| o.id == id)
-                    .map(|o| (o.behavior_graph.clone(), o.script_params.clone())))
-                .or_else(|| self.lights.iter().find(|o| o.id == id)
-                    .map(|o| (o.behavior_graph.clone(), o.script_params.clone())));
+                .or_else(|| {
+                    self.groups
+                        .iter()
+                        .find(|o| o.id == id)
+                        .map(|o| (o.behavior_graph.clone(), o.script_params.clone()))
+                })
+                .or_else(|| {
+                    self.lights
+                        .iter()
+                        .find(|o| o.id == id)
+                        .map(|o| (o.behavior_graph.clone(), o.script_params.clone()))
+                });
             if let Some((uids, params)) = assignment {
                 self.start_assigned_graphs(id, uids, &params);
             }
