@@ -2140,6 +2140,72 @@ mod tests {
         );
     }
 
+    /// Высота нижнего дока браузера проходит через UiPrefs и на новом
+    /// egui Context восстанавливается до пользовательского значения.
+    #[test]
+    fn docked_browser_height_survives_session_restart() {
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+
+        let mut source = crate::editor::test_session();
+        source.browser.open = true;
+        source.browser.docked = true;
+        source.browser.dock_height = Some(397.0);
+        let ui_prefs = source.ui_snapshot();
+
+        let mut session = crate::editor::test_session();
+        session.apply_ui_settings(
+            &ui_prefs,
+            &crate::editor_settings::ViewportPrefs::default(),
+            false,
+            false,
+        );
+        assert_eq!(session.browser.dock_height, Some(397.0));
+
+        let mut world = World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        );
+        let mut t = 20.0f64;
+        let mut height = 0.0;
+        for _ in 0..3 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            t += 0.05;
+            raw.time = Some(t);
+            let rect = std::cell::Cell::new(0.0f32);
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(r) = crate::content_browser::browser_docked_ui(
+                        ui,
+                        &mut world,
+                        &mut session,
+                        &previews,
+                    ) {
+                        rect.set(r.height());
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            height = rect.get();
+        }
+        assert!(
+            (height - 397.0).abs() < 2.0,
+            "после перезапуска высота браузера не восстановлена: {height}"
+        );
+        assert!(
+            session
+                .browser
+                .dock_height
+                .is_some_and(|h| (h - 397.0).abs() < 2.0),
+            "в сессии потеряна восстановленная высота: {:?}",
+            session.browser.dock_height
+        );
+    }
+
     /// Размер плавающего окна переживает «ужатый экран»: egui обрезает
     /// окно по экрану и перезаписывает обрезанный размер в своё состояние
     /// (Area + Resize недоступны извне) — окно шейдер-графа оставалось
