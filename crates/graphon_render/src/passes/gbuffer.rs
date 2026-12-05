@@ -150,6 +150,7 @@ pub(crate) fn fade_copy_active(ctx: &FrameContext) -> bool {
 /// исключает кастомные поверхности) — их глубину кладут вариантные дро
 /// gbuffer-пасса.
 pub fn run_depth_prepass(ctx: &mut FrameContext) {
+    let shadow_depth_fade = crate::passes::particles::shadow_depth_fade_required(ctx);
     if !prepass_active(ctx) {
         ctx.note_skip("выкл тогглом / нет opaque / shadow DepthFade не нужен");
         return;
@@ -218,7 +219,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
     // нет — принятое ограничение, SG вне скоупа фичи). Гейт has_fade: без
     // fade-материалов копия не снимается и полный проход не нужен (prepass
     // остаётся дешёвым GPU-region-only).
-    if ctx.snapshot.has_fade || crate::passes::particles::shadow_depth_fade_required(ctx) {
+    if ctx.snapshot.has_fade || shadow_depth_fade {
         for gd in ctx.resources.graph_draws() {
             if gd.variant != resources::DEFAULT_PIPELINE_VARIANT {
                 continue;
