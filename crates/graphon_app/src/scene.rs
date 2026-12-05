@@ -1045,6 +1045,12 @@ nodes: []
         let v = &scene.fog_volumes[0];
         assert_eq!(v.pos, [3.4, 0.6, 2.6], "center → pos ноды");
         assert_eq!(v.radius, 2.2);
+        assert_eq!(v.shape, "sphere");
+        assert_eq!(
+            v.box_half_extents,
+            crate::scene::default_volume_box_extents(),
+            "старый fog_volume мигрирует в дефолтный sphere bounds"
+        );
         assert_eq!(v.tint, [0.05, 0.75, 0.62]);
         assert_eq!(v.density, 0.1);
         assert_eq!(v.parent, None, "легаси-записи — корневые ноды");
@@ -1060,6 +1066,69 @@ nodes: []
         assert_eq!(text.matches("kind: fog_volume").count(), 2, "ноды пишутся");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.fog_volumes, scene.fog_volumes, "round-trip стабилен");
+    }
+
+    /// Shader Graph Volume box: форма, half-extents, граф, RGBA atlas и
+    /// качество raymarch переживают GES round-trip. Старые sphere-поля при
+    /// этом остаются валидными и radius не теряется.
+    #[test]
+    fn ges_box_volume_round_trip() {
+        let mut scene = scene_with_camera();
+        scene.fog_volumes.push(crate::scene::SceneFogVolume {
+            id: 990,
+            name: "Cloud Box".into(),
+            tags: vec!["cloud".into(), "volume".into()],
+            parent: None,
+            pos: [1.0, 2.0, 3.0],
+            rot_x: 0.1,
+            rot_y: 0.5,
+            rot_z: -0.2,
+            radius: 2.0,
+            shape: "box".into(),
+            box_half_extents: [4.0, 1.5, 3.0],
+            tint: [0.8, 0.9, 1.0],
+            density: 0.35,
+            shader: Some("assets/shader_graphs/cloud.gsg".into()),
+            texture: Some("assets/textures/cloud_atlas.png".into()),
+            atlas: [8, 4],
+            steps: 64,
+        });
+
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("kind: fog_volume"), "{text}");
+        assert!(text.contains("shape: box"), "{text}");
+        assert!(text.contains("box_half_extents"), "{text}");
+        assert!(text.contains("cloud.gsg"), "{text}");
+        assert!(text.contains("cloud_atlas.png"), "{text}");
+        assert!(text.contains("atlas:"), "{text}");
+        assert!(text.contains("steps: 64"), "{text}");
+
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        let v = back
+            .fog_volumes
+            .iter()
+            .find(|v| v.id == 990)
+            .expect("box volume restored");
+        assert_eq!(v.shape, "box");
+        assert_eq!(v.box_half_extents, [4.0, 1.5, 3.0]);
+        assert_eq!(v.atlas, [8, 4]);
+        assert_eq!(v.steps, 64);
+        assert_eq!(v.tint, [0.8, 0.9, 1.0]);
+        assert!((v.density - 0.35).abs() < 1e-6);
+        assert!(
+            v.shader.as_deref().is_some_and(|p| p.ends_with("shader_graphs/cloud.gsg")),
+            "shader path: {:?}",
+            v.shader
+        );
+        assert!(
+            v.texture.as_deref().is_some_and(|p| p.ends_with("textures/cloud_atlas.png")),
+            "texture path: {:?}",
+            v.texture
+        );
+
+        let text2 = back.to_ges_string(None).unwrap();
+        assert!(text2.contains("shape: box"), "{text2}");
+        assert!(text2.contains("steps: 64"), "{text2}");
     }
 
     /// Вложенная камера (35a): parent-id переживает round-trip нодой-ребёнком
