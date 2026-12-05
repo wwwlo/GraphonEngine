@@ -76,10 +76,11 @@ pub struct RenderTargets {
     pub depth_merged: TextureView,
     /// Текстура merged-глубины (приёмник копии rt.depth → rt.depth_merged).
     pub depth_merged_tex: Texture,
-    /// Глубина prepass БЕЗ mesh-blend инстансов (fade_depth_copy): источник
-    /// scene-z для depth-fade в gbuffer (mesh.wgsl) и forward (mesh_forward*.
-    /// wgsl). Копия rt.depth между depth_prepass и gbuffer — fade-меши в
-    /// prepass не пишут (fs_prepass discard), поэтому self-hit нет.
+    /// Копия main-camera depth. После раннего depth_prepass содержит
+    /// scene-z без mesh-blend инстансов: её читают mesh fade и Particle
+    /// ShadowCaster DepthFade до CSM/point-shadow. Перед color particles
+    /// копия обновляется полной rt.depth, чтобы depth-write частицы не
+    /// сэмплировали собственный attachment.
     pub depth_fade: TextureView,
     /// Текстура fade-глубины (приёмник копии rt.depth → rt.depth_fade).
     pub depth_fade_tex: Texture,
