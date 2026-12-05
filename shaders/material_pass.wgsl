@@ -133,7 +133,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
 }
 
 // Fullscreen MaterialPass: один треугольник покрывает весь attachment.
-// cull[0] содержит репрезентативный видимый инстанс материала — он нужен
+// cull[0] содержит репрезентативный активный инстанс материала — он нужен
 // только для общего object/material контракта графа. Экранные эффекты должны
 // опираться на uv/reads/frame; mesh-атрибуты здесь синтетические.
 @vertex
