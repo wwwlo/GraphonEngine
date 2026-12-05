@@ -208,6 +208,10 @@ pub(crate) struct ParticleVariant {
     pub shadow: Option<RenderPipeline>,
     /// То же для граней точечных источников (линейная дистанция/радиус).
     pub point_shadow: Option<RenderPipeline>,
+    /// Редуцированная shadow-alpha цепочка реально читает DepthFade.
+    /// Нужна планировщику кадра: main-camera depth должна быть готова
+    /// до CSM/point-shadow, иначе g1b2 содержал бы глубину прошлого кадра.
+    pub(crate) shadow_uses_depth_fade: bool,
 }
 
 /// Скомпилированный вариант прохода многопроходного материала. Ключ кэша —
