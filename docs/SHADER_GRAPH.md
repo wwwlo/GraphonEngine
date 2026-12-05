@@ -234,10 +234,11 @@ albedo → 0.
 конуса dir_kind.xyz, spot — 0 точечный / 1 прожектор, cone — vec2 косинусов
 внешнего/внутреннего конуса),
 `shadow-atten` / **Shadow Attenuation** — полная raw-видимость CSM по `world + normal`
-(б6/b7 `bgl_geometry_sg`): normal-offset, blocker verdict, настраиваемые soft shadows,
-12-tap диск, slope/bias из World, плавный blend каскадов, fade по max distance и сила
-теней. Алгоритм повторяет spatial-часть `shadow_march`; `shadow_vis`/TAA в gbuffer-фазе
-ещё не существует, поэтому pattern фиксирован в world-space и не мерцает. В ShadowCaster
+(b6/b7 `bgl_geometry_sg`). Общий с движком модуль `csm_visibility.wgsl` учитывает
+normal/depth bias из настроек мира и наклон приёмника при сравнении каждого текселя.
+Жёсткая тень использует PCF 2×2, мягкая — поиск блокеров и диск из 12 выборок PCF.
+Сохраняются переходы каскадов, затухание по дальности и сила теней. Граф исполняется
+до `shadow_vis`/TAA и использует стабильную в мировых координатах ориентацию диска. В ShadowCaster
 используется neutral stub = 1 (атлас там является depth-target), так что alpha/cutout
 цепочка сохраняется без feedback. Вне диапазона каскадов, включая четвёртый split из
 `csm_splits.w`, или при глобально выключенных

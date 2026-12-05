@@ -11,6 +11,7 @@
 
 #import "common.wgsl"
 #import "probes.wgsl"
+#import "csm_visibility.wgsl"
 
 const CLUSTER_STRIDE: u32 = 17u; // 1 + CLUSTER_LIST_CAP (resources.rs)
 
@@ -53,32 +54,11 @@ fn shadow_vis_factor(screen_uv: vec2f) -> f32 {
     return textureSampleLevel(shadow_vis, linear_sampler, screen_uv, 0.0).r;
 }
 
-// Атлас-марш теней солнца для зеркального кадра (Э4): экранный shadow_vis
-// принадлежит главной камере, зеркалу чужой — честный марш по выделенному
-// атласу зеркальной камеры. Каскад — общий cascade_index по view-дистанции
-// (сплиты зеркального uniform'а), матрицы — frame.csm зеркала, тайлинг —
-// общая конвенция cascade_tile + сторона тайла shadow_extra.w (зеркальный
-// uniform пишет сторону МИНИ-атласа). Один point-тап с normal-offset'ом:
-// полутень и PCF зеркалу не нужны (отражение долевое, искажённое волнами).
+// Для зеркальной камеры читаем её собственный мини-атлас. Жёсткая PCF-тень
+// использует те же единицы глубины и границы тайла, что и основной кадр.
 fn mirror_sun_shadow(n: vec3f, world: vec3f, view_dist: f32) -> f32 {
     let k = cascade_index(view_dist);
-    let vp = frame.csm[k];
-    let tile = frame.shadow_extra.w;
-    let radius = frame.csm_radii[k];
-    let texel_world = 2.0 * radius / tile;
-    let sun_l = normalize(frame.sun_dir.xyz);
-    // Normal-offset против acne (та же идея, что в shadow_march).
-    let offset_n = select(sun_l, n, dot(n, sun_l) > 0.0);
-    let shifted = world + offset_n * texel_world * frame.shadow_extra.x;
-    let c = vp * vec4f(shifted, 1.0);
-    let depth_rec = c.z / c.w;
-    let uv_full = vec2f(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * 0.5 + cascade_tile(k);
-    let dims = vec2i(vec2f(tile * 2.0));
-    let px = clamp(vec2i(uv_full * vec2f(tile * 2.0)), vec2i(0), dims - vec2i(1));
-    let d = textureLoad(sun_shadow_atlas, px, 0);
-    // Биас: slope-порог shadow_extra.y в теневых текселях + полтексела.
-    let bias = texel_world * (frame.shadow_extra.y + 0.5);
-    return select(0.0, 1.0, depth_rec - bias <= d);
+    return csm_sample_cascade(sun_shadow_atlas, world, n, k, 0.0, 0.0);
 }
 
 // xy = uv внутри каскада (v = 0.5 − 0.5·ndc.y — конвенция атласа),

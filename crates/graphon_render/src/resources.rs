@@ -69,6 +69,10 @@ const PROBE_SH_INITIAL: u64 = 4096;
 pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     (
+        "csm_visibility.wgsl",
+        include_str!("../../../shaders/csm_visibility.wgsl"),
+    ),
+    (
         "alpha_hash.wgsl",
         include_str!("../../../shaders/alpha_hash.wgsl"),
     ),

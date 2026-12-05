@@ -493,10 +493,9 @@ fn dump_atlas(
     (size as usize, depths)
 }
 
-/// CPU-реплей математики марша (shadow_march.wgsl) для точек на сцене:
-/// каскад, z, uv, сэмпл атласа, зазор. Расхождение с GPU-вердиктом = баг
-/// шейдера; совпадение с «пусто» там, где должна быть тень = кастеры не
-/// попали в атлас.
+/// Глубина ближайшего текселя для исходной мировой точки. Зазор в метрах
+/// помогает найти пустой атлас. Фильтр видимости и смещения приёмника
+/// оцениваются отдельно в GPU-проходе.
 fn cpu_replay(
     _world: &World,
     snapshot: &graphon_render::RenderSnapshot,
@@ -526,21 +525,19 @@ fn cpu_replay(
     };
     let probe = |name: &str, p: Vec3| {
         let view_dist = -(cam.view * p.extend(1.0)).z;
-        let mut k = 3usize;
-        for (i, c) in csm.iter().enumerate().take(3) {
-            if view_dist <= c.split_far {
-                k = i;
-                break;
-            }
-        }
-        let c4 = csm[k].view_proj * p.extend(1.0);
+        let Some(k) = csm.iter().position(|c| view_dist <= c.split_far) else {
+            log::info!("реплей позы {pose} {name}: вне дальности теней");
+            return;
+        };
+        let vp = csm[k].view_proj;
+        let c4 = vp * p.extend(1.0);
         let z = c4.z;
         let ndc = c4.truncate() / c4.w;
         let uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
         let uv_tile = uv * 0.5 + vec2((k % 2) as f32, (k / 2) as f32) * 0.5;
         let d_atlas = sample(uv_tile);
-        let depth_scale = 1.0 / csm[k].view_proj.to_cols_array()[10].abs();
-        let gap = (d_atlas - z) * depth_scale;
+        let depth_per_meter = vec3(vp.x_axis.z, vp.y_axis.z, vp.z_axis.z).length();
+        let gap = (d_atlas - z) / depth_per_meter;
         // Экранный uv (для сверки с PNG-пикселем debug-выхода).
         let sc = snapshot.camera.view_proj * p.extend(1.0);
         let sndc = sc.truncate() / sc.w;

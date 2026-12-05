@@ -94,6 +94,10 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
 /// (крэйт app) резолвит по библиотеке или создаёт .gsf.
 pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
     let full = src.replace("\r\n", "\n");
+    // Старый экспорт встраивал фильтр CSM целиком. Обновляем только точный
+    // шаблон движка, чтобы строгая проверка сохранила пользовательский код.
+    const LEGACY_SHADOW: &str = include_str!("shader_graph_import/legacy_shadow_atten.wgsl");
+    let full = full.replace(LEGACY_SHADOW.trim(), SG_SHADOW_DECLS.trim());
     let (cut, defs) = extract_fn_defs(&full);
     let defs_map: BTreeMap<String, FnDef> =
         defs.iter().map(|d| (d.name.clone(), d.clone())).collect();

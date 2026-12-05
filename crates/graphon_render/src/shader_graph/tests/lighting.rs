@@ -124,14 +124,8 @@ fn shadow_atten_node_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world, geom_n);"));
     assert!(src.contains("let strength = clamp(frame.shadows.x, 0.0, 1.0);"));
-    assert!(src.contains("world + offset_n * texel_world * frame.shadow_extra.x"));
-    assert!(src.contains("if (frame.shadow_extra.z < 0.5)"));
-    assert!(src.contains("let soft = frame.shadow_params.z;"));
-    assert!(src.contains("for (var i = 0u; i < SG_SHADOW_TAPS; i++)"));
-    assert!(src.contains("k + 1u < u32(frame.shadow_params.x)"));
-    assert!(src.contains("let max_d = frame.shadow_params.y;"));
-    assert!(src.contains("texel_world * frame.shadow_extra.y"));
-    assert!(src.contains("return mix(1.0, clamp(vis, 0.0, 1.0), strength);"));
+    assert!(src.contains("csm_visibility(sg_shadow_atlas, world, normal, vec2f(0.0))"));
+    assert!(src.contains("return mix(1.0, vis, strength);"));
     assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
 
