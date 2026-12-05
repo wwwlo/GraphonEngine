@@ -327,6 +327,8 @@ mod pt_scene_tests {
                 texture_layer: None,
                 atlas: [8, 8],
                 steps: 48,
+                world_to_local: glam::Mat4::IDENTITY,
+                shape: crate::snapshot::VolumeShape::Sphere,
             }]
         };
         let mut vol_a = base();
