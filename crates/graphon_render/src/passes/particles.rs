@@ -86,6 +86,25 @@ pub(crate) fn particle_caster_runs(frame: &ParticleFrame) -> Vec<ParticleRun> {
         .collect()
 }
 
+/// Нужна ли теням текущего кадра свежая main-camera depth для DepthFade.
+/// Проверяем только реально видимые cast_shadows-системы: наличие других
+/// particle-графов в кэше не должно принудительно включать Z-prepass.
+pub(crate) fn shadow_depth_fade_required(ctx: &FrameContext) -> bool {
+    if !ctx.snapshot.particles_enabled {
+        return false;
+    }
+    ctx.snapshot.particles.draws.iter().any(|draw| {
+        draw.visible
+            && draw.count > 0
+            && draw.cast_shadows
+            && draw.mode != ParticleMode::Distortion
+            && draw.shader != 0
+            && ctx
+                .resources
+                .particle_shadow_uses_depth_fade(draw.shader, draw.sg_statics_key)
+    })
+}
+
 /// Particle casters в теневой пасс (CSM или грань точечного): рисуются
 /// после mesh/SG-бакетов, группа 0 — shadow_sg_vp(vp_index) с offset своего
 /// point-light (CSM — 0), группа 1 — particle_group (records/systems/SG).
