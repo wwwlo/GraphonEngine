@@ -786,7 +786,7 @@ fn toolbar(
         let before = asset.to_geseq_string().unwrap_or_default();
         asset.autoplay = autoplay;
         let after = asset.to_geseq_string().unwrap_or_default();
-        let gesture = session.sequence_editor.gesture_for(9003);
+        let gesture = session.sequence_editor.fresh_gesture();
         session.push_sequence(rel.to_string(), gesture, before, after);
         session.sequence_editor.dirty_text = None;
     }

@@ -864,6 +864,11 @@ pub trait BgHost {
         let _ = (id, target);
     }
 
+    /// IK одной конечности, определяемой именем конечной кости.
+    fn set_actor_ik_target(&mut self, _actor: u64, _tip: &str, _target: Option<u64>) -> bool {
+        false
+    }
+
     /// Цель IK-полосы NLA (strip).
     fn set_nla_ik_target(&mut self, id: u64, strip: &str, target: Option<u64>) {
         let _ = (id, strip, target);

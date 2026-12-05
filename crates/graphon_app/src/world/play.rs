@@ -419,6 +419,20 @@ impl World {
                             layer: fired.layer as u32,
                             clip: fired.clip as u32,
                         });
+                        // Именованный маркер обычного клипа (без машины).
+                        // Общий fixed-мост ниже передаёт событие обоим расписаниям.
+                        if !fired.event.name.is_empty() {
+                            self.play_events.push(GameEvent::Custom {
+                                name: format!("anim-marker:{}", fired.event.name),
+                                sender: entity,
+                                target: 0,
+                                f32: fired.clip as f32,
+                                flag: false,
+                                vec3: self.instances[animator.instance]
+                                    .instance.transform.w_axis.truncate().to_array(),
+                                entity,
+                            });
+                        }
                         // Этап E: клип — источник записи машины — тот же
                         // факт дублируется с именем записи (фильтр ноды
                         // «Машина: событие клипа» по именам, а не индексу
@@ -3257,6 +3271,37 @@ impl World {
                 m.set_target_entity(at);
             }
         }
+    }
+
+    /// Цель конкретной two-bone цепочки, идентифицируемой конечной
+    /// костью. Не перенаправляет остальные руки/ноги того же актёра.
+    pub(crate) fn set_actor_ik_goal(&mut self, actor: u64, tip: &str, target: Option<u64>) -> bool {
+        if tip.is_empty() || target.is_some_and(|id| self.world_transform_of(id).is_none()) {
+            return false;
+        }
+        let Some(index) = self.instances.iter().position(|o| o.id == actor) else {
+            return false;
+        };
+        let Some(animator) = self.animators.iter_mut().find(|a| a.instance == index) else {
+            return false;
+        };
+        let Some(skin) = self.meshes.skin_of(animator.mesh) else {
+            return false;
+        };
+        let Some(bone) = skin.skeleton.names.iter().position(|name| name == tip) else {
+            return false;
+        };
+        let mut matched = false;
+        for modifier in &mut animator.controller.modifiers {
+            if let graphon_render::pose_mod::PoseModifier::TwoBoneIk(ik) = modifier {
+                if ik.chain.last().is_some_and(|&index| index as usize == bone) {
+                    ik.target_entity = target;
+                    ik.target_world = None;
+                    matched = true;
+                }
+            }
+        }
+        matched
     }
 
     /// Цель-сущность для two-bone IK аниматора сущности (32b).

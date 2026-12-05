@@ -95,6 +95,7 @@ impl World {
         // Текущий prefab pipeline не поддерживает камеры и вложенные
         // префабы; не создаём частично загруженного актёра.
         if !template.cameras.is_empty() || !template.post_volumes.is_empty()
+            || !template.instances.is_empty()
             || !template.objects.iter().any(|o| o.parent.is_none())
             || template.objects.iter().any(|o| o.ragdoll)
         {

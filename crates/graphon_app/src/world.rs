@@ -2982,6 +2982,10 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_set_look_target_entity(id, target);
     }
 
+    fn set_actor_ik_target(&mut self, actor: u64, tip: &str, target: Option<u64>) -> bool {
+        self.set_actor_ik_goal(actor, tip, target)
+    }
+
     fn set_ik_target(&mut self, id: u64, target: Option<u64>) {
         self.bg_set_ik_target_entity(id, target);
     }

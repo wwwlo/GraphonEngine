@@ -8735,3 +8735,30 @@ fn camera_control_nodes_compile_and_toggle_player_input() {
         Some(glam::Vec3::new(4.0, 5.0, 6.0))
     );
 }
+
+#[test]
+fn actor_marker_filters_actor_and_name() {
+    let (mut world, entity) = world_with_object();
+    let mut graph = BehaviorGraph::new("contact");
+    graph.nodes = vec![
+        raw_params(1, 0.0, 0.0, "on-actor-marker", &[
+            ("marker", BgParamValue::Str("contact".into())),
+            ("actor", BgParamValue::Int(123)),
+        ]),
+        raw(2, 200.0, 0.0, "set-player-control"),
+        raw_params(3, 0.0, 150.0, "constant-bool", &[("value", BgParamValue::Bool(false))]),
+    ];
+    graph.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    let plan = graph.compile(&bg_registry()).unwrap();
+    let mut rt = BgRuntime::from_graph(&graph);
+    world.playing = true;
+    let input = InputState::default();
+    for (name, sender) in [("anim-marker:other", 123), ("anim-marker:contact", 124)] {
+        run(&mut world, entity, &plan, &mut rt, &input,
+            &[BgEvent::new(name, sender, 0, [])], 0.016, 0.0);
+        assert!(world.player_control_enabled());
+    }
+    run(&mut world, entity, &plan, &mut rt, &input,
+        &[BgEvent::new("anim-marker:contact", 123, 0, [])], 0.016, 0.1);
+    assert!(!world.player_control_enabled());
+}
