@@ -136,9 +136,8 @@ pub(crate) fn docked_window_ui_with_saved_size(
             if st.size()[axis] < good - 1.0 {
                 let mut r = st.outer_rect;
                 r.max[axis] = r.min[axis] + good;
-                ui.ctx().data_mut(|d| {
-                    d.insert_persisted(bar_id, egui::PanelState { outer_rect: r })
-                });
+                ui.ctx()
+                    .data_mut(|d| d.insert_persisted(bar_id, egui::PanelState { outer_rect: r }));
             }
         }
     }
@@ -2165,10 +2164,7 @@ mod tests {
         let mut world = World::new();
         let previews = crate::content_browser::PreviewStore::default();
         let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1600.0, 900.0),
-        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
         let mut t = 20.0f64;
         let mut height = 0.0;
         for _ in 0..3 {
