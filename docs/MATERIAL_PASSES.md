@@ -120,7 +120,7 @@ passes:
 - `execution: fullscreen` выполняется ровно один раз, если MaterialPass
   draw-list содержит хотя бы один активный инстанс этого материала.
   Vertex/index buffers не используются: рисуется fullscreen triangle. Один
-  репрезентативный видимый инстанс сохраняет общий object/material контракт
+  репрезентативный активный инстанс сохраняет общий object/material контракт
   SG; `UV` в этом режиме — экранный UV, а mesh/local/world-атрибуты
   синтетические и не должны использоваться как per-instance данные.
 - Чтение внешнего custom target выполняется только если его producer реально
