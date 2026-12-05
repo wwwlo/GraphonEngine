@@ -750,6 +750,8 @@ impl SceneData {
             node.tags = v.tags.clone();
             node.fog_volume = Some(GesFogVolume {
                 radius: trim_zero(v.radius),
+                shape: v.shape.clone(),
+                box_half_extents: v.box_half_extents,
                 tint: v.tint,
                 density: trim_zero(v.density),
                 shader: v.shader.clone(),
@@ -1245,6 +1247,8 @@ impl SceneData {
                     rot_y: 0.0,
                     rot_z: 0.0,
                     radius: v.radius,
+                    shape: default_volume_shape(),
+                    box_half_extents: default_volume_box_extents(),
                     tint: v.tint,
                     density: v.density,
                     shader: None,
@@ -2047,6 +2051,8 @@ pub(crate) fn walk_nodes(
                     out.warnings.push(message);
                     GesFogVolume {
                         radius: default_fog_volume_radius(),
+                        shape: default_volume_shape(),
+                        box_half_extents: default_volume_box_extents(),
                         tint: default_fog_volume_tint(),
                         density: default_fog_volume_density(),
                         shader: None,
@@ -2065,6 +2071,8 @@ pub(crate) fn walk_nodes(
                     rot_y: t.rot_y,
                     rot_z: t.rot_z,
                     radius: g.radius,
+                    shape: g.shape,
+                    box_half_extents: g.box_half_extents,
                     tint: g.tint,
                     density: g.density,
                     shader: g.shader,

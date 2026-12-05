@@ -612,6 +612,8 @@ pub(crate) fn inspect_fog_volume(
     let (mut pos, rot, _scale) = decompose_trs(before.local);
     let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
     let mut radius = before.radius;
+    let mut shape = before.shape;
+    let mut half_extents = before.half_extents;
     let mut tint = srgb_of(Vec3::from_array(before.tint));
     let mut density = before.density;
     let mut atlas = before.atlas;
@@ -697,6 +699,35 @@ pub(crate) fn inspect_fog_volume(
             Some(path) => format!("Density atlas: {path}"),
             None => "Density atlas: белый (перетащите PNG)".to_string(),
         });
+        if before.shader != 0 {
+            ui.horizontal(|ui| {
+                ui.label("Форма");
+                dirty_volume |= ui
+                    .selectable_value(
+                        &mut shape,
+                        graphon_render::snapshot::VolumeShape::Sphere,
+                        "Сфера",
+                    )
+                    .changed();
+                dirty_volume |= ui
+                    .selectable_value(
+                        &mut shape,
+                        graphon_render::snapshot::VolumeShape::Box,
+                        "Бокс",
+                    )
+                    .changed();
+            });
+            if shape == graphon_render::snapshot::VolumeShape::Box {
+                dirty_volume |= drag_vec3_reset(
+                    ui,
+                    "Полуразмер, м",
+                    &mut half_extents,
+                    0.05,
+                    Vec3::splat(2.0),
+                );
+                half_extents = half_extents.max(Vec3::splat(0.01));
+            }
+        }
         ui.horizontal(|ui| {
             ui.label("Atlas X×Y");
             dirty_volume |= ui
@@ -748,6 +779,8 @@ pub(crate) fn inspect_fog_volume(
         after.density = density;
     }
     if dirty_volume {
+        after.shape = shape;
+        after.half_extents = half_extents.max(Vec3::splat(0.01));
         after.atlas = [atlas[0].max(1), atlas[1].max(1)];
         after.steps = steps.clamp(4, 64);
         if reset_volume {

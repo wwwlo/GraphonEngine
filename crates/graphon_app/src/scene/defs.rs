@@ -1146,8 +1146,14 @@ pub struct SceneFogVolume {
     pub rot_x: f32,
     pub rot_y: f32,
     pub rot_z: f32,
-    /// Радиус сферы (м). Масштаб трансформа не используется.
+    /// Радиус сферы (м). Legacy froxel и Sphere Volume.
     pub radius: f32,
+    /// "sphere" (default) либо "box".
+    #[serde(default = "default_volume_shape", skip_serializing_if = "is_default_volume_shape")]
+    pub shape: String,
+    /// Полуразмеры ориентированного Box bounds, м.
+    #[serde(default = "default_volume_box_extents", skip_serializing_if = "is_default_volume_box_extents")]
+    pub box_half_extents: [f32; 3],
     /// Цвет инскаттера (линейный, альбедо тумана).
     pub tint: [f32; 3],
     /// Пиковая плотность в центре (1/м).
@@ -1683,6 +1689,10 @@ pub struct GesFogVolume {
         skip_serializing_if = "is_default_fog_volume_radius"
     )]
     pub radius: f32,
+    #[serde(default = "default_volume_shape", skip_serializing_if = "is_default_volume_shape")]
+    pub shape: String,
+    #[serde(default = "default_volume_box_extents", skip_serializing_if = "is_default_volume_box_extents")]
+    pub box_half_extents: [f32; 3],
     /// Цвет инскаттера (линейный). Белый не пишется.
     #[serde(
         default = "default_fog_volume_tint",
@@ -1705,6 +1715,10 @@ pub struct GesFogVolume {
     pub steps: u32,
 }
 
+pub(crate) fn default_volume_shape() -> String { "sphere".to_string() }
+pub(crate) fn is_default_volume_shape(v: &str) -> bool { v == "sphere" }
+pub(crate) fn default_volume_box_extents() -> [f32; 3] { [2.0, 2.0, 2.0] }
+pub(crate) fn is_default_volume_box_extents(v: &[f32; 3]) -> bool { *v == [2.0, 2.0, 2.0] }
 pub(crate) fn default_volume_atlas() -> [u32; 2] { [8, 8] }
 pub(crate) fn is_default_volume_atlas(v: &[u32; 2]) -> bool { *v == [8, 8] }
 pub(crate) fn default_volume_steps() -> u32 { 48 }
