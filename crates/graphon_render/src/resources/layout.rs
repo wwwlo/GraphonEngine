@@ -373,6 +373,16 @@ pub fn pt_accum_size(internal: (u32, u32)) -> u64 {
 pub const SHADOW_VP_SIZE: u64 = 64;
 /// Декаль (50a): model + inv_model + color_alpha + params + layers.
 pub const DECAL_RECORD_SIZE: u64 = 176;
+pub const DECAL_TILES_OFFSET: u64 = DECAL_RECORD_SIZE * MAX_DECALS as u64;
+pub const DECAL_STORAGE_MIN_SIZE: u64 =
+    DECAL_TILES_OFFSET + (crate::passes::decals::TILE_WORDS * 4) as u64;
+
+/// Allocate for the largest supported render target, avoiding resize-time rebinding.
+pub fn decal_storage_size(max_dimension: u32) -> u64 {
+    let (cols, rows) = crate::passes::decals::tile_grid((max_dimension, max_dimension));
+    DECAL_TILES_OFFSET
+        + u64::from(cols) * u64::from(rows) * (crate::passes::decals::TILE_WORDS * 4) as u64
+}
 /// Срезов по глубине в froxel-объёме тумана.
 pub const FOG_SLICES: u32 = 64;
 /// Экранных пикселей на фроксель по XY.

@@ -1,6 +1,10 @@
-// Deferred decals: screen bounds cover the projector, scene depth determines
-// the actual receiving surface. Local XZ = UV, local Y = projection normal.
+// Deferred decals: one fragment per covered pixel, ordered composition of
+// the projectors binned into its screen tile. No intermediate GBuffer writes.
 #import "common.wgsl"
+
+const MAX_DECALS: u32 = 256u;
+const TILE_SIZE: u32 = 32u;
+const TILE_WORDS: u32 = MAX_DECALS / 32u;
 
 struct Decal {
     model: mat4x4f,
@@ -10,13 +14,19 @@ struct Decal {
     layers: vec4u,
 }
 
+struct DecalFrame {
+    records: array<Decal, MAX_DECALS>,
+    // Bit i is the i-th (already sorted) projector. One mask per tile.
+    tiles: array<array<u32, TILE_WORDS>>,
+}
+
 const F_ALBEDO: u32 = 1u;
 const F_NORMAL: u32 = 2u;
 const F_ROUGH: u32 = 4u;
 const F_METAL: u32 = 8u;
 const DECAL_MASK_BIT: u32 = 1u;
 
-@group(1) @binding(0) var<storage, read> decals: array<Decal>;
+@group(1) @binding(0) var<storage, read> decal_frame: DecalFrame;
 @group(1) @binding(1) var g0_copy: texture_2d<f32>;
 @group(1) @binding(2) var g1_copy: texture_2d<f32>;
 @group(1) @binding(3) var g2_copy: texture_2d<f32>;
@@ -37,72 +47,79 @@ struct GBufferOut {
 
 struct VsOutDecal {
     @builtin(position) pos: vec4f,
-    @location(0) @interpolate(flat) index: u32,
+    @location(0) @interpolate(flat) tile: u32,
 }
 
 @vertex
 fn vs_decal(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOutDecal {
-    let decal = decals[ii];
-    // Conservative screen-space rectangle: no duplicate front/back fragments,
-    // and a near-plane intersection (including camera inside) cannot clip it.
-    var lo = vec2f(1.0);
-    var hi = vec2f(-1.0);
-    var near_clip = false;
-    for (var i = 0u; i < 8u; i++) {
-        let corner = vec3f(f32(i & 1u), f32((i >> 1u) & 1u),
-                           f32((i >> 2u) & 1u)) - 0.5;
-        let clip = frame.view_proj * decal.model * vec4f(corner, 1.0);
-        if (clip.w <= 1e-6 || clip.z < 0.0) {
-            near_clip = true;
-        } else {
-            let ndc = clip.xy / clip.w;
-            lo = min(lo, ndc);
-            hi = max(hi, ndc);
-        }
+    var out: VsOutDecal;
+    out.tile = ii;
+    // Empty tiles generate degenerate triangles, so they have no fragment cost.
+    var occupied = 0u;
+    for (var word = 0u; word < TILE_WORDS; word++) {
+        occupied |= decal_frame.tiles[ii][word];
     }
-    if (near_clip) {
-        lo = vec2f(-1.0);
-        hi = vec2f(1.0);
+    if (occupied == 0u) {
+        out.pos = vec4f(-1.0, -1.0, 0.0, 1.0);
+        return out;
     }
-    lo = clamp(lo, vec2f(-1.0), vec2f(1.0));
-    hi = clamp(hi, vec2f(-1.0), vec2f(1.0));
+    let size = vec2u(frame.viewport.xy);
+    let columns = (size.x + TILE_SIZE - 1u) / TILE_SIZE;
+    let lo = vec2u(ii % columns, ii / columns) * TILE_SIZE;
+    let hi = min(lo + vec2u(TILE_SIZE), size);
     let corners = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(0, 1),
                                  vec2f(0, 1), vec2f(1, 0), vec2f(1, 1));
-    var out: VsOutDecal;
-    out.pos = vec4f(mix(lo, hi, corners[vi]), 0.0, 1.0);
-    out.index = ii;
+    let uv = mix(vec2f(lo), vec2f(hi), corners[vi]) / vec2f(size);
+    out.pos = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
     return out;
 }
 
-@fragment
-fn fs_decal(in: VsOutDecal) -> GBufferOut {
-    let decal = decals[in.index];
-    let flags = decal.layers.w;
-    let pix = vec2i(in.pos.xy);
-    let depth = textureLoad(scene_depth, pix, 0);
-    let screen_uv = in.pos.xy / vec2f(textureDimensions(scene_depth));
-    // Use the exact inverse of the jittered projection that wrote scene depth.
-    let ndc = vec2f(screen_uv.x * 2.0 - 1.0, 1.0 - screen_uv.y * 2.0);
-    let world_h = frame.inv_view_proj * vec4f(ndc, depth, 1.0);
-    let world = world_h.xyz / max(world_h.w, 1e-8);
-    let local = (decal.inv_model * vec4f(world, 1.0)).xyz;
-    let uv = local.xz + 0.5;
-    // Derivatives must be evaluated before divergent discard.
-    let uv_dx = dpdx(uv);
-    let uv_dy = dpdy(uv);
-    if (depth >= 1.0 || any(abs(local) > vec3f(0.5)) || flags == 0u) {
-        discard;
+struct SurfaceAccum {
+    albedo: vec3f,
+    normal: vec3f,
+    roughness: f32,
+    metallic: f32,
+    normal_changed: bool,
+    applied: bool,
+}
+
+fn decal_normal(decal: Decal, normal: vec3f, projector: vec3f,
+                uv: vec2f, dx: vec2f, dy: vec2f) -> vec3f {
+    let layer = i32(decal.layers.y);
+    if (layer <= 0) {
+        return projector;
     }
+    let map_n = textureSampleGrad(material_data_tex, material_sampler, uv, layer, dx, dy).rgb * 2.0 - 1.0;
+    let axis_x = normalize(decal.model[0].xyz);
+    let tangent_raw = axis_x - normal * dot(axis_x, normal);
+    let tangent = tangent_raw / max(length(tangent_raw), 1e-6);
+    let bitangent_raw = cross(tangent, normal);
+    let bitangent = bitangent_raw * select(-1.0, 1.0,
+        dot(bitangent_raw, decal.model[2].xyz) >= 0.0);
+    let mapped = tangent * map_n.x + bitangent * map_n.y + normal * map_n.z;
+    if (dot(mapped, mapped) > 1e-8 && dot(tangent_raw, tangent_raw) > 1e-8) {
+        return normalize(mapped);
+    }
+    return normal;
+}
 
-    let orig0 = textureLoad(g0_copy, pix, 0);
-    let orig1 = textureLoad(g1_copy, pix, 0);
-    let orig2 = textureLoad(g2_copy, pix, 0);
-    let orig_normal = g1_normal_world(orig1);
-    // Inverse-transpose normal of the projector, including nonuniform scale.
-    let projector_normal = normalize(vec3f(decal.inv_model[0].y,
+fn apply_decal(decal: Decal, world: vec3f, world_dx: vec3f, world_dy: vec3f,
+               receiver_normal: vec3f, input: SurfaceAccum) -> SurfaceAccum {
+    let flags = decal.layers.w;
+    let local = (decal.inv_model * vec4f(world, 1.0)).xyz;
+    if (any(abs(local) > vec3f(0.5)) || flags == 0u) {
+        return input;
+    }
+    let uv = local.xz + 0.5;
+    let uv_dx = (decal.inv_model * vec4f(world_dx, 0.0)).xz;
+    let uv_dy = (decal.inv_model * vec4f(world_dy, 0.0)).xz;
+    let projector = normalize(vec3f(decal.inv_model[0].y,
         decal.inv_model[1].y, decal.inv_model[2].y));
-    let angle = smoothstep(0.0, 0.2, dot(orig_normal, projector_normal));
-
+    // Coverage depends on the receiver, not on normal maps of earlier decals.
+    let angle = smoothstep(0.0, 0.2, dot(receiver_normal, projector));
+    if (angle <= 0.0) {
+        return input;
+    }
     let albedo_layer = i32(decal.layers.x);
     let has_tex = albedo_layer > 0;
     let radial = clamp(1.0 - length(local.xz) * 2.0, 0.0, 1.0);
@@ -112,58 +129,88 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
     }
     let opacity = clamp(decal.color_alpha.a * select(radial, tex.a, has_tex) * angle, 0.0, 1.0);
     if (opacity <= 0.0) {
+        return input;
+    }
+
+    var acc = input;
+    if ((flags & F_ALBEDO) != 0u) {
+        let stain = select(decal.color_alpha.rgb, tex.rgb * decal.color_alpha.rgb, has_tex);
+        acc.albedo = mix(acc.albedo, stain, opacity);
+    }
+    if ((flags & F_NORMAL) != 0u) {
+        let target_normal = decal_normal(decal, acc.normal, projector, uv, uv_dx, uv_dy);
+        let mixed = mix(acc.normal, target_normal, opacity);
+        if (dot(mixed, mixed) > 1e-8) {
+            acc.normal = normalize(mixed);
+            acc.normal_changed = true;
+        }
+    }
+    if ((flags & (F_ROUGH | F_METAL)) != 0u) {
+        var mr = vec4f(1.0, 1.0, 0.0, 1.0);
+        let mr_layer = i32(decal.layers.z);
+        if (mr_layer > 0) {
+            mr = textureSampleGrad(material_data_tex, material_sampler, uv, mr_layer, uv_dx, uv_dy);
+        }
+        if ((flags & F_ROUGH) != 0u) {
+            acc.roughness = mix(acc.roughness, clamp(decal.params.x * mr.g, 0.045, 1.0), opacity);
+        }
+        if ((flags & F_METAL) != 0u) {
+            let metal = clamp(select(decal.params.y, mr.b, mr_layer > 0), 0.0, 1.0);
+            acc.metallic = mix(acc.metallic, metal, opacity);
+        }
+    }
+    acc.applied = true;
+    return acc;
+}
+
+@fragment
+fn fs_decal(in: VsOutDecal) -> GBufferOut {
+    let pix = vec2i(in.pos.xy);
+    let depth = textureLoad(scene_depth, pix, 0);
+    let screen_uv = in.pos.xy / vec2f(textureDimensions(scene_depth));
+    let ndc = vec2f(screen_uv.x * 2.0 - 1.0, 1.0 - screen_uv.y * 2.0);
+    let world_h = frame.inv_view_proj * vec4f(ndc, depth, 1.0);
+    let world = world_h.xyz / max(world_h.w, 1e-8);
+    // Evaluate derivatives before divergence, then transform per decal.
+    let world_dx = dpdx(world);
+    let world_dy = dpdy(world);
+    if (depth >= 1.0) {
         discard;
     }
 
-    let stain_rgb = select(decal.color_alpha.rgb, tex.rgb * decal.color_alpha.rgb, has_tex);
-    let albedo = select(orig0.rgb, mix(orig0.rgb, stain_rgb, opacity), (flags & F_ALBEDO) != 0u);
+    let orig0 = textureLoad(g0_copy, pix, 0);
+    let orig1 = textureLoad(g1_copy, pix, 0);
+    let orig2 = textureLoad(g2_copy, pix, 0);
+    let receiver_normal = g1_normal_world(orig1);
+    let rough_src = select(orig1.z, orig0.a, frame.normals.x > 0.5);
+    var acc = SurfaceAccum(orig0.rgb, receiver_normal, rough_src, orig2.r, false, false);
 
-    var mr = vec4f(1.0, 1.0, 0.0, 1.0);
-    let mr_layer = i32(decal.layers.z);
-    if (mr_layer > 0) {
-        mr = textureSampleGrad(material_data_tex, material_sampler, uv, mr_layer, uv_dx, uv_dy);
+    // Ascending bit indices preserve the snapshot's back-to-front order.
+    for (var word = 0u; word < TILE_WORDS; word++) {
+        var bits = decal_frame.tiles[in.tile][word];
+        while (bits != 0u) {
+            let bit = firstTrailingBit(bits);
+            let index = word * 32u + bit;
+            acc = apply_decal(decal_frame.records[index], world, world_dx, world_dy, receiver_normal, acc);
+            bits &= bits - 1u;
+        }
+    }
+    if (!acc.applied) {
+        discard;
     }
 
     var n_out = orig1;
-    if ((flags & F_NORMAL) != 0u) {
-        let n_layer = i32(decal.layers.y);
-        var target_normal = projector_normal;
-        if (n_layer > 0) {
-            let map_n = textureSampleGrad(material_data_tex, material_sampler, uv,
-                n_layer, uv_dx, uv_dy).rgb * 2.0 - 1.0;
-            // Tangent is projector +X projected onto the receiver. Map Z
-            // points along the receiver normal; map Y follows projector +Z.
-            let axis_x = normalize(decal.model[0].xyz);
-            let tangent_raw = axis_x - orig_normal * dot(axis_x, orig_normal);
-            let tangent = tangent_raw / max(length(tangent_raw), 1e-6);
-            let bitangent_raw = cross(tangent, orig_normal);
-            let bitangent = bitangent_raw * select(-1.0, 1.0,
-                dot(bitangent_raw, decal.model[2].xyz) >= 0.0);
-            let mapped = tangent * map_n.x + bitangent * map_n.y + orig_normal * map_n.z;
-            if (dot(mapped, mapped) > 1e-8 && dot(tangent_raw, tangent_raw) > 1e-8) {
-                target_normal = normalize(mapped);
-            } else {
-                target_normal = orig_normal;
-            }
-        }
-        let mixed = mix(orig_normal, target_normal, opacity);
-        let normal = select(orig_normal, mixed / max(length(mixed), 1e-6), dot(mixed, mixed) > 1e-8);
-        let n_view = normalize((frame.view * vec4f(normal, 0.0)).xyz);
+    if (acc.normal_changed) {
+        let n_view = normalize((frame.view * vec4f(acc.normal, 0.0)).xyz);
         let packed = pack_gbuffer1(n_view, 0.0, in.pos.xy);
         n_out = select(vec4f(packed.xy, orig1.z, orig1.a), vec4f(packed.rgb, orig1.a),
                        frame.normals.x > 1.5);
     }
 
-    let rough_src = select(orig1.z, orig0.a, frame.normals.x > 0.5);
-    let rough = clamp(decal.params.x * mr.g, 0.045, 1.0);
-    let rough_out = select(rough_src, mix(rough_src, rough, opacity), (flags & F_ROUGH) != 0u);
-    let metal = clamp(select(decal.params.y, mr.b, mr_layer > 0), 0.0, 1.0);
-    let metal_out = select(orig2.r, mix(orig2.r, metal, opacity), (flags & F_METAL) != 0u);
-
     var out: GBufferOut;
-    out.gbuffer0 = vec4f(albedo, select(orig0.a, rough_out, frame.normals.x > 0.5));
-    out.gbuffer1 = select(vec4f(n_out.xy, rough_out, n_out.a), n_out, frame.normals.x > 0.5);
-    out.gbuffer2 = vec4f(metal_out, orig2.g, orig2.b, orig2.a);
+    out.gbuffer0 = vec4f(acc.albedo, select(orig0.a, acc.roughness, frame.normals.x > 0.5));
+    out.gbuffer1 = select(vec4f(n_out.xy, acc.roughness, n_out.a), n_out, frame.normals.x > 0.5);
+    out.gbuffer2 = vec4f(acc.metallic, orig2.g, orig2.b, orig2.a);
     out.mask = vec4u(textureLoad(mask_copy, pix, 0).r | DECAL_MASK_BIT);
     return out;
 }

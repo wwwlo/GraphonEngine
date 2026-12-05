@@ -110,6 +110,160 @@ fn image_save_rgb(path: &std::path::Path, rgb: &[u8]) {
     writer.write_image_data(rgb).expect("png data");
 }
 
+/// Read the material buffers rather than the temporally filtered final image.
+fn capture_gbuffers(
+    renderer: &mut Renderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    snapshot: &graphon_render::snapshot::RenderSnapshot,
+    target_view: &wgpu::TextureView,
+) -> Vec<u8> {
+    let frame = renderer.render(device, queue, snapshot, target_view, (WIDTH, HEIGHT), false);
+    let bytes_per_target = u64::from(WIDTH) * u64::from(HEIGHT) * 4;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("decal overlap gbuffer readback"),
+        size: bytes_per_target * 3,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    for (i, label) in ["gbuffer0", "gbuffer1", "gbuffer2"].iter().enumerate() {
+        let (texture, format, size) = renderer.readback_source(label).expect("GBuffer readback");
+        assert_eq!(size, (WIDTH, HEIGHT));
+        assert_eq!(format.block_copy_size(None), Some(4));
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: i as u64 * bytes_per_target,
+                    bytes_per_row: Some(WIDTH * 4),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    queue.submit([frame, encoder.finish()]);
+    read_pixels(device, &readback)
+}
+
+/// Identical projector volumes with independent channels, then two color
+/// layers. Compare the actual GBuffer to source-over, allowing UNORM rounding.
+fn check_overlap(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+) {
+    use graphon_render::snapshot::decal_blend as blend;
+    let world = World::new();
+    let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+    snapshot.taa_enabled = false;
+    snapshot.normals_mode = graphon_render::passes::gbuffer::NormalsMode::Rg16Oct;
+    let projectors = std::mem::take(&mut snapshot.decals);
+    assert!(!projectors.is_empty() && projectors.len() <= graphon_render::snapshot::MAX_DECALS / 2);
+    let mut lower = projectors.clone();
+    for d in &mut lower {
+        d.albedo_layer = 0;
+        d.normal_layer = 0;
+        d.mr_layer = 0;
+        d.color = glam::Vec3::X;
+        d.alpha = 0.6;
+        d.blend = blend::ALBEDO | blend::NORMAL;
+    }
+    let mut upper = lower.clone();
+    for d in &mut upper {
+        d.roughness = 0.11;
+        d.metal = 1.0;
+        d.blend = blend::ROUGH | blend::METAL;
+    }
+    let base = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    snapshot.decals = lower.clone();
+    let a = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    snapshot.decals = upper.clone();
+    let b = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    snapshot.decals = [lower.clone(), upper].concat();
+    let ab = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    let stride = WIDTH as usize * HEIGHT as usize * 4;
+    let diff = |a: u8, b: u8| a.abs_diff(b);
+    let mut overlap = 0usize;
+    let mut bad = 0usize;
+    for i in (0..stride).step_by(4) {
+        let color_changed = (0..3).any(|c| diff(base[i + c], a[i + c]) > 8);
+        let metal_changed = diff(base[2 * stride + i], b[2 * stride + i]) > 8;
+        if color_changed && metal_changed {
+            overlap += 1;
+            let color_ok = (0..3).all(|c| diff(ab[i + c], a[i + c]) <= 1);
+            let normal_ok = ab[stride + i..stride + i + 4] == a[stride + i..stride + i + 4];
+            let rough_ok = diff(ab[i + 3], b[i + 3]) <= 1;
+            let metal_ok = diff(ab[2 * stride + i], b[2 * stride + i]) <= 1;
+            if !(color_ok && normal_ok && rough_ok && metal_ok) {
+                bad += 1;
+            }
+        }
+    }
+    assert!(
+        overlap > 100,
+        "overlap smoke: only {overlap} overlap pixels"
+    );
+    assert_eq!(
+        bad, 0,
+        "upper decal erased lower channels in {bad}/{overlap} pixels"
+    );
+
+    // Same-channel blending: B and A have identical footprints and opacity.
+    let mut blue = lower.clone();
+    for d in &mut blue {
+        d.color = glam::Vec3::Z;
+        d.blend = blend::ALBEDO;
+    }
+    snapshot.decals = blue.clone();
+    let blue_only = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    snapshot.decals = [lower, blue].concat();
+    let both = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    let mut checked = 0usize;
+    let mut bad = 0usize;
+    for i in (0..stride).step_by(4) {
+        // Infer effective coverage from the strongest B-vs-base component.
+        let target = [0.0, 0.0, 255.0];
+        let channel = (0..3)
+            .max_by(|&c, &d| {
+                (target[c] - f32::from(base[i + c]))
+                    .abs()
+                    .total_cmp(&(target[d] - f32::from(base[i + d])).abs())
+            })
+            .unwrap();
+        let delta = target[channel] - f32::from(base[i + channel]);
+        if delta.abs() < 64.0 {
+            continue;
+        }
+        let alpha = (f32::from(blue_only[i + channel]) - f32::from(base[i + channel])) / delta;
+        if !(0.1..0.9).contains(&alpha) || !(0..3).any(|c| diff(a[i + c], base[i + c]) > 8) {
+            continue;
+        }
+        checked += 1;
+        if !(0..3).all(|c| {
+            let expected = f32::from(a[i + c]) * (1.0 - alpha) + target[c] * alpha;
+            (f32::from(both[i + c]) - expected).abs() <= 3.0
+        }) {
+            bad += 1;
+        }
+    }
+    assert!(
+        checked > 100,
+        "overlap smoke: only {checked} color blend pixels"
+    );
+    assert_eq!(bad, 0, "source-over mismatch in {bad}/{checked} pixels");
+    println!(
+        "decal_overlap: OK ({overlap} independent-channel pixels, {checked} source-over pixels)"
+    );
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -210,4 +364,5 @@ fn main() {
         std::process::exit(1);
     }
     log::info!("decal_smoke: OK — artifacts/decal_smoke_{{on,off,diff}}.png");
+    check_overlap(&device, &queue, &mut renderer, &target_view);
 }

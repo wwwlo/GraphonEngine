@@ -6,7 +6,7 @@
 
 use super::gbuffer_spec;
 use super::{
-    DECAL_RECORD_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
+    DECAL_STORAGE_MIN_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
     LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_LIST_CAP, SHADOW_VP_SIZE, TESS_PARAMS_SIZE,
 };
 use wgpu::{
@@ -1551,7 +1551,7 @@ pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(DECAL_RECORD_SIZE),
+                min_binding_size: BufferSize::new(DECAL_STORAGE_MIN_SIZE),
             },
             count: None,
         },

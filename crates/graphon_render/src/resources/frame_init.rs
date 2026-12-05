@@ -3034,11 +3034,11 @@ impl FrameResources {
             )
         }));
 
-        // Декали (50a): один storage-массив на все записи (176 Б × MAX_DECALS),
+        // Декали: storage-массив записей и 256-битные маски экранных тайлов,
         // bind group собирается в build_rt_groups вместе с копиями GBuffer.
         let decal_storage = device.create_buffer(&BufferDescriptor {
             label: Some("decal storage"),
-            size: MAX_DECALS as u64 * DECAL_RECORD_SIZE,
+            size: decal_storage_size(device.limits().max_texture_dimension_2d),
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

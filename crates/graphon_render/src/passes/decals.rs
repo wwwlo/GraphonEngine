@@ -1,7 +1,78 @@
 //! Deferred decals: sample scene depth and blend into copies of GBuffer and mask.
-//! Screen-space projector bounds avoid rasterizing the box faces themselves.
+//! Non-overlapping screen tiles compose all candidate projectors in one fragment.
 
+use crate::snapshot::{DecalSnapshot, MAX_DECALS};
 use crate::stage::FrameContext;
+use glam::{Mat4, Vec2, Vec3};
+
+/// Must match the tile dimensions in decal.wgsl.
+pub(crate) const TILE_SIZE: u32 = 32;
+pub(crate) const TILE_WORDS: usize = MAX_DECALS.div_ceil(32);
+
+pub(crate) fn tile_grid(size: (u32, u32)) -> (u32, u32) {
+    (
+        size.0.max(1).div_ceil(TILE_SIZE),
+        size.1.max(1).div_ceil(TILE_SIZE),
+    )
+}
+
+/// Conservative inclusive tile bounds. Project with the exact frame matrix;
+/// near-plane crossings fall back to the full screen instead of losing pixels.
+fn projector_tiles(model: Mat4, view_proj: Mat4, size: (u32, u32)) -> Option<([u32; 2], [u32; 2])> {
+    let (cols, rows) = tile_grid(size);
+    let extent = Vec2::new(size.0.max(1) as f32, size.1.max(1) as f32);
+    let transform = view_proj * model;
+    let mut lo = Vec2::splat(f32::INFINITY);
+    let mut hi = Vec2::splat(f32::NEG_INFINITY);
+    for corner in 0..8 {
+        let local = Vec3::new(
+            (corner & 1) as f32,
+            ((corner >> 1) & 1) as f32,
+            ((corner >> 2) & 1) as f32,
+        ) - Vec3::splat(0.5);
+        let clip = transform * local.extend(1.0);
+        if !clip.is_finite() || clip.w <= 1e-6 || clip.z < 0.0 {
+            return Some(([0, 0], [cols - 1, rows - 1]));
+        }
+        let ndc = clip.truncate().truncate() / clip.w;
+        let px = (ndc * Vec2::new(0.5, -0.5) + Vec2::splat(0.5)) * extent;
+        lo = lo.min(px);
+        hi = hi.max(px);
+    }
+    // Guard against CPU/GPU rounding at tile boundaries.
+    lo -= Vec2::ONE;
+    hi += Vec2::ONE;
+    if hi.x < 0.0 || hi.y < 0.0 || lo.x >= extent.x || lo.y >= extent.y {
+        return None;
+    }
+    let tile = |p: Vec2| {
+        let p = (p / TILE_SIZE as f32).floor().max(Vec2::ZERO);
+        [(p.x as u32).min(cols - 1), (p.y as u32).min(rows - 1)]
+    };
+    Some((tile(lo), tile(hi)))
+}
+
+/// Bit indices preserve the already sorted snapshot order across word boundaries.
+/// Rebuilt from zero each frame, so deleted/moved decals leave no stale bits.
+pub(crate) fn bin_decals(decals: &[DecalSnapshot], view_proj: Mat4, size: (u32, u32)) -> Vec<u32> {
+    let (cols, rows) = tile_grid(size);
+    let mut masks = vec![0; cols as usize * rows as usize * TILE_WORDS];
+    for (index, decal) in decals.iter().take(MAX_DECALS).enumerate() {
+        if decal.alpha <= 0.0 || decal.blend == 0 {
+            continue;
+        }
+        let Some((lo, hi)) = projector_tiles(decal.model, view_proj, size) else {
+            continue;
+        };
+        for y in lo[1]..=hi[1] {
+            for x in lo[0]..=hi[0] {
+                let offset = (y as usize * cols as usize + x as usize) * TILE_WORDS;
+                masks[offset + index / 32] |= 1 << (index % 32);
+            }
+        }
+    }
+    masks
+}
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.decals.is_empty() {
@@ -98,7 +169,56 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     pass.set_bind_group(1, ctx.resources.decal_group(), &[]);
 
-    // One screen-space rectangle per projector, generated in the vertex shader.
-    let count = ctx.snapshot.decals.len().min(crate::snapshot::MAX_DECALS) as u32;
-    pass.draw(0..6, 0..count);
+    // One rectangle per tile; empty tiles collapse in the vertex shader.
+    let (cols, rows) = tile_grid(rt.size);
+    pass.draw(0..6, 0..cols * rows);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decal(model: Mat4) -> DecalSnapshot {
+        DecalSnapshot {
+            model,
+            inv_model: model.inverse(),
+            color: Vec3::ONE,
+            alpha: 0.5,
+            roughness: 0.5,
+            metal: 0.0,
+            albedo_layer: 0,
+            normal_layer: 0,
+            mr_layer: 0,
+            blend: crate::snapshot::decal_blend::ALBEDO,
+        }
+    }
+
+    #[test]
+    fn decal_tiles_keep_order_and_all_256_bits() {
+        let model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(0.1),
+            glam::Quat::IDENTITY,
+            Vec3::new(-0.5, 0.5, 0.5),
+        );
+        let masks = bin_decals(&vec![decal(model); MAX_DECALS], Mat4::IDENTITY, (64, 64));
+        assert_eq!(&masks[..TILE_WORDS], &[u32::MAX; TILE_WORDS]);
+        assert!(masks[TILE_WORDS..].iter().all(|&word| word == 0));
+    }
+
+    #[test]
+    fn decal_tiles_handle_partial_tiles_near_plane_and_inactive_decals() {
+        let mut inactive = decal(Mat4::IDENTITY);
+        inactive.alpha = 0.0;
+        let outside = decal(Mat4::from_translation(Vec3::new(3.0, 0.0, 1.0)));
+        let masks = bin_decals(
+            &[inactive, outside, decal(Mat4::IDENTITY)],
+            Mat4::IDENTITY,
+            (65, 33),
+        );
+        assert_eq!(tile_grid((65, 33)), (3, 2));
+        for tile in masks.chunks_exact(TILE_WORDS) {
+            assert_eq!(tile[0], 4);
+            assert!(tile[1..].iter().all(|&word| word == 0));
+        }
+    }
 }

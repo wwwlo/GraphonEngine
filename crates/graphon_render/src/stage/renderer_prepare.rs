@@ -344,7 +344,10 @@ impl Renderer {
         // на запись; зеркалит struct Decal в shaders/decal.wgsl). Слои/флаги
         // — u32, пишутся битовым представлением в f32-слот (байты те же).
         if !snapshot.decals.is_empty() {
-            let mut data = Vec::with_capacity(crate::snapshot::MAX_DECALS * 44);
+            let tiles =
+                crate::passes::decals::bin_decals(&snapshot.decals, view_proj, internal_size);
+            let record_words = crate::snapshot::MAX_DECALS * 44;
+            let mut data = Vec::with_capacity(record_words + tiles.len());
             for decal in snapshot.decals.iter().take(crate::snapshot::MAX_DECALS) {
                 data.extend_from_slice(&decal.model.to_cols_array());
                 data.extend_from_slice(&decal.inv_model.to_cols_array());
@@ -355,6 +358,9 @@ impl Renderer {
                 data.push(f32::from_bits(decal.mr_layer));
                 data.push(f32::from_bits(decal.blend));
             }
+            // Fixed record array followed by the runtime array of tile bitmasks.
+            data.resize(record_words, 0.0);
+            data.extend(tiles.into_iter().map(f32::from_bits));
             uploads.write_buffer(
                 self.resources.decal_storage(),
                 0,
