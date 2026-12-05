@@ -645,6 +645,32 @@ fn particle_shadow_camera_inputs_use_main_camera() {
 /// Surface-тень не задета new-портом частиц: финал — sg_alpha, флаг
 /// sg_alpha_from_graph, sg_particle_alpha не появляется.
 #[test]
+fn surface_shadow_screen_position_uses_main_camera_varying() {
+    let mut g = ShaderGraph::new_surface("surface-shadow-screen-position");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(2, 0.0, 0.0, SgNodeKind::ScreenPosition),
+        n(3, 0.0, 0.0, SgNodeKind::SplitVec2),
+    ];
+    // SurfaceOutput alpha — порт 6; тень редуцируется именно до этой цепочки.
+    g.edges = vec![e(2, 0, 3, 0), e(3, 0, 1, 6)];
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("@location(6) camera_pos: vec4f,"));
+    assert!(src.contains("out.camera_pos = frame.view_proj * world;"));
+    assert!(src.contains("out.camera_pos = frame.view_proj * world_node;"));
+    assert!(src.contains("shadow_camera_uv(in.camera_pos)"));
+    assert!(!src.contains("(in.pos.xy * frame.viewport.zw)"));
+}
+
+#[test]
 fn surface_shadow_alpha_golden_unchanged() {
     let mut g = ShaderGraph::new_surface("surface-shadow-regression");
     g.nodes = vec![
