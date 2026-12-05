@@ -8639,3 +8639,53 @@ fn gameplay_sequence_graph_moves_entity_on_finish() {
         Some(glam::Vec3::new(4.0, 5.0, 6.0))
     );
 }
+
+/// Только объект-адресат получает OnInteract и запускает Timeline.
+#[test]
+fn interactable_event_starts_sequence_on_target_only() {
+    let (mut world, entity) = world_with_object();
+    world.playing = true;
+    let rel = "sequences/button.geseq";
+    let mut asset = crate::sequence::SequenceAsset::new_empty("button");
+    asset.autoplay = false;
+    world.sequence_asset = Some(asset);
+    world.sequence_rel = Some(rel.into());
+
+    let mut graph = BehaviorGraph::new("button");
+    graph.nodes = vec![
+        raw(1, 0.0, 0.0, "on-interact"),
+        raw_params(
+            2,
+            150.0,
+            0.0,
+            "play-sequence",
+            &[("sequence", BgParamValue::Str(rel.into()))],
+        ),
+    ];
+    graph.edges = vec![e(1, 0, 2, 0)];
+    let plan = graph.compile(&bg_registry()).unwrap();
+    let mut runtime = BgRuntime::from_graph(&graph);
+    let input = InputState::default();
+    run(
+        &mut world,
+        entity,
+        &plan,
+        &mut runtime,
+        &input,
+        &[BgEvent::new("interact", 0, entity + 1, [])],
+        1.0 / 60.0,
+        0.0,
+    );
+    assert_eq!(world.sequence_playback(), None);
+    run(
+        &mut world,
+        entity,
+        &plan,
+        &mut runtime,
+        &input,
+        &[BgEvent::new("interact", 0, entity, [])],
+        1.0 / 60.0,
+        0.1,
+    );
+    assert_eq!(world.sequence_playback(), Some((0.0, true, false)));
+}

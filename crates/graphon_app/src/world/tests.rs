@@ -6735,3 +6735,88 @@ fn stop_after_start_scene_play_restores_editor_ui_state() {
         "UI стартовой не должен пережить Стоп"
     );
 }
+
+/// Физический интерактив: стена, дальность, грань ввода, одноразовость.
+#[test]
+fn interactable_respects_occlusion_range_and_press_edge() {
+    use crate::behavior_graph::BgHost;
+    use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics, Interactable};
+
+    let mut scene = SceneData::empty();
+    let mut button = walker_object(9001, [2.0, 0.0, 0.0]);
+    button.physics = Some(GesPhysics {
+        body: GesBodyKind::Static,
+        collider: GesColliderKind::Box,
+        ..Default::default()
+    });
+    button.interactable = Some(Interactable {
+        distance: 3.0,
+        prompt: "Нажать".into(),
+        one_shot: true,
+        ..Default::default()
+    });
+    let mut wall = walker_object(9002, [1.0, 0.0, 0.0]);
+    wall.scale = [0.2, 1.0, 1.0];
+    wall.physics = button.physics;
+    scene.objects = vec![button, wall];
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos = Vec3::ZERO;
+    world.play_cam.yaw = 0.0;
+    world.play_cam.pitch = 0.0;
+    world.update_interaction();
+    assert_eq!(world.focused_interactable(), 0, "стена закрывает кнопку");
+    world.stop_play();
+
+    scene.objects.pop();
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos = Vec3::ZERO;
+    world.play_cam.yaw = 0.0;
+    world.play_cam.pitch = 0.0;
+    world.instances[0].interactable.as_mut().unwrap().distance = 0.1;
+    world.update_interaction();
+    assert_eq!(world.focused_interactable(), 0, "кнопка вне радиуса");
+    world.instances[0].interactable.as_mut().unwrap().distance = 3.0;
+    world.update_interaction();
+    assert_eq!(world.focused_interactable(), 9001);
+    assert_eq!(world.interaction_prompt(), "Нажать");
+    assert!(world.drain_game_events().iter().any(|event| matches!(
+        event,
+        super::GameEvent::Custom { name, target: 9001, .. }
+            if name == "interaction-focus-enter"
+    )));
+
+    let mut input = InputState::default();
+    input.set_action("interact", true);
+    world.play_update(&input, 1.0 / 60.0);
+    world.update_interaction();
+    assert!(world.drain_game_events().iter().any(|event| matches!(
+        event,
+        super::GameEvent::Custom { name, target: 9001, .. } if name == "interact"
+    )));
+    assert!(world.instances[0].enabled);
+    assert!(!world.instances[0].interactable.as_ref().unwrap().enabled);
+    input.end_frame();
+    world.play_update(&input, 1.0 / 60.0);
+    world.update_interaction();
+    assert_eq!(world.focused_interactable(), 0);
+    let events = world.drain_game_events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        super::GameEvent::Custom { name, target: 9001, .. }
+            if name == "interaction-focus-exit"
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        super::GameEvent::Custom { name, .. } if name == "interact"
+    )));
+    assert!(world.set_interactable_enabled(9001, true));
+    world.update_interaction();
+    assert_eq!(world.focused_interactable(), 9001);
+    assert!(!world.drain_game_events().iter().any(|event| matches!(
+        event,
+        super::GameEvent::Custom { name, .. } if name == "interact"
+    )));
+    world.stop_play();
+}

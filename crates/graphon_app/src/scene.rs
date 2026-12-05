@@ -4323,3 +4323,25 @@ mod ui_doc_tests {
         assert_eq!(patched.objects[0].footsteps, None);
     }
 }
+
+/// Компонент переживает .ges и загрузку в World; отсутствие поля
+/// сохраняет прежний формат сцены.
+#[test]
+fn interactable_component_round_trips() {
+    let registry = AssetRegistry::default();
+    let mut scene = SceneData::demo();
+    assert!(scene.objects[0].interactable.is_none());
+    let old_text = scene.to_ges_string(None).unwrap();
+    assert!(!old_text.contains("interactable:"));
+    scene.objects[0].interactable = Some(Interactable {
+        distance: 3.0,
+        prompt: "Нажать кнопку".into(),
+        one_shot: true,
+        ..Default::default()
+    });
+    let text = scene.to_ges_string(None).unwrap();
+    let loaded = SceneData::from_ges_str(&text, &registry).unwrap();
+    assert_eq!(loaded.objects[0].interactable, scene.objects[0].interactable);
+    let world = World::from_scene(&loaded);
+    assert_eq!(world.instances[0].interactable, scene.objects[0].interactable);
+}

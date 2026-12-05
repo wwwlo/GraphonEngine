@@ -51,3 +51,14 @@ metadata:
 **Why:** это вертикальный срез, после которого постановку можно разыгрывать в движке; остальное (motion blur, LUT, retargeting) — следующий слой.
 
 **How to apply:** при планировании постановочных сцен начинать с P0; не предлагать запись видео как часть задачи; сверять статус с [[animation-topic]], [[editor-ui-topic]] и [[taa-postfx-topic]].
+
+## Ветка feature/sequence-gameplay-runtime (2026-12-05)
+
+Ветка, не master: ноды запуска/остановки/паузы/seek .geseq и lifecycle,
+автозапуск выключается через autoplay: false в ассете. Добавлен
+mesh.interactable с физическим лучом, дистанцией, action/prompt/one_shot,
+адресными событиями on-interact, focus-enter/exit и нодами чтения
+фокуса/включения компонента. Формат и патчи префабов поддерживают поле.
+Cargo/fmt/clippy/runtime не запускались: нет toolchain в среде.
+Открыто: инспектор Interactable и autoplay, HUD, управление вводом/камерой,
+телепорт/спавн актёра, IK, интеграционная сцена.
