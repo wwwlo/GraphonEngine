@@ -309,38 +309,6 @@ pub(crate) fn inspect_camera(
         }
     });
 
-    section_ui(ui, "fogvol_volume", "Объёмный материал", |ui| {
-        ui.label(match &before.shader_rel {
-            Some(path) => format!("Shader Graph: {path}"),
-            None => "Shader Graph: legacy froxel (перетащите Volume .gsg)".to_string(),
-        });
-        ui.label(match &before.texture {
-            Some(path) => format!("Density atlas: {path}"),
-            None => "Density atlas: белый (перетащите PNG)".to_string(),
-        });
-        ui.horizontal(|ui| {
-            ui.label("Atlas X×Y");
-            dirty_volume |= ui
-                .add(egui::DragValue::new(&mut atlas[0]).range(1..=64))
-                .changed();
-            ui.label("×");
-            dirty_volume |= ui
-                .add(egui::DragValue::new(&mut atlas[1]).range(1..=64))
-                .changed();
-        });
-        dirty_volume |= ui
-            .add(
-                egui::DragValue::new(&mut steps)
-                    .range(4..=64)
-                    .prefix("Raymarch шагов "),
-            )
-            .changed();
-        if before.shader != 0 && ui.button("Сбросить на legacy froxel").clicked() {
-            reset_volume = true;
-            dirty_volume = true;
-        }
-    });
-
     let mut tags = before.tags.clone();
     let tags_dirty = tags_edit_section(ui, world, &mut tags);
     // Игровой UI (канвас .gui): правки идут в общий снимок камеры.
@@ -718,6 +686,38 @@ pub(crate) fn inspect_fog_volume(
                     .prefix("Плотность "),
             )
             .changed();
+    });
+
+    section_ui(ui, "fogvol_volume", "Объёмный материал", |ui| {
+        ui.label(match &before.shader_rel {
+            Some(path) => format!("Shader Graph: {path}"),
+            None => "Shader Graph: legacy froxel (перетащите Volume .gsg)".to_string(),
+        });
+        ui.label(match &before.texture {
+            Some(path) => format!("Density atlas: {path}"),
+            None => "Density atlas: белый (перетащите PNG)".to_string(),
+        });
+        ui.horizontal(|ui| {
+            ui.label("Atlas X×Y");
+            dirty_volume |= ui
+                .add(egui::DragValue::new(&mut atlas[0]).range(1..=64))
+                .changed();
+            ui.label("×");
+            dirty_volume |= ui
+                .add(egui::DragValue::new(&mut atlas[1]).range(1..=64))
+                .changed();
+        });
+        dirty_volume |= ui
+            .add(
+                egui::DragValue::new(&mut steps)
+                    .range(4..=64)
+                    .prefix("Raymarch шагов "),
+            )
+            .changed();
+        if before.shader != 0 && ui.button("Сбросить на legacy froxel").clicked() {
+            reset_volume = true;
+            dirty_volume = true;
+        }
     });
 
     let mut tags = before.tags.clone();

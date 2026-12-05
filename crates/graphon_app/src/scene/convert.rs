@@ -1247,6 +1247,10 @@ impl SceneData {
                     radius: v.radius,
                     tint: v.tint,
                     density: v.density,
+                    shader: None,
+                    texture: None,
+                    atlas: default_volume_atlas(),
+                    steps: default_volume_steps(),
                 })
                 .collect(),
             exposure: doc.settings.exposure,
