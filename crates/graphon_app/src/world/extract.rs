@@ -985,6 +985,43 @@ impl World {
         // (варианты компилирует отдельный ensure), pass-chain — в снапшот.
         let (material_pipelines, pass_entries) = self.material_pipeline_snapshots(&instance_snaps);
         surface_entries.extend(pass_entries);
+
+        // Legacy froxel и bounded Shader Graph Volume имеют независимый
+        // runtime cap. Иначе первые 16 нод сцены могли полностью вытеснить
+        // второй путь. SG Volume композитятся premultiplied alpha, поэтому
+        // для раздельных/частично перекрывающихся bounds рисуем far -> near.
+        let mut fog_volumes: Vec<_> = self
+            .fog_volume_nodes
+            .iter()
+            .filter(|v| v.shader == 0 && self.visible_in_editor(v.id))
+            .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
+            .map(|v| v.snapshot(&self.textures))
+            .collect();
+        let mut shader_volumes: Vec<_> = self
+            .fog_volume_nodes
+            .iter()
+            .filter(|v| v.shader != 0 && self.visible_in_editor(v.id))
+            .filter(|v| {
+                self.shader_graphs
+                    .get(&v.shader)
+                    .is_some_and(|g| g.kind == graphon_render::SgKind::Volume)
+            })
+            .map(|v| {
+                let snap = v.snapshot(&self.textures);
+                ((snap.center - position).length_squared(), snap)
+            })
+            .collect();
+        shader_volumes.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        fog_volumes.extend(
+            shader_volumes
+                .into_iter()
+                .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
+                .map(|(_, v)| v),
+        );
+
         RenderSnapshot {
             time_s: self.time_s,
             reset_history,
@@ -1244,15 +1281,9 @@ impl World {
                 }
                 post
             },
-            // Локальные туманные объёмы — снапшоты сфер-нод (центр из
-            // мировой позы); кадр вмещает MAX_FOG_VOLUMES = 16.
-            fog_volumes: self
-                .fog_volume_nodes
-                .iter()
-                .filter(|v| self.visible_in_editor(v.id))
-                .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
-                .map(|v| v.snapshot(&self.textures))
-                .collect(),
+            // Legacy froxel (до 16) + Shader Graph Volume (до 16,
+            // far->near). Потребители фильтруют по shader == 0 / != 0.
+            fog_volumes,
             fog: self.fog.clone(),
             fog_noise: self.fog_noise.as_ref().map(|n| {
                 graphon_render::snapshot::FogNoiseSnapshot {
