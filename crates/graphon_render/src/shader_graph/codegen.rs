@@ -583,6 +583,9 @@ struct CgEnv<'a> {
     fn_names: &'a HashMap<(u64, String), String>,
     fn_object_params6w: &'a HashSet<String>,
     custom: &'a SgCustomParams,
+    /// Теневой вариант: ScreenPosition/DepthFade используют отдельный
+    /// varying позиции в основной камере, а не @builtin(position) атласа.
+    shadow: bool,
 }
 
 /// Тело одной функции (SG19): `fn sg_fn_<имя>(аргументы) -> тип` либо
@@ -612,7 +615,8 @@ fn fn_def(
         env.custom,
         host,
         None,
-    )?;
+    )?
+    .with_shadow_context(env.shadow);
     let out_id = ctx.output_id;
     let SgNodeKind::FunctionOutput { outputs } = &ctx.node(out_id).kind else {
         return Err(SgError::BadFunction {
@@ -827,6 +831,7 @@ fn generate_fragment(
         fn_names: &plan.names,
         fn_object_params6w: &plan.object_params6w,
         custom,
+        shadow,
     };
     let mut fn_defs = String::new();
     for (fname, uid, path) in &plan.order {
@@ -1358,24 +1363,8 @@ fn surface_block_mode(
     let ctx = match material_pass_layout {
         Some(layout) => ctx.with_material_pass_layout(layout),
         None => ctx,
-    };
-    // Тень частиц не читает глубину/координаты камеры (их нет в смысловом
-    // контракте particles_shadow.wgsl): DepthFade и ScreenPosition в поддереве
-    // альфы — честная ошибка варианта, а не вычисление по тайлу атласа.
-    if shadow && graph.kind == SgKind::Particle {
-        if let Some(node) = ctx.reachable.iter().copied().find(|&id| {
-            matches!(
-                ctx.node(id).kind,
-                SgNodeKind::DepthFade | SgNodeKind::ScreenPosition
-            )
-        }) {
-            return Err(SgError::NodeKindForbidden {
-                node,
-                reason: "глубина и экранные координаты камеры недоступны в теневом варианте частиц"
-                    .into(),
-            });
-        }
     }
+    .with_shadow_context(shadow);
     let mut lines = emit_body(
         &ctx,
         graph,
@@ -1883,6 +1872,9 @@ struct Codegen<'g> {
     /// Layout материального прохода: имена/типы целей чтения и форматы
     /// выходов. None — обычные классы.
     material_pass_layout: Option<&'g crate::material_pass::MaterialPassLayout>,
+    /// ShadowCaster-контекст: экранные ноды читают позицию основной камеры
+    /// из in.camera_pos, а не builtin-позицию текущего shadow target.
+    shadow: bool,
     output_id: u64,
 }
 
@@ -2157,6 +2149,14 @@ impl<'g> Codegen<'g> {
         self
     }
 
+    /// Переключает семантику экранных нод для ShadowCaster: in.pos
+    /// принадлежит shadow-atlas, поэтому main-camera координаты идут
+    /// отдельным varying in.camera_pos.
+    fn with_shadow_context(mut self, shadow: bool) -> Self {
+        self.shadow = shadow;
+        self
+    }
+
     /// Vertex-контекст с МНОГИМИ корнями (SG27g): каждая нода VaryingOut
     /// — корень достижимости; VertexOutput, если есть, — тоже (общая
     /// эмиссия входных выражений). Поле output_id формально — первый
@@ -2293,6 +2293,7 @@ impl<'g> Codegen<'g> {
             },
             custom,
             material_pass_layout: None,
+            shadow: false,
             output_id,
         };
         cg.validate_branches()?;
@@ -4521,7 +4522,20 @@ impl<'g> Codegen<'g> {
                 expr
             });
         }
-        let expr = node.kind.expr(&ins, out_port, dominant);
+        let expr = if self.shadow {
+            match node.kind {
+                // Shadow target имеет собственный @builtin(position);
+                // экранная семантика графа обязана оставаться относительно
+                // основной камеры.
+                SgNodeKind::ScreenPosition => "shadow_camera_uv(in.camera_pos)".into(),
+                SgNodeKind::DepthFade => {
+                    format!("shadow_depth_fade(in.camera_pos, {})", ins[0])
+                }
+                _ => node.kind.expr(&ins, out_port, dominant),
+            }
+        } else {
+            node.kind.expr(&ins, out_port, dominant)
+        };
         Ok(if matches!(node.kind, SgNodeKind::SampleReflectionProbe) {
             expr.replace("object.params6.w", self.object_params6w)
         } else {
