@@ -2510,6 +2510,10 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_set_enabled(id, on);
     }
 
+    fn teleport(&mut self, id: u64, position: glam::Vec3, clear_velocity: bool) -> bool {
+        self.teleport_entity(id, position, clear_velocity)
+    }
+
     fn set_position(&mut self, id: u64, pos: glam::Vec3) {
         self.bg_set_position(id, pos);
     }

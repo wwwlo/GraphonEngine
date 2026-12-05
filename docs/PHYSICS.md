@@ -500,3 +500,11 @@ cargo run -p graphon_jolt --example bench
 [docs/THREADING.md](THREADING.md); этапы «Порт Jolt» (В2-12/13/15) —
 [docs/EDITOR_ROADMAP.md](EDITOR_ROADMAP.md); персонаж из графов —
 [docs/BEHAVIOR_GRAPHS.md](BEHAVIOR_GRAPHS.md).
+
+### Телепорт актёра
+
+`teleport-entity` переносит меш-ноду в мировую точку с пересчётом local
+относительно родителя, синхронизацией тела и сбросом grounding, fixed
+history и скоростей (по умолчанию). Активный ragdoll отклоняется.
+Это точный перенос в авторскую точку, не поиск свободного пространства.
+`set-enabled` также регистрирует/удаляет физическое тело обычного меша.

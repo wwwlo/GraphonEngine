@@ -1592,81 +1592,9 @@ impl World {
         phys.set_layer_masks(self.project.layer_bitmasks());
         let mut bodies = 0usize;
         for o in &self.instances {
-            if o.nav_source {
-                continue;
+            if Self::add_play_object_body(&self.meshes, &mut phys, o) {
+                bodies += 1;
             }
-            let Some(mut params) = o.physics else {
-                continue;
-            };
-            // Слой объекта (ПР2) — collision_layer тела.
-            params.collision_layer = o.layer;
-            // Скрытый объект (этап 24c) — вне симуляции, как и без коллайдера.
-            if !o.enabled {
-                continue;
-            }
-            if params.collider == graphon_physics::ColliderKind::Mesh {
-                let asset = self.meshes.asset(o.instance.mesh);
-                // Коллизии из source (П3): у ассета есть запечённые формы —
-                // compound из них, визуальная геометрия не участвует.
-                if !asset.cols.is_empty() {
-                    let shapes: Vec<graphon_physics::BakedShape> = asset
-                        .cols
-                        .iter()
-                        .map(|c| match c {
-                            graphon_render::gem::CollisionShape::Box { center, half } => {
-                                graphon_physics::BakedShape::Box {
-                                    center: *center,
-                                    half: *half,
-                                }
-                            }
-                            graphon_render::gem::CollisionShape::Sphere { center, radius } => {
-                                graphon_physics::BakedShape::Sphere {
-                                    center: *center,
-                                    radius: *radius,
-                                }
-                            }
-                            graphon_render::gem::CollisionShape::Hull(points) => {
-                                graphon_physics::BakedShape::Hull(points.clone())
-                            }
-                        })
-                        .collect();
-                    phys.add_body_shapes(o.id, &params, o.instance.transform, &shapes);
-                } else {
-                    // Сетка (48): CPU-геометрия нативного меша, масштаб запекает
-                    // add_body_mesh; вид тела — авторский (52a), статика
-                    // предпочтительна. П3: у многоуровневого меша коллайдер
-                    // строится из ГРУБЕЙШЕГО уровня — для статики точность
-                    // LOD-геометрии избыточна.
-                    let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
-                    let verts: Vec<[f32; 3]> =
-                        cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
-                    let indices: Vec<[u32; 3]> = cpu
-                        .indices
-                        .chunks_exact(3)
-                        .map(|c| [c[0], c[1], c[2]])
-                        .collect();
-                    if verts.is_empty() || indices.is_empty() {
-                        log::warn!("физика: «{}» — меш без геометрии, пропущен", o.name);
-                        continue;
-                    }
-                    phys.add_body_mesh(o.id, &params, o.instance.transform, &verts, &indices);
-                }
-            } else if params.collider == graphon_physics::ColliderKind::Hull {
-                // Выпуклая оболочка: вершины грубейшего LOD как облако точек
-                // (масштаб запекает add_body_hull).
-                let asset = self.meshes.asset(o.instance.mesh);
-                let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
-                let verts: Vec<[f32; 3]> =
-                    cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
-                if verts.is_empty() {
-                    log::warn!("физика: «{}» — меш без вершин, hull пропущен", o.name);
-                    continue;
-                }
-                phys.add_body_hull(o.id, &params, o.instance.transform, &verts);
-            } else {
-                phys.add_body(o.id, &params, o.instance.transform);
-            }
-            bodies += 1;
         }
         // Ragdoll (В2-15): скин-ноды с флагом ragdoll — кинематик-куклы в
         // бинд-позе скелета (активируются set_ragdoll_active: тела →
@@ -2728,16 +2656,176 @@ impl World {
         self.sync_kinematic_collider(id);
     }
 
-    /// Включить/выключить сущность (глаз «Иерархии»).
+    /// Единый путь регистрации тела: старт Play, спавн и enable.
+    pub(super) fn add_play_object_body(
+        meshes: &MeshLibrary,
+        phys: &mut graphon_physics::ReplayWorld,
+        o: &WorldObject,
+    ) -> bool {
+        if o.nav_source {
+            return false;
+        }
+        let Some(mut params) = o.physics else {
+            return false;
+        };
+        // Слой объекта (ПР2) — collision_layer тела.
+        params.collision_layer = o.layer;
+        // Скрытый объект (этап 24c) — вне симуляции, как и без коллайдера.
+        if !o.enabled {
+            return false;
+        }
+        if params.collider == graphon_physics::ColliderKind::Mesh {
+            let asset = meshes.asset(o.instance.mesh);
+            // Коллизии из source (П3): у ассета есть запечённые формы —
+            // compound из них, визуальная геометрия не участвует.
+            if !asset.cols.is_empty() {
+                let shapes: Vec<graphon_physics::BakedShape> = asset
+                    .cols
+                    .iter()
+                    .map(|c| match c {
+                        graphon_render::gem::CollisionShape::Box { center, half } => {
+                            graphon_physics::BakedShape::Box {
+                                center: *center,
+                                half: *half,
+                            }
+                        }
+                        graphon_render::gem::CollisionShape::Sphere { center, radius } => {
+                            graphon_physics::BakedShape::Sphere {
+                                center: *center,
+                                radius: *radius,
+                            }
+                        }
+                        graphon_render::gem::CollisionShape::Hull(points) => {
+                            graphon_physics::BakedShape::Hull(points.clone())
+                        }
+                    })
+                    .collect();
+                phys.add_body_shapes(o.id, &params, o.instance.transform, &shapes);
+            } else {
+                // Сетка (48): CPU-геометрия нативного меша, масштаб запекает
+                // add_body_mesh; вид тела — авторский (52a), статика
+                // предпочтительна. П3: у многоуровневого меша коллайдер
+                // строится из ГРУБЕЙШЕГО уровня — для статики точность
+                // LOD-геометрии избыточна.
+                let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
+                let verts: Vec<[f32; 3]> =
+                    cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
+                let indices: Vec<[u32; 3]> = cpu
+                    .indices
+                    .chunks_exact(3)
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect();
+                if verts.is_empty() || indices.is_empty() {
+                    log::warn!("физика: «{}» — меш без геометрии, пропущен", o.name);
+                    return false;
+                }
+                phys.add_body_mesh(o.id, &params, o.instance.transform, &verts, &indices);
+            }
+        } else if params.collider == graphon_physics::ColliderKind::Hull {
+            // Выпуклая оболочка: вершины грубейшего LOD как облако точек
+            // (масштаб запекает add_body_hull).
+            let asset = meshes.asset(o.instance.mesh);
+            let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
+            let verts: Vec<[f32; 3]> =
+                cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
+            if verts.is_empty() {
+                log::warn!("физика: «{}» — меш без вершин, hull пропущен", o.name);
+                return false;
+            }
+            phys.add_body_hull(o.id, &params, o.instance.transform, &verts);
+        } else {
+            phys.add_body(o.id, &params, o.instance.transform);
+        }
+        phys.body_kind(o.id).is_some()
+    }
+
+    /// Включить/выключить объект вместе с его физическим телом.
     pub(crate) fn bg_set_enabled(&mut self, id: u64, enabled: bool) {
-        if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
-            o.enabled = enabled;
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        if o.enabled == enabled {
+            return;
+        }
+        o.enabled = enabled;
+        if let Some(phys) = self.play_physics.as_mut() {
+            if enabled {
+                Self::add_play_object_body(&self.meshes, phys, o);
+            } else {
+                phys.remove_body(id);
+            }
         }
         if !enabled {
             self.bg_grounded.remove(&id);
             self.bg_ground_entity.remove(&id);
+            self.bg_air_carrier_velocity.remove(&id);
             self.footsteps.reset_entity(id);
         }
+    }
+
+    /// Мгновенный перенос меш-ноды в мировую точку. Сохраняет линейную
+    /// часть матрицы (включая масштаб), не интерполирует путь телепорта.
+    /// Целевая точка авторская: поиска свободного объёма нет.
+    pub fn teleport_entity(&mut self, id: u64, pos: Vec3, clear_velocity: bool) -> bool {
+        if !self.playing || !pos.is_finite() {
+            return false;
+        }
+        let Some(index) = self.instances.iter().position(|o| o.id == id) else {
+            return false;
+        };
+        if self.ragdolls.get(&index).is_some_and(|ragdoll| ragdoll.active) {
+            return false;
+        }
+        let object = &self.instances[index];
+        let mut world = object.instance.transform;
+        world.w_axis = pos.extend(1.0);
+        let local = match self.entity_parent_world_of(object.parent, id) {
+            Some(parent) => parent.inverse() * world,
+            None => world,
+        };
+        if !local.is_finite() {
+            return false;
+        }
+        if let Some(physics) = self.play_physics.as_mut() {
+            if physics.body_kind(id).is_some() {
+                if !physics.teleport_body(id, world) {
+                    return false;
+                }
+                if clear_velocity {
+                    physics.set_body_velocities(id, Vec3::ZERO, Vec3::ZERO);
+                }
+            }
+        }
+        let object = &mut self.instances[index];
+        object.local = local;
+        object.instance.transform = world;
+        object.instance.prev_transform = world;
+        self.play_fixed_previous.insert(id, local);
+        self.bg_grounded.remove(&id);
+        self.bg_ground_entity.remove(&id);
+        self.bg_air_carrier_velocity.remove(&id);
+        self.footsteps.reset_entity(id);
+        self.recompute_hierarchy();
+        // Камера-ребёнок следует за новой мировой позой сразу.
+        if let Some(camera) = self.play_source_camera_id() {
+            let mut current = self.parent_of_id(camera);
+            let mut visited = std::collections::BTreeSet::new();
+            while let Some(parent) = current {
+                if !visited.insert(parent) {
+                    break;
+                }
+                if parent == id {
+                    self.play_cam.pos = self.cameras.iter()
+                        .find(|c| c.id == camera)
+                        .map_or(self.play_cam.pos, |c| c.transform.w_axis.truncate());
+                    break;
+                }
+                current = self.parent_of_id(parent);
+            }
+        }
+        *self.play_render_cache.get_mut() = PlayRenderCache::default();
+        self.refresh_camera_render_models();
+        true
     }
 
     /// Телепорт сущности в точку (SetPosition; поворот и масштаб ноды

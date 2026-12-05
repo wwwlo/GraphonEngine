@@ -387,6 +387,10 @@ pub trait BgHost {
     fn set_enabled(&mut self, id: u64, on: bool);
     /// Телепорт сущности в точку (масштаб 1, поворот сохраняется).
     fn set_position(&mut self, id: u64, pos: glam::Vec3);
+    /// Мгновенный перенос с синхронизацией физики; false — отказ хоста.
+    fn teleport(&mut self, _id: u64, _position: glam::Vec3, _clear_velocity: bool) -> bool {
+        false
+    }
     /// Поставить игровую камеру «смотреть из точки на цель».
     fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3);
     /// Вертикальный FOV камеры-сущности в градусах.

@@ -6931,3 +6931,21 @@ fn gameplay_control_gates_clear_input_and_reset_on_play() {
     assert!(world.camera_control_enabled());
     world.stop_play();
 }
+
+#[test]
+fn teleport_entity_resets_physics_and_uses_parent_local() {
+    let mut scene = scene_with_floor();
+    let mut actor = walker_object(9003, [0.0, 3.0, 0.0]);
+    actor.parent = Some(scene.objects[0].id);
+    scene.objects.push(actor);
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    let destination = vec3(5.0, 8.0, 1.0);
+    assert!(world.teleport_entity(9003, destination, true));
+    assert!(world.physics_body_position(9003).unwrap().abs_diff_eq(destination, TOL));
+    world.recompute_hierarchy();
+    assert!(world.bg_self_pos(9003).unwrap().abs_diff_eq(destination, TOL));
+    assert!(!world.teleport_entity(9003, Vec3::splat(f32::NAN), true));
+    assert!(!world.teleport_entity(99999, Vec3::ZERO, true));
+    world.stop_play();
+}
