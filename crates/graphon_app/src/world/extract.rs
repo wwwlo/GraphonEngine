@@ -479,6 +479,47 @@ impl World {
             }
         }
         let mut surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
+        // Resolve shared material references each frame so reassignment is visible
+        // on all projectors using the same asset.
+        let decal_shader = |d: &crate::world::DecalNode| {
+            let uid = d
+                .material
+                .as_ref()
+                .and_then(|r| {
+                    let key = crate::scene::asset_key(&self.assets, r);
+                    self.decal_material_paths
+                        .iter()
+                        .find(|(_, p)| **p == super::graphs::graph_rel_key(&key))
+                        .and_then(|(uid, _)| self.decal_materials.get(uid))
+                        .or_else(|| self.decal_materials.get(&r.uid))
+                })
+                .map(|m| {
+                    m.shader
+                        .as_ref()
+                        .and_then(|r| {
+                            let key = crate::scene::asset_key(&self.assets, r);
+                            self.shader_uid_of(&key)
+                        })
+                        .unwrap_or(0)
+                })
+                .unwrap_or(d.snapshot.shader);
+            if self.shader_kind_of(uid) == Some(graphon_render::SgKind::Decal) {
+                uid
+            } else {
+                0
+            }
+        };
+        // Decals share the baked frame graph registry, not the mesh pipeline.
+        surface_entries.extend(
+            self.sg_frame_entries(
+                self.decals
+                    .iter()
+                    .filter(|d| self.visible_in_editor(d.id))
+                    .map(decal_shader)
+                    .filter(|&uid| uid != 0)
+                    .map(|uid| (uid, BTreeMap::new())),
+            ),
+        );
         let volume_entries = self.sg_frame_entries(
             self.fog_volume_nodes
                 .iter()
@@ -1112,7 +1153,11 @@ impl World {
                                 .length();
                         planes.iter().all(|p| p.dot(c) + p.w >= -r)
                     })
-                    .map(|d| d.snapshot.clone())
+                    .map(|d| {
+                        let mut snap = d.snapshot.clone();
+                        snap.shader = decal_shader(d);
+                        snap
+                    })
                     .collect();
                 decals.sort_by(|a, b| {
                     let da = (a.model.w_axis.truncate() - cam).length_squared();

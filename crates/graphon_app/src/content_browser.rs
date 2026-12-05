@@ -1631,10 +1631,20 @@ fn browser_body_ui(
                         }
                         if ui
                             .button("Создать объёмный Shader Graph")
-                            .on_hover_text("Volume .gsg: локальный туман, облака и дым с 3D raymarch")
+                            .on_hover_text(
+                                "Volume .gsg: локальный туман, облака и дым с 3D raymarch",
+                            )
                             .clicked()
                         {
                             new_shader_graph_asset(world, session, &cwd, MaterialPreset::Volume);
+                            ui.close();
+                        }
+                        if ui
+                            .button("Создать Decal Shader Graph")
+                            .on_hover_text("Decal .gsg: проецируемый PBR-материал")
+                            .clicked()
+                        {
+                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Decal);
                             ui.close();
                         }
                         // Создать шейдер-функцию (SG19, Unity Create > Sub

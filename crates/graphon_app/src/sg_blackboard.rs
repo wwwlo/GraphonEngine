@@ -1375,6 +1375,7 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             k,
             SgNodeKind::SurfaceOutput
                 | SgNodeKind::VolumeOutput
+                | SgNodeKind::DecalOutput
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
                 | SgNodeKind::ComputeOutput

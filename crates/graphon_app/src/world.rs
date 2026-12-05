@@ -3231,6 +3231,7 @@ pub(crate) fn stain_on_surface(
         * Mat4::from_scale(vec3(diameter, 0.08, diameter))
         * Mat4::from_translation(Vec3::Y * 0.02);
     DecalSnapshot {
+        shader: 0,
         model,
         inv_model: model.inverse(),
         color,

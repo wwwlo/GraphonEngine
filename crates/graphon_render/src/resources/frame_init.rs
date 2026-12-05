@@ -1361,6 +1361,8 @@ impl FrameResources {
             frame_shadow_total: 0,
             surface_variants: Vec::new(),
             volume_runtime,
+            decal_graph_pipeline: None,
+            decal_graph_key: Vec::new(),
             material_pass_variants: Vec::new(),
             material_pass_variant_of: HashMap::new(),
             material_pass_groups: Vec::new(),

@@ -856,67 +856,13 @@ impl GeometryPipelines {
 
         // Декали (50a): blend выключен — шейдер читает копии GBuffer и лерпит
         // каналы сам, флаги DecalSnapshot.blend дают честное «канал не трогать».
-        let decal_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("decals"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_decal)],
-            )),
-            vertex: VertexState {
-                module: &decal_shader,
-                entry_point: Some("vs_decal"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: &decal_shader,
-                entry_point: Some("fs_decal"),
-                targets: &[
-                    // MRT0 light_buffer — декали его не пишут, но пасс связан
-                    // с 6-таргетным фреймбуфером.
-                    Some(ColorTargetState {
-                        format: gbuffer_spec::light_buffer_format(),
-                        blend: None,
-                        write_mask: ColorWrites::empty(),
-                    }),
-                    Some(ColorTargetState {
-                        format: gbuffer_spec::gbuffer_formats(normals_mode)[0],
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                    // gbuffer1: нормали + roughness — кодировка по режиму
-                    // normals_mode (в RG16/RGB10A2 rough живёт в g0.a).
-                    Some(ColorTargetState {
-                        format: gbuffer_spec::gbuffer_formats(normals_mode)[1],
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                    // gbuffer2: металличность (R) — флагом; остальное из копии.
-                    Some(ColorTargetState {
-                        format: gbuffer_spec::gbuffer_formats(normals_mode)[2],
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                    Some(ColorTargetState {
-                        format: gbuffer_spec::VELOCITY_FORMAT,
-                        blend: None,
-                        write_mask: ColorWrites::empty(),
-                    }),
-                    // Material Mask: исходные биты сохраняются, добавляется бит декали.
-                    Some(ColorTargetState {
-                        format: TextureFormat::R32Uint,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                ],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let decal_pipeline = crate::resources::decal_graph::create_pipeline(
+            device,
+            &bgl_frame,
+            &bgl_decal,
+            &decal_shader,
+            normals_mode,
+        );
 
         // Стекло (webray-диэлектрик в реальном времени): forward-пасс поверх
         // LightBuffer, depth read-only, цвет — replace (фон внутри рефракции).

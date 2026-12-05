@@ -657,14 +657,15 @@ impl GraphonMaterial {
 pub const GDM_VERSION: u32 = 1;
 
 /// Материал декали (.gdm, этап 50b): текстуры из пулов кадра + параметры
-/// каналов. Не участвует в шейдер-графах — декаль рисует фиксированный
-/// shaders/decal.wgsl. Флаги blend_* соответствуют битам
+/// каналов и необязательная ссылка на Decal Shader Graph. Флаги blend_* соответствуют битам
 /// graphon_render::snapshot::decal_blend.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct DecalMaterial {
     pub version: u32,
     #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<GesRef>,
     /// Альбедо с альфа-маской (sRGB-пул); None — цветное пятно с радиальным
     /// фейдом.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -723,6 +724,7 @@ impl Default for DecalMaterial {
         Self {
             version: GDM_VERSION,
             name: String::new(),
+            shader: None,
             albedo: None,
             normal: None,
             mr: None,
@@ -959,6 +961,10 @@ mod tests {
             uid: 0,
             path: "textures/decal_blood_n.png".into(),
         });
+        mat.shader = Some(GesRef {
+            uid: 0,
+            path: "shader_graphs/blood.gsg".into(),
+        });
         mat.tint = [0.7, 0.05, 0.05];
         mat.alpha = 0.9;
         mat.roughness = 0.35;
@@ -980,5 +986,6 @@ mod tests {
         let plain_back = DecalMaterial::from_gdm_str(&plain).unwrap();
         assert_eq!(plain_back, DecalMaterial::new("пустой"));
         assert!(plain_back.blend_albedo && plain_back.blend_roughness);
+        assert!(plain_back.shader.is_none());
     }
 }

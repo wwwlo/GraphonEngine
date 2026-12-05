@@ -634,6 +634,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             let key = crate::scene::asset_key(&self.assets, tex);
             self.ensure_texture_loaded(&key, data);
         }
+        if let Some(shader) = &mat.shader {
+            let key = crate::scene::asset_key(&self.assets, shader);
+            let graph_uid = self.shader_uid_of(&key).or_else(|| {
+                self.load_shader_graph(&key)
+                    .map_err(|e| log::warn!("Decal graph {key}: {e}"))
+                    .ok()
+            });
+            if graph_uid
+                .is_some_and(|id| self.shader_kind_of(id) != Some(graphon_render::SgKind::Decal))
+            {
+                log::warn!("Decal material {path}: graph {key} must have Decal domain");
+            }
+        }
         self.decal_materials.insert(uid, mat);
         self.decal_material_paths.insert(uid, graph_rel_key(path));
         // touch() намеренно не здесь: это лоадер (как load_shader_any),
@@ -674,6 +687,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 })
                 .unwrap_or(0)
         };
+        snapshot.shader = mat
+            .shader
+            .as_ref()
+            .and_then(|shader| {
+                let key = crate::scene::asset_key(&self.assets, shader);
+                self.shader_uid_of(&key)
+            })
+            .filter(|&uid| self.shader_kind_of(uid) == Some(graphon_render::SgKind::Decal))
+            .unwrap_or(0);
         snapshot.albedo_layer = layer_of(self, &mat.albedo, false);
         snapshot.normal_layer = layer_of(self, &mat.normal, true);
         snapshot.mr_layer = layer_of(self, &mat.mr, true);

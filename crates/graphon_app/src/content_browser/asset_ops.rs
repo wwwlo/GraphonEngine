@@ -393,17 +393,26 @@ pub(crate) fn assign_drag_to_slot(
     match drag.kind {
         AssetKind::ShaderGraph => {
             if let EntitySlot::FogVolume(index) = slot {
-                let uid = world.load_shader_graph(&drag.key).map_err(|e| e.to_string())?;
+                let uid = world
+                    .load_shader_graph(&drag.key)
+                    .map_err(|e| e.to_string())?;
                 if world.shader_kind_of(uid) != Some(graphon_render::SgKind::Volume) {
                     return Err("Для туманного объёма нужен Shader Graph класса Volume".to_string());
                 }
-                let before = world.get_entity(slot).ok_or_else(|| "Объём исчез из сцены".to_string())?;
+                let before = world
+                    .get_entity(slot)
+                    .ok_or_else(|| "Объём исчез из сцены".to_string())?;
                 let mut after = world.fog_volume_nodes[index].clone();
                 after.shader = uid;
                 after.shader_rel = Some(drag.key.clone());
                 world.set_entity(slot, crate::world::EntityValue::FogVolume(after.clone()));
                 world.touch();
-                session.push_entity_edit(world, slot, before, crate::world::EntityValue::FogVolume(after));
+                session.push_entity_edit(
+                    world,
+                    slot,
+                    before,
+                    crate::world::EntityValue::FogVolume(after),
+                );
                 return Ok(format!("Volume-граф «{}» → {target}", drag.label));
             }
             let rel = new_material_asset(world, session, &drag.key);
@@ -497,26 +506,27 @@ pub(crate) fn assign_drag_to_slot(
             EntitySlot::FogVolume(index) => {
                 let key = format!("{ROOT}/{}", drag.key);
                 if world.textures.id_of(&key).is_none() {
-                    let (rgba, w, h, mips) =
-                        crate::texture_import::load_texture_for_library(&key)
-                            .map_err(|e| e.to_string())?;
-                    Arc::make_mut(&mut world.textures).push_mips(
-                        key.clone(), &rgba, w, h, &mips
-                    );
+                    let (rgba, w, h, mips) = crate::texture_import::load_texture_for_library(&key)
+                        .map_err(|e| e.to_string())?;
+                    Arc::make_mut(&mut world.textures).push_mips(key.clone(), &rgba, w, h, &mips);
                 }
-                let before = world.get_entity(slot)
+                let before = world
+                    .get_entity(slot)
                     .ok_or_else(|| "Объём исчез из сцены".to_string())?;
                 let mut after = world.fog_volume_nodes[index].clone();
                 after.texture = Some(key);
                 world.set_entity(slot, crate::world::EntityValue::FogVolume(after.clone()));
                 world.touch();
                 session.push_entity_edit(
-                    world, slot, before, crate::world::EntityValue::FogVolume(after)
+                    world,
+                    slot,
+                    before,
+                    crate::world::EntityValue::FogVolume(after),
                 );
                 Ok(format!("Density atlas «{}» → {target}", drag.label))
             }
             _ => unreachable!("slot_accepts проверил тип"),
-        }
+        },
         AssetKind::DecalMaterial => {
             let EntitySlot::Decal(index) = slot else {
                 unreachable!("slot_accepts проверил тип");
@@ -576,7 +586,7 @@ fn assign_drag_to_viewport(
                     session.selected_surface,
                 )
             }
-        },
+        }
         AssetKind::ShaderCode => (
             session
                 .selected
@@ -1585,6 +1595,7 @@ pub(crate) fn new_shader_code(
         SgKind::Function | SgKind::Free => "function",
         SgKind::Particle => "particle",
         SgKind::Volume => "volume",
+        SgKind::Decal => "decal",
     };
     let root = PathBuf::from(ROOT);
     let mut rel = String::new();
@@ -1818,6 +1829,7 @@ pub(crate) enum MaterialPreset {
     Unlit,
     CustomLighting,
     Volume,
+    Decal,
     Function,
 }
 
@@ -1837,6 +1849,7 @@ pub(crate) fn new_shader_graph_asset(
         MaterialPreset::Unlit => ("Новый unlit шейдер-граф", "gsg"),
         MaterialPreset::CustomLighting => ("Новый custom lighting шейдер-граф", "gsg"),
         MaterialPreset::Volume => ("Новый объёмный шейдер-граф", "gsg"),
+        MaterialPreset::Decal => ("Новый Decal Shader Graph", "gsg"),
         MaterialPreset::Function => ("Новая шейдер-функция", "gsf"),
     };
     let mut gsg_rel = String::new();
@@ -1868,6 +1881,7 @@ pub(crate) fn new_shader_graph_asset(
         MaterialPreset::Unlit => graphon_render::ShaderGraph::new_unlit(&stem),
         MaterialPreset::CustomLighting => graphon_render::ShaderGraph::new_custom_lighting(&stem),
         MaterialPreset::Volume => graphon_render::ShaderGraph::new_volume(&stem),
+        MaterialPreset::Decal => graphon_render::ShaderGraph::new_decal(&stem),
         MaterialPreset::Function => graphon_render::ShaderGraph::new_function(&stem),
     };
     if let Err(e) = std::fs::write(root.join(&gsg_rel), g.to_gsg_string().unwrap_or_default()) {

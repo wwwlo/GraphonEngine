@@ -1255,6 +1255,8 @@ impl FrameResources {
         self.debug_override_pipeline = geoms.debug_override_pipeline;
         self.debug_override_skinned_pipeline = geoms.debug_override_skinned_pipeline;
         self.decal_pipeline = geoms.decal_pipeline;
+        self.decal_graph_pipeline = None;
+        self.decal_graph_key.clear();
         // SG-кеши: варианты (включая forward-пайплайны) пересобираются лениво
         // с новыми таргет-стейтами (gbuffer_target_states(self.normals_mode)).
         self.surface_variants.clear();
@@ -1279,7 +1281,7 @@ impl FrameResources {
         for fg in frames {
             if matches!(
                 fg.graph.kind,
-                SgKind::Particle | SgKind::MaterialPass | SgKind::Volume
+                SgKind::Particle | SgKind::MaterialPass | SgKind::Volume | SgKind::Decal
             ) {
                 continue;
             }
@@ -3414,10 +3416,10 @@ impl FrameResources {
                 static_key,
                 "MaterialPass компилируется через ensure_material_pass_variants".into(),
             ),
-            SgKind::Volume => Self::error_variant(
+            SgKind::Volume | SgKind::Decal => Self::error_variant(
                 uid,
                 static_key,
-                "Volume компилируется через volume runtime".into(),
+                "Volume/Decal компилируются через специализированный runtime".into(),
             ),
             // Свободные графы (SG20a): конвертер без рантайма до SG21;
             // исполнение из собственной ресурсной таблицы появится с

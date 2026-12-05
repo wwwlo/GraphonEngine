@@ -523,6 +523,8 @@ pub enum SgKind {
     Compute,
     /// Объёмный материал: density/scattering внутри локального объёма.
     Volume,
+    /// Deferred projected decal material evaluated per receiving pixel.
+    Decal,
     /// Граф-функция (SG19, ассет .gsf): сам пайплайна не имеет — его тело
     /// кодоген эмитит как `fn sg_fn_*` в consumers' исходник (нода
     /// FunctionCall surface-графа). Выход — нода FunctionOutput.
@@ -2308,6 +2310,8 @@ pub enum SgNodeKind {
     // ── Выход (ровно одна нода на граф, класс по kind графа) ──
     /// density, scattering albedo, emission и HG anisotropy.
     VolumeOutput,
+    /// PBR decal contribution (tangent-space normal, opacity and fades).
+    DecalOutput,
     SurfaceOutput,
     /// Выход прохода многопроходного материала: по пину на color target
     /// (vec4f, кодоген адаптирует под формат) + опциональный frag_depth.
@@ -3084,6 +3088,14 @@ impl ShaderGraph {
             to_node: 2,
             to_port: 0,
         }];
+        g
+    }
+
+    /// Projected decal graph: neutral PBR output, local UV and receiver inputs.
+    pub fn new_decal(name: &str) -> Self {
+        let mut g = Self::new_surface(name);
+        g.kind = SgKind::Decal;
+        g.nodes = vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::DecalOutput)];
         g
     }
 

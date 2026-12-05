@@ -702,3 +702,24 @@ depth-форматах, чтение целей другого `.gmat` и явн
 | Custom Diffuse | vec3 | black | Linear HDR diffuse lighting calculated by the graph, used in Custom Lighting mode |
 
 Translucency remains a separate transmission input. Graph format v3 appends the new ports without changing the existing indices; v2 graphs loaded from GSG copy an existing Translucency connection/default to Subsurface Weight to retain legacy diffusion. The new Custom Lighting preset routes its diffuse lighting to Custom Diffuse, not Emissive. Existing emission is not automatically reclassified. Keep emission and specular in Emissive. Screen-space diffusion runs in the standard deferred path, not forward or transparent shading; a custom deferred-light override is responsible for its own lighting.
+
+
+## Decal Domain
+
+Создайте Decal Shader Graph в браузере ресурсов (или выберите класс Decal
+в редакторе графов). В инспекторе декали с материалом .gdm назначьте этот
+.gsg в поле Decal Shader Graph. Старые .gdm без shader работают без изменений.
+
+Decal Output: Base Color, Opacity, Normal (tangent space), Normal Strength,
+Roughness, Metallic, Angle Fade (порог скалярного произведения 0..1),
+Depth Fade (ширина затухания в локальном объёме). UV берутся из бокса
+проектора, World Position и Normal — из принимающей поверхности; доступны
+Local Position, Scene Depth, параметры графа, математические и текстурные
+узлы. Маска каналов .gdm, tint и alpha продолжают действовать.
+Графы и обычные материалы смешиваются в одном тайловом проходе в порядке
+декалей. Некомпилируемый граф возвращается к фиксированному материалу.
+
+Ограничения: нет AO, Emissive, displacement и записи velocity; implicit
+texture sampling использует LOD 0 (явные LOD/Grad поддерживаются).
+Параметры берутся из значений по умолчанию .gsg; независимые overrides
+на .gdm пока не предусмотрены.

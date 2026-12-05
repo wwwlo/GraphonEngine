@@ -963,6 +963,7 @@ fn shader_graph_tile(
                 graphon_render::SgKind::Compute
                     | graphon_render::SgKind::MaterialPass
                     | graphon_render::SgKind::Volume
+                    | graphon_render::SgKind::Decal
             )
         })
         .unwrap_or(true);

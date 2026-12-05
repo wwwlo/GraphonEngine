@@ -470,6 +470,7 @@ impl SgNodeKind {
             SgNodeKind::SkyOutput => "Небо (выход)",
             SgNodeKind::ParticleOutput => "Частица (выход)",
             SgNodeKind::VolumeOutput => "Объём (выход)",
+            SgNodeKind::DecalOutput => "Декаль (Decal Output)",
             SgNodeKind::ComputeOutput => "Compute (выход)",
             SgNodeKind::VertexOutput => "Вершина (выход)",
             SgNodeKind::FunctionOutput { .. } => "Функция (выход)",
@@ -561,6 +562,7 @@ impl SgNodeKind {
             SgNodeKind::VolumePosition => "Мировая позиция текущей точки raymarch внутри локального объёма.",
             SgNodeKind::VolumeUVW => "Локальные координаты текущей точки внутри bounds, нормализованные в 0..1.",
             SgNodeKind::VolumeTexture => "Сэмплирует назначенный объёму RGBA 3D-atlas по uvw; старый выход R остаётся первым для density.",
+            SgNodeKind::DecalOutput => "PBR decal: Base Color, Opacity, tangent Normal, strength, Roughness, Metallic, angle/depth fade.",
             SgNodeKind::VolumeOutput => "Выход объёма: density, albedo рассеяния, emission и anisotropy.",
             SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
             SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
@@ -2432,6 +2434,16 @@ impl SgNodeKind {
             // тип определяет ребро (панель пускает любой, кодоген
             // полиморфен).
             SgNodeKind::Reroute => SCALAR_IN,
+            SgNodeKind::DecalOutput => &[
+                SgPort { name: "base_color", ty: SgType::Vec3, default: "vec3f(1.0)" },
+                SgPort { name: "opacity", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "normal", ty: SgType::Vec3, default: "vec3f(0.0, 0.0, 1.0)" },
+                SgPort { name: "normal_strength", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "roughness", ty: SgType::Scalar, default: "0.5" },
+                SgPort { name: "metallic", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "angle_fade", ty: SgType::Scalar, default: "0.2" },
+                SgPort { name: "depth_fade", ty: SgType::Scalar, default: "0.0" },
+            ],
             SgNodeKind::VolumeOutput => &[
                 SgPort { name: "density", ty: SgType::Scalar, default: "1.0" },
                 SgPort { name: "albedo", ty: SgType::Vec3, default: "vec3f(1.0)" },
@@ -2894,7 +2906,7 @@ impl SgNodeKind {
             SgNodeKind::ConstantVec2 { .. } => &[],
             // Виртуальный выход как у Constant* (инлайн в позицию выражения).
             SgNodeKind::NamedConst { .. } => &[],
-            SgNodeKind::VolumeOutput => &[],
+            SgNodeKind::VolumeOutput | SgNodeKind::DecalOutput => &[],
             SgNodeKind::SurfaceOutput => &[],
             SgNodeKind::MaterialPassOutput { .. } => &[],
             SgNodeKind::GlassOutput => &[],
@@ -2995,6 +3007,7 @@ impl SgNodeKind {
                 | SgNodeKind::VolumeUVW
                 | SgNodeKind::VolumeTexture
                 | SgNodeKind::VolumeOutput
+                | SgNodeKind::DecalOutput
                 | SgNodeKind::SurfaceOutput
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
@@ -3057,6 +3070,66 @@ impl SgNodeKind {
                 | SgNodeKind::VolumeTexture
                 | SgNodeKind::VolumeOutput
         )
+    }
+
+    /// Decal graphs execute inside a divergent tile loop. Only inputs actually
+    /// provided by the decal host and derivative-free expressions are legal.
+    pub fn decal_allowed(&self) -> bool {
+        use SgNodeKind::*;
+        if matches!(
+            self,
+            SampleTexture { .. } | ConstantTexture { .. } | BakedTexture { .. }
+        ) {
+            return self.normal_space() == SgNormalSpace::Tangent
+                && self.texture_sampler_hint().is_none()
+                && self.mip_mode() != SgMipMode::Bias;
+        }
+        if matches!(self, ParamTexture { .. } | SampleTextureLayer { .. }) {
+            return self.mip_mode() != SgMipMode::Bias;
+        }
+        if matches!(
+            self,
+            DecalOutput
+                | Uv
+                | WorldPos
+                | LocalPosition
+                | Normal
+                | ScreenPosition
+                | ViewDirection
+                | SceneDepth
+                | TextureLoad
+                | ObjectAlbedo
+                | ObjectRoughness
+                | ObjectMetalness
+                | Time
+                | CameraPos
+                | SunDirection
+                | SunColor
+                | AmbientSky
+                | AmbientGround
+                | FunctionInput { .. }
+                | FunctionOutput { .. }
+                | FunctionCall { .. }
+                | CustomExpr { .. }
+        ) {
+            return true;
+        }
+        self.pure_math()
+            && !self.free_only()
+            && !self.surface_only()
+            && !self.volume_only()
+            && !self.sky_only()
+            && !self.particle_only()
+            && !self.glass_only()
+            && !matches!(
+                self,
+                ObjectEmissive
+                    | SamplerState { .. }
+                    | TextureObject { .. }
+                    | ParamGlobal { .. }
+                    | SurfaceParameters { .. }
+                    | MaterialParameters { .. }
+            )
     }
 
     pub fn volume_allowed(&self) -> bool {

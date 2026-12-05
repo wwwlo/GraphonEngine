@@ -373,7 +373,9 @@ pub fn pt_accum_size(internal: (u32, u32)) -> u64 {
 pub const SHADOW_VP_SIZE: u64 = 64;
 /// Декаль (50a): model + inv_model + color_alpha + params + layers.
 pub const DECAL_RECORD_SIZE: u64 = 176;
-pub const DECAL_TILES_OFFSET: u64 = DECAL_RECORD_SIZE * MAX_DECALS as u64;
+pub const DECAL_PAGES_OFFSET: u64 = DECAL_RECORD_SIZE * MAX_DECALS as u64;
+pub const DECAL_TILES_OFFSET: u64 =
+    DECAL_PAGES_OFFSET + MAX_DECALS as u64 * crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4;
 pub const DECAL_STORAGE_MIN_SIZE: u64 =
     DECAL_TILES_OFFSET + (crate::passes::decals::TILE_WORDS * 4) as u64;
 

@@ -16,6 +16,12 @@ pub const PALETTE_WIDTH: f32 = 190.0;
 /// free-only — только свободный граф. Glass не показывает ноды отсутствующих
 /// атрибутов (tangent/color в VsIn стекла нет) и glass-only ноды — его прерогатива.
 pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
+    if panel_kind == SgKind::Decal {
+        return k.decal_allowed();
+    }
+    if matches!(k, SgNodeKind::DecalOutput) {
+        return false;
+    }
     (if panel_kind == SgKind::Compute {
         !k.fragment_only()
     } else {
@@ -265,6 +271,7 @@ pub(crate) fn spawnable_categories(
         SgKind::Compute => &[SgNodeKind::ComputeOutput],
         SgKind::Particle => &[SgNodeKind::ParticleOutput],
         SgKind::Volume => &[SgNodeKind::VolumeOutput],
+        SgKind::Decal => &[SgNodeKind::DecalOutput],
         SgKind::Function => &[SgNodeKind::FunctionOutput {
             outputs: Vec::new(),
         }],

@@ -624,6 +624,8 @@ pub struct FrameResources {
     pub smaa_blend_pipeline: RenderPipeline,
     pub flares_pipeline: RenderPipeline,
     pub decal_pipeline: RenderPipeline,
+    pub(crate) decal_graph_pipeline: Option<RenderPipeline>,
+    pub(crate) decal_graph_key: Vec<(u64, u64)>,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
     pub fog_apply_pipeline: RenderPipeline,
     pub ssr_pipeline: RenderPipeline,

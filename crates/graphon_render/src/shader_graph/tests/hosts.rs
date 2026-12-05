@@ -32,6 +32,67 @@ fn multiple_outputs_rejected() {
     );
 }
 
+// Decal host: compiled as a callable function inside the tiled pass.
+#[test]
+fn decal_domain_round_trip_and_codegen() {
+    let mut g = ShaderGraph::new_decal("decal");
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::Uv));
+    g.edges.push(e(2, 0, 1, 0));
+    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SceneDepth));
+    g.edges.push(e(3, 0, 1, 7));
+    let g = ShaderGraph::from_gsg_str(&g.to_gsg_string().unwrap()).unwrap();
+    assert_eq!(g.kind, SgKind::Decal);
+    let (base, finals) = template_for(SgKind::Decal).unwrap();
+    assert_eq!(finals.len(), SgNodeKind::DecalOutput.inputs().len());
+    let src = fragment_source(base, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("fn decal_graph_1"));
+    assert!(src.contains("case 1u:"));
+}
+
+#[test]
+fn decal_domain_rejects_surface_only_nodes() {
+    let mut g = ShaderGraph::new_decal("bad decal");
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::SceneColor));
+    g.edges.push(e(2, 0, 1, 0));
+    let (base, _) = template_for(SgKind::Decal).unwrap();
+    assert!(matches!(
+        fragment_source(base, Some(&g)),
+        Err(SgError::NodeKindForbidden { .. })
+    ));
+}
+
+#[test]
+fn decal_domain_storage_layout_matches_wgsl() {
+    let base = template_for(SgKind::Decal).unwrap().0;
+    let src = crate::resources::resolve_imports(base);
+    let module = naga::front::wgsl::parse_str(&src).unwrap();
+    let mut layout = naga::proc::Layouter::default();
+    layout.update(module.to_ctx()).unwrap();
+    for (handle, ty) in module.types.iter() {
+        match ty.name.as_deref() {
+            Some("Decal") => assert_eq!(
+                u64::from(layout[handle].size),
+                crate::resources::DECAL_RECORD_SIZE
+            ),
+            Some("SgParams") => assert_eq!(layout[handle].size as usize, SG_PARAMS_PAGE_FLOATS * 4),
+            Some("DecalFrame") => {
+                if let naga::TypeInner::Struct { members, .. } = &ty.inner {
+                    assert_eq!(
+                        u64::from(members[1].offset),
+                        crate::resources::DECAL_PAGES_OFFSET
+                    );
+                    assert_eq!(
+                        u64::from(members[2].offset),
+                        crate::resources::DECAL_TILES_OFFSET
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 // ── Volume host ────────────────────────────────────────────────────────────
 
 #[test]

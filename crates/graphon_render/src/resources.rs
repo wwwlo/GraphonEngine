@@ -35,6 +35,7 @@ mod bgl_specs;
 pub(crate) mod blue_noise;
 use bgl_specs::*;
 
+pub(crate) mod decal_graph;
 mod ensure;
 mod frame_init;
 mod frame_types;

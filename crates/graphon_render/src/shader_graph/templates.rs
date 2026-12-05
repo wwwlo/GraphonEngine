@@ -572,6 +572,19 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
             ],
         )),
         SgKind::Compute => Ok((COMPUTE_WGSL, &["sg_color"])),
+        SgKind::Decal => Ok((
+            include_str!("../../../../shaders/decal.wgsl"),
+            &[
+                "sg_albedo",
+                "sg_opacity",
+                "sg_normal",
+                "sg_normal_strength",
+                "sg_rough",
+                "sg_metal",
+                "sg_angle_fade",
+                "sg_depth_fade",
+            ],
+        )),
         SgKind::Volume => Ok((
             VOLUME_WGSL,
             &["sg_density", "sg_albedo", "sg_emission", "sg_anisotropy"],

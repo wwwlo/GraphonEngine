@@ -125,7 +125,7 @@ impl RefsIndex {
                 continue;
             };
             let mut uses: Vec<String> = Vec::new();
-            for slot in [&mat.albedo, &mat.normal, &mat.mr] {
+            for slot in [&mat.albedo, &mat.normal, &mat.mr, &mat.shader] {
                 if let Some(t) = slot {
                     if let Some(asset) = asset_rel_from_key(&t.path) {
                         uses.push(asset);

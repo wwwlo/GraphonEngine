@@ -74,6 +74,29 @@ pub(crate) fn bin_decals(decals: &[DecalSnapshot], view_proj: Mat4, size: (u32, 
     masks
 }
 
+/// A stable domain table shared by shader dispatch and buffer upload.
+pub(crate) fn frame_graphs(
+    snapshot: &crate::snapshot::RenderSnapshot,
+) -> Vec<&crate::snapshot::SgFrameGraph> {
+    let mut graphs: Vec<_> = snapshot
+        .surface_graphs
+        .iter()
+        .filter(|g| {
+            g.graph.kind == crate::shader_graph::SgKind::Decal
+                && g.code.is_none()
+                && snapshot
+                    .decals
+                    .iter()
+                    .take(MAX_DECALS)
+                    .any(|d| d.shader == g.uid)
+        })
+        .collect();
+    graphs.sort_by_key(|g| g.uid);
+    graphs.dedup_by_key(|g| g.uid);
+    graphs.truncate(MAX_DECALS);
+    graphs
+}
+
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.decals.is_empty() {
         ctx.note_skip("нет декалей");
@@ -165,7 +188,12 @@ pub fn run(ctx: &mut FrameContext) {
         multiview_mask: None,
     });
 
-    pass.set_pipeline(&ctx.resources.decal_pipeline);
+    pass.set_pipeline(
+        ctx.resources
+            .decal_graph_pipeline
+            .as_ref()
+            .unwrap_or(&ctx.resources.decal_pipeline),
+    );
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     pass.set_bind_group(1, ctx.resources.decal_group(), &[]);
 
@@ -180,6 +208,7 @@ mod tests {
 
     fn decal(model: Mat4) -> DecalSnapshot {
         DecalSnapshot {
+            shader: 0,
             model,
             inv_model: model.inverse(),
             color: Vec3::ONE,

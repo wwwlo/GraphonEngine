@@ -758,6 +758,7 @@ impl SceneData {
                     vec3(d.diameter, 0.08, d.diameter),
                 );
                 let snapshot = graphon_render::snapshot::DecalSnapshot {
+                    shader: 0,
                     model: local,
                     inv_model: local.inverse(),
                     color: vec3(d.color[0], d.color[1], d.color[2]),

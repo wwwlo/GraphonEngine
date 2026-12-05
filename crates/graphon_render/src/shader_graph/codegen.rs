@@ -277,6 +277,8 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
                 | SgNodeKind::SkyOutput
                 | SgNodeKind::ParticleOutput
                 | SgNodeKind::ComputeOutput
+                | SgNodeKind::VolumeOutput
+                | SgNodeKind::DecalOutput
                 | SgNodeKind::VertexOutput
                 | SgNodeKind::FreeOutput { .. }
                 | SgNodeKind::FreeVertexOutput
@@ -826,6 +828,10 @@ fn generate_fragment(
     // классы; Some — шаблон material_pass.wgsl и динамический output.
     material_pass_layout: Option<&crate::material_pass::MaterialPassLayout>,
 ) -> Result<String, SgError> {
+    if graph.kind == SgKind::Decal {
+        let function = decal_graph_function(graph, statics, fns, 1, inline_consts)?;
+        return Ok(decal_shader_source(base, &[(1, function)]));
+    }
     if graph.kind == SgKind::Function {
         return Err(SgError::BadFunction {
             node: 0,
@@ -1254,7 +1260,7 @@ pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
     let binding = match kind {
         SgKind::Surface | SgKind::MaterialPass => 3,
         SgKind::Glass => 5,
-        SgKind::Post | SgKind::Sky | SgKind::Particle | SgKind::Volume => 4,
+        SgKind::Post | SgKind::Sky | SgKind::Particle | SgKind::Volume | SgKind::Decal => 4,
         SgKind::Compute => 5,
         // Функция своей страницы не имеет (параметры запрещены, SG19).
         SgKind::Function => 3,
@@ -1449,6 +1455,74 @@ fn surface_block_mode(
         s.push_str(SURFACE_EPILOGUE);
     }
     Ok(s)
+}
+
+/// Generate a callable decal evaluator, with its own parameter page. Names
+/// of called .gsf functions are scoped to this evaluator so different decal
+/// materials can share one shader without symbol collisions.
+pub(crate) fn decal_graph_function(
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    index: u32,
+    inline_consts: bool,
+) -> Result<String, SgError> {
+    let mut plan = plan_functions(graph, fns)?;
+    for name in plan.names.values_mut() {
+        *name = format!("decal{index}_{name}");
+    }
+    for (name, _, _) in &mut plan.order {
+        *name = format!("decal{index}_{name}");
+    }
+    let custom = SgCustomParams::default();
+    let env = CgEnv {
+        statics,
+        fn_names: &plan.names,
+        fn_object_params6w: &plan.object_params6w,
+        fn_shadow_camera_pos: &plan.shadow_camera_pos,
+        custom: &custom,
+        shadow: false,
+    };
+    let mut source = String::new();
+    for (name, uid, path) in &plan.order {
+        let fg = fns
+            .resolve_fn(*uid, path)
+            .ok_or_else(|| SgError::FnMissing {
+                node: 0,
+                path: path.clone(),
+            })?;
+        source.push_str(&fn_def(name, path, fg, &env, SgKind::Decal)?);
+    }
+    source.push_str(&format!("fn decal_graph_{index}(in: DecalIn, sg_params: SgParams, object: DecalObject) -> DecalGraphSample {{\n"));
+    for c in &graph.consts {
+        source.push_str(&c.wgsl_decl());
+        source.push('\n');
+    }
+    source.push_str(&surface_block_mode(
+        graph,
+        inline_consts,
+        &env,
+        false,
+        false,
+        None,
+    )?);
+    source.push_str("return DecalGraphSample(true, sg_albedo, sg_opacity, sg_normal, sg_normal_strength, sg_rough, sg_metal, sg_angle_fade, sg_depth_fade);\n}\n");
+    // Implicit derivatives are not legal in the non-uniform decal loop.
+    // Standard sampling uses explicit LOD zero; explicit LOD/Grad stay intact.
+    Ok(source.replace("textureSample(", "decal_sample("))
+}
+
+pub(crate) fn decal_shader_source(base: &str, functions: &[(u32, String)]) -> String {
+    let mut definitions = String::new();
+    let mut cases = String::new();
+    for (index, function) in functions {
+        definitions.push_str(function);
+        cases.push_str(&format!(
+            "case {index}u: {{ return decal_graph_{index}(in, sg_params, object); }}\n"
+        ));
+    }
+    base.replace("//%DECAL_GRAPH_FUNCTIONS%", &definitions)
+        .replace("//%DECAL_GRAPH_CASES%", &cases)
 }
 
 /// Финальные присваивания MaterialPass: color-пины → `mp_out.colorN`
@@ -2523,6 +2597,7 @@ impl<'g> Codegen<'g> {
                 SgKind::Particle => SgNodeKind::ParticleOutput,
                 SgKind::Compute => SgNodeKind::ComputeOutput,
                 SgKind::Volume => SgNodeKind::VolumeOutput,
+                SgKind::Decal => SgNodeKind::DecalOutput,
                 SgKind::Function => SgNodeKind::FunctionOutput {
                     outputs: Vec::new(),
                 },
@@ -3159,6 +3234,10 @@ impl<'g> Codegen<'g> {
                 } else {
                     Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
                 }
+            } else if class == SgKind::Decal && !kind.decal_allowed() {
+                Some("node not supported by the Decal host".to_string())
+            } else if class != SgKind::Decal && matches!(kind, SgNodeKind::DecalOutput) {
+                Some("Decal Output is only available in Decal graphs".to_string())
             } else if class == SgKind::Volume && !kind.volume_allowed() {
                 Some("нода недоступна в Volume-графе: только параметры, math, позиция/время/камера/свет и volume-ноды".to_string())
             } else if class != SgKind::Volume && kind.volume_only() {
@@ -3590,7 +3669,7 @@ impl<'g> Codegen<'g> {
                 }
                 SgNodeKind::ParamTexture { name, .. } => {
                     Self::check_param(params, id, name, SgParamType::Texture)?;
-                    if class == SgKind::Particle
+                    if matches!(class, SgKind::Particle | SgKind::Decal)
                         && graph
                             .params
                             .iter()

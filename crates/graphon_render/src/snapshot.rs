@@ -187,6 +187,8 @@ pub struct InstanceSnapshot {
 /// по индексам слоёв (слой 0 = «нет», конвенция пула).
 #[derive(Clone, Copy, Debug)]
 pub struct DecalSnapshot {
+    /// Decal Shader Graph UID (0 = fixed-function material).
+    pub shader: u64,
     /// Мировая трансформация объёма декали (Y бокса — нормаль поверхности).
     pub model: Mat4,
     /// Обратная (для проецирования мировых точек в локаль декали).

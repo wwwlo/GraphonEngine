@@ -425,6 +425,31 @@ pub(crate) fn inspect_decal(
             if let Ok(text) = std::fs::read_to_string(&path) {
                 if let Ok(mut mat) = crate::graphon_material::DecalMaterial::from_gdm_str(&text) {
                     let mut edited = false;
+                    ui.label("Decal Shader Graph");
+                    match asset_pick_ui_labeled(
+                        ui,
+                        egui::Id::new(("decal_graph", before.id)),
+                        &[crate::content_browser::AssetKind::ShaderGraph],
+                        mat.shader.as_ref().map(|g| g.path.as_str()),
+                        mat.shader.as_ref().and_then(|g| g.path.rsplit('/').next()),
+                    ) {
+                        PickChange::None => {}
+                        PickChange::Clear => {
+                            mat.shader = None;
+                            edited = true;
+                        }
+                        PickChange::Assign(rel) => match world.load_shader_graph(&rel) {
+                            Ok(uid)
+                                if world.shader_kind_of(uid)
+                                    == Some(graphon_render::SgKind::Decal) =>
+                            {
+                                mat.shader = Some(crate::scene::GesRef { uid, path: rel });
+                                edited = true;
+                            }
+                            Ok(_) => log::warn!("Decal material requires a Decal Shader Graph"),
+                            Err(e) => log::warn!("Decal graph: {e}"),
+                        },
+                    }
                     edited |= drag_f32(ui, "Шероховатость ассета", &mut mat.roughness, 0.02);
                     edited |= drag_f32(ui, "Металл ассета", &mut mat.metal, 0.02);
                     ui.horizontal(|ui| {
@@ -475,6 +500,7 @@ pub(crate) fn inspect_decal(
         // Смена материала: цвет → белый множитель, слои/флаги — из .gdm;
         // ошибка резолва — пятно остаётся прежним, ссылка сохраняется.
         after.material = mat_pick_inner.clone();
+        after.snapshot.shader = 0;
         if let Some(gesref) = mat_pick_inner {
             after.snapshot.color = Vec3::ONE;
             if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {

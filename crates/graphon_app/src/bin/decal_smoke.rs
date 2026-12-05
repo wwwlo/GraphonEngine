@@ -264,6 +264,99 @@ fn check_overlap(
     );
 }
 
+/// Check two distinct graph variants and their ordered GBuffer composition.
+fn check_decal_graph(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+) {
+    use graphon_render::shader_graph::{params_page, SgEdge, SgNode, SgNodeKind, ShaderGraph};
+    use graphon_render::snapshot::{decal_blend, SgFrameGraph};
+    let world = World::new();
+    let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+    snapshot.taa_enabled = false;
+    snapshot.normals_mode = graphon_render::passes::gbuffer::NormalsMode::Rg16Oct;
+    let projectors = std::mem::take(&mut snapshot.decals);
+    let base = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    assert!(!projectors.is_empty());
+    let entry = |uid, color: [f32; 3]| {
+        let mut graph = ShaderGraph::new_decal("smoke");
+        graph.nodes.push(SgNode::new(
+            2,
+            [0.0, 0.0],
+            SgNodeKind::ConstantColor { value: color },
+        ));
+        graph.edges.push(SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        let (params_page, _, params_key) = params_page(&graph, &mut |_| None, &Default::default());
+        SgFrameGraph {
+            uid,
+            graph,
+            params_key,
+            params_page,
+            statics: Default::default(),
+            identity_hash: uid,
+            code: None,
+        }
+    };
+    let red = 0xDECA1;
+    let blue = 0xDECA2;
+    snapshot
+        .surface_graphs
+        .extend([entry(red, [1.0, 0.0, 0.0]), entry(blue, [0.0, 0.0, 1.0])]);
+    let mut lower = projectors.clone();
+    for decal in &mut lower {
+        decal.shader = red;
+        decal.alpha = 0.5;
+        decal.color = glam::Vec3::ONE;
+        decal.blend = decal_blend::ALBEDO;
+    }
+    let mut upper = lower.clone();
+    for decal in &mut upper {
+        decal.shader = blue;
+        decal.blend = decal_blend::ALBEDO;
+    }
+    // First test one layer. Graph is full-box opacity, not the legacy radial mask.
+    snapshot.decals = lower.clone();
+    let a = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    snapshot.decals = upper.clone();
+    let b = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    snapshot.decals = [lower, upper].concat();
+    let ab = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
+    let stride = WIDTH as usize * HEIGHT as usize * 4;
+    let mut checked = 0;
+    let mut incorrect = 0;
+    for i in (0..stride).step_by(4) {
+        let delta = 255.0 - f32::from(base[i + 2]);
+        if delta < 64.0 {
+            continue;
+        }
+        let alpha = (f32::from(b[i + 2]) - f32::from(base[i + 2])) / delta;
+        if !(0.1..0.9).contains(&alpha) || a[i].abs_diff(base[i]) < 8 {
+            continue;
+        }
+        checked += 1;
+        let target = [0.0, 0.0, 255.0];
+        if !(0..3).all(|c| {
+            (f32::from(ab[i + c]) - (f32::from(a[i + c]) * (1.0 - alpha) + target[c] * alpha)).abs()
+                <= 3.0
+        }) {
+            incorrect += 1;
+        }
+    }
+    assert!(
+        checked > 100,
+        "Decal graphs did not affect the GBuffer: {checked}"
+    );
+    assert_eq!(incorrect, 0, "Graph overlap: {incorrect}/{checked} pixels");
+    println!("decal_graph: OK ({checked} graph-composited pixels)");
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -365,4 +458,5 @@ fn main() {
     }
     log::info!("decal_smoke: OK — artifacts/decal_smoke_{{on,off,diff}}.png");
     check_overlap(&device, &queue, &mut renderer, &target_view);
+    check_decal_graph(&device, &queue, &mut renderer, &target_view);
 }
