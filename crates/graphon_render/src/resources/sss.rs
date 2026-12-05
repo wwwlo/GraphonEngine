@@ -2,11 +2,13 @@
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
 use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
+use std::collections::HashSet;
 
 const DIFFUSE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 pub(crate) struct SssDiffusion {
     enabled: bool,
+    graph_cache: SssGraphCache,
     split_pipeline: RenderPipeline,
     horizontal_pipeline: RenderPipeline,
     vertical_pipeline: RenderPipeline,
@@ -136,6 +138,41 @@ fn graph_may_scatter(frame: &crate::snapshot::SgFrameGraph) -> bool {
     })
 }
 
+/// The identity hash covers output defaults, nodes, edges and raw WGSL.
+/// Refresh before encoding so parallel stages only read immutable data.
+#[derive(Default)]
+struct SssGraphCache {
+    keys: Vec<(u64, u64, bool)>,
+    scattering_uids: HashSet<u64>,
+}
+
+impl SssGraphCache {
+    fn refresh(&mut self, graphs: &[crate::snapshot::SgFrameGraph]) {
+        let keys = graphs
+            .iter()
+            .map(|g| (g.uid, g.identity_hash, g.code.is_some()));
+        if self.keys.iter().copied().eq(keys.clone()) {
+            return;
+        }
+
+        self.keys.clear();
+        self.keys.extend(keys);
+        self.scattering_uids.clear();
+        // Multiple parameter pages can share a graph variant. Inspect it only
+        // once even when the cache is rebuilt after an edit.
+        let mut seen = HashSet::new();
+        for (graph, &key) in graphs.iter().zip(&self.keys) {
+            if seen.insert(key) && graph_may_scatter(graph) {
+                self.scattering_uids.insert(graph.uid);
+            }
+        }
+    }
+
+    fn may_scatter(&self, uid: u64) -> bool {
+        uid != 0 && self.scattering_uids.contains(&uid)
+    }
+}
+
 impl SssDiffusion {
     pub(crate) fn new(
         device: &Device,
@@ -206,6 +243,7 @@ impl SssDiffusion {
         let targets = SssTargets::new(device, rt, &blur_layout);
         Self {
             enabled: std::env::var("GRAPHON_SSS").ok().as_deref() != Some("0"),
+            graph_cache: SssGraphCache::default(),
             split_pipeline,
             horizontal_pipeline,
             vertical_pipeline,
@@ -218,6 +256,12 @@ impl SssDiffusion {
         self.targets = SssTargets::new(device, rt, &self.blur_layout);
     }
 
+    pub(crate) fn prepare(&mut self, snapshot: &crate::snapshot::RenderSnapshot) {
+        if self.enabled {
+            self.graph_cache.refresh(&snapshot.surface_graphs);
+        }
+    }
+
     pub(crate) fn needed(&self, snapshot: &crate::snapshot::RenderSnapshot) -> bool {
         self.enabled
             && !snapshot.shadow_debug
@@ -227,11 +271,7 @@ impl SssDiffusion {
                     && !i.material.forward
                     && i.material.base_pass
                     && (i.material.transmission * i.material.sss_gain > 0.0
-                        || (i.material.shader != 0
-                            && snapshot
-                                .surface_graphs
-                                .iter()
-                                .any(|g| g.uid == i.material.shader && graph_may_scatter(g))))
+                        || self.graph_cache.may_scatter(i.material.shader))
             })
     }
 
@@ -289,5 +329,81 @@ impl SssDiffusion {
             wgpu::LoadOp::Load,
             stamp,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shader_graph::{ShaderGraph, SG_PARAMS_PAGE_FLOATS};
+    use crate::snapshot::SgFrameGraph;
+
+    fn graph(uid: u64, weight: &str) -> SgFrameGraph {
+        let mut graph = ShaderGraph::new_surface("SSS cache test");
+        graph.nodes[0]
+            .defaults
+            .insert("subsurface_weight".into(), weight.into());
+        let identity_hash = crate::hash::fnv1a(graph.structure_key().as_bytes());
+        SgFrameGraph {
+            uid,
+            graph,
+            params_key: 0,
+            params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+            statics: Default::default(),
+            identity_hash,
+            code: None,
+        }
+    }
+
+    #[test]
+    fn sss_cache_tracks_graph_edits_and_removal() {
+        let mut cache = SssGraphCache::default();
+        let opaque = graph(1, "0.0");
+        let scattering = graph(1, "1.0");
+        assert_ne!(opaque.identity_hash, scattering.identity_hash);
+        cache.refresh(std::slice::from_ref(&opaque));
+        assert!(!cache.may_scatter(1));
+        cache.refresh(std::slice::from_ref(&scattering));
+        assert!(cache.may_scatter(1));
+        cache.refresh(&[opaque]);
+        assert!(!cache.may_scatter(1));
+        cache.refresh(&[scattering]);
+        cache.refresh(&[]);
+        assert!(!cache.may_scatter(1));
+    }
+
+    #[test]
+    fn sss_cache_combines_variants_and_ignores_parameter_page_changes() {
+        let mut cache = SssGraphCache::default();
+        let opaque = graph(1, "0.0");
+        let scattering = graph(1, "1.0");
+        let other = graph(2, "0.0");
+        let mut page = scattering.clone();
+        page.params_key = 123;
+        cache.refresh(&[
+            opaque.clone(),
+            scattering.clone(),
+            other.clone(),
+            page.clone(),
+        ]);
+        assert!(cache.may_scatter(1));
+        assert!(!cache.may_scatter(2));
+        assert!(!cache.may_scatter(0));
+        page.params_key = 456;
+        cache.refresh(&[opaque, scattering, other, page]);
+        assert!(cache.may_scatter(1));
+        assert!(!cache.may_scatter(2));
+    }
+
+    #[test]
+    fn sss_cache_keeps_raw_shader_conservative() {
+        let mut cache = SssGraphCache::default();
+        let opaque = graph(1, "0.0");
+        let mut raw = opaque.clone();
+        raw.code = Some("raw WGSL".into());
+        cache.refresh(&[opaque.clone(), raw]);
+        assert!(cache.may_scatter(1));
+        cache.refresh(&[opaque]);
+        assert!(!cache.may_scatter(1));
     }
 }

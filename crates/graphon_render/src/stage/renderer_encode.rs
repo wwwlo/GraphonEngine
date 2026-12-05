@@ -521,6 +521,7 @@ impl Renderer {
             }
             out
         };
+        self.resources.sss_diffusion.prepare(snapshot);
         self.resources.ensure_surface_variants(
             device,
             &graph_variants,
