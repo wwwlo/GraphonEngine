@@ -6,15 +6,15 @@
 //! шейдеры сэмплируют её как scene-z для затухания покрытия у пересечения
 //! (self-hit исключён архитектурно, как у проб стекла).
 //!
-//! Гейт — fade_copy_active (has_fade && prepass_active): без fade-материалов
-//! копия не снимается (ноль стоимости), при material-override/пустом пуле
-//! prepass не отработал — копировать нечего (fade-код там и не исполняется).
+//! Гейт — fade_copy_active: копия нужна для mesh fade ИЛИ для particle
+//! ShadowCaster с DepthFade. Во втором случае стадия расположена до теней,
+//! чтобы g_depth был из текущего кадра, а не из предыдущего.
 
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     if !crate::passes::gbuffer::fade_copy_active(ctx) {
-        ctx.note_skip("нет fade-материалов / prepass не активен");
+        ctx.note_skip("scene-depth copy не нужна / prepass не активен");
         return;
     }
     ctx.note_pass("fade depth copy");
