@@ -7042,7 +7042,14 @@ fn cinematic_button_asset_full_cycle() {
         assert!(world.sequence_is_playing());
         assert!(!world.player_control_enabled());
         assert_eq!(world.active_camera(), cinematic_camera);
-        assert!(!world.instances.iter().find(|o| o.id == player).unwrap().enabled);
+        assert!(
+            !world
+                .instances
+                .iter()
+                .find(|o| o.id == player)
+                .unwrap()
+                .enabled
+        );
         input.end_frame();
         if cancel {
             assert!(world.stop_current_sequence());
@@ -7054,9 +7061,19 @@ fn cinematic_button_asset_full_cycle() {
         assert!(!world.sequence_is_playing());
         assert!(world.player_control_enabled());
         assert_eq!(world.active_camera(), return_camera);
-        assert!(world.instances.iter().find(|o| o.id == player).unwrap().enabled);
+        assert!(
+            world
+                .instances
+                .iter()
+                .find(|o| o.id == player)
+                .unwrap()
+                .enabled
+        );
         let expected = if cancel { initial } else { arrival_pos };
-        assert!(world.bg_self_pos(player).unwrap().abs_diff_eq(expected, 0.01));
+        assert!(world
+            .bg_self_pos(player)
+            .unwrap()
+            .abs_diff_eq(expected, 0.01));
         assert!(world
             .physics_body_position(player)
             .unwrap()
