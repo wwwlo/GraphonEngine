@@ -28,8 +28,7 @@
 // cascade_vp b1, sel b2 (объём: id меша / позиция огня + 1/радиус),
 // shadow_list b3, материальный массив b4 (+ общий сэмплер b6), shadow_time
 // b7 (dither среза), точечные огни b8, data-массив карт b9, clamp-сэмплер
-// b10, g_depth основной камеры b12. Каскадные VS sel/shadow_list не читают
-// (CPU-дро идёт по cull-слоту
+// b10. Каскадные VS sel/shadow_list не читают (CPU-дро идёт по cull-слоту
 // группы 1), point-VS читают sel — объявлены для всего модуля.
 @group(0) @binding(1) var<uniform> cascade_vp: mat4x4f;
 @group(0) @binding(2) var<uniform> sel: array<vec4<u32>, 2u>;
@@ -45,33 +44,11 @@
 // синий шум, время — золотое сечение по кадрам (shadow_time.y). Сэмплер —
 // material_sampler (Repeat, тайл бесшовен).
 @group(0) @binding(11) var blue_noise: texture_2d<f32>;
-// Глубина основной камеры: Screen Position/DepthFade в ShadowCaster
-// работают в camera-space, а не в координатах shadow-atlas.
-@group(0) @binding(12) var g_depth: texture_depth_2d;
 
+// Screen Position в ShadowCaster обязан смотреть в основную камеру, а не
+// в shadow-atlas. camera_pos приходит отдельным varying из теневого VS.
 fn shadow_camera_uv(camera_pos: vec4f) -> vec2f {
     return camera_pos.xy / camera_pos.w * vec2f(0.5, -0.5) + vec2f(0.5);
-}
-
-fn shadow_depth_fade(camera_pos: vec4f, distance: f32) -> f32 {
-    let uv = shadow_camera_uv(camera_pos);
-    // Кастер вне основной камеры не имеет осмысленного scene-depth:
-    // не вырезаем его тень экранным fade.
-    if (camera_pos.w <= 1e-6
-        || any(uv < vec2f(0.0))
-        || any(uv >= vec2f(1.0)))
-    {
-        return 1.0;
-    }
-    let dims = textureDimensions(g_depth);
-    let pix = min(vec2i(uv * vec2f(dims)), vec2i(dims) - vec2i(1));
-    let scene_depth = textureLoad(g_depth, pix, 0);
-    let frag_depth = camera_pos.z / camera_pos.w;
-    return smoothstep(
-        0.0,
-        max(distance, 1e-5),
-        linear_depth(scene_depth) - linear_depth(frag_depth),
-    );
 }
 
 // Группа 1 — geometry_sg БЕЗ теневого атласа (b6/b7 лейаута свободны:
