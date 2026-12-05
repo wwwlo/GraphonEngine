@@ -181,7 +181,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "planar_mips" => ("Мипы зеркала (даунсэмпл)", PassCategory::Reflection),
         "point_shadow" => ("Тени точечных (атлас)", PassCategory::Shadows),
         "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
-        "fade_depth_copy" => ("Копия глубины (mesh blend)", PassCategory::Geometry),
+        "fade_depth_copy" => ("Копия глубины (fade/shadow)", PassCategory::Geometry),
         "tessellate" => ("Тесселяция", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
         "material_passes_pre_light" => ("Material passes (до света)", PassCategory::Geometry),
