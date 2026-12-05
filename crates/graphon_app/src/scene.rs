@@ -1116,12 +1116,16 @@ nodes: []
         assert_eq!(v.tint, [0.8, 0.9, 1.0]);
         assert!((v.density - 0.35).abs() < 1e-6);
         assert!(
-            v.shader.as_deref().is_some_and(|p| p.ends_with("shader_graphs/cloud.gsg")),
+            v.shader
+                .as_deref()
+                .is_some_and(|p| p.ends_with("shader_graphs/cloud.gsg")),
             "shader path: {:?}",
             v.shader
         );
         assert!(
-            v.texture.as_deref().is_some_and(|p| p.ends_with("textures/cloud_atlas.png")),
+            v.texture
+                .as_deref()
+                .is_some_and(|p| p.ends_with("textures/cloud_atlas.png")),
             "texture path: {:?}",
             v.texture
         );
