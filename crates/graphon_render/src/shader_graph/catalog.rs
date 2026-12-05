@@ -560,7 +560,7 @@ impl SgNodeKind {
             SgNodeKind::ObjectEmissive => "Свечение материала объекта.",
             SgNodeKind::VolumePosition => "Мировая позиция текущей точки raymarch внутри локального объёма.",
             SgNodeKind::VolumeUVW => "Локальные координаты текущей точки внутри bounds, нормализованные в 0..1.",
-            SgNodeKind::VolumeTexture => "Сэмплирует назначенную объёму 3D-текстуру плотности по uvw.",
+            SgNodeKind::VolumeTexture => "Сэмплирует назначенный объёму RGBA 3D-atlas по uvw; старый выход R остаётся первым для density.",
             SgNodeKind::VolumeOutput => "Выход объёма: density, albedo рассеяния, emission и anisotropy.",
             SgNodeKind::ScreenPosition => "UV текущего пикселя экрана (0..1).",
             SgNodeKind::ViewDirection => "Направление от пикселя к камере.",
@@ -2706,7 +2706,16 @@ impl SgNodeKind {
             | SgNodeKind::ObjectRoughness
             | SgNodeKind::ObjectMetalness
             | SgNodeKind::ObjectEmissive => &[SgType::Scalar],
-            SgNodeKind::VolumeTexture => &[SgType::Scalar],
+            // Backward compatible: порт 0 — прежний scalar R/density.
+            // Далее добавлены цвет и каналы atlas без сдвига старых рёбер.
+            SgNodeKind::VolumeTexture => &[
+                SgType::Scalar,
+                SgType::Vec3,
+                SgType::Scalar,
+                SgType::Vec4,
+                SgType::Scalar,
+                SgType::Scalar,
+            ],
             SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. }
@@ -3479,10 +3488,18 @@ impl SgNodeKind {
     fn expr_texture(&self, ins: &[String], out: usize) -> Option<String> {
         Some(match self {
             SgNodeKind::VolumeTexture => {
-                return Some(format!(
-                    "textureSampleLevel(volume_tex, volume_sampler, clamp({}, vec3f(0.0), vec3f(1.0)), max({}, 0.0)).r",
+                let sample = format!(
+                    "textureSampleLevel(volume_tex, volume_sampler, clamp({}, vec3f(0.0), vec3f(1.0)), max({}, 0.0))",
                     ins[0], ins[1]
-                ));
+                );
+                return Some(match out {
+                    0 => format!("{sample}.r"),
+                    1 => format!("{sample}.rgb"),
+                    2 => format!("{sample}.a"),
+                    3 => sample,
+                    4 => format!("{sample}.g"),
+                    _ => format!("{sample}.b"),
+                });
             }
             SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }

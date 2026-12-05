@@ -1071,6 +1071,11 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let (name, ty) = match snarl.get_node(pin.id.node) {
             Some(node) => (
                 match &node.kind {
+                    // VolumeTexture сохраняет старый порт 0 = R/density;
+                    // новые RGBA-пины append-only.
+                    SgNodeKind::VolumeTexture => {
+                        ["r", "rgb", "a", "rgba", "g", "b"][pin.id.output as usize % 6]
+                    }
                     // Цветовые текстурники (SG46c): rgb, a, rgba, r, g, b
                     // (порядок пинов — как в TEX_OUTS).
                     SgNodeKind::SampleTexture { .. }

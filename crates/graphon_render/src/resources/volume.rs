@@ -189,7 +189,7 @@ impl VolumeRuntime {
                                     write_mask: ColorWrites::ALL,
                                 }),
                                 Some(ColorTargetState {
-                                    format: TextureFormat::R8Unorm,
+                                    format: TextureFormat::Rgba8Unorm,
                                     blend: Some(mask_blend),
                                     write_mask: ColorWrites::ALL,
                                 }),
@@ -252,9 +252,9 @@ impl VolumeRuntime {
             let tile_w = crate::textures::TEXTURE_SIZE / cols;
             let tile_h = crate::textures::TEXTURE_SIZE / rows;
             let depth = cols * rows;
-            let row = tile_w as usize;
+            let row_bytes = tile_w as usize * 4;
             let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
-            let stride = row.div_ceil(align) * align;
+            let stride = row_bytes.div_ceil(align) * align;
             let image_stride = stride * tile_h as usize;
             let mut packed = vec![0u8; image_stride * depth as usize];
             for z in 0..depth {
@@ -263,9 +263,8 @@ impl VolumeRuntime {
                 for y in 0..tile_h {
                     let src = (((sy + y) * crate::textures::TEXTURE_SIZE + sx) * 4) as usize;
                     let dst = z as usize * image_stride + y as usize * stride;
-                    for x in 0..tile_w as usize {
-                        packed[dst + x] = asset.rgba[src + x * 4];
-                    }
+                    packed[dst..dst + row_bytes]
+                        .copy_from_slice(&asset.rgba[src..src + row_bytes]);
                 }
             }
             let size = Extent3d {

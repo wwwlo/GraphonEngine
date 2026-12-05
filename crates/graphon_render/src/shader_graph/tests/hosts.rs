@@ -58,6 +58,20 @@ fn volume_uvw_drives_texture3d_density() {
 }
 
 #[test]
+fn volume_texture_rgba_outputs_are_append_only() {
+    let mut g = ShaderGraph::new_volume("rgba volume");
+    // new_volume already has port 0 (R) -> density. Append RGB -> albedo.
+    g.edges.push(e(1, 1, 2, 1));
+    let (template, _) = template_for(SgKind::Volume).unwrap();
+    let src = fragment_source(template, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert_eq!(SgNodeKind::VolumeTexture.outputs()[0], SgType::Scalar);
+    assert_eq!(SgNodeKind::VolumeTexture.outputs()[1], SgType::Vec3);
+    assert!(src.contains(".r;"));
+    assert!(src.contains(".rgb;"));
+}
+
+#[test]
 fn volume_position_is_world_raymarch_position() {
     let mut g = ShaderGraph::new_volume("world position");
     g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::VolumePosition));
