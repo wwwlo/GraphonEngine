@@ -210,9 +210,7 @@ fn sg19_shadow_screen_position_gets_main_camera_hidden_arg() {
     )
     .unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains(
-        "fn sg_fn_shadow_uv_x(sg_shadow_camera_pos: vec4f) -> f32 {"
-    ));
+    assert!(src.contains("fn sg_fn_shadow_uv_x(sg_shadow_camera_pos: vec4f) -> f32 {"));
     assert!(src.contains("shadow_camera_uv(sg_shadow_camera_pos)"));
     assert!(src.contains("sg_fn_shadow_uv_x(in.camera_pos)"));
 }
