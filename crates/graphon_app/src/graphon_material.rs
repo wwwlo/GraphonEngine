@@ -63,6 +63,30 @@ impl MaterialPassPhase {
     }
 }
 
+/// Как исполняется MaterialPass. Geometry сохраняет прежнюю семантику:
+/// повторно рисуется геометрия материала. Fullscreen выполняется один раз
+/// на материал и рисует полноэкранный треугольник.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassExecution {
+    #[default]
+    Geometry,
+    Fullscreen,
+}
+
+impl MaterialPassExecution {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Geometry => "геометрия",
+            Self::Fullscreen => "полный экран",
+        }
+    }
+}
+
+fn is_material_pass_geometry(v: &MaterialPassExecution) -> bool {
+    *v == MaterialPassExecution::Geometry
+}
+
 /// Кадровый render target, доступный pass-list'у. Внутренние TAA/SSR/PT/post
 /// scratch-таргеты намеренно не входят: их содержимое живёт по своему
 /// расписанию и не является материалом.
@@ -388,6 +412,8 @@ pub struct GraphonMaterialPass {
     pub shader: Option<GesRef>,
     #[serde(default)]
     pub phase: MaterialPassPhase,
+    #[serde(default, skip_serializing_if = "is_material_pass_geometry")]
+    pub execution: MaterialPassExecution,
     /// Отсечение граней (как SgRenderState у surface/glass).
     #[serde(default)]
     pub cull: graphon_render::shader_graph::SgCull,
@@ -411,6 +437,7 @@ impl GraphonMaterialPass {
             name: name.to_string(),
             shader: None,
             phase: MaterialPassPhase::default(),
+            execution: MaterialPassExecution::default(),
             cull: graphon_render::shader_graph::SgCull::Off,
             after: Vec::new(),
             color: Vec::new(),
@@ -826,6 +853,7 @@ mod tests {
             path: "shader_graphs/coat.gsg".into(),
         });
         pass.phase = MaterialPassPhase::PostLighting;
+        pass.execution = MaterialPassExecution::Fullscreen;
         pass.color.push(MaterialPassColorTarget {
             target: MaterialPassTarget::Frame(MaterialFrameTarget::GiApplied),
             load: MaterialPassLoad::Load,
@@ -878,6 +906,7 @@ mod tests {
         let text = mat.to_gmat_string().unwrap();
         assert!(text.contains("version: 2"));
         assert!(text.contains("passes:") && text.contains("coat_overlay"));
+        assert!(text.contains("execution: fullscreen"));
         assert!(text.contains("custom: coat"));
         assert!(
             text.contains("rgba16f"),
@@ -894,6 +923,14 @@ mod tests {
         assert_eq!(old.version, GMAT_VERSION);
         assert!(old.base_pass);
         assert!(old.passes.is_empty() && old.targets.is_empty());
+
+        let mut defaults = GraphonMaterial::new("defaults");
+        defaults.passes.push(GraphonMaterialPass::new("geometry"));
+        let defaults_text = defaults.to_gmat_string().unwrap();
+        assert!(
+            !defaults_text.contains("execution:"),
+            "geometry остаётся неявным дефолтом"
+        );
     }
 
     #[test]
