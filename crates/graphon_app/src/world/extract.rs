@@ -479,47 +479,48 @@ impl World {
             }
         }
         let mut surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
-        // Resolve shared material references each frame so reassignment is visible
-        // on all projectors using the same asset.
-        let decal_shader = |d: &crate::world::DecalNode| {
-            let uid = d
-                .material
-                .as_ref()
-                .and_then(|r| {
-                    let key = crate::scene::asset_key(&self.assets, r);
-                    self.decal_material_paths
-                        .iter()
-                        .find(|(_, p)| **p == super::graphs::graph_rel_key(&key))
-                        .and_then(|(uid, _)| self.decal_materials.get(uid))
-                        .or_else(|| self.decal_materials.get(&r.uid))
-                })
-                .map(|m| {
-                    m.shader
-                        .as_ref()
-                        .and_then(|r| {
-                            let key = crate::scene::asset_key(&self.assets, r);
-                            self.shader_uid_of(&key)
-                        })
-                        .unwrap_or(0)
-                })
-                .unwrap_or(d.snapshot.shader);
-            if self.shader_kind_of(uid) == Some(graphon_render::SgKind::Decal) {
-                uid
-            } else {
-                0
-            }
-        };
-        // Decals share the baked frame graph registry, not the mesh pipeline.
-        surface_entries.extend(
-            self.sg_frame_entries(
-                self.decals
+        // A shared graph may have many .gdm parameter sets. Keep the baked
+        // graph identity and page key on each projector, not just its graph UID.
+        let mut decal_keys = HashMap::new();
+        let mut decal_requests = HashMap::new();
+        for d in self.decals.iter().filter(|d| self.visible_in_editor(d.id)) {
+            let material = d.material.as_ref().and_then(|r| {
+                let key = super::graphs::graph_rel_key(&crate::scene::asset_key(&self.assets, r));
+                self.decal_material_paths
                     .iter()
-                    .filter(|d| self.visible_in_editor(d.id))
-                    .map(decal_shader)
-                    .filter(|&uid| uid != 0)
-                    .map(|uid| (uid, BTreeMap::new())),
-            ),
-        );
+                    .find(|(_, p)| **p == key)
+                    .and_then(|(uid, _)| self.decal_materials.get(uid))
+                    .or_else(|| self.decal_materials.get(&r.uid))
+            });
+            let uid = material.map_or(d.snapshot.shader, |m| {
+                m.shader
+                    .as_ref()
+                    .and_then(|r| {
+                        let key = crate::scene::asset_key(&self.assets, r);
+                        self.shader_uid_of(&key)
+                    })
+                    .unwrap_or(0)
+            });
+            let Some(graph) = self
+                .shader_graphs
+                .get(&uid)
+                .filter(|g| g.kind == graphon_render::SgKind::Decal)
+            else {
+                continue;
+            };
+            let overrides = material.map(|m| m.overrides_for(graph)).unwrap_or_default();
+            let request = (uid, sg_overrides_hash(&overrides));
+            let keys = *decal_requests.entry(request).or_insert_with(|| {
+                let mut entries = self.sg_frame_entries(std::iter::once((uid, overrides)));
+                let Some(entry) = entries.pop() else {
+                    return (0, 0, 0);
+                };
+                let keys = (entry.uid, entry.identity_hash, entry.params_key);
+                surface_entries.push(entry);
+                keys
+            });
+            decal_keys.insert(d.id, keys);
+        }
         let volume_entries = self.sg_frame_entries(
             self.fog_volume_nodes
                 .iter()
@@ -1155,7 +1156,8 @@ impl World {
                     })
                     .map(|d| {
                         let mut snap = d.snapshot.clone();
-                        snap.shader = decal_shader(d);
+                        (snap.shader, snap.sg_identity_hash, snap.sg_params_key) =
+                            decal_keys.get(&d.id).copied().unwrap_or_default();
                         snap
                     })
                     .collect();
@@ -2005,5 +2007,108 @@ mod tests {
         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
         let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.1, 50.0);
         assert_eq!(scatter_camera_visibility(&set, proj * view), [1, 0]);
+    }
+}
+
+#[cfg(test)]
+mod decal_override_tests {
+    use super::*;
+    use graphon_render::shader_graph::{SgParam, ShaderGraph};
+
+    fn param(name: &str, default: SgParamValue, is_static: bool, exposed: bool) -> SgParam {
+        SgParam {
+            name: name.into(),
+            default,
+            is_static,
+            exposed,
+            options: None,
+            range: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn decal_overrides_extract_independent_material_pages() {
+        let mut world = World::new();
+        world.set_free_camera(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 10.0));
+        let uid = 0xDECA01;
+        let mut graph = ShaderGraph::new_decal("overrides");
+        graph.params = vec![
+            param("strength", SgParamValue::Scalar(0.5), false, true),
+            param("enabled", SgParamValue::Bool(false), true, true),
+            param("hidden", SgParamValue::Scalar(0.25), false, false),
+        ];
+        world.shader_graphs.insert(uid, graph);
+        world
+            .shader_graph_paths
+            .insert(uid, "shader_graphs/decal_override_test.gsg".into());
+        let snapshot = stain_on_surface(vec3(0.0, 0.03, 5.0), Vec3::Y, 2.0, Vec3::ONE, 0.8, 0.5);
+        let original = crate::world::DecalNode {
+            tags: Vec::new(),
+            id: 0xDECA30,
+            parent: None,
+            local: snapshot.model,
+            snapshot,
+            material: None,
+        };
+        world.decals.clear();
+        for (i, strength, enabled) in [(0, 0.2, false), (1, 0.8, false), (2, 0.2, true)] {
+            let mid = 0xDECA10 + i;
+            let path = format!("materials/decal_override_test_{i}.gdm");
+            let mut mat = crate::graphon_material::DecalMaterial::new("test");
+            mat.shader = Some(crate::scene::GesRef {
+                uid,
+                path: "shader_graphs/decal_override_test.gsg".into(),
+            });
+            mat.sg_params
+                .insert("strength".into(), SgParamValue::Scalar(strength));
+            mat.sg_params
+                .insert("enabled".into(), SgParamValue::Bool(enabled));
+            mat.sg_params
+                .insert("hidden".into(), SgParamValue::Scalar(1.0));
+            mat.sg_params
+                .insert("stale".into(), SgParamValue::Scalar(1.0));
+            world.decal_materials.insert(mid, mat);
+            world.decal_material_paths.insert(mid, path.clone());
+            let mut decal = original.clone();
+            decal.id += i;
+            decal.material = Some(crate::scene::GesRef { uid: mid, path });
+            world.decals.push(decal);
+        }
+        let snapshot = world.extract(16.0 / 9.0, 60.0, 0.1, 1000.0);
+        let entries: Vec<_> = snapshot
+            .surface_graphs
+            .iter()
+            .filter(|g| g.uid == uid)
+            .collect();
+        assert_eq!(entries.len(), 3);
+        // Canonical param names: enabled, hidden, strength.
+        let find = |strength: f32, enabled: bool| {
+            entries
+                .iter()
+                .find(|g| {
+                    g.params_page[8] == strength
+                        && g.statics.get("enabled") == Some(&SgParamValue::Bool(enabled))
+                })
+                .copied()
+                .unwrap()
+        };
+        let a = find(0.2, false);
+        let b = find(0.8, false);
+        let c = find(0.2, true);
+        assert_eq!(a.params_page[4], 0.25); // hidden override ignored
+        assert_eq!(a.identity_hash, b.identity_hash);
+        assert_ne!(a.params_key, b.params_key);
+        assert_ne!(a.identity_hash, c.identity_hash);
+        assert_eq!(a.params_key, c.params_key);
+        assert_eq!(snapshot.decals.len(), 3);
+        for entry in entries {
+            assert!(snapshot.decals.iter().any(|d| d.shader == uid
+                && d.sg_identity_hash == entry.identity_hash
+                && d.sg_params_key == entry.params_key));
+        }
     }
 }

@@ -80,7 +80,8 @@ impl FrameResources {
         snapshot: &crate::snapshot::RenderSnapshot,
     ) {
         use crate::shader_graph::{decal_graph_function, decal_shader_source, validate_wgsl};
-        let graphs = crate::passes::decals::frame_graphs(snapshot);
+        let pages = crate::passes::decals::frame_graphs(snapshot);
+        let graphs = crate::passes::decals::frame_variants(&pages);
         let key: Vec<_> = graphs.iter().map(|g| (g.uid, g.identity_hash)).collect();
         if key == self.decal_graph_key {
             return;

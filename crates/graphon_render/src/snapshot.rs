@@ -189,6 +189,10 @@ pub struct InstanceSnapshot {
 pub struct DecalSnapshot {
     /// Decal Shader Graph UID (0 = fixed-function material).
     pub shader: u64,
+    /// Compiled graph identity (including static parameter choices).
+    pub sg_identity_hash: u64,
+    /// Dynamic parameter page key, independent of the compiled variant.
+    pub sg_params_key: u64,
     /// Мировая трансформация объёма декали (Y бокса — нормаль поверхности).
     pub model: Mat4,
     /// Обратная (для проецирования мировых точек в локаль декали).

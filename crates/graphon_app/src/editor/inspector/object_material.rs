@@ -1361,7 +1361,7 @@ pub(crate) fn sg_texture_thumb_ui(
 /// `[j]` — скалярные оверрайды с ключами «name[j]» (формат .gsm/.gmat
 /// не меняется); фолбэк — array_defaults параметра. • — оверрайд элемента,
 /// «сброс» убирает. true — изменено.
-fn array_override_rows_ui(
+pub(crate) fn array_override_rows_ui(
     ui: &mut egui::Ui,
     p: &graphon_render::shader_graph::SgParam,
     overrides: &mut BTreeMap<String, SgParamValue>,

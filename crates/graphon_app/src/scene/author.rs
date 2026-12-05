@@ -759,6 +759,8 @@ impl SceneData {
                 );
                 let snapshot = graphon_render::snapshot::DecalSnapshot {
                     shader: 0,
+                    sg_identity_hash: 0,
+                    sg_params_key: 0,
                     model: local,
                     inv_model: local.inverse(),
                     color: vec3(d.color[0], d.color[1], d.color[2]),

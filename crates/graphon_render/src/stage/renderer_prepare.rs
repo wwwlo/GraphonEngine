@@ -348,6 +348,7 @@ impl Renderer {
                 crate::passes::decals::bin_decals(&snapshot.decals, view_proj, internal_size);
             let record_words = crate::snapshot::MAX_DECALS * 44;
             let graphs = crate::passes::decals::frame_graphs(snapshot);
+            let variants = crate::passes::decals::frame_variants(&graphs);
             let page_words = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
             let pages_end = record_words + crate::snapshot::MAX_DECALS * page_words;
             let mut data = Vec::with_capacity(pages_end + tiles.len());
@@ -355,10 +356,14 @@ impl Renderer {
                 data.extend_from_slice(&decal.model.to_cols_array());
                 data.extend_from_slice(&decal.inv_model.to_cols_array());
                 data.extend_from_slice(&[decal.color.x, decal.color.y, decal.color.z, decal.alpha]);
-                let graph_id = graphs
-                    .binary_search_by_key(&decal.shader, |g| g.uid)
-                    .map_or(0, |i| i + 1);
-                data.extend_from_slice(&[decal.roughness, decal.metal, graph_id as f32, 0.0]);
+                let (graph_id, page_id) =
+                    crate::passes::decals::graph_indices(decal, &graphs, &variants);
+                data.extend_from_slice(&[
+                    decal.roughness,
+                    decal.metal,
+                    graph_id as f32,
+                    page_id as f32,
+                ]);
                 data.push(f32::from_bits(decal.albedo_layer));
                 data.push(f32::from_bits(decal.normal_layer));
                 data.push(f32::from_bits(decal.mr_layer));

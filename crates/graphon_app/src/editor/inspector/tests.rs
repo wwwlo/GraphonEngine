@@ -387,6 +387,75 @@ mod material_pass_section_guard {
     }
 
     #[test]
+    fn decal_override_inspector_visible_dock_and_float() {
+        use graphon_render::shader_graph::{SgParam, SgParamValue, ShaderGraph};
+        let uid = 0xDECA123;
+        let path =
+            std::env::temp_dir().join(format!("graphon_decal_guard_{}.gdm", std::process::id()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let mut mat = crate::graphon_material::DecalMaterial::new("guard");
+        mat.shader = Some(crate::scene::GesRef {
+            uid,
+            path: "shader_graphs/decal_guard.gsg".into(),
+        });
+        mat.sg_params
+            .insert("strength_guard".into(), SgParamValue::Scalar(0.7));
+        std::fs::write(&path, mat.to_gdm_string().unwrap()).unwrap();
+        for docked in [true, false] {
+            let ctx = egui::Context::default();
+            let mut world = World::from_scene(&crate::scene::SceneData::demo());
+            let mut g = ShaderGraph::new_decal("guard");
+            g.params.push(SgParam {
+                name: "strength_guard".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                exposed: true,
+                options: None,
+                range: Some([0.0, 1.0]),
+                desc: None,
+                sampler: None,
+                count: None,
+                array_defaults: Vec::new(),
+            });
+            world.shader_graphs.insert(uid, g);
+            world
+                .shader_graph_paths
+                .insert(uid, "shader_graphs/decal_guard.gsg".into());
+            world.decals[0].material = Some(crate::scene::GesRef {
+                uid: 0,
+                path: path.to_string_lossy().into_owned(),
+            });
+            let mut session = crate::editor::test_session();
+            session.details.open = true;
+            session.details.docked = docked;
+            session.select_entity_slot(&world, EntitySlot::Decal(0));
+            if !docked {
+                session.capture_float_rect(
+                    crate::editor::WIN_DETAILS,
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(320.0, 1600.0)),
+                );
+            }
+            let _ = run_details(&ctx, &mut world, &mut session);
+            let texts = run_details(&ctx, &mut world, &mut session);
+            for needle in [
+                "Параметры графа",
+                "strength_guard",
+                "сброс",
+                "Металл ассета",
+                "Плотность",
+            ] {
+                assert_visible(&texts, needle);
+            }
+        }
+    }
+
+    #[test]
     fn material_passes_section_visible_dock_and_float() {
         let uid = 0xF21E_0000_0000_0300;
         for docked in [true, false] {

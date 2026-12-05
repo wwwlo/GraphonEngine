@@ -399,7 +399,7 @@ pub(crate) fn inspect_decal(
     let mut mat_pick: Option<Option<crate::scene::GesRef>> = None;
     // Правка параметров .gdm (50c): поля ассета через файл (паттерн .gmat —
     // правка из UI пишет ассет); перезолв снапшота — в хвосте.
-    let mut gdm_edit: Option<crate::graphon_material::DecalMaterial> = None;
+    let mut gdm_edit: Option<(crate::graphon_material::DecalMaterial, bool)> = None;
     section_ui(ui, "decal_material", "Материал", |ui| {
         let current = before.material.as_ref().map(|g| g.path.clone());
         let change = asset_pick_ui(
@@ -424,6 +424,7 @@ pub(crate) fn inspect_decal(
             let path = std::path::Path::new(crate::content_browser::ROOT).join(&gesref.path);
             if let Ok(text) = std::fs::read_to_string(&path) {
                 if let Ok(mut mat) = crate::graphon_material::DecalMaterial::from_gdm_str(&text) {
+                    let original = mat.clone();
                     let mut edited = false;
                     ui.label("Decal Shader Graph");
                     match asset_pick_ui_labeled(
@@ -436,6 +437,7 @@ pub(crate) fn inspect_decal(
                         PickChange::None => {}
                         PickChange::Clear => {
                             mat.shader = None;
+                            mat.sg_params.clear();
                             edited = true;
                         }
                         PickChange::Assign(rel) => match world.load_shader_graph(&rel) {
@@ -443,12 +445,36 @@ pub(crate) fn inspect_decal(
                                 if world.shader_kind_of(uid)
                                     == Some(graphon_render::SgKind::Decal) =>
                             {
+                                if mat
+                                    .shader
+                                    .as_ref()
+                                    .is_none_or(|r| world.shader_uid_of(&r.path) != Some(uid))
+                                {
+                                    mat.sg_params.clear();
+                                }
                                 mat.shader = Some(crate::scene::GesRef { uid, path: rel });
                                 edited = true;
                             }
                             Ok(_) => log::warn!("Decal material requires a Decal Shader Graph"),
                             Err(e) => log::warn!("Decal graph: {e}"),
                         },
+                    }
+                    if let Some(graph) = mat
+                        .shader
+                        .as_ref()
+                        .and_then(|r| {
+                            let key = crate::scene::asset_key(&world.assets, r);
+                            world.shader_uid_of(&key)
+                        })
+                        .and_then(|uid| world.shader_graphs.get(&uid))
+                    {
+                        edited |= decal_param_rows_ui(
+                            ui,
+                            before.id,
+                            &graph.params,
+                            &mut mat.sg_params,
+                            &world.texture_names(),
+                        );
                     }
                     edited |= drag_f32(ui, "Шероховатость ассета", &mut mat.roughness, 0.02);
                     edited |= drag_f32(ui, "Металл ассета", &mut mat.metal, 0.02);
@@ -463,7 +489,11 @@ pub(crate) fn inspect_decal(
                         edited |= ui.checkbox(&mut mat.blend_metal, "металл").changed();
                     });
                     if edited {
-                        gdm_edit = Some(mat);
+                        // Parameter-only edits must not multiply the stored tint/alpha again.
+                        let mut fixed = mat.clone();
+                        fixed.sg_params = original.sg_params.clone();
+                        let fixed_changed = fixed != original;
+                        gdm_edit = Some((mat, fixed_changed));
                     }
                 }
             }
@@ -501,13 +531,15 @@ pub(crate) fn inspect_decal(
         // ошибка резолва — пятно остаётся прежним, ссылка сохраняется.
         after.material = mat_pick_inner.clone();
         after.snapshot.shader = 0;
+        after.snapshot.sg_identity_hash = 0;
+        after.snapshot.sg_params_key = 0;
         if let Some(gesref) = mat_pick_inner {
             after.snapshot.color = Vec3::ONE;
             if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
                 log::warn!("декаль {}: материал «{}»: {e}", after.id, gesref.path);
             }
         }
-    } else if let Some(mat) = gdm_edit {
+    } else if let Some((mat, fixed_changed)) = gdm_edit {
         // Правка .gdm: файл + перезагрузка ассета + перезолв снапшота.
         if let Some(gesref) = after.material.clone() {
             let path = std::path::Path::new(crate::content_browser::ROOT).join(&gesref.path);
@@ -521,8 +553,11 @@ pub(crate) fn inspect_decal(
             if let Err(e) = world.load_decal_material(&gesref.path) {
                 log::warn!("материал «{}»: {e}", gesref.path);
             }
-            if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
-                log::warn!("материал «{}»: {e}", gesref.path);
+            session.refs_dirty = true;
+            if fixed_changed {
+                if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
+                    log::warn!("материал «{}»: {e}", gesref.path);
+                }
             }
         }
     } else {
@@ -541,4 +576,73 @@ pub(crate) fn inspect_decal(
     world.recompute_hierarchy();
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Decal(after));
+}
+
+/// Material parameter rows use the same editors as .gmat. Reset removes the
+/// override, so subsequent changes to the graph default remain live.
+pub(crate) fn decal_param_rows_ui(
+    ui: &mut egui::Ui,
+    id: u64,
+    params: &[graphon_render::shader_graph::SgParam],
+    overrides: &mut std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue>,
+    texture_names: &[String],
+) -> bool {
+    use graphon_render::shader_graph::SgParamValue;
+    let mut changed = false;
+    if !params.iter().any(|p| p.exposed) {
+        return false;
+    }
+    ui.label(egui::RichText::new("Параметры графа").strong());
+    ui.push_id(("decal_params", id), |ui| {
+        for p in params.iter().filter(|p| p.exposed) {
+            if p.count.is_some() {
+                changed |= array_override_rows_ui(ui, p, overrides);
+                continue;
+            }
+            let mut value = overrides
+                .get(&p.name)
+                .filter(|v| v.ty() == p.default.ty())
+                .cloned()
+                .unwrap_or_else(|| p.default.clone());
+            let overridden = overrides.contains_key(&p.name);
+            let mut edit = false;
+            let mut reset = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&p.name)
+                    .on_hover_text(p.desc.as_deref().unwrap_or(if p.is_static {
+                        "Статический параметр: меняет вариант шейдера"
+                    } else {
+                        "Значение материала; без переопределения используется граф"
+                    }));
+                edit |= crate::sg_blackboard::param_value_ui(
+                    ui,
+                    ui.id().with(&p.name),
+                    &mut value,
+                    texture_names,
+                    p.range,
+                    false,
+                    p.options.as_deref(),
+                    true,
+                );
+                if overridden && ui.small_button("сброс").clicked() {
+                    reset = true;
+                }
+            });
+            if let SgParamValue::Texture(t) = &mut value {
+                edit |= crate::sg_blackboard::texture_transform_ui(
+                    ui,
+                    ui.id().with((&p.name, "transform")),
+                    t,
+                );
+            }
+            if reset {
+                overrides.remove(&p.name);
+                changed = true;
+            } else if edit {
+                overrides.insert(p.name.clone(), value);
+                changed = true;
+            }
+        }
+    });
+    changed
 }

@@ -3232,6 +3232,8 @@ pub(crate) fn stain_on_surface(
         * Mat4::from_translation(Vec3::Y * 0.02);
     DecalSnapshot {
         shader: 0,
+        sg_identity_hash: 0,
+        sg_params_key: 0,
         model,
         inv_model: model.inverse(),
         color,

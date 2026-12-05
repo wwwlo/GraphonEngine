@@ -264,14 +264,16 @@ fn check_overlap(
     );
 }
 
-/// Check two distinct graph variants and their ordered GBuffer composition.
+/// Check two materials sharing one graph and their independent dynamic pages.
 fn check_decal_graph(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &mut Renderer,
     target_view: &wgpu::TextureView,
 ) {
-    use graphon_render::shader_graph::{params_page, SgEdge, SgNode, SgNodeKind, ShaderGraph};
+    use graphon_render::shader_graph::{
+        params_page, SgEdge, SgNode, SgNodeKind, SgParam, SgParamValue, ShaderGraph,
+    };
     use graphon_render::snapshot::{decal_blend, SgFrameGraph};
     let world = World::new();
     let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
@@ -280,12 +282,26 @@ fn check_decal_graph(
     let projectors = std::mem::take(&mut snapshot.decals);
     let base = capture_gbuffers(renderer, device, queue, &snapshot, target_view);
     assert!(!projectors.is_empty());
-    let entry = |uid, color: [f32; 3]| {
+    let entry = |uid, color: [f32; 4]| {
         let mut graph = ShaderGraph::new_decal("smoke");
+        graph.params.push(SgParam {
+            name: "tint".into(),
+            default: SgParamValue::Color([1.0; 4]),
+            is_static: false,
+            exposed: true,
+            options: None,
+            range: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
         graph.nodes.push(SgNode::new(
             2,
             [0.0, 0.0],
-            SgNodeKind::ConstantColor { value: color },
+            SgNodeKind::ParamColor {
+                name: "tint".into(),
+            },
         ));
         graph.edges.push(SgEdge {
             from_node: 2,
@@ -293,7 +309,10 @@ fn check_decal_graph(
             to_node: 1,
             to_port: 0,
         });
-        let (params_page, _, params_key) = params_page(&graph, &mut |_| None, &Default::default());
+        let overrides = [("tint".to_string(), SgParamValue::Color(color))]
+            .into_iter()
+            .collect();
+        let (params_page, _, params_key) = params_page(&graph, &mut |_| None, &overrides);
         SgFrameGraph {
             uid,
             graph,
@@ -304,21 +323,25 @@ fn check_decal_graph(
             code: None,
         }
     };
-    let red = 0xDECA1;
-    let blue = 0xDECA2;
-    snapshot
-        .surface_graphs
-        .extend([entry(red, [1.0, 0.0, 0.0]), entry(blue, [0.0, 0.0, 1.0])]);
+    let uid = 0xDECA1;
+    let red = entry(uid, [1.0, 0.0, 0.0, 1.0]);
+    let blue = entry(uid, [0.0, 0.0, 1.0, 1.0]);
+    let red_page = red.params_key;
+    let blue_page = blue.params_key;
+    assert_ne!(red_page, blue_page);
+    snapshot.surface_graphs.extend([red, blue]);
     let mut lower = projectors.clone();
     for decal in &mut lower {
-        decal.shader = red;
+        decal.shader = uid;
+        decal.sg_identity_hash = uid;
+        decal.sg_params_key = red_page;
         decal.alpha = 0.5;
         decal.color = glam::Vec3::ONE;
         decal.blend = decal_blend::ALBEDO;
     }
     let mut upper = lower.clone();
     for decal in &mut upper {
-        decal.shader = blue;
+        decal.sg_params_key = blue_page;
         decal.blend = decal_blend::ALBEDO;
     }
     // First test one layer. Graph is full-box opacity, not the legacy radial mask.
@@ -354,7 +377,7 @@ fn check_decal_graph(
         "Decal graphs did not affect the GBuffer: {checked}"
     );
     assert_eq!(incorrect, 0, "Graph overlap: {incorrect}/{checked} pixels");
-    println!("decal_graph: OK ({checked} graph-composited pixels)");
+    println!("decal_graph_overrides: OK ({checked} independent-page pixels)");
 }
 
 fn main() {

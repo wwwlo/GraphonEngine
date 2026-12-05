@@ -666,6 +666,9 @@ pub struct DecalMaterial {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<GesRef>,
+    /// Overrides of exposed graph parameters; absent values inherit the graph.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
+    pub sg_params: BTreeMap<String, SgParamValue>,
     /// Альбедо с альфа-маской (sRGB-пул); None — цветное пятно с радиальным
     /// фейдом.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -725,6 +728,7 @@ impl Default for DecalMaterial {
             version: GDM_VERSION,
             name: String::new(),
             shader: None,
+            sg_params: BTreeMap::new(),
             albedo: None,
             normal: None,
             mr: None,
@@ -747,6 +751,29 @@ impl DecalMaterial {
             name: name.to_string(),
             ..Default::default()
         }
+    }
+
+    /// Ignore stale, hidden or incompatible overrides without mutating the asset.
+    pub(crate) fn overrides_for(
+        &self,
+        graph: &graphon_render::ShaderGraph,
+    ) -> BTreeMap<String, SgParamValue> {
+        self.sg_params
+            .iter()
+            .filter(|(name, value)| {
+                graph.params.iter().any(|p| {
+                    if !p.exposed {
+                        return false;
+                    }
+                    if let Some(count) = p.count {
+                        return matches!(value, SgParamValue::Scalar(_))
+                            && (0..count).any(|i| **name == format!("{}[{i}]", p.name));
+                    }
+                    **name == p.name && value.ty() == p.default.ty()
+                })
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
     }
 
     pub fn to_gdm_string(&self) -> Result<String, serde_yaml_ng::Error> {
@@ -965,6 +992,18 @@ mod tests {
             uid: 0,
             path: "shader_graphs/blood.gsg".into(),
         });
+        mat.sg_params
+            .insert("strength".into(), SgParamValue::Scalar(0.7));
+        mat.sg_params
+            .insert("use_detail".into(), SgParamValue::Bool(true));
+        mat.sg_params.insert(
+            "detail".into(),
+            SgParamValue::Texture(graphon_render::shader_graph::SgTexture {
+                path: "assets/textures/detail.png".into(),
+                tiling: [2.0, 3.0],
+                offset: [0.1, 0.2],
+            }),
+        );
         mat.tint = [0.7, 0.05, 0.05];
         mat.alpha = 0.9;
         mat.roughness = 0.35;
@@ -987,5 +1026,7 @@ mod tests {
         assert_eq!(plain_back, DecalMaterial::new("пустой"));
         assert!(plain_back.blend_albedo && plain_back.blend_roughness);
         assert!(plain_back.shader.is_none());
+        assert!(plain_back.sg_params.is_empty());
+        assert!(!plain.contains("params:"));
     }
 }

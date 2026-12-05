@@ -145,13 +145,14 @@ fn apply_decal(decal: Decal, world: vec3f, world_dx: vec3f, world_dy: vec3f,
     let projector = normalize(vec3f(decal.inv_model[0].y,
         decal.inv_model[1].y, decal.inv_model[2].y));
     let graph_id = u32(decal.params.z);
-    if (graph_id > 0u && graph_id <= MAX_DECALS) {
+    let page_id = u32(decal.params.w);
+    if (graph_id > 0u && graph_id <= MAX_DECALS && page_id > 0u && page_id <= MAX_DECALS) {
         let object = DecalObject(decal.color_alpha, decal.params,
             vec4f(0.0, 0.0, 0.0, f32(decal.layers.x)),
             vec4f(f32(decal.layers.y), f32(decal.layers.z), 0.0, 0.0));
         let sample = evaluate_decal_graph(graph_id,
             DecalIn(screen_pos, uv, world, local, receiver_normal),
-            decal_frame.pages[graph_id - 1u], object);
+            decal_frame.pages[page_id - 1u], object);
         if (sample.valid) {
             return blend_graph_decal(decal, sample, local, receiver_normal, projector, input);
         }

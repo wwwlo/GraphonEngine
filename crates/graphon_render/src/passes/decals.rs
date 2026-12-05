@@ -74,27 +74,63 @@ pub(crate) fn bin_decals(decals: &[DecalSnapshot], view_proj: Mat4, size: (u32, 
     masks
 }
 
-/// A stable domain table shared by shader dispatch and buffer upload.
+/// A stable page table shared by shader dispatch and buffer upload.
+type GraphKey = (u64, u64, u64);
+fn page_key(g: &crate::snapshot::SgFrameGraph) -> GraphKey {
+    (g.uid, g.identity_hash, g.params_key)
+}
+fn decal_key(d: &DecalSnapshot) -> GraphKey {
+    (d.shader, d.sg_identity_hash, d.sg_params_key)
+}
+
 pub(crate) fn frame_graphs(
     snapshot: &crate::snapshot::RenderSnapshot,
 ) -> Vec<&crate::snapshot::SgFrameGraph> {
+    let used: std::collections::BTreeSet<_> = snapshot
+        .decals
+        .iter()
+        .take(MAX_DECALS)
+        .filter(|d| d.shader != 0)
+        .map(decal_key)
+        .collect();
     let mut graphs: Vec<_> = snapshot
         .surface_graphs
         .iter()
         .filter(|g| {
             g.graph.kind == crate::shader_graph::SgKind::Decal
                 && g.code.is_none()
-                && snapshot
-                    .decals
-                    .iter()
-                    .take(MAX_DECALS)
-                    .any(|d| d.shader == g.uid)
+                && used.contains(&page_key(g))
         })
         .collect();
-    graphs.sort_by_key(|g| g.uid);
-    graphs.dedup_by_key(|g| g.uid);
-    graphs.truncate(MAX_DECALS);
+    graphs.sort_by_key(|g| page_key(g));
+    graphs.dedup_by_key(|g| page_key(g));
     graphs
+}
+
+/// Compiled variants are independent of dynamic values.
+pub(crate) fn frame_variants<'a>(
+    pages: &[&'a crate::snapshot::SgFrameGraph],
+) -> Vec<&'a crate::snapshot::SgFrameGraph> {
+    let mut variants = pages.to_vec();
+    variants.dedup_by_key(|g| (g.uid, g.identity_hash));
+    variants
+}
+
+/// Both indices are one-based; 0 selects the fixed-function path.
+pub(crate) fn graph_indices(
+    decal: &DecalSnapshot,
+    pages: &[&crate::snapshot::SgFrameGraph],
+    variants: &[&crate::snapshot::SgFrameGraph],
+) -> (usize, usize) {
+    let Ok(page) = pages.binary_search_by_key(&decal_key(decal), |g| page_key(g)) else {
+        return (0, 0);
+    };
+    let variant = variants
+        .binary_search_by_key(&(decal.shader, decal.sg_identity_hash), |g| {
+            (g.uid, g.identity_hash)
+        })
+        .expect("variant for decal page");
+    (variant + 1, page + 1)
 }
 
 pub fn run(ctx: &mut FrameContext) {
@@ -209,6 +245,8 @@ mod tests {
     fn decal(model: Mat4) -> DecalSnapshot {
         DecalSnapshot {
             shader: 0,
+            sg_identity_hash: 0,
+            sg_params_key: 0,
             model,
             inv_model: model.inverse(),
             color: Vec3::ONE,
@@ -220,6 +258,39 @@ mod tests {
             mr_layer: 0,
             blend: crate::snapshot::decal_blend::ALBEDO,
         }
+    }
+
+    #[test]
+    fn decal_override_pages_and_variants_are_independent() {
+        use crate::shader_graph::{ShaderGraph, SG_PARAMS_PAGE_FLOATS};
+        use crate::snapshot::SgFrameGraph;
+        let entry = |identity_hash, params_key| SgFrameGraph {
+            uid: 7,
+            graph: ShaderGraph::new_decal("test"),
+            params_key,
+            params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+            identity_hash,
+            statics: Default::default(),
+            code: None,
+        };
+        let a = entry(10, 100);
+        let b = entry(10, 200);
+        let c = entry(20, 100);
+        let pages = vec![&a, &b, &c];
+        let variants = frame_variants(&pages);
+        assert_eq!(variants.len(), 2);
+        let mut d = decal(Mat4::IDENTITY);
+        d.shader = 7;
+        d.sg_identity_hash = 10;
+        d.sg_params_key = 100;
+        assert_eq!(graph_indices(&d, &pages, &variants), (1, 1));
+        d.sg_params_key = 200;
+        assert_eq!(graph_indices(&d, &pages, &variants), (1, 2));
+        d.sg_identity_hash = 20;
+        d.sg_params_key = 100;
+        assert_eq!(graph_indices(&d, &pages, &variants), (2, 3));
+        d.sg_params_key = 999;
+        assert_eq!(graph_indices(&d, &pages, &variants), (0, 0));
     }
 
     #[test]

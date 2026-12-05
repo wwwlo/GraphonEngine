@@ -647,6 +647,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 log::warn!("Decal material {path}: graph {key} must have Decal domain");
             }
         }
+        for value in mat.sg_params.values() {
+            if let SgParamValue::Texture(t) = value {
+                if !t.path.trim().is_empty() {
+                    let data = crate::texture_import::is_data_map(&t.path);
+                    self.ensure_texture_loaded(&t.path, data);
+                }
+            }
+        }
+        if self.decal_materials.get(&uid) != Some(&mat) {
+            self.sg_param_cache.borrow_mut().clear();
+        }
         self.decal_materials.insert(uid, mat);
         self.decal_material_paths.insert(uid, graph_rel_key(path));
         // touch() намеренно не здесь: это лоадер (как load_shader_any),
@@ -1152,7 +1163,15 @@ impl World {
             let statics_key = graphon_render::ShaderGraph::static_hash_of(&statics);
             let dynamic: BTreeMap<String, SgParamValue> = overrides
                 .iter()
-                .filter(|(k, _)| baked.params.iter().any(|p| !p.is_static && &p.name == *k))
+                .filter(|(k, _)| {
+                    baked.params.iter().any(|p| {
+                        !p.is_static
+                            && (p.name == **k
+                                || p.count.is_some_and(|n| {
+                                    (0..n).any(|i| **k == format!("{}[{i}]", p.name))
+                                }))
+                    })
+                })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let (params_page, missing, params_key) = {
@@ -1348,6 +1367,16 @@ pub(crate) fn graph_rel_key(path: &str) -> String {
 
 // ─── SG22d: свип оверрайдов параметров графа (Blackboard) ────────────────
 
+/// Scalar arrays store individual overrides as name[index].
+fn decal_param_matches(key: &str, name: &str) -> bool {
+    key == name
+        || key
+            .strip_prefix(name)
+            .and_then(|s| s.strip_prefix('['))
+            .and_then(|s| s.strip_suffix(']'))
+            .is_some_and(|s| s.parse::<usize>().is_ok())
+}
+
 /// Где в загруженном мире живут оверрайды одного параметра графа:
 /// переименование/удаление параметра обязано переехать по всем местам,
 /// иначе ключи молча перестают применяться (страница кадра фильтрует
@@ -1358,6 +1387,8 @@ pub struct SgOverrideHits {
     pub count: usize,
     /// rel-пути .gmat с этим шейдером и ключом.
     pub materials: Vec<String>,
+    /// Loaded .gdm assets using this parameter.
+    pub decal_materials: Vec<String>,
     /// Индексы объектов мира с ключом (материал объекта/поверхностей).
     pub objects: Vec<usize>,
     /// Рантайм-копия пост-оверрайда (post_sg_params[uid] — её пишет
@@ -1386,6 +1417,17 @@ impl World {
                 hits.count += 1;
                 if let Some(rel) = self.material_paths.get(muid) {
                     hits.materials.push(rel.clone());
+                }
+            }
+        }
+        for (muid, mat) in &self.decal_materials {
+            if mat.shader.as_ref().is_some_and(|r| {
+                self.shader_uid_of(&crate::scene::asset_key(&self.assets, r)) == Some(uid)
+            }) && mat.sg_params.keys().any(|k| decal_param_matches(k, name))
+            {
+                if let Some(rel) = self.decal_material_paths.get(muid) {
+                    hits.decal_materials.push(rel.clone());
+                    hits.count += 1;
                 }
             }
         }
@@ -1451,6 +1493,9 @@ impl World {
                 log::warn!("свип: перезагрузка {rel}: {e}");
             }
         }
+        for rel in &hits.decal_materials {
+            self.rewrite_decal_param(rel, old, Some(new));
+        }
         // Объекты: материал + поверхности.
         for i in &hits.objects {
             let Some(wo) = self.instances.get_mut(*i) else {
@@ -1483,6 +1528,38 @@ impl World {
         hits.count
     }
 
+    fn rewrite_decal_param(&mut self, rel: &str, old: &str, new: Option<&str>) {
+        let path = crate::gltf::resolve_asset_path(rel);
+        let rewritten = std::fs::read_to_string(&path).ok().and_then(|text| {
+            let mut mat = crate::graphon_material::DecalMaterial::from_gdm_str(&text).ok()?;
+            let keys: Vec<_> = mat
+                .sg_params
+                .keys()
+                .filter(|k| decal_param_matches(k, old))
+                .cloned()
+                .collect();
+            for key in keys {
+                let value = mat.sg_params.remove(&key)?;
+                if let Some(new) = new {
+                    mat.sg_params
+                        .insert(format!("{new}{}", &key[old.len()..]), value);
+                }
+            }
+            mat.to_gdm_string().ok()
+        });
+        let Some(text) = rewritten else {
+            log::warn!("свип: {rel} не переписан");
+            return;
+        };
+        if let Err(e) = std::fs::write(&path, text) {
+            log::warn!("свип: запись {rel}: {e}");
+            return;
+        }
+        if let Err(e) = self.load_decal_material(rel) {
+            log::warn!("свип: перезагрузка {rel}: {e}");
+        }
+    }
+
     /// Удалить оверрайды параметра во всех затронутых местах (SG22d,
     /// удаление параметра в Blackboard). Возвращает число мест.
     pub fn sg_param_remove_sweep(&mut self, uid: u64, name: &str) -> usize {
@@ -1507,6 +1584,9 @@ impl World {
                     log::warn!("свип: перезагрузка {rel}: {e}");
                 }
             }
+        }
+        for rel in &hits.decal_materials {
+            self.rewrite_decal_param(rel, name, None);
         }
         for i in &hits.objects {
             let Some(wo) = self.instances.get_mut(*i) else {
