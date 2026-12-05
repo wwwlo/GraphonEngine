@@ -1,0 +1,76 @@
+scene:
+  version: 1
+  name: Cinematic button
+settings:
+  camera:
+    orbit_radius: 12.0
+    height: 6.0
+    target: [4.0, 1.0, 0.0]
+  sun:
+    dir: [0.5, 0.487, 0.716]
+    color: [1.0, 0.94, 0.86]
+    intensity: 8.0
+  ambient:
+    sky: [0.34, 0.46, 0.66]
+    sky_gain: 0.12
+    ground: [0.32, 0.26, 0.2]
+    ground_gain: 0.08
+  sequence: { path: sequences/cinematic_button.geseq }
+nodes:
+  - id: 1
+    name: Floor
+    transform:
+      pos: [0.0, -0.5, 0.0]
+      scale: [30.0, 1.0, 30.0]
+    physics: { collider: box }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.45, 0.48, 0.52], roughness: 0.9 }
+  - id: 2
+    name: Player
+    tags: [player]
+    transform: { pos: [0.0, 1.2, 4.0] }
+    physics: { body: kinematic, collider: capsule }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.2, 0.5, 0.9], roughness: 0.6 }
+    behavior_graph: { path: behaviors/fps_controller.geb }
+    children:
+      - id: 3
+        name: Player camera
+        kind: camera
+        transform: { pos: [0.0, 0.85, 0.0] }
+        camera: { active: true, fly: true, fov: 60.0 }
+        behavior_graph: { path: behaviors/first_person.geb }
+  - id: 10
+    name: Red button (E)
+    transform:
+      pos: [0.0, 1.9, 2.5]
+      scale: [0.5, 0.8, 0.25]
+    physics: { body: kinematic, collider: box }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.9, 0.08, 0.04], roughness: 0.35 }
+      interactable: { distance: 3.0, action: interact, prompt: "Press E", one_shot: true }
+    behavior_graph: { path: behaviors/cinematic_button.geb }
+  - id: 11
+    name: Button pedestal
+    transform:
+      pos: [0.0, 0.8, 2.5]
+      scale: [0.5, 1.6, 0.5]
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.25, 0.27, 0.3], roughness: 0.8 }
+  - id: 12
+    name: Arrival pad
+    transform:
+      pos: [8.0, 0.025, -4.0]
+      scale: [3.0, 0.05, 3.0]
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.08, 0.65, 0.25], roughness: 0.7 }
+  - id: 100
+    name: Cinematic camera
+    kind: camera
+    transform: { pos: [0.0, 2.05, 4.0] }
+    camera: { active: false, fly: false, fov: 60.0 }

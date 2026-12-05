@@ -6965,3 +6965,70 @@ fn gameplay_prefab_creates_root_and_body() {
     assert_ne!(id, second);
     world.stop_play();
 }
+
+/// Интеграционный тест настоящих ассетов демо: ввод, физический луч,
+/// адресный граф, секвенция, телепорт и восстановление управления.
+#[test]
+fn cinematic_button_asset_full_cycle() {
+    use crate::behavior_graph::BgHost;
+    const REL: &str = "sequences/cinematic_button.geseq";
+    const DT: f32 = 1.0 / 60.0;
+
+    for cancel in [false, true] {
+        let mut scene = SceneData::from_ges_str(
+            include_str!("../../../../assets/scenes/cinematic_button.ges"),
+            &AssetRegistry::empty(),
+        )
+        .unwrap();
+        // Графы движения здесь не нужны: тестируем сам сценарий без
+        // зависимости от CWD/загрузки ассетов и гравитации контроллера.
+        for object in &mut scene.objects {
+            object.behavior_graph.clear();
+        }
+        for camera in &mut scene.cameras {
+            camera.behavior_graph.clear();
+        }
+        scene.sequence = None;
+        scene.sequences.clear();
+        let mut world = World::from_scene(&scene);
+        let graph = crate::behavior_graph::load_geb_str(include_str!(
+            "../../../../assets/behaviors/cinematic_button.geb"
+        ))
+        .unwrap();
+        world.behavior_graphs.insert(9977, graph);
+        world.instances.iter_mut().find(|o| o.id == 10).unwrap().behavior_graph = vec![9977];
+        world.sequence_asset = Some(crate::sequence::SequenceAsset::from_geseq_str(
+            include_str!("../../../../assets/sequences/cinematic_button.geseq"),
+        ).unwrap());
+        world.sequence_rel = Some(REL.into());
+        world.start_play();
+        assert_eq!(world.active_camera(), 3);
+        assert!(world.player_control_enabled());
+        assert!(!world.sequence_is_playing());
+        let initial = world.bg_self_pos(2).unwrap();
+        let mut input = InputState::default();
+        input.set_action("interact", true);
+        world.play_update(&input, DT);
+        world.update(DT);
+        assert!(world.sequence_is_playing());
+        assert!(!world.player_control_enabled());
+        assert_eq!(world.active_camera(), 100);
+        assert!(!world.instances.iter().find(|o| o.id == 2).unwrap().enabled);
+        input.end_frame();
+        if cancel {
+            assert!(world.stop_current_sequence());
+        }
+        for _ in 0..200 {
+            world.play_update(&input, DT);
+            world.update(DT);
+        }
+        assert!(!world.sequence_is_playing());
+        assert!(world.player_control_enabled());
+        assert_eq!(world.active_camera(), 3);
+        assert!(world.instances.iter().find(|o| o.id == 2).unwrap().enabled);
+        let expected = if cancel { initial } else { vec3(8.0, 1.2, -4.0) };
+        assert!(world.bg_self_pos(2).unwrap().abs_diff_eq(expected, 0.01));
+        assert!(world.physics_body_position(2).unwrap().abs_diff_eq(expected, 0.01));
+        world.stop_play();
+    }
+}

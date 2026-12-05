@@ -1,0 +1,27 @@
+version: 1
+name: Button flight
+duration: 3.0
+autoplay: false
+tracks:
+  - kind: camera_cut
+    keys:
+      - { t: 0.0, camera: 100 }
+  - kind: camera
+    entity: 100
+    keys:
+      - { t: 0.0, pos: [0.0, 2.05, 4.0], yaw: -1.5707963, pitch: 0.0, fov: 60.0 }
+      - { t: 0.35, pos: [0.0, 2.05, 4.0], yaw: -1.5707963, pitch: 0.0, fov: 60.0 }
+      - { t: 1.6, pos: [4.0, 5.0, 0.0], yaw: -0.7853982, pitch: -0.35, fov: 65.0 }
+      - { t: 3.0, pos: [8.0, 2.05, -4.0], yaw: -1.5707963, pitch: 0.0, fov: 60.0 }
+  - kind: transform
+    entity: 10
+    keys:
+      - { t: 0.0, pos: [0.0, 1.9, 2.5], scale: [0.5, 0.8, 0.25] }
+      - { t: 0.15, pos: [0.0, 1.9, 2.35], scale: [0.5, 0.8, 0.25] }
+      - { t: 0.35, pos: [0.0, 1.9, 2.5], scale: [0.5, 0.8, 0.25] }
+  - kind: property
+    entity: 2
+    path: entity.enabled
+    keys:
+      - { t: 0.0, value: false }
+      - { t: 3.0, value: true }
