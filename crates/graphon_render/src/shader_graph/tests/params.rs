@@ -1721,7 +1721,7 @@ fn surface_parameters_surface_only() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("параметры поверхности доступны только surface-графам"),
+        err.contains("параметры поверхности доступны surface/MaterialPass-графам"),
         "{err}"
     );
 }

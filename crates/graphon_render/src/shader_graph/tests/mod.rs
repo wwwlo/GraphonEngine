@@ -25,6 +25,7 @@ mod golden;
 mod hosts;
 mod lighting;
 mod loops;
+mod material_pass;
 mod materials;
 mod nodes;
 mod params;

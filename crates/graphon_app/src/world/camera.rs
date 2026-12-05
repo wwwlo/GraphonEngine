@@ -215,6 +215,8 @@ impl World {
                 shader: 0,
                 sg_params_key: 0,
                 sg_statics_key: 0,
+                material_asset: 0,
+                base_pass: true,
             },
             MaterialSnapshot {
                 albedo: vec3(0.30, 0.34, 0.44),
@@ -238,6 +240,8 @@ impl World {
                 shader: 0,
                 sg_params_key: 0,
                 sg_statics_key: 0,
+                material_asset: 0,
+                base_pass: true,
             },
             MaterialSnapshot {
                 albedo: vec3(0.46, 0.38, 0.30),
@@ -261,6 +265,8 @@ impl World {
                 shader: 0,
                 sg_params_key: 0,
                 sg_statics_key: 0,
+                material_asset: 0,
+                base_pass: true,
             },
         ];
         let mut placed = 0;

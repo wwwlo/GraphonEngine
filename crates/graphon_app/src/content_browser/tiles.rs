@@ -957,8 +957,13 @@ fn shader_graph_tile(
     // AO, шар его не представляет; тайл рисует иконку графа.
     let previewable = uid
         .and_then(|u| world.shader_graphs.get(&u))
-        .map(|gr| gr.kind)
-        != Some(graphon_render::SgKind::Compute);
+        .map(|gr| {
+            !matches!(
+                gr.kind,
+                graphon_render::SgKind::Compute | graphon_render::SgKind::MaterialPass
+            )
+        })
+        .unwrap_or(true);
     let preview_id = if !previewable {
         None
     } else {

@@ -1275,7 +1275,7 @@ impl FrameResources {
     ) {
         let fn_source = FrameFnSource(fns);
         for fg in frames {
-            if fg.graph.kind == SgKind::Particle {
+            if matches!(fg.graph.kind, SgKind::Particle | SgKind::MaterialPass) {
                 continue;
             }
             // Ключ варианта — (uid, стат-хэш). Рукописный код (SG16): хэш
@@ -2818,6 +2818,418 @@ impl FrameResources {
         variant
     }
 
+    /// Компиляция вариантов MaterialPass: пайплайны по layout'ам pass-list.
+    /// Вариант кэшируется по (shader, statics, layout_hash, identity_hash);
+    /// ошибка одного прохода не отменяет остальные.
+    pub(crate) fn ensure_material_pass_variants(
+        &mut self,
+        device: &Device,
+        pipelines: &[crate::snapshot::MaterialPipelineSnapshot],
+        graphs: &[crate::snapshot::SgFrameGraph],
+        fns: &[crate::snapshot::SgFnGraph],
+        custom: &crate::shader_graph::SgCustomParams,
+    ) {
+        let key_of = |m: &crate::snapshot::MaterialPipelineSnapshot,
+                      p: &crate::snapshot::MaterialPassSnapshot,
+                      entry: &crate::snapshot::SgFrameGraph| {
+            (
+                p.shader,
+                p.statics_key,
+                p.layout.hash(),
+                entry.identity_hash ^ crate::hash::fnv1a(p.name.as_bytes()),
+                m.uid ^ crate::hash::fnv1a(p.after.join("\u{1f}").as_bytes()),
+            )
+        };
+        // Активные ключи: правка шейдера/after/параметров не должна копить
+        // мёртвые пайплайны и создавать им bind groups каждый кадр.
+        let mut active = std::collections::HashSet::new();
+        for m in pipelines {
+            for p in &m.passes {
+                if p.error.is_some() || p.shader == 0 {
+                    continue;
+                }
+                if let Some(entry) = graphs
+                    .iter()
+                    .find(|g| g.uid == p.shader && g.identity_hash == p.identity_hash)
+                {
+                    active.insert(key_of(m, p, entry));
+                }
+            }
+        }
+        if self
+            .material_pass_variant_of
+            .keys()
+            .any(|k| !active.contains(k))
+        {
+            self.material_pass_variants.clear();
+            self.material_pass_variant_of.clear();
+            self.material_pass_groups.clear();
+        }
+        for m in pipelines {
+            for p in &m.passes {
+                if p.error.is_some() || p.shader == 0 {
+                    continue;
+                }
+                let Some(entry) = graphs
+                    .iter()
+                    .find(|g| g.uid == p.shader && g.identity_hash == p.identity_hash)
+                else {
+                    continue;
+                };
+                let key = key_of(m, p, entry);
+                if let Some(&vi) = self.material_pass_variant_of.get(&key) {
+                    // Перестановка pass-list не пересобирает пайплайн, но
+                    // scheduler обязан увидеть новый порядок уже в этом кадре.
+                    self.material_pass_variants[vi].order = p.order;
+                    continue;
+                }
+                let variant = self.compile_material_pass_variant(
+                    device, entry, fns, custom, &p.layout, m.uid, &p.name, p.order, &p.after,
+                );
+                let vi = self.material_pass_variants.len();
+                self.material_pass_variants.push(variant);
+                self.material_pass_variant_of.insert(key, vi);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_material_pass_variant(
+        &self,
+        device: &Device,
+        entry: &crate::snapshot::SgFrameGraph,
+        fns: &[crate::snapshot::SgFnGraph],
+        custom: &crate::shader_graph::SgCustomParams,
+        layout: &crate::material_pass::MaterialPassLayout,
+        material_uid: u64,
+        pass_name: &str,
+        order: usize,
+        after: &[String],
+    ) -> MaterialPassVariant {
+        let label = format!("material pass {}@{}", entry.uid, entry.params_key);
+        let error_variant = |e: String| {
+            log::warn!("{label}: {e}");
+            MaterialPassVariant {
+                shader: entry.uid,
+                material_uid,
+                pass_name: pass_name.to_string(),
+                order,
+                after: after.to_vec(),
+                phase: layout.phase,
+                layout: layout.clone(),
+                pipeline: None,
+                pipeline_skinned: None,
+                read_bgl: None,
+                error: Some(e),
+            }
+        };
+        let module = if let Some(code) = &entry.code {
+            // Рукописный MaterialPass v1: один vec4 color, без reads и MRT —
+            // layout-специфичный контракт group(2) для raw ещё не проверяется.
+            if layout.colors.len() != 1 || !layout.reads.is_empty() {
+                return error_variant(
+                    "рукописный MaterialPass v1: ровно 1 color target и без reads".into(),
+                );
+            }
+            if let Err(e) = crate::shader_code::validate_shader_code(code) {
+                return error_variant(e);
+            }
+            let source = match crate::resources::try_resolve_imports(code) {
+                Ok(s) => s,
+                Err(e) => return error_variant(e),
+            };
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(&label),
+                source: ShaderSource::Wgsl(source.into()),
+            })
+        } else {
+            let source = match crate::shader_graph::material_pass_fragment_source(
+                crate::shader_graph::MATERIAL_PASS_WGSL,
+                &entry.graph,
+                &entry.statics,
+                &crate::snapshot::FrameFnSource(fns),
+                custom,
+                layout,
+            ) {
+                Ok(s) => s,
+                Err(e) => return error_variant(format!("{e:?}")),
+            };
+            let source = match crate::resources::try_resolve_imports(&source) {
+                Ok(s) => s,
+                Err(e) => return error_variant(e),
+            };
+            if let Err(e) = crate::shader_graph::validate_wgsl(&source) {
+                return error_variant(e);
+            }
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(&label),
+                source: ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let read_bgl = layout.reads.is_empty().then_some(()).map_or_else(
+            || Some(self.material_pass_read_bgl(device, &label, layout)),
+            |_| None,
+        );
+        let mut bgls = vec![&self.bgl_frame, &self.bgl_geometry_sg];
+        if let Some(bgl) = &read_bgl {
+            bgls.push(bgl);
+        }
+        let pipe_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(&label),
+            bind_group_layouts: &bgls.iter().map(|b| Some(*b)).collect::<Vec<_>>(),
+            immediate_size: 0,
+        });
+        let targets: Vec<Option<wgpu::ColorTargetState>> = layout
+            .colors
+            .iter()
+            .map(|c| {
+                Some(wgpu::ColorTargetState {
+                    format: c.format,
+                    blend: Some(c.blend),
+                    write_mask: c.write,
+                })
+            })
+            .collect();
+        let depth_stencil = layout.depth.as_ref().map(|d| DepthStencilState {
+            format: d.format,
+            depth_write_enabled: Some(d.write),
+            depth_compare: Some(d.compare),
+            stencil: d.stencil.clone().unwrap_or_default(),
+            bias: Default::default(),
+        });
+        let primitive = PrimitiveState {
+            cull_mode: sg_cull_mode(layout.cull),
+            ..Default::default()
+        };
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let make = |entry_point: &str, skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&format!("{label} {entry_point}")),
+                layout: Some(&pipe_layout),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    buffers: if skinned {
+                        &skinned_buffers[..]
+                    } else {
+                        &static_buffers[..]
+                    },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_material_pass"),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive,
+                depth_stencil: depth_stencil.clone(),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipe = make("vs_mesh", false);
+        let pipe_skinned = make("vs_mesh_skinned", true);
+        match captured_validation_error(device, guard) {
+            Some(e) => {
+                let mut v = error_variant(e);
+                v.read_bgl = read_bgl;
+                v
+            }
+            None => MaterialPassVariant {
+                shader: entry.uid,
+                material_uid,
+                pass_name: pass_name.to_string(),
+                order,
+                after: after.to_vec(),
+                phase: layout.phase,
+                layout: layout.clone(),
+                pipeline: Some(pipe),
+                pipeline_skinned: Some(pipe_skinned),
+                read_bgl,
+                error: None,
+            },
+        }
+    }
+
+    fn material_pass_read_bgl(
+        &self,
+        device: &Device,
+        label: &str,
+        layout: &crate::material_pass::MaterialPassLayout,
+    ) -> wgpu::BindGroupLayout {
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = layout
+            .reads
+            .iter()
+            .enumerate()
+            .map(|(i, r)| wgpu::BindGroupLayoutEntry {
+                binding: i as u32,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: match r.ty {
+                        crate::material_pass::PassReadType::FloatFilterable => {
+                            wgpu::TextureSampleType::Float { filterable: true }
+                        }
+                        crate::material_pass::PassReadType::FloatUnfilterable => {
+                            wgpu::TextureSampleType::Float { filterable: false }
+                        }
+                        crate::material_pass::PassReadType::Depth => wgpu::TextureSampleType::Depth,
+                        crate::material_pass::PassReadType::Uint => wgpu::TextureSampleType::Uint,
+                    },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            })
+            .collect();
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(&format!("{label} reads")),
+            entries: &entries,
+        })
+    }
+
+    /// Material-local render targets: создать/пересоздать по размеру и формату.
+    pub(crate) fn ensure_material_targets(
+        &mut self,
+        device: &Device,
+        pipelines: &[crate::snapshot::MaterialPipelineSnapshot],
+        frame: u64,
+    ) {
+        let mut wanted: std::collections::BTreeSet<(u64, String)> =
+            std::collections::BTreeSet::new();
+        for m in pipelines {
+            for p in &m.passes {
+                for t in &p.targets {
+                    wanted.insert((t.owner, t.name.clone()));
+                }
+            }
+        }
+        let internal = self.rt.size;
+        for (owner, name) in &wanted {
+            let Some(spec) = pipelines
+                .iter()
+                .flat_map(|m| m.passes.iter())
+                .flat_map(|p| p.targets.iter())
+                .find(|t| t.owner == *owner && t.name == *name)
+            else {
+                continue;
+            };
+            let size = (
+                ((internal.0 as f32 * spec.scale).round() as u32).max(1),
+                ((internal.1 as f32 * spec.scale).round() as u32).max(1),
+            );
+            let recreate = self
+                .material_targets
+                .get(&(spec.owner, spec.name.clone()))
+                .is_none_or(|t| t.format != spec.format || t.size != size);
+            if recreate {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(&format!("material target {owner}:{name}")),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: spec.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                self.material_targets.insert(
+                    (spec.owner, spec.name.clone()),
+                    MaterialTarget {
+                        texture,
+                        view,
+                        format: spec.format,
+                        size,
+                        last_used: frame,
+                    },
+                );
+            } else if let Some(t) = self
+                .material_targets
+                .get_mut(&(spec.owner, spec.name.clone()))
+            {
+                t.last_used = frame;
+            }
+        }
+        // Материал ушёл из кадра — target живёт ещё 120 кадров (правка
+        // сцены/undo не должна пересоздавать текстуры каждый кадр).
+        self.material_targets
+            .retain(|_, t| frame.saturating_sub(t.last_used) < 120);
+    }
+
+    /// Bind groups группы 2 для reads: views кадровых/material targets.
+    pub(crate) fn build_material_pass_groups(&mut self, device: &Device) {
+        self.material_pass_groups.clear();
+        for v in &self.material_pass_variants {
+            let Some(bgl) = &v.read_bgl else {
+                self.material_pass_groups.push(None);
+                continue;
+            };
+            if v.error.is_some() {
+                self.material_pass_groups.push(None);
+                continue;
+            }
+            let entries: Vec<wgpu::BindGroupEntry> = v
+                .layout
+                .reads
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| {
+                    let view = self.material_pass_target_view(&r.target)?;
+                    Some(wgpu::BindGroupEntry {
+                        binding: i as u32,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    })
+                })
+                .collect();
+            if entries.len() != v.layout.reads.len() {
+                self.material_pass_groups.push(None);
+                continue;
+            }
+            self.material_pass_groups
+                .push(Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("material pass reads"),
+                    layout: bgl,
+                    entries: &entries,
+                })));
+        }
+    }
+
+    fn material_pass_target_view(
+        &self,
+        target: &crate::material_pass::PassTarget,
+    ) -> Option<&wgpu::TextureView> {
+        use crate::material_pass::{FrameTarget, PassTarget};
+        match target {
+            PassTarget::Frame(t) => Some(match t {
+                FrameTarget::Gbuffer0 => &self.rt.gbuffer0,
+                FrameTarget::Gbuffer1 => &self.rt.gbuffer1,
+                FrameTarget::Gbuffer2 => &self.rt.gbuffer2,
+                FrameTarget::LightBuffer => &self.rt.light_buffer,
+                FrameTarget::GiApplied => &self.rt.gi_applied_mips[0],
+                FrameTarget::Fogged => &self.rt.fogged,
+                FrameTarget::Depth => &self.rt.depth,
+                FrameTarget::DepthFade => &self.rt.depth_fade,
+                FrameTarget::DepthMerged => &self.rt.depth_merged,
+                FrameTarget::Velocity => &self.rt.velocity,
+                FrameTarget::Mask => &self.rt.mask,
+            }),
+            PassTarget::Custom { owner, name } => self
+                .material_targets
+                .get(&(*owner, name.clone()))
+                .map(|t| &t.view),
+        }
+    }
+
     /// Компиляция рукописного шейдера (SG16): источник — файл целиком.
     /// Статические проверки `shader_code` ловят типовые ошибки до создания
     /// пайплайнов (wgpu на расхождение с лейаутом паникует); error scope
@@ -2915,6 +3327,11 @@ impl FrameResources {
                 uid,
                 static_key,
                 "particle-вариант компилируется через ensure_particle_variants".into(),
+            ),
+            SgKind::MaterialPass => Self::error_variant(
+                uid,
+                static_key,
+                "MaterialPass компилируется через ensure_material_pass_variants".into(),
             ),
             // Свободные графы (SG20a): конвертер без рантайма до SG21;
             // исполнение из собственной ресурсной таблицы появится с

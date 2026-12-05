@@ -335,6 +335,96 @@ mod grass_section_guard {
 }
 
 #[cfg(test)]
+mod material_pass_section_guard {
+    use super::super::*;
+
+    type TextBox = (String, egui::Rect, egui::Rect);
+
+    fn run_details(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+    ) -> Vec<TextBox> {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1600.0),
+        ));
+        let float = !session.details.docked;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if float {
+                    crate::details::float_ui(ui, world, session);
+                } else {
+                    crate::details::docked_ui(ui, world, session);
+                }
+            });
+        });
+        full.textures_delta.clear();
+        full.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.job.text.clone(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    c.clip_rect,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_visible(texts: &[TextBox], needle: &str) {
+        let Some((_, rect, clip)) = texts.iter().find(|(t, _, _)| t.contains(needle)) else {
+            panic!("«{needle}» пропал: {texts:?}");
+        };
+        let visible = clip.intersect(*rect);
+        assert!(
+            (visible.width() - rect.width()).abs() < 0.5
+                && (visible.height() - rect.height()).abs() < 0.5,
+            "«{needle}» обрезан: text={rect:?}, clip={clip:?}"
+        );
+    }
+
+    #[test]
+    fn material_passes_section_visible_dock_and_float() {
+        let uid = 0xF21E_0000_0000_0300;
+        for docked in [true, false] {
+            let ctx = egui::Context::default();
+            let mut world = World::from_scene(&crate::scene::SceneData::demo());
+            let mut mat = crate::graphon_material::GraphonMaterial::new("multi");
+            mat.passes
+                .push(crate::graphon_material::GraphonMaterialPass::new("overlay"));
+            world.materials.insert(uid, mat);
+            world
+                .material_paths
+                .insert(uid, "materials/material_pass_guard.gmat".into());
+            let Some(sm) = world.instances[0].instance.surface_mats.get_mut(&0) else {
+                panic!("демо-объект без секции 0");
+            };
+            sm.material_asset = uid;
+            let mut session = crate::editor::test_session();
+            session.details.open = true;
+            session.details.docked = docked;
+            session.selected_surface = Some(0);
+            session.select_entity_slot(&world, EntitySlot::Object(0));
+            if !docked {
+                session.capture_float_rect(
+                    crate::editor::WIN_DETAILS,
+                    egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(320.0, 1600.0)),
+                );
+            }
+            let _ = run_details(&ctx, &mut world, &mut session);
+            let texts = run_details(&ctx, &mut world, &mut session);
+            for needle in ["Проходы материала", "＋ Проход", "Базовый проход"]
+            {
+                assert_visible(&texts, needle);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod nla_section_guard {
     use super::super::*;
 

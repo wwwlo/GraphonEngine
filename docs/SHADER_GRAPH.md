@@ -4,8 +4,9 @@
 
 Узловые шейдер-графы как ассеты `.gsg`, компилируемые в WGSL на лету.
 Классы включают **surface** (поверхность GBuffer), **glass** (forward-пасс
-прозрачных), **post** (fullscreen-эффекты до тонмапа) и **particle**
-(цвет/альфа billboard-частиц).
+прозрачных), **post** (fullscreen-эффекты до тонмапа), **particle**
+(цвет/альфа billboard-частиц) и **material-pass** (проход многопроходного
+материала, см. `docs/MATERIAL_PASSES.md`).
 
 ## 1. Модель
 
@@ -13,7 +14,7 @@
   `f32/vec2/vec3/vec4`. Скаляр на векторном входе сплатится.
 - Узлы и портовые таблицы — `crates/graphon_render/src/shader_graph.rs`;
   выходных нод ровно одна (`surface_output` / `glass_output` / `post_output` /
-  `particle-output` и выходы остальных классов).
+  `particle-output` / `material-pass-output` и выходы остальных классов).
 - Файл `.gsg` — YAML (`serde_yaml_ng`), канонический писатель (узлы по id,
   рёбра отсортированы, параметры по имени) — byte-stable диффы, как у
   `.ges`. Формат v2 (SG8): секция `params` — именованные параметры графа.
@@ -528,7 +529,7 @@ fallback-пайплайном, кадр живёт. Неизвестный `#imp
 
 **Архитектура и примеры:** гайд по устройству рукописного шейдера (секции
 файла, разделение vertex/fragment/post/compute, таблицы биндов, рецепты,
-ловушки WGSL) — `docs/HANDWRITTEN_WGSL.md`; рабочие примеры всех четырёх
+ловушки WGSL) — `docs/HANDWRITTEN_WGSL.md`; рабочие примеры четырёх
 частей — `assets/shader_graphs/examples/` (валидны тестом
 `repo_examples_validate`).
 
@@ -638,6 +639,22 @@ surface/glass/post/compute/sky) и в свободных графах.
   ВЫЗЫВАЮЩЕГО графа — классовые гейты (`fragment_only`/`compute_only`),
   сэмплер (post/compute → `linear_sampler`) и compute-режим (ScreenSize →
   g_depth, SG15b) применяются по нему. Фрагментная нода в .gsf, вызванной
+## 8e. Многопроходные материалы (MaterialPass)
+
+`.gmat` v2 несёт `passes`/`targets`; каждый проход — `.gsg` класса
+`material-pass` или raw `.wgsl`. Выход `material-pass-output` — по пину на
+color target плюс опциональный `@builtin(frag_depth)`; `pass-target-read`
+читает цель из `reads` (group 2, экранный UV по умолчанию). Pass-list
+исполняется в трёх фиксированных anchor-стадиях:
+`material_passes_pre_light`, `material_passes_post_light`,
+`material_passes_post_fog`. Поддерживаются MRT, custom RGBA/uint/depth
+targets, blend/write-mask, depth test/write и stencil на custom
+depth-форматах, чтение целей другого `.gmat` и явные `after`-зависимости.
+Неявные screen-stack ноды (`SceneColor`, `SceneDepth`, `TextureLoad`,
+`SampleTextureLevel`, `TextureDimensions`) заменяются явным `pass-target-read`;
+точечные огни используют общий frame-binding Surface.
+Подробности формата и ограничений — `docs/MATERIAL_PASSES.md`.
+
 ## 9. Ограничения и следующие шаги
 
 - SG12: тени кастомного света — жёсткие (один тап атласа); сглаживание

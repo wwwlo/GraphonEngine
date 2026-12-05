@@ -20,12 +20,15 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         !k.fragment_only()
     } else {
         !k.compute_only()
-    }) && (matches!(panel_kind, SgKind::Surface | SgKind::Glass) || !k.vertex_only())
+    }) && (matches!(
+        panel_kind,
+        SgKind::Surface | SgKind::Glass | SgKind::MaterialPass
+    ) || !k.vertex_only())
         && (panel_kind == SgKind::Free || !k.free_only())
         && (panel_kind == SgKind::Sky || !k.sky_only())
         && (panel_kind == SgKind::Particle || !k.particle_only())
         && (panel_kind != SgKind::Particle || k.particle_allowed())
-        && (panel_kind == SgKind::Surface
+        && (matches!(panel_kind, SgKind::Surface | SgKind::MaterialPass)
             || (panel_kind == SgKind::Function
                 && matches!(
                     k,
@@ -43,6 +46,12 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         // Ветвление — конструкция шаблонного кодогена; universal-эмиттер
         // свободных графов её не выражает (free_source вернёт ошибку).
         && !(panel_kind == SgKind::Free && matches!(k, SgNodeKind::Branch))
+        // MaterialPass читает кадр только явными PassTargetRead: фиксированных
+        // scene_color/g_depth из post/glass-стека у его шаблона нет.
+        && !(panel_kind == SgKind::MaterialPass && k.material_pass_unsupported())
+        // Чтение цели пасса — только в MaterialPass-графе.
+        && (panel_kind == SgKind::MaterialPass
+            || !matches!(k, SgNodeKind::PassTargetRead { .. }))
 }
 
 /// Снапшот пинов кастомных параметров (42a/42b): имена/типы layout'а
@@ -233,6 +242,17 @@ pub(crate) fn spawnable_categories(
     // по классу.
     let outs: &[SgNodeKind] = match panel_kind {
         SgKind::Surface => &[SgNodeKind::SurfaceOutput, SgNodeKind::VertexOutput],
+        SgKind::MaterialPass => &[
+            SgNodeKind::MaterialPassOutput {
+                outputs: vec![SgFnPin {
+                    name: "color0".into(),
+                    ty: "vec4f".into(),
+                    default: String::new(),
+                }],
+                depth: false,
+            },
+            SgNodeKind::VertexOutput,
+        ],
         // SG52: glass — master stack из двух нод (цвет/альфа + смещения).
         SgKind::Glass => &[SgNodeKind::GlassOutput, SgNodeKind::VertexOutput],
         SgKind::Post => &[SgNodeKind::PostOutput],
@@ -525,6 +545,33 @@ mod tests {
             assert!(!kind_allowed(class, &SgNodeKind::ParticleFlow), "{class:?}");
         }
         assert!(kind_allowed(SgKind::Glass, &SgNodeKind::DepthFade));
+    }
+
+    #[test]
+    fn material_pass_palette_hides_implicit_screen_stack() {
+        for kind in [
+            SgNodeKind::SceneColor,
+            SgNodeKind::SceneDepth,
+            SgNodeKind::SampleTextureLevel,
+            SgNodeKind::TextureLoad,
+            SgNodeKind::TextureDimensions,
+        ] {
+            assert!(
+                !kind_allowed(SgKind::MaterialPass, &kind),
+                "{kind:?} требует отсутствующий screen-stack"
+            );
+        }
+        assert!(kind_allowed(
+            SgKind::MaterialPass,
+            &SgNodeKind::PointLightByIndex
+        ));
+        assert!(kind_allowed(
+            SgKind::MaterialPass,
+            &SgNodeKind::PassTargetRead {
+                name: "scene".into(),
+                access: Default::default(),
+            }
+        ));
     }
 
     /// Библиотека функций (SG19b): вызовы спавнятся с заполненной

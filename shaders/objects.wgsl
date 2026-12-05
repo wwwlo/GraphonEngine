@@ -9,8 +9,9 @@ struct Object {
     prev_model: mat4x4f, // трансформация прошлого кадра (velocity)
     albedo: vec4f,
     params: vec4f,      // roughness, metalness, emissive_intensity, checker
-    params2: vec4f,     // transmission, ior, z = «рисуется из CPU-бакетов»
-                        // (SG2 + секции 41c — отсев для cs_cull GBuffer), w = cast_shadows
+    params2: vec4f,     // transmission, ior, z = «не рисовать indirect»
+                        // (SG2 + секции 41c + base_pass=false — отсев для cs_cull),
+                        // w = cast_shadows базового прохода
     bounds: vec4f,      // center.xyz, radius — консервативная сфера куллинга
     info: vec4f,        // x = индекс меша, y = база палитры скиннинга (этап 13c),
                         // z = transparent (1 = forward-пасс), w = слой альбедо-текстуры

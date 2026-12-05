@@ -1506,6 +1506,7 @@ pub(crate) fn new_shader_code(
     use graphon_render::SgKind;
     let class = match kind {
         SgKind::Surface => "surface",
+        SgKind::MaterialPass => "material_pass",
         SgKind::Glass => "glass",
         SgKind::Post => "post",
         SgKind::Sky => "sky",

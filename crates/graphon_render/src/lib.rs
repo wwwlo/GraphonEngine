@@ -43,6 +43,7 @@ pub mod passes {
     pub mod gtao;
     pub mod indirect;
     pub mod light;
+    pub mod material_passes;
     pub mod outline;
     pub mod overdraw;
     pub mod particles;
@@ -70,6 +71,7 @@ pub mod passes {
     pub mod volumetric_fog;
     pub mod wireframe;
 }
+pub mod material_pass;
 pub mod render_graph;
 pub mod resources;
 pub mod sg_runtime;
@@ -88,7 +90,8 @@ pub mod ui_designer;
 pub use debug_view::{DebugCategory, DebugView};
 pub use render_graph::{EdgeKind, FrameReport, PassCategory, ReportSlot};
 pub use shader_code::{
-    validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_POST, STARTER_SURFACE,
+    validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_MATERIAL_PASS, STARTER_POST,
+    STARTER_SURFACE,
 };
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
 pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph, SurfaceFlashSnapshot};
@@ -135,6 +138,7 @@ mod tests {
                 "depth_prepass",
                 "fade_depth_copy",
                 "gbuffer",
+                "material_passes_pre_light",
                 "decals",
                 "glass_depth",
                 "depth_pyramid",
@@ -156,9 +160,11 @@ mod tests {
                 "gi_apply",
                 "custom_indirect",
                 "forward_lit",
+                "material_passes_post_light",
                 "particles",
                 "volumetric_fog",
                 "particles_distortion",
+                "material_passes_post_fog",
                 "forward_transparent",
                 "surface_flash",
                 "editor_grid",
@@ -303,6 +309,10 @@ mod tests {
                 include_str!("../../../shaders/particles_shadow.wgsl"),
             ),
             ("starter_surface.wgsl", crate::shader_code::STARTER_SURFACE),
+            (
+                "starter_material_pass.wgsl",
+                crate::shader_code::STARTER_MATERIAL_PASS,
+            ),
             ("starter_glass.wgsl", crate::shader_code::STARTER_GLASS),
             ("starter_post.wgsl", crate::shader_code::STARTER_POST),
             ("starter_compute.wgsl", crate::shader_code::STARTER_COMPUTE),
@@ -480,7 +490,9 @@ mod tests {
         assert_eq!(
             resources::cull_buffer_size(mm),
             (resources::cull_graph_words_base(mm)
-                + (resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS) as u64
+                + (resources::MAX_GRAPH_DRAWS
+                    + resources::MAX_SHADOW_GRAPH_DRAWS
+                    + resources::MAX_MATERIAL_PASS_DRAWS) as u64
                     * resources::GRAPH_SLOT_ENTRIES)
                 * 4
         );

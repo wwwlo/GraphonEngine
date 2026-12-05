@@ -343,6 +343,12 @@ pub fn default_stages() -> Vec<Stage> {
             name: "gbuffer",
             run: crate::passes::gbuffer::run,
         },
+        // Многопроходные материалы: pre-lighting pass-list (GBuffer,
+        // LightBuffer, depth/velocity/mask); декали применяются поверх.
+        Stage {
+            name: "material_passes_pre_light",
+            run: crate::passes::material_passes::run_pre_light,
+        },
         Stage {
             name: "decals",
             run: crate::passes::decals::run,
@@ -463,6 +469,12 @@ pub fn default_stages() -> Vec<Stage> {
             name: "forward_lit",
             run: crate::passes::forward_lit::run,
         },
+        // Многопроходные материалы: post-lighting pass-list поверх готового
+        // света/GI/SSR (gi_applied), до частиц и тумана.
+        Stage {
+            name: "material_passes_post_light",
+            run: crate::passes::material_passes::run_post_light,
+        },
         // Частицы (этап 17): до тумана — попадают в него и в scene_color
         // стекла; см. passes/particles.rs.
         Stage {
@@ -478,6 +490,11 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "particles_distortion",
             run: crate::passes::particles::run_distortion,
+        },
+        // Многопроходные материалы: post-fog pass-list (fogged), до стекла.
+        Stage {
+            name: "material_passes_post_fog",
+            run: crate::passes::material_passes::run_post_fog,
         },
         Stage {
             name: "forward_transparent",
@@ -1436,21 +1453,26 @@ pub(crate) fn write_instance_record(
         instance.material.emissive_intensity,
         if instance.material.checker { 1.0 } else { 0.0 },
     ]);
-    // params2 (webray-материалы): transmission, ior; z — флаг «рисуется из
-    // CPU-бакетов» (SG2 шейдер-графы + секции мешей 41c): cs_cull исключает
-    // такие из стандартных списков; w — флаг cast_shadows (этап 38a):
-    // cs_shadow_cull пропускает прочих. x — маска SSS: «Пропускание» ×
-    // «Сила просвета»; на GPU её читает только backlight в light.wgsl
-    // (webray берёт transmission из снапсота, стекло не задето).
+    // params2 (webray-материалы): transmission, ior; z — флаг «не рисуется
+    // стандартным indirect-путём» (SG2 шейдер-графы + секции мешей 41c +
+    // base_pass=false): cs_cull исключает такие из стандартных списков;
+    // w — флаг cast_shadows базового прохода (этап 38a): cs_shadow_cull
+    // пропускает прочих. x — маска SSS: «Пропускание» × «Сила просвета»;
+    // на GPU её читает только backlight в light.wgsl (webray берёт
+    // transmission из снапсота, стекло не задето).
     push!(&[
         instance.material.transmission * instance.material.sss_gain,
         instance.material.ior,
-        if instance.material.shader != 0 || instance.sectioned {
+        if instance.material.shader != 0 || instance.sectioned || !instance.material.base_pass {
             1.0
         } else {
             0.0
         },
-        if instance.cast_shadows { 1.0 } else { 0.0 },
+        if instance.cast_shadows && instance.material.base_pass {
+            1.0
+        } else {
+            0.0
+        },
     ]);
     let bounds = [center.x, center.y, center.z, radius];
     push!(&bounds);
@@ -1634,7 +1656,7 @@ pub(crate) fn gi_proxy_key(snapshot: &RenderSnapshot) -> u64 {
     let count = snapshot.instances.len().min(MAX_INSTANCES);
     gi_key_mix(&mut key, count as u64);
     for instance in snapshot.instances.iter().take(count) {
-        if instance.sectioned && instance.section != 0 {
+        if !instance.material.base_pass || (instance.sectioned && instance.section != 0) {
             continue;
         }
         gi_key_mix(&mut key, instance.mesh.0 as u64);
@@ -1718,7 +1740,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
 
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
-        if inst.sectioned && inst.section != 0 {
+        if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
         }
         if inst.mesh != MeshId::SPHERE {
@@ -1739,7 +1761,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
 
     for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
-        if inst.sectioned && inst.section != 0 {
+        if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
         }
         // Сферы — в сферный проход. Всё остальное (плоскость-земля, куб,

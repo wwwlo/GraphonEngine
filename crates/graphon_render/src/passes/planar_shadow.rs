@@ -33,7 +33,7 @@ pub fn run(ctx: &mut FrameContext) {
         let mut seen = vec![false; ctx.snapshot.meshes.len()];
         let mut out = Vec::new();
         for inst in &ctx.snapshot.instances {
-            if !inst.cast_shadows {
+            if !inst.cast_shadows || !inst.material.base_pass {
                 continue;
             }
             let m = inst.mesh.0 as usize;

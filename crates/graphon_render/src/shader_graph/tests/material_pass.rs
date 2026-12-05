@@ -1,0 +1,196 @@
+use super::*;
+
+const MATERIAL_PASS_WGSL: &str = include_str!("../../../../../shaders/material_pass.wgsl");
+
+fn layout_one_color() -> crate::material_pass::MaterialPassLayout {
+    crate::material_pass::MaterialPassLayout {
+        phase: crate::material_pass::PassPhase::PostLighting,
+        colors: vec![crate::material_pass::PassColorLayout {
+            target: crate::material_pass::PassTarget::Frame(
+                crate::material_pass::FrameTarget::GiApplied,
+            ),
+            format: wgpu::TextureFormat::Rgba16Float,
+            blend: wgpu::BlendState::REPLACE,
+            write: wgpu::ColorWrites::ALL,
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        }],
+        depth: None,
+        reads: Vec::new(),
+        cull: crate::shader_graph::SgCull::Off,
+    }
+}
+
+#[test]
+fn empty_material_pass_generates_valid_mrt_wgsl() {
+    let g = ShaderGraph::new_material_pass("pass", 1, false);
+    let layout = layout_one_color();
+    let src = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout,
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("struct MaterialPassOut"));
+    assert!(src.contains("@location(0) color0: vec4f"));
+    assert!(src.contains("mp_out.color0"));
+    assert!(!src.contains(SG_PASS_OUT_FIELDS));
+    assert!(!src.contains(SG_PASS_READ_DECLS));
+}
+
+#[test]
+fn material_pass_reading_target_declares_group2() {
+    let mut g = ShaderGraph::new_material_pass("pass", 1, false);
+    g.nodes.push(n(
+        2,
+        120.0,
+        80.0,
+        SgNodeKind::PassTargetRead {
+            name: "scene".into(),
+            access: SgPassReadAccess::Sample,
+        },
+    ));
+    g.edges.push(e(2, 0, 1, 0));
+    let mut layout = layout_one_color();
+    layout.reads.push(crate::material_pass::PassReadLayout {
+        name: "scene".into(),
+        target: crate::material_pass::PassTarget::Frame(
+            crate::material_pass::FrameTarget::GiApplied,
+        ),
+        ty: crate::material_pass::PassReadType::FloatFilterable,
+        access: crate::material_pass::PassReadAccess::Sample,
+    });
+    let src = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout,
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("var sg_mp_read_0: texture_2d<f32>"));
+    assert!(src.contains("textureSample(sg_mp_read_0, material_sampler"));
+}
+
+#[test]
+fn material_pass_reads_uint_target_with_load() {
+    let mut g = ShaderGraph::new_material_pass("uint", 1, false);
+    g.nodes.push(n(
+        2,
+        120.0,
+        80.0,
+        SgNodeKind::PassTargetRead {
+            name: "mask".into(),
+            access: SgPassReadAccess::Load,
+        },
+    ));
+    g.edges.push(e(2, 0, 1, 0));
+    let mut layout = layout_one_color();
+    layout.reads.push(crate::material_pass::PassReadLayout {
+        name: "mask".into(),
+        target: crate::material_pass::PassTarget::Frame(crate::material_pass::FrameTarget::Mask),
+        ty: crate::material_pass::PassReadType::Uint,
+        access: crate::material_pass::PassReadAccess::Load,
+    });
+    let src = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout,
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("texture_2d<u32>"));
+    assert!(src.contains("vec4f(textureLoad(sg_mp_read_0"));
+}
+
+#[test]
+fn material_pass_output_count_is_checked() {
+    let g = ShaderGraph::new_material_pass("pass", 2, false);
+    let layout = layout_one_color();
+    let err = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout,
+    )
+    .unwrap_err();
+    assert!(format!("{err:?}").contains("color-пинов"), "{err:?}");
+}
+
+#[test]
+fn material_pass_rejects_implicit_screen_stack_nodes() {
+    for kind in [
+        SgNodeKind::SceneColor,
+        SgNodeKind::SceneDepth,
+        SgNodeKind::SampleTextureLevel,
+        SgNodeKind::TextureLoad,
+        SgNodeKind::TextureDimensions,
+    ] {
+        let mut g = ShaderGraph::new_material_pass("pass", 1, false);
+        g.nodes.push(n(2, 120.0, 80.0, kind.clone()));
+        g.edges.push(e(2, 0, 1, 0));
+        let err = material_pass_fragment_source(
+            MATERIAL_PASS_WGSL,
+            &g,
+            &BTreeMap::new(),
+            &NoFnSource,
+            &SgCustomParams::default(),
+            &layout_one_color(),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:?}").contains("PassTargetRead"),
+            "{kind:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn material_pass_point_lights_use_frame_binding() {
+    let mut g = ShaderGraph::new_material_pass("lights", 1, false);
+    g.nodes
+        .push(n(2, 120.0, 80.0, SgNodeKind::PointLightByIndex));
+    g.edges.push(e(2, 0, 1, 0));
+    let src = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout_one_color(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("@group(0) @binding(1) var<uniform> point_lights"));
+}
+
+#[test]
+fn material_pass_scalar_to_uint_target_uses_coerced_component() {
+    let mut g = ShaderGraph::new_material_pass("uint", 1, false);
+    g.nodes.push(n(2, 120.0, 80.0, SgNodeKind::NumPointLights));
+    g.edges.push(e(2, 0, 1, 0));
+    let mut layout = layout_one_color();
+    layout.colors[0].format = wgpu::TextureFormat::R32Uint;
+    let src = material_pass_fragment_source(
+        MATERIAL_PASS_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout,
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("mp_out.color0 = u32(max("));
+}

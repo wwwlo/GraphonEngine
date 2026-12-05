@@ -983,6 +983,7 @@ impl Renderer {
             compute_graphs: Vec::new(),
             sky_graph: None,
             fn_graphs: Vec::new(),
+            material_pipelines: Vec::new(),
             free_light: None,
             free_compute: Vec::new(),
             custom_params: Default::default(),

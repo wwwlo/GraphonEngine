@@ -184,6 +184,11 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "fade_depth_copy" => ("Копия глубины (mesh blend)", PassCategory::Geometry),
         "tessellate" => ("Тесселяция", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
+        "material_passes_pre_light" => ("Material passes (до света)", PassCategory::Geometry),
+        "material_passes_post_light" => {
+            ("Material passes (после света)", PassCategory::Transparent)
+        }
+        "material_passes_post_fog" => ("Material passes (после тумана)", PassCategory::Transparent),
         "decals" => ("Декали", PassCategory::Geometry),
         "glass_depth" => ("Стекло в глубине", PassCategory::Occlusion),
         "depth_pyramid" => ("Пирамида глубины", PassCategory::Debug),
@@ -772,6 +777,29 @@ fn build_topology() -> Topology {
     // Mesh blend: копия prepass-глубины (без fade-инстансов) → depth_fade;
     // gbuffer сэмплирует её как scene-z для depth-fade (см. fade_depth_copy).
     r(&mut topo, "fade_depth_copy", "depth", EdgeKind::SameFrame);
+    // MaterialPass pre-light: draw-листы материала читают ту же геометрию,
+    // GBuffer/depth и могут писать любой объявленный target. Статический
+    // граф фиксирует anchor-зависимости; точный набор — в layout прохода.
+    r(
+        &mut topo,
+        "material_passes_pre_light",
+        "gbuffer0",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "material_passes_pre_light",
+        "depth",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "material_passes_pre_light",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "material_passes_pre_light", "gbuffer0");
+    w(&mut topo, "material_passes_pre_light", "depth");
     w(&mut topo, "fade_depth_copy", "depth_fade");
     r(&mut topo, "gbuffer", "depth_fade", EdgeKind::SameFrame);
     r(&mut topo, "gbuffer", "depth", EdgeKind::SameFrame);
@@ -1052,6 +1080,27 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "particles_distortion", "scene_color");
     w(&mut topo, "particles_distortion", "fogged");
+    // MaterialPass post-fog: overlay в fogged после частиц, до стекла.
+    r(
+        &mut topo,
+        "material_passes_post_fog",
+        "fogged",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "material_passes_post_fog",
+        "depth",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "material_passes_post_fog",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "material_passes_post_fog", "fogged");
+    w(&mut topo, "material_passes_post_fog", "depth");
 
     // --- Forward (непрозрачный) ------------------------------------------------
     // Читает gi_apply (gi_applied), пишет туда же (replace поверх deferred);
@@ -1064,6 +1113,27 @@ fn build_topology() -> Topology {
     r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "probe_cubes", EdgeKind::SameFrame);
     w(&mut topo, "forward_lit", "gi_applied");
+    // MaterialPass post-light: overlay поверх готового gi_applied.
+    r(
+        &mut topo,
+        "material_passes_post_light",
+        "gi_applied",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "material_passes_post_light",
+        "depth",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "material_passes_post_light",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "material_passes_post_light", "gi_applied");
+    w(&mut topo, "material_passes_post_light", "depth");
 
     // --- Стекло -------------------------------------------------------------
     r(

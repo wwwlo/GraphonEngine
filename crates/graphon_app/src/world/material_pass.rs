@@ -1,0 +1,696 @@
+//! Резолв pass-list многопроходного материала (`.gmat` v2): app-типы →
+//! render-снапшот. Здесь только данные и проверки; аллокация текстур,
+//! пайплайны и порядок проходов — в `graphon_render`.
+
+use std::collections::BTreeSet;
+
+use graphon_render::material_pass::{
+    FrameTarget, MaterialPassLayout, PassColorLayout, PassDepthLayout, PassPhase, PassReadAccess,
+    PassReadLayout, PassReadType, PassTarget,
+};
+use graphon_render::snapshot::{
+    InstanceSnapshot, MaterialPassSnapshot, MaterialPipelineSnapshot, MaterialTargetSnapshot,
+    SgFrameGraph,
+};
+use wgpu::{
+    BlendComponent, BlendFactor, BlendOperation, BlendState, Color, ColorWrites, CompareFunction,
+    LoadOp, StencilFaceState, StencilOperation, StencilState, StoreOp, TextureFormat,
+};
+
+use crate::graphon_material::{
+    GraphonMaterial, MaterialPassBlend, MaterialPassBlendComponent, MaterialPassBlendFactor,
+    MaterialPassBlendOp, MaterialPassColorWrite, MaterialPassCompare, MaterialPassDepth,
+    MaterialPassFormat, MaterialPassLoad, MaterialPassPhase, MaterialPassRead, MaterialPassStencil,
+    MaterialPassStencilFace, MaterialPassStencilOp, MaterialPassStore, MaterialPassTarget,
+};
+
+use super::World;
+
+impl World {
+    /// Pass-chain'ы всех `.gmat`, реально используемых видимыми инстансами.
+    /// Возвращает также pass-графы для `RenderSnapshot.surface_graphs`.
+    pub(crate) fn material_pipeline_snapshots(
+        &self,
+        instances: &[InstanceSnapshot],
+    ) -> (Vec<MaterialPipelineSnapshot>, Vec<SgFrameGraph>) {
+        let mut uids = BTreeSet::new();
+        for inst in instances {
+            if inst.material.material_asset != 0 {
+                uids.insert(inst.material.material_asset);
+            }
+        }
+        let mut pipelines = Vec::new();
+        let mut graphs = Vec::new();
+        for uid in uids {
+            let Some(mat) = self.materials.get(&uid) else {
+                continue;
+            };
+            if mat.passes.is_empty() {
+                continue;
+            }
+            let (pipeline, mut entries) = self.material_pipeline_of(uid, mat);
+            graphs.append(&mut entries);
+            pipelines.push(pipeline);
+        }
+        (pipelines, graphs)
+    }
+
+    fn material_pipeline_of(
+        &self,
+        uid: u64,
+        mat: &GraphonMaterial,
+    ) -> (MaterialPipelineSnapshot, Vec<SgFrameGraph>) {
+        let targets: Vec<MaterialTargetSnapshot> = mat
+            .targets
+            .iter()
+            .map(|t| MaterialTargetSnapshot {
+                owner: uid,
+                name: t.name.clone(),
+                format: format_of(t.format),
+                scale: t.scale.clamp(0.25, 1.0),
+            })
+            .collect();
+        let mut passes = Vec::new();
+        let mut graphs = Vec::new();
+        for (order, p) in mat.passes.iter().enumerate() {
+            let mut pass = MaterialPassSnapshot {
+                name: p.name.clone(),
+                order,
+                phase: phase_of(p.phase),
+                shader: 0,
+                identity_hash: 0,
+                params_key: 0,
+                statics_key: 0,
+                layout: MaterialPassLayout::default(),
+                targets: targets.clone(),
+                after: p.after.clone(),
+                error: None,
+            };
+            let Some(shader_uid) = p.shader.as_ref().and_then(|r| self.shader_uid_of_ref(r)) else {
+                pass.error = Some(format!("проход «{}»: шейдер не найден", p.name));
+                passes.push(pass);
+                continue;
+            };
+            if self.shader_kind_of(shader_uid) != Some(graphon_render::SgKind::MaterialPass) {
+                pass.error = Some(format!(
+                    "проход «{}»: шейдер uid {shader_uid} — не MaterialPass",
+                    p.name
+                ));
+                passes.push(pass);
+                continue;
+            }
+            if let Some(e) = self.validate_after(uid, mat, p) {
+                pass.error = Some(e);
+                passes.push(pass);
+                continue;
+            }
+            pass.shader = shader_uid;
+            let mut entries =
+                self.sg_frame_entries(std::iter::once((shader_uid, p.params.clone())));
+            if let Some(entry) = entries.pop() {
+                pass.identity_hash = entry.identity_hash;
+                pass.params_key = entry.params_key;
+                pass.statics_key = graphon_render::ShaderGraph::static_hash_of(&entry.statics);
+                graphs.push(entry);
+            }
+            let layout = self.material_pass_layout(uid, mat, p);
+            match layout.and_then(|l| l.validate().map(|_| l)) {
+                Ok(l) => pass.layout = l,
+                Err(e) => pass.error = Some(format!("проход «{}»: {e}", p.name)),
+            }
+            passes.push(pass);
+        }
+        (
+            MaterialPipelineSnapshot {
+                uid,
+                base_pass: mat.base_pass,
+                passes,
+            },
+            graphs,
+        )
+    }
+
+    fn validate_after(
+        &self,
+        uid: u64,
+        mat: &GraphonMaterial,
+        p: &crate::graphon_material::GraphonMaterialPass,
+    ) -> Option<String> {
+        let local: std::collections::BTreeSet<&str> =
+            mat.passes.iter().map(|x| x.name.as_str()).collect();
+        for a in &p.after {
+            if let Some((owner, name)) = a.split_once('/') {
+                let Some(owner) = owner.parse::<u64>().ok() else {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» — uid должен быть числом",
+                        p.name
+                    ));
+                };
+                let Some(other) = self.materials.get(&owner) else {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» — материал не загружен",
+                        p.name
+                    ));
+                };
+                if !other.passes.iter().any(|x| x.name == name) {
+                    return Some(format!(
+                        "проход «{}»: after «{a}» — у материала нет прохода «{name}»",
+                        p.name
+                    ));
+                }
+            } else if !local.contains(a.as_str()) {
+                return Some(format!(
+                    "проход «{}»: after «{a}» — нет такого прохода в материале uid {uid}",
+                    p.name
+                ));
+            }
+        }
+        None
+    }
+
+    fn shader_uid_of_ref(&self, r: &crate::scene::GesRef) -> Option<u64> {
+        if r.uid != 0
+            && (self.shader_graphs.contains_key(&r.uid) || self.shader_codes.contains_key(&r.uid))
+        {
+            return Some(r.uid);
+        }
+        self.shader_uid_of(&r.path)
+            .or_else(|| self.shader_code_uid_of(&r.path))
+    }
+
+    fn external_material_uid(&self, r: &crate::scene::GesRef) -> Option<u64> {
+        if r.uid != 0 && self.materials.contains_key(&r.uid) {
+            return Some(r.uid);
+        }
+        self.material_asset_uid_of(&r.path)
+    }
+
+    fn resolve_target(
+        &self,
+        uid: u64,
+        mat: &GraphonMaterial,
+        t: &MaterialPassTarget,
+    ) -> Result<(PassTarget, TextureFormat, f32), String> {
+        match t {
+            MaterialPassTarget::Frame(f) => {
+                let ft = frame_target_of(*f);
+                Ok((PassTarget::Frame(ft), self.frame_target_format(ft), 1.0))
+            }
+            MaterialPassTarget::Custom { custom } => {
+                let spec = mat
+                    .targets
+                    .iter()
+                    .find(|s| s.name == *custom)
+                    .ok_or_else(|| format!("target custom:{custom} не объявлен в targets"))?;
+                Ok((
+                    PassTarget::Custom {
+                        owner: uid,
+                        name: custom.clone(),
+                    },
+                    format_of(spec.format),
+                    spec.scale.clamp(0.25, 1.0),
+                ))
+            }
+        }
+    }
+
+    fn resolve_read_target(
+        &self,
+        uid: u64,
+        mat: &GraphonMaterial,
+        r: &MaterialPassRead,
+    ) -> Result<(PassTarget, TextureFormat, f32), String> {
+        let Some(ext) = &r.material else {
+            return self.resolve_target(uid, mat, &r.target);
+        };
+        let owner = self
+            .external_material_uid(ext)
+            .ok_or_else(|| format!("read «{}»: материал не найден", r.name))?;
+        let other = self
+            .materials
+            .get(&owner)
+            .ok_or_else(|| format!("read «{}»: материал uid {owner} не загружен", r.name))?;
+        match &r.target {
+            MaterialPassTarget::Frame(f) => {
+                let ft = frame_target_of(*f);
+                Ok((PassTarget::Frame(ft), self.frame_target_format(ft), 1.0))
+            }
+            MaterialPassTarget::Custom { custom } => {
+                let spec = other
+                    .targets
+                    .iter()
+                    .find(|s| s.name == *custom)
+                    .ok_or_else(|| {
+                        format!(
+                            "read «{}»: custom:{custom} не объявлен у материала uid {owner}",
+                            r.name
+                        )
+                    })?;
+                Ok((
+                    PassTarget::Custom {
+                        owner,
+                        name: custom.clone(),
+                    },
+                    format_of(spec.format),
+                    spec.scale.clamp(0.25, 1.0),
+                ))
+            }
+        }
+    }
+
+    fn material_pass_layout(
+        &self,
+        uid: u64,
+        mat: &GraphonMaterial,
+        p: &crate::graphon_material::GraphonMaterialPass,
+    ) -> Result<MaterialPassLayout, String> {
+        let mut colors = Vec::with_capacity(p.color.len());
+        let mut attachments: BTreeSet<PassTarget> = BTreeSet::new();
+        let mut scales: Vec<f32> = Vec::new();
+        for c in &p.color {
+            let (target, format, scale) = self.resolve_target(uid, mat, &c.target)?;
+            self.check_frame_available(&target, p.phase)?;
+            if !attachments.insert(target.clone()) {
+                return Err(format!("target {} прикреплён дважды", target.label()));
+            }
+            scales.push(scale);
+            colors.push(PassColorLayout {
+                target,
+                format,
+                blend: blend_of(c.blend),
+                write: writes_of(&c.write),
+                load: color_load_of(c.load, c.clear),
+                store: store_of(c.store),
+            });
+        }
+        let depth = match &p.depth {
+            None => None,
+            Some(d) => {
+                let layout = self.depth_layout(uid, mat, p.phase, d)?;
+                if !attachments.insert(layout.target.clone()) {
+                    return Err(format!(
+                        "depth target {} прикреплён дважды",
+                        layout.target.label()
+                    ));
+                }
+                if let Some(t) = &d.target {
+                    let (_, _, scale) = self.resolve_target(uid, mat, t)?;
+                    scales.push(scale);
+                }
+                Some(layout)
+            }
+        };
+        if let Some(first) = scales.first() {
+            if let Some(other) = scales.iter().find(|s| s.to_bits() != first.to_bits()) {
+                return Err(format!(
+                    "вложения пасса имеют разный scale ({first:.3} vs {other:.3}) — wgpu требует равные размеры"
+                ));
+            }
+        }
+        let mut reads = Vec::with_capacity(p.reads.len());
+        for r in &p.reads {
+            let (target, format, _) = self.resolve_read_target(uid, mat, r)?;
+            self.check_frame_available(&target, p.phase)?;
+            if attachments.contains(&target) {
+                return Err(format!(
+                    "read «{}»: target {} одновременно attachment и texture — feedback запрещён",
+                    r.name,
+                    target.label()
+                ));
+            }
+            reads.push(PassReadLayout {
+                name: r.name.clone(),
+                target,
+                ty: read_type_of(format),
+                access: match r.access {
+                    crate::graphon_material::MaterialPassReadAccess::Sample => {
+                        PassReadAccess::Sample
+                    }
+                    crate::graphon_material::MaterialPassReadAccess::Load => PassReadAccess::Load,
+                },
+            });
+        }
+        Ok(MaterialPassLayout {
+            phase: phase_of(p.phase),
+            colors,
+            depth,
+            reads,
+            cull: p.cull,
+        })
+    }
+
+    fn depth_layout(
+        &self,
+        uid: u64,
+        mat: &GraphonMaterial,
+        phase: MaterialPassPhase,
+        d: &MaterialPassDepth,
+    ) -> Result<PassDepthLayout, String> {
+        let Some(t) = &d.target else {
+            return Err("depth-блок без target".into());
+        };
+        let (target, format, _) = self.resolve_target(uid, mat, t)?;
+        self.check_frame_available(&target, phase)?;
+        Ok(PassDepthLayout {
+            target,
+            format,
+            compare: compare_of(d.compare),
+            write: d.write,
+            output: d.output,
+            load: depth_load_of(d.load, d.clear),
+            store: store_of(d.store),
+            stencil: d.stencil.as_ref().map(stencil_state_of),
+            reference: d.stencil.as_ref().map(|s| s.reference).unwrap_or(0),
+        })
+    }
+
+    fn check_frame_available(
+        &self,
+        target: &PassTarget,
+        phase: MaterialPassPhase,
+    ) -> Result<(), String> {
+        if let PassTarget::Frame(f) = target {
+            if !f.available_at(phase_of(phase)) {
+                return Err(format!(
+                    "target {} недоступен в фазе {}",
+                    f.label(),
+                    phase.label()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn frame_target_format(&self, t: FrameTarget) -> TextureFormat {
+        use graphon_render::passes::gbuffer::{gbuffer_formats, DEPTH_FORMAT, VELOCITY_FORMAT};
+        match t {
+            FrameTarget::Gbuffer0 => gbuffer_formats(self.normals_mode)[0],
+            FrameTarget::Gbuffer1 => gbuffer_formats(self.normals_mode)[1],
+            FrameTarget::Gbuffer2 => gbuffer_formats(self.normals_mode)[2],
+            FrameTarget::LightBuffer | FrameTarget::GiApplied | FrameTarget::Fogged => {
+                graphon_render::passes::gbuffer::light_buffer_format()
+            }
+            FrameTarget::Depth | FrameTarget::DepthFade | FrameTarget::DepthMerged => DEPTH_FORMAT,
+            FrameTarget::Velocity => VELOCITY_FORMAT,
+            FrameTarget::Mask => TextureFormat::R32Uint,
+        }
+    }
+}
+
+fn phase_of(p: MaterialPassPhase) -> PassPhase {
+    match p {
+        MaterialPassPhase::PreLighting => PassPhase::PreLighting,
+        MaterialPassPhase::PostLighting => PassPhase::PostLighting,
+        MaterialPassPhase::PostFogging => PassPhase::PostFogging,
+    }
+}
+
+fn frame_target_of(t: crate::graphon_material::MaterialFrameTarget) -> FrameTarget {
+    use crate::graphon_material::MaterialFrameTarget as F;
+    match t {
+        F::Gbuffer0 => FrameTarget::Gbuffer0,
+        F::Gbuffer1 => FrameTarget::Gbuffer1,
+        F::Gbuffer2 => FrameTarget::Gbuffer2,
+        F::LightBuffer => FrameTarget::LightBuffer,
+        F::GiApplied => FrameTarget::GiApplied,
+        F::Fogged => FrameTarget::Fogged,
+        F::Depth => FrameTarget::Depth,
+        F::DepthFade => FrameTarget::DepthFade,
+        F::DepthMerged => FrameTarget::DepthMerged,
+        F::Velocity => FrameTarget::Velocity,
+        F::Mask => FrameTarget::Mask,
+    }
+}
+
+fn format_of(f: MaterialPassFormat) -> TextureFormat {
+    match f {
+        MaterialPassFormat::Rgba16Float => TextureFormat::Rgba16Float,
+        MaterialPassFormat::Rgba8Unorm => TextureFormat::Rgba8Unorm,
+        MaterialPassFormat::Rgba32Float => TextureFormat::Rgba32Float,
+        MaterialPassFormat::R32Float => TextureFormat::R32Float,
+        MaterialPassFormat::R16Float => TextureFormat::R16Float,
+        MaterialPassFormat::Rg8Unorm => TextureFormat::Rg8Unorm,
+        MaterialPassFormat::R8Unorm => TextureFormat::R8Unorm,
+        MaterialPassFormat::R32Uint => TextureFormat::R32Uint,
+        MaterialPassFormat::Rgba8Uint => TextureFormat::Rgba8Uint,
+        MaterialPassFormat::Depth32FloatStencil8 => TextureFormat::Depth32FloatStencil8,
+        MaterialPassFormat::Depth24PlusStencil8 => TextureFormat::Depth24PlusStencil8,
+    }
+}
+
+fn color_load_of(load: MaterialPassLoad, clear: Option<[f32; 4]>) -> LoadOp<Color> {
+    match load {
+        MaterialPassLoad::Load => LoadOp::Load,
+        MaterialPassLoad::Clear => {
+            let c = clear.unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            LoadOp::Clear(Color {
+                r: c[0] as f64,
+                g: c[1] as f64,
+                b: c[2] as f64,
+                a: c[3] as f64,
+            })
+        }
+    }
+}
+
+fn depth_load_of(load: MaterialPassLoad, clear: f32) -> LoadOp<f32> {
+    match load {
+        MaterialPassLoad::Load => LoadOp::Load,
+        MaterialPassLoad::Clear => LoadOp::Clear(clear),
+    }
+}
+
+fn store_of(store: MaterialPassStore) -> StoreOp {
+    match store {
+        MaterialPassStore::Store => StoreOp::Store,
+        MaterialPassStore::Discard => StoreOp::Discard,
+    }
+}
+
+fn writes_of(w: &MaterialPassColorWrite) -> ColorWrites {
+    let mut out = ColorWrites::empty();
+    if w.r {
+        out |= ColorWrites::RED;
+    }
+    if w.g {
+        out |= ColorWrites::GREEN;
+    }
+    if w.b {
+        out |= ColorWrites::BLUE;
+    }
+    if w.a {
+        out |= ColorWrites::ALPHA;
+    }
+    out
+}
+
+fn blend_factor_of(f: MaterialPassBlendFactor) -> BlendFactor {
+    use MaterialPassBlendFactor as F;
+    match f {
+        F::Zero => BlendFactor::Zero,
+        F::One => BlendFactor::One,
+        F::SrcColor => BlendFactor::Src,
+        F::OneMinusSrcColor => BlendFactor::OneMinusSrc,
+        F::SrcAlpha => BlendFactor::SrcAlpha,
+        F::OneMinusSrcAlpha => BlendFactor::OneMinusSrcAlpha,
+        F::DstColor => BlendFactor::Dst,
+        F::OneMinusDstColor => BlendFactor::OneMinusDst,
+        F::DstAlpha => BlendFactor::DstAlpha,
+        F::OneMinusDstAlpha => BlendFactor::OneMinusDstAlpha,
+        F::SrcAlphaSaturated => BlendFactor::SrcAlphaSaturated,
+    }
+}
+
+fn blend_op_of(op: MaterialPassBlendOp) -> BlendOperation {
+    use MaterialPassBlendOp as O;
+    match op {
+        O::Add => BlendOperation::Add,
+        O::Subtract => BlendOperation::Subtract,
+        O::ReverseSubtract => BlendOperation::ReverseSubtract,
+        O::Min => BlendOperation::Min,
+        O::Max => BlendOperation::Max,
+    }
+}
+
+fn blend_component_of(c: MaterialPassBlendComponent) -> BlendComponent {
+    BlendComponent {
+        src_factor: blend_factor_of(c.src),
+        dst_factor: blend_factor_of(c.dst),
+        operation: blend_op_of(c.op),
+    }
+}
+
+fn blend_of(b: MaterialPassBlend) -> BlendState {
+    let replace = BlendComponent::REPLACE;
+    let alpha = BlendComponent {
+        src_factor: BlendFactor::SrcAlpha,
+        dst_factor: BlendFactor::OneMinusSrcAlpha,
+        operation: BlendOperation::Add,
+    };
+    let premul = BlendComponent::OVER;
+    let add = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Add,
+    };
+    match b {
+        MaterialPassBlend::Replace => BlendState {
+            color: replace,
+            alpha: replace,
+        },
+        MaterialPassBlend::Alpha => BlendState {
+            color: alpha,
+            alpha: replace,
+        },
+        MaterialPassBlend::Premultiplied => BlendState {
+            color: premul,
+            alpha: replace,
+        },
+        MaterialPassBlend::Additive => BlendState {
+            color: add,
+            alpha: add,
+        },
+        MaterialPassBlend::Multiply => BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::Dst,
+                dst_factor: BlendFactor::Zero,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: BlendFactor::DstAlpha,
+                dst_factor: BlendFactor::Zero,
+                operation: BlendOperation::Add,
+            },
+        },
+        MaterialPassBlend::Custom { color, alpha } => BlendState {
+            color: blend_component_of(color),
+            alpha: blend_component_of(alpha),
+        },
+    }
+}
+
+fn compare_of(c: MaterialPassCompare) -> CompareFunction {
+    use MaterialPassCompare as C;
+    match c {
+        C::Never => CompareFunction::Never,
+        C::Less => CompareFunction::Less,
+        C::Equal => CompareFunction::Equal,
+        C::LessEqual => CompareFunction::LessEqual,
+        C::Greater => CompareFunction::Greater,
+        C::NotEqual => CompareFunction::NotEqual,
+        C::GreaterEqual => CompareFunction::GreaterEqual,
+        C::Always => CompareFunction::Always,
+    }
+}
+
+fn stencil_op_of(o: MaterialPassStencilOp) -> StencilOperation {
+    use MaterialPassStencilOp as O;
+    match o {
+        O::Keep => StencilOperation::Keep,
+        O::Zero => StencilOperation::Zero,
+        O::Replace => StencilOperation::Replace,
+        O::Invert => StencilOperation::Invert,
+        O::IncrementClamp => StencilOperation::IncrementClamp,
+        O::DecrementClamp => StencilOperation::DecrementClamp,
+        O::IncrementWrap => StencilOperation::IncrementWrap,
+        O::DecrementWrap => StencilOperation::DecrementWrap,
+    }
+}
+
+fn stencil_face_of(f: MaterialPassStencilFace) -> StencilFaceState {
+    StencilFaceState {
+        compare: compare_of(f.compare),
+        fail_op: stencil_op_of(f.fail),
+        depth_fail_op: stencil_op_of(f.depth_fail),
+        pass_op: stencil_op_of(f.pass),
+    }
+}
+
+fn stencil_state_of(s: &MaterialPassStencil) -> StencilState {
+    StencilState {
+        front: stencil_face_of(s.front),
+        back: stencil_face_of(s.back),
+        read_mask: s.read_mask,
+        write_mask: s.write_mask,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphon_material::{
+        GraphonMaterial, GraphonMaterialPass, MaterialFrameTarget, MaterialPassColorTarget,
+        MaterialPassDepth, MaterialPassLoad, MaterialPassPhase, MaterialPassStore,
+        MaterialPassTarget,
+    };
+
+    #[test]
+    fn extract_resolves_material_pass_chain() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let g = graphon_render::ShaderGraph::new_material_pass("pass", 1, false);
+        let shader = 0xF21E_0000_0000_0200;
+        world.shader_graphs.insert(shader, g);
+        let mut pass = GraphonMaterialPass::new("overlay");
+        pass.shader = Some(crate::scene::GesRef {
+            uid: shader,
+            path: "shader_graphs/pass.gsg".into(),
+        });
+        pass.phase = MaterialPassPhase::PostLighting;
+        pass.color.push(MaterialPassColorTarget {
+            target: MaterialPassTarget::Frame(MaterialFrameTarget::GiApplied),
+            load: MaterialPassLoad::Load,
+            store: MaterialPassStore::Store,
+            blend: crate::graphon_material::MaterialPassBlend::Alpha,
+            write: Default::default(),
+            clear: None,
+        });
+        pass.depth = Some(MaterialPassDepth {
+            target: Some(MaterialPassTarget::Frame(MaterialFrameTarget::Depth)),
+            compare: MaterialPassCompare::LessEqual,
+            write: false,
+            output: false,
+            load: MaterialPassLoad::Load,
+            store: MaterialPassStore::Store,
+            clear: 1.0,
+            stencil: None,
+        });
+        let mut mat = GraphonMaterial::new("multi");
+        mat.passes.push(pass);
+        let uid = 0xF21E_0000_0000_0201;
+        world.materials.insert(uid, mat);
+        for o in &mut world.instances {
+            o.instance.material_asset = uid;
+            for sm in o.instance.surface_mats.values_mut() {
+                sm.material_asset = uid;
+            }
+        }
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        let chain = snap
+            .material_pipelines
+            .iter()
+            .find(|m| m.uid == uid)
+            .expect("pass-chain в снапшоте");
+        assert_eq!(chain.passes.len(), 1);
+        let p = &chain.passes[0];
+        assert!(p.error.is_none(), "{:?}", p.error);
+        assert_eq!(p.shader, shader);
+        assert_eq!(p.layout.colors.len(), 1);
+        assert_eq!(p.layout.phase, PassPhase::PostLighting);
+        assert_eq!(p.layout.depth.as_ref().map(|d| d.write), Some(false));
+        assert!(snap.surface_graphs.iter().any(|g| g.uid == shader));
+    }
+}
+
+fn read_type_of(format: TextureFormat) -> PassReadType {
+    match format {
+        TextureFormat::Depth32Float
+        | TextureFormat::Depth32FloatStencil8
+        | TextureFormat::Depth24Plus
+        | TextureFormat::Depth24PlusStencil8 => PassReadType::Depth,
+        TextureFormat::R32Uint | TextureFormat::Rgba8Uint | TextureFormat::Rgba32Uint => {
+            PassReadType::Uint
+        }
+        TextureFormat::R32Float | TextureFormat::Rgba32Float => PassReadType::FloatUnfilterable,
+        _ => PassReadType::FloatFilterable,
+    }
+}

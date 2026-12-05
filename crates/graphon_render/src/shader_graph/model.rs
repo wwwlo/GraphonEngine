@@ -503,6 +503,10 @@ pub enum SgKind {
     /// Поверхность непрозрачного материала: подмена блока fs_gbuffer.
     #[default]
     Surface,
+    /// Проход многопроходного материала (`.gmat` pass-list): mesh-дро с
+    /// произвольным набором color targets, depth/stencil и чтением целей.
+    /// Шаблон `shaders/material_pass.wgsl`; выход — `MaterialPassOutput`.
+    MaterialPass,
     /// Forward-пасс стекла (этап SG3, резерв).
     Glass,
     /// Пост-эффект на весь экран (этап SG4, резерв).
@@ -1487,6 +1491,16 @@ pub enum SgProbeMode {
     Reflect,
 }
 
+/// Способ чтения цели пасса в графе. `Sample` — textureSample через
+/// material_sampler (только filterable float); `Load` — textureLoad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SgPassReadAccess {
+    #[default]
+    Sample,
+    Load,
+}
+
 /// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
 /// Clone без Copy: ConstantTexture несёт путь (String). PartialEq —
 /// сравнение видов в избранных нодах палитры (EditorSettings.favorite_nodes).
@@ -2281,6 +2295,20 @@ pub enum SgNodeKind {
 
     // ── Выход (ровно одна нода на граф, класс по kind графа) ──
     SurfaceOutput,
+    /// Выход прохода многопроходного материала: по пину на color target
+    /// (vec4f, кодоген адаптирует под формат) + опциональный frag_depth.
+    MaterialPassOutput {
+        outputs: Vec<SgFnPin>,
+        #[serde(default)]
+        depth: bool,
+    },
+    /// Чтение render target'а, объявленного в pass-list материала. Имя должно
+    /// совпасть с `reads[].name` layout'а; группа 2, binding по порядку reads.
+    PassTargetRead {
+        name: String,
+        #[serde(default)]
+        access: SgPassReadAccess,
+    },
     /// Цвет стекла (SG3): tint умножается на смесь преломления/отражения.
     GlassOutput,
     /// Цвет кадра после эффекта (SG4).
@@ -2973,6 +3001,26 @@ impl ShaderGraph {
             render_state: SgRenderState::default(),
             probe: None,
         }
+    }
+
+    /// Пустой граф прохода материала: N color-пинов (vec4f) и опциональный
+    /// frag_depth. Форматы целей задаёт pass-list `.gmat`.
+    pub fn new_material_pass(name: &str, colors: usize, depth: bool) -> Self {
+        let mut g = Self::new_surface(name);
+        g.kind = SgKind::MaterialPass;
+        let outputs = (0..colors)
+            .map(|i| SgFnPin {
+                name: format!("color{i}"),
+                ty: "vec4f".into(),
+                default: String::new(),
+            })
+            .collect();
+        g.nodes = vec![SgNode::new(
+            1,
+            [360.0, 160.0],
+            SgNodeKind::MaterialPassOutput { outputs, depth },
+        )];
+        g
     }
 
     /// Пустой sky-граф: выход с дефолтом «процедурное небо по направлению»

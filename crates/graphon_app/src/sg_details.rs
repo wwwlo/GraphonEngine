@@ -64,6 +64,7 @@ fn details_graph_ui(
             egui::ComboBox::from_id_salt("sg_details_class")
                 .selected_text(match panel.kind {
                     SgKind::Surface => "поверхность",
+                    SgKind::MaterialPass => "проход материала",
                     SgKind::Glass => "стекло",
                     SgKind::Post => "пост-обработка",
                     SgKind::Sky => "небо",
@@ -75,6 +76,7 @@ fn details_graph_ui(
                 .show_ui(ui, |ui| {
                     for (k, label) in [
                         (SgKind::Surface, "поверхность"),
+                        (SgKind::MaterialPass, "проход материала"),
                         (SgKind::Glass, "стекло"),
                         (SgKind::Post, "пост-обработка"),
                         (SgKind::Sky, "небо"),
@@ -417,6 +419,14 @@ pub(crate) fn replace_class_output(panel: &mut PanelState) {
     }
     let out_kind = match panel.kind {
         SgKind::Surface => SgNodeKind::SurfaceOutput,
+        SgKind::MaterialPass => SgNodeKind::MaterialPassOutput {
+            outputs: vec![graphon_render::shader_graph::SgFnPin {
+                name: "color0".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+            depth: false,
+        },
         SgKind::Glass => SgNodeKind::GlassOutput,
         SgKind::Post => SgNodeKind::PostOutput,
         SgKind::Sky => SgNodeKind::SkyOutput,
@@ -743,6 +753,56 @@ fn details_node_ui(
                 SgNodeKind::ConstantScalar { value } => {
                     if details_row(ui, "Значение", |ui| {
                         ui.add(egui::DragValue::new(value).speed(0.05))
+                    }) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::MaterialPassOutput { outputs, depth } => {
+                    if ui.checkbox(depth, "frag depth").changed() {
+                        *changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("＋ color-пин").clicked() {
+                            outputs.push(graphon_render::shader_graph::SgFnPin {
+                                name: format!("color{}", outputs.len()),
+                                ty: "vec4f".into(),
+                                default: String::new(),
+                            });
+                            *changed = true;
+                        }
+                        if outputs.len() > 1 && ui.button("− color-пин").clicked() {
+                            outputs.pop();
+                            *changed = true;
+                        }
+                    });
+                    ui.weak(format!(
+                        "{} color-пинов; targets pass-list задаёт .gmat",
+                        outputs.len()
+                    ));
+                }
+                SgNodeKind::PassTargetRead { name, access } => {
+                    if details_row(ui, "Цель", |ui| ui.text_edit_singleline(name)) {
+                        *changed = true;
+                    }
+                    if details_row(ui, "Чтение", |ui| {
+                        egui::ComboBox::from_id_salt("pass_read_access")
+                            .selected_text(match access {
+                                graphon_render::shader_graph::SgPassReadAccess::Sample => "sample",
+                                graphon_render::shader_graph::SgPassReadAccess::Load => "load",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    access,
+                                    graphon_render::shader_graph::SgPassReadAccess::Sample,
+                                    "sample",
+                                );
+                                ui.selectable_value(
+                                    access,
+                                    graphon_render::shader_graph::SgPassReadAccess::Load,
+                                    "load",
+                                );
+                            })
+                            .response
                     }) {
                         *changed = true;
                     }

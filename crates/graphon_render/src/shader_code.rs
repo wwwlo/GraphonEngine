@@ -22,11 +22,14 @@ pub const STARTER_GLASS: &str = include_str!("../../../shaders/starter_glass.wgs
 pub const STARTER_POST: &str = include_str!("../../../shaders/starter_post.wgsl");
 /// Стартер compute-класса (пасс полного экрана стека сцены).
 pub const STARTER_COMPUTE: &str = include_str!("../../../shaders/starter_compute.wgsl");
+/// Стартер MaterialPass-класса (v1: один color target, без reads).
+pub const STARTER_MATERIAL_PASS: &str = include_str!("../../../shaders/starter_material_pass.wgsl");
 
 /// Стартер под класс (создание ассета в браузере, SG16c).
 pub fn starter(kind: SgKind) -> &'static str {
     match kind {
         SgKind::Surface => STARTER_SURFACE,
+        SgKind::MaterialPass => STARTER_MATERIAL_PASS,
         SgKind::Glass => STARTER_GLASS,
         SgKind::Post => STARTER_POST,
         // Sky-стартера нет: небо — узловой граф (.gsg), рукописный класс
@@ -102,6 +105,11 @@ fn required_entries(kind: SgKind) -> &'static [(&'static str, naga::ShaderStage)
             ("vs_mesh", Vertex),
             ("vs_mesh_skinned", Vertex),
         ],
+        SgKind::MaterialPass => &[
+            ("fs_material_pass", Fragment),
+            ("vs_mesh", Vertex),
+            ("vs_mesh_skinned", Vertex),
+        ],
         SgKind::Glass => &[("fs_glass", Fragment), ("vs_glass", Vertex)],
         SgKind::Post => &[("fs_post", Fragment)],
         SgKind::Sky => &[("fs_sky_graph", Fragment)],
@@ -122,6 +130,7 @@ fn detect_kind(module: &naga::Module) -> Result<SgKind, String> {
         .collect();
     for kind in [
         SgKind::Surface,
+        SgKind::MaterialPass,
         SgKind::Glass,
         SgKind::Post,
         SgKind::Sky,
@@ -244,8 +253,9 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
     let params = Slot::Uniform(Some(crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4));
     let mut all = frame(kind != SgKind::Compute);
     let group1 = match kind {
-        // bgl_geometry_sg
-        SgKind::Surface => vec![
+        // bgl_geometry_sg. MaterialPass читает собственные цели из group(2);
+        // layout-специфичная проверка — validate_material_pass_code.
+        SgKind::Surface | SgKind::MaterialPass => vec![
             (1, 0, Slot::StorageRead),
             (1, 1, Slot::StorageRead),
             (1, 2, Slot::StorageRead),
@@ -645,6 +655,25 @@ fn check_entry_io(module: &naga::Module, kind: SgKind) -> Result<(), String> {
                 &GBUFFER_TARGETS,
             )
         }
+        SgKind::MaterialPass => {
+            check_vertex_input(
+                module,
+                entry_by_name(module, "vs_mesh").expect("detect"),
+                MESH_VERTEX_INPUT,
+            )?;
+            check_vertex_input(
+                module,
+                entry_by_name(module, "vs_mesh_skinned").expect("detect"),
+                SKIN_VERTEX_INPUT,
+            )?;
+            // Выходы зависят от pass-layout; базовая проверка без layout
+            // принимает один vec4 (превью/синтетический пасс).
+            check_fragment_output(
+                module,
+                entry_by_name(module, "fs_material_pass").expect("detect"),
+                &[(0, Scalar::Vec4F)],
+            )
+        }
         SgKind::Glass => {
             check_vertex_input(
                 module,
@@ -696,6 +725,10 @@ mod tests {
         assert_eq!(validate_shader_code(STARTER_GLASS), Ok(SgKind::Glass));
         assert_eq!(validate_shader_code(STARTER_POST), Ok(SgKind::Post));
         assert_eq!(validate_shader_code(STARTER_COMPUTE), Ok(SgKind::Compute));
+        assert_eq!(
+            validate_shader_code(STARTER_MATERIAL_PASS),
+            Ok(SgKind::MaterialPass)
+        );
         assert_eq!(starter(SgKind::Glass), STARTER_GLASS);
     }
 

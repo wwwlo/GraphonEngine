@@ -94,6 +94,10 @@ pub struct MaterialSnapshot {
     /// Слой текстуры высот в ЛИНЕЙНОМ data-массиве (как normal/MR); 0 — нет
     /// (тесселяция без текстуры не планируется — высоту неоткуда взять).
     pub texture_height: u32,
+    /// uid `.gmat` — ключ pass-chain материала; 0 — материал inline.
+    pub material_asset: u64,
+    /// false — базовый шейдер не рисуется (материал целиком из pass-list).
+    pub base_pass: bool,
 }
 
 impl Default for MaterialSnapshot {
@@ -120,6 +124,8 @@ impl Default for MaterialSnapshot {
             sg_statics_key: 0,
             tess: None,
             texture_height: 0,
+            material_asset: 0,
+            base_pass: true,
         }
     }
 }
@@ -1127,6 +1133,8 @@ pub struct RenderSnapshot {
     /// Графы-функции кадра (SG19, .gsf): тела для эмиссии `fn sg_fn_*` —
     /// кодоген вариантов резолвит вызовы FunctionCall по ним.
     pub fn_graphs: Vec<SgFnGraph>,
+    /// Pass-chain'ы используемых `.gmat` (многопроходные материалы).
+    pub material_pipelines: Vec<MaterialPipelineSnapshot>,
     /// Свободный граф-замена deferred light (SG21c): непустой — свет
     /// считает кодоген свободного графа (приёмка — light.wgsl, A/B ≡
     /// встроенному в смоке sg_smoke). Не сошёлся с реестром — пасс
@@ -1139,6 +1147,49 @@ pub struct RenderSnapshot {
     /// Кастомные параметры кадра (42a/42b): layout + дефолты обоих наборов
     /// для буферов блоков и смещений нод «Параметры поверхности/материала».
     pub custom_params: SgCustomParamsFrame,
+}
+
+/// Многопроходный материал кадра: pass-chain одного `.gmat`, используемого
+/// видимыми инстансами/секциями. uid — ключ в `InstanceSnapshot.material`.
+#[derive(Clone, Debug)]
+pub struct MaterialPipelineSnapshot {
+    pub uid: u64,
+    pub base_pass: bool,
+    pub passes: Vec<MaterialPassSnapshot>,
+}
+
+/// Один resolved-проход материала. `layout` — готовый контракт рендера;
+/// `shader` — uid MaterialPass-графа (или raw), `params_key/statics_key` —
+/// ключи варианта/страницы.
+#[derive(Clone, Debug)]
+pub struct MaterialPassSnapshot {
+    pub name: String,
+    /// Актуальная позиция в `.gmat`; scheduler использует её вместо порядка
+    /// кэширования скомпилированных вариантов.
+    pub order: usize,
+    pub phase: crate::material_pass::PassPhase,
+    pub shader: u64,
+    /// Хэш структуры/текста конкретного entry этого pass-шейдера (разные
+    /// статические наборы одного uid — разные entry).
+    pub identity_hash: u64,
+    pub params_key: u64,
+    pub statics_key: u64,
+    pub layout: crate::material_pass::MaterialPassLayout,
+    /// Custom targets, объявленные владельцем этого материала.
+    pub targets: Vec<MaterialTargetSnapshot>,
+    /// Явные зависимости по именам pass'ов (`material_uid/pass` или локальное).
+    pub after: Vec<String>,
+    /// Ошибка резолва/layout'а; пасс пропускается, остальные живут.
+    pub error: Option<String>,
+}
+
+/// Material-local render target: имя/layout; текстура аллоцируется рендером.
+#[derive(Clone, Debug)]
+pub struct MaterialTargetSnapshot {
+    pub owner: u64,
+    pub name: String,
+    pub format: wgpu::TextureFormat,
+    pub scale: f32,
 }
 
 /// Свободный граф кадра (SG21c/d): граф + тела его функций (FunctionCall

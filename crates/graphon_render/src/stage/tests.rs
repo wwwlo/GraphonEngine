@@ -56,6 +56,7 @@ mod pt_scene_tests {
             compute_graphs: Vec::new(),
             sky_graph: None,
             fn_graphs: Vec::new(),
+            material_pipelines: Vec::new(),
             free_light: None,
             free_compute: Vec::new(),
             custom_params: Default::default(),
@@ -1035,6 +1036,14 @@ mod pt_scene_tests {
     /// Процедурная плоскость (AABB нулевой толщины по y) больше не
     /// пропускается прокси-проходом: она идёт обычным OBB-прокси с
     /// эпсилон-толщиной — иначе scale_y = 0 дала бы сингулярную
+    #[test]
+    fn pass_only_instance_has_no_gi_proxy() {
+        let mut snap = snap_with_cube(Mat4::IDENTITY);
+        snap.instances[0].material.base_pass = false;
+        let scene = super::super::build_gi_scene(&snap);
+        assert_eq!((scene[0], scene[1]), (0.0, 0.0));
+    }
+
     /// proxy_model и inf/NaN в буфере (трассировка мертва). Неявной
     /// плоскости y=0 в шейдерах нет — земля покрывается своим инстансом.
     #[test]
@@ -1428,6 +1437,43 @@ mod tests_41c {
         assert_eq!(read_params5_w(&build(inst(0, false))), 0.0);
         assert_eq!(read_params5_w(&build(inst(7, false))), 1.0);
         assert_eq!(read_params5_w(&build(inst(0, true))), 0.0);
+    }
+
+    #[test]
+    fn base_pass_false_excludes_indirect_and_shadow_lists() {
+        let library = MeshLibrary::procedural();
+        let instance = crate::snapshot::InstanceSnapshot {
+            mesh: crate::mesh::MeshId::CUBE,
+            model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
+            material: crate::snapshot::MaterialSnapshot {
+                base_pass: false,
+                ..Default::default()
+            },
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: 0,
+            sectioned: false,
+            object_id: 0,
+            lod_override: None,
+            morph_weights: Vec::new(),
+            refl_probe: 0,
+        };
+        let mut record = vec![0.0; crate::resources::INSTANCE_RECORD_SIZE as usize / 4];
+        write_instance_record(
+            &instance,
+            &library,
+            0,
+            false,
+            false,
+            0.0,
+            false,
+            &mut record,
+        );
+        // params2.z исключает indirect color/depth, params2.w — shadow cull.
+        assert_eq!(record[48 + 4 + 4 + 2], 1.0);
+        assert_eq!(record[48 + 4 + 4 + 3], 0.0);
     }
 
     /// Сила просвета: params2.x = «Пропускание» × «Сила просвета» (маска

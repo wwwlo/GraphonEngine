@@ -406,7 +406,9 @@ egui-оверлея редактора; фотокадр остаётся без
   (`docs/RENDER_PIPELINE.md:151`).
 - Порядок стадий рендера фиксирован `graphon_render::stage::default_stages()`
   и не строится в рантайме — [docs/RENDER_PIPELINE.md](RENDER_PIPELINE.md),
-  [docs/RENDER_GRAPH.md](RENDER_GRAPH.md).
+  [docs/RENDER_GRAPH.md](RENDER_GRAPH.md). Pass-list многопроходного
+  материала исполняется внутри трёх фиксированных anchor-стадий —
+  [docs/MATERIAL_PASSES.md](MATERIAL_PASSES.md).
 
 ## Связанные документы
 

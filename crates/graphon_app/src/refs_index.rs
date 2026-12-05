@@ -79,6 +79,29 @@ impl RefsIndex {
                     }
                 }
             }
+            // Многопроходный материал: pass-шейдеры, их текстурные параметры
+            // и чтение целей других .gmat — тоже зависимости ассета.
+            for pass in &mat.passes {
+                if let Some(g) = &pass.shader {
+                    if let Some(asset) = asset_rel_from_key(&g.path) {
+                        uses.push(asset);
+                    }
+                }
+                for value in pass.params.values() {
+                    if let graphon_render::shader_graph::SgParamValue::Texture(t) = value {
+                        if let Some(asset) = asset_rel_from_key(&t.path) {
+                            uses.push(asset);
+                        }
+                    }
+                }
+                for read in &pass.reads {
+                    if let Some(m) = &read.material {
+                        if let Some(asset) = asset_rel_from_key(&m.path) {
+                            uses.push(asset);
+                        }
+                    }
+                }
+            }
             uses.sort();
             uses.dedup();
             uses.retain(|a| a != &rel);

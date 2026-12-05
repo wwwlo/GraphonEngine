@@ -636,7 +636,7 @@ impl Renderer {
                 let mut lists = vec![0u8; cap * stride];
                 let mut args = vec![0u8; cap * 32];
                 for (i, inst) in snapshot.instances.iter().enumerate() {
-                    if !inst.cast_shadows {
+                    if !inst.cast_shadows || !inst.material.base_pass {
                         continue;
                     }
                     let m = inst.mesh.0 as usize;
@@ -657,7 +657,11 @@ impl Renderer {
                 // args[0] = indexCount меша (полный индексный буфер) —
                 // только меши с кастерами: GPU-буферы ленивы (ensure_meshes
                 // по плану кадра), меши вне плана без буферов.
-                for inst in snapshot.instances.iter().filter(|i| i.cast_shadows) {
+                for inst in snapshot
+                    .instances
+                    .iter()
+                    .filter(|i| i.cast_shadows && i.material.base_pass)
+                {
                     let m = inst.mesh.0 as u64;
                     if m >= self.resources.planar_shadow_mesh_capacity {
                         continue;

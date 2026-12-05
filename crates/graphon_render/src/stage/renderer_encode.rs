@@ -514,6 +514,21 @@ impl Renderer {
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
         );
+        // Многопроходные материалы: варианты, material-local targets и
+        // bind groups чтения. Draw-бакеты собираются ниже вместе с SG.
+        self.resources.ensure_material_pass_variants(
+            device,
+            &snapshot.material_pipelines,
+            &snapshot.surface_graphs,
+            &snapshot.fn_graphs,
+            &snapshot.custom_params.layout,
+        );
+        self.resources.ensure_material_targets(
+            device,
+            &snapshot.material_pipelines,
+            self.frame_index,
+        );
+        self.resources.build_material_pass_groups(device);
         // Универсальный пасс (SG21c): свободный граф-замена deferred light.
         // Сначала — заливка пользовательских текстур свободных графов
         // (хвост SG24e): подмена заглушки изображением из библиотек снапшота.
@@ -577,10 +592,18 @@ impl Renderer {
         // SG-пайплайнами (per-графный срез альфы) из shadow.rs/point_shadow.rs;
         // cs_shadow_cull их из списков отсекает — двойного дро нет.
         let mut shadow_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        let mut mp_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut fwd_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut shadow_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        let mut mp_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        let material_pipeline_of: HashMap<u64, usize> = snapshot
+            .material_pipelines
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.uid, i))
+            .collect();
         // Camera-only frustum + far-plane cull на тех же bounds, что пишет
         // cs_cull. Тени уже собраны выше и не фильтруются. Planar и capture
         // проб читают эти же бакеты другими камерами — там отсев отключаем.
@@ -595,9 +618,11 @@ impl Renderer {
             // диапазон (секция, уровень).
             let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
             let is_sg = inst.material.shader != 0;
-            if !is_sg && !inst.sectioned {
-                continue; // обычные PBR — indirect-путь cull'а
-            }
+            // Обычные PBR без секций рисует indirect-путь cull'а, но
+            // pass-list материала (если он есть) всё равно обязан получить
+            // CPU-бакеты — `shader == 0`/`sectioned == false` не должны
+            // отсекать MaterialPass.
+            let normal_draw = is_sg || inst.sectioned;
             // SG11b: вариант выбирает стат-ключ инстанса; у секции с
             // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
             let (vi, params_key) = if is_sg {
@@ -607,15 +632,17 @@ impl Renderer {
                     continue;
                 };
                 (vi, inst.material.sg_params_key)
-            } else {
+            } else if normal_draw {
                 (
                     resources::DEFAULT_PIPELINE_VARIANT,
                     pbr_bucket_key(&inst.material),
                 )
+            } else {
+                (resources::DEFAULT_PIPELINE_VARIANT, 0)
             };
             // Теневой бакет — ДО окклюзионного скипа: тень объекта не
             // совпадает с фрустумом/окклюзией камеры (каст вне кадра).
-            if is_sg && inst.cast_shadows {
+            if is_sg && inst.material.base_pass && inst.cast_shadows {
                 let key = (vi, inst.mesh.0, inst.section, params_key, lod);
                 let idx = match shadow_bucket_of.get(&key) {
                     Some(&idx) => idx,
@@ -666,6 +693,57 @@ impl Renderer {
             // третий список — его shading делает пасс forward_lit поверх
             // gi_applied, gbuffer рисует только masked-заливку (вариант
             // несёт forward-пайплайны). SG и секции с дефолтным PBR.
+            // Pass-list материала: каждый видимый pass даёт свой draw-бакет.
+            // Базовая поверхность рисуется отдельно (base_pass=false её
+            // отключает на extract-стороне).
+            if let Some(&mpi) = material_pipeline_of.get(&inst.material.material_asset) {
+                let pipeline = &snapshot.material_pipelines[mpi];
+                for p in &pipeline.passes {
+                    if p.error.is_some() || p.shader == 0 {
+                        continue;
+                    }
+                    let Some(entry) = snapshot
+                        .surface_graphs
+                        .iter()
+                        .find(|g| g.uid == p.shader && g.identity_hash == p.identity_hash)
+                    else {
+                        continue;
+                    };
+                    let key = (
+                        p.shader,
+                        p.statics_key,
+                        p.layout.hash(),
+                        entry.identity_hash ^ crate::hash::fnv1a(p.name.as_bytes()),
+                        pipeline.uid ^ crate::hash::fnv1a(p.after.join("\u{1f}").as_bytes()),
+                    );
+                    let Some(&vi) = self.resources.material_pass_variant_of.get(&key) else {
+                        continue;
+                    };
+                    let bucket_key = (vi, inst.mesh.0, inst.section, p.params_key, lod);
+                    let idx = match mp_bucket_of.get(&bucket_key) {
+                        Some(&idx) => idx,
+                        None => {
+                            mp_buckets.push((
+                                vi,
+                                inst.mesh.0,
+                                inst.section,
+                                p.params_key,
+                                lod,
+                                Vec::new(),
+                            ));
+                            mp_bucket_of.insert(bucket_key, mp_buckets.len() - 1);
+                            mp_buckets.len() - 1
+                        }
+                    };
+                    mp_buckets[idx].5.push(i as u32);
+                }
+            }
+            if !inst.material.base_pass {
+                continue; // pass-list уже собран выше; базовые color/depth не рисуем
+            }
+            if !normal_draw {
+                continue; // базовую PBR-геометрию рисует indirect-путь cull'а
+            }
             let (list, index_of, key) = if inst.transparent {
                 (
                     &mut glass_buckets,
@@ -723,7 +801,9 @@ impl Renderer {
             .collect();
         let mut region = vec![
             0u32;
-            (resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS)
+            (resources::MAX_GRAPH_DRAWS
+                + resources::MAX_SHADOW_GRAPH_DRAWS
+                + resources::MAX_MATERIAL_PASS_DRAWS)
                 * resources::GRAPH_SLOT_ENTRIES as usize
         ];
         self.resources.graph_draws.clear();
@@ -731,6 +811,7 @@ impl Renderer {
         self.resources.planar_glass_draws.clear();
         self.resources.forward_graph_draws.clear();
         self.resources.shadow_graph_draws.clear();
+        self.resources.material_pass_draws.clear();
         // Э6 (стекло в зеркале): бакеты пересортированы под зеркальную
         // камеру — тот же список glass-бакетов, ключ — дистанция² первого
         // инстанса чанка от позиции зеркальной камеры (blend в отражении).
@@ -862,6 +943,15 @@ impl Renderer {
         // свой (gbuffer opaque front-to-back кулисой, см. draw_list.rs).
         crate::draw_list::sort_transparent_glass(&mut self.resources.glass_graph_draws);
         crate::draw_list::sort_transparent_glass(&mut self.resources.planar_glass_draws);
+        // MaterialPass: порядок вариантов (материал/проход) — главный ключ,
+        // внутри прохода — back-to-front для блендинга.
+        self.resources.material_pass_draws.sort_by(|a, b| {
+            a.variant.cmp(&b.variant).then_with(|| {
+                b.depth
+                    .partial_cmp(&a.depth)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        });
         // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
         // вариантов с forward-бакетами этого кадра (compile_surface_variant
         // их не собирает). Строго после построения списков: forward_graph_
@@ -957,6 +1047,89 @@ impl Renderer {
                         .copy_from_slice(src);
                 }
                 shadow_slot += 1;
+            }
+        }
+        // MaterialPass: draw-бакеты в отдельный регион cull-буфера и страницы
+        // параметров. Слоты идут после теневого региона, чтобы не разойтись
+        // с surface/shadow раскладкой.
+        let mut mp_slot = 0usize;
+        let mut mp_page_of: HashMap<(usize, u64), usize> = HashMap::new();
+        let mut mp_page_next = 0usize;
+        'mp: for (vi, mesh, section, key, lod, indices) in mp_buckets.iter() {
+            let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
+            let base_range = |level: usize| {
+                if *section == resources::WHOLE_MESH_SECTION {
+                    asset.lod_absolute_range(level)
+                } else {
+                    asset.lod_absolute_surface_range(level, *section as usize)
+                }
+                .unwrap_or((0, 0))
+            };
+            let (first_index, index_count) = match (tess_n2.get(mesh).copied(), *lod) {
+                (Some(n2), 0) => {
+                    let (f, c) = if *section == resources::WHOLE_MESH_SECTION {
+                        (0u64, asset.lod_index_count(0) as u64)
+                    } else {
+                        asset
+                            .surface_range(*section as usize)
+                            .map(|(f, c)| (f as u64, c as u64))
+                            .unwrap_or((0, 0))
+                    };
+                    ((f * n2) as u32, (c * n2) as u32)
+                }
+                (Some(_), l) => base_range((l as usize).saturating_sub(1)),
+                (None, l) => base_range(l as usize),
+            };
+            let page = *mp_page_of.entry((*vi, *key)).or_insert_with(|| {
+                let p = resources::SG_MATERIAL_PASS_PARAM_BASE + mp_page_next;
+                mp_page_next += 1;
+                p
+            });
+            let shader = self.resources.material_pass_variants[*vi].shader;
+            let page_src = page_of_entry.get(&(shader, *key)).copied();
+            for chunk in indices.chunks(resources::GRAPH_SLOT_ENTRIES as usize) {
+                if mp_slot >= resources::MAX_MATERIAL_PASS_DRAWS {
+                    log::warn!(
+                        "MaterialPass-слоты исчерпаны ({}): хвост не нарисован",
+                        resources::MAX_MATERIAL_PASS_DRAWS
+                    );
+                    break 'mp;
+                }
+                let region_slot =
+                    resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
+                region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
+                    ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
+                    .copy_from_slice(chunk);
+                let depth = indices
+                    .first()
+                    .and_then(|&i| snapshot.instances.get(i as usize))
+                    .map(|inst| {
+                        (inst.model.w_axis.truncate() - snapshot.camera.position).length_squared()
+                    })
+                    .unwrap_or(0.0);
+                self.resources
+                    .material_pass_draws
+                    .push(resources::MaterialPassDraw {
+                        variant: *vi,
+                        mesh: *mesh,
+                        byte_offset: resources::cull_material_pass_slot_bytes(
+                            mesh_count as u64,
+                            mp_slot,
+                        ),
+                        params_offset: resources::sg_params_page_offset(page),
+                        count: chunk.len() as u32,
+                        first_index,
+                        index_count,
+                        lod: *lod,
+                        depth,
+                    });
+                if let Some(src) = page_src {
+                    if page < resources::SG_PARAMS_PAGES {
+                        pages[page * page_floats..page * page_floats + page_floats]
+                            .copy_from_slice(src);
+                    }
+                }
+                mp_slot += 1;
             }
         }
         self.last_prep_breakdown.graph_instances = self

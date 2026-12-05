@@ -1471,6 +1471,10 @@ impl BlockParse {
     pub(crate) fn assemble(&mut self, kind: SgKind) -> Result<ShaderGraph, SgImportError> {
         let out_kind = match kind {
             SgKind::Surface => SgNodeKind::SurfaceOutput,
+            SgKind::MaterialPass => SgNodeKind::MaterialPassOutput {
+                outputs: Vec::new(),
+                depth: false,
+            },
             SgKind::Glass => SgNodeKind::GlassOutput,
             SgKind::Post => SgNodeKind::PostOutput,
             SgKind::Sky => SgNodeKind::SkyOutput,

@@ -548,6 +548,25 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 log::warn!("материал «{path}»: шейдер «{}»: {e}", gesref.path);
             }
         }
+        // Многопроходный материал: все pass-шейдеры и текстурные параметры
+        // проходов прогреваются до extract (uid резолвится без чтения).
+        for pass in &mat.passes {
+            if let Some(gesref) = &pass.shader {
+                if let Err(e) = self.load_shader_gesref(gesref) {
+                    log::warn!(
+                        "материал «{path}»: проход «{}» шейдер «{}»: {e}",
+                        pass.name,
+                        gesref.path
+                    );
+                }
+            }
+            for value in pass.params.values() {
+                if let SgParamValue::Texture(t) = value {
+                    let data = crate::texture_import::is_data_map(&t.path);
+                    self.ensure_texture_loaded(&t.path, data);
+                }
+            }
+        }
         // Текстуры: долив в библиотеки по ключу (тот же формат, что у
         // texture_refs сцены; ключ резолвится реестром — uid/путь GesRef).
         // Роли слоёв (44b): альбедо/emissive — цветная sRGB, normal/MR —
@@ -898,6 +917,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let texture_height_layer =
             self.texture_layer(mat.texture_height.as_ref(), &self.textures_data);
         Some(ResolvedMaterialAsset {
+            uid,
+            base_pass: mat.base_pass,
             albedo: if shader_lost {
                 graphon_render::snapshot::MaterialSnapshot::missing_asset().albedo
             } else {

@@ -1976,6 +1976,7 @@ fn tree_dir_rows(
                         use graphon_render::SgKind;
                         for (kind, label) in [
                             (SgKind::Surface, "Материал (surface)"),
+                            (SgKind::MaterialPass, "Проход материала"),
                             (SgKind::Glass, "Стекло (glass)"),
                             (SgKind::Post, "Пост-эффект (post)"),
                             (SgKind::Compute, "Compute-пасс (AO)"),

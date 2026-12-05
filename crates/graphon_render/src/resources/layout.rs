@@ -145,6 +145,8 @@ pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
 /// инстансов за кадр. SG8: бакет ключуется и значениями параметров
 /// (params_key), бакетов стало больше — 128.
 pub const MAX_GRAPH_DRAWS: usize = 128;
+/// Максимум draw-слотов MaterialPass за кадр (переходы pass-list'а).
+pub const MAX_MATERIAL_PASS_DRAWS: usize = 128;
 /// Страниц параметров под пост-цепочку (SG8): после слотов surface/glass.
 pub const SG_POST_PARAM_PAGES: usize = 16;
 /// Максимум compute-графов в стеке сцены (SG15): страниц параметров под них
@@ -156,12 +158,15 @@ pub const SG_SHADOW_PARAM_BASE: usize =
     MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
 /// Particle-страницы: по одной на систему, после теневого региона.
 pub const SG_PARTICLE_PARAM_BASE: usize = SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS;
+/// Страницы MaterialPass — после particle-страниц.
+pub const SG_MATERIAL_PASS_PARAM_BASE: usize =
+    SG_PARTICLE_PARAM_BASE + crate::snapshot::MAX_PARTICLE_SYSTEMS;
 /// Слотов под теневые SG-бакеты за кадр: тот же кап, что у граф-дро (каждый
 /// кастующий SG-инстанс — бакет; region буфера и страницы параметров).
 pub const MAX_SHADOW_GRAPH_DRAWS: usize = MAX_GRAPH_DRAWS;
 /// Всего страниц буфера параметров графов (страница = SG_PAGE_ROWS × vec4,
 /// см. shader_graph::SG_PARAMS_PAGE_FLOATS).
-pub const SG_PARAMS_PAGES: usize = SG_PARTICLE_PARAM_BASE + crate::snapshot::MAX_PARTICLE_SYSTEMS;
+pub const SG_PARAMS_PAGES: usize = SG_MATERIAL_PASS_PARAM_BASE + MAX_MATERIAL_PASS_DRAWS;
 /// Страница параметров sky-графа: последняя из пост-региона (compute-стек
 /// начинается со следующей — коллизий нет).
 pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES - 1;
@@ -249,9 +254,19 @@ pub fn cull_shadow_graph_words_base(mesh_count: u64) -> u64 {
 pub fn cull_shadow_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
     ((cull_shadow_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
 }
-/// Аргументы (opaque+trans) + списки ×2 + граф-регион + теневой граф-регион.
+/// База (слова) региона MaterialPass-списков — за теневым граф-регионом.
+pub fn cull_material_pass_words_base(mesh_count: u64) -> u64 {
+    cull_shadow_graph_words_base(mesh_count) + MAX_SHADOW_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+}
+/// Байт-смещение слота k MaterialPass-региона.
+pub fn cull_material_pass_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
+    ((cull_material_pass_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
+}
+/// Аргументы (opaque+trans) + списки ×2 + граф-регион + теневой граф-регион +
+/// MaterialPass-регион.
 pub fn cull_buffer_size(mesh_count: u64) -> u64 {
-    (cull_shadow_graph_words_base(mesh_count) + MAX_SHADOW_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES)
+    (cull_material_pass_words_base(mesh_count)
+        + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_ENTRIES)
         * 4
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы всех трёх

@@ -51,7 +51,8 @@ pub(crate) use frame_types::TessGpuState;
 use frame_types::*;
 pub use frame_types::{FrameResources, SgFreeComputePass, SgFreeLightPass};
 pub(crate) use frame_types::{
-    GraphDraw, SurfaceVariant, DEFAULT_PIPELINE_VARIANT, WHOLE_MESH_SECTION,
+    GraphDraw, MaterialPassDraw, MaterialPassVariant, SurfaceVariant, DEFAULT_PIPELINE_VARIANT,
+    WHOLE_MESH_SECTION,
 };
 pub(crate) use layout::SG_PARAMS_PAGE_BYTES;
 pub use layout::*;

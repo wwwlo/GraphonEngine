@@ -446,6 +446,177 @@ fn create_material_from_surface(
     rel
 }
 
+/// Pass-list многопроходного материала (v2): базовый проход, список
+/// MaterialPass-шейдеров, фаз и диагностика. Продвинутые targets/reads
+/// правятся в `.gmat`; здесь — структурная работа и частый overlay-дефолт.
+fn material_passes_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    mat: &mut crate::graphon_material::GraphonMaterial,
+) -> bool {
+    use crate::content_browser::AssetKind;
+    use crate::graphon_material::{
+        GraphonMaterialPass, MaterialFrameTarget, MaterialPassBlend, MaterialPassColorTarget,
+        MaterialPassCompare, MaterialPassDepth, MaterialPassLoad, MaterialPassPhase,
+        MaterialPassStore, MaterialPassTarget,
+    };
+    let mut dirty = false;
+    section_ui(ui, "mat_passes", "Проходы материала", |ui| {
+        if ui
+            .checkbox(&mut mat.base_pass, "Базовый проход (gbuffer/glass)")
+            .on_hover_text("false — материал целиком задан списком проходов")
+            .changed()
+        {
+            dirty = true;
+        }
+        if mat.targets.is_empty() {
+            ui.weak("custom targets нет");
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Targets:");
+                for t in &mat.targets {
+                    ui.code(format!("{} ({:?} ×{:.2})", t.name, t.format, t.scale));
+                }
+            });
+        }
+        let mut actions: Vec<(usize, i32)> = Vec::new();
+        for (i, p) in mat.passes.iter_mut().enumerate() {
+            ui.push_id(("mat_pass", i), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.small_button("↑").on_hover_text("выше").clicked() {
+                        actions.push((i, -1));
+                    }
+                    if ui.small_button("↓").on_hover_text("ниже").clicked() {
+                        actions.push((i, 1));
+                    }
+                    if ui.small_button("✕").on_hover_text("удалить").clicked() {
+                        actions.push((i, i32::MIN));
+                    }
+                    if ui
+                        .text_edit_singleline(&mut p.name)
+                        .on_hover_text("имя прохода")
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    egui::ComboBox::from_id_salt(("mat_pass_phase", i))
+                        .selected_text(p.phase.label())
+                        .show_ui(ui, |ui| {
+                            for (phase, label) in [
+                                (MaterialPassPhase::PreLighting, "до света"),
+                                (MaterialPassPhase::PostLighting, "после света"),
+                                (MaterialPassPhase::PostFogging, "после тумана"),
+                            ] {
+                                if ui.selectable_value(&mut p.phase, phase, label).changed() {
+                                    dirty = true;
+                                }
+                            }
+                        });
+                });
+                let path = p.shader.as_ref().map(|g| g.path.clone());
+                ui.horizontal(|ui| {
+                    ui.label("Шейдер:");
+                    if let PickChange::Assign(rel) = asset_pick_ui(
+                        ui,
+                        egui::Id::new(("mat_pass_shader", i)),
+                        &[AssetKind::ShaderGraph],
+                        path.as_deref(),
+                    ) {
+                        p.shader = Some(crate::scene::GesRef { uid: 0, path: rel });
+                        dirty = true;
+                    }
+                    if let Some(path) = &path {
+                        open_shader_button_ui(ui, session, path);
+                    } else {
+                        ui.weak("не назначен");
+                    }
+                });
+                if let Some(path) = &path {
+                    match world
+                        .shader_uid_of(path)
+                        .and_then(|uid| world.shader_kind_of(uid))
+                    {
+                        Some(graphon_render::SgKind::MaterialPass) => {}
+                        Some(kind) => {
+                            ui.colored_label(
+                                crate::sg_blackboard::ERROR_RED,
+                                format!("класс {kind:?}, нужен MaterialPass"),
+                            );
+                        }
+                        None => {
+                            ui.colored_label(
+                                crate::sg_blackboard::ERROR_RED,
+                                "шейдер не загружен/не найден",
+                            );
+                        }
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "цели: {} · чтения: {} · {}",
+                        p.color.len(),
+                        p.reads.len(),
+                        p.depth.as_ref().map_or("без depth", |_| "с depth")
+                    ));
+                    if p.depth.is_none() && ui.small_button("+ depth").clicked() {
+                        p.depth = Some(MaterialPassDepth {
+                            target: Some(MaterialPassTarget::Frame(MaterialFrameTarget::Depth)),
+                            compare: MaterialPassCompare::LessEqual,
+                            write: false,
+                            output: false,
+                            load: MaterialPassLoad::Load,
+                            store: MaterialPassStore::Store,
+                            clear: 1.0,
+                            stencil: None,
+                        });
+                        dirty = true;
+                    }
+                });
+            });
+            ui.separator();
+        }
+        for (i, dir) in actions {
+            if dir == i32::MIN {
+                mat.passes.remove(i);
+            } else {
+                let j = (i as i32 + dir).clamp(0, mat.passes.len() as i32 - 1) as usize;
+                mat.passes.swap(i, j);
+            }
+            dirty = true;
+        }
+        if ui
+            .button("＋ Проход")
+            .on_hover_text("добавить MaterialPass-оверлей в gi_applied")
+            .clicked()
+        {
+            let mut p = GraphonMaterialPass::new(&format!("pass {}", mat.passes.len() + 1));
+            p.phase = MaterialPassPhase::PostLighting;
+            p.color.push(MaterialPassColorTarget {
+                target: MaterialPassTarget::Frame(MaterialFrameTarget::GiApplied),
+                load: MaterialPassLoad::Load,
+                store: MaterialPassStore::Store,
+                blend: MaterialPassBlend::Alpha,
+                write: Default::default(),
+                clear: None,
+            });
+            p.depth = Some(MaterialPassDepth {
+                target: Some(MaterialPassTarget::Frame(MaterialFrameTarget::Depth)),
+                compare: MaterialPassCompare::LessEqual,
+                write: false,
+                output: false,
+                load: MaterialPassLoad::Load,
+                store: MaterialPassStore::Store,
+                clear: 1.0,
+                stencil: None,
+            });
+            mat.passes.push(p);
+            dirty = true;
+        }
+    });
+    dirty
+}
+
 pub(crate) fn material_section(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -765,6 +936,7 @@ pub(crate) fn material_section(
         // Тесселяция глушится при назначенном графе: рендер тесселирует
         // только встроенный PBR-путь (frame_data.rs:977/787).
         if let Some((_, working)) = working_asset.as_mut() {
+            asset_dirty |= material_passes_ui(ui, world, session, working);
             section_ui(
                 ui,
                 "mat_surface_opts",

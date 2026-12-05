@@ -188,6 +188,8 @@ fn main() {
                             shader: 0,
                             sg_params_key: 0,
                             sg_statics_key: 0,
+                            material_asset: 0,
+                            base_pass: true,
                         },
                         transparent: false,
                         cast_shadows: true,

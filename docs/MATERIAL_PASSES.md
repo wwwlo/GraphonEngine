@@ -1,0 +1,143 @@
+# Многопроходные материалы (MaterialPass)
+
+Версия 1 · 2026-12-05
+
+Многопроходный материал — `.gmat` с pass-list. Базовый `shader` остаётся
+обычным Surface/Glass-проходом; дополнительные проходы ссылаются на графы
+класса `MaterialPass` и рисуют ту же геометрию с собственными целями,
+форматами, blend/depth/stencil и чтением целей (в том числе целей другого
+`.gmat`).
+
+## 1. Формат `.gmat` v2
+
+```yaml
+version: 2
+name: coat
+shader: { uid: 11, path: shader_graphs/base.gsg } # опционален
+base_pass: true
+targets:
+  - name: coat
+    format: rgba16f
+    scale: 1.0
+passes:
+  - name: coat_overlay
+    shader: { uid: 12, path: shader_graphs/coat_pass.gsg }
+    phase: post_lighting
+    cull: off
+    # after: [42/prepare] — явная зависимость от прохода другого .gmat (uid)
+    color:
+      - target: gi_applied
+        load: load
+        store: store
+        blend: alpha
+        write: { r: true, g: true, b: true, a: true }
+      - target: { custom: coat }
+        load: clear
+        store: store
+        blend: replace
+        clear: [0, 0, 0, 1]
+    depth:
+      target: { custom: coat_depth }
+      compare: less_equal
+      write: true
+      output: false
+      load: clear
+      store: store
+      clear: 1.0
+      stencil:
+        reference: 1
+        read_mask: 0xff
+        write_mask: 0xff
+        front: { compare: always, pass: replace, fail: keep, depth_fail: keep }
+        back:  { compare: always, pass: replace, fail: keep, depth_fail: keep }
+    reads:
+      - name: prev_coat
+        target: { custom: coat }
+        access: load
+      - name: other_mask
+        material: { uid: 42, path: materials/other.gmat }
+        target: { custom: wet }
+        access: sample
+    params: { intensity: 0.8 }
+```
+
+- `base_pass: false` отключает базовый gbuffer/glass-проход; материал
+  целиком определяется pass-list'ом. Такой инстанс исключается из indirect
+  color/depth, CPU surface-бакетов, базовых теней и GI/PT-прокси.
+- Старый `.gmat` v1 читается с дефолтами и при загрузке/сохранении
+  мигрирует на `version: 2`; pass-list не записывается под версией v1.
+- `targets` — material-local D2 render targets (`rgba16f`, `rgba8unorm`,
+  `rgba32f`, `r32float`, `r16float`, `rg8unorm`, `r8unorm`, `r32uint`,
+  `rgba8uint`, `depth32float_stencil8`, `depth24plus_stencil8`).
+- `phase` — `pre_lighting` (после gbuffer, до decals), `post_lighting`
+  (после forward_lit, до particles), `post_fogging` (после
+  particles_distortion, до forward_transparent).
+- `after` — явные зависимости; `uid/pass` или имя прохода того же
+  материала. Внутри материала порядок pass-list уже задаёт зависимость.
+- `reads.name` — имя ноды `pass-target-read`; `material` — внешний `.gmat`
+  (его custom target). Порядок `reads` = binding'и group(2).
+
+## 2. Класс графа `MaterialPass`
+
+`.gsg` с `kind: material-pass`, выходной нодой `material-pass-output` и
+опциональным `depth`. Пины выхода соответствуют color targets пасса по
+порядку; формат пина — `vec4f`, кодоген адаптирует под формат target.
+
+- Нода `pass-target-read` (`name`, `access`) читает цель из `reads`.
+  Дефолтный UV — экранный UV пикселя. `sample` допустим только для
+  filterable float; depth/integer/non-filterable — `load`.
+- Mesh-входы (`uv`, `world_pos`, `normal`, `view_direction`, параметры
+  объекта, текстурные ноды материала), точечные огни, APV и reflection-пробы
+  доступны по общему surface-контракту.
+- Неявный screen-stack (`SceneColor`, `SceneDepth`, `TextureLoad`,
+  `SampleTextureLevel`, `TextureDimensions`) в MaterialPass недоступен:
+  чтение кадра объявляется через `reads` + `pass-target-read`. Палитра скрывает
+  эти ноды, а загрузка старого графа даёт явную ошибку класса.
+- Vertex-стадия — тот же `VertexOutput`, что у Surface.
+- `.gsf`/Branch/Repeat/параметры/константы работают через общий кодоген.
+- Рукописный `.wgsl` класса требует `vs_mesh`, `vs_mesh_skinned`,
+  `fs_material_pass`; v1 принимает ровно один vec4 color без reads
+  (MRT/layout group(2) — через узловой `.gsg`).
+
+## 3. Исполнение
+
+- `material_passes_pre_light` идёт после `gbuffer` и до `decals`.
+- `material_passes_post_light` — после `forward_lit`, до `particles`.
+- `material_passes_post_fog` — после `particles_distortion`, до стекла.
+- Каждый пасс — отдельный render pass; draw-бакеты — те же mesh/section/LOD,
+  инстансы одного `.gmat` рисуются всеми его проходами.
+- Внутри фазы pass'ы сортируются как DAG (`after` + порядок материала);
+  цикл откатывает порядок к каноническому с WARN.
+- Ошибка компиляции/layout'а пропускает пасс, остальные живут; базовый
+  материал не отменяется.
+
+## 4. Ограничения
+
+- Только главная камера: planar/probe capture/PathTrace используют базовый
+  материал; у `base_pass: false` его нет, поэтому pass-only инстанс в этих
+  представлениях отсутствует.
+- Пользовательские ресурсы — D2 render targets, не storage/3D-текстуры;
+  MSAA нет.
+- Глобальная `rt.depth` — D32Float; stencil доступен в custom depth-target
+  с `depth32float_stencil8`/`depth24plus_stencil8`.
+- Лимиты: 128 pass-draw слотов на кадр, 128 значений SG-страниц; custom
+  targets живут в кэше `FrameResources` и не вытесняются по материалу.
+- Тени/velocity по умолчанию даёт базовый проход; pass пишет их только
+  явно.
+
+## 5. Редактор
+
+В инспекторе материала (`.gmat`) секция «Проходы материала»:
+`base_pass`, список проходов, имя/фаза/шейдер, ссылки ↑/↓/✕, переключение
+открытия графа, быстрый `+ depth` и `+ Проход` (overlay в `gi_applied`).
+Custom targets/MRT/reads — в YAML `.gmat`; pin-состав графа должен
+соответствовать числу color targets. Ошибки класса/отсутствия шейдера
+показываются в секции.
+
+## 6. Смоук
+
+`cargo run -p graphon_app --bin material_pass_smoke` — базовая сцена +
+два прохода: custom RGBA16F + custom depth/stencil, второй пасс читает
+первый и пишет `gi_applied`. Отдельный A/B проверяет, что смешанный
+sectioned/whole-mesh мир с `base_pass: false` и пустым pass-list совпадает
+с миром без этих инстансов. Результат — `artifacts/material_pass_smoke.png`.

@@ -203,8 +203,13 @@ fn shadow_graph_region_layout() {
     );
     assert_eq!(
         SG_PARTICLE_PARAM_BASE + crate::snapshot::MAX_PARTICLE_SYSTEMS,
+        SG_MATERIAL_PASS_PARAM_BASE,
+        "MaterialPass-страницы начинаются сразу после particle"
+    );
+    assert_eq!(
+        SG_MATERIAL_PASS_PARAM_BASE + MAX_MATERIAL_PASS_DRAWS,
         SG_PARAMS_PAGES,
-        "particle-страницы должны умещаться в буфере параметров"
+        "MaterialPass-страницы должны умещаться в буфере параметров"
     );
 }
 
@@ -225,8 +230,10 @@ fn shadow_sg_cull_binding_fits_tail_slots() {
     let old_window = crate::snapshot::MAX_INSTANCES as u64 * 4;
     let offset64 = cull_shadow_graph_slot_bytes(mesh_count, 64) as u64;
     let offset65 = cull_shadow_graph_slot_bytes(mesh_count, 65) as u64;
-    assert_eq!(offset64 + old_window, size);
-    assert!(offset65 + old_window > size);
+    // Регион MaterialPass добавил хвост: прежнее 64-КиБ окно и его сосед
+    // теперь помещаются, но биндинг по-прежнему не должен выходить за буфер.
+    assert!(offset64 + old_window <= size);
+    assert!(offset65 + old_window <= size);
 
     let groups = include_str!("groups.rs");
     let start = groups

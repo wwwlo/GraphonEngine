@@ -242,7 +242,7 @@ vsync, лимит FPS, автосейв) — не ассет, кладётся �
 |---|---|---|---|
 | `.ges` | сцена: ноды, настройки мира, камера, свет | `GES_VERSION = 1` | `crates/graphon_app/src/scene/defs.rs:53` |
 | `.gesp` | префаб: тот же `GesDocument`, свёрнутый шаблон | `GES_VERSION = 1` | `crates/graphon_app/src/importer.rs:1-8`, `crates/graphon_app/src/scene/defs.rs:1429-1433` |
-| `.gmat` | материал-ассет: шейдер + текстуры + PBR + параметры | `GMAT_VERSION = 1` | `crates/graphon_app/src/graphon_material.rs:34` |
+| `.gmat` | материал-ассет: шейдер + текстуры + PBR + параметры + pass-list | `GMAT_VERSION = 2` | `crates/graphon_app/src/graphon_material.rs` |
 | `.gdm` | материал декали | `GDM_VERSION = 1` | `crates/graphon_app/src/graphon_material.rs:202` |
 | `.geb` | визуальный скрипт (behavior-граф) | `BG_VERSION = 2` | `crates/graphon_behavior/src/model.rs:12`; [BEHAVIOR_GRAPHS.md](BEHAVIOR_GRAPHS.md) |
 | `.gui` | документ игрового UI | `version: 1` (serde-дефолт) | `crates/graphon_ui/src/model.rs:33-53`; [ui.md](ui.md) |
@@ -369,7 +369,11 @@ flipbook/flow/premultiplied-путь и подходит для A/B с built-in.
 `metalness`, `emissive`, `transmission`, `sss_gain`, `ior`, флаги
 `checker`/`transparent`/`forward`/`alpha_hashed`, `alpha_cutoff`,
 `fade_distance`, `params` (оверрайды параметров графа), `custom_params`,
-`keywords`.
+`keywords`. Версия 2 добавляет многопроходность: `base_pass`, `targets`
+(material-local render targets) и `passes` (упорядоченные MaterialPass-
+проходы с MRT/depth/stencil/reads); старые v1-файлы читаются с дефолтами и
+при загрузке/сохранении мигрируют на актуальный `version: 2`.
+Подробности — `docs/MATERIAL_PASSES.md`.
 
 Уровни применения: дефолты layout'а < значения материала < оверрайды объекта
 (`crates/graphon_app/src/graphon_material.rs:24-25`). Загрузка идёт через

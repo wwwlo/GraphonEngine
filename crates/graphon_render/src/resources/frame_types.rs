@@ -210,6 +210,51 @@ pub(crate) struct ParticleVariant {
     pub point_shadow: Option<RenderPipeline>,
 }
 
+/// Скомпилированный вариант прохода многопроходного материала. Ключ кэша —
+/// (shader uid, стат-ключ, хэш layout); layout хранится рядом, потому что
+/// attachment'ы/чтения зависят от него.
+pub(crate) struct MaterialPassVariant {
+    pub shader: u64,
+    pub material_uid: u64,
+    pub pass_name: String,
+    /// Позиция в текущем pass-list; обновляется даже для тёплого кэша.
+    pub order: usize,
+    pub after: Vec<String>,
+    pub phase: crate::material_pass::PassPhase,
+    pub layout: crate::material_pass::MaterialPassLayout,
+    pub pipeline: Option<wgpu::RenderPipeline>,
+    pub pipeline_skinned: Option<wgpu::RenderPipeline>,
+    /// BGL группы 2 для чтения целей; None — у прохода нет reads.
+    pub read_bgl: Option<wgpu::BindGroupLayout>,
+    pub error: Option<String>,
+}
+
+/// Один draw-бакет MaterialPass: геометрия как у GraphDraw, но вариант —
+/// MaterialPassVariant, а не surface-вариант.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MaterialPassDraw {
+    pub variant: usize,
+    pub mesh: u32,
+    pub byte_offset: u32,
+    pub params_offset: u32,
+    pub count: u32,
+    pub first_index: u32,
+    pub index_count: u32,
+    pub lod: u8,
+    pub depth: f32,
+}
+
+/// Material-local render target: текстура + view + метаданные для пересоздания.
+pub(crate) struct MaterialTarget {
+    /// Держит текстуру живой; view используется рендером.
+    #[allow(dead_code)]
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    pub format: wgpu::TextureFormat,
+    pub size: (u32, u32),
+    pub last_used: u64,
+}
+
 pub(crate) struct SurfaceVariant {
     pub uid: u64,
     /// Хэш набора статических значений (SG11b): 0 — дефолты.
@@ -747,6 +792,16 @@ pub struct FrameResources {
     /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
     /// из которых они собраны (правка графа — перекомпиляция).
     pub(crate) surface_variants: Vec<SurfaceVariant>,
+    /// Скомпилированные варианты MaterialPass.
+    pub(crate) material_pass_variants: Vec<MaterialPassVariant>,
+    /// Ключ варианта → индекс; сбрасывается очисткой variants.
+    pub(crate) material_pass_variant_of: HashMap<(u64, u64, u64, u64, u64), usize>,
+    /// Bind groups группы 2 (reads), параллельно variants.
+    pub(crate) material_pass_groups: Vec<Option<wgpu::BindGroup>>,
+    /// Material-local render targets (owner, name).
+    pub(crate) material_targets: HashMap<(u64, String), MaterialTarget>,
+    /// Draw-бакеты MaterialPass текущего кадра.
+    pub(crate) material_pass_draws: Vec<MaterialPassDraw>,
     /// Particle host вариантов; ошибка/отсутствие pipeline → built-in fallback.
     pub(crate) particle_variants: Vec<ParticleVariant>,
     pub(crate) variant_hashes: HashMap<(u64, u64), u64>,

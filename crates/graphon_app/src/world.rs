@@ -44,6 +44,7 @@ mod graphs;
 mod hierarchy;
 mod load;
 mod machine;
+mod material_pass;
 mod multiscene;
 pub mod navmesh;
 mod nla;
@@ -280,6 +281,10 @@ pub struct SurfaceMat {
 /// PBR/текстура/прозрачность ассета + резолвнутый uid шейдера + значения.
 #[derive(Clone, Debug)]
 pub struct ResolvedMaterialAsset {
+    /// uid `.gmat` — идентификатор pass-chain материала в кадре.
+    pub uid: u64,
+    /// false — базовый `shader` не рисуется, материал задан pass-list'ом.
+    pub base_pass: bool,
     pub albedo: Vec3,
     pub roughness: f32,
     pub metalness: f32,
@@ -343,6 +348,8 @@ impl ResolvedMaterialAsset {
             shader: self.shader,
             sg_params_key: 0,
             sg_statics_key: 0,
+            material_asset: self.uid,
+            base_pass: self.base_pass,
         }
     }
 }

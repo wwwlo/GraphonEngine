@@ -421,7 +421,10 @@ impl World {
                     o.instance.transparent,
                 ),
             };
-            if uid != 0 && self.graph_applies(uid, transparent) {
+            if uid != 0
+                && self.graph_applies(uid, transparent)
+                && object_asset.as_ref().is_none_or(|a| a.base_pass)
+            {
                 graph_reqs.push((uid, params));
             }
             for sm in o.instance.surface_mats.values() {
@@ -441,7 +444,10 @@ impl World {
                         (sm.material.shader, sm.sg_params.clone(), transparent)
                     }
                 };
-                if suid != 0 && self.graph_applies(suid, stransparent) {
+                if suid != 0
+                    && self.graph_applies(suid, stransparent)
+                    && sm_asset.as_ref().is_none_or(|a| a.base_pass)
+                {
                     graph_reqs.push((suid, sparams));
                 }
             }
@@ -462,14 +468,17 @@ impl World {
                                 None => (0, Default::default(), false),
                             },
                         };
-                        if suid != 0 && self.graph_applies(suid, stransparent) {
+                        if suid != 0
+                            && self.graph_applies(suid, stransparent)
+                            && asset.as_ref().is_none_or(|a| a.base_pass)
+                        {
                             graph_reqs.push((suid, sparams));
                         }
                     }
                 }
             }
         }
-        let surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
+        let mut surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
         let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
             (
                 *uid,
@@ -500,6 +509,14 @@ impl World {
         let resolve_shader = |material: &mut graphon_render::snapshot::MaterialSnapshot,
                               sg_params: &BTreeMap<String, SgParamValue>,
                               transparent: bool| {
+            if !material.base_pass {
+                // Материал полностью задан pass-list'ом: базовый gbuffer/
+                // glass-проход не рисуется (depth/цвет дают проходы).
+                material.shader = 0;
+                material.sg_params_key = 0;
+                material.sg_statics_key = 0;
+                return;
+            }
             let root_uid = material.shader;
             // Шейдер назначен (uid/сентинел загрузки), но не резолвится —
             // файл потерян или код не собрался: дефолтный PBR с розовым
@@ -943,12 +960,18 @@ impl World {
         // безвредно: в Opaque-списки они не компактятся (cull.wgsl), пасс
         // просто отработает по пустым спискам. SG-инстансы из стандартных
         // списков исключены — гейт по кастомной поверхности не нужен.
-        let has_opaque = instance_snaps.iter().any(|i| !i.material.forward);
+        let has_opaque = instance_snaps
+            .iter()
+            .any(|i| i.material.base_pass && !i.material.forward);
         // Mesh blend: есть fade-материалы — рендер обязан снять копию
         // prepass-глубины (fade_depth_copy) и форсировать сам prepass.
         let has_fade = instance_snaps
             .iter()
-            .any(|i| !i.material.forward && i.material.fade_distance > 0.0);
+            .any(|i| i.material.base_pass && !i.material.forward && i.material.fade_distance > 0.0);
+        // Многопроходные материалы: pass-графы идут в те же surface_graphs
+        // (варианты компилирует отдельный ensure), pass-chain — в снапшот.
+        let (material_pipelines, pass_entries) = self.material_pipeline_snapshots(&instance_snaps);
+        surface_entries.extend(pass_entries);
         RenderSnapshot {
             time_s: self.time_s,
             reset_history,
@@ -1242,6 +1265,7 @@ impl World {
             sky_graph: sky_entries.into_iter().next(),
             compute_graphs: compute_entries,
             fn_graphs: fn_entries,
+            material_pipelines,
             // Универсальный пасс (SG21c): свободный граф-замена deferred
             // light (GRAPHON_SG_PASS=light; позже — сцена).
             free_light: self.free_light.clone(),

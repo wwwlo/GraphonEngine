@@ -892,7 +892,7 @@ fn indirect_probe_nodes_are_surface_only() {
         let err = fragment_source(GLASS_WGSL, Some(&g))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("только surface-графам"), "{err}");
+        assert!(err.contains("surface/MaterialPass"), "{err}");
     }
 }
 

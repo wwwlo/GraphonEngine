@@ -8,7 +8,7 @@
 //! (стабильные диффы в git):
 //!
 //! ```yaml
-//! version: 1
+//! version: 2
 //! name: Ржавый металл
 //! shader:
 //!   uid: 12839945678901
@@ -23,6 +23,12 @@
 //!
 //! Уровни, если материал назначен объекту: дефолты layout'а < значения
 //! материала < оверрайды объекта (sg_params/42d).
+//!
+//! Многопроходный материал (v2): `targets` объявляет material-local render
+//! targets, `passes` — упорядоченный набор `MaterialPass`-шрафов с
+//! собственными MRT, depth/stencil и чтением целей других материалов.
+//! Пустые `passes`/`targets` не пишутся; старые `.gmat` v1 читаются с
+//! дефолтами (base_pass=true, без дополнительных проходов).
 
 use std::collections::BTreeMap;
 
@@ -31,7 +37,406 @@ use serde::{Deserialize, Serialize};
 use crate::scene::GesRef;
 use graphon_render::shader_graph::SgParamValue;
 
-pub const GMAT_VERSION: u32 = 1;
+pub const GMAT_VERSION: u32 = 2;
+
+/// Куда вставляется pass-list материала. Порядок фиксирован движковыми
+/// стадиями: pre_lighting → post_lighting → post_fogging.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassPhase {
+    /// После gbuffer, до decals: запись GBuffer/LightBuffer/depth/velocity/mask.
+    #[default]
+    PreLighting,
+    /// После forward_lit, до particles: цветовые оверлеи поверх света/GI/SSR.
+    PostLighting,
+    /// После particles_distortion, до forward_transparent: запись fogged.
+    PostFogging,
+}
+
+impl MaterialPassPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PreLighting => "до света",
+            Self::PostLighting => "после света",
+            Self::PostFogging => "после тумана",
+        }
+    }
+}
+
+/// Кадровый render target, доступный pass-list'у. Внутренние TAA/SSR/PT/post
+/// scratch-таргеты намеренно не входят: их содержимое живёт по своему
+/// расписанию и не является материалом.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialFrameTarget {
+    Gbuffer0,
+    Gbuffer1,
+    Gbuffer2,
+    LightBuffer,
+    GiApplied,
+    Fogged,
+    Depth,
+    DepthFade,
+    DepthMerged,
+    Velocity,
+    Mask,
+}
+
+/// Ссылка на цель: кадровая или material-local (имя из `targets`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MaterialPassTarget {
+    Frame(MaterialFrameTarget),
+    Custom { custom: String },
+}
+
+impl MaterialPassTarget {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Frame(t) => match t {
+                MaterialFrameTarget::Gbuffer0 => "GBuffer0".into(),
+                MaterialFrameTarget::Gbuffer1 => "GBuffer1".into(),
+                MaterialFrameTarget::Gbuffer2 => "GBuffer2".into(),
+                MaterialFrameTarget::LightBuffer => "LightBuffer".into(),
+                MaterialFrameTarget::GiApplied => "gi_applied".into(),
+                MaterialFrameTarget::Fogged => "fogged".into(),
+                MaterialFrameTarget::Depth => "depth".into(),
+                MaterialFrameTarget::DepthFade => "depth_fade".into(),
+                MaterialFrameTarget::DepthMerged => "depth_merged".into(),
+                MaterialFrameTarget::Velocity => "velocity".into(),
+                MaterialFrameTarget::Mask => "mask".into(),
+            },
+            Self::Custom { custom } => format!("custom:{custom}"),
+        }
+    }
+}
+
+/// Формат material-local target. Depth-форматы выбираются из тех, что
+/// поддержал адаптер; stencil доступен только у stencil-форматов.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassFormat {
+    #[default]
+    #[serde(rename = "rgba16f")]
+    Rgba16Float,
+    #[serde(rename = "rgba8unorm")]
+    Rgba8Unorm,
+    #[serde(rename = "rgba32f")]
+    Rgba32Float,
+    #[serde(rename = "r32float")]
+    R32Float,
+    #[serde(rename = "r16float")]
+    R16Float,
+    #[serde(rename = "rg8unorm")]
+    Rg8Unorm,
+    #[serde(rename = "r8unorm")]
+    R8Unorm,
+    #[serde(rename = "r32uint")]
+    R32Uint,
+    #[serde(rename = "rgba8uint")]
+    Rgba8Uint,
+    #[serde(rename = "depth32float_stencil8")]
+    Depth32FloatStencil8,
+    #[serde(rename = "depth24plus_stencil8")]
+    Depth24PlusStencil8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialPassTargetSpec {
+    pub name: String,
+    #[serde(default)]
+    pub format: MaterialPassFormat,
+    /// Доля внутреннего разрешения кадра (0.25..1.0).
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub scale: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassLoad {
+    #[default]
+    Load,
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassStore {
+    #[default]
+    Store,
+    Discard,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassBlendFactor {
+    Zero,
+    One,
+    SrcColor,
+    OneMinusSrcColor,
+    SrcAlpha,
+    OneMinusSrcAlpha,
+    DstColor,
+    OneMinusDstColor,
+    DstAlpha,
+    OneMinusDstAlpha,
+    SrcAlphaSaturated,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassBlendOp {
+    Add,
+    Subtract,
+    ReverseSubtract,
+    Min,
+    Max,
+}
+
+/// Полный blend-компонент; пресеты ниже — короткая запись частых случаев.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialPassBlendComponent {
+    pub src: MaterialPassBlendFactor,
+    pub dst: MaterialPassBlendFactor,
+    pub op: MaterialPassBlendOp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassBlend {
+    /// src=one, dst=zero.
+    Replace,
+    /// Обычный альфа-бленд: src=src_alpha, dst=one_minus_src_alpha.
+    Alpha,
+    /// Premultiplied: src=one, dst=one_minus_src_alpha.
+    Premultiplied,
+    /// src=one, dst=one.
+    Additive,
+    /// src=dst, dst=zero.
+    Multiply,
+    Custom {
+        color: MaterialPassBlendComponent,
+        alpha: MaterialPassBlendComponent,
+    },
+}
+
+impl Default for MaterialPassBlend {
+    fn default() -> Self {
+        Self::Replace
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialPassColorWrite {
+    #[serde(default = "default_true")]
+    pub r: bool,
+    #[serde(default = "default_true")]
+    pub g: bool,
+    #[serde(default = "default_true")]
+    pub b: bool,
+    #[serde(default = "default_true")]
+    pub a: bool,
+}
+
+impl Default for MaterialPassColorWrite {
+    fn default() -> Self {
+        Self {
+            r: true,
+            g: true,
+            b: true,
+            a: true,
+        }
+    }
+}
+
+impl MaterialPassColorWrite {
+    pub fn is_all(&self) -> bool {
+        self.r && self.g && self.b && self.a
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialPassColorTarget {
+    pub target: MaterialPassTarget,
+    #[serde(default)]
+    pub load: MaterialPassLoad,
+    #[serde(default)]
+    pub store: MaterialPassStore,
+    #[serde(default)]
+    pub blend: MaterialPassBlend,
+    #[serde(default, skip_serializing_if = "MaterialPassColorWrite::is_all")]
+    pub write: MaterialPassColorWrite,
+    /// Значение Clear; для Load не используется. Для integer-форматов
+    /// компоненты усекаются до u32.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<[f32; 4]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassCompare {
+    Never,
+    Less,
+    Equal,
+    LessEqual,
+    Greater,
+    NotEqual,
+    GreaterEqual,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassStencilOp {
+    #[default]
+    Keep,
+    Zero,
+    Replace,
+    Invert,
+    IncrementClamp,
+    DecrementClamp,
+    IncrementWrap,
+    DecrementWrap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialPassStencilFace {
+    #[serde(default = "default_stencil_compare")]
+    pub compare: MaterialPassCompare,
+    #[serde(default)]
+    pub pass: MaterialPassStencilOp,
+    #[serde(default)]
+    pub fail: MaterialPassStencilOp,
+    #[serde(default)]
+    pub depth_fail: MaterialPassStencilOp,
+}
+
+impl Default for MaterialPassStencilFace {
+    fn default() -> Self {
+        Self {
+            compare: MaterialPassCompare::Always,
+            pass: MaterialPassStencilOp::Keep,
+            fail: MaterialPassStencilOp::Keep,
+            depth_fail: MaterialPassStencilOp::Keep,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialPassStencil {
+    #[serde(default)]
+    pub reference: u32,
+    #[serde(default = "default_stencil_mask")]
+    pub read_mask: u32,
+    #[serde(default = "default_stencil_mask")]
+    pub write_mask: u32,
+    #[serde(default)]
+    pub front: MaterialPassStencilFace,
+    #[serde(default)]
+    pub back: MaterialPassStencilFace,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialPassDepth {
+    /// None — пасс без depth/stencil-вложения.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<MaterialPassTarget>,
+    #[serde(default = "default_depth_compare")]
+    pub compare: MaterialPassCompare,
+    #[serde(default)]
+    pub write: bool,
+    /// true — фрагмент пишет `@builtin(frag_depth)`; требует depth-цель.
+    #[serde(default)]
+    pub output: bool,
+    #[serde(default)]
+    pub load: MaterialPassLoad,
+    #[serde(default)]
+    pub store: MaterialPassStore,
+    #[serde(default = "default_depth_clear")]
+    pub clear: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stencil: Option<MaterialPassStencil>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPassReadAccess {
+    /// textureSample через material_sampler (только filterable float).
+    #[default]
+    Sample,
+    /// textureLoad без сэмплера; обязателен для depth/integer/unfilterable.
+    Load,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialPassRead {
+    /// Имя для WGSL-ноды чтения (уникальный идентификатор).
+    pub name: String,
+    pub target: MaterialPassTarget,
+    /// Задано — читается target другого `.gmat`; рендер требует явного
+    /// `after` на пасс-производитель.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<GesRef>,
+    #[serde(default)]
+    pub access: MaterialPassReadAccess,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GraphonMaterialPass {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<GesRef>,
+    #[serde(default)]
+    pub phase: MaterialPassPhase,
+    /// Отсечение граней (как SgRenderState у surface/glass).
+    #[serde(default)]
+    pub cull: graphon_render::shader_graph::SgCull,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color: Vec<MaterialPassColorTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<MaterialPassDepth>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<MaterialPassRead>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, SgParamValue>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub keywords: std::collections::BTreeSet<String>,
+}
+
+impl GraphonMaterialPass {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            shader: None,
+            phase: MaterialPassPhase::default(),
+            cull: graphon_render::shader_graph::SgCull::Off,
+            after: Vec::new(),
+            color: Vec::new(),
+            depth: None,
+            reads: Vec::new(),
+            params: BTreeMap::new(),
+            keywords: std::collections::BTreeSet::new(),
+        }
+    }
+}
+
+fn default_stencil_compare() -> MaterialPassCompare {
+    MaterialPassCompare::Always
+}
+
+fn default_stencil_mask() -> u32 {
+    0xff
+}
+
+fn default_depth_compare() -> MaterialPassCompare {
+    MaterialPassCompare::LessEqual
+}
+
+fn default_depth_clear() -> f32 {
+    1.0
+}
 
 /// Ассет-материал: шейдер + текстура + PBR + параметры.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -121,6 +526,16 @@ pub struct GraphonMaterial {
     /// не пишется.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub keywords: std::collections::BTreeSet<String>,
+    /// Базовый проход из `shader` (gbuffer/glass). false — материал
+    /// полностью определяется `passes`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub base_pass: bool,
+    /// Material-local render targets для pass-list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<MaterialPassTargetSpec>,
+    /// Дополнительные проходы материала (порядок = порядок внутри phase).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passes: Vec<GraphonMaterialPass>,
 }
 
 fn default_white3() -> [f32; 3] {
@@ -180,6 +595,9 @@ impl Default for GraphonMaterial {
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
             keywords: std::collections::BTreeSet::new(),
+            base_pass: true,
+            targets: Vec::new(),
+            passes: Vec::new(),
         }
     }
 }
@@ -194,12 +612,18 @@ impl GraphonMaterial {
     }
 
     /// Каноническая форма: serde_yaml_ng + BTreeMap — байт-стабильные диффы.
+    /// Сохранение всегда мигрирует открытый legacy-ассет на актуальную версию,
+    /// чтобы добавление `passes/targets` не оставляло их под `version: 1`.
     pub fn to_gmat_string(&self) -> Result<String, serde_yaml_ng::Error> {
-        serde_yaml_ng::to_string(self)
+        let mut canonical = self.clone();
+        canonical.version = GMAT_VERSION;
+        serde_yaml_ng::to_string(&canonical)
     }
 
     pub fn from_gmat_str(s: &str) -> Result<Self, serde_yaml_ng::Error> {
-        serde_yaml_ng::from_str(s)
+        let mut mat: Self = serde_yaml_ng::from_str(s)?;
+        mat.version = GMAT_VERSION;
+        Ok(mat)
     }
 }
 
@@ -384,6 +808,106 @@ mod tests {
         );
         let plain_back = GraphonMaterial::from_gmat_str(&plain).unwrap();
         assert_eq!(plain_back, GraphonMaterial::new("пустой"));
+    }
+
+    /// v2: pass-list и custom targets переживают round-trip; старый v1
+    /// читается с дефолтами (base_pass=true, без проходов).
+    #[test]
+    fn gmat_v2_pass_list_round_trip_and_v1_compat() {
+        let mut mat = GraphonMaterial::new("слои");
+        mat.targets.push(MaterialPassTargetSpec {
+            name: "coat".into(),
+            format: MaterialPassFormat::Rgba16Float,
+            scale: 0.5,
+        });
+        let mut pass = GraphonMaterialPass::new("coat_overlay");
+        pass.shader = Some(GesRef {
+            uid: 42,
+            path: "shader_graphs/coat.gsg".into(),
+        });
+        pass.phase = MaterialPassPhase::PostLighting;
+        pass.color.push(MaterialPassColorTarget {
+            target: MaterialPassTarget::Frame(MaterialFrameTarget::GiApplied),
+            load: MaterialPassLoad::Load,
+            store: MaterialPassStore::Store,
+            blend: MaterialPassBlend::Alpha,
+            write: MaterialPassColorWrite::default(),
+            clear: None,
+        });
+        pass.color.push(MaterialPassColorTarget {
+            target: MaterialPassTarget::Custom {
+                custom: "coat".into(),
+            },
+            load: MaterialPassLoad::Clear,
+            store: MaterialPassStore::Store,
+            blend: MaterialPassBlend::Replace,
+            write: MaterialPassColorWrite::default(),
+            clear: Some([0.0, 0.0, 0.0, 1.0]),
+        });
+        pass.depth = Some(MaterialPassDepth {
+            target: Some(MaterialPassTarget::Frame(MaterialFrameTarget::Depth)),
+            compare: MaterialPassCompare::LessEqual,
+            write: false,
+            output: false,
+            load: MaterialPassLoad::Load,
+            store: MaterialPassStore::Store,
+            clear: 1.0,
+            stencil: Some(MaterialPassStencil {
+                reference: 1,
+                read_mask: 0xff,
+                write_mask: 0xff,
+                front: MaterialPassStencilFace {
+                    compare: MaterialPassCompare::Equal,
+                    pass: MaterialPassStencilOp::Keep,
+                    fail: MaterialPassStencilOp::Keep,
+                    depth_fail: MaterialPassStencilOp::Keep,
+                },
+                back: MaterialPassStencilFace::default(),
+            }),
+        });
+        pass.reads.push(MaterialPassRead {
+            name: "prev_coat".into(),
+            target: MaterialPassTarget::Custom {
+                custom: "coat".into(),
+            },
+            material: None,
+            access: MaterialPassReadAccess::Sample,
+        });
+        mat.passes.push(pass);
+
+        let text = mat.to_gmat_string().unwrap();
+        assert!(text.contains("version: 2"));
+        assert!(text.contains("passes:") && text.contains("coat_overlay"));
+        assert!(text.contains("custom: coat"));
+        assert!(
+            text.contains("rgba16f"),
+            "формат target — serde-имя из docs"
+        );
+        assert!(text.contains("stencil:"));
+        let back = GraphonMaterial::from_gmat_str(&text).unwrap();
+        assert_eq!(back, mat);
+        assert_eq!(back.to_gmat_string().unwrap(), text, "байт-стабильность");
+
+        // v1-файл без новых полей: дефолты не ломают загрузку.
+        let v1 = "version: 1\nname: старый\n";
+        let old = GraphonMaterial::from_gmat_str(v1).unwrap();
+        assert_eq!(old.version, GMAT_VERSION);
+        assert!(old.base_pass);
+        assert!(old.passes.is_empty() && old.targets.is_empty());
+    }
+
+    #[test]
+    fn gmat_save_never_emits_v2_passes_under_legacy_version() {
+        let mut legacy = GraphonMaterial::new("legacy");
+        legacy.version = 1;
+        legacy.passes.push(GraphonMaterialPass::new("overlay"));
+        let text = legacy.to_gmat_string().unwrap();
+        assert!(text.contains("version: 2"));
+        assert!(!text.contains("version: 1"));
+        assert_eq!(
+            GraphonMaterial::from_gmat_str(&text).unwrap().version,
+            GMAT_VERSION
+        );
     }
 
     /// .gdm (50b): round-trip, дефолты не пишутся, флаги каналов едут.

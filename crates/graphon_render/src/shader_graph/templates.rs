@@ -30,6 +30,10 @@ pub const SG_FIXED_PROBE_END: &str = "//%SG_FIXED_PROBE_END%";
 /// каждый экземпляр заменяется на `out.sg_v_<имя> = …;` (String::replace
 /// попадает в обе функции).
 pub const SG_VSOUT_INIT: &str = "//%SG_VSOUT_INIT%";
+/// Маркер деклараций целей чтения MaterialPass-пасса (group 2).
+pub const SG_PASS_READ_DECLS: &str = "//%SG_PASS_READ_DECLS%";
+/// Маркер полей fragment output MaterialPass-пасса.
+pub const SG_PASS_OUT_FIELDS: &str = "//%SG_PASS_OUT_FIELDS%";
 
 /// Эпилог surface-блока (SG7b): tangent-space нормаль графа → мир через
 /// screen-space TBN (cotangent frame по производным мировой позиции и UV).
@@ -519,6 +523,9 @@ pub const PARTICLES_WGSL: &str = include_str!("../../../../shaders/particles.wgs
 pub const PARTICLES_SHADOW_WGSL: &str = include_str!("../../../../shaders/particles_shadow.wgsl");
 /// Шаблон compute-пасса (графы [`SgKind::Compute`], SG15).
 pub const COMPUTE_WGSL: &str = include_str!("../../../../shaders/compute_graph.wgsl");
+/// Шаблон прохода многопроходного материала (SgKind::MaterialPass):
+/// mesh-вершины + динамический fragment output под color targets пасса.
+pub const MATERIAL_PASS_WGSL: &str = include_str!("../../../../shaders/material_pass.wgsl");
 
 /// Шаблон под класс графа: исходник + имена финальных переменных,
 /// которые блок обязан определить (их читает код после маркеров).
@@ -545,6 +552,9 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
                 "sg_translucency",
             ],
         )),
+        // У MaterialPass финалы динамические (по color targets пасса) —
+        // шаблонный кодоген surface-класса к нему не применяется.
+        SgKind::MaterialPass => Ok((MATERIAL_PASS_WGSL, &[])),
         SgKind::Glass => Ok((GLASS_WGSL, &["sg_glass_color", "sg_glass_alpha"])),
         SgKind::Post => Ok((POST_WGSL, &["sg_color"])),
         SgKind::Sky => Ok((SKY_WGSL, &["sg_color"])),

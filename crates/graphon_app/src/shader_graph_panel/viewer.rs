@@ -163,6 +163,8 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
     match kind {
         // Выход (master-нода ASE — зелёная).
         SgNodeKind::SurfaceOutput
+        | SgNodeKind::MaterialPassOutput { .. }
+        | SgNodeKind::PassTargetRead { .. }
         | SgNodeKind::GlassOutput
         | SgNodeKind::PostOutput
         | SgNodeKind::SkyOutput

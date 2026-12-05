@@ -185,6 +185,7 @@ pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String
             false,
             1,
             false,
+            None,
         ),
     }
 }
@@ -199,7 +200,9 @@ pub fn fragment_source_with(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, false, 1, false)
+    generate_fragment(
+        base, graph, statics, false, fns, custom, false, 1, false, None,
+    )
 }
 
 /// Вариант с явным индексом биндинг-группы графовых ресурсов: forward-пасс
@@ -214,7 +217,32 @@ pub fn fragment_source_with_group(
     group: u32,
 ) -> Result<String, SgError> {
     generate_fragment(
-        base, graph, statics, false, fns, custom, false, group, false,
+        base, graph, statics, false, fns, custom, false, group, false, None,
+    )
+}
+
+/// Исходник прохода многопроходного материала: шаблон material_pass.wgsl,
+/// динамический fragment output по color targets и group(2) для чтения
+/// целей pass-list'а.
+pub fn material_pass_fragment_source(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+    layout: &crate::material_pass::MaterialPassLayout,
+) -> Result<String, SgError> {
+    generate_fragment(
+        base,
+        graph,
+        statics,
+        false,
+        fns,
+        custom,
+        false,
+        1,
+        false,
+        Some(layout),
     )
 }
 
@@ -229,7 +257,9 @@ pub fn late_fragment_source_with(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, false, 1, true)
+    generate_fragment(
+        base, graph, statics, false, fns, custom, false, 1, true, None,
+    )
 }
 
 /// Обратный DFS от выходных нод класса: ноды, реально участвующие в
@@ -239,6 +269,7 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
         matches!(
             k,
             SgNodeKind::SurfaceOutput
+                | SgNodeKind::MaterialPassOutput { .. }
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
                 | SgNodeKind::SkyOutput
@@ -354,7 +385,9 @@ pub fn shadow_fragment_source(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, true, 1, false)
+    generate_fragment(
+        base, graph, statics, false, fns, custom, true, 1, false, None,
+    )
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
@@ -377,6 +410,7 @@ pub fn fragment_source_export(
         false,
         1,
         false,
+        None,
     )
 }
 
@@ -764,11 +798,20 @@ fn generate_fragment(
     // Поздний custom-indirect вариант: экранные GI/SSR читают группу 3;
     // false — ранние варианты (заглушки = 0).
     screen_indirect_late: bool,
+    // MaterialPass: цели/форматы/чтения конкретного прохода. None — обычные
+    // классы; Some — шаблон material_pass.wgsl и динамический output.
+    material_pass_layout: Option<&crate::material_pass::MaterialPassLayout>,
 ) -> Result<String, SgError> {
     if graph.kind == SgKind::Function {
         return Err(SgError::BadFunction {
             node: 0,
             reason: "граф-функция не рендерится сам — вызывай его нодой «Вызов функции»".into(),
+        });
+    }
+    if graph.kind == SgKind::MaterialPass && material_pass_layout.is_none() {
+        return Err(SgError::NodeKindForbidden {
+            node: 0,
+            reason: "MaterialPass-граф требует layout прохода (color/depth/reads)".into(),
         });
     }
     let begin = base
@@ -810,12 +853,23 @@ fn generate_fragment(
     let block = if shadow {
         shadow_block(graph, inline_consts, &env)?
     } else {
-        surface_block_mode(graph, inline_consts, &env, false, early_screen_indirect)?
+        surface_block_mode(
+            graph,
+            inline_consts,
+            &env,
+            false,
+            early_screen_indirect,
+            material_pass_layout,
+        )?
     };
     let mut out = String::with_capacity(base.len() + block.len() + fn_defs.len());
     out.push_str(&base[..begin]);
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
+    if let Some(layout) = material_pass_layout {
+        out = out.replace(SG_PASS_READ_DECLS, &material_pass_read_decls(layout));
+        out = out.replace(SG_PASS_OUT_FIELDS, &material_pass_output_fields(layout));
+    }
     // Vertex-стадия (SG18b): один и тот же блок — в ОБЕИ vs-функции
     // Константы пробы экрана (SG50, glass): спан %SG_PROBE_*% подменяется
     // декларациями из настроек графа; у прочих шаблонов маркеров нет —
@@ -1163,7 +1217,7 @@ pub fn cut_span_lines(base: &str, begin: &str, end: &str) -> String {
 /// Compute — b5 bgl_sg_compute.
 pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
     let binding = match kind {
-        SgKind::Surface => 3,
+        SgKind::Surface | SgKind::MaterialPass => 3,
         SgKind::Glass => 5,
         SgKind::Post | SgKind::Sky | SgKind::Particle => 4,
         SgKind::Compute => 5,
@@ -1239,7 +1293,7 @@ fn defaults_sidecar(graph: &ShaderGraph) -> Vec<(u64, String, String)> {
 /// Тело блока поверхности: под ним fs_gbuffer ждёт sg_albedo/sg_rough/
 /// sg_metal/sg_emissive. Отступ — как у кода fs_gbuffer (4 пробела).
 fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
-    surface_block_mode(graph, inline_consts, env, false, false)
+    surface_block_mode(graph, inline_consts, env, false, false, None)
 }
 
 /// Теневой блок: редукция до порта «Альфа» (обратный DFS от одного порта
@@ -1248,7 +1302,7 @@ fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Resul
 /// текстурный гейт среза: граф замещает текстуру слота; у частиц финал —
 /// sg_particle_alpha), TBN-эпилог поверхности опущен (нормаль тени не нужна).
 fn shadow_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
-    surface_block_mode(graph, inline_consts, env, true, false)
+    surface_block_mode(graph, inline_consts, env, true, false, None)
 }
 
 fn surface_block_mode(
@@ -1260,6 +1314,7 @@ fn surface_block_mode(
     // custom direct (shading model 1) — поздний проход заменит весь цвет,
     // поэтому движковой прямой свет не нужен.
     force_custom_direct: bool,
+    material_pass_layout: Option<&crate::material_pass::MaterialPassLayout>,
 ) -> Result<String, SgError> {
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
     let graph = &crate::shader_graph::prepare_graph(graph)?;
@@ -1300,6 +1355,10 @@ fn surface_block_mode(
         graph.kind,
         prune_ports.as_deref(),
     )?;
+    let ctx = match material_pass_layout {
+        Some(layout) => ctx.with_material_pass_layout(layout),
+        None => ctx,
+    };
     // Тень частиц не читает глубину/координаты камеры (их нет в смысловом
     // контракте particles_shadow.wgsl): DepthFade и ScreenPosition в поддереве
     // альфы — честная ошибка варианта, а не вычисление по тайлу атласа.
@@ -1345,6 +1404,12 @@ fn surface_block_mode(
         if graph.kind != SgKind::Particle {
             lines.push("    let sg_alpha_from_graph = true;".to_string());
         }
+    } else if graph.kind == SgKind::MaterialPass {
+        let layout = material_pass_layout.ok_or_else(|| SgError::NodeKindForbidden {
+            node: out_id,
+            reason: "MaterialPass-граф компилируется только с layout прохода".into(),
+        })?;
+        material_pass_final_lines(&ctx, out_id, layout, &mut lines)?;
     } else {
         let final_names = class_finals;
         for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
@@ -1364,6 +1429,143 @@ fn surface_block_mode(
         s.push_str(SURFACE_EPILOGUE);
     }
     Ok(s)
+}
+
+/// Финальные присваивания MaterialPass: color-пины → `mp_out.colorN`
+/// (адаптер под формат target) и опциональный frag_depth.
+fn material_pass_final_lines(
+    ctx: &Codegen<'_>,
+    out_id: u64,
+    layout: &crate::material_pass::MaterialPassLayout,
+    lines: &mut Vec<String>,
+) -> Result<(), SgError> {
+    let SgNodeKind::MaterialPassOutput { outputs, depth } = &ctx.node(out_id).kind else {
+        return Err(SgError::NodeKindForbidden {
+            node: out_id,
+            reason: "MaterialPass: выход должен быть MaterialPassOutput".into(),
+        });
+    };
+    if outputs.len() != layout.colors.len() {
+        return Err(SgError::NodeKindForbidden {
+            node: out_id,
+            reason: format!(
+                "MaterialPass: {} color-пинов при {} color targets",
+                outputs.len(),
+                layout.colors.len()
+            ),
+        });
+    }
+    if *depth != layout.depth.as_ref().is_some_and(|d| d.output) {
+        return Err(SgError::NodeKindForbidden {
+            node: out_id,
+            reason: "MaterialPass: флаг depth выхода не совпадает с depth.output пасса".into(),
+        });
+    }
+    let ports = ctx.node(out_id).kind.inputs();
+    for (i, color) in layout.colors.iter().enumerate() {
+        let expr = ctx.input_expr(out_id, &ports[i])?;
+        // input_expr уже привёл источник к объявленному vec4-пину выхода.
+        // Повторное использование исходной ширины здесь давало двойной
+        // coerce (`vec4f(vec4f(v, 0), 0)`) и невалидный WGSL.
+        let from = ports[i].ty;
+        let ty = crate::material_pass::color_type(color.format).map_err(|reason| {
+            SgError::NodeKindForbidden {
+                node: out_id,
+                reason: format!("MaterialPass color {i}: {reason}"),
+            }
+        })?;
+        let value = pass_color_expr(expr, from, ty, out_id)?;
+        lines.push(format!("    mp_out.color{i} = {value};"));
+    }
+    if *depth {
+        let port = &ports[layout.colors.len()];
+        let expr = ctx.input_expr(out_id, port)?;
+        let from = ctx.input_type(out_id, layout.colors.len() as u32, port);
+        if from.width() != 1 || from.is_bool() {
+            return Err(SgError::TypeMismatch {
+                node: out_id,
+                port: "depth".into(),
+                want: SgType::Scalar,
+                got: from,
+            });
+        }
+        lines.push(format!("    mp_out.depth = {expr};"));
+    }
+    Ok(())
+}
+
+fn pass_color_expr(
+    expr: String,
+    from: SgType,
+    target: crate::material_pass::PassColorType,
+    node: u64,
+) -> Result<String, SgError> {
+    use crate::material_pass::PassColorType as T;
+    if from.is_bool() {
+        return Err(SgError::TypeMismatch {
+            node,
+            port: "color".into(),
+            want: SgType::Vec4,
+            got: from,
+        });
+    }
+    Ok(match target {
+        T::Vec4f => splat(&expr, from, SgType::Vec4),
+        T::Vec2f => match from {
+            SgType::Scalar => format!("vec2f({expr})"),
+            SgType::Vec2 => expr,
+            _ => format!("{expr}.xy"),
+        },
+        T::F32 => {
+            if from.width() == 1 {
+                expr
+            } else {
+                format!("{expr}.x")
+            }
+        }
+        T::Vec4u => format!("vec4u(max({expr}, vec4f(0.0)))"),
+        T::U32 => {
+            if from.width() == 1 {
+                format!("u32(max({expr}, 0.0))")
+            } else {
+                format!("u32(max({expr}.x, 0.0))")
+            }
+        }
+    })
+}
+
+/// Декларации group(2) для PassTargetRead. Порядок = layout.reads; тот же
+/// порядок использует bind group в runtime.
+fn material_pass_read_decls(layout: &crate::material_pass::MaterialPassLayout) -> String {
+    use crate::material_pass::PassReadType;
+    let mut s = String::new();
+    for (i, r) in layout.reads.iter().enumerate() {
+        let ty = match r.ty {
+            PassReadType::FloatFilterable | PassReadType::FloatUnfilterable => "texture_2d<f32>",
+            PassReadType::Depth => "texture_depth_2d",
+            PassReadType::Uint => "texture_2d<u32>",
+        };
+        s.push_str(&format!(
+            "@group(2) @binding({i}) var sg_mp_read_{i}: {ty}; // read «{}»\n",
+            r.name
+        ));
+    }
+    s
+}
+
+/// Поля fragment output по форматам color targets + frag_depth.
+fn material_pass_output_fields(layout: &crate::material_pass::MaterialPassLayout) -> String {
+    let mut s = String::new();
+    for (i, c) in layout.colors.iter().enumerate() {
+        let ty = crate::material_pass::color_type(c.format)
+            .map(|t| t.wgsl())
+            .unwrap_or("vec4f");
+        s.push_str(&format!("    @location({i}) color{i}: {ty},\n"));
+    }
+    if layout.depth.as_ref().is_some_and(|d| d.output) {
+        s.push_str("    @builtin(frag_depth) depth: f32,\n");
+    }
+    s
 }
 
 /// Константы пробы экрана (SG50): подмена спана %SG_PROBE_*% в glass.wgsl
@@ -1402,10 +1604,13 @@ fn vertex_block(
     // Классы с vertex-стадией: surface (vs_mesh/vs_mesh_skinned — три
     // локала) и glass (SG52, vs_glass — только позиция/нормаль: у VsIn
     // стекла нет tangent/color).
-    if !matches!(graph.kind, SgKind::Surface | SgKind::Glass) {
+    if !matches!(
+        graph.kind,
+        SgKind::Surface | SgKind::Glass | SgKind::MaterialPass
+    ) {
         return Err(SgError::NodeKindForbidden {
             node: out_node.id,
-            reason: "vertex-стадия доступна в surface- и glass-графах".into(),
+            reason: "vertex-стадия доступна в surface-, glass- и MaterialPass-графах".into(),
         });
     }
     let out_id = out_node.id;
@@ -1675,6 +1880,9 @@ struct Codegen<'g> {
     /// Поверхностный набор кастомных параметров кадра (42a): смещения слов
     /// ноды «Параметры поверхности» резолвятся по нему.
     custom: &'g SgCustomParams,
+    /// Layout материального прохода: имена/типы целей чтения и форматы
+    /// выходов. None — обычные классы.
+    material_pass_layout: Option<&'g crate::material_pass::MaterialPassLayout>,
     output_id: u64,
 }
 
@@ -1841,10 +2049,10 @@ fn varying_init_block(
     if outs.is_empty() {
         return Ok(None);
     }
-    if graph.kind != SgKind::Surface {
+    if !matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass) {
         return Err(SgError::NodeKindForbidden {
             node: outs[0].id,
-            reason: "кастомные интерполяторы доступны только surface-графам".into(),
+            reason: "кастомные интерполяторы доступны только surface/MaterialPass-графам".into(),
         });
     }
     let ctx = Codegen::new_vertex_multi(graph, statics, inline_consts, custom)?;
@@ -1938,6 +2146,15 @@ impl<'g> Codegen<'g> {
             inline_consts,
             host,
         )
+    }
+
+    /// Контекст MaterialPass: тот же Codegen, но с layout'ом целей чтения.
+    pub(crate) fn with_material_pass_layout(
+        mut self,
+        layout: &'g crate::material_pass::MaterialPassLayout,
+    ) -> Self {
+        self.material_pass_layout = Some(layout);
+        self
     }
 
     /// Vertex-контекст с МНОГИМИ корнями (SG27g): каждая нода VaryingOut
@@ -2075,6 +2292,7 @@ impl<'g> Codegen<'g> {
                 "object.params6.w"
             },
             custom,
+            material_pass_layout: None,
             output_id,
         };
         cg.validate_branches()?;
@@ -2248,6 +2466,10 @@ impl<'g> Codegen<'g> {
         let out_kind = match stage {
             SgStage::Fragment => match graph.kind {
                 SgKind::Surface => SgNodeKind::SurfaceOutput,
+                SgKind::MaterialPass => SgNodeKind::MaterialPassOutput {
+                    outputs: Vec::new(),
+                    depth: false,
+                },
                 SgKind::Glass => SgNodeKind::GlassOutput,
                 SgKind::Post => SgNodeKind::PostOutput,
                 SgKind::Sky => SgNodeKind::SkyOutput,
@@ -2896,15 +3118,17 @@ impl<'g> Codegen<'g> {
                 )
             } else if kind.particle_only() && class != SgKind::Particle {
                 Some("нода доступна только particle-графам".to_string())
-            } else if class != SgKind::Surface && matches!(kind, SgNodeKind::SamplerState { .. }) {
+            } else if !matches!(class, SgKind::Surface | SgKind::MaterialPass)
+                && matches!(kind, SgNodeKind::SamplerState { .. })
+            {
                 // Пресеты сэмплеров биндит только geometry-группа surface-
                 // пайплайнов (g1b11..); у post/compute/sky свои линейные
                 // сэмплеры — SamplerState там нечему соответствовать.
                 Some(
-                    "состояние сэмплера — только surface-графы (пресеты биндит geometry-группа)"
+                    "состояние сэмплера — только surface/MaterialPass-графы (пресеты биндит geometry-группа)"
                         .to_string(),
                 )
-            } else if class != SgKind::Surface
+            } else if !matches!(class, SgKind::Surface | SgKind::MaterialPass)
                 && matches!(
                     kind,
                     SgNodeKind::TextureObject { .. } | SgNodeKind::SampleObject
@@ -2914,7 +3138,7 @@ impl<'g> Codegen<'g> {
                 // material_tex/material_data_tex биндит та же geometry-
                 // группа surface-пайплайнов.
                 Some(
-                    "текстура-объект — только surface-графы (material_* биндит geometry-группа)"
+                    "текстура-объект — только surface/MaterialPass-графы (material_* биндит geometry-группа)"
                         .to_string(),
                 )
             } else if class == SgKind::Compute && kind.fragment_only() {
@@ -2931,45 +3155,56 @@ impl<'g> Codegen<'g> {
                 // Функциональные пины (SG19) живут только в .gsf; вызов —
                 // в любом шаблонном классе (кросс-класс, см. ниже).
                 Some("вход/выход функции — только в графах-функциях (.gsf)".to_string())
-            } else if matches!(kind, SgNodeKind::TangentWorld) && graph.kind != SgKind::Surface {
-                Some("тангент (мир) есть только у surface-графов".to_string())
+            } else if matches!(kind, SgNodeKind::TangentWorld)
+                && !matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass)
+            {
+                Some("тангент (мир) есть только у surface/MaterialPass-графов".to_string())
             } else if matches!(kind, SgNodeKind::SurfaceParameters { .. })
-                && graph.kind != SgKind::Surface
+                && !matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass)
             {
                 // 42a: буфер блоков биндит только geometry-группа surface-
                 // пайплайнов; glass/post/compute классов в v1 нет.
-                Some("параметры поверхности доступны только surface-графам".to_string())
+                Some("параметры поверхности доступны surface/MaterialPass-графам".to_string())
             } else if matches!(kind, SgNodeKind::MaterialParameters { .. })
-                && graph.kind != SgKind::Surface
+                && !matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass)
             {
                 // 42b: тот же буфер geometry-группы; стекло/пост — позже.
-                Some("параметры материала доступны только surface-графам".to_string())
+                Some("параметры материала доступны surface/MaterialPass-графам".to_string())
             } else if matches!(
                 kind,
                 SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. }
-            ) && graph.kind != SgKind::Surface
+            ) && !matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass)
             {
                 // SG26f: массив sg_env_tex биндит geometry-sg группа; у
                 // стекла слота нет (добавить в bgl_glass_sg по потребности).
-                Some("окружение (equirect) доступно только surface-графам".to_string())
+                Some("окружение (equirect) доступно surface/MaterialPass-графам".to_string())
             } else if matches!(
                 kind,
                 SgNodeKind::SampleIrradiance | SgNodeKind::SampleReflectionProbe
-            ) && class != SgKind::Surface
+            ) && !matches!(class, SgKind::Surface | SgKind::MaterialPass)
             {
-                Some("APV и reflection-пробы доступны только surface-графам".to_string())
+                Some("APV и reflection-пробы доступны surface/MaterialPass-графам".to_string())
             } else if matches!(kind, SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr)
                 && class != SgKind::Surface
             {
-                Some("экранные GI/SSR доступны только surface-графам".to_string())
+                Some("экранные GI/SSR доступны только surface-графам".into())
+            } else if class == SgKind::MaterialPass && kind.material_pass_unsupported() {
+                Some(
+                    "фиксированный scene_color/g_depth недоступен MaterialPass — объявите target в reads и используйте PassTargetRead"
+                        .into(),
+                )
             } else if matches!(
                 kind,
                 SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }
-            ) && graph.kind != SgKind::Surface
+            ) && !matches!(graph.kind, SgKind::Surface | SgKind::MaterialPass)
             {
                 // SG27g: varying'и объявляет только mesh.wgsl (маркеры
                 // %SG_VSOUT_*%); glass/post/compute шаблоны не трогаем.
-                Some("кастомные интерполяторы доступны только surface-графам".to_string())
+                Some("кастомные интерполяторы доступны surface/MaterialPass-графам".to_string())
+            } else if matches!(kind, SgNodeKind::PassTargetRead { .. })
+                && class != SgKind::MaterialPass
+            {
+                Some("чтение цели прохода доступно только MaterialPass-графам".to_string())
             } else if kind.glass_only() && graph.kind != SgKind::Glass {
                 // SG52 (screen_probe): эмиссия ссылается на скоуп fs_glass
                 // (screen_probe/scene_color/прелюда/in.pos) — прочим
@@ -4044,6 +4279,56 @@ impl<'g> Codegen<'g> {
                 return Ok(crate::shader_graph::catalog::tex_out(&sample, out_port));
             }
             _ => {}
+        }
+        // Чтение цели MaterialPass-пасса: bindings группы 2, порядок = reads
+        // layout'а. Имя ноды — локальный alias из pass-list.
+        if let SgNodeKind::PassTargetRead { name, access } = &node.kind {
+            let layout = self
+                .material_pass_layout
+                .ok_or_else(|| SgError::NodeKindForbidden {
+                    node: id,
+                    reason: "PassTargetRead допустим только в MaterialPass-графе".into(),
+                })?;
+            let idx = layout
+                .reads
+                .iter()
+                .position(|r| r.name == *name)
+                .ok_or_else(|| SgError::NodeKindForbidden {
+                    node: id,
+                    reason: format!("read «{name}» не объявлен в reads прохода"),
+                })? as u32;
+            let read = &layout.reads[idx as usize];
+            let tex = format!("sg_mp_read_{idx}");
+            let uv = self.input_expr(id, &node.kind.inputs()[0])?;
+            let coord = format!(
+                "vec2i(clamp({uv} * vec2f(textureDimensions({tex})), vec2f(0.0), vec2f(textureDimensions({tex})) - vec2f(1.0)))"
+            );
+            let value = match read.ty {
+                crate::material_pass::PassReadType::FloatFilterable => {
+                    if *access == SgPassReadAccess::Sample
+                        && read.access == crate::material_pass::PassReadAccess::Sample
+                    {
+                        format!("textureSample({tex}, material_sampler, {uv})")
+                    } else {
+                        format!("textureLoad({tex}, {coord}, 0)")
+                    }
+                }
+                crate::material_pass::PassReadType::FloatUnfilterable
+                | crate::material_pass::PassReadType::Uint => {
+                    format!("textureLoad({tex}, {coord}, 0)")
+                }
+                crate::material_pass::PassReadType::Depth => {
+                    format!("vec4f(textureLoad({tex}, {coord}, 0), 0.0, 0.0, 0.0)")
+                }
+            };
+            return Ok(match read.ty {
+                crate::material_pass::PassReadType::Uint => {
+                    // textureLoad texture_2d<u32> → vec4u; WGSL умеет
+                    // покомпонентное vec4f(vec4u).
+                    format!("vec4f({value})")
+                }
+                _ => value,
+            });
         }
         // StaticSwitch (SG11b): мёртвая ветка не эмитится — значение
         // стата выбирает вход прямо в кодогене. Loop (SG12) эмитится

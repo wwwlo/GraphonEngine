@@ -456,6 +456,8 @@ impl SgNodeKind {
             SgNodeKind::ParamColor { .. } => "Параметр (цвет)",
             SgNodeKind::ParamTexture { .. } => "Параметр (текстура)",
             SgNodeKind::SurfaceOutput => "Поверхность (выход)",
+            SgNodeKind::MaterialPassOutput { .. } => "Проход материала (выход)",
+            SgNodeKind::PassTargetRead { .. } => "Чтение цели прохода",
             SgNodeKind::SurfaceParameters { .. } => "Параметры поверхности",
             SgNodeKind::MaterialParameters { .. } => "Параметры материала",
             SgNodeKind::ParamGlobal { .. } => "Глобальный параметр",
@@ -812,6 +814,12 @@ impl SgNodeKind {
             SgNodeKind::SurfaceOutput => {
                 "Мастер-стек поверхностного шейдера: итоговые свойства поверхности."
             }
+            SgNodeKind::MaterialPassOutput { .. } => {
+                "Выход прохода материала: пины соответствуют color targets pass-list."
+            }
+            SgNodeKind::PassTargetRead { .. } => {
+                "Чтение render target'а, объявленного в reads прохода материала."
+            }
             SgNodeKind::GlassOutput => "Мастер-стек графа стекла.",
             SgNodeKind::PostOutput => "Мастер-стек пост-графа.",
             SgNodeKind::SkyOutput => "Мастер-стек графа неба.",
@@ -860,6 +868,40 @@ impl SgNodeKind {
                     }
                 })
                 .collect(),
+            // Выход прохода: color-пины + опциональный frag_depth.
+            SgNodeKind::MaterialPassOutput { outputs, depth } => {
+                let mut ports: Vec<SgPortVal> = outputs
+                    .iter()
+                    .map(|p| {
+                        let ty = p.sg_type();
+                        SgPortVal {
+                            name: p.name.clone(),
+                            ty,
+                            default: if p.default.is_empty() {
+                                zero_expr(ty)
+                            } else {
+                                p.default.clone()
+                            },
+                        }
+                    })
+                    .collect();
+                if *depth {
+                    ports.push(SgPortVal {
+                        name: "depth".into(),
+                        ty: SgType::Scalar,
+                        default: "1.0".into(),
+                    });
+                }
+                ports
+            }
+            // Чтение цели пасса: UV, по умолчанию — экранный UV пикселя.
+            SgNodeKind::PassTargetRead { .. } => vec![SgPortVal {
+                name: "uv".into(),
+                ty: SgType::Vec2,
+                // Цели пасса — экранные render targets; дефолт — экранный
+                // UV пикселя, как у ScreenPosition.
+                default: "(in.pos.xy * frame.viewport.zw)".into(),
+            }],
             // Выход функции: возвращаемые пины (непоключённый — ноль типа).
             SgNodeKind::FunctionOutput { outputs } => outputs
                 .iter()
@@ -2631,6 +2673,7 @@ impl SgNodeKind {
             SgNodeKind::ParticleWorldNormal => &[SgType::Vec3],
             // Flow-UV: две фазы и вес crossfade.
             SgNodeKind::ParticleFlow => &[SgType::Vec2, SgType::Vec2, SgType::Scalar],
+            SgNodeKind::PassTargetRead { .. } => &[SgType::Vec4],
             SgNodeKind::Time
             | SgNodeKind::ParticleLifetime
             | SgNodeKind::ObjectRoughness
@@ -2790,6 +2833,7 @@ impl SgNodeKind {
             // Виртуальный выход как у Constant* (инлайн в позицию выражения).
             SgNodeKind::NamedConst { .. } => &[],
             SgNodeKind::SurfaceOutput => &[],
+            SgNodeKind::MaterialPassOutput { .. } => &[],
             SgNodeKind::GlassOutput => &[],
             SgNodeKind::PostOutput => &[],
             SgNodeKind::SkyOutput => &[],
@@ -2861,6 +2905,8 @@ impl SgNodeKind {
                 // in.local — фрагментный varying (SG46).
                 | SgNodeKind::LocalPosition
                 | SgNodeKind::SceneColor
+                | SgNodeKind::MaterialPassOutput { .. }
+                | SgNodeKind::PassTargetRead { .. }
                 | SgNodeKind::SampleObject
                 | SgNodeKind::SampleTextureLevel
                 | SgNodeKind::NumPointLights
@@ -3016,6 +3062,20 @@ impl SgNodeKind {
             return false;
         }
         self.pure_math()
+    }
+
+    /// Ноды фиксированного post/glass screen-стека, которых нет в шаблоне
+    /// MaterialPass. Чтение кадра там задаётся явно через PassTargetRead —
+    /// иначе кодоген сослался бы на отсутствующие scene_color/g_depth.
+    pub fn material_pass_unsupported(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::SceneColor
+                | SgNodeKind::SceneDepth
+                | SgNodeKind::SampleTextureLevel
+                | SgNodeKind::TextureLoad
+                | SgNodeKind::TextureDimensions
+        )
     }
 
     /// Нода только класса Glass (SG52): эмиссия ссылается на скоуп fs_glass
@@ -4063,6 +4123,11 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::SkyDir,
             // Экранная геометрия (SG26b): экранные UV, взгляд, битангент.
             || SgNodeKind::ScreenPosition,
+            // Чтение цели MaterialPass (имя выбирается в «Деталях»).
+            || SgNodeKind::PassTargetRead {
+                name: String::new(),
+                access: SgPassReadAccess::Sample,
+            },
             || SgNodeKind::ViewDirection,
             || SgNodeKind::BitangentWorld,
             // Проба экрана (SG52): свои пробы стекла — только glass-графы
