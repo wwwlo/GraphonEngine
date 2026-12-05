@@ -3,8 +3,10 @@
 //   %SG_PASS_READ_DECLS% — декларации целей чтения (group 2);
 //   %SG_PASS_OUT_FIELDS% — поля fragment output по форматам color targets;
 //   %SG_BEGIN%/%SG_END% — тело графа и присваивания выходов.
-// Вершинная часть повторяет контракт mesh.wgsl: pos/normal/uv/tangent/
-// color + skin (loc4/5), чтобы материал рисовался тем же mesh-дро.
+// Вершинная часть поддерживает два режима:
+// - geometry повторяет контракт mesh.wgsl: pos/normal/uv/tangent/color + skin;
+// - fullscreen рисует один треугольник без vertex buffers, сохраняя тот же
+//   VsOut-контракт для общего MaterialPass-кодогена.
 
 #import "common.wgsl"
 #import "objects.wgsl"
@@ -122,6 +124,49 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     );
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(prev_pos, 1.0);
+    out.obj = oi;
+    out.uv = in.uv;
+    out.color = in.color;
+    out.local = vs_pos;
+    //%SG_VSOUT_INIT%
+    return out;
+}
+
+// Fullscreen MaterialPass: один треугольник покрывает весь attachment.
+// cull[0] содержит репрезентативный видимый инстанс материала — он нужен
+// только для общего object/material контракта графа. Экранные эффекты должны
+// опираться на uv/reads/frame; mesh-атрибуты здесь синтетические.
+@vertex
+fn vs_material_pass_fullscreen(@builtin(vertex_index) vi: u32) -> VsOutGBuffer {
+    var p = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
+    let xy = p[vi];
+    let oi = cull[0];
+    let object = instances[oi];
+
+    var in: VsIn;
+    in.pos = vec3f(xy, 0.0);
+    in.normal = vec3f(0.0, 0.0, 1.0);
+    in.uv = vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
+    in.tangent = vec4f(1.0, 0.0, 0.0, 1.0);
+    in.color = vec4f(1.0);
+
+    var vs_pos = in.pos;
+    var vs_nrm = in.normal;
+    var vs_tan = in.tangent.xyz;
+    //%SG_VS_BEGIN%
+    //%SG_VS_END%
+    let world = object.model * vec4f(vs_pos, 1.0);
+
+    var out: VsOutGBuffer;
+    out.pos = vec4f(xy, 0.0, 1.0);
+    out.world = world.xyz;
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
+    out.tangent = vec4f(
+        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
+        in.tangent.w,
+    );
+    out.clip_now = out.pos;
+    out.clip_prev = out.pos;
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
