@@ -761,9 +761,8 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
 /// импорт; пост-параметры биндятся, чтобы размер совпал, читает их никто).
 /// Свои: cascade_vp (b1), sel (b2), shadow_list (b3), материальный массив
 /// (b4) и его сэмплер (b6), shadow_time (b7), точечные огни (b8),
-/// data-массив карт (b9), clamp-сэмплер (b10), main-camera g_depth (b12).
-/// Бюджет сэмпл-текстур фрагментной стадии: material_tex + data_tex +
-/// g_depth (g0) + env (g1b8) = 4 ≤ 16.
+/// data-массив карт (b9), clamp-сэмплер (b10). Бюджет сэмпл-текстур
+/// фрагментной стадии: material_tex + data_tex (g0) + env (g1b8) = 3 ≤ 16.
 pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
         BindGroupLayoutEntry {
@@ -888,9 +887,6 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
-        // Глубина основной камеры для ScreenPosition/DepthFade в теневом
-        // SG-контексте. Сам shadow-atlas остаётся только attachment'ом.
-        depth_tex_entry(12),
     ]
 }
 
