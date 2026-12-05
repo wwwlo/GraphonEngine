@@ -4673,7 +4673,7 @@ impl<'g> Codegen<'g> {
                 node: id,
                 path: path.clone(),
             })?;
-        let mut argv = Vec::with_capacity(node.kind.inputs().len() + 1);
+        let mut argv = Vec::with_capacity(node.kind.inputs().len() + 2);
         for p in node.kind.inputs().iter() {
             argv.push(self.input_expr(id, p)?);
         }
