@@ -164,8 +164,7 @@ impl World {
         let controls_camera = |asset: &SequenceAsset, take: usize| {
             asset.take_tracks(take).iter().any(|track| match track {
                 SeqTrack::Camera { entity, keys, .. } => {
-                    !keys.is_empty()
-                        && active == Some(self.resolve_sequence_entity(asset, *entity))
+                    !keys.is_empty() && active == Some(self.resolve_sequence_entity(asset, *entity))
                 }
                 SeqTrack::CameraCut { keys } => !keys.is_empty(),
                 _ => false,
@@ -1895,7 +1894,12 @@ impl World {
         let mut camera_plans: Vec<(usize, crate::sequence::CameraSample, Option<u64>)> = Vec::new();
         for (take, asset) in sources {
             for track in asset.take_tracks(*take) {
-                let SeqTrack::Camera { entity, spline, keys } = track else {
+                let SeqTrack::Camera {
+                    entity,
+                    spline,
+                    keys,
+                } = track
+                else {
                     continue;
                 };
                 let sampled = if *spline {
@@ -2256,9 +2260,11 @@ impl World {
                         }
                         SeqTrack::Anim { entity, keys } => {
                             let entity = self.resolve_sequence_entity(&layer.asset, *entity);
-                            cues.extend(anim_cues_between(keys, from, to).into_iter().map(|c| {
-                                (c.t, slot, entity, c.clip.clone(), c.fade, c.layer)
-                            }));
+                            cues.extend(
+                                anim_cues_between(keys, from, to)
+                                    .into_iter()
+                                    .map(|c| (c.t, slot, entity, c.clip.clone(), c.fade, c.layer)),
+                            );
                         }
                         _ => {}
                     }
@@ -2389,19 +2395,13 @@ impl World {
         let mut acc = (Vec3::ZERO, 0.0f32, 0.0f32, 0.0f32);
         for (take, asset) in sources {
             for track in asset.take_tracks(*take) {
-                let SeqTrack::CameraShake {
-                    entity: slot,
-                    keys,
-                } = track
-                else {
+                let SeqTrack::CameraShake { entity: slot, keys } = track else {
                     continue;
                 };
                 if self.resolve_sequence_entity(asset, *slot) != entity {
                     continue;
                 }
-                if let Some((pos, yaw, pitch, roll)) =
-                    sample_camera_shake_seeded(keys, t, entity)
-                {
+                if let Some((pos, yaw, pitch, roll)) = sample_camera_shake_seeded(keys, t, entity) {
                     acc.0 += pos;
                     acc.1 += yaw;
                     acc.2 += pitch;
