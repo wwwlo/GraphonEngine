@@ -186,21 +186,22 @@ fn clustered_points(
             let shadow = point_shadow_factor(world, n, pl, point_atlas, point_cmp);
             // Backlight точечных (SG-T2) слагаемым того же накопления —
             // импортер свободных графов держит одно += на if; view-формула
-            // та же, что у солнца (нормали листвы «вверх»). Теневой запрос
-            // БЕЗ смещения (нулевой нормаль): бэкфейсу acne не страшен —
-            // его собственная глубина равна пробе (bias 0.004 в z_ref
-            // уже проходит), а смещение у разрывов глубины (край проёма)
-            // читает соседние тексели и даёт полосатый вердикт. Чужой
-            // окклюдер между огнём и поверхностью гасит термин.
+            // та же, что у солнца (нормали листвы «вверх»).
+            //
+            // ВАЖНО: SSS не делает второй point-shadow sample с n=0.
+            // Нулевой normal-offset возвращал self-shadow acne на гладких
+            // кривых поверхностях: PCF превращал его в концентрические
+            // «отпечатки пальцев». Переиспользуем уже вычисленный shadow —
+            // он имеет normal-offset, тот же bias/PCF и сохраняет окклюзию
+            // чужой геометрией без отдельного нестабильного запроса.
             let back = pow(saturate(dot(v, -l)), 2.0);
-            let back_shadow = point_shadow_factor(world, vec3f(0.0), pl, point_atlas, point_cmp);
             // Тот же ворот от двойного счёта, что у солнца выше.
             let back_gate = 1.0 - saturate(dot(n, l));
             result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb
                 * point_light_falloff(dist, r) * spot_factor(pl, l) * shadow
-                + albedo * trans * back * back_gate * pl.color.rgb
+                + albedo * saturate(trans) * back * back_gate * pl.color.rgb
                     * point_light_falloff(dist, r) * spot_factor(pl, l)
-                    * back_shadow * SSS_GAIN;
+                    * shadow * SSS_GAIN;
         }
     }
     return result;
