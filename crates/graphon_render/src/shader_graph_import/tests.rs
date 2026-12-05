@@ -495,11 +495,7 @@ fn round_trip_shadow_atten() {
         n(2, 0.0, 0.0, SgNodeKind::Normal),
         n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
     ];
-    g.edges = vec![
-        e(2, 0, 1, 1),
-        e(1, 0, 0, 3),
-        e(3, 0, 0, 5),
-    ];
+    g.edges = vec![e(2, 0, 1, 1), e(1, 0, 0, 3), e(3, 0, 0, 5)];
     let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
     let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
     assert!(src.contains("sg_custom_shadow(in.world, sg2_0)"));

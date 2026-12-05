@@ -798,14 +798,17 @@ impl World {
             .collect();
         for (i, rel) in volume_refs {
             match world.load_shader_graph(&rel) {
-                Ok(uid) if world
-                    .shader_graphs
-                    .get(&uid)
-                    .is_some_and(|g| g.kind == graphon_render::SgKind::Volume) =>
+                Ok(uid)
+                    if world
+                        .shader_graphs
+                        .get(&uid)
+                        .is_some_and(|g| g.kind == graphon_render::SgKind::Volume) =>
                 {
                     world.fog_volume_nodes[i].shader = uid;
                 }
-                Ok(_) => log::warn!("volume-граф «{rel}» — класс не Volume, используется legacy fog"),
+                Ok(_) => {
+                    log::warn!("volume-граф «{rel}» — класс не Volume, используется legacy fog")
+                }
                 Err(e) => log::warn!("volume-граф «{rel}»: {e}"),
             }
         }

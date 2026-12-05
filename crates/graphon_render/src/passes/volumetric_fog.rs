@@ -74,7 +74,6 @@ fn fog_apply(ctx: &mut FrameContext, parity: u32) {
     pass.draw(0..3, 0..1);
 }
 
-
 /// Shader Graph Volume: premultiplied Beer-Lambert result is composited
 /// after the legacy froxel pass into the same TAA input/reactive mask.
 fn volume_apply(ctx: &mut FrameContext) {
@@ -111,7 +110,10 @@ fn volume_apply(ctx: &mut FrameContext) {
     });
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for draw in &ctx.resources.volume_runtime.draws {
-        let Some(pipeline) = ctx.resources.volume_runtime.variants
+        let Some(pipeline) = ctx
+            .resources
+            .volume_runtime
+            .variants
             .get(draw.variant)
             .and_then(|v| v.pipeline.as_ref())
         else {

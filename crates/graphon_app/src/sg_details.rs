@@ -2052,7 +2052,14 @@ mod tests {
         panel.selected = vec![0];
         let t = frame_texts(&details_frame(&mut panel));
         assert!(t.contains("Поверхность (выход)"), "заголовок ноды: {t}");
-        assert!(t.contains("Входы (8)"), "секция входов: {t}");
+        let inputs = graphon_render::shader_graph::SgNodeKind::SurfaceOutput.inputs();
+        assert!(
+            t.contains(&format!("Входы ({})", inputs.len())),
+            "секция входов: {t}"
+        );
+        for input in inputs {
+            assert!(t.contains(&input.name), "missing input {}: {t}", input.name);
+        }
         assert!(
             t.contains("✎"),
             "семантические дефолты — правка по «✎»: {t}"
