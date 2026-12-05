@@ -273,6 +273,23 @@ pub fn default_stages() -> Vec<Stage> {
             name: "gpu_cull",
             run: crate::passes::cull::run,
         },
+        // Тесселяция (compute) теперь до main shadow: и Z-prepass, и
+        // теневые SG-бакеты читают тот же актуальный LOD0.
+        Stage {
+            name: "tessellate",
+            run: crate::passes::tessellate::run,
+        },
+        // Main-camera depth готовим до теней. Обычно стадии пропускаются
+        // по прежним гейтам; particle ShadowCaster с DepthFade форсирует
+        // prepass + копию в rt.depth_fade, которую читает bgl_particles b2.
+        Stage {
+            name: "depth_prepass",
+            run: crate::passes::gbuffer::run_depth_prepass,
+        },
+        Stage {
+            name: "fade_depth_copy",
+            run: crate::passes::fade_depth_copy::run,
+        },
         // Отсев кастеров теней (38c): до теневых пассов — списки кастеров.
         Stage {
             name: "shadow_cull",
@@ -286,11 +303,6 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "point_shadow",
             run: crate::passes::point_shadow::run,
-        },
-        // Тесселяция (compute): до gbuffer — его слот LOD0 читает результат.
-        Stage {
-            name: "tessellate",
-            run: crate::passes::tessellate::run,
         },
         // Тени солнца в зеркале (Э4 плана снятия ограничений): мини-CSM
         // зеркальной камеры (2 каскада по 1024², верхний ряд своего атласа)
@@ -324,20 +336,6 @@ pub fn default_stages() -> Vec<Stage> {
         Stage {
             name: "planar_mips",
             run: crate::passes::planar_mips::run,
-        },
-        // Z-prepass: после tessellate — силуэт LOD0 обязан совпадать с
-        // gbuffer (иначе prepass дал бы глубину базовых буферов под
-        // тесселированной поверхностью).
-        Stage {
-            name: "depth_prepass",
-            run: crate::passes::gbuffer::run_depth_prepass,
-        },
-        // Mesh blend: копия prepass-глубины (БЕЗ fade-инстансов — fs_prepass
-        // их discard'ит) в rt.depth_fade — источник scene-z для depth-fade
-        // в gbuffer/forward. До gbuffer: дальше глубина уже с fade-мешами.
-        Stage {
-            name: "fade_depth_copy",
-            run: crate::passes::fade_depth_copy::run,
         },
         Stage {
             name: "gbuffer",
