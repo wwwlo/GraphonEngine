@@ -1,151 +1,81 @@
 ---
 name: egui-dev
-description: Справочник по egui 0.36 для кодинга UI GraphonEngine — контейнеры (Panel/Window/Area/ScrollArea), виджеты, layout, стили, immediate mode, хранение состояния, производительность. Применять при написании или правке ЛЮБОГО UI-кода редактора (панели, окна, тулбары, инспекторы, меню, виджеты), при вопросах «как в egui сделать X», «какой виджет использовать», а также перед тем как изобретать свой виджет. Для ловушек раскладки и страж-тестов есть отдельный скил egui-layout-guard — его правила здесь не дублируются, а дополняются.
+description: Справочник по egui 0.36, целиком выверенный по официальной документации (docs.rs egui / egui-wgpu / egui-winit 0.36.2, egui-snarl 0.12): единый egui::Panel, Context::run_ui, egui-wgpu Renderer (update_buffers+render), TexturesDelta-контракт, Response/Event/InputState, DragAndDrop, шрифты, нодовые графы snarl. Применять при ЛЮБОЙ работе с egui-кодом GraphonEngine и других Rust GUI — «добавь панель/кнопку/окно/виджет», «egui», «док», «snarl», «нодовый редактор», «UI редактора» — даже если слово egui не прозвучало.
 ---
 
-# egui-dev
+# egui-dev (egui 0.36, по документации)
 
-Технический справочник по egui 0.36.2 (версия зафиксирована в
-`crates/graphon_app/Cargo.toml`). Основан на официальной документации
-[docs.rs/egui](https://docs.rs/egui), демо [egui.rs](https://www.egui.rs)
-и разборе immediate mode от автора библиотеки.
+Справочник по egui 0.36.x. Каждый факт выверен по официальным докам соответствующей версии — без туториалов, без памяти о старых API.
 
-## Ментальная модель: immediate mode
+## Источники (эталоны для этой версии)
 
-Код UI выполняется каждый кадр (60+ раз/сек). Виджет — не объект, а
-вызов функции, который сразу раскладывает буквы, считает rect, проверяет
-мышь и кладёт Shape в список. Ничего не создаётся и не хранится между
-кадрами, кроме того, что ты сам положил в свою структуру состояния.
-
-Следствия:
-
-- Состояние (значения слайдеров, открытые вкладки, скролл) хранишь ТЫ
-  в `EditorSession`/компонентах, а не egui. `Slider::new(&mut value, …)`
-  читает и пишет твоё значение напрямую; egui его не запоминает.
-- Код виден целиком сверху вниз — никаких колбэков и message handlers.
-  Реакция на клик проверяется через `Response` сразу после создания.
-- Дорогие вычисления внутри UI-кода выполняются КАЖДЫЙ кадр.
-  Кэшируй (поле в сессии, `once-cell`-паттерн) всё, что не зависит
-  от ввода за кадр.
-
-## Иерархия: Context → контейнер → Ui
-
-`Context` (нужен на всё приложение один) → контейнер (`Panel`,
-`Window`, `Area`, `ScrollArea`) → `egui::Ui`, в котором живут виджеты.
-
-- Док-панели (`Panel::top/left/right/bottom` + `CentralPanel`) —
-  фиксированный скелет окна. В GraphonEngine порядок док-блока строго
-  до любых `Area` (иначе панель «молча ломается» — см. ловушку №4
-  в `egui-layout-guard`).
-- `Window` — плавающее окно с заголовком, драгом, ресайзом.
-- `Area` — свободно позиционируемый контент без рамки; всегда отдельный
-  слой (см. ловушку №7 про оверлей в `egui-layout-guard`).
-- `ScrollArea` — скролл-обёртка; режет контент по своему rect
-  (главный источник обрезки — там же).
-
-## Виджеты: что когда
-
-Базовый набор (документация, раздел Quick start):
-
-| Задача | Виджет |
+| Крейт | Документация |
 |---|---|
-| Кнопка | `ui.button("…")` → `Response`, проверять `.clicked()` |
-| Текст | `ui.label`, заголовок секции — `ui.heading` |
-| Строка ввода | `ui.text_edit_singleline(&mut String)` |
-| Число с ручным вводом | `ui.add(DragValue::new(&mut f32))` |
-| Число диапазоном | `ui.add(Slider::new(&mut f32, 0.0..=100.0))` |
-| Флаг | `ui.checkbox(&mut bool, "…")` |
-| Выбор из 2–4 вариантов | `ui.radio_value(&mut enum, variant, "…")` в `horizontal` |
-| Выбор из длинного списка | `ComboBox::from_id_salt(…).selected_text(…).show_ui(ui, …)` |
-| Скрываемая секция | `ui.collapsing("Заголовок", \|ui\| …)` |
-| Разделитель | `ui.separator()` |
-| Отступ сверху | `ui.add_space(8.0)` |
-| Кликабельная иконка | `ui.add(egui::Button::new(RichText::new("⛶").size(16.)).frame(false))` |
+| egui 0.36.2 | <https://docs.rs/egui/0.36.2> (гайд внутри: immediate mode, viewports, panels, шрифты) |
+| egui-wgpu 0.36.2 | <https://docs.rs/egui-wgpu/0.36.2> |
+| egui-winit 0.36.2 | <https://docs.rs/egui-winit/0.36.2> |
+| egui-snarl 0.12 | <https://docs.rs/egui-snarl/0.12> |
+| epaint (ре-экспорт из egui) | TexturesDelta, FontData и пр. — через доки egui |
 
-Правила выбора:
+Живое демо всех виджетов: <https://www.egui.rs/#demo> (исходники — `crates/egui_demo_lib`). При апгрейде версии первым делом — `CHANGELOG.md` в репо emilk/egui.
 
-- От 2 до ~4 взаимоисключающих опций — radio в один ряд, НЕ ComboBox:
-  все варианты видны без клика (эвристика «recognition over recall»,
-  см. `ui-design-principles`).
-- Всё, что чаще пары разменов значения, — DragValue (точный ввод руками
-  + драг), а не только Slider.
-- Свой виджет рисуй через `ui.allocate_rect`/`allocate_exact_size` +
-  `ui.interact(rect, id, Sense::click())` + `Painter`, а не через
-  комбинацию стоковых — образцы: `editor/widgets.rs` (иконки-пиннеры),
-  `content_browser.rs::tile_grid`.
+## Документированные переименования/изменения к 0.36
 
-`Response` — единственный канал взаимодействия: `.clicked()`,
-`.double_clicked()`, `.dragged()`, `.hovered()`, `.changed()`,
-`.context_menu(…)` (правый клик). Методы комбинируются:
-`if ui.button("…").clicked() { … }`.
+| В старых туториалах | egui 0.36 (по докам) |
+|---|---|
+| `TopBottomPanel`, `SidePanel` | нет: один тип `egui::Panel` (`top/left/right/bottom`) |
+| `Panel::show_inside` | deprecated → `show` |
+| `Panel::show_animated_inside` / `show_animated_between_inside` | deprecated → `show_collapsible` / `show_switched` |
+| `CentralPanel::new()` | нет конструктора: `no_frame()` / `default_margins()` / `default()` |
+| `panel.show(ctx, …)` | `show(&mut Ui, …)` — и Panel, и CentralPanel принимают **`&mut Ui`** |
+| `ctx.run(input, …)` | `Context::run_ui(input, \|ui\| …) -> FullOutput` (или `begin_pass`/`end_pass`) |
+| `ui.close_menu()` | `ui.close()` — «Find and close the first closable parent» (меню, попап) |
+| `Response::drag_released` | `drag_stopped` |
+| `DragValue::update_while_dragging` | `update_while_editing` |
+| `ComboBox::from_id_source` | `from_id_source` нет — `from_id_salt` |
+| `egui_wgpu::Renderer::paint(_and_update_textures)` | разобрано: `update_buffers` + `render` |
+| `egui_wgpu::Callback::new_paint` | `Callback::new_paint_callback(rect, callback)` |
+| `DragAndDrop::payload` → `Option<Payload>` | возвращает `Option<Arc<Payload>>`; есть `take_payload`, `has_any_payload` |
 
-## Layout внутри Ui
+## Цикл кадра без eframe (кратко; детали — references/integration-wgpu.md)
 
-- `ui.horizontal(|ui| …)` / `ui.vertical(|ui| …)` — ряд/колонка.
-- `ui.columns(n, |columns| …)` — равные колонки; для таблиц с
-  выравниванием лучше `egui::Grid` (выравнивает по колонкам сам).
-- Отступы и шаги: `ui.spacing_mut().item_spacing = vec2(8.0, 4.0)`
-  (стандарт проекта — `[8.0, 4.0]` для плотных форм,
-  `[10.0, 3.0]` для сеток, см. sg_details.rs, content_browser.rs).
-- `ui.available_width()` / `available_size()` — место остатка;
-  `ui.allocate_ui_with_layout` — явное «это занимает столько,
-  содержимое по этому выравниванию».
+```rust
+// egui-winit::State — «Handles the integration between egui and a winit Window», один на окно
+let state = egui_winit::State::new(ctx.clone(), ViewportId::ROOT, window,
+                                   Some(window.scale_factor() as f32), None, None);
 
-Ловушки раскладки (ScrollArea в horizontal, разгон окна широким
-контентом, ячейки сетки, перенос) и ОБЯЗАТЕЛЬНЫЙ страж-тест после
-правки — в скиле `egui-layout-guard`. Перед любой правкой раскладки
-читай его.
+// каждый кадр:
+state.on_window_event(window, &event);            // по мере прихода событий -> EventResponse
+let raw  = state.take_egui_input(window);          // RawInput (time + screen_rect)
+let full = ctx.run_ui(raw, |ui| { /* UI */ });     // FullOutput
+state.handle_platform_output(window, full.platform_output);
+let prims = ctx.tessellate(full.shapes, full.pixels_per_point);
+// интеграция ОБЯЗАНА применить full.textures_delta.set до рисования и free — после
+```
 
-## Стилизация
+## Документированные ловушки (все — из текста доков)
 
-- Глобально: `ctx.set_style_of(Theme::Dark, Arc::new(style))` или
-  изменить `ctx.style_mut()` в начале кадра.
-- Локально (одна ветка UI): `ui.style_mut().spacing.item_spacing.y = 0.0`
-  — но возвращай значение, если область переиспользуется
-  (правка style через `ui` живёт до конца области видимости `ui`).
-- Шрифты проекта ставятся в `editor/fonts.rs` — новые глифы/размеры
-  добавлять там, не инлайнить `FontDefinitions` в панели.
-- Иконки редактора — рисованные `Painter`-примитивы
-  (`editor/widgets.rs::paint_*_icon`), не текстовые эмодзи: они
-  отличаются по платформам.
+1. **Порядок панелей**: «The first panel you add will always be the outermost, and the last — innermost», и «⚠ Always add any CentralPanel last» — иначе панель не получит остаток места.
+2. **`Panel::show` принимает `&mut Ui`** — панели вкладываются друг в друга; у `top`/`bottom` по умолчанию **не** resizable (у `left`/`right` — resizable).
+3. **TexturesDelta-контракт**: «Apply before painting» (`set`), «free after painting» (`free`); `set` — `HashMap<TextureId, SmallVec<[ImageDelta; 1]>>` — применять все кусочки.
+4. `Renderer::render` требует `RenderPass<'static>`; `update_buffers` **обязателен до** `render` — иначе паника.
+5. **Deadlock**: `Context` лочится изнутри (`input`, `Response` клонирует контекст) — не использовать Context внутри context-locking closures (`ctx.input(|i| …)` — только короткое чтение).
+6. `Response::clicked()` — true и от **Space/Enter** и от accessibility-активации, если виджет sense-ит клики (`Label` — нет).
+7. `Response::hovered()` — false, пока тащат другой виджет, и у disabled-виджетов.
+8. `Area::new(id)` — «id must be globally unique»; `anchor` + `fixed_pos`/position вместе — ошибка; anchoring делает окно immovable.
+9. **Клавиатура**: `Event::Key.physical_key` — «mainly for games… it is not recommended»; логический `key` уважает keymap и сам падает на физический для не-латинских раскладок (Ctrl+V работает). `key_pressed` включает авто-повтор.
+10. **Шрифты**: дефолтные покрывают **только latin/cyrillic** (доки `Context::set_fonts`); CJK и пр. — `set_fonts(FontDefinitions)` или `add_font(FontInsert)`, активны со следующего пасса.
+11. `ScrollArea::auto_shrink` — по умолчанию true («egui will add blank space outside the scroll area»).
+12. egui-Window — не нативное окно; нативные — `Context::show_viewport_deferred`.
+13. `load_texture` — «Make sure to only call this ONCE… NOT in your main GUI code» (не immediate-safe).
+14. `Ui::allocate_rect(rect, sense)` **продвигает курсор лейаута** (expand min_rect + регистрирует в layout) — виджет, добавленный после него, встаёт правее/ниже. Иконки-кнопки в шапках нод (egui-snarl и пр.): рисуйте ШАПКУ сначала, клик-зону иконки — после (allocate от её реекта), иначе текст уплывает и клиппится у крайних нод. Родственный случай: `available_width()` в теле ноды snarl = ширина ноды прошлого кадра — аллокация «во всю ширину» даёт петлю роста (+px каждый кадр); размеры виджетов в нодах задавайте только фиксированными.
 
-## Состояние между кадрами
+## Роутинг
 
-- Простое (скролл, открытость collapsing, размер окна) egui хранит сам
-  по `Id` — стабильный `id_salt`/Id обязателен для всего, что
-  ресайзится или скроллится, иначе состояние слетает при изменении
-  текста заголовка.
-- Сложное (выбор сущности, история, промежуточный ввод) — только в
-  `EditorSession` / World-компонентах. Undo-логика — `editor/undo.rs`.
-- Анимации и «нажатость» кнопки: `ctx.animate_bool(id, on)` — не храни
-  свои таймеры.
-
-## Производительность
-
-- Весь UI-код исполняется каждый кадр: никаких аллокаций строк
-  (`format!`) в горячем пути без нужды, `RichText` собирать заранее,
-  если статичен.
-- `ui.label(format!("{value:.2}"))` на каждом кадре — нормально для
-  одной панели, тревожно для сотни строк списка — тогда виртуализация
-  (`ScrollArea` + ручной пропуск невидимых, образец — сетки
-  content_browser).
-- Тяжёлая работа (парсинг, IO) — НЕ внутри замыкания виджета; бери
-  готовое из сессии.
-
-## Headless-прогон и отладка
-
-- Headless-шаблон и страж-тест — рецепт в `egui-layout-guard`.
-- После каждого `ctx.run_ui` в тестах звать
-  `full.textures_delta.clear()` (паника в Drop иначе).
-- «Почему мой текст смазан» / «окна прозрачные» / «всё лесенкой» —
-  чек-лист рендер-интеграции (pixels_per_point, premultiplied alpha
-  `(ONE, ONE_MINUS_SRC_ALPHA)`, без sRGB-фреймбуфера) в разделе
-  «Debugging your renderer» документации egui; в проекте рендер
-  живёт в `graphon_gfx`, контракт `TexturesDelta` — там же.
-
-## Когда что читать
-
-- Правишь раскладку/добавляешь панель → `egui-layout-guard` (обязателен).
-- Думаешь, как ОФОРМИТЬ (иерархия, подписи, цвета, фидбек) →
-  `ui-design-principles`.
-- Закончил UI-фичу и проверяешь перед сдачей → `ui-quality-review`.
+| Задача | Читать |
+|---|---|
+| Интеграция с winit/wgpu, State, Renderer, текстуры, колбэки | [references/integration-wgpu.md](references/integration-wgpu.md) |
+| Panel/CentralPanel/Area/Window, порядок, размеры | [references/panels-windows.md](references/panels-windows.md) |
+| Виджеты, RichText, TextEdit, DragValue/Slider, ScrollArea, Painter | [references/widgets.md](references/widgets.md) |
+| Response, InputState, Event, DragAndDrop, файлы из проводника | [references/input-response.md](references/input-response.md) |
+| Нодовые графы egui-snarl 0.12 | [references/snarl.md](references/snarl.md) |
