@@ -694,6 +694,9 @@ pub struct Browser {
     /// По умолчанию true — выставляется при создании сессии
     /// (EditorUi::new; derive(Default) даёт false, как у прочих окон).
     pub docked: bool,
+    /// Последняя «здоровая» высота нижнего дока в points. В отличие от
+    /// egui PanelState это значение переносится между запусками редактора.
+    pub dock_height: Option<f32>,
     /// Показанная папка (rel от корня; "" — корень, [`BUILTIN_REL`] —
     /// процедурные меши).
     cwd: String,
@@ -1297,13 +1300,19 @@ pub fn browser_docked_ui(
     if session.browser.open && session.browser.docked {
         session.browser.poll_thumbs();
     }
-    let rect = crate::editor::docked_window_ui(
+    let saved_height = session.browser.dock_height;
+    let outcome = crate::editor::docked_window_ui_with_saved_size(
         &BROWSER_SPEC,
         ui,
         session.browser.open,
         session.browser.docked,
+        saved_height,
         |ui| browser_body_ui(ui, world, session, previews),
     );
+    let rect = outcome.map(|out| {
+        session.browser.dock_height = Some(out.persist_size);
+        out.shown
+    });
     if let Some(rect) = rect {
         session.browser.ensure_listing();
         browser_drop_zone_ui(ui, rect.top(), session);
