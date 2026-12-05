@@ -1185,7 +1185,7 @@ impl Renderer {
         // производитель которого в этом кадре не рисуется/не скомпилировался,
         // не может молча отдать содержимое старого кадра из target-cache.
         self.resources.build_material_pass_groups(device);
-        self.last_prep_breakdown.graph_instances =        self.last_prep_breakdown.graph_instances = self
+        self.last_prep_breakdown.graph_instances = self
             .resources
             .graph_draws
             .iter()

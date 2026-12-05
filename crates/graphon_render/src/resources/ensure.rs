@@ -3229,7 +3229,7 @@ impl FrameResources {
         }
     }
 
-    fn material_pass_target_view(    fn material_pass_target_view(
+    fn material_pass_target_view(
         &self,
         target: &crate::material_pass::PassTarget,
     ) -> Option<&wgpu::TextureView> {

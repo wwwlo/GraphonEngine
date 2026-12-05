@@ -347,7 +347,7 @@ impl World {
         None
     }
 
-    fn shader_uid_of_ref(    fn shader_uid_of_ref(&self, r: &crate::scene::GesRef) -> Option<u64> {
+    fn shader_uid_of_ref(&self, r: &crate::scene::GesRef) -> Option<u64> {
         if r.uid != 0
             && (self.shader_graphs.contains_key(&r.uid) || self.shader_codes.contains_key(&r.uid))
         {
