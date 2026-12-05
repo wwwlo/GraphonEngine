@@ -374,10 +374,10 @@ pub(crate) fn graph_has_screen_indirect_decls(graph: &ShaderGraph, fns: &dyn SgF
 /// Теневой вариант фрагмента (per-графный срез альфы в тенях): тот же
 /// модульный каркас, что у fragment_source_with, но блок графа редуцирован
 /// обратным DFS до порта «Альфа» (не весь граф), TBN-эпилог поверхности
-/// опущен, декларации теневого атласа не инжектятся (атлас — depth-таргет
-/// теневого пасса, сэмплинг дал бы feedback-ошибку валидации; граф с
-/// ShadowAtten в поддереве альфы падает на валидации — вариант получает
-/// дефолтное тело шаблона = семантика fs_shadow). База — sg_shadow.wgsl;
+/// опущен. Теневой атлас не читается (он depth-target текущего пасса);
+/// ShadowAtten получает нейтральную заглушку = 1, поэтому alpha/cutout
+/// цепочка остаётся валидной без feedback и без отката всего шейдера.
+/// База — sg_shadow.wgsl;
 /// для `SgKind::Particle` — particles_shadow.wgsl, альфа читается с порта
 /// «Альфа» ParticleOutput (`sg_particle_alpha`).
 pub fn shadow_fragment_source(
@@ -994,21 +994,27 @@ fn generate_fragment(
     }
     // Тени (SG12c) + equirect-окружение (SG26f) + тела функций (SG19): все
     // фрагменты встают после раскрытия #import; функции ПОСЛЕ теневых
-    // деклараций — тело функции может звать sg_custom_shadow; env-декларации
-    // последними — хелпер не звёт ни тени, ни функции. Теневой вариант
-    // атлас НЕ инжектит: sg_shadow.wgsl его не декларирует (таргет пасса).
-    let has_shadow = !shadow
-        && (graph
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
-            || plan.order.iter().any(|(_, uid, path)| {
-                fns.resolve_fn(*uid, path).is_some_and(|fg| {
+    // деклараций — тело функции может звать sg_custom_shadow. И root, и
+    // .gsf проверяем после prepare_graph, чтобы ShadowAtten внутри Subgraph
+    // не потерял необходимые декларации.
+    let has_shadow_node = flat
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
+        || plan.order.iter().any(|(_, uid, path)| {
+            fns.resolve_fn(*uid, path)
+                .and_then(|fg| prepare_graph(fg).ok())
+                .is_some_and(|fg| {
                     fg.nodes
                         .iter()
                         .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
                 })
-            }));
+        });
+    // В обычном surface/material-pass нужен атлас. В ShadowCaster тот же
+    // вызов получает neutral stub: читать depth attachment текущего пасса
+    // нельзя, но из-за одной ноды больше не теряем всю alpha/cutout-цепочку.
+    let has_shadow = !shadow && has_shadow_node;
+    let has_shadow_stub = shadow && has_shadow_node;
     // Тени точечных (38d): тот же пер-графовый инжект, что у солнечного
     // атласа; в теневой вариант не идёт (таргет пасса — свой depth).
     let has_point_shadow = !shadow
@@ -1086,6 +1092,7 @@ fn generate_fragment(
         })
         .collect();
     if has_shadow
+        || has_shadow_stub
         || has_point_shadow
         || has_apv
         || has_reflection_probe
@@ -1111,6 +1118,8 @@ fn generate_fragment(
         };
         if has_shadow {
             insert.push_str(&rebind(SG_SHADOW_DECLS));
+        } else if has_shadow_stub {
+            insert.push_str(SG_SHADOW_CASTER_STUB);
         }
         if has_point_shadow {
             insert.push_str(&rebind(SG_POINT_SHADOW_DECLS));

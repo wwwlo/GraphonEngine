@@ -122,11 +122,42 @@ fn shadow_atten_node_validates() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
-    assert!(src.contains("if (frame.shadows.x < 0.5)"));
-    assert!(src.contains("if (view_dist > cascade_split_far(k)"));
-    assert!(src.contains("let tuv = clamp(uv, tile + vec2f(half_tex)"));
+    assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world, geom_n);"));
+    assert!(src.contains("let strength = clamp(frame.shadows.x, 0.0, 1.0);"));
+    assert!(src.contains("world + offset_n * texel_world * frame.shadow_extra.x"));
+    assert!(src.contains("if (frame.shadow_extra.z < 0.5)"));
+    assert!(src.contains("let soft = frame.shadow_params.z;"));
+    assert!(src.contains("for (var i = 0u; i < SG_SHADOW_TAPS; i++)"));
+    assert!(src.contains("k + 1u < u32(frame.shadow_params.x)"));
+    assert!(src.contains("let max_d = frame.shadow_params.y;"));
+    assert!(src.contains("texel_world * frame.shadow_extra.y"));
+    assert!(src.contains("return mix(1.0, clamp(vis, 0.0, 1.0), strength);"));
     assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
+}
+
+/// В ShadowCaster ShadowAtten не читает depth-target: нейтральный stub
+/// сохраняет графовую alpha/cutout-цепочку и WGSL остаётся валиден.
+#[test]
+fn shadow_atten_alpha_uses_shadow_caster_stub() {
+    let mut g = ShaderGraph::new_surface("shadow-atten-alpha");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(2, 0.0, 0.0, SgNodeKind::ShadowAtten),
+    ];
+    g.edges = vec![e(2, 0, 1, 6)];
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("fn sg_custom_shadow(_world: vec3f, _normal: vec3f) -> f32"));
+    assert!(src.contains("let sg2_0 = sg_custom_shadow(in.world, geom_n);"));
+    assert!(src.contains("let sg_alpha = sg2_0;"));
+    assert!(!src.contains("var sg_shadow_atlas"));
 }
 
 /// Спот-затухание: SpotAtten зовёт spot_factor с индексом огня и L;

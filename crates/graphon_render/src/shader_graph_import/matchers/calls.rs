@@ -779,7 +779,6 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
     // Унарные типизированные.
     const UNARY_TYPED: &[(&str, SgNodeKind, Ty)] = &[
         ("length", SgNodeKind::Length, (false, 1)),
-        ("sg_custom_shadow", SgNodeKind::ShadowAtten, (false, 1)),
         ("hash12", SgNodeKind::Hash12, (false, 1)),
         ("oct_decode", SgNodeKind::OctDecode, (false, 3)),
         ("oct_normal_world", SgNodeKind::OctNormalWorld, (false, 3)),
@@ -803,6 +802,33 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
             }));
         }
     }
+    // Shadow Attenuation v2: world + normal. Старый экспорт с одним
+    // аргументом тоже принимаем — normal остаётся Free и возьмёт дефолт
+    // geom_n при регенерации.
+    if name == "sg_custom_shadow" && (args.len() == 1 || args.len() == 2) {
+        let ports = SgNodeKind::ShadowAtten.inputs();
+        let world = im.bind_slot(
+            unwrap_to(&args[0], ports[0].ty.width() as u8, false),
+            &ports[0].default,
+            false,
+        )?;
+        let normal = if let Some(arg) = args.get(1) {
+            im.bind_slot(
+                unwrap_to(arg, ports[1].ty.width() as u8, false),
+                &ports[1].default,
+                false,
+            )?
+        } else {
+            PortVal::Free
+        };
+        return Ok(Some(Matched {
+            kind: SgNodeKind::ShadowAtten,
+            in_ports: vec![world, normal],
+            out_port: 0,
+            out_ty: (false, 1),
+        }));
+    }
+
     // Бинарные/тернарные — по собственным таблицам портов.
     const NARY: &[(&str, SgNodeKind)] = &[
         ("min", SgNodeKind::Min),

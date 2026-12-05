@@ -485,6 +485,40 @@ fn round_trip_spot_and_point_light_outputs() {
     assert_eq!(sorted_norm(&src), sorted_norm(&back));
 }
 
+/// Shadow Attenuation — round-trip новой сигнатуры world + normal.
+#[test]
+fn round_trip_shadow_atten() {
+    let mut g = ShaderGraph::new_surface("shadow-atten");
+    g.nodes = vec![
+        n(0, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        n(1, 0.0, 0.0, SgNodeKind::ShadowAtten),
+        n(2, 0.0, 0.0, SgNodeKind::Normal),
+        n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+    ];
+    g.edges = vec![
+        e(2, 0, 1, 1),
+        e(1, 0, 0, 3),
+        e(3, 0, 0, 5),
+    ];
+    let (tpl, _) = shader_graph::template_for(SgKind::Surface).unwrap();
+    let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
+    assert!(src.contains("sg_custom_shadow(in.world, sg2_0)"));
+    let imported = match wgsl_to_graph(&src) {
+        Ok(g) => g,
+        Err(e) => panic!(
+            "{e}
+--- wgsl ---
+{src}"
+        ),
+    };
+    assert!(imported
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten)));
+    let back = fragment_source_export(tpl, &imported, &shader_graph::NoFnSource).unwrap();
+    assert_eq!(sorted_norm(&src), sorted_norm(&back));
+}
+
 /// Тень точечного (PointShadowAtten) — round-trip через pl_ref и
 /// sg_point_shadow(..., material_sampler).
 #[test]

@@ -2090,8 +2090,10 @@ pub enum SgNodeKind {
     /// uniform-массива — как в light.wgsl; биндинг уже в bgl_frame (b1),
     /// в glass/post не объявлен.
     PointLightByIndex,
-    /// Теневая аттенюация по теневому атласу (SG12c): один тап, жёсткая
-    /// тень (сглаженное shadow_vis в gbuffer-фазе ещё не существует).
+    /// Полная аттенюация тени солнца по CSM (SG12c): world + normal,
+    /// normal-offset, soft blocker search, blend каскадов, fade дальности
+    /// и глобальная сила теней. Temporal shadow_vis ещё недоступен в этой
+    /// фазе, поэтому helper использует стабильный world-space pattern.
     ShadowAtten,
     /// Угловое затухание прожектора по индексу огня — spot_factor()
     /// (smoothstep по cos конусов; у точечного огня = 1). Входы: index,

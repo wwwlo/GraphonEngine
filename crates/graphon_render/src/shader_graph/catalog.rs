@@ -416,7 +416,7 @@ impl SgNodeKind {
             SgNodeKind::CameraPos => "Позиция камеры",
             SgNodeKind::NumPointLights => "Число точечных огней",
             SgNodeKind::PointLightByIndex => "Точечный огонь",
-            SgNodeKind::ShadowAtten => "Тень (атлас)",
+            SgNodeKind::ShadowAtten => "Shadow Attenuation",
             SgNodeKind::SpotAtten => "Спот-затухание",
             SgNodeKind::PointShadowAtten => "Тень точечного (атлас)",
             SgNodeKind::SampleIrradiance => "Sample Irradiance / Baked GI",
@@ -769,7 +769,7 @@ impl SgNodeKind {
             SgNodeKind::PointLightByIndex => {
                 "Параметры точечного огня по индексу — для циклов по огням."
             }
-            SgNodeKind::ShadowAtten => "Затенение из атласа теней: 0 — в тени, 1 — на свету.",
+            SgNodeKind::ShadowAtten => "Полная аттенюация тени солнца: CSM, normal-offset, soft shadows, blend каскадов и fade дальности. 0 — полная тень, 1 — свет.",
             SgNodeKind::SpotAtten => {
                 "Угловое затухание прожектора по индексу огня: 1 внутри конуса, 0 снаружи; у точечного огня всегда 1."
             }
@@ -2174,11 +2174,18 @@ impl SgNodeKind {
                 ty: SgType::Scalar,
                 default: "0.0",
             }],
-            SgNodeKind::ShadowAtten => &[SgPort {
-                name: "world",
-                ty: SgType::Vec3,
-                default: "in.world",
-            }],
+            SgNodeKind::ShadowAtten => &[
+                SgPort {
+                    name: "world",
+                    ty: SgType::Vec3,
+                    default: "in.world",
+                },
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "geom_n",
+                },
+            ],
             SgNodeKind::SpotAtten => &[
                 SgPort {
                     name: "index",
@@ -3996,7 +4003,7 @@ impl SgNodeKind {
             SgNodeKind::FovTan => "frame.fog.z".into(),
             SgNodeKind::CameraAspect => "frame.misc.z".into(),
             SgNodeKind::NumPointLights => "frame.params.w".into(),
-            SgNodeKind::ShadowAtten => format!("sg_custom_shadow({})", ins[0]),
+            SgNodeKind::ShadowAtten => format!("sg_custom_shadow({}, {})", ins[0], ins[1]),
             SgNodeKind::SpotAtten => {
                 let idx = format!("u32(max({}, 0.0))", ins[0]);
                 format!("spot_factor(point_lights[{idx}], {})", ins[1])
