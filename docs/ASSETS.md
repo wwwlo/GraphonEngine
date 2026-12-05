@@ -371,7 +371,8 @@ flipbook/flow/premultiplied-путь и подходит для A/B с built-in.
 `fade_distance`, `params` (оверрайды параметров графа), `custom_params`,
 `keywords`. Версия 2 добавляет многопроходность: `base_pass`, `targets`
 (material-local render targets) и `passes` (упорядоченные MaterialPass-
-проходы с MRT/depth/stencil/reads); старые v1-файлы читаются с дефолтами и
+проходы с `execution: geometry|fullscreen`, MRT/depth/stencil/reads); старые
+v1-файлы читаются с дефолтами и
 при загрузке/сохранении мигрируют на актуальный `version: 2`.
 Подробности — `docs/MATERIAL_PASSES.md`.
 
