@@ -74,6 +74,23 @@ pub(crate) fn bin_decals(decals: &[DecalSnapshot], view_proj: Mat4, size: (u32, 
     masks
 }
 
+/// Preserve receiving geometry velocity unless a known projector moved.
+pub(crate) fn previous_decal_model(
+    d: &DecalSnapshot,
+    previous: &std::collections::HashMap<u64, Mat4>,
+    history_valid: bool,
+) -> Mat4 {
+    if history_valid && d.id != 0 {
+        if let Some(model) = previous
+            .get(&d.id)
+            .filter(|m| m.is_finite() && **m != d.model)
+        {
+            return *model;
+        }
+    }
+    Mat4::ZERO
+}
+
 /// A stable page table shared by shader dispatch and buffer upload.
 type GraphKey = (u64, u64, u64);
 fn page_key(g: &crate::snapshot::SgFrameGraph) -> GraphKey {
@@ -142,11 +159,12 @@ pub fn run(ctx: &mut FrameContext) {
     let stamp = ctx.gpu_stamp("decals");
     let rt = &ctx.resources.rt;
     // Snapshot the input attachments; a texture cannot be sampled while written.
-    let copies: [(&wgpu::Texture, &wgpu::Texture); 4] = [
+    let copies: [(&wgpu::Texture, &wgpu::Texture); 5] = [
         (&rt.gbuffer0_tex, &rt.decal_copies[0].0),
         (&rt.gbuffer1_tex, &rt.decal_copies[1].0),
         (&rt.gbuffer2_tex, &rt.decal_copies[2].0),
         (&rt.mask_tex, &rt.decal_copies[3].0),
+        (&rt.velocity_tex, &rt.decal_copies[4].0),
     ];
     for (src, dst) in copies {
         ctx.encoder.copy_texture_to_texture(
@@ -244,6 +262,7 @@ mod tests {
 
     fn decal(model: Mat4) -> DecalSnapshot {
         DecalSnapshot {
+            id: 0,
             shader: 0,
             sg_identity_hash: 0,
             sg_params_key: 0,
@@ -258,6 +277,24 @@ mod tests {
             mr_layer: 0,
             blend: crate::snapshot::decal_blend::ALBEDO,
         }
+    }
+
+    #[test]
+    fn decal_motion_history_uses_id_not_order_and_rejects_stale_frames() {
+        let mut d = decal(Mat4::IDENTITY);
+        d.id = 42;
+        let old = Mat4::from_translation(Vec3::X);
+        let history = [(42, old), (43, Mat4::from_translation(Vec3::Y))]
+            .into_iter()
+            .collect();
+        assert_eq!(previous_decal_model(&d, &history, true), old);
+        assert_eq!(previous_decal_model(&d, &history, false), Mat4::ZERO);
+        d.model = old;
+        assert_eq!(previous_decal_model(&d, &history, true), Mat4::ZERO);
+        d.id = 99;
+        assert_eq!(previous_decal_model(&d, &history, true), Mat4::ZERO);
+        d.id = 0;
+        assert_eq!(previous_decal_model(&d, &history, true), Mat4::ZERO);
     }
 
     #[test]

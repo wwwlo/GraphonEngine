@@ -1493,7 +1493,7 @@ pub(crate) fn decal_graph_function(
             })?;
         source.push_str(&fn_def(name, path, fg, &env, SgKind::Decal)?);
     }
-    source.push_str(&format!("fn decal_graph_{index}(in: DecalIn, sg_params: SgParams, object: DecalObject) -> DecalGraphSample {{\n"));
+    source.push_str(&format!("fn decal_graph_{index}_body(in: DecalIn, sg_params: SgParams, object: DecalObject) -> DecalGraphSample {{\n"));
     for c in &graph.consts {
         source.push_str(&c.wgsl_decl());
         source.push('\n');
@@ -1507,9 +1507,25 @@ pub(crate) fn decal_graph_function(
         None,
     )?);
     source.push_str("return DecalGraphSample(true, sg_albedo, sg_opacity, sg_normal, sg_normal_strength, sg_rough, sg_metal, sg_angle_fade, sg_depth_fade);\n}\n");
-    // Implicit derivatives are not legal in the non-uniform decal loop.
-    // Standard sampling uses explicit LOD zero; explicit LOD/Grad stay intact.
-    Ok(source.replace("textureSample(", "decal_sample("))
+    // Number call sites so a divergent branch cannot borrow another sample's
+    // coordinates during the finite-difference replay. The order and all
+    // explicit LOD/Grad operations remain unchanged.
+    let mut parts = source.split("textureSample(");
+    let mut rewritten = parts.next().unwrap_or_default().to_owned();
+    let mut sites = 0u32;
+    for part in parts {
+        sites += 1;
+        rewritten.push_str(&format!("decal_sample({sites}u, "));
+        rewritten.push_str(part);
+    }
+    rewritten.push_str(&format!("fn decal_graph_{index}(in: DecalIn, in_x: DecalIn, in_y: DecalIn, sg_params: SgParams, object: DecalObject) -> DecalGraphSample {{\n"));
+    if sites > 0 {
+        rewritten.push_str(&format!("decal_fallback_dx = in_x.uv - in.uv;\ndecal_fallback_dy = in_y.uv - in.uv;\ndecal_phase = 0u; decal_cursor = 0u;\nlet replay_x = decal_graph_{index}_body(in_x, sg_params, object);\ndecal_count_x = decal_cursor;\ndecal_phase = 1u; decal_cursor = 0u;\nlet replay_y = decal_graph_{index}_body(in_y, sg_params, object);\ndecal_count_y = decal_cursor;\ndecal_phase = 2u; decal_cursor = 0u;\n"));
+    }
+    rewritten.push_str(&format!(
+        "return decal_graph_{index}_body(in, sg_params, object);\n}}\n"
+    ));
+    Ok(rewritten)
 }
 
 pub(crate) fn decal_shader_source(base: &str, functions: &[(u32, String)]) -> String {
@@ -1518,7 +1534,7 @@ pub(crate) fn decal_shader_source(base: &str, functions: &[(u32, String)]) -> St
     for (index, function) in functions {
         definitions.push_str(function);
         cases.push_str(&format!(
-            "case {index}u: {{ return decal_graph_{index}(in, sg_params, object); }}\n"
+            "case {index}u: {{ return decal_graph_{index}(in, in_x, in_y, sg_params, object); }}\n"
         ));
     }
     base.replace("//%DECAL_GRAPH_FUNCTIONS%", &definitions)

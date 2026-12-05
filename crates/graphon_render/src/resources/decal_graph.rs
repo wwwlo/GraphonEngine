@@ -54,7 +54,7 @@ pub(crate) fn create_pipeline(
                 Some(ColorTargetState {
                     format: gbuffer_spec::VELOCITY_FORMAT,
                     blend: None,
-                    write_mask: ColorWrites::empty(),
+                    write_mask: ColorWrites::ALL,
                 }),
                 // Material Mask: исходные биты сохраняются, добавляется бит декали.
                 Some(ColorTargetState {

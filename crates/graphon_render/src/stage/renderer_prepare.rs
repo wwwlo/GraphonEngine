@@ -340,13 +340,14 @@ impl Renderer {
         self.write_cull_and_graph_data(device, queue, uploads, snapshot, csm);
         self.last_prep_breakdown.cull_data_ms = cull_data_start.elapsed().as_secs_f32() * 1000.0;
 
-        // Декали (50a): один storage-буфер на весь массив (44 слова = 176 Б
+        // Декали: один storage-буфер на весь массив (60 слов = 240 Б
         // на запись; зеркалит struct Decal в shaders/decal.wgsl). Слои/флаги
         // — u32, пишутся битовым представлением в f32-слот (байты те же).
         if !snapshot.decals.is_empty() {
             let tiles =
                 crate::passes::decals::bin_decals(&snapshot.decals, view_proj, internal_size);
-            let record_words = crate::snapshot::MAX_DECALS * 44;
+            let record_words =
+                crate::snapshot::MAX_DECALS * (resources::DECAL_RECORD_SIZE as usize / 4);
             let graphs = crate::passes::decals::frame_graphs(snapshot);
             let variants = crate::passes::decals::frame_variants(&graphs);
             let page_words = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
@@ -368,6 +369,12 @@ impl Renderer {
                 data.push(f32::from_bits(decal.normal_layer));
                 data.push(f32::from_bits(decal.mr_layer));
                 data.push(f32::from_bits(decal.blend));
+                let prev = crate::passes::decals::previous_decal_model(
+                    decal,
+                    &self.prev_decal_models,
+                    self.prev_view_proj.is_some(),
+                );
+                data.extend_from_slice(&prev.to_cols_array());
             }
             // Fixed record array followed by the runtime array of tile bitmasks.
             data.resize(record_words, 0.0);

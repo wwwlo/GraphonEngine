@@ -150,6 +150,8 @@ pub struct Renderer {
     /// инстанса (окклюзионный куллинг не тестирует движущиеся объекты
     /// против пирамиды прошлого кадра). Обновляется в upload_scene_assets.
     pub(crate) prev_models: std::collections::HashMap<u64, Mat4>,
+    /// Visible projectors in the last encoded frame, independent of sort order.
+    pub(crate) prev_decal_models: std::collections::HashMap<u64, Mat4>,
     /// Палитры скиннинга прошлого кадра по object_id. В отличие от
     /// prev_model здесь сохраняется именно скелетная деформация для velocity.
     pub(crate) prev_skin_blocks: std::collections::HashMap<u64, Vec<Mat4>>,
@@ -355,6 +357,7 @@ impl Renderer {
             warned_instances: false,
             lod_state: std::collections::HashMap::new(),
             prev_models: std::collections::HashMap::new(),
+            prev_decal_models: std::collections::HashMap::new(),
             prev_skin_blocks: std::collections::HashMap::new(),
             last_instance_ids: Vec::new(),
             scratch_instance_data: Vec::new(),
@@ -1564,6 +1567,15 @@ impl Renderer {
         }
 
         self.frame_index += 1;
+        self.prev_decal_models.clear();
+        self.prev_decal_models.extend(
+            snapshot
+                .decals
+                .iter()
+                .take(crate::snapshot::MAX_DECALS)
+                .filter(|d| d.id != 0 && d.alpha > 0.0 && d.blend != 0)
+                .map(|d| (d.id, d.model)),
+        );
         self.prev_view_proj = Some(view_proj);
         self.prev_camera_pos = Some(snapshot.camera.position);
         self.prev_cam_near = Some(snapshot.camera.near);

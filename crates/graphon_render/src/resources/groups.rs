@@ -665,6 +665,10 @@ impl FrameResources {
                     binding: 5,
                     resource: tex(&rt.decal_copies[3].1),
                 },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.decal_copies[4].1),
+                },
             ],
         });
 

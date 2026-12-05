@@ -66,7 +66,7 @@ pub struct RenderTargets {
     /// Копии GBuffer0/1/2 (50a): декаль читает прежние значения каналов и
     /// лерпит сама — у пайплайна декалей blend выключен, флаги каналов
     /// дают честное «не трогать». (текстура, view); пересоздаются при ресайзе.
-    pub decal_copies: [(Texture, TextureView); 4],
+    pub decal_copies: [(Texture, TextureView); 5],
     pub depth: TextureView,
     /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
     pub depth_tex: Texture,
@@ -101,6 +101,7 @@ pub struct RenderTargets {
     pub sg_chain: [TextureView; 2],
     /// Velocity (RG16F): NDC-дельта кадра, вход TAA.
     pub velocity: TextureView,
+    pub velocity_tex: Texture,
     /// Material Mask (R32U): бит 0 — биты юзерских пост-эффектов (Unigine),
     /// биты 1..31 — хэш id объекта (mesh.wgsl).
     pub mask: TextureView,
@@ -386,7 +387,7 @@ impl RenderTargets {
         ));
         // Копии GBuffer и Material Mask для декалей: не рендер-таргеты — приёмник
         // копии + сэмплирование фрагментным шейдером декалей.
-        let decal_copies = [0, 1, 2, 3].map(|i| {
+        let decal_copies = [0, 1, 2, 3, 4].map(|i| {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some(&format!("decal copy gbuffer{i}")),
                 size: Extent3d {
@@ -399,6 +400,8 @@ impl RenderTargets {
                 dimension: TextureDimension::D2,
                 format: if i == 3 {
                     TextureFormat::R32Uint
+                } else if i == 4 {
+                    gbuffer_spec::VELOCITY_FORMAT
                 } else {
                     gbuf_formats[i]
                 },
@@ -506,7 +509,19 @@ impl RenderTargets {
         });
         defer_keep.extend(sg_chain_tex.iter().cloned());
         let sg_chain = std::array::from_fn(|i| sg_chain_tex[i].create_view(&Default::default()));
-        let velocity = make("velocity", gbuffer_spec::VELOCITY_FORMAT);
+        let (velocity_tex, velocity) = rt_texture(
+            device,
+            "velocity",
+            gbuffer_spec::VELOCITY_FORMAT,
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "velocity".into(),
+            velocity_tex.clone(),
+            gbuffer_spec::VELOCITY_FORMAT,
+            internal,
+        ));
         // Material-маска напрямую: ручка текстуры — источник копии истории id
         // (pt_id_hist, passes/pathtrace.rs).
         let (mask_tex, mask) = rt_texture(
@@ -792,6 +807,7 @@ impl RenderTargets {
             ao_hist,
             sg_chain,
             velocity,
+            velocity_tex,
             mask,
             mask_tex,
             reflect,

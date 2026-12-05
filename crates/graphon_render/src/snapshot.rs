@@ -187,6 +187,8 @@ pub struct InstanceSnapshot {
 /// по индексам слоёв (слой 0 = «нет», конвенция пула).
 #[derive(Clone, Copy, Debug)]
 pub struct DecalSnapshot {
+    /// Stable scene entity ID; zero denotes an anonymous transient projector.
+    pub id: u64,
     /// Decal Shader Graph UID (0 = fixed-function material).
     pub shader: u64,
     /// Compiled graph identity (including static parameter choices).
@@ -1317,7 +1319,7 @@ pub const MAX_POINT_LIGHTS: usize = 32;
 /// масштабируются от константы автоматически (ensure_cull_capacity).
 pub const MAX_INSTANCES: usize = 16384;
 
-/// Максимум декалей (storage-буфер 50a; у лимита uniform 16 КБ при 176 Б на
+/// Максимум декалей (storage-буфер 50a; у лимита uniform 16 КБ при 240 Б на
 /// декаль потолок был бы ~93, поэтому массив живёт в storage).
 pub const MAX_DECALS: usize = 256;
 

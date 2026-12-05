@@ -758,6 +758,7 @@ impl SceneData {
                     vec3(d.diameter, 0.08, d.diameter),
                 );
                 let snapshot = graphon_render::snapshot::DecalSnapshot {
+                    id: 0,
                     shader: 0,
                     sg_identity_hash: 0,
                     sg_params_key: 0,

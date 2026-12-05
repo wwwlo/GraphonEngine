@@ -12,6 +12,7 @@ struct Decal {
     color_alpha: vec4f,
     params: vec4f,
     layers: vec4u,
+    prev_model: mat4x4f,
 }
 
 const SG_PAGE_ROWS: u32 = 48u;
@@ -42,19 +43,54 @@ const DECAL_MASK_BIT: u32 = 1u;
 @group(1) @binding(3) var g2_copy: texture_2d<f32>;
 @group(1) @binding(4) var g_depth: texture_depth_2d;
 @group(1) @binding(5) var mask_copy: texture_2d<u32>;
+@group(1) @binding(6) var velocity_copy: texture_2d<f32>;
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
 @group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 @group(0) @binding(7) var material_sampler_clamp: sampler;
 
-// Tile iteration is divergent: implicit derivatives cannot be used here.
-fn decal_sample(tex: texture_2d_array<f32>, smp: sampler, uv: vec2f, layer: i32) -> vec4f {
-    return textureSampleLevel(tex, smp, uv, layer, 0.0);
+// A divergent graph cannot use native implicit derivatives. Replay its
+// inputs one screen pixel along X/Y to measure the actual transformed UVs.
+// Replay samples use the projector footprint; the final samples use the
+// measured coordinates. Match both call site and execution index (branches).
+const DECAL_REPLAY_CAP: u32 = 64u;
+struct DecalReplayUv { site_x: u32, site_y: u32, uv_x: vec2f, uv_y: vec2f, }
+var<private> decal_replay: array<DecalReplayUv, DECAL_REPLAY_CAP>;
+var<private> decal_phase: u32;
+var<private> decal_cursor: u32;
+var<private> decal_count_x: u32;
+var<private> decal_count_y: u32;
+var<private> decal_fallback_dx: vec2f;
+var<private> decal_fallback_dy: vec2f;
+
+fn decal_sample(site: u32, tex: texture_2d_array<f32>, smp: sampler,
+                uv: vec2f, layer: i32) -> vec4f {
+    let slot = decal_cursor;
+    decal_cursor += 1u;
+    var dx = decal_fallback_dx;
+    var dy = decal_fallback_dy;
+    if (slot < DECAL_REPLAY_CAP) {
+        if (decal_phase == 0u) {
+            decal_replay[slot].site_x = site;
+            decal_replay[slot].uv_x = uv;
+        } else if (decal_phase == 1u) {
+            decal_replay[slot].site_y = site;
+            decal_replay[slot].uv_y = uv;
+        } else {
+            if (slot < decal_count_x && decal_replay[slot].site_x == site) {
+                dx = decal_replay[slot].uv_x - uv;
+            }
+            if (slot < decal_count_y && decal_replay[slot].site_y == site) {
+                dy = decal_replay[slot].uv_y - uv;
+            }
+        }
+    }
+    return textureSampleGrad(tex, smp, uv, layer, dx, dy);
 }
 
 //%DECAL_GRAPH_FUNCTIONS%
 
-fn evaluate_decal_graph(id: u32, in: DecalIn, sg_params: SgParams, object: DecalObject) -> DecalGraphSample {
+fn evaluate_decal_graph(id: u32, in: DecalIn, in_x: DecalIn, in_y: DecalIn, sg_params: SgParams, object: DecalObject) -> DecalGraphSample {
     switch id {
         //%DECAL_GRAPH_CASES%
         default: { return DecalGraphSample(false, vec3f(1.0), 1.0, vec3f(0.0, 0.0, 1.0), 1.0, 0.5, 0.0, 0.2, 0.0); }
@@ -66,7 +102,7 @@ struct GBufferOut {
     @location(1) gbuffer0: vec4f,
     @location(2) gbuffer1: vec4f,
     @location(3) gbuffer2: vec4f,
-    @location(4) unused4: vec4f,
+    @location(4) velocity: vec4f,
     @location(5) mask: vec4u,
 }
 
@@ -106,6 +142,8 @@ struct SurfaceAccum {
     metallic: f32,
     normal_changed: bool,
     applied: bool,
+    velocity: vec2f,
+    receiver_velocity: vec2f,
 }
 
 fn decal_normal(decal: Decal, normal: vec3f, projector: vec3f,
@@ -132,7 +170,23 @@ fn decal_tangent_normal(decal: Decal, normal: vec3f, map_n: vec3f) -> vec3f {
     return normal;
 }
 
-fn apply_decal(decal: Decal, world: vec3f, world_dx: vec3f, world_dy: vec3f,
+// Same projector-local point in the previous frame, using the exact
+// jittered view-projection matrices (NDC current minus previous).
+fn decal_motion(decal: Decal, local: vec3f, receiver: vec2f) -> vec2f {
+    if (decal.prev_model[3].w == 0.0) { return receiver; }
+    let current = frame.view_proj * decal.model * vec4f(local, 1.0);
+    let previous = frame.prev_view_proj * decal.prev_model * vec4f(local, 1.0);
+    if (current.w <= 1e-6 || previous.w <= 1e-6) { return receiver; }
+    return current.xy / current.w - previous.xy / previous.w;
+}
+
+struct DecalDerivatives {
+    world_dx: vec3f, world_dy: vec3f,
+    normal_dx: vec3f, normal_dy: vec3f,
+    depth_dx: f32, depth_dy: f32,
+}
+
+fn apply_decal(decal: Decal, world: vec3f, deriv: DecalDerivatives,
                receiver_normal: vec3f, screen_pos: vec4f, input: SurfaceAccum) -> SurfaceAccum {
     let flags = decal.layers.w;
     let local = (decal.inv_model * vec4f(world, 1.0)).xyz;
@@ -140,8 +194,10 @@ fn apply_decal(decal: Decal, world: vec3f, world_dx: vec3f, world_dy: vec3f,
         return input;
     }
     let uv = local.xz + 0.5;
-    let uv_dx = (decal.inv_model * vec4f(world_dx, 0.0)).xz;
-    let uv_dy = (decal.inv_model * vec4f(world_dy, 0.0)).xz;
+    let local_dx = (decal.inv_model * vec4f(deriv.world_dx, 0.0)).xyz;
+    let local_dy = (decal.inv_model * vec4f(deriv.world_dy, 0.0)).xyz;
+    let uv_dx = local_dx.xz;
+    let uv_dy = local_dy.xz;
     let projector = normalize(vec3f(decal.inv_model[0].y,
         decal.inv_model[1].y, decal.inv_model[2].y));
     let graph_id = u32(decal.params.z);
@@ -152,6 +208,10 @@ fn apply_decal(decal: Decal, world: vec3f, world_dx: vec3f, world_dy: vec3f,
             vec4f(f32(decal.layers.y), f32(decal.layers.z), 0.0, 0.0));
         let sample = evaluate_decal_graph(graph_id,
             DecalIn(screen_pos, uv, world, local, receiver_normal),
+            DecalIn(screen_pos + vec4f(1.0, 0.0, deriv.depth_dx, 0.0),
+                uv + uv_dx, world + deriv.world_dx, local + local_dx, receiver_normal + deriv.normal_dx),
+            DecalIn(screen_pos + vec4f(0.0, 1.0, deriv.depth_dy, 0.0),
+                uv + uv_dy, world + deriv.world_dy, local + local_dy, receiver_normal + deriv.normal_dy),
             decal_frame.pages[page_id - 1u], object);
         if (sample.valid) {
             return blend_graph_decal(decal, sample, local, receiver_normal, projector, input);
@@ -201,6 +261,7 @@ fn apply_decal(decal: Decal, world: vec3f, world_dx: vec3f, world_dy: vec3f,
             acc.metallic = mix(acc.metallic, metal, opacity);
         }
     }
+    acc.velocity = mix(acc.velocity, decal_motion(decal, local, acc.receiver_velocity), opacity);
     acc.applied = true;
     return acc;
 }
@@ -236,6 +297,7 @@ fn blend_graph_decal(decal: Decal, sample: DecalGraphSample, local: vec3f,
     if ((flags & F_METAL) != 0u) {
         acc.metallic = mix(acc.metallic, clamp(sample.metallic, 0.0, 1.0), opacity);
     }
+    acc.velocity = mix(acc.velocity, decal_motion(decal, local, acc.receiver_velocity), opacity);
     acc.applied = true;
     return acc;
 }
@@ -249,18 +311,20 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
     let world_h = frame.inv_view_proj * vec4f(ndc, depth, 1.0);
     let world = world_h.xyz / max(world_h.w, 1e-8);
     // Evaluate derivatives before divergence, then transform per decal.
-    let world_dx = dpdx(world);
-    let world_dy = dpdy(world);
+    let orig1 = textureLoad(g1_copy, pix, 0);
+    let receiver_normal = g1_normal_world(orig1);
+    let deriv = DecalDerivatives(dpdx(world), dpdy(world),
+        dpdx(receiver_normal), dpdy(receiver_normal), dpdx(depth), dpdy(depth));
     if (depth >= 1.0) {
         discard;
     }
 
     let orig0 = textureLoad(g0_copy, pix, 0);
-    let orig1 = textureLoad(g1_copy, pix, 0);
     let orig2 = textureLoad(g2_copy, pix, 0);
-    let receiver_normal = g1_normal_world(orig1);
     let rough_src = select(orig1.z, orig0.a, frame.normals.x > 0.5);
-    var acc = SurfaceAccum(orig0.rgb, receiver_normal, rough_src, orig2.r, false, false);
+    let receiver_velocity = textureLoad(velocity_copy, pix, 0).xy;
+    var acc = SurfaceAccum(orig0.rgb, receiver_normal, rough_src, orig2.r, false, false,
+        receiver_velocity, receiver_velocity);
 
     // Ascending bit indices preserve the snapshot's back-to-front order.
     for (var word = 0u; word < TILE_WORDS; word++) {
@@ -268,7 +332,7 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
         while (bits != 0u) {
             let bit = firstTrailingBit(bits);
             let index = word * 32u + bit;
-            acc = apply_decal(decal_frame.records[index], world, world_dx, world_dy, receiver_normal, vec4f(in.pos.xy, depth, 1.0), acc);
+            acc = apply_decal(decal_frame.records[index], world, deriv, receiver_normal, vec4f(in.pos.xy, depth, 1.0), acc);
             bits &= bits - 1u;
         }
     }
@@ -288,6 +352,7 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
     out.gbuffer0 = vec4f(acc.albedo, select(orig0.a, acc.roughness, frame.normals.x > 0.5));
     out.gbuffer1 = select(vec4f(n_out.xy, acc.roughness, n_out.a), n_out, frame.normals.x > 0.5);
     out.gbuffer2 = vec4f(acc.metallic, orig2.g, orig2.b, orig2.a);
+    out.velocity = vec4f(acc.velocity, 0.0, 1.0);
     out.mask = vec4u(textureLoad(mask_copy, pix, 0).r | DECAL_MASK_BIT);
     return out;
 }

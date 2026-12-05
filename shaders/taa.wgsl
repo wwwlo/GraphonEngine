@@ -92,8 +92,12 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
     // гладкой альфы (связка Wyman'17 + TAA). Прошлый кадр проверяем тоже:
     // иначе «дырка» силуэта (маска фона) продолжала бы сбрасываться.
     let prev_px = clamp(vec2i(prev_uv * dims_f), vec2i(0), vec2i(dims) - vec2i(1));
-    let hashed_here = (textureLoad(g_mask, pix, 0).x & MASK_BIT_ALPHA_HASH) != 0u;
-    let hashed_prev = (textureLoad(taa_id_hist, prev_px, 0).x & MASK_BIT_ALPHA_HASH) != 0u;
+    let mask_here = textureLoad(g_mask, pix, 0).x;
+    let mask_prev = textureLoad(taa_id_hist, prev_px, 0).x;
+    // Decal coverage changed: don't drag old material color beyond its edge.
+    if (((mask_here ^ mask_prev) & 1u) != 0u) { return cur; }
+    let hashed_here = (mask_here & MASK_BIT_ALPHA_HASH) != 0u;
+    let hashed_prev = (mask_prev & MASK_BIT_ALPHA_HASH) != 0u;
     if (!hashed_here && !hashed_prev) {
         if (depth < 1.0) {
             let d_prev = textureLoad(taa_depth_hist, prev_px, 0);

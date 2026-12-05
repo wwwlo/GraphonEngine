@@ -1156,6 +1156,7 @@ impl World {
                     })
                     .map(|d| {
                         let mut snap = d.snapshot.clone();
+                        snap.id = d.id;
                         (snap.shader, snap.sg_identity_hash, snap.sg_params_key) =
                             decal_keys.get(&d.id).copied().unwrap_or_default();
                         snap

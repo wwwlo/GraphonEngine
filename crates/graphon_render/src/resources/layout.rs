@@ -371,8 +371,8 @@ pub fn pt_accum_size(internal: (u32, u32)) -> u64 {
 }
 /// Cascade view-proj: одна mat4.
 pub const SHADOW_VP_SIZE: u64 = 64;
-/// Декаль (50a): model + inv_model + color_alpha + params + layers.
-pub const DECAL_RECORD_SIZE: u64 = 176;
+/// Декаль: model + inv_model + color_alpha + params + layers + prev_model.
+pub const DECAL_RECORD_SIZE: u64 = 240;
 pub const DECAL_PAGES_OFFSET: u64 = DECAL_RECORD_SIZE * MAX_DECALS as u64;
 pub const DECAL_TILES_OFFSET: u64 =
     DECAL_PAGES_OFFSET + MAX_DECALS as u64 * crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4;

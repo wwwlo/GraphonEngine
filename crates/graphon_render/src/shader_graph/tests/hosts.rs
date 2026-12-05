@@ -63,6 +63,45 @@ fn decal_domain_rejects_surface_only_nodes() {
 }
 
 #[test]
+fn decal_domain_texture_mip_replay_validates() {
+    for mip in [SgMipMode::Standard, SgMipMode::Lod, SgMipMode::Gradient] {
+        let mut g = ShaderGraph::new_decal("mip");
+        g.params.push(SgParam {
+            name: "tex".into(),
+            default: SgParamValue::Texture(SgTexture::default()),
+            is_static: false,
+            exposed: true,
+            options: None,
+            range: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
+        g.nodes.push(n(
+            2,
+            0.0,
+            0.0,
+            SgNodeKind::ParamTexture {
+                name: "tex".into(),
+                clamp: false,
+                mip,
+            },
+        ));
+        g.edges.push(e(2, 0, 1, 0));
+        let src = fragment_source(template_for(SgKind::Decal).unwrap().0, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        if mip == SgMipMode::Standard {
+            assert!(src.contains("decal_sample(1u,"));
+            assert!(src.contains("decal_graph_1_body(in_x,"));
+            assert!(src.contains("decal_graph_1_body(in_y,"));
+        } else {
+            assert!(!src.contains("let replay_x ="));
+        }
+    }
+}
+
+#[test]
 fn decal_domain_storage_layout_matches_wgsl() {
     let base = template_for(SgKind::Decal).unwrap().0;
     let src = crate::resources::resolve_imports(base);

@@ -1587,6 +1587,16 @@ pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
         },
         depth_tex_entry(4),
         uint_tex_entry(5),
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl fog scatter` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2576,7 +2586,7 @@ mod tests {
         ("bgl_exposure", 3),
         ("bgl_dof", 3),
         ("bgl_flares", 3),
-        ("bgl_decal", 6),
+        ("bgl_decal", 7),
         ("bgl_fog_scatter", 12),
         ("bgl_fog_apply", 5),
         ("bgl_ssr", 8),
