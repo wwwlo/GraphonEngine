@@ -4523,7 +4523,7 @@ impl<'g> Codegen<'g> {
             });
         }
         let expr = if self.shadow {
-            match node.kind {
+            match &node.kind {
                 // Shadow target имеет собственный @builtin(position);
                 // экранная семантика графа обязана оставаться относительно
                 // основной камеры.
