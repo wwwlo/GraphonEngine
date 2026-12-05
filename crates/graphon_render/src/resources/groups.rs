@@ -3244,7 +3244,8 @@ impl FrameResources {
     /// b5 post объявлены common.wgsl — биндятся кадровыми uniform'ами; свои
     /// слоты: cascade_vp b1, sel b2, shadow_list b3, материальный массив
     /// b4 (+ сэмплер b6), shadow_time b7, огни b8, data-массив b9, clamp
-    /// b10. Одна группа на каскад/грань (VP — под-диапазоном буфера).
+    /// b10, main-camera depth b12. Одна группа на каскад/грань
+    /// (VP — под-диапазоном буфера).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_shadow_sg_vp_group(
         device: &Device,
@@ -3262,6 +3263,7 @@ impl FrameResources {
         clamp_sampler: &Sampler,
         post_params: &Buffer,
         blue_noise: &TextureView,
+        main_depth: &TextureView,
         index: usize,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -3330,6 +3332,12 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 11,
                     resource: BindingResource::TextureView(blue_noise),
+                },
+                // b12 — depth основной камеры для ScreenPosition/DepthFade
+                // в ShadowCaster; не shadow-atlas, чтобы не было feedback.
+                BindGroupEntry {
+                    binding: 12,
+                    resource: BindingResource::TextureView(main_depth),
                 },
             ],
         })
