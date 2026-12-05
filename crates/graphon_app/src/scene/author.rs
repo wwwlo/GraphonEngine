@@ -1686,6 +1686,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         // как есть (shared-модель scene::SurfaceBindings/FootstepRig).
         sound_surfaces: o.sound_surfaces.clone(),
         footsteps: o.footsteps.clone(),
+        interactable: o.interactable.clone(),
     })
 }
 

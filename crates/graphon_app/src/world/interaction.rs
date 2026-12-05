@@ -1,0 +1,132 @@
+//! Игровое взаимодействие: ближайший физический хит, фокус и грань ввода.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InteractionFocus {
+    pub target: u64,
+    actor: u64,
+    collider: u64,
+    distance: f32,
+    point: Vec3,
+}
+
+impl World {
+    fn interaction_actor(&self) -> u64 {
+        let mut current = self.play_source_camera_id().and_then(|id| self.parent_of_id(id));
+        let mut visited = BTreeSet::new();
+        while let Some(id) = current {
+            if !visited.insert(id) {
+                break;
+            }
+            if self.instances.iter().any(|object| object.id == id) {
+                return id;
+            }
+            current = self.parent_of_id(id);
+        }
+        0
+    }
+
+    /// Разрешить физическое тело в ближайший компонент на нём/предке.
+    fn interactable_target(&self, collider: u64, distance: f32) -> Option<u64> {
+        let mut current = Some(collider);
+        let mut visited = BTreeSet::new();
+        while let Some(id) = current {
+            if !visited.insert(id) {
+                return None;
+            }
+            if let Some(object) = self.instances.iter().find(|object| object.id == id) {
+                if !object.enabled || object.nav_source {
+                    return None;
+                }
+                if let Some(component) = &object.interactable {
+                    let reach = component.reach();
+                    return (reach > 0.0 && distance <= reach).then_some(id);
+                }
+            }
+            current = self.parent_of_id(id);
+        }
+        None
+    }
+
+    fn trace_interaction(&mut self) -> Option<InteractionFocus> {
+        let reach = self
+            .instances
+            .iter()
+            .filter(|object| object.enabled && !object.nav_source)
+            .filter_map(|object| object.interactable.as_ref())
+            .map(crate::scene::Interactable::reach)
+            .fold(0.0f32, f32::max);
+        if reach <= 0.0 {
+            return None;
+        }
+        let actor = self.interaction_actor();
+        let origin = self.play_cam.pos;
+        let direction = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
+        // Стена должна закрывать кнопку независимо от матрицы слоёв.
+        let (collider, distance, _) = self.play_physics.as_mut()?.cast_ray_masked_ex(
+            origin,
+            direction,
+            reach,
+            u16::MAX,
+            (actor != 0).then_some(actor),
+        )?;
+        let target = self.interactable_target(collider, distance)?;
+        Some(InteractionFocus {
+            target,
+            actor,
+            collider,
+            distance,
+            point: origin + direction * distance,
+        })
+    }
+
+    fn emit_interaction(&mut self, name: &str, focus: InteractionFocus) {
+        self.queue_play_event(GameEvent::Custom {
+            name: name.into(),
+            sender: focus.actor,
+            target: focus.target,
+            f32: focus.distance,
+            flag: false,
+            vec3: focus.point.to_array(),
+            entity: focus.collider,
+        });
+    }
+
+    pub(crate) fn update_interaction(&mut self) {
+        let next = if self.playing {
+            self.trace_interaction()
+        } else {
+            None
+        };
+        let previous = self.interaction_focus;
+        self.interaction_focus = next;
+        if previous.map(|focus| focus.target) != next.map(|focus| focus.target) {
+            if let Some(focus) = previous {
+                self.emit_interaction("interaction-focus-exit", focus);
+            }
+            if let Some(focus) = next {
+                self.emit_interaction("interaction-focus-enter", focus);
+            }
+        }
+        let Some(focus) = next else {
+            return;
+        };
+        let Some(component) = self
+            .instances
+            .iter_mut()
+            .find(|object| object.id == focus.target)
+            .and_then(|object| object.interactable.as_mut())
+        else {
+            return;
+        };
+        if !self.play_input_state.pressed(&component.action) {
+            return;
+        }
+        // Сейв сохраняет одноразовость, Stop откатывает снимок Play.
+        if component.one_shot {
+            component.enabled = false;
+        }
+        self.emit_interaction("interact", focus);
+    }
+}

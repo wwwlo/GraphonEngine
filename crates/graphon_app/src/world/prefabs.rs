@@ -212,6 +212,7 @@ impl World {
                 scatter: None,
                 sound_surfaces: o.sound_surfaces.clone(),
                 footsteps: o.footsteps.clone(),
+                interactable: o.interactable.clone(),
                 id,
                 name: o.name.clone(),
                 parent: o.parent.map(|p| id_map[&p]),
@@ -946,6 +947,7 @@ impl World {
                 grass: t.grass.clone(),
                 sound_surfaces: t.sound_surfaces.clone(),
                 footsteps: t.footsteps.clone(),
+                interactable: t.interactable.clone(),
 
                 canvas: t.canvas.clone(),
             }));

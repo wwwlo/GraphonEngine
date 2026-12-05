@@ -213,6 +213,43 @@ pub(crate) fn splitmix64(z0: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// Компонент физически доступного игрового объекта.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Interactable {
+    #[serde(skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    pub distance: f32,
+    pub action: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub one_shot: bool,
+}
+
+impl Default for Interactable {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            distance: 2.5,
+            action: "interact".into(),
+            prompt: String::new(),
+            one_shot: false,
+        }
+    }
+}
+
+impl Interactable {
+    /// Невалидная/нулевая дистанция отключает выбор объекта.
+    pub fn reach(&self) -> f32 {
+        if self.enabled && self.distance.is_finite() {
+            self.distance.clamp(0.0, 100.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Объект сцены: стабильный id + TRS-трансформация + материал.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneObject {
@@ -300,6 +337,8 @@ pub struct SceneObject {
     pub sound_surfaces: SurfaceBindings,
     /// Риг шагов (footsteps): None — система выключена.
     pub footsteps: Option<FootstepRig>,
+    /// None — объект не участвует в игровом взаимодействии.
+    pub interactable: Option<Interactable>,
 }
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
@@ -2158,6 +2197,8 @@ pub struct GesMesh {
     /// выключена, поле не пишется.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footsteps: Option<FootstepRig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactable: Option<Interactable>,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -2937,6 +2978,7 @@ impl Default for GesMesh {
             refl_probe_anchor: None,
             sound_surfaces: SurfaceBindings::default(),
             footsteps: None,
+            interactable: None,
         }
     }
 }

@@ -317,6 +317,19 @@ pub trait BgHost {
     fn entity_targetable(&self, _id: u64) -> bool {
         true
     }
+    /// Текущий объект взаимодействия по лучу камеры; 0 — нет цели.
+    fn focused_interactable(&self) -> u64 {
+        0
+    }
+
+    fn interaction_prompt(&self) -> String {
+        String::new()
+    }
+
+    fn set_interactable_enabled(&mut self, _entity: u64, _enabled: bool) -> bool {
+        false
+    }
+
     /// Управление назначенной сцене постановочной последовательностью.
     fn sequence_start(&mut self, _rel: &str) -> bool {
         false

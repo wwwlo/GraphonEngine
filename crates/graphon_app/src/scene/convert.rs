@@ -1531,6 +1531,7 @@ pub(crate) fn tree_node(
                     scatter: o.scatter.as_ref().map(|h| ges_scatter_host(h, assets)),
                     sound_surfaces: o.sound_surfaces.clone(),
                     footsteps: o.footsteps.clone(),
+                    interactable: o.interactable.clone(),
                 }),
                 light: None,
                 decal: None,
@@ -1814,6 +1815,7 @@ pub(crate) fn walk_nodes(
                         .map(|h| scene_scatter_host(h, reg, &mut out.warnings)),
                     sound_surfaces: mesh.sound_surfaces.clone(),
                     footsteps: mesh.footsteps.clone(),
+                    interactable: mesh.interactable.clone(),
                     physics: n.physics,
                     nav_source: n.nav_source,
                     ragdoll: n.ragdoll,
@@ -2299,6 +2301,12 @@ impl SceneData {
                     match serde_yaml_ng::from_value::<Option<FootstepRig>>(value.clone()) {
                         Ok(v) => o.footsteps = v,
                         Err(e) => log::warn!("патч footsteps: {e}"),
+                    }
+                }
+                "interactable" => {
+                    match serde_yaml_ng::from_value::<Option<Interactable>>(value.clone()) {
+                        Ok(v) => o.interactable = v,
+                        Err(e) => log::warn!("патч interactable: {e}"),
                     }
                 }
                 // LOD (49g): 0..3 фиксация, Null — сброс оверрайда

@@ -1867,6 +1867,7 @@ mod tests {
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
+            interactable: None,
             grass: None,
             scatter: None,
             id,

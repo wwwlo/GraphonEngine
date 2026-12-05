@@ -483,6 +483,7 @@ fn main() {
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
+            interactable: None,
             grass: None,
             scatter: None,
             id: graphon_app::scene::new_scene_id(),

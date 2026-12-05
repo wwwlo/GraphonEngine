@@ -58,6 +58,12 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
             serde_yaml_ng::to_value(&c.footsteps).unwrap_or(Value::Null),
         ));
     }
+    if t.interactable != c.interactable {
+        d.push((
+            "interactable".to_string(),
+            serde_yaml_ng::to_value(&c.interactable).unwrap_or(Value::Null),
+        ));
+    }
     let (tm, cm) = (&t.material, &c.material);
     if tm.albedo != cm.albedo {
         d.push(("material.albedo".to_string(), v_f3(cm.albedo)));

@@ -70,6 +70,9 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
             for def in sequence_nodes::sequence_defs() {
                 r.register(def);
             }
+            for def in interaction_nodes::interaction_defs() {
+                r.register(def);
+            }
             Arc::new(r)
         })
         .clone()
@@ -78,6 +81,7 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
 mod combat;
 mod exec;
 mod group;
+mod interaction_nodes;
 mod migrate;
 mod nav;
 mod perception;

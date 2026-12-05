@@ -2513,6 +2513,7 @@ mod tests {
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
+            interactable: None,
             grass: None,
             scatter: None,
             lod_override: None,
@@ -2572,6 +2573,7 @@ mod tests {
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
+            interactable: None,
             grass: None,
             scatter: None,
             lod_override: None,
@@ -2733,6 +2735,7 @@ mod tests {
             mesh: Some(crate::scene::GesMesh {
                 sound_surfaces: Default::default(),
                 footsteps: None,
+                interactable: None,
                 grass: None,
                 scatter: None,
                 source: GesRef {

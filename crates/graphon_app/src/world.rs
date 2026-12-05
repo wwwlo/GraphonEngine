@@ -42,6 +42,7 @@ mod fog_volume;
 mod footsteps;
 mod graphs;
 mod hierarchy;
+mod interaction;
 mod load;
 mod machine;
 mod material_pass;
@@ -577,6 +578,7 @@ pub struct WorldObject {
     /// Риг шагов (footsteps): авторские кости стоп и параметры шага; None —
     /// система выключена.
     pub footsteps: Option<crate::scene::FootstepRig>,
+    pub interactable: Option<crate::scene::Interactable>,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -1506,6 +1508,8 @@ pub struct World {
     pub(crate) skeleton_warned: std::collections::HashMap<usize, u64>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
+    /// Текущий доступный объект по лучу камеры, только в Play.
+    interaction_focus: Option<interaction::InteractionFocus>,
     /// Latch ввода до первого fixed-шага: грани нажатий не теряются.
     play_fixed_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
@@ -2191,6 +2195,31 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    fn focused_interactable(&self) -> u64 {
+        self.interaction_focus.map_or(0, |focus| focus.target)
+    }
+
+    fn interaction_prompt(&self) -> String {
+        self.interaction_focus
+            .and_then(|focus| self.instances.iter().find(|o| o.id == focus.target))
+            .and_then(|object| object.interactable.as_ref())
+            .map(|component| component.prompt.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_interactable_enabled(&mut self, entity: u64, enabled: bool) -> bool {
+        let Some(component) = self
+            .instances
+            .iter_mut()
+            .find(|object| object.id == entity)
+            .and_then(|object| object.interactable.as_mut())
+        else {
+            return false;
+        };
+        component.enabled = enabled;
+        true
+    }
+
     fn sequence_start(&mut self, rel: &str) -> bool {
         self.play_named_sequence(rel)
     }

@@ -285,6 +285,7 @@ fn run() -> Result<String, String> {
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
+                interactable: None,
                 refl_probes: String::new(),
                 refl_probe_anchor: None,
                 grass: None,

@@ -438,6 +438,7 @@ impl EditorSession {
                         nav_source: obj.nav_source,
                         sound_surfaces: Default::default(),
                         footsteps: None,
+                        interactable: obj.interactable.clone(),
                         grass: None,
                         scatter: None,
                         id: obj.id,

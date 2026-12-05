@@ -383,6 +383,11 @@ impl World {
                             .iter()
                             .find(|o| o.id == id)
                             .and_then(|o| o.footsteps.clone()),
+                        interactable: scene
+                            .objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .and_then(|o| o.interactable.clone()),
                     }
                 },
             )
@@ -538,6 +543,7 @@ impl World {
             ragdoll_poses: Default::default(),
             physics_accum: 0.0,
             play_input_state: crate::input::InputState::default(),
+            interaction_focus: None,
             play_fixed_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),
             play_frame_event_base: 0,

@@ -877,6 +877,7 @@ impl World {
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
+            interactable: None,
             grass: None,
             scatter: None,
             id,
@@ -1570,6 +1571,7 @@ impl World {
             return;
         }
         self.playing = true;
+        self.interaction_focus = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
         self.play_cam_manual = false;
         self.play_fx.clear();
@@ -1940,6 +1942,7 @@ impl World {
         // Физический мир и поведения снесены: восстановление трансформов
         // делает World::restore из снимка редактора.
         self.play_physics = None;
+        self.interaction_focus = None;
         self.physics_accum = 0.0;
         self.stop_sequence_play();
         self.play_render_serial = 0;
@@ -2311,6 +2314,8 @@ impl World {
                 _ => {}
             }
         }
+        // Взаимодействие определяется один раз до Frame/Fixed-графов.
+        self.update_interaction();
         // Шина кадра: каждая мировая публикация также копируется в
         // fixed-очередь через queue_play_event.
         let mut events: Vec<GameEvent> = std::mem::take(&mut self.play_events);
@@ -3580,6 +3585,7 @@ mod physics_children {
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
+            interactable: None,
             grass: None,
             scatter: None,
             id,
