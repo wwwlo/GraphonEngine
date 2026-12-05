@@ -173,6 +173,10 @@ impl EditorUi {
                 project_docked: false,
                 surface_delete_pending: None,
                 window_prefs: Default::default(),
+                audio_output_device: None,
+                audio_output_devices: None,
+                audio_output_active: None,
+                audio_output_refresh: false,
                 window: None,
                 editor_cam: Default::default(),
                 // Этап 29: бывшие плавающие окна по умолчанию плавают.
