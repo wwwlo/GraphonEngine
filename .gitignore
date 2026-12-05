@@ -4,7 +4,6 @@
 Cargo.lock.orig
 .vscode/
 .idea/
-*.log
 artifacts/
 _research/
 
