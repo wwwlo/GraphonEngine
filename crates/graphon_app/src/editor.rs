@@ -1227,6 +1227,7 @@ mod tests {
             .set_expanded_vec(vec!["meshes".into(), "scenes".into()]);
         s.browser.filters.texture = false;
         s.browser.view = crate::content_browser::ViewMode::Details;
+        s.browser.dock_height = Some(377.0);
         s.outliner.set_search_str("куб".into());
         s.outliner.set_expanded_vec(vec![424_242]);
         s.shader_editor_open = true;
@@ -1277,6 +1278,7 @@ mod tests {
             "сортировка стабильна"
         );
         assert_eq!(ui.browser_cwd, "meshes");
+        assert_eq!(ui.browser_dock_height, Some(377.0));
 
         let mut b = test_session();
         b.apply_ui_settings(&ui, &vp, false, false);
