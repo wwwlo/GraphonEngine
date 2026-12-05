@@ -195,6 +195,18 @@ mod tests {
     /// общие модули (common/objects/proxies) проверяем и сами по себе.
     #[test]
     fn wgsl_shaders_parse() {
+        let sh_test = resources::resolve_imports(concat!(
+            "#import \"spherical_harmonics.wgsl\"\n",
+            include_str!("../tests/directional_sh_test.wgsl"),
+        ));
+        let module = naga::front::wgsl::parse_str(&sh_test)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&sh_test)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("directional SH math and compute harness must validate");
         for (name, src) in [
             ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
             (

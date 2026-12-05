@@ -97,6 +97,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     ),
     ("probes.wgsl", include_str!("../../../shaders/probes.wgsl")),
     (
+        "spherical_harmonics.wgsl",
+        include_str!("../../../shaders/spherical_harmonics.wgsl"),
+    ),
+    (
         "shading.wgsl",
         include_str!("../../../shaders/shading.wgsl"),
     ),
