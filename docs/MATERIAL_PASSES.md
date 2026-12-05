@@ -117,8 +117,8 @@ passes:
   mesh/section/LOD draw-бакеты; для order-dependent blend
   (`alpha`/`premultiplied`/custom) инстансы сортируются глобально
   back-to-front до повторного батчинга соседних одинаковых draw-state.
-- `execution: fullscreen` выполняется ровно один раз, если после main-camera
-  visibility/occlusion у материала остался хотя бы один видимый инстанс.
+- `execution: fullscreen` выполняется ровно один раз, если MaterialPass
+  draw-list содержит хотя бы один активный инстанс этого материала.
   Vertex/index buffers не используются: рисуется fullscreen triangle. Один
   репрезентативный видимый инстанс сохраняет общий object/material контракт
   SG; `UV` в этом режиме — экранный UV, а mesh/local/world-атрибуты
