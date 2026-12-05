@@ -3078,7 +3078,12 @@ impl ShaderGraph {
             SgNode::new(1, [80.0, 140.0], SgNodeKind::VolumeTexture),
             SgNode::new(2, [400.0, 160.0], SgNodeKind::VolumeOutput),
         ];
-        g.edges = vec![SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }];
+        g.edges = vec![SgEdge {
+            from_node: 1,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        }];
         g
     }
 

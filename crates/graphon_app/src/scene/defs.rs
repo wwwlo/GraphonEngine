@@ -1149,10 +1149,16 @@ pub struct SceneFogVolume {
     /// Радиус сферы (м). Legacy froxel и Sphere Volume.
     pub radius: f32,
     /// "sphere" (default) либо "box".
-    #[serde(default = "default_volume_shape", skip_serializing_if = "is_default_volume_shape")]
+    #[serde(
+        default = "default_volume_shape",
+        skip_serializing_if = "is_default_volume_shape"
+    )]
     pub shape: String,
     /// Полуразмеры ориентированного Box bounds, м.
-    #[serde(default = "default_volume_box_extents", skip_serializing_if = "is_default_volume_box_extents")]
+    #[serde(
+        default = "default_volume_box_extents",
+        skip_serializing_if = "is_default_volume_box_extents"
+    )]
     pub box_half_extents: [f32; 3],
     /// Цвет инскаттера (линейный, альбедо тумана).
     pub tint: [f32; 3],
@@ -1162,9 +1168,15 @@ pub struct SceneFogVolume {
     pub shader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
-    #[serde(default = "default_volume_atlas", skip_serializing_if = "is_default_volume_atlas")]
+    #[serde(
+        default = "default_volume_atlas",
+        skip_serializing_if = "is_default_volume_atlas"
+    )]
     pub atlas: [u32; 2],
-    #[serde(default = "default_volume_steps", skip_serializing_if = "is_default_volume_steps")]
+    #[serde(
+        default = "default_volume_steps",
+        skip_serializing_if = "is_default_volume_steps"
+    )]
     pub steps: u32,
 }
 
@@ -1689,9 +1701,15 @@ pub struct GesFogVolume {
         skip_serializing_if = "is_default_fog_volume_radius"
     )]
     pub radius: f32,
-    #[serde(default = "default_volume_shape", skip_serializing_if = "is_default_volume_shape")]
+    #[serde(
+        default = "default_volume_shape",
+        skip_serializing_if = "is_default_volume_shape"
+    )]
     pub shape: String,
-    #[serde(default = "default_volume_box_extents", skip_serializing_if = "is_default_volume_box_extents")]
+    #[serde(
+        default = "default_volume_box_extents",
+        skip_serializing_if = "is_default_volume_box_extents"
+    )]
     pub box_half_extents: [f32; 3],
     /// Цвет инскаттера (линейный). Белый не пишется.
     #[serde(
@@ -1709,20 +1727,42 @@ pub struct GesFogVolume {
     pub shader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
-    #[serde(default = "default_volume_atlas", skip_serializing_if = "is_default_volume_atlas")]
+    #[serde(
+        default = "default_volume_atlas",
+        skip_serializing_if = "is_default_volume_atlas"
+    )]
     pub atlas: [u32; 2],
-    #[serde(default = "default_volume_steps", skip_serializing_if = "is_default_volume_steps")]
+    #[serde(
+        default = "default_volume_steps",
+        skip_serializing_if = "is_default_volume_steps"
+    )]
     pub steps: u32,
 }
 
-pub(crate) fn default_volume_shape() -> String { "sphere".to_string() }
-pub(crate) fn is_default_volume_shape(v: &str) -> bool { v == "sphere" }
-pub(crate) fn default_volume_box_extents() -> [f32; 3] { [2.0, 2.0, 2.0] }
-pub(crate) fn is_default_volume_box_extents(v: &[f32; 3]) -> bool { *v == [2.0, 2.0, 2.0] }
-pub(crate) fn default_volume_atlas() -> [u32; 2] { [8, 8] }
-pub(crate) fn is_default_volume_atlas(v: &[u32; 2]) -> bool { *v == [8, 8] }
-pub(crate) fn default_volume_steps() -> u32 { 48 }
-pub(crate) fn is_default_volume_steps(v: &u32) -> bool { *v == 48 }
+pub(crate) fn default_volume_shape() -> String {
+    "sphere".to_string()
+}
+pub(crate) fn is_default_volume_shape(v: &str) -> bool {
+    v == "sphere"
+}
+pub(crate) fn default_volume_box_extents() -> [f32; 3] {
+    [2.0, 2.0, 2.0]
+}
+pub(crate) fn is_default_volume_box_extents(v: &[f32; 3]) -> bool {
+    *v == [2.0, 2.0, 2.0]
+}
+pub(crate) fn default_volume_atlas() -> [u32; 2] {
+    [8, 8]
+}
+pub(crate) fn is_default_volume_atlas(v: &[u32; 2]) -> bool {
+    *v == [8, 8]
+}
+pub(crate) fn default_volume_steps() -> u32 {
+    48
+}
+pub(crate) fn is_default_volume_steps(v: &u32) -> bool {
+    *v == 48
+}
 
 pub(crate) fn default_fog_volume_radius() -> f32 {
     2.0

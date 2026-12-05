@@ -3026,36 +3026,82 @@ impl SgNodeKind {
     }
 
     pub fn volume_allowed(&self) -> bool {
-        if self.volume_only() { return true; }
-        if self.compute_only() || self.vertex_only() || self.free_only() || self.sky_only() || self.particle_only() {
+        if self.volume_only() {
+            return true;
+        }
+        if self.compute_only()
+            || self.vertex_only()
+            || self.free_only()
+            || self.sky_only()
+            || self.particle_only()
+        {
             return false;
         }
-        !matches!(self,
-            SgNodeKind::ObjectAlbedo | SgNodeKind::ObjectRoughness | SgNodeKind::ObjectMetalness |
-            SgNodeKind::ObjectEmissive | SgNodeKind::TangentWorld | SgNodeKind::BitangentWorld |
-            SgNodeKind::TangentNormalToWorld | SgNodeKind::SampleTexture { .. } |
-            SgNodeKind::SampleTextureLayer { .. } | SgNodeKind::ConstantTexture { .. } |
-            SgNodeKind::BakedTexture { .. } | SgNodeKind::ParamTexture { .. } |
-            SgNodeKind::MaterialLayer | SgNodeKind::SamplerState { .. } |
-            SgNodeKind::TextureObject { .. } | SgNodeKind::SampleObject |
-            SgNodeKind::SampleNormal { .. } | SgNodeKind::NormalFromHeight { .. } |
-            SgNodeKind::TriplanarTexture { .. } | SgNodeKind::TriplanarBaked { .. } |
-            SgNodeKind::SceneColor | SgNodeKind::SceneDepth | SgNodeKind::SampleTextureLevel |
-            SgNodeKind::TextureLoad | SgNodeKind::TextureDimensions | SgNodeKind::DepthLoad |
-            SgNodeKind::Gbuffer1Load | SgNodeKind::PyramidLoad | SgNodeKind::TextureLevels |
-            SgNodeKind::ChainLoad | SgNodeKind::ScreenProbe { .. } | SgNodeKind::DepthFade |
-            SgNodeKind::PlanarReflection | SgNodeKind::SampleCubemap { .. } |
-            SgNodeKind::BakedCubemap { .. } | SgNodeKind::NumPointLights |
-            SgNodeKind::PointLightByIndex | SgNodeKind::ShadowAtten | SgNodeKind::SpotAtten |
-            SgNodeKind::PointShadowAtten | SgNodeKind::SampleIrradiance |
-            SgNodeKind::SampleReflectionProbe | SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr |
-            SgNodeKind::Dpdx | SgNodeKind::Dpdy | SgNodeKind::Fwidth | SgNodeKind::Ellipse |
-            SgNodeKind::RoundedRect | SgNodeKind::Polygon | SgNodeKind::Dither |
-            SgNodeKind::SurfaceOutput | SgNodeKind::MaterialPassOutput { .. } |
-            SgNodeKind::PassTargetRead { .. } | SgNodeKind::GlassOutput | SgNodeKind::PostOutput |
-            SgNodeKind::SkyOutput | SgNodeKind::ParticleOutput | SgNodeKind::ComputeOutput |
-            SgNodeKind::SurfaceParameters { .. } | SgNodeKind::MaterialParameters { .. } |
-            SgNodeKind::ParamGlobal { .. } | SgNodeKind::ParamArray { .. }
+        !matches!(
+            self,
+            SgNodeKind::ObjectAlbedo
+                | SgNodeKind::ObjectRoughness
+                | SgNodeKind::ObjectMetalness
+                | SgNodeKind::ObjectEmissive
+                | SgNodeKind::TangentWorld
+                | SgNodeKind::BitangentWorld
+                | SgNodeKind::TangentNormalToWorld
+                | SgNodeKind::SampleTexture { .. }
+                | SgNodeKind::SampleTextureLayer { .. }
+                | SgNodeKind::ConstantTexture { .. }
+                | SgNodeKind::BakedTexture { .. }
+                | SgNodeKind::ParamTexture { .. }
+                | SgNodeKind::MaterialLayer
+                | SgNodeKind::SamplerState { .. }
+                | SgNodeKind::TextureObject { .. }
+                | SgNodeKind::SampleObject
+                | SgNodeKind::SampleNormal { .. }
+                | SgNodeKind::NormalFromHeight { .. }
+                | SgNodeKind::TriplanarTexture { .. }
+                | SgNodeKind::TriplanarBaked { .. }
+                | SgNodeKind::SceneColor
+                | SgNodeKind::SceneDepth
+                | SgNodeKind::SampleTextureLevel
+                | SgNodeKind::TextureLoad
+                | SgNodeKind::TextureDimensions
+                | SgNodeKind::DepthLoad
+                | SgNodeKind::Gbuffer1Load
+                | SgNodeKind::PyramidLoad
+                | SgNodeKind::TextureLevels
+                | SgNodeKind::ChainLoad
+                | SgNodeKind::ScreenProbe { .. }
+                | SgNodeKind::DepthFade
+                | SgNodeKind::PlanarReflection
+                | SgNodeKind::SampleCubemap { .. }
+                | SgNodeKind::BakedCubemap { .. }
+                | SgNodeKind::NumPointLights
+                | SgNodeKind::PointLightByIndex
+                | SgNodeKind::ShadowAtten
+                | SgNodeKind::SpotAtten
+                | SgNodeKind::PointShadowAtten
+                | SgNodeKind::SampleIrradiance
+                | SgNodeKind::SampleReflectionProbe
+                | SgNodeKind::SampleScreenGi
+                | SgNodeKind::SampleSsr
+                | SgNodeKind::Dpdx
+                | SgNodeKind::Dpdy
+                | SgNodeKind::Fwidth
+                | SgNodeKind::Ellipse
+                | SgNodeKind::RoundedRect
+                | SgNodeKind::Polygon
+                | SgNodeKind::Dither
+                | SgNodeKind::SurfaceOutput
+                | SgNodeKind::MaterialPassOutput { .. }
+                | SgNodeKind::PassTargetRead { .. }
+                | SgNodeKind::GlassOutput
+                | SgNodeKind::PostOutput
+                | SgNodeKind::SkyOutput
+                | SgNodeKind::ParticleOutput
+                | SgNodeKind::ComputeOutput
+                | SgNodeKind::SurfaceParameters { .. }
+                | SgNodeKind::MaterialParameters { .. }
+                | SgNodeKind::ParamGlobal { .. }
+                | SgNodeKind::ParamArray { .. }
         )
     }
 

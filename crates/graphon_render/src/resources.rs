@@ -40,7 +40,6 @@ mod frame_init;
 mod frame_types;
 mod getters;
 mod groups;
-mod volume;
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
@@ -49,6 +48,7 @@ mod layout;
 mod render_targets;
 #[cfg(test)]
 mod tests;
+mod volume;
 
 pub(crate) use frame_types::TessGpuState;
 use frame_types::*;
@@ -58,9 +58,9 @@ pub(crate) use frame_types::{
     WHOLE_MESH_SECTION,
 };
 pub(crate) use layout::SG_PARAMS_PAGE_BYTES;
-pub(crate) use volume::{prepare_volume_runtime, VolumeRuntime};
 pub use layout::*;
 pub use render_targets::RenderTargets;
+pub(crate) use volume::{prepare_volume_runtime, VolumeRuntime};
 
 // Начальная ёмкость SH-атласа проб (этап R2: константа переехала из layout.rs вместе с использованием).
 const PROBE_SH_INITIAL: u64 = 4096;

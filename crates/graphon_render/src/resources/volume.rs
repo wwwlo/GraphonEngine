@@ -82,9 +82,7 @@ impl VolumeRuntime {
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: BufferSize::new(
-                            SG_PARAMS_PAGE_BYTES as u64,
-                        ),
+                        min_binding_size: BufferSize::new(SG_PARAMS_PAGE_BYTES as u64),
                     },
                     count: None,
                 },
@@ -129,8 +127,8 @@ impl VolumeRuntime {
         let mut error = None;
         let mut pipeline = None;
         let fns = crate::snapshot::FrameFnSource(fns);
-        match crate::shader_graph::template_for(crate::shader_graph::SgKind::Volume)
-            .and_then(|(template, _)| {
+        match crate::shader_graph::template_for(crate::shader_graph::SgKind::Volume).and_then(
+            |(template, _)| {
                 crate::shader_graph::fragment_source_with(
                     template,
                     &entry.graph,
@@ -139,7 +137,8 @@ impl VolumeRuntime {
                     custom,
                 )
                 .map_err(|e| e.to_string())
-            }) {
+            },
+        ) {
             Ok(source) => {
                 if let Err(e) = crate::shader_graph::validate_wgsl(&source) {
                     error = Some(e);
@@ -233,7 +232,11 @@ impl VolumeRuntime {
         layer: u32,
         atlas: [u32; 2],
     ) -> &'a TextureView {
-        let layer = if (layer as usize) < library.len() { layer } else { 0 };
+        let layer = if (layer as usize) < library.len() {
+            layer
+        } else {
+            0
+        };
         let cols = atlas[0].clamp(1, 64).min(crate::textures::TEXTURE_SIZE);
         let rows = atlas[1]
             .clamp(1, 64)
@@ -327,7 +330,11 @@ impl VolumeRuntime {
             .filter(|v| v.shader != 0)
             .take(crate::snapshot::MAX_FOG_VOLUMES)
         {
-            let Some(graph) = snapshot.volume_graphs.iter().find(|g| g.uid == volume.shader) else {
+            let Some(graph) = snapshot
+                .volume_graphs
+                .iter()
+                .find(|g| g.uid == volume.shader)
+            else {
                 continue;
             };
             let variant = self.ensure_variant(
