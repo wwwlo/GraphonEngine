@@ -611,6 +611,11 @@ impl Renderer {
         // cs_shadow_cull их из списков отсекает — двойного дро нет.
         let mut shadow_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut mp_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        // Fullscreen-pass исполняется один раз на материал/pass. Значение —
+        // (params_key, representative instance, mesh, lod); instance нужен
+        // общему geometry_sg-контракту (object/material параметры).
+        let mut mp_fullscreen: std::collections::BTreeMap<usize, (u64, u32, u32, u8)> =
+            std::collections::BTreeMap::new();
         let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut fwd_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
@@ -737,6 +742,14 @@ impl Renderer {
                     let Some(&vi) = self.resources.material_pass_variant_of.get(&key) else {
                         continue;
                     };
+                    if p.layout.execution
+                        == crate::material_pass::PassExecution::Fullscreen
+                    {
+                        mp_fullscreen
+                            .entry(vi)
+                            .or_insert((p.params_key, i as u32, inst.mesh.0, lod));
+                        continue;
+                    }
                     let bucket_key = (vi, inst.mesh.0, inst.section, p.params_key, lod);
                     let idx = match mp_bucket_of.get(&bucket_key) {
                         Some(&idx) => idx,
