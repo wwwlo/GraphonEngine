@@ -88,7 +88,8 @@ fn fs_volume(in: VsOut) -> VolumeOut {
         let extinction=max(v.density*volume_params.tint_density.w,0.0);
         if (extinction<=1e-6) { continue; }
         let alpha=1.0-exp(-extinction*step_len);
-        let lighting=max(frame.ambient.rgb,vec3f(0.0))+max(frame.sun_color.rgb,vec3f(0.0))*hg_phase(ct,v.anisotropy);
+        let ambient=0.5*(max(frame.ambient_sky.rgb,vec3f(0.0))+max(frame.ambient_ground.rgb,vec3f(0.0)));
+        let lighting=ambient+max(frame.sun_color.rgb,vec3f(0.0))*max(frame.sun_dir.w,0.0)*hg_phase(ct,v.anisotropy);
         radiance += trans*(v.albedo*volume_params.tint_density.rgb*lighting+v.emission)*alpha;
         trans *= 1.0-alpha;
     }
