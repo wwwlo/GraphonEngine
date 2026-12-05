@@ -1,5 +1,5 @@
-// Стартер рукописного MaterialPass (v1): один color target, без reads.
-// Класс: vs_mesh + vs_mesh_skinned + fs_material_pass. Бинды group(1) —
+// Стартер рукописного MaterialPass (v1): geometry-only, один color target,
+// без reads. Класс: vs_mesh + vs_mesh_skinned + fs_material_pass. Бинды group(1) —
 // bgl_geometry_sg; group(0) — frame. MRT/custom targets и чтение целей
 // задаются узловым `.gsg`.
 
