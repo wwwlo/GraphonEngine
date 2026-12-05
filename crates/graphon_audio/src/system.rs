@@ -321,6 +321,11 @@ impl AudioSystem {
     /// Открытие устройства. Ни при каком исходе не паникует: отсутствие
     /// аудио — штатный режим движка (warn в лог).
     pub fn new() -> Self {
+        Self::new_with_device(None)
+    }
+
+    /// Открывает выбранный выход, с откатом на системный при ошибке.
+    pub fn new_with_device(name: Option<&str>) -> Self {
         let device = if std::env::var("GRAPHON_AUDIO")
             .map(|v| v.trim().eq_ignore_ascii_case("off"))
             .unwrap_or(false)
@@ -328,7 +333,15 @@ impl AudioSystem {
             log::info!("аудио: отключено (GRAPHON_AUDIO=off)");
             None
         } else {
-            match AudioDevice::open() {
+            let opened = AudioDevice::open_named(name).or_else(|error| {
+                if let Some(name) = name {
+                    log::warn!("аудио: {name}: {error} — пробуем системное устройство");
+                    AudioDevice::open()
+                } else {
+                    Err(error)
+                }
+            });
+            match opened {
                 Ok(d) => {
                     log::info!(
                         "аудио: {} · AL {} · HRTF {} · EFX {} · сендов на источник {}",
@@ -346,6 +359,10 @@ impl AudioSystem {
                 }
             }
         };
+        Self::from_device(device)
+    }
+
+    fn from_device(device: Option<AudioDevice>) -> Self {
         let fx = device
             .as_ref()
             .filter(|d| d.supports_efx)
@@ -1005,6 +1022,9 @@ impl Drop for AudioSystem {
     fn drop(&mut self) {
         // Drop::drop вызывается ДО дропа полей — контекст ещё жив, чистим
         // AL-объекты здесь. Нет устройства — чистить нечего.
+        if self.device.is_none() {
+            return;
+        }
         let Ok(api) = ffi::api() else { return };
         let efx = ffi::efx();
         for st in self.sources.values() {
@@ -1218,10 +1238,7 @@ mod tests {
     /// One-shot (37b): без устройства — no-op без паники (headless-ветка).
     #[test]
     fn oneshot_without_device_is_noop() {
-        let mut sys = AudioSystem::new();
-        if sys.is_available() {
-            return; // с устройством headless-ветка не проверяется
-        }
+        let mut sys = AudioSystem::from_device(None);
         sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.0, 0.0));
         // Трим-ветка — тот же no-op без устройства.
         sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.1, 0.5));
@@ -1375,9 +1392,13 @@ mod tests {
         use crate::tone;
         use glam::Vec3;
         use std::sync::Arc;
-        let mut sys = AudioSystem::new();
+        let requested = std::env::var("GRAPHON_AUDIO_DEVICE").ok();
+        let mut sys = AudioSystem::new_with_device(requested.as_deref());
         assert!(sys.is_available(), "устройство открылось");
         let device = sys.device().expect("сведения об устройстве");
+        if let Some(requested) = requested.as_deref() {
+            assert_eq!(device.device_name, requested, "открыт выбранный выход");
+        }
         println!(
             "устройство: {} · AL {} · HRTF: {} · EFX: {} · сендов: {}",
             device.device_name,
