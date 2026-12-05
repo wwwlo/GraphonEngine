@@ -905,6 +905,7 @@ impl FrameResources {
             glass_sg_group,
             planar_fwd_group,
         } = groups;
+        let sss_diffusion = SssDiffusion::new(device, &bgl_frame, &bgl_light, &rt);
 
         // Тени зеркала (Э4): vp-группы каскадов — по шаблону теневых
         // (bgl_shadow_vp) над собственными sel/list (CPU-заполнение,
@@ -1114,6 +1115,7 @@ impl FrameResources {
             surface_flash_group,
             surface_flash_verts_uploaded: 0,
             light_pipeline,
+            sss_diffusion,
             sg_free_light: None,
             sg_free_light_size: (0, 0),
             sg_free_compute: Vec::new(),

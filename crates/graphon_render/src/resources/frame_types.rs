@@ -573,6 +573,7 @@ pub struct FrameResources {
     /// перезаливается (матрица/цвет едут в uniform).
     pub(crate) surface_flash_verts_uploaded: usize,
     pub light_pipeline: RenderPipeline,
+    pub(crate) sss_diffusion: super::SssDiffusion,
     /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
     /// None — встроенный (нет графа, реестр не сошёлся, компиляция упала).
     pub sg_free_light: Option<SgFreeLightPass>,

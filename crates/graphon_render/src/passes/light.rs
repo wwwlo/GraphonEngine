@@ -31,6 +31,10 @@ pub fn run(ctx: &mut FrameContext) {
         );
         return;
     }
+    if ctx.resources.sss_diffusion.needed(ctx.snapshot) {
+        crate::resources::SssDiffusion::run(ctx, parity);
+        return;
+    }
     let stamp = ctx.gpu_stamp("deferred light");
     fullscreen_draw(
         ctx.encoder,

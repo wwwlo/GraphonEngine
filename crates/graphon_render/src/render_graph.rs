@@ -911,6 +911,7 @@ fn build_topology() -> Topology {
         "gbuffer0",
         "gbuffer1",
         "gbuffer2",
+        "mask",
         "depth",
         "ssao",
         "sao",

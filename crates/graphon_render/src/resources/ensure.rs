@@ -870,6 +870,7 @@ impl FrameResources {
                 full,
                 self.normals_mode,
             );
+            self.sss_diffusion.rebuild_targets(device, &self.rt);
             // Поколения: overlay_view может пересоздать таргеты до encode —
             // рендерер обязан увидеть смену и сбросить историю/shared-init.
             self.rt_size_generation = self.rt_size_generation.wrapping_add(1);
@@ -1219,6 +1220,7 @@ impl FrameResources {
         );
         self.rt.gbuffer1_tex = tex.clone();
         self.rt.gbuffer1 = view;
+        self.sss_diffusion.rebuild_targets(device, &self.rt);
         if let Some(e) = self.rt.readback.iter_mut().find(|e| e.0 == "gbuffer1") {
             e.1 = tex;
             e.2 = formats[1];

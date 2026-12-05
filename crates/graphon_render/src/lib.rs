@@ -221,6 +221,14 @@ mod tests {
             ),
             ("shadow.wgsl", include_str!("../../../shaders/shadow.wgsl")),
             ("light.wgsl", include_str!("../../../shaders/light.wgsl")),
+            (
+                "sss_light.wgsl",
+                include_str!("../../../shaders/sss_light.wgsl"),
+            ),
+            (
+                "sss_diffusion.wgsl",
+                include_str!("../../../shaders/sss_diffusion.wgsl"),
+            ),
             ("sky.wgsl", include_str!("../../../shaders/sky.wgsl")),
             (
                 "env_spec_bake.wgsl",

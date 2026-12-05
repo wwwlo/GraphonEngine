@@ -46,9 +46,11 @@ mod groups;
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
 mod render_targets;
+mod sss;
 #[cfg(test)]
 mod tests;
 mod volume;
+pub(crate) use sss::SssDiffusion;
 
 pub(crate) use frame_types::TessGpuState;
 use frame_types::*;
