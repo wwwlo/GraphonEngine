@@ -185,7 +185,7 @@ impl VolumeRuntime {
                             entry_point: Some("fs_volume"),
                             targets: &[
                                 Some(ColorTargetState {
-                                    format: crate::gbuffer_spec::light_buffer_format(),
+                                    format: gbuffer_spec::light_buffer_format(),
                                     blend: Some(color_blend),
                                     write_mask: ColorWrites::ALL,
                                 }),

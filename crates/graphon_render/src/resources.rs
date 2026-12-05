@@ -7,17 +7,18 @@
 use std::collections::HashMap;
 
 use wgpu::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry,
-    BindingResource, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
-    BufferBinding, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
-    CompareFunction, ComputePipeline, ComputePipelineDescriptor, DepthStencilState, Device,
-    Extent3d, Face, FilterMode, FragmentState, MultisampleState, PipelineLayoutDescriptor,
+    AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferBindingType,
+    BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites, CompareFunction,
+    ComputePipeline, ComputePipelineDescriptor, DepthStencilState, Device, Extent3d, Face,
+    FilterMode, FragmentState, MultisampleState, Origin3d, PipelineLayoutDescriptor,
     PrimitiveState, PrimitiveTopology, Queue, RenderPipeline, RenderPipelineDescriptor, Sampler,
-    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
-    VertexStepMode,
+    SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat,
+    VertexState, VertexStepMode,
 };
 
 use crate::csm::{POINT_FACE_TOTAL, POINT_SHADOW_ATLAS_SIZE};
