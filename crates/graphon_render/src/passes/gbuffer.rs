@@ -118,26 +118,28 @@ pub fn gbuffer_formats(mode: NormalsMode) -> [TextureFormat; 3] {
     [TextureFormat::Rgba8Unorm, g1, TextureFormat::Rgba8Unorm]
 }
 
-/// Z-prepass (depth_prepass) рисуется в этом кадре: настройка вкл, в сцене
-/// есть deferred-opaque (пустой пул — пасс не тратим) и gbuffer не в
-/// режиме material-override (там весь пасс — debug-пайплайн, глубина
-/// чистится как раньше). Единственная точка решения для обоих пассов:
-/// prepass положил глубину ⇔ gbuffer ниже берёт Load вместо Clear.
-/// Mesh blend: сцена с fade-материалами (has_fade) ФОРСИРУЕТ prepass
-/// независимо от тоггла — копия его глубины (стадия fade_depth_copy) есть
-/// источник scene-z для fade; без prepass глубины до gbuffer нет вовсе.
+/// Z-prepass (depth_prepass) рисуется в этом кадре по обычной настройке
+/// либо принудительно, если активный particle ShadowCaster использует
+/// DepthFade. Во втором случае depth нужен ДО теней: shadow shader читает
+/// main-camera g_depth, а не depth прошлого кадра.
+///
+/// Единственная точка решения для prepass и gbuffer: если prepass положил
+/// глубину, gbuffer ниже берёт Load вместо Clear. Mesh blend (has_fade)
+/// по-прежнему форсирует prepass для своей scene-z копии.
 pub(crate) fn prepass_active(ctx: &FrameContext) -> bool {
-    (ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade)
-        && ctx.snapshot.has_opaque
-        && !override_mode(ctx.snapshot.debug_view.mode())
+    let shadow_depth = crate::passes::particles::shadow_depth_fade_required(ctx);
+    shadow_depth
+        || ((ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade)
+            && ctx.snapshot.has_opaque
+            && !override_mode(ctx.snapshot.debug_view.mode()))
 }
 
-/// Стадия fade_depth_copy рисуется в этом кадре: есть fade-материалы и
-/// prepass реально отработал (material-override/пустой пул — копии нет,
-/// fade-шейдер сэмплировал бы протухшую текстуру; в override-режиме
-/// gbuffer всё равно debug-пайплайн без fade-кода).
+/// Нужна ли копия main-camera depth в rt.depth_fade. Помимо mesh fade её
+/// теперь читает particle shadow DepthFade; в этом случае копия выполняется
+/// до CSM/point-shadow и содержит глубину текущего кадра.
 pub(crate) fn fade_copy_active(ctx: &FrameContext) -> bool {
-    ctx.snapshot.has_fade && prepass_active(ctx)
+    (ctx.snapshot.has_fade || crate::passes::particles::shadow_depth_fade_required(ctx))
+        && prepass_active(ctx)
 }
 
 /// Z-prepass: depth-only проход по списку `Opaque` — силуэт gbuffer без
@@ -149,7 +151,7 @@ pub(crate) fn fade_copy_active(ctx: &FrameContext) -> bool {
 /// gbuffer-пасса.
 pub fn run_depth_prepass(ctx: &mut FrameContext) {
     if !prepass_active(ctx) {
-        ctx.note_skip("выкл тогглом / нет opaque / material-override");
+        ctx.note_skip("выкл тогглом / нет opaque / shadow DepthFade не нужен");
         return;
     }
     let stamp = ctx.gpu_stamp("depth_prepass");
@@ -216,7 +218,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
     // нет — принятое ограничение, SG вне скоупа фичи). Гейт has_fade: без
     // fade-материалов копия не снимается и полный проход не нужен (prepass
     // остаётся дешёвым GPU-region-only).
-    if ctx.snapshot.has_fade {
+    if ctx.snapshot.has_fade || crate::passes::particles::shadow_depth_fade_required(ctx) {
         for gd in ctx.resources.graph_draws() {
             if gd.variant != resources::DEFAULT_PIPELINE_VARIANT {
                 continue;
