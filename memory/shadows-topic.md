@@ -24,7 +24,7 @@ metadata:
 - Дубли CPU↔WGSL (`POINT_ATLAS_STEP`, `MAX_VOLUMES`, `ARGS_STRIDE`, `LIST_CAP`) — риск молчаливого расхождения, обновлять парой и тестом.
 
 ## Particle casters (2026-12-01)
-- `cast_shadows` включает cutout CSM и point-shadow для built-in и Particle SG; порог общий с depth-write `alpha_cutoff`, default OFF. Shadow graph редуцируется только до alpha, soft/coverage/lighting не применяются. DepthFade и Screen Position в shadow-поддереве запрещены; ошибка shadow не отменяет color-вариант.
+- `cast_shadows` включает cutout CSM и point-shadow для built-in и Particle SG; порог общий с depth-write `alpha_cutoff`, default OFF. Shadow graph редуцируется только до alpha, soft/coverage/lighting не применяются. `Screen Position` получает отдельный main-camera `camera_pos`; Particle `DepthFade` читает `g_depth` основной камеры (`bgl_particles` b2). При активном caster с DepthFade ранние `tessellate → depth_prepass → fade_depth_copy` выполняются до CSM/point-shadow.
 - Pipeline layout `[bgl_shadow_sg_vp, bgl_particles]`. Для point face group0 требует `point_face_offset(face,0)` в b2 `sel`, иначе второй+ огонь читает позицию/радиус первого. Upload/getter используют `mesh_count.max(1)` для particle-only сцены.
 - Caster runs фильтруются по видимости, не-Distortion и `cast_shadows`; глобальная color-сортировка не меняется. Extended `vfx_smoke` проверяет CSM A/B и два point light с разными позицией/радиусом.
 
