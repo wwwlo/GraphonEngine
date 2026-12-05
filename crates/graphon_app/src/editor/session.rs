@@ -413,6 +413,12 @@ pub struct EditorSession {
     /// (`native_frame` применяется при пересоздании окна), забирается
     /// sync_settings на выходе.
     pub window_prefs: crate::editor_settings::WindowPrefs,
+    /// Предпочтительный выход звука (применяется при следующем запуске).
+    pub audio_output_device: Option<String>,
+    /// Список выходов, обновляемый App вне отрисовки UI.
+    pub audio_output_devices: Option<Result<Vec<String>, String>>,
+    pub audio_output_active: Option<String>,
+    pub audio_output_refresh: bool,
     /// Живое окно приложения (сеется в resumed после create_window):
     /// рантайм-переключение режима окна из секции «Окно» окна «Настройки»
     /// (window_mode::apply_window_mode мутирует окно; мутации — только с
