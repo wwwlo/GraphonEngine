@@ -1541,7 +1541,7 @@ pub(super) fn bgl_flares_entries() -> Vec<BindGroupLayoutEntry> {
     ]
 }
 /// `bgl decal` — входы лейаута (владелец: FrameResources::create_layouts).
-/// 50a: storage-массив записей декалей + копии GBuffer0/1/2 (текстуры
+/// Storage-массив декалей + копии GBuffer0/1/2 и маски, глубина сцены (текстуры
 /// читаются textureLoad'ом, сэмплер не нужен).
 pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -1585,6 +1585,8 @@ pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        depth_tex_entry(4),
+        uint_tex_entry(5),
     ]
 }
 /// `bgl fog scatter` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2574,7 +2576,7 @@ mod tests {
         ("bgl_exposure", 3),
         ("bgl_dof", 3),
         ("bgl_flares", 3),
-        ("bgl_decal", 4),
+        ("bgl_decal", 6),
         ("bgl_fog_scatter", 12),
         ("bgl_fog_apply", 5),
         ("bgl_ssr", 8),

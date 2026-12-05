@@ -66,7 +66,7 @@ pub struct RenderTargets {
     /// Копии GBuffer0/1/2 (50a): декаль читает прежние значения каналов и
     /// лерпит сама — у пайплайна декалей blend выключен, флаги каналов
     /// дают честное «не трогать». (текстура, view); пересоздаются при ресайзе.
-    pub decal_copies: [(Texture, TextureView); 3],
+    pub decal_copies: [(Texture, TextureView); 4],
     pub depth: TextureView,
     /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
     pub depth_tex: Texture,
@@ -384,9 +384,9 @@ impl RenderTargets {
             gbuf_formats[2],
             internal,
         ));
-        // Копии GBuffer для декалей (50a): не рендер-таргеты — приёмник
+        // Копии GBuffer и Material Mask для декалей: не рендер-таргеты — приёмник
         // копии + сэмплирование фрагментным шейдером декалей.
-        let decal_copies = [0, 1, 2].map(|i| {
+        let decal_copies = [0, 1, 2, 3].map(|i| {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some(&format!("decal copy gbuffer{i}")),
                 size: Extent3d {
@@ -397,7 +397,11 @@ impl RenderTargets {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: gbuf_formats[i],
+                format: if i == 3 {
+                    TextureFormat::R32Uint
+                } else {
+                    gbuf_formats[i]
+                },
                 usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });

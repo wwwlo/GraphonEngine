@@ -1,8 +1,5 @@
-//! `decals` — deferred-декали (50a): бокс проецируется в GBuffer, шейдер
-//! читает копии GBuffer0/1/2 и лерпит каналы по флагам декали (blend у
-//! пайплайна выключен). Глубина читается (LessEqual, без записи); пасс
-//! начинается с копий GBuffer — без них выборочное «канал не трогать»
-//! невозможно (в Unigine для этого тоже копируют каналы).
+//! Deferred decals: sample scene depth and blend into copies of GBuffer and mask.
+//! Screen-space projector bounds avoid rasterizing the box faces themselves.
 
 use crate::stage::FrameContext;
 
@@ -14,14 +11,12 @@ pub fn run(ctx: &mut FrameContext) {
 
     let stamp = ctx.gpu_stamp("decals");
     let rt = &ctx.resources.rt;
-    // Копии прежних каналов GBuffer: шейдер декалей смешивает их с новыми
-    // значениями по флагам. LightBuffer/velocity/mask не копируются —
-    // light_buffer декаль не пишет, velocity не пишется (ограничение),
-    // mask пишется битом поверх.
-    let copies: [(&wgpu::Texture, &wgpu::Texture); 3] = [
+    // Snapshot the input attachments; a texture cannot be sampled while written.
+    let copies: [(&wgpu::Texture, &wgpu::Texture); 4] = [
         (&rt.gbuffer0_tex, &rt.decal_copies[0].0),
         (&rt.gbuffer1_tex, &rt.decal_copies[1].0),
         (&rt.gbuffer2_tex, &rt.decal_copies[2].0),
+        (&rt.mask_tex, &rt.decal_copies[3].0),
     ];
     for (src, dst) in copies {
         ctx.encoder.copy_texture_to_texture(
@@ -93,13 +88,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             }),
         ],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &rt.depth,
-            // Пайплайн тестирует, но не пишет глубину: read-only attachment
-            // не создаёт ложный WAW со следующими читателями rt.depth.
-            depth_ops: None,
-            stencil_ops: None,
-        }),
+        depth_stencil_attachment: None,
         timestamp_writes: stamp,
         occlusion_query_set: None,
         multiview_mask: None,
@@ -109,10 +98,7 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     pass.set_bind_group(1, ctx.resources.decal_group(), &[]);
 
-    // Один instanced draw: instance_index выбирает запись в storage-буфере.
-    let cube = ctx.resources.mesh(crate::mesh::MeshId::CUBE);
-    pass.set_vertex_buffer(0, cube.vertex_buffer.slice(..));
-    pass.set_index_buffer(cube.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+    // One screen-space rectangle per projector, generated in the vertex shader.
     let count = ctx.snapshot.decals.len().min(crate::snapshot::MAX_DECALS) as u32;
-    pass.draw_indexed(0..cube.index_count, 0, 0..count);
+    pass.draw(0..6, 0..count);
 }

@@ -635,7 +635,7 @@ impl FrameResources {
             BindingResource::TextureView(view)
         }
 
-        // Декали (50a): storage-массив записей + копии GBuffer0/1/2 — декаль
+        // Декали: storage-массив + копии GBuffer0/1/2 и маски, глубина сцены — декаль
         // читает прежние каналы и лерпит сама (у пайплайна blend выключен).
         let decal = device.create_bind_group(&BindGroupDescriptor {
             label: Some("decal group"),
@@ -656,6 +656,14 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 3,
                     resource: tex(&rt.decal_copies[2].1),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.decal_copies[3].1),
                 },
             ],
         });

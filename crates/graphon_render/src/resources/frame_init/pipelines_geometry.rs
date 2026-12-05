@@ -865,7 +865,7 @@ impl GeometryPipelines {
             vertex: VertexState {
                 module: &decal_shader,
                 entry_point: Some("vs_decal"),
-                buffers: &[Some(vertex_layout())],
+                buffers: &[],
                 compilation_options: Default::default(),
             },
             fragment: Some(FragmentState {
@@ -902,7 +902,7 @@ impl GeometryPipelines {
                         blend: None,
                         write_mask: ColorWrites::empty(),
                     }),
-                    // Material Mask: uint-таргет без блендинга — пишем бит поверх.
+                    // Material Mask: исходные биты сохраняются, добавляется бит декали.
                     Some(ColorTargetState {
                         format: TextureFormat::R32Uint,
                         blend: None,
@@ -912,13 +912,7 @@ impl GeometryPipelines {
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
