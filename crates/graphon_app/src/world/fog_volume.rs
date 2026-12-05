@@ -24,6 +24,10 @@ pub struct FogVolumeNode {
     pub transform: Mat4,
     /// Радиус сферы (м).
     pub radius: f32,
+    /// Форма bounded Shader Graph Volume. Legacy froxel всегда Sphere.
+    pub shape: graphon_render::snapshot::VolumeShape,
+    /// Полуразмеры ориентированного Box bounds, м.
+    pub half_extents: Vec3,
     /// Цвет инскаттера (линейный, альбедо тумана).
     pub tint: [f32; 3],
     /// Пиковая плотность в центре (1/м).
@@ -47,6 +51,8 @@ impl Default for FogVolumeNode {
             local: Mat4::IDENTITY,
             transform: Mat4::IDENTITY,
             radius: 2.0,
+            shape: graphon_render::snapshot::VolumeShape::Sphere,
+            half_extents: Vec3::splat(2.0),
             tint: [1.0, 1.0, 1.0],
             density: 0.1,
             shader: 0,
@@ -65,6 +71,11 @@ impl FogVolumeNode {
         &self,
         textures: &graphon_render::textures::TextureLibrary,
     ) -> graphon_render::snapshot::FogVolumeSnapshot {
+        let extent = match self.shape {
+            graphon_render::snapshot::VolumeShape::Sphere => Vec3::splat(self.radius.max(0.01)),
+            graphon_render::snapshot::VolumeShape::Box => self.half_extents.max(Vec3::splat(0.01)),
+        };
+        let world_to_local = (self.transform * Mat4::from_scale(extent)).inverse();
         graphon_render::snapshot::FogVolumeSnapshot {
             center: self.transform.col(3).truncate(),
             radius: self.radius.max(0.01),
@@ -74,6 +85,8 @@ impl FogVolumeNode {
             texture_layer: self.texture.as_deref().and_then(|n| textures.id_of(n)),
             atlas: [self.atlas[0].max(1), self.atlas[1].max(1)],
             steps: self.steps.clamp(4, 64),
+            world_to_local,
+            shape: self.shape,
         }
     }
 }

@@ -72,7 +72,7 @@ impl VolumeRuntime {
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: BufferSize::new(48),
+                        min_binding_size: BufferSize::new(96),
                     },
                     count: None,
                 },
@@ -354,21 +354,24 @@ impl VolumeRuntime {
                 layer,
                 atlas,
             );
-            let params = uniform_buffer(device, "sg volume params", 48);
-            let words = [
-                volume.center.x,
-                volume.center.y,
-                volume.center.z,
-                volume.radius.max(0.01),
+            let params = uniform_buffer(device, "sg volume params", 96);
+            let mut words = [0.0f32; 24];
+            words[0..16].copy_from_slice(&volume.world_to_local.to_cols_array());
+            words[16..20].copy_from_slice(&[
                 volume.tint.x,
                 volume.tint.y,
                 volume.tint.z,
                 volume.density.max(0.0),
+            ]);
+            words[20..24].copy_from_slice(&[
                 volume.steps.clamp(4, 64) as f32,
+                match volume.shape {
+                    crate::snapshot::VolumeShape::Sphere => 0.0,
+                    crate::snapshot::VolumeShape::Box => 1.0,
+                },
                 atlas[0] as f32,
                 atlas[1] as f32,
-                0.0,
-            ];
+            ]);
             queue.write_buffer(&params, 0, &f32_bytes(&words));
             let sg_params = uniform_buffer(
                 device,

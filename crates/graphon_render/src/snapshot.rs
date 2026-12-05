@@ -1315,8 +1315,16 @@ pub const MAX_INSTANCES: usize = 16384;
 /// декаль потолок был бы ~93, поэтому массив живёт в storage).
 pub const MAX_DECALS: usize = 256;
 
+/// Форма bounded Shader Graph Volume. Legacy froxel использует Sphere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VolumeShape {
+    #[default]
+    Sphere,
+    Box,
+}
+
 /// Локальный туманный объём (Beautify-каталога нет — дополнение к глобальному
-/// froxel-туману): сфера с локальной плотностью и цветным инскаттером.
+/// froxel-туману): legacy-сфера либо bounded Shader Graph Volume.
 #[derive(Clone, Copy, Debug)]
 pub struct FogVolumeSnapshot {
     pub center: Vec3,
@@ -1330,6 +1338,10 @@ pub struct FogVolumeSnapshot {
     pub texture_layer: Option<u32>,
     pub atlas: [u32; 2],
     pub steps: u32,
+    /// Для Shader Graph Volume: канонический bounds [-1,1]^3.
+    /// Для legacy froxel игнорируется.
+    pub world_to_local: Mat4,
+    pub shape: VolumeShape,
 }
 
 /// Максимум туманных объёмов в кадре (uniform-буфер 16 × 32 Б).
