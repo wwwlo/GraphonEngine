@@ -665,11 +665,6 @@ nodes:
   - -618.7661
   - 697.0165
   kind: point-shadow-atten
-- id: 115
-  pos:
-  - -1576.7661
-  - 584.0165
-  kind: point-shadow-atten
 - id: 116
   pos:
   - -618.7661
@@ -1524,18 +1519,6 @@ edges:
   from_port: 0
   to_node: 114
   to_port: 2
-- from_node: 94
-  from_port: 0
-  to_node: 115
-  to_port: 0
-- from_node: 103
-  from_port: 0
-  to_node: 115
-  to_port: 1
-- from_node: 31
-  from_port: 0
-  to_node: 115
-  to_port: 2
 - from_node: 102
   from_port: 0
   to_node: 116
@@ -1792,7 +1775,7 @@ edges:
   from_port: 0
   to_node: 159
   to_port: 0
-- from_node: 115
+- from_node: 114
   from_port: 0
   to_node: 159
   to_port: 1
