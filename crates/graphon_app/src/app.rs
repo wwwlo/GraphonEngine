@@ -1033,7 +1033,9 @@ impl App {
 
         // Перечисление устройств — вне egui, только по запросу.
         if let Some(editor) = &mut self.editor {
-            if std::mem::take(&mut editor.session.audio_output_refresh) {
+            if std::mem::take(&mut editor.session.audio_output_refresh)
+                || (editor.session.settings_open && editor.session.audio_output_devices.is_none())
+            {
                 editor.session.audio_output_devices =
                     Some(graphon_audio::AudioDevice::output_devices());
             }
@@ -1709,7 +1711,6 @@ impl ApplicationHandler for App {
             editor.session.audio_output_device = self.settings.audio_output_device.clone();
             editor.session.audio_output_active =
                 self.audio.device().map(|device| device.device_name.clone());
-            editor.session.audio_output_refresh = true;
             editor.session.window = Some(Arc::clone(&window));
             // Управление камерой редактора — рабочая копия для окна «Настройки».
             editor.session.editor_cam = self.settings.editor_cam;
