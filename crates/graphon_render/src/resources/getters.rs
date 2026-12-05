@@ -145,6 +145,20 @@ impl FrameResources {
             })
     }
 
+    /// Shadow-alpha данного particle-варианта использует DepthFade.
+    /// false также означает отсутствующий/невалидный вариант: такой caster
+    /// уходит в built-in shadow и main-camera depth ему не нужен.
+    pub(crate) fn particle_shadow_uses_depth_fade(
+        &self,
+        uid: u64,
+        static_key: u64,
+    ) -> bool {
+        self.particle_variants
+            .iter()
+            .find(|v| v.uid == uid && v.static_key == static_key)
+            .is_some_and(|v| v.shadow_uses_depth_fade)
+    }
+
     /// Built-in пайплайн particle caster'ов CSM-теней.
     pub(crate) fn particle_shadow_pipeline(&self) -> &RenderPipeline {
         &self.particle_shadow_pipeline
