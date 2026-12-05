@@ -8,8 +8,9 @@ use std::sync::mpsc;
 
 use graphon_app::graphon_material::{
     GraphonMaterial, GraphonMaterialPass, MaterialFrameTarget, MaterialPassColorTarget,
-    MaterialPassCompare, MaterialPassDepth, MaterialPassFormat, MaterialPassLoad,
-    MaterialPassPhase, MaterialPassRead, MaterialPassReadAccess, MaterialPassStencil,
+    MaterialPassCompare, MaterialPassDepth, MaterialPassExecution, MaterialPassFormat,
+    MaterialPassLoad, MaterialPassPhase, MaterialPassRead, MaterialPassReadAccess,
+    MaterialPassStencil,
     MaterialPassStencilFace, MaterialPassStencilOp, MaterialPassStore, MaterialPassTarget,
     MaterialPassTargetSpec,
 };
@@ -106,7 +107,7 @@ fn install(world: &mut World) {
         store: MaterialPassStore::Store,
         blend: graphon_app::graphon_material::MaterialPassBlend::Replace,
         write: Default::default(),
-        clear: Some([0.0, 0.0, 0.0, 1.0]),
+        clear: Some([0.0, 0.0, 0.0, 0.0]),
     });
     write.depth = Some(MaterialPassDepth {
         target: Some(MaterialPassTarget::Custom {
@@ -143,6 +144,7 @@ fn install(world: &mut World) {
         path: "shader_graphs/material_pass_smoke_read.gsg".into(),
     });
     read.phase = MaterialPassPhase::PostLighting;
+    read.execution = MaterialPassExecution::Fullscreen;
     read.color.push(MaterialPassColorTarget {
         target: MaterialPassTarget::Frame(MaterialFrameTarget::GiApplied),
         load: MaterialPassLoad::Load,
@@ -150,16 +152,6 @@ fn install(world: &mut World) {
         blend: graphon_app::graphon_material::MaterialPassBlend::Alpha,
         write: Default::default(),
         clear: None,
-    });
-    read.depth = Some(MaterialPassDepth {
-        target: Some(MaterialPassTarget::Frame(MaterialFrameTarget::Depth)),
-        compare: graphon_app::graphon_material::MaterialPassCompare::LessEqual,
-        write: false,
-        output: false,
-        load: MaterialPassLoad::Load,
-        store: MaterialPassStore::Store,
-        clear: 1.0,
-        stencil: None,
     });
     read.reads.push(MaterialPassRead {
         name: "coat".into(),
@@ -377,7 +369,7 @@ fn main() {
     let path = std::path::Path::new("artifacts/material_pass_smoke.png");
     write_png(path, &after, WIDTH, HEIGHT, true);
     log::info!(
-        "material_pass_smoke: {} — два прохода изменили кадр, base_pass=false совпал с пустым миром",
+        "material_pass_smoke: {} — geometry writer → fullscreen reader изменили кадр, base_pass=false совпал с пустым миром",
         path.display()
     );
 }
