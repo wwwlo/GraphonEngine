@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Скрытый параметр .gsf с per-object режимом reflection-проб. Object —
 /// аргумент surface entry point, поэтому значение протягивается от вызова.
 pub(crate) const SG_FN_OBJECT_PARAMS6W: &str = "sg_object_params6w";
+/// Скрытый аргумент .gsf для экранных нод в ShadowCaster.
+const SG_FN_SHADOW_CAMERA_POS: &str = "sg_shadow_camera_pos";
 
 /// WGSL-имя типа → порт-тип ([`SgType`]). Неизвестное — скаляр.
 pub fn sg_type_of_wgsl_public(ty: &str) -> SgType {
@@ -424,6 +426,8 @@ struct FnPlan {
     order: Vec<(String, u64, String)>,
     /// Функции, которым нужен скрытый params6.w: прямо или через вложенный вызов.
     object_params6w: HashSet<String>,
+    /// Функции с ScreenPosition/DepthFade (прямо или транзитивно).
+    shadow_camera_pos: HashSet<String>,
 }
 
 fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, SgError> {
@@ -435,6 +439,7 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
     // Порядок обнаружения — не топологический при общем helper под двумя
     // родителями. Итерации до неподвижной точки покрывают произвольный DAG.
     let mut object_params6w = HashSet::new();
+    let mut shadow_camera_pos = HashSet::new();
     loop {
         let mut changed = false;
         for (fname, uid, path) in order.iter().rev() {
@@ -450,6 +455,14 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
             if needs_params {
                 changed |= object_params6w.insert(fname.clone());
             }
+            let needs_shadow_camera = fg.nodes.iter().any(|n| {
+                matches!(n.kind, SgNodeKind::ScreenPosition | SgNodeKind::DepthFade)
+                    || matches!(&n.kind, SgNodeKind::FunctionCall { uid, path, .. }
+                        if names.get(&(*uid, path.clone())).is_some_and(|child| shadow_camera_pos.contains(child)))
+            });
+            if needs_shadow_camera {
+                changed |= shadow_camera_pos.insert(fname.clone());
+            }
         }
         if !changed {
             break;
@@ -459,6 +472,7 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
         names,
         order,
         object_params6w,
+        shadow_camera_pos,
     })
 }
 
@@ -582,6 +596,7 @@ struct CgEnv<'a> {
     statics: &'a BTreeMap<String, SgParamValue>,
     fn_names: &'a HashMap<(u64, String), String>,
     fn_object_params6w: &'a HashSet<String>,
+    fn_shadow_camera_pos: &'a HashSet<String>,
     custom: &'a SgCustomParams,
     /// Теневой вариант: ScreenPosition/DepthFade используют отдельный
     /// varying позиции в основной камере, а не @builtin(position) атласа.
@@ -612,6 +627,7 @@ fn fn_def(
         SgStage::Fragment,
         env.fn_names,
         env.fn_object_params6w,
+        env.fn_shadow_camera_pos,
         env.custom,
         host,
         None,
@@ -655,6 +671,7 @@ fn fn_def(
         "frame",
         "object",
         SG_FN_OBJECT_PARAMS6W,
+        SG_FN_SHADOW_CAMERA_POS,
         "instance",
         "gid",
         "material_tex",
@@ -722,6 +739,9 @@ fn fn_def(
         .collect();
     if env.fn_object_params6w.contains(fname) {
         sig.push(format!("{SG_FN_OBJECT_PARAMS6W}: f32"));
+    }
+    if env.shadow && env.fn_shadow_camera_pos.contains(fname) {
+        sig.push(format!("{SG_FN_SHADOW_CAMERA_POS}: vec4f"));
     }
     // Волна .gsf-3: handle-типы (sampler/texture) в WGSL — только параметры,
     // не возвраты: честная ошибка вместо невнятной от naga.
@@ -830,6 +850,7 @@ fn generate_fragment(
         statics,
         fn_names: &plan.names,
         fn_object_params6w: &plan.object_params6w,
+        fn_shadow_camera_pos: &plan.shadow_camera_pos,
         custom,
         shadow,
     };
@@ -1864,8 +1885,12 @@ struct Codegen<'g> {
     fn_names: HashMap<(u64, String), String>,
     /// Имена функций со скрытым параметром per-object reflection-проб.
     fn_object_params6w: HashSet<String>,
+    /// Имена функций с экранными нодами, которым shadow передаёт camera clip.
+    fn_shadow_camera_pos: HashSet<String>,
     /// Источник params6.w в текущей области: surface entry point или .gsf-аргумент.
     object_params6w: &'static str,
+    /// Main-camera clip: varying entry point либо скрытый аргумент .gsf.
+    shadow_camera_pos: &'static str,
     /// Поверхностный набор кастомных параметров кадра (42a): смещения слов
     /// ноды «Параметры поверхности» резолвятся по нему.
     custom: &'g SgCustomParams,
@@ -2092,6 +2117,7 @@ impl<'g> Codegen<'g> {
             stage,
             &HashMap::new(),
             &HashSet::new(),
+            &HashSet::new(),
             custom,
             graph.kind,
             None,
@@ -2109,6 +2135,7 @@ impl<'g> Codegen<'g> {
         stage: SgStage,
         fn_names: &HashMap<(u64, String), String>,
         fn_object_params6w: &HashSet<String>,
+        fn_shadow_camera_pos: &HashSet<String>,
         custom: &'g SgCustomParams,
         host: SgKind,
         prune_ports: Option<&[u32]>,
@@ -2134,6 +2161,7 @@ impl<'g> Codegen<'g> {
             output_id,
             fn_names,
             fn_object_params6w,
+            fn_shadow_camera_pos,
             custom,
             inline_consts,
             host,
@@ -2214,6 +2242,7 @@ impl<'g> Codegen<'g> {
             output_id,
             &HashMap::new(),
             &HashSet::new(),
+            &HashSet::new(),
             custom,
             inline_consts,
             graph.kind,
@@ -2236,6 +2265,7 @@ impl<'g> Codegen<'g> {
         output_id: u64,
         fn_names: &HashMap<(u64, String), String>,
         fn_object_params6w: &HashSet<String>,
+        fn_shadow_camera_pos: &HashSet<String>,
         custom: &'g SgCustomParams,
         inline_consts: bool,
         host: SgKind,
@@ -2286,10 +2316,16 @@ impl<'g> Codegen<'g> {
             compute: class == SgKind::Compute,
             fn_names: fn_names.clone(),
             fn_object_params6w: fn_object_params6w.clone(),
+            fn_shadow_camera_pos: fn_shadow_camera_pos.clone(),
             object_params6w: if graph.kind == SgKind::Function {
                 SG_FN_OBJECT_PARAMS6W
             } else {
                 "object.params6.w"
+            },
+            shadow_camera_pos: if graph.kind == SgKind::Function {
+                SG_FN_SHADOW_CAMERA_POS
+            } else {
+                "in.camera_pos"
             },
             custom,
             material_pass_layout: None,
@@ -4527,9 +4563,11 @@ impl<'g> Codegen<'g> {
                 // Shadow target имеет собственный @builtin(position);
                 // экранная семантика графа обязана оставаться относительно
                 // основной камеры.
-                SgNodeKind::ScreenPosition => "shadow_camera_uv(in.camera_pos)".into(),
+                SgNodeKind::ScreenPosition => {
+                    format!("shadow_camera_uv({})", self.shadow_camera_pos)
+                }
                 SgNodeKind::DepthFade => {
-                    format!("shadow_depth_fade(in.camera_pos, {})", ins[0])
+                    format!("shadow_depth_fade({}, {})", self.shadow_camera_pos, ins[0])
                 }
                 _ => node.kind.expr(&ins, out_port, dominant),
             }
@@ -4640,6 +4678,9 @@ impl<'g> Codegen<'g> {
         }
         if self.fn_object_params6w.contains(fname) {
             argv.push(self.object_params6w.to_string());
+        }
+        if self.shadow && self.fn_shadow_camera_pos.contains(fname) {
+            argv.push(self.shadow_camera_pos.to_string());
         }
         let call = format!("sg_fn_{fname}({})", argv.join(", "));
         Ok(if rets.len() > 1 {
