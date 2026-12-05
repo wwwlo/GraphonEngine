@@ -32,6 +32,44 @@ fn multiple_outputs_rejected() {
     );
 }
 
+// ── Volume host ────────────────────────────────────────────────────────────
+
+#[test]
+fn volume_graph_codegen_validates() {
+    let g = ShaderGraph::new_volume("volume");
+    let (template, _) = template_for(SgKind::Volume).unwrap();
+    let src = fragment_source(template, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("volume_ray_sphere_local"));
+    assert!(src.contains("volume_ray_box_local"));
+    assert!(src.contains("volume_params.world_to_local"));
+}
+
+#[test]
+fn volume_uvw_drives_texture3d_density() {
+    let mut g = ShaderGraph::new_volume("smoke");
+    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::VolumeUVW));
+    g.edges.push(e(3, 0, 1, 0));
+    let (template, _) = template_for(SgKind::Volume).unwrap();
+    let src = fragment_source(template, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg3_0 = (in.local * 0.5 + vec3f(0.5));"));
+    assert!(src.contains("textureSampleLevel(volume_tex, volume_sampler"));
+}
+
+#[test]
+fn volume_position_is_world_raymarch_position() {
+    let mut g = ShaderGraph::new_volume("world position");
+    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::VolumePosition));
+    g.nodes.push(n(4, 100.0, 0.0, SgNodeKind::Length));
+    g.edges.push(e(3, 0, 4, 0));
+    g.edges.push(e(4, 0, 2, 0));
+    let (template, _) = template_for(SgKind::Volume).unwrap();
+    let src = fragment_source(template, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg3_0 = in.world;"));
+}
+
 // ── Vertex-стадия (SG18b) ──
 
 /// SG15a: пустой compute-граф валиден на шаблоне compute_graph.wgsl,
