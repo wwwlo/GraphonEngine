@@ -23,7 +23,6 @@ passes:
   - name: coat_overlay
     shader: { uid: 12, path: shader_graphs/coat_pass.gsg }
     phase: post_lighting
-    execution: fullscreen # geometry (default) | fullscreen
     cull: off
     # after: [42/prepare] — явная зависимость от прохода другого .gmat (uid)
     color:
