@@ -1845,9 +1845,9 @@ pub struct World {
     pub glass_depth_enabled: bool,
     /// Z-prepass (depth_prepass): depth-only проход перед gbuffer по
     /// Opaque-региону — ранний z-reject по overdraw gbuffer. Default —
-    /// вкл; выключение ≡ прежнее поведение (gbuffer чистит глубину).
-    /// Сцена с mesh-blend материалами форсирует prepass независимо от
-    /// флага (копия его глубины — источник fade; см. has_fade).
+    /// вкл; выключение ≡ прежнее поведение, если ранняя глубина никому
+    /// не нужна. Mesh-blend и активный particle ShadowCaster с DepthFade
+    /// форсируют prepass независимо от флага: им нужна depth текущего кадра.
     pub z_prepass_enabled: bool,
     /// Mesh blend (depth fade у opaque через hashed-альфу): мастер-выключатель
     /// фичи. Выкл — extract зануляет fade_distance материалов (сцены без
