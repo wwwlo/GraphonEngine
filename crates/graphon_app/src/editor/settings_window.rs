@@ -234,7 +234,10 @@ fn short_device_name(name: &str) -> String {
 fn audio_output_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
     const DEFAULT_OUTPUT: &str = "По умолчанию (система)";
     ui.label("Устройство вывода");
-    let selected = session.audio_output_device.as_deref().unwrap_or(DEFAULT_OUTPUT);
+    let selected = session
+        .audio_output_device
+        .as_deref()
+        .unwrap_or(DEFAULT_OUTPUT);
     let response = egui::ComboBox::from_id_salt("audio_output_device")
         .width(240.0)
         .selected_text(short_device_name(selected))
@@ -247,12 +250,15 @@ fn audio_output_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
                         Some(name.clone()),
                         short_device_name(name),
                     )
-                    .on_hover_text(name);
+                    .on_hover_text(name.as_str());
                 }
             }
         });
     response.response.on_hover_text(
-        session.audio_output_device.as_deref().unwrap_or(DEFAULT_OUTPUT),
+        session
+            .audio_output_device
+            .as_deref()
+            .unwrap_or(DEFAULT_OUTPUT),
     );
     match &session.audio_output_devices {
         Some(Ok(devices)) => {
@@ -267,7 +273,8 @@ fn audio_output_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
             }
         }
         Some(Err(error)) => {
-            ui.small("Список устройств недоступен").on_hover_text(error);
+            ui.small("Список устройств недоступен")
+                .on_hover_text(error.as_str());
         }
         None => {
             ui.small("Список устройств ещё не получен");
@@ -428,9 +435,25 @@ mod tests {
             run(&ctx, &mut world, &mut session, vec![]);
         }
         let f = run(&ctx, &mut world, &mut session, vec![]);
-        for needle in ["Устройство вывода", "Обновить список", "Активное:", "перезапуска"] {
-            assert!(f.places.iter().any(|(text, _)| text.contains(needle)), "{needle}");
+        for needle in [
+            "Устройство вывода",
+            "Обновить список",
+            "Активное:",
+            "перезапуска",
+        ] {
+            assert!(
+                f.places.iter().any(|(text, _)| text.contains(needle)),
+                "{needle}"
+            );
         }
+        let click = click_at(&f.places, "По умолчанию (система)");
+        run(&ctx, &mut world, &mut session, click);
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let click = click_at(&f.places, "USB headphones");
+        run(&ctx, &mut world, &mut session, click);
+        assert_eq!(session.audio_output_device.as_deref(), Some("USB headphones"));
+        let f = run(&ctx, &mut world, &mut session, vec![]);
         let click = click_at(&f.places, "Обновить список");
         run(&ctx, &mut world, &mut session, click);
         assert!(session.audio_output_refresh);
