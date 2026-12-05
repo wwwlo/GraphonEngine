@@ -3147,9 +3147,10 @@ impl FrameResources {
                 },
                 BindGroupEntry {
                     binding: 2,
-                    // Opaque prepass-копия: depth-write частицы не читают
-                    // собственный attachment; до particles она совпадает с
-                    // rt.depth, включая opaque/forward fill.
+                    // Main-camera depth copy. До shadow-пассов содержит
+                    // ранний Z-prepass (если shadow DepthFade нужен); перед
+                    // color particles перезаписывается полной rt.depth, чтобы
+                    // depth-write частицы не читали собственный attachment.
                     resource: BindingResource::TextureView(&rt.depth_fade),
                 },
                 BindGroupEntry {
