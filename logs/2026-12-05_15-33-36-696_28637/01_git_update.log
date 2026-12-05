@@ -1,0 +1,40 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+M	assets/behaviors/cinematic_button.geb.meta
+M	assets/scenes/cinematic_button.ges.meta
+M	assets/sequences/cinematic_button.geseq.meta
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+   44dd24fd..51648b38  master     -> origin/master
+Updating 44dd24fd..51648b38
+Fast-forward
+ crates/graphon_app/src/render_graph_panel.rs       |  7 +-
+ crates/graphon_app/src/world.rs                    |  6 +-
+ crates/graphon_render/src/lib.rs                   |  6 +-
+ .../graphon_render/src/passes/fade_depth_copy.rs   |  8 +-
+ crates/graphon_render/src/passes/gbuffer.rs        | 39 +++++----
+ crates/graphon_render/src/passes/particles.rs      | 19 +++++
+ crates/graphon_render/src/render_graph.rs          |  2 +-
+ crates/graphon_render/src/resources/ensure.rs      | 25 ++++--
+ crates/graphon_render/src/resources/frame_types.rs |  4 +
+ crates/graphon_render/src/resources/getters.rs     | 14 ++++
+ crates/graphon_render/src/resources/groups.rs      |  7 +-
+ .../graphon_render/src/resources/render_targets.rs |  9 +-
+ crates/graphon_render/src/shader_graph/codegen.rs  | 96 +++++++++++++++++-----
+ .../src/shader_graph/tests/functions.rs            | 74 +++++++++++++++++
+ .../src/shader_graph/tests/particle.rs             | 60 +++++++++++---
+ crates/graphon_render/src/stage/frame_data.rs      | 36 ++++----
+ .../graphon_render/tests/golden/sg_shadow_min.wgsl | 16 +++-
+ docs/RENDER_PIPELINE.md                            |  6 +-
+ docs/SHADER_GRAPH.md                               |  9 +-
+ memory/particles-topic.md                          |  2 +-
+ memory/sg-topic.md                                 |  2 +-
+ memory/shadows-topic.md                            |  2 +-
+ shaders/particles_shadow.wgsl                      | 31 ++++++-
+ shaders/sg_shadow.wgsl                             | 16 +++-
+ 24 files changed, 384 insertions(+), 112 deletions(-)
+
+Current commit:
+51648b38 Reserve both hidden shader function arguments

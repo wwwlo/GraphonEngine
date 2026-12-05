@@ -1,0 +1,24 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+   00027efc..bde851dd  master     -> origin/master
+Updating 00027efc..bde851dd
+Fast-forward
+ AGENTS.md                                |   2 +
+ assets/behaviors/cinematic_button.geb    | 143 +++++++++++--------
+ assets/scenes/cinematic_button.ges       |   7 +
+ assets/sequences/cinematic_button.geseq  |  16 +--
+ crates/graphon_app/src/sequence.rs       |  46 ++++--
+ crates/graphon_app/src/world/sequence.rs | 233 +++++++++++++++++--------------
+ crates/graphon_app/src/world/tests.rs    |  37 ++---
+ docs/ASSETS.md                           |   2 +-
+ docs/SEQUENCES.md                        |  30 +++-
+ memory/sequence-timeline-plan.md         |   5 +-
+ project.gproj                            |   5 +
+ 11 files changed, 320 insertions(+), 206 deletions(-)
+
+Current commit:
+bde851dd Fix sequence v3 test literals and project memory

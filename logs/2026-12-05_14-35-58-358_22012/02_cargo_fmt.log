@@ -1,0 +1,101 @@
+Command: cargo fmt --all -- --check
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\sequence.rs:164:
+         let controls_camera = |asset: &SequenceAsset, take: usize| {
+             asset.take_tracks(take).iter().any(|track| match track {
+                 SeqTrack::Camera { entity, keys, .. } => {
+[31m-                    !keys.is_empty()
+[0m[31m-                        && active == Some(self.resolve_sequence_entity(asset, *entity))
+[0m[32m+                    !keys.is_empty() && active == Some(self.resolve_sequence_entity(asset, *entity))
+[0m                 }
+                 SeqTrack::CameraCut { keys } => !keys.is_empty(),
+                 _ => false,
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\sequence.rs:1895:
+         let mut camera_plans: Vec<(usize, crate::sequence::CameraSample, Option<u64>)> = Vec::new();
+         for (take, asset) in sources {
+             for track in asset.take_tracks(*take) {
+[31m-                let SeqTrack::Camera { entity, spline, keys } = track else {
+[0m[32m+                let SeqTrack::Camera {
+[0m[32m+                    entity,
+[0m[32m+                    spline,
+[0m[32m+                    keys,
+[0m[32m+                } = track
+[0m[32m+                else {
+[0m                     continue;
+                 };
+                 let sampled = if *spline {
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\sequence.rs:2256:
+                         }
+                         SeqTrack::Anim { entity, keys } => {
+                             let entity = self.resolve_sequence_entity(&layer.asset, *entity);
+[31m-                            cues.extend(anim_cues_between(keys, from, to).into_iter().map(|c| {
+[0m[31m-                                (c.t, slot, entity, c.clip.clone(), c.fade, c.layer)
+[0m[31m-                            }));
+[0m[32m+                            cues.extend(
+[0m[32m+                                anim_cues_between(keys, from, to)
+[0m[32m+                                    .into_iter()
+[0m[32m+                                    .map(|c| (c.t, slot, entity, c.clip.clone(), c.fade, c.layer)),
+[0m[32m+                            );
+[0m                         }
+                         _ => {}
+                     }
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\sequence.rs:2389:
+         let mut acc = (Vec3::ZERO, 0.0f32, 0.0f32, 0.0f32);
+         for (take, asset) in sources {
+             for track in asset.take_tracks(*take) {
+[31m-                let SeqTrack::CameraShake {
+[0m[31m-                    entity: slot,
+[0m[31m-                    keys,
+[0m[31m-                } = track
+[0m[31m-                else {
+[0m[32m+                let SeqTrack::CameraShake { entity: slot, keys } = track else {
+[0m                     continue;
+                 };
+                 if self.resolve_sequence_entity(asset, *slot) != entity {
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\sequence.rs:2400:
+                     continue;
+                 }
+[31m-                if let Some((pos, yaw, pitch, roll)) =
+[0m[31m-                    sample_camera_shake_seeded(keys, t, entity)
+[0m[31m-                {
+[0m[32m+                if let Some((pos, yaw, pitch, roll)) = sample_camera_shake_seeded(keys, t, entity) {
+[0m                     acc.0 += pos;
+                     acc.1 += yaw;
+                     acc.2 += pitch;
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\tests.rs:7042:
+         assert!(world.sequence_is_playing());
+         assert!(!world.player_control_enabled());
+         assert_eq!(world.active_camera(), cinematic_camera);
+[31m-        assert!(!world.instances.iter().find(|o| o.id == player).unwrap().enabled);
+[0m[32m+        assert!(
+[0m[32m+            !world
+[0m[32m+                .instances
+[0m[32m+                .iter()
+[0m[32m+                .find(|o| o.id == player)
+[0m[32m+                .unwrap()
+[0m[32m+                .enabled
+[0m[32m+        );
+[0m         input.end_frame();
+         if cancel {
+             assert!(world.stop_current_sequence());
+Diff in \\?\D:\Destop\Проект А12\GraphonEngine\crates\graphon_app\src\world\tests.rs:7054:
+         assert!(!world.sequence_is_playing());
+         assert!(world.player_control_enabled());
+         assert_eq!(world.active_camera(), return_camera);
+[31m-        assert!(world.instances.iter().find(|o| o.id == player).unwrap().enabled);
+[0m[32m+        assert!(
+[0m[32m+            world
+[0m[32m+                .instances
+[0m[32m+                .iter()
+[0m[32m+                .find(|o| o.id == player)
+[0m[32m+                .unwrap()
+[0m[32m+                .enabled
+[0m[32m+        );
+[0m         let expected = if cancel { initial } else { arrival_pos };
+[31m-        assert!(world.bg_self_pos(player).unwrap().abs_diff_eq(expected, 0.01));
+[0m[32m+        assert!(world
+[0m[32m+            .bg_self_pos(player)
+[0m[32m+            .unwrap()
+[0m[32m+            .abs_diff_eq(expected, 0.01));
+[0m         assert!(world
+             .physics_body_position(player)
+             .unwrap()

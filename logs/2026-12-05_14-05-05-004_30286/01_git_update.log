@@ -1,0 +1,38 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+   34bc1e98..00027efc  master     -> origin/master
+Updating 34bc1e98..00027efc
+Fast-forward
+ .../graphon_app/src/behavior_graph/actor_nodes.rs  | 82 ++++++++++++++++------
+ .../graphon_app/src/behavior_graph/combat_tests.rs |  4 +-
+ .../src/behavior_graph/interaction_nodes.rs        |  2 +-
+ .../src/behavior_graph/sequence_nodes.rs           | 21 +++---
+ crates/graphon_app/src/behavior_graph/tests.rs     | 46 +++++++++---
+ crates/graphon_app/src/bin/material_pass_smoke.rs  |  5 +-
+ crates/graphon_app/src/details.rs                  |  2 +-
+ crates/graphon_app/src/editor/inspector/object.rs  | 63 ++++++++++-------
+ crates/graphon_app/src/editor/settings_window.rs   | 10 ++-
+ crates/graphon_app/src/ribbon.rs                   |  2 +-
+ crates/graphon_app/src/scene.rs                    | 10 ++-
+ crates/graphon_app/src/sequence.rs                 |  8 ++-
+ crates/graphon_app/src/sequence_editor.rs          | 23 ++++--
+ crates/graphon_app/src/world/anim.rs               | 14 +++-
+ crates/graphon_app/src/world/camera.rs             |  7 +-
+ crates/graphon_app/src/world/interaction.rs        |  4 +-
+ crates/graphon_app/src/world/material_pass.rs      | 23 +++---
+ crates/graphon_app/src/world/play.rs               | 38 +++++++---
+ crates/graphon_app/src/world/prefabs.rs            | 59 ++++++++++++----
+ crates/graphon_app/src/world/sequence.rs           | 51 ++++++++++----
+ crates/graphon_app/src/world/tests.rs              | 55 +++++++++++----
+ crates/graphon_audio/src/device.rs                 | 20 +++---
+ crates/graphon_render/src/resources/ensure.rs      | 15 ++--
+ crates/graphon_render/src/stage/renderer_encode.rs | 27 +++----
+ docs/BEHAVIOR_GRAPHS.md                            |  2 +-
+ 25 files changed, 408 insertions(+), 185 deletions(-)
+
+Current commit:
+00027efc Fix regression test expectations and apply recorded rustfmt changes
