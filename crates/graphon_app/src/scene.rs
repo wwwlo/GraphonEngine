@@ -2181,6 +2181,7 @@ nodes:
             soft_shadows: false,
             blur_enabled: true,
             blur_radius: 4.0,
+            contact: Default::default(),
         };
         let text = s.to_ges_string(None).unwrap();
         assert!(
@@ -2216,6 +2217,7 @@ nodes:
             soft_shadows: true,
             blur_enabled: true,
             blur_radius: f32::NAN,
+            contact: Default::default(),
         };
         let v = garbage.validated();
         assert_eq!(

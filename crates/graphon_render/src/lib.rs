@@ -347,6 +347,10 @@ mod tests {
                 include_str!("../../../shaders/shadow_march.wgsl"),
             ),
             (
+                "contact_shadows.wgsl",
+                include_str!("../../../shaders/contact_shadows.wgsl"),
+            ),
+            (
                 "shadow_taa.wgsl",
                 include_str!("../../../shaders/shadow_taa.wgsl"),
             ),

@@ -56,6 +56,8 @@ mod render_targets;
 pub use ray_pipeline::RayPipeline;
 use ray_pipeline::RayShader;
 mod sss;
+mod contact_shadows;
+pub(crate) use contact_shadows::ContactShadows;
 #[cfg(test)]
 mod tests;
 mod volume;

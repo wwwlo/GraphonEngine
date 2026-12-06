@@ -1120,3 +1120,7 @@ the completed jobs without dispatching a second time. No stage is removed
 or reordered in the canonical list. RT transfer reads the same effective
 vertex buffer used for drawing LOD0, including stage2, and refits the arena
 before GI/SSR/PT/RTAO. Abort restores pending tessellation work.
+
+### Screen-space Contact Shadows (этапы 1–2)
+
+Внутри стадии `shadow_taa` после финального непрозрачного G-buffer создаётся отдельная R8Unorm маска видимости солнца. CSM blur выполняется независимо, после него маска объединяется через MIN с shadow_vis до штатного shadow TAA. Это сохраняет существующие зависимости render graph (чтение depth/normal и запись shadow history), включая параллельный энкод. См. [CONTACT_SHADOWS.md](CONTACT_SHADOWS.md).

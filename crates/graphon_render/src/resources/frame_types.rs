@@ -574,6 +574,7 @@ pub struct FrameResources {
     pub(crate) surface_flash_verts_uploaded: usize,
     pub light_pipeline: RenderPipeline,
     pub(crate) sss_diffusion: super::SssDiffusion,
+    pub(crate) contact_shadows: super::ContactShadows,
     /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
     /// None — встроенный (нет графа, реестр не сошёлся, компиляция упала).
     pub sg_free_light: Option<SgFreeLightPass>,

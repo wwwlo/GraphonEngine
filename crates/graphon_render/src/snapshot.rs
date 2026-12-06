@@ -395,6 +395,9 @@ pub const SHADOW_CASCADE_MAX: u32 = 4096;
 /// max_distance (как «Last Border» Unity).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShadowSettings {
+    /// Экранные контактные тени солнца; старые сцены сохраняют прежний вид.
+    #[serde(default, skip_serializing_if = "ContactShadowSettings::is_default")]
+    pub contact: ContactShadowSettings,
     /// Дальность теней (view-дистанция последнего каскада), м; ≥ far
     /// камеры — поведение прежнее, без фейда.
     pub max_distance: f32,
@@ -430,9 +433,106 @@ pub struct ShadowSettings {
     pub blur_radius: f32,
 }
 
+/// Параметры короткого луча к солнцу, в мировых метрах.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ContactShadowSettings {
+    pub enabled: bool,
+    pub ray_length: f32,
+    pub max_distance: f32,
+    pub thickness: f32,
+    pub normal_bias: f32,
+    pub intensity: f32,
+    pub max_steps: u32,
+}
+
+impl Default for ContactShadowSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ray_length: 0.5,
+            max_distance: 30.0,
+            thickness: 0.02,
+            normal_bias: 0.005,
+            intensity: 1.0,
+            max_steps: 24,
+        }
+    }
+}
+
+impl ContactShadowSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn sanitized(self) -> Self {
+        let d = Self::default();
+        let finite = |v: f32, fallback: f32, lo: f32, hi: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                fallback
+            }
+        };
+        Self {
+            enabled: self.enabled,
+            ray_length: finite(self.ray_length, d.ray_length, 0.01, 10.0),
+            max_distance: finite(self.max_distance, d.max_distance, 0.1, 5000.0),
+            thickness: finite(self.thickness, d.thickness, 0.001, 1.0),
+            normal_bias: finite(self.normal_bias, d.normal_bias, 0.0, 0.1),
+            intensity: finite(self.intensity, d.intensity, 0.0, 1.0),
+            max_steps: self.max_steps.clamp(1, 128),
+        }
+    }
+
+    pub(crate) fn uniform_words(self, enabled: bool) -> [f32; 8] {
+        let s = self.sanitized();
+        [
+            if s.enabled && enabled { 1.0 } else { 0.0 },
+            s.ray_length,
+            s.max_distance,
+            s.thickness,
+            s.normal_bias,
+            s.intensity,
+            s.max_steps as f32,
+            0.0,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod contact_shadow_settings_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_defaults_are_neutral_and_invalid_values_are_sanitized() {
+        let d = ContactShadowSettings::default();
+        assert_eq!(d.uniform_words(true)[0], 0.0);
+        let s = ContactShadowSettings {
+            enabled: true,
+            ray_length: f32::NAN,
+            max_distance: -1.0,
+            thickness: f32::INFINITY,
+            normal_bias: -1.0,
+            intensity: 2.0,
+            max_steps: u32::MAX,
+        }
+        .sanitized();
+        assert_eq!(s.ray_length, d.ray_length);
+        assert_eq!(s.thickness, d.thickness);
+        assert_eq!(s.max_distance, 0.1);
+        assert_eq!(s.normal_bias, 0.0);
+        assert_eq!(s.intensity, 1.0);
+        assert_eq!(s.max_steps, 128);
+        assert_eq!(s.uniform_words(false)[0], 0.0);
+        assert_eq!(s.uniform_words(true)[0], 1.0);
+    }
+}
+
 impl Default for ShadowSettings {
     fn default() -> Self {
         Self {
+            contact: ContactShadowSettings::default(),
             max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
             near_pad: DEFAULT_SHADOW_NEAR_PAD,
             cascades: DEFAULT_SHADOW_CASCADES,
@@ -457,6 +557,7 @@ impl ShadowSettings {
     /// вызывать на границе мир→снапшот и после десериализации .ges.
     pub fn sanitized(&self) -> Self {
         let mut s = *self;
+        s.contact = s.contact.sanitized();
         // Мусор (NaN/≤0) → дефолт, как прежний render_prefs; сверху кламп.
         if !s.max_distance.is_finite() || s.max_distance < 1.0 {
             s.max_distance = DEFAULT_SHADOW_MAX_DISTANCE;

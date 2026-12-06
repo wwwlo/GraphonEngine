@@ -21,6 +21,7 @@ pub fn run(ctx: &mut FrameContext) {
     // Крайний случай «на кадре смены нет солнца» здесь пропускается — тогда
     // история сойдётся сама за десятки кадров (вес 0.15/кадр).
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
+    crate::resources::ContactShadows::trace(ctx);
     if !has_sun {
         ctx.note_skip("нет солнца");
         return;
@@ -66,6 +67,9 @@ pub fn run(ctx: &mut FrameContext) {
             stamp,
         );
     }
+
+    // Контактные тени добавляются после CSM blur, чтобы сохранить мелкий контакт.
+    crate::resources::ContactShadows::combine(ctx);
 
     // 2. Накопление: история prev → свежая история (пари чередует A/B).
     let stamp = ctx.gpu_stamp("shadow taa");

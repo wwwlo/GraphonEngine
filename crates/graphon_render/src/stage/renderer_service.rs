@@ -99,7 +99,7 @@ pub struct Renderer {
     /// Ключ теневых настроек прошлого кадра: смена числа каскадов/дальности/
     /// сплитов/размера атласа перестраивает раскладку атласа — история
     /// теневого TAA сбрасывается.
-    pub(crate) prev_shadow_key: Option<(u32, u32, [u32; 3], u32)>,
+    pub(crate) prev_shadow_key: Option<(u32, u32, [u32; 3], u32, [u32; 8])>,
     /// Последний залитый в GPU набор запечённых вольюмов проб (APV этап 2):
     /// смена любого Arc набора — перезаливка таблицы meta/SH-атласа
     /// (см. upload_scene_assets).
@@ -1721,6 +1721,10 @@ impl Renderer {
                 (sh_key.splits[2] * 8.0) as u32,
             ],
             sh_key.cascade_size,
+            sh_key
+                .contact
+                .uniform_words(snapshot.shadows_enabled && snapshot.sun.is_some_and(|s| s.intensity > 0.0))
+                .map(f32::to_bits),
         ));
         if self.prev_shadow_key.is_some() && self.prev_shadow_key != shadow_key {
             self.prev_csm = None;
