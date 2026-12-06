@@ -457,9 +457,7 @@ impl DebugView {
             | DebugView::ShadowCascades
             | DebugView::ShadowAtlas
             | DebugView::ContactSun
-            | DebugView::ContactLocal => {
-                DebugCategory::Shadows
-            }
+            | DebugView::ContactLocal => DebugCategory::Shadows,
             DebugView::Gi
             | DebugView::GiHits
             | DebugView::GiRays

@@ -1476,8 +1476,18 @@ fn build_topology() -> Topology {
         "depth_pyramid",
         EdgeKind::SameFrame,
     );
-    r(&mut topo, "post_composite", "contact_sun", EdgeKind::SameFrame);
-    r(&mut topo, "post_composite", "contact_local", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "post_composite",
+        "contact_sun",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "post_composite",
+        "contact_local",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "post_composite", "intermediate");
     r(&mut topo, "dlaa_edge", "intermediate", EdgeKind::SameFrame);
     w(&mut topo, "dlaa_edge", "dlaa");

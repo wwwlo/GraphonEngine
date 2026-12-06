@@ -329,8 +329,10 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let pix = vec2i(in.uv * vec2f(dims));
         color = textureLoad(light_raw, pix, 0).rgb;
     } else if (mode == 67) {
+        let pix = vec2i(in.uv * vec2f(textureDimensions(contact_sun_debug)));
         color = vec3f(textureLoad(contact_sun_debug, pix, 0).r);
     } else if (mode == 68) {
+        let pix = vec2i(in.uv * vec2f(textureDimensions(contact_local_debug)));
         let entries = textureLoad(contact_local_debug, pix, 0);
         var visibility = 1.0;
         for (var i = 0u; i < 4u; i += 1u) {

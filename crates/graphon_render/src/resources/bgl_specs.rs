@@ -1231,11 +1231,11 @@ pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
         depth_tex_entry(22),
         // Отражения (debug modes 48–50): SSR-карта, маска промахов SSR,
         // планарное зеркало воды. Читаются фильтрующим сэмплером композита.
-        color_tex_entry(13, true), // reflect (сцена + вклад SSR)
-        color_tex_entry(15, true), // ssr_miss (R8Unorm — filterable float)
-        color_tex_entry(23, true), // planar_reflect (960×540)
+        color_tex_entry(13, true),  // reflect (сцена + вклад SSR)
+        color_tex_entry(15, true),  // ssr_miss (R8Unorm — filterable float)
+        color_tex_entry(23, true),  // planar_reflect (960×540)
         color_tex_entry(24, false), // contact sun
-        uint_tex_entry(25), // contact local
+        uint_tex_entry(25),         // contact local
         BindGroupLayoutEntry {
             binding: 17,
             visibility: wgpu::ShaderStages::FRAGMENT,

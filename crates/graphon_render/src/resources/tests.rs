@@ -911,7 +911,10 @@ fn skinned_velocity_uses_previous_joint_palette() {
             "{name}: предыдущая поза не проходит через prev-палитру"
         );
         assert!(
-            src.contains("object.prev_model * vec4f(prev_pos, 1.0)"),
+            src.contains("object.prev_model * vec4f(prev_pos, 1.0)")
+                || src.contains(
+                    "object.prev_model * vec4f(prev_pos + (vs_pos - undeformed_pos), 1.0)"
+                ),
             "{name}: clip_prev не использует предыдущую скин-позицию"
         );
     }
