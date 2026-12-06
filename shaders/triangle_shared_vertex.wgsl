@@ -24,7 +24,12 @@ fn sg_shared_vertex(oi: u32, vi: u32, lod: u32) -> SgSharedVertex {
     if base >= len { return result; }
     let rt = bitcast<vec4u>(sg_shared_vertices[base]);
     if rt.x != 0x47525434u || rt.z == 0u || rt.z >= len - base { return result; }
-    let map = base + rt.z;
+    var map = base + rt.z;
+    let wide = bitcast<vec4u>(sg_shared_vertices[map]);
+    if wide.x == 0x47525739u {
+        if wide.w==0u || wide.w>=len-map {return result;}
+        map+=wide.w;
+    }
     let header = bitcast<vec4u>(sg_shared_vertices[map]);
     if header.x != 0x47564431u || oi >= header.y || header.y >= len - map {
         return result;

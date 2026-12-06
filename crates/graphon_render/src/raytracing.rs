@@ -17,8 +17,10 @@ mod gpu_refit;
 mod gpu_tess;
 pub mod hardware;
 mod material_graph;
+mod wide;
 pub use gpu_build::{GpuBlasBuilder, GpuBuildJob};
 pub use gpu_refit::{GpuBlasRefit, GpuSkinJobs};
+pub use wide::{wide_bvh_width, WideBuilder, WidePlan, WideTree};
 
 const MAGIC: u32 = 0x47525434;
 const INSTANCE_SLOTS: usize = 10;
@@ -269,9 +271,12 @@ fn emit_tlas_rec(arena: &mut Vec<Slot>, leaves: &mut [Leaf], depth: u32) -> u32 
         .iter()
         .fold(Vec3::splat(f32::NEG_INFINITY), |v, l| v.max(l.max));
     if leaves.len() == 1 {
-        return node(arena, min, max, leaves[0].instance, 1);
+        let root = node(arena, min, max, leaves[0].instance, 1);
+        arena[root as usize + 2][3] = bits(depth);
+        return root;
     }
     let root = node(arena, min, max, 0, 0);
+    arena[root as usize + 2][3] = bits(depth);
     let (_, mid) = crate::sah::partition(
         leaves,
         |leaf| (leaf.min, leaf.max),
@@ -686,6 +691,9 @@ pub(crate) struct RaySceneCache {
     pub(crate) gpu_build: bool,
     refit_pipeline: Option<GpuBlasRefit>,
     build_pipeline: Option<GpuBlasBuilder>,
+    wide_pipeline: Option<WideBuilder>,
+    pub(crate) wide_bytes: u64,
+    pub(crate) wide_width: u32,
     tess_pipeline: Option<gpu_tess::GpuTessTransfer>,
     tess_specs: HashMap<MeshId, gpu_tess::TessRaySpec>,
     material_programs:
@@ -792,6 +800,8 @@ impl RaySceneCache {
             material_compiled_variants: self.material_compiled_variants,
             displaced_instances: self.displacement.active.len() as u32,
             shared_vertex_instances: self.shared_vertex_count,
+            wide_bytes: self.wide_bytes,
+            wide_width: self.wide_width.max(2),
             shared_history_instances: self.shared_history_instances,
             unsupported_vertex_instances: self.displacement.unsupported_instances,
         }
@@ -1208,6 +1218,8 @@ impl RaySceneCache {
         proxy_bytes: u64,
     ) -> bool {
         let previous_header = self.header;
+        self.wide_bytes = 0;
+        self.wide_width = 2;
         self.header = [0.0; 4];
         self.shared_vertex_count = 0;
         self.shared_history_instances = 0;
@@ -1747,6 +1759,24 @@ impl RaySceneCache {
         ranges: &[std::ops::Range<usize>],
     ) -> Vec<[u32; 4]> {
         self.refit_jobs(base, ranges, !self.gpu_build)
+    }
+
+    pub(crate) fn wide_plan(&self, available_slots: u64) -> Option<WidePlan> {
+        let mut trees: Vec<_> = self.blases.values().map(|b| WideTree {
+            root: b.root,
+            nodes: ((b.end() - b.root as usize) / 3) as u32,
+        }).collect();
+        trees.push(WideTree {
+            root: self.header[1].to_bits(),
+            nodes: (self.tlas.len() / 3) as u32,
+        });
+        WidePlan::new(wide_bvh_width(), self.header[2].to_bits(), &trees, available_slots)
+    }
+
+    pub(crate) fn encode_wide(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder,
+                              arena: &wgpu::Buffer, base: u32, plan: &WidePlan) {
+        self.wide_pipeline.get_or_insert_with(|| WideBuilder::new(device))
+            .encode(device, encoder, arena, base, plan);
     }
 
     pub(crate) fn geometry(&self) -> &[Slot] {

@@ -1552,7 +1552,14 @@ impl Renderer {
                 } else {
                     0
                 };
-                let map_offset = prefix_bytes + geometry_bytes + tail_bytes;
+                let binary_end = prefix_bytes + geometry_bytes + tail_bytes;
+                let wide_plan = triangle_ready.then(|| self.ray_scene.wide_plan(
+                    max_bytes.saturating_sub(binary_end).saturating_sub(16) / 16,
+                )).flatten();
+                let wide_bytes = wide_plan.as_ref().map_or(0, |p| u64::from(p.slots()) * 16);
+                self.ray_scene.wide_bytes = wide_bytes;
+                self.ray_scene.wide_width = wide_plan.as_ref().map_or(2, |p| p.width());
+                let map_offset = binary_end + wide_bytes;
                 let mut shared_map =
                     if triangle_ready && crate::raytracing::shared_deformation_enabled() {
                         self.ray_scene.shared_vertex_map(snapshot)
@@ -1579,6 +1586,9 @@ impl Renderer {
                 let upload_start = Instant::now();
                 self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
                 uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+                if let Some(plan) = &wide_plan {
+                    uploads.write_buffer(&self.resources.gi_proxy_buffer, binary_end, f32_bytes(plan.header().as_flattened()));
+                }
                 if !shared_map.is_empty() {
                     uploads.write_buffer(
                         &self.resources.gi_proxy_buffer,
@@ -1699,6 +1709,12 @@ impl Renderer {
                     }
                 } else {
                     self.ray_scene.invalidate_upload();
+                }
+                if let Some(plan) = &wide_plan {
+                    let arena = &self.resources.gi_proxy_buffer;
+                    uploads.encode_after_upload(device, |encoder| {
+                        self.ray_scene.encode_wide(device, encoder, arena, (prefix_bytes / 16 - 1) as u32, plan);
+                    });
                 }
                 if let Some(history) = history_plan {
                     let arena = &self.resources.gi_proxy_buffer;
