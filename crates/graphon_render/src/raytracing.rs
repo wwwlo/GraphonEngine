@@ -682,6 +682,7 @@ pub(crate) struct RaySceneCache {
     geometry: Vec<Slot>,
     blases: HashMap<BlasKey, BlasAllocation>,
     pub(crate) gpu_refit: bool,
+    pub(crate) shared_vertex_count: u32,
     pub(crate) gpu_build: bool,
     refit_pipeline: Option<GpuBlasRefit>,
     build_pipeline: Option<GpuBlasBuilder>,
@@ -790,6 +791,7 @@ impl RaySceneCache {
             material_unsupported_outputs: self.material_unsupported_outputs,
             material_compiled_variants: self.material_compiled_variants,
             displaced_instances: self.displacement.active.len() as u32,
+            shared_vertex_instances: self.shared_vertex_count,
             unsupported_vertex_instances: self.displacement.unsupported_instances,
         }
     }
@@ -1206,6 +1208,7 @@ impl RaySceneCache {
     ) -> bool {
         let previous_header = self.header;
         self.header = [0.0; 4];
+        self.shared_vertex_count = 0;
         self.tlas_force_rebuild = true;
         self.tail.clear();
         if !enabled {
@@ -1564,6 +1567,7 @@ impl RaySceneCache {
             active.generation.hash(&mut h);
         }
         self.displacement.unsupported_instances.hash(&mut h);
+        shared_deformation_enabled().hash(&mut h);
         if !self.tess_specs.is_empty() && !resources.tess_jobs().is_empty() {
             frame_index.hash(&mut h);
         }
@@ -1988,4 +1992,9 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(ids, (0..17).collect::<Vec<_>>());
     }
+}
+
+/// Opt-in while the shared raster/RT path is awaiting on-device validation.
+pub(crate) fn shared_deformation_enabled() -> bool {
+    std::env::var_os("GRAPHON_SHARED_DEFORM").is_some_and(|v| v == "1")
 }

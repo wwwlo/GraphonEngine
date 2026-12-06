@@ -1552,11 +1552,31 @@ impl Renderer {
                 } else {
                     0
                 };
-                let gi_bytes = prefix_bytes + geometry_bytes + tail_bytes;
+                let map_offset = prefix_bytes + geometry_bytes + tail_bytes;
+                let mut shared_map = if triangle_ready && crate::raytracing::shared_deformation_enabled() {
+                    self.ray_scene.shared_vertex_map(snapshot)
+                } else {
+                    vec![[0.0; 4]]
+                };
+                if map_offset + shared_map.len() as u64 * 16 > max_bytes {
+                    shared_map.clear();
+                    if map_offset + 16 <= max_bytes {
+                        shared_map.push([0.0; 4]);
+                    }
+                }
+                self.ray_scene.shared_vertex_count = shared_map.first().map_or(0, |h| h[2].to_bits());
+                let gi_bytes = map_offset + shared_map.len() as u64 * 16;
                 let proxy_count = (gi_scene[0] + gi_scene[1]) as u32;
                 let upload_start = Instant::now();
                 self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
                 uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+                if !shared_map.is_empty() {
+                    uploads.write_buffer(
+                        &self.resources.gi_proxy_buffer,
+                        map_offset,
+                        f32_bytes(shared_map.as_flattened()),
+                    );
+                }
                 if triangle_ready {
                     let ranges = self
                         .ray_scene
@@ -1686,6 +1706,12 @@ impl Renderer {
             if triangle_enabled {
                 self.last_prep_breakdown.ray_scene = self.ray_scene.stats();
             }
+        } else if crate::raytracing::shared_deformation_enabled() {
+            // Raster passes can still run when no ray consumer is scheduled.
+            // Never expose the previous scene's shared vertex map in that case.
+            self.gi_proxy_cache.key = None;
+            self.ray_scene.shared_vertex_count = 0;
+            uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&[0.0; 4]));
         }
 
         if let Some(native) = self.resources.native_rt.as_mut() {

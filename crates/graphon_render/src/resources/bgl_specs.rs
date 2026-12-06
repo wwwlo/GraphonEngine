@@ -525,10 +525,24 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
     // 3 (g0/g1 легаси) + 13 = 16, запас 0 (см. SG_PRESETS).
     // VERTEX_FRAGMENT: LOD-выборка текстур в vertex-стадии.
     .chain(sg_preset_entries())
+    .chain(std::iter::once(shared_vertex_entry()))
     .collect()
 }
 
 /// Записи пресетов сэмплеров для bgl_geometry_sg — по таблице shader_graph.
+fn shared_vertex_entry() -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding: 30,
+        visibility: wgpu::ShaderStages::VERTEX,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: BufferSize::new(16),
+        },
+        count: None,
+    }
+}
+
 fn sg_preset_entries() -> impl Iterator<Item = BindGroupLayoutEntry> {
     crate::shader_graph::SG_PRESETS
         .iter()
@@ -2456,6 +2470,10 @@ pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
         },
         color_tex_entry(8, true),
     ]
+    .into_iter()
+    .chain(sg_preset_entries())
+    .chain(std::iter::once(shared_vertex_entry()))
+    .collect()
 }
 /// `bgl particles` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_particles_entries() -> Vec<BindGroupLayoutEntry> {
@@ -2585,14 +2603,14 @@ mod tests {
         ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",
-            17 + crate::shader_graph::SG_PRESETS.len(),
+            18 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 7),
         ("bgl_shadow_sg_vp", 12),
         (
             "bgl_shadow_sg_geom",
-            7 + crate::shader_graph::SG_PRESETS.len(),
+            8 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 17),
@@ -2641,7 +2659,7 @@ mod tests {
         ("bgl_pt_post", 6),
         ("bgl_indirect_apply", 5),
         ("bgl_glass", 8),
-        ("bgl_glass_sg", 9),
+        ("bgl_glass_sg", 10 + crate::shader_graph::SG_PRESETS.len()),
         ("bgl_particles", 5),
         ("bgl_fade", 1),
     ];

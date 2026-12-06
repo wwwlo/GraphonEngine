@@ -40,13 +40,9 @@ fn source(graph: &SgFrameGraph, snapshot: &RenderSnapshot) -> Result<String, Str
         SgKind::Glass => include_str!("../../../../shaders/glass.wgsl"),
         _ => return Err("RT VertexOutput requires a generated Surface or Glass graph".into()),
     };
-    let template = format!(
-        "{}\n{}",
+    let wgsl = shader_graph::vertex_compute_source(
         raster_template,
-        include_str!("../../../../shaders/triangle_vertex_displacement.wgsl")
-    );
-    let wgsl = shader_graph::fragment_source_with(
-        &template,
+        include_str!("../../../../shaders/triangle_vertex_displacement.wgsl"),
         &graph.graph,
         &graph.statics,
         &FrameFnSource(&snapshot.fn_graphs),
@@ -283,6 +279,13 @@ impl VertexDisplacement {
                 continue;
             };
             let graph = &snapshot.surface_graphs[graph_index];
+            // Glass currently has no skinned/morphed raster vertex entry.
+            if graph.graph.kind == SgKind::Glass
+                && (inst.skin_base != 0 || inst.morph_weights.iter().any(|&w| w != 0.0))
+            {
+                self.unsupported_instances += 1;
+                continue;
+            }
             let key = (
                 graph.uid,
                 graph.identity_hash,
@@ -330,6 +333,30 @@ impl VertexDisplacement {
 }
 
 impl RaySceneCache {
+    /// A table indexed by the original raster instance index. Offsets are
+    /// relative to the triangle arena header, not to the storage buffer.
+    pub(crate) fn shared_vertex_map(&self, snapshot: &RenderSnapshot) -> Vec<[f32; 4]> {
+        let count = snapshot.instances.len().min(crate::snapshot::MAX_INSTANCES);
+        let mut map = vec![[0.0; 4]; count + 1];
+        let mut valid = 0u32;
+        for (&i, active) in &self.displacement.active {
+            let inst = &snapshot.instances[i];
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else { continue };
+            let key = self.instance_blas_key(asset, inst, i);
+            let Some(blas) = self.blases.get(&key) else { continue };
+            if key.1 != active.lod || blas.vertices == 0 {
+                continue;
+            }
+            map[i + 1] = super::words(blas.start as u32, blas.vertices as u32, key.1 as u32, 0);
+            valid += 1;
+        }
+        if valid == 0 {
+            return vec![[0.0; 4]];
+        }
+        map[0] = super::words(0x47564431, count as u32, valid, 0);
+        map
+    }
+
     pub(crate) fn displacement_jobs(
         &self,
         snapshot: &RenderSnapshot,
