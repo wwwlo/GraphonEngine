@@ -59,6 +59,7 @@ pub mod passes {
     pub mod sg_compute;
     pub mod shadow;
     pub mod shadow_cull;
+    pub mod shadow_denoise;
     pub mod shadow_taa;
     pub mod sky;
     pub mod smaa;
@@ -198,6 +199,15 @@ mod tests {
     /// общие модули (common/objects/proxies) проверяем и сами по себе.
     #[test]
     fn wgsl_shaders_parse() {
+        let source = include_str!("../../../shaders/shadow_denoise_variance.wgsl");
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("shadow denoiser: {}", e.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("shadow denoiser must validate");
         let contact =
             resources::resolve_imports(include_str!("../../../shaders/contact_shadows.wgsl"));
         let module = naga::front::wgsl::parse_str(&contact)

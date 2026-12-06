@@ -395,6 +395,8 @@ pub const SHADOW_CASCADE_MAX: u32 = 4096;
 /// max_distance (как «Last Border» Unity).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShadowSettings {
+    #[serde(default, skip_serializing_if = "ShadowDenoiserSettings::is_default")]
+    pub denoiser: ShadowDenoiserSettings,
     /// Экранные контактные тени солнца; старые сцены сохраняют прежний вид.
     #[serde(default, skip_serializing_if = "ContactShadowSettings::is_default")]
     pub contact: ContactShadowSettings,
@@ -431,6 +433,39 @@ pub struct ShadowSettings {
     pub blur_enabled: bool,
     /// Радиус blur в пикселях экрана (1..8).
     pub blur_radius: f32,
+}
+
+/// Opt-in statistics for variance-guided shadow filtering. Stages 1–2
+/// collect statistics; the legacy lighting resolve is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ShadowDenoiserSettings {
+    pub enabled: bool,
+    pub temporal: bool,
+    pub max_history: u32,
+}
+
+impl Default for ShadowDenoiserSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            temporal: true,
+            max_history: 32,
+        }
+    }
+}
+
+impl ShadowDenoiserSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn sanitized(self) -> Self {
+        Self {
+            max_history: self.max_history.clamp(1, 64),
+            ..self
+        }
+    }
 }
 
 /// Параметры короткого луча к солнцу, в мировых метрах.
@@ -677,6 +712,7 @@ mod contact_shadow_settings_tests {
 impl Default for ShadowSettings {
     fn default() -> Self {
         Self {
+            denoiser: ShadowDenoiserSettings::default(),
             contact: ContactShadowSettings::default(),
             max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
             near_pad: DEFAULT_SHADOW_NEAR_PAD,
@@ -703,6 +739,7 @@ impl ShadowSettings {
     pub fn sanitized(&self) -> Self {
         let mut s = *self;
         s.contact = s.contact.sanitized();
+        s.denoiser = s.denoiser.sanitized();
         // Мусор (NaN/≤0) → дефолт, как прежний render_prefs; сверху кламп.
         if !s.max_distance.is_finite() || s.max_distance < 1.0 {
             s.max_distance = DEFAULT_SHADOW_MAX_DISTANCE;

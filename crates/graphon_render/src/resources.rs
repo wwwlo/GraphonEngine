@@ -36,6 +36,7 @@ pub(crate) mod blue_noise;
 mod contact_filter;
 mod contact_rt_queue;
 mod contact_shadows;
+pub(crate) mod shadow_denoiser;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;

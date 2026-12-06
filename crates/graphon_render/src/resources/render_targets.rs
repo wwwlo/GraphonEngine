@@ -137,6 +137,7 @@ pub struct RenderTargets {
     pub gi_hist_tex: Texture,
     /// Optional directional GI storage; no allocation until requested.
     directional_sh: Option<DirectionalShResources>,
+    pub(crate) shadow_denoiser: Option<super::shadow_denoiser::ShadowDenoiser>,
     // Active parity groups are owned by this allocation and released with it.
     sg_directional_groups: Option<[BindGroup; 2]>,
     /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
@@ -271,6 +272,30 @@ pub struct RenderTargets {
 }
 
 impl RenderTargets {
+    pub(crate) fn prepare_shadow_denoiser(
+        &mut self,
+        device: &Device,
+        snapshot: &crate::snapshot::RenderSnapshot,
+        frame: u64,
+        active: bool,
+    ) {
+        let settings = snapshot.shadows.denoiser.sanitized();
+        if !active || !settings.enabled || !snapshot.shadows_enabled
+            || !snapshot.sun.is_some_and(|sun| sun.intensity > 0.0)
+        {
+            self.shadow_denoiser = None;
+            return;
+        }
+        if self.shadow_denoiser.as_ref().map(|d| d.settings()) != Some(settings) {
+            self.shadow_denoiser = Some(super::shadow_denoiser::ShadowDenoiser::new(
+                device, self, settings,
+            ));
+        }
+        if let Some(denoiser) = &mut self.shadow_denoiser {
+            denoiser.prepare(snapshot, frame);
+        }
+    }
+
     /// Allocates all SH sets on first use; subsequent calls reuse them.
     /// Must be called after ensure_size, before encoding directional passes.
     pub fn ensure_directional_sh(
@@ -404,6 +429,7 @@ impl RenderTargets {
             .find(|(l, ..)| l == label)
             .map(|(_, t, f, s)| (t.clone(), *f, *s))
             .or_else(|| self.directional_sh.as_ref()?.readback_source(label))
+            .or_else(|| self.shadow_denoiser.as_ref()?.readback_source(label))
     }
 
     pub(crate) fn new(
@@ -1010,6 +1036,7 @@ impl RenderTargets {
             gi_hist,
             gi_hist_tex,
             directional_sh: None,
+            shadow_denoiser: None,
             sg_directional_groups: None,
             gi_applied,
             gi_applied_mips,

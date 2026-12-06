@@ -450,6 +450,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "shadow_moments",
+            title: "VGSF: моменты, дисперсия и длина истории",
+            format: "RGBA32F + RG32U",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
             id: "csm_hist",
             title: "История CSM",
             format: "R8",
@@ -999,6 +1006,8 @@ fn build_topology() -> Topology {
     r(&mut topo, "shadow_taa", "mask", EdgeKind::SameFrame);
     r(&mut topo, "shadow_taa", "velocity", EdgeKind::SameFrame);
     r(&mut topo, "shadow_taa", "csm_hist", EdgeKind::PrevFrame);
+    r(&mut topo, "shadow_taa", "shadow_moments", EdgeKind::PrevFrame);
+    w(&mut topo, "shadow_taa", "shadow_moments");
     r(&mut topo, "shadow_taa", "contact_hist", EdgeKind::PrevFrame);
     w(&mut topo, "shadow_taa", "shadow_vis");
     w(&mut topo, "shadow_taa", "csm_hist");

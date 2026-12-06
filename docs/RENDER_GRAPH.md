@@ -137,3 +137,10 @@ RGB-таргета `gi` и таймстамп GI не меняются.
 Spatial off не запускает spatial subpass (Filtered = temporal result).
 Debug 52..61 использует существующие gi_apply и composite, custom_indirect
 не перезаписывает gi_applied. Новых стадий нет.
+
+## Variance-guided shadow statistics (stages 1–2)
+
+Optional `settings.shadows.denoiser` runs an 8x8 compute subpass inside
+`shadow_taa` after CSM march and before legacy blur/TAA. The graph exposes
+`shadow_moments` with a previous-frame feedback edge; no stage order or
+lighting consumer changes. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md).

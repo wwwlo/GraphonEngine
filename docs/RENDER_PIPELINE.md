@@ -1130,3 +1130,10 @@ Contact Shadows stages 3–4: separate padded MIN/MAX hierarchies in shadow_taa 
 Contact Shadows stages 5–6: shadow_taa traces half-resolution sun/local masks, resolves full-resolution geometry-aware spatial/temporal history, resolves CSM independently, then combines sun visibility via MIN. Deferred and opaque forward read final sun/local masks; capture cameras bind neutral local visibility. See [CONTACT_SHADOWS.md](CONTACT_SHADOWS.md).
 
 Contact Shadows stages 7–8: resolved contact-only sun/local masks feed the surface late custom-lighting and forward variants. Optional hybrid triangle/native any-hit runs for unresolved screen-space rays using the shared RT scene; no duplicate tracing on screen hits. See CONTACT_SHADOWS.md.
+
+## Variance-guided shadow statistics (stages 1–2)
+
+Optional `settings.shadows.denoiser` runs an 8x8 compute subpass inside
+`shadow_taa` after CSM march and before legacy blur/TAA. The graph exposes
+`shadow_moments` with a previous-frame feedback edge; no stage order or
+lighting consumer changes. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md).
