@@ -1065,6 +1065,7 @@ pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
         // основной атлас (марш не бежит, слот для декларации shading).
         depth_tex_entry(15),
         uint_tex_entry(17),
+        color_tex_entry(18, false),
     ]
 }
 
@@ -1963,6 +1964,8 @@ pub(super) fn bgl_sg_screen_indirect_entries() -> Vec<BindGroupLayoutEntry> {
         uint_tex_entry(7),         // SH geometry history
         uint_tex_entry(8),         // final surface mask
         color_tex_entry(9, false), // final GBuffer normal
+        color_tex_entry(10, false), // resolved sun contact
+        uint_tex_entry(11),        // resolved local contact
     ]
 }
 /// `bgl ssr fallback` — входы лейаута (владелец: FrameResources::create_layouts).

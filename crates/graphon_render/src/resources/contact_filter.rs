@@ -29,6 +29,7 @@ pub(super) struct FilterTargets {
 
 pub(super) struct History {
     pub(super) sun: TextureView,
+    sun_tex: Texture,
     local: TextureView,
     local_tex: Texture,
     geometry: TextureView,
@@ -152,12 +153,12 @@ impl ContactFilter {
             TextureUsages::empty(),
         );
         let history: [History; 2] = std::array::from_fn(|_| {
-            let (_, sun) = rt_texture(
+            let (sun_tex, sun) = rt_texture(
                 device,
                 "contact history sun",
                 SUN,
                 rt.size,
-                TextureUsages::empty(),
+                TextureUsages::COPY_SRC,
             );
             let (local_tex, local) = rt_texture(
                 device,
@@ -175,6 +176,7 @@ impl ContactFilter {
             );
             History {
                 sun,
+                sun_tex,
                 local,
                 local_tex,
                 geometry,
@@ -228,6 +230,7 @@ impl ContactFilter {
                 color_attachments: &[
                     attachment(&current.sun, wgpu::Color::WHITE),
                     attachment(&rt.contact_local, wgpu::Color::TRANSPARENT),
+                    attachment(&rt.contact_sun, wgpu::Color::WHITE),
                     attachment(&current.geometry, wgpu::Color::TRANSPARENT),
                 ],
                 depth_stencil_attachment: None,
@@ -256,26 +259,31 @@ impl ContactFilter {
             pass.set_bind_group(1, &targets.groups[parity], &[]);
             pass.draw(0..3, 0..1);
         }
-        // Consumers retain a fixed view; the history itself remains ping-pong.
-        ctx.encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &current.local_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &rt.contact_local_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: rt.size.0.max(1),
-                height: rt.size.1.max(1),
-                depth_or_array_layers: 1,
-            },
-        );
+        // Consumers retain fixed views; the history itself remains ping-pong.
+        for (src, dst) in [
+            (&current.sun_tex, &rt.contact_sun_tex),
+            (&current.local_tex, &rt.contact_local_tex),
+        ] {
+            ctx.encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: src,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: dst,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: rt.size.0.max(1),
+                    height: rt.size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
     }
 }
 

@@ -420,6 +420,7 @@ impl SgNodeKind {
             SgNodeKind::NumPointLights => "Число точечных огней",
             SgNodeKind::PointLightByIndex => "Точечный огонь",
             SgNodeKind::ShadowAtten => "Shadow Attenuation",
+            SgNodeKind::ContactShadowAtten => "Contact Shadow Attenuation",
             SgNodeKind::SpotAtten => "Спот-затухание",
             SgNodeKind::PointShadowAtten => "Тень точечного (атлас)",
             SgNodeKind::SampleIrradiance => "Sample Irradiance / Baked GI",
@@ -784,6 +785,7 @@ impl SgNodeKind {
             SgNodeKind::PointLightByIndex => {
                 "Параметры точечного огня по индексу — для циклов по огням."
             }
+            SgNodeKind::ContactShadowAtten => "Контактная видимость: index < 0 — солнце, иначе индекс Point/Spot. Для custom lighting; ранний и теневой проходы возвращают 1.",
             SgNodeKind::ShadowAtten => "Полная аттенюация тени солнца: CSM, normal-offset, soft shadows, blend каскадов и fade дальности. 0 — полная тень, 1 — свет.",
             SgNodeKind::SpotAtten => {
                 "Угловое затухание прожектора по индексу огня: 1 внутри конуса, 0 снаружи; у точечного огня всегда 1."
@@ -2208,6 +2210,18 @@ impl SgNodeKind {
                 ty: SgType::Scalar,
                 default: "0.0",
             }],
+            SgNodeKind::ContactShadowAtten => &[
+                SgPort {
+                    name: "world",
+                    ty: SgType::Vec3,
+                    default: "in.world",
+                },
+                SgPort {
+                    name: "index",
+                    ty: SgType::Scalar,
+                    default: "-1.0",
+                },
+            ],
             SgNodeKind::ShadowAtten => &[
                 SgPort {
                     name: "world",
@@ -2879,6 +2893,7 @@ impl SgNodeKind {
             | SgNodeKind::SkyDir => &[SgType::Vec3],
             SgNodeKind::GiDirectionality | SgNodeKind::GiConfidence => &[SgType::Scalar],
             SgNodeKind::NumPointLights
+            | SgNodeKind::ContactShadowAtten
             | SgNodeKind::ShadowAtten
             | SgNodeKind::SpotAtten
             | SgNodeKind::PointShadowAtten => &[SgType::Scalar],
@@ -3015,6 +3030,7 @@ impl SgNodeKind {
                 | SgNodeKind::SampleTextureLevel
                 | SgNodeKind::NumPointLights
                 | SgNodeKind::PointLightByIndex
+                | SgNodeKind::ContactShadowAtten
                 | SgNodeKind::ShadowAtten
                 | SgNodeKind::SpotAtten
                 | SgNodeKind::PointShadowAtten
@@ -3217,6 +3233,7 @@ impl SgNodeKind {
                 | SgNodeKind::BakedCubemap { .. }
                 | SgNodeKind::NumPointLights
                 | SgNodeKind::PointLightByIndex
+                | SgNodeKind::ContactShadowAtten
                 | SgNodeKind::ShadowAtten
                 | SgNodeKind::SpotAtten
                 | SgNodeKind::PointShadowAtten
@@ -3340,7 +3357,8 @@ impl SgNodeKind {
     pub fn late_indirect_only(&self) -> bool {
         matches!(
             self,
-            Self::SampleScreenGi
+            Self::ContactShadowAtten
+                | Self::SampleScreenGi
                 | Self::SampleSsr
                 | Self::SampleDirectionalGi
                 | Self::GiDominantDirection
@@ -3378,6 +3396,7 @@ impl SgNodeKind {
             self,
             SgNodeKind::VaryingOut { .. }
                 | SgNodeKind::VaryingIn { .. }
+                | SgNodeKind::ContactShadowAtten
                 | SgNodeKind::SampleIrradiance
                 | SgNodeKind::SampleReflectionProbe
                 | SgNodeKind::SampleScreenGi
@@ -4300,6 +4319,7 @@ impl SgNodeKind {
             SgNodeKind::FovTan => "frame.fog.z".into(),
             SgNodeKind::CameraAspect => "frame.misc.z".into(),
             SgNodeKind::NumPointLights => "frame.params.w".into(),
+            SgNodeKind::ContactShadowAtten => format!("sg_contact_shadow({}, {})", ins[0], ins[1]),
             SgNodeKind::ShadowAtten => format!("sg_custom_shadow({}, {})", ins[0], ins[1]),
             SgNodeKind::SpotAtten => {
                 let idx = format!("u32(max({}, 0.0))", ins[0]);
@@ -4706,6 +4726,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::NumPointLights,
             || SgNodeKind::PointLightByIndex,
             || SgNodeKind::ShadowAtten,
+            || SgNodeKind::ContactShadowAtten,
             || SgNodeKind::SpotAtten,
             || SgNodeKind::PointShadowAtten,
             || SgNodeKind::SampleIrradiance,

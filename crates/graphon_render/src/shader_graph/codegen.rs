@@ -1173,6 +1173,10 @@ fn generate_fragment(
         .collect();
     let uses_call = |name: &str| out.contains(name) || fn_defs.contains(name);
     let has_apv_alias = uses_call("sg_sample_apv_gi(");
+    let contact_forward = !shadow && base == MESH_FORWARD_WGSL;
+    let contact_live = !shadow && (contact_forward || screen_indirect_late);
+    let contact_node = uses_call("sg_contact_shadow(");
+    let contact_decls = contact_node || (has_shadow && contact_live);
     let has_directional_calls = [
         "sg_sample_directional_gi(",
         "sg_gi_dominant_direction(",
@@ -1190,6 +1194,7 @@ fn generate_fragment(
         || has_env
         || has_planar
         || has_screen_indirect
+        || contact_decls
         || !fn_defs.is_empty()
         || !preset_decls.is_empty()
     {
@@ -1208,7 +1213,15 @@ fn generate_fragment(
             }
         };
         if has_shadow {
-            insert.push_str(&rebind(SG_SHADOW_DECLS));
+            let decls = rebind(SG_SHADOW_DECLS);
+            if contact_live {
+                insert.push_str(&decls.replace(
+                    "return mix(1.0, vis, strength);",
+                    "return min(mix(1.0, vis, strength), sg_contact_shadow(world, -1.0));",
+                ));
+            } else {
+                insert.push_str(&decls);
+            }
         } else if has_shadow_stub {
             insert.push_str(SG_SHADOW_CASTER_STUB);
         }
@@ -1252,6 +1265,18 @@ fn generate_fragment(
                 if has_directional_calls {
                     insert.push_str(SG_DIRECTIONAL_GI_STUBS);
                 }
+            }
+        }
+        if contact_decls {
+            if contact_live {
+                insert.push_str(SG_CONTACT_READ);
+                insert.push_str(if contact_forward {
+                    SG_CONTACT_FORWARD
+                } else {
+                    SG_CONTACT_LATE
+                });
+            } else {
+                insert.push_str(SG_CONTACT_STUB);
             }
         }
         insert.push_str(&preset_decls);

@@ -554,7 +554,7 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         } else {
             shader_graph::SG_APV_DECLS.to_string()
         };
-        let screen_decls = if src.contains("fn sg_sample_directional_gi(") {
+        let mut screen_decls = if src.contains("fn sg_sample_directional_gi(") {
             format!(
                 "{}{}",
                 shader_graph::SG_SCREEN_INDIRECT_STUBS,
@@ -563,6 +563,9 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         } else {
             shader_graph::SG_SCREEN_INDIRECT_STUBS.to_string()
         };
+        if src.contains("fn sg_contact_shadow(") {
+            screen_decls.push_str(shader_graph::SG_CONTACT_STUB);
+        }
         let blocks = [
             SG_SHADOW_DECLS,
             shader_graph::SG_POINT_SHADOW_DECLS,

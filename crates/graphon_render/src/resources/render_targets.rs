@@ -63,6 +63,8 @@ pub struct RenderTargets {
     pub gbuffer1_tex: Texture,
     pub gbuffer2: TextureView,
     pub sss_profile: TextureView,
+    pub(crate) contact_sun: TextureView,
+    pub(crate) contact_sun_tex: Texture,
     pub(crate) contact_local: TextureView,
     pub(crate) contact_local_tex: Texture,
     pub(crate) contact_bounds: super::depth_bounds::DepthBounds,
@@ -362,8 +364,10 @@ impl RenderTargets {
                 geometry.as_ref().unwrap_or(&self.mask),
                 &self.mask,
                 &self.gbuffer1,
+                &self.contact_sun,
+                &self.contact_local,
             ];
-            let entries: [_; 10] = std::array::from_fn(|i| BindGroupEntry {
+            let entries: [_; 12] = std::array::from_fn(|i| BindGroupEntry {
                 binding: i as u32,
                 resource: BindingResource::TextureView(views[i]),
             });
@@ -937,6 +941,13 @@ impl RenderTargets {
             keep_alive.push(tex.clone());
             (views.0, views.1, views.2, tex)
         };
+        let (contact_sun_tex, contact_sun) = rt_texture(
+            device,
+            "contact sun visibility",
+            TextureFormat::R8Unorm,
+            internal,
+            TextureUsages::COPY_DST,
+        );
         let (contact_local_tex, contact_local) = rt_texture(
             device,
             "contact local visibility",
@@ -957,6 +968,8 @@ impl RenderTargets {
             gbuffer1_tex,
             gbuffer2,
             sss_profile,
+            contact_sun,
+            contact_sun_tex,
             contact_local,
             contact_local_tex,
             contact_bounds,

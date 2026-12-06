@@ -844,6 +844,7 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
         ("point_light_falloff", SgNodeKind::PointLightFalloff),
         ("sg_sample_irradiance", SgNodeKind::SampleIrradiance),
         ("sg_sample_screen_gi", SgNodeKind::SampleScreenGi),
+        ("sg_contact_shadow", SgNodeKind::ContactShadowAtten),
         ("sg_sample_directional_gi", SgNodeKind::SampleDirectionalGi),
         ("sg_gi_dominant_direction", SgNodeKind::GiDominantDirection),
         ("sg_gi_directionality", SgNodeKind::GiDirectionality),

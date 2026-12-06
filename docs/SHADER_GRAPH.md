@@ -780,3 +780,6 @@ normal GBuffer — этих данных в ранней фазе ещё нет.
 Custom Lighting=2. Для обычного PBR hybrid уже применяется движком.
 `GRAPHON_GI_DIRECTIONAL_SH=1` + SSRTGI включает динамический режим;
 выбор режимов в UI — этап 9.
+
+### Contact Shadow Attenuation
+Surface custom lighting: world position and light index (-1 sun, nonnegative Point/Spot slot), output 0..1. Deferred uses late custom-indirect redraw, forward uses current frame. Early G-buffer, shadow caster and capture fallback = 1. Use for custom lighting/emissive, not alpha, depth or vertex displacement. `Shadow Attenuation` includes contact visibility in late and forward variants.

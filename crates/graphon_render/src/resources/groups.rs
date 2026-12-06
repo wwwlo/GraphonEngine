@@ -2347,6 +2347,10 @@ impl FrameResources {
                     binding: 17,
                     resource: BindingResource::TextureView(&rt.contact_local),
                 },
+                BindGroupEntry {
+                    binding: 18,
+                    resource: BindingResource::TextureView(&rt.contact_sun),
+                },
             ]
         }
         let make = |hist: &TextureView, label: &str| {
@@ -2769,6 +2773,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 17,
                     resource: BindingResource::TextureView(&contact_neutral),
+                },
+                BindGroupEntry {
+                    binding: 18,
+                    resource: BindingResource::TextureView(planar_white),
                 },
             ],
         })

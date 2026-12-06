@@ -1930,11 +1930,9 @@ impl FrameResources {
                 .graph
                 .resources
                 .iter()
-                .any(|r| r.name == "local_contact_mask")
+                .any(|r| matches!(r.name.as_str(), "local_contact_mask" | "sg_contact_sun"))
             {
-                log::error!(
-                    "free compute[{i}]: contact visibility is only available to lighting"
-                );
+                log::error!("free compute[{i}]: contact visibility is only available to lighting");
                 self.sg_free_compute = Vec::new();
                 return;
             }
@@ -2446,6 +2444,7 @@ impl FrameResources {
             S::RtView(RtView::GMetal) => BindingResource::TextureView(&rt.gbuffer2),
             S::RtView(RtView::SssProfile) => BindingResource::TextureView(&rt.sss_profile),
             S::RtView(RtView::ContactLocal) => BindingResource::TextureView(&rt.contact_local),
+            S::RtView(RtView::ContactSun) => BindingResource::TextureView(&rt.contact_sun),
             S::RtView(RtView::GDepth) => BindingResource::TextureView(&rt.depth),
             S::RtView(RtView::ShadowAtlas) => BindingResource::TextureView(atlas),
             S::RtView(RtView::PointAtlas) => BindingResource::TextureView(point_atlas),

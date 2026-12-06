@@ -182,6 +182,7 @@ pub enum RtView {
     GMetal,
     SssProfile,
     ContactLocal,
+    ContactSun,
     /// rt.depth (главная глубина).
     GDepth,
     /// Атлас каскадных теней.
@@ -278,6 +279,7 @@ impl RtView {
             | RtView::GNormalRough
             | RtView::GMetal
             | RtView::ShadowVis
+            | RtView::ContactSun
             | RtView::SsaoTex => "texture_2d<f32>",
             RtView::SssProfile | RtView::ContactLocal => "texture_2d<u32>",
             RtView::GDepth | RtView::ShadowAtlas | RtView::PointAtlas => "texture_depth_2d",
@@ -308,6 +310,7 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
         "point_atlas" => SgResourceSource::RtView(RtView::PointAtlas),
         "shadow_vis" => SgResourceSource::RtView(RtView::ShadowVis),
         "local_contact_mask" => SgResourceSource::RtView(RtView::ContactLocal),
+        "sg_contact_sun" => SgResourceSource::RtView(RtView::ContactSun),
         "ssao_tex" => SgResourceSource::RtView(RtView::SsaoTex),
         // Спекулярный IBL (Этап 1 плана отражений): кубмапа префильтра и
         // BRDF LUT — общие биндинги свет-пасса (shading.wgsl @13/14).

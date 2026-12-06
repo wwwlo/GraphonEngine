@@ -2107,6 +2107,8 @@ pub enum SgNodeKind {
     /// и глобальная сила теней. Temporal shadow_vis ещё недоступен в этой
     /// фазе, поэтому helper использует стабильный world-space pattern.
     ShadowAtten,
+    /// Current-frame contact visibility: negative index = sun, otherwise punctual light slot.
+    ContactShadowAtten,
     /// Угловое затухание прожектора по индексу огня — spot_factor()
     /// (smoothstep по cos конусов; у точечного огня = 1). Входы: index,
     /// l (направление на огонь). Только surface-фрагмент (SG12).

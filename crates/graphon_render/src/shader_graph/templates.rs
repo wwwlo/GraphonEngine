@@ -619,3 +619,22 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
         )),
     }
 }
+
+/// Contact mask is neutral in phases preceding shadow_taa and in ShadowCaster.
+pub const SG_CONTACT_STUB: &str = r#"
+fn sg_contact_shadow(_world: vec3f, _index: f32) -> f32 { return 1.0; }
+"#;
+pub const SG_CONTACT_LATE: &str = r#"
+@group(3) @binding(10) var sg_contact_sun: texture_2d<f32>;
+@group(3) @binding(11) var sg_contact_local: texture_2d<u32>;
+fn sg_contact_shadow(world: vec3f, index: f32) -> f32 {
+    return sg_contact_read(sg_contact_sun, sg_contact_local, world, index);
+}
+"#;
+pub const SG_CONTACT_FORWARD: &str = r#"
+@group(1) @binding(18) var sg_contact_sun: texture_2d<f32>;
+fn sg_contact_shadow(world: vec3f, index: f32) -> f32 {
+    return sg_contact_read(sg_contact_sun, local_contact_mask, world, index);
+}
+"#;
+pub const SG_CONTACT_READ: &str = include_str!("../../../../shaders/sg_contact_read.wgsl");
