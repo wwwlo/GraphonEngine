@@ -16,7 +16,9 @@ pub(crate) struct ContactShadows {
     hybrid_sun: RayPipeline<RenderPipeline>,
     hybrid_local: RayPipeline<RenderPipeline>,
     combine_pipeline: RenderPipeline,
-    targets: Targets,
+    targets: Option<Targets>,
+    combine: [BindGroup; 2],
+    ssr_bounds: BoundsGroups,
     local_pipeline: RenderPipeline,
     bounds_pipelines: BoundsPipelines,
     filter: ContactFilter,
@@ -26,9 +28,10 @@ struct Targets {
     _texture: Texture,
     mask: TextureView,
     trace: BindGroup,
-    combine: [BindGroup; 2],
     contact_bounds: BoundsGroups,
-    ssr_bounds: BoundsGroups,
+    bounds_size: (u32, u32),
+    divisor: u32,
+    hierarchical: bool,
     filter: FilterTargets,
 }
 
@@ -53,19 +56,25 @@ impl Targets {
         excluded_casters: &Buffer,
         proxies: &Buffer,
         trace: &BindGroupLayout,
-        combine: &BindGroupLayout,
         bounds: &BoundsPipelines,
+        divisor: u32,
+        hierarchical: bool,
         filter: &ContactFilter,
         blue_noise: &TextureView,
     ) -> Self {
+        let bounds_texture = super::depth_bounds::DepthBounds::new(
+            device,
+            if hierarchical { rt.size } else { (1, 1) },
+        );
+        let raw_extent = super::contact_filter::raw_size(rt.size, divisor);
         let (texture, mask) = rt_texture(
             device,
             "contact shadow visibility",
             FORMAT,
-            super::contact_filter::raw_size(rt.size),
+            raw_extent,
             TextureUsages::empty(),
         );
-        let filter = filter.targets(device, rt, &mask);
+        let filter = filter.targets(device, rt, &mask, raw_extent);
         let trace = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow trace inputs"),
             layout: trace,
@@ -84,7 +93,7 @@ impl Targets {
                 },
                 BindGroupEntry {
                     binding: 4,
-                    resource: BindingResource::TextureView(&rt.contact_bounds.view),
+                    resource: BindingResource::TextureView(&bounds_texture.view),
                 },
                 BindGroupEntry {
                     binding: 6,
@@ -104,7 +113,21 @@ impl Targets {
                 },
             ],
         });
-        let combine = std::array::from_fn(|i| {
+        Self {
+            _texture: texture,
+            mask,
+            trace,
+            contact_bounds: bounds.groups(device, &bounds_texture, &rt.depth),
+            bounds_size: bounds_texture.size,
+            divisor,
+            hierarchical,
+            filter,
+        }
+    }
+}
+
+fn combine_groups(device: &Device, rt: &RenderTargets, combine: &BindGroupLayout) -> [BindGroup; 2] {
+        std::array::from_fn(|i| {
             let csm = if i == 0 {
                 &rt.csm_hist_a
             } else {
@@ -116,7 +139,7 @@ impl Targets {
                 entries: &[
                     BindGroupEntry {
                         binding: 3,
-                        resource: BindingResource::TextureView(&filter.history[i].sun),
+                        resource: BindingResource::TextureView(&rt.contact_sun),
                     },
                     BindGroupEntry {
                         binding: 5,
@@ -124,17 +147,7 @@ impl Targets {
                     },
                 ],
             })
-        });
-        Self {
-            _texture: texture,
-            mask,
-            trace,
-            combine,
-            contact_bounds: bounds.groups(device, &rt.contact_bounds, &rt.depth),
-            ssr_bounds: bounds.groups(device, &rt.ssr_bounds, &rt.depth_merged),
-            filter,
-        }
-    }
+        })
 }
 
 impl ContactShadows {
@@ -143,8 +156,8 @@ impl ContactShadows {
         frame: &BindGroupLayout,
         native: Option<&BindGroupLayout>,
         rt: &RenderTargets,
-        blue_noise: &TextureView,
-        proxies: &Buffer,
+        _blue_noise: &TextureView,
+        _proxies: &Buffer,
     ) -> Self {
         let params = uniform_buffer(device, "contact shadow params", 32);
         let excluded_casters = device.create_buffer(&BufferDescriptor {
@@ -273,18 +286,8 @@ impl ContactShadows {
         );
         let bounds_pipelines = BoundsPipelines::new(device);
         let filter = ContactFilter::new(device, frame);
-        let targets = Targets::new(
-            device,
-            rt,
-            &params,
-            &excluded_casters,
-            proxies,
-            &trace_layout,
-            &combine_layout,
-            &bounds_pipelines,
-            &filter,
-            blue_noise,
-        );
+        let combine = combine_groups(device, rt, &combine_layout);
+        let ssr_bounds = bounds_pipelines.groups(device, &rt.ssr_bounds, &rt.depth_merged);
         Self {
             params,
             excluded_casters,
@@ -294,7 +297,9 @@ impl ContactShadows {
             hybrid_sun,
             hybrid_local,
             combine_pipeline,
-            targets,
+            targets: None,
+            combine,
+            ssr_bounds,
             local_pipeline,
             bounds_pipelines,
             filter,
@@ -378,35 +383,58 @@ impl ContactShadows {
         &mut self,
         device: &Device,
         rt: &RenderTargets,
-        blue_noise: &TextureView,
-        proxies: &Buffer,
+        _blue_noise: &TextureView,
+        _proxies: &Buffer,
     ) {
         self.filter.invalidate();
-        self.targets = Targets::new(
+        self.targets = None;
+        self.combine = combine_groups(device, rt, &self.combine_layout);
+        self.ssr_bounds = self.bounds_pipelines.groups(device, &rt.ssr_bounds, &rt.depth_merged);
+    }
+
+    pub(crate) fn ensure_active(
+        &mut self,
+        device: &Device,
+        rt: &RenderTargets,
+        blue_noise: &TextureView,
+        proxies: &Buffer,
+        snapshot: &crate::snapshot::RenderSnapshot,
+    ) {
+        let settings = snapshot.shadows.contact.sanitized();
+        let active = settings.active(snapshot);
+        if !active {
+            if self.targets.take().is_some() {
+                self.filter.invalidate();
+            }
+            return;
+        }
+        if self.targets.as_ref().is_some_and(|t| {
+            t.divisor == settings.trace_divisor && t.hierarchical == settings.hierarchical
+        }) {
+            return;
+        }
+        self.filter.invalidate();
+        self.targets = Some(Targets::new(
             device,
             rt,
             &self.params,
             &self.excluded_casters,
             proxies,
             &self.trace_layout,
-            &self.combine_layout,
             &self.bounds_pipelines,
+            settings.trace_divisor,
+            settings.hierarchical,
             &self.filter,
             blue_noise,
-        );
-    }
-
-    fn enabled(ctx: &FrameContext) -> bool {
-        let s = ctx.snapshot.shadows.contact.sanitized();
-        s.enabled && s.intensity > 0.0 && ctx.snapshot.shadows_enabled
+        ));
     }
 
     pub(crate) fn trace(ctx: &mut FrameContext) {
         let resources = ctx.resources;
         let contact = &resources.contact_shadows;
-        if !Self::enabled(ctx) {
+        let Some(targets) = contact.targets.as_ref() else {
             return;
-        }
+        };
         let has_sun = ctx.snapshot.sun.is_some_and(|sun| sun.intensity > 0.0);
         let local = ctx.snapshot.shadows.contact.max_local_lights > 0
             && ctx
@@ -417,8 +445,8 @@ impl ContactShadows {
         if ctx.snapshot.shadows.contact.hierarchical && (has_sun || local) {
             contact.bounds_pipelines.run(
                 ctx.encoder,
-                &contact.targets.contact_bounds,
-                resources.rt.contact_bounds.size,
+                &targets.contact_bounds,
+                targets.bounds_size,
             );
         }
         let hybrid = crate::stage::needs_contact_hybrid(ctx.snapshot);
@@ -431,8 +459,8 @@ impl ContactShadows {
                 resources,
                 "local contact shadows",
                 &contact.local_pipeline,
-                &contact.targets.trace,
-                &contact.targets.filter.raw_local,
+                &targets.trace,
+                &targets.filter.raw_local,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 stamp,
             );
@@ -444,7 +472,7 @@ impl ContactShadows {
             let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("contact shadow neutral"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &contact.targets.mask,
+                    view: &targets.mask,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
@@ -469,8 +497,8 @@ impl ContactShadows {
             resources,
             "contact shadow trace",
             &contact.trace_pipeline,
-            &contact.targets.trace,
-            &contact.targets.mask,
+            &targets.trace,
+            &targets.mask,
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
             stamp,
         );
@@ -479,18 +507,21 @@ impl ContactShadows {
     fn draw_hybrid(ctx: &mut FrameContext, local: bool) {
         let r = ctx.resources;
         let c = &r.contact_shadows;
+        let Some(targets) = c.targets.as_ref() else {
+            return;
+        };
         let (label, pipeline, view, clear) = if local {
             (
                 "hybrid contact local",
                 c.hybrid_local.get(true),
-                &c.targets.filter.raw_local,
+                &targets.filter.raw_local,
                 wgpu::Color::TRANSPARENT,
             )
         } else {
             (
                 "hybrid contact sun",
                 c.hybrid_sun.get(true),
-                &c.targets.mask,
+                &targets.mask,
                 wgpu::Color::WHITE,
             )
         };
@@ -513,7 +544,7 @@ impl ContactShadows {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, r.frame_group(), &[]);
-        pass.set_bind_group(1, &c.targets.trace, &[]);
+        pass.set_bind_group(1, &targets.trace, &[]);
         if let Some(native) = &r.native_rt {
             pass.set_bind_group(2, &native.group, &[]);
         }
@@ -522,16 +553,18 @@ impl ContactShadows {
 
     pub(crate) fn resolve(ctx: &mut FrameContext) {
         let contact = &ctx.resources.contact_shadows;
-        contact
-            .filter
-            .run(ctx, &contact.targets.filter, Self::enabled(ctx));
+        if let Some(targets) = contact.targets.as_ref() {
+            contact.filter.run(ctx, &targets.filter);
+        } else {
+            ContactFilter::clear(ctx);
+        }
     }
 
     pub(crate) fn build_ssr_bounds(ctx: &mut FrameContext) {
         let contact = &ctx.resources.contact_shadows;
         contact.bounds_pipelines.run(
             ctx.encoder,
-            &contact.targets.ssr_bounds,
+            &contact.ssr_bounds,
             ctx.resources.rt.ssr_bounds.size,
         );
     }
@@ -551,7 +584,7 @@ impl ContactShadows {
             resources,
             "contact shadow combine",
             &contact.combine_pipeline,
-            &contact.targets.combine[parity],
+            &contact.combine[parity],
             target,
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
             stamp,
@@ -560,10 +593,13 @@ impl ContactShadows {
 }
 
 fn clear_local(ctx: &mut FrameContext) {
+    let Some(targets) = ctx.resources.contact_shadows.targets.as_ref() else {
+        return;
+    };
     let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("local contact neutral"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &ctx.resources.contact_shadows.targets.filter.raw_local,
+            view: &targets.filter.raw_local,
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),

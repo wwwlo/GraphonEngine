@@ -67,7 +67,6 @@ pub struct RenderTargets {
     pub(crate) contact_sun_tex: Texture,
     pub(crate) contact_local: TextureView,
     pub(crate) contact_local_tex: Texture,
-    pub(crate) contact_bounds: super::depth_bounds::DepthBounds,
     pub(crate) ssr_bounds: super::depth_bounds::DepthBounds,
     /// Текстура gbuffer2 (источник копии для декалей).
     pub gbuffer2_tex: Texture,
@@ -946,7 +945,7 @@ impl RenderTargets {
             "contact sun visibility",
             TextureFormat::R8Unorm,
             internal,
-            TextureUsages::COPY_DST,
+            TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
         );
         let (contact_local_tex, contact_local) = rt_texture(
             device,
@@ -955,7 +954,12 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_DST,
         );
-        let contact_bounds = super::depth_bounds::DepthBounds::new(device, internal);
+        readback_cell.borrow_mut().push((
+            "contact sun visibility".into(),
+            contact_sun_tex.clone(),
+            TextureFormat::R8Unorm,
+            internal,
+        ));
         let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);
         let mut this = Self {
             size: internal,
@@ -972,7 +976,6 @@ impl RenderTargets {
             contact_sun_tex,
             contact_local,
             contact_local_tex,
-            contact_bounds,
             ssr_bounds,
             gbuffer2_tex,
             decal_copies,

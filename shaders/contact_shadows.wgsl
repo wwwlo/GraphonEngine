@@ -100,7 +100,7 @@ fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, 
     let b = contact_uv(end);
     let delta = (b - a) * dims;
     let span = max(abs(delta.x), abs(delta.y));
-    let count = u32(clamp(ceil(span), 1.0, settings.z));
+    let count = u32(clamp(ceil(span), 1.0, contact_step_budget(span, distance)));
     let k0 = contact_inv_w(start);
     let k1 = contact_inv_w(end);
     let bias = max(settings.x * 0.25, 0.0005);
@@ -156,6 +156,14 @@ fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, 
     return 1.0;
 }
 
+fn contact_step_budget(span: f32, distance: f32) -> f32 {
+    let cap = contact_params.tuning.z;
+    if ((u32(contact_params.tuning.w) & 32u) == 0u) { return cap; }
+    let fade = smoothstep(contact_params.trace.z * 0.5, contact_params.trace.z, distance);
+    let projected = max(4.0, ceil(span * mix(1.0, 0.5, fade)));
+    return min(cap, projected);
+}
+
 // Traverse exact projected cell intervals. Only mip zero can report a hit.
 fn contact_hiz(receiver: vec2i, uv0: vec2f, start: vec3f, end: vec3f,
                origin: vec2f, delta: vec2f, k0: f32, k1: f32,
@@ -166,7 +174,7 @@ fn contact_hiz(receiver: vec2i, uv0: vec2f, start: vec3f, end: vec3f,
     var mip = min(max_mip, u32(max(0.0, floor(log2(max(span, 1.0))) - 1.0)));
     var s = 0.0;
     let eps = min(0.0001, 0.001 / max(span, 1.0));
-    let budget = u32(contact_params.tuning.z) + 2u * (max_mip + 1u);
+    let budget = u32(contact_step_budget(span, -start.z)) + 2u * (max_mip + 1u);
     for (var iter = 0u; iter < budget && s < 1.0; iter += 1u) {
         let q = origin + delta * min(s + eps, 1.0);
         if (any(q < vec2f(0.0)) || any(q >= dims)) { break; }

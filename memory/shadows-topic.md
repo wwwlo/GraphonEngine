@@ -65,3 +65,6 @@ metadata:
 
 ## Contact Shadows stages 7–8
 - ContactShadowAtten node (world, index=-1 sun), late deferred/forward read current masks, early/caster/captures neutral. Existing ShadowAtten combines contact in live variants. Hybrid opt-in uses existing triangle/native RT on screen misses, no separate compact queue; GPU verification pending.
+
+## Contact Shadows stages 9–10
+- Quality divisor 1/2/4, optional projected-length budget, lazy contact history/hierarchy, neutral consumer masks and World inspector controls. GPU compact queue and automatic timing feedback not yet implemented.

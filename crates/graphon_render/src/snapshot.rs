@@ -440,6 +440,9 @@ pub struct ContactShadowSettings {
     pub hierarchical: bool,
     /// Use the selected triangle RT backend on screen-space misses.
     pub hybrid: bool,
+    /// Linear trace resolution divisor: 1, 2 or 4.
+    pub trace_divisor: u32,
+    pub adaptive_steps: bool,
     pub temporal: bool,
     pub spatial: bool,
     pub max_local_lights: u32,
@@ -465,6 +468,8 @@ impl Default for ContactShadowSettings {
             enabled: false,
             hierarchical: true,
             hybrid: false,
+            trace_divisor: 2,
+            adaptive_steps: false,
             temporal: true,
             spatial: true,
             max_local_lights: 4,
@@ -497,6 +502,12 @@ impl ContactShadowSettings {
             enabled: self.enabled,
             hierarchical: self.hierarchical,
             hybrid: self.hybrid,
+            trace_divisor: match self.trace_divisor {
+                1 => 1,
+                4 => 4,
+                _ => 2,
+            },
+            adaptive_steps: self.adaptive_steps,
             temporal: self.temporal,
             spatial: self.spatial,
             max_local_lights: self.max_local_lights.min(4),
@@ -523,6 +534,15 @@ impl ContactShadowSettings {
         [if casts_shadows { strength } else { 0.0 }, length]
     }
 
+    pub(crate) fn active(self, snapshot: &RenderSnapshot) -> bool {
+        let s = self.sanitized();
+        s.enabled
+            && s.intensity > 0.0
+            && snapshot.shadows_enabled
+            && (snapshot.sun.is_some_and(|sun| sun.intensity > 0.0)
+                || (s.max_local_lights > 0 && snapshot.lights.iter().any(|l| l.contact[0] > 0.0)))
+    }
+
     pub(crate) fn uniform_words(self, enabled: bool) -> [f32; 8] {
         let s = self.sanitized();
         [
@@ -533,7 +553,10 @@ impl ContactShadowSettings {
             s.normal_bias,
             s.intensity,
             s.max_steps as f32,
-            (s.max_local_lights | (u32::from(s.hierarchical) << 3) | (u32::from(s.temporal) << 4))
+            (s.max_local_lights
+                | (u32::from(s.hierarchical) << 3)
+                | (u32::from(s.temporal) << 4)
+                | (u32::from(s.adaptive_steps) << 5))
                 as f32,
         ]
     }
@@ -646,6 +669,7 @@ mod contact_shadow_settings_tests {
         assert_eq!(s.normal_bias, 0.0);
         assert_eq!(s.intensity, 1.0);
         assert_eq!(s.max_steps, 128);
+        assert_eq!(s.trace_divisor, 2);
         assert_eq!(s.uniform_words(false)[0], 0.0);
         assert_eq!(s.uniform_words(true)[0], 1.0);
     }

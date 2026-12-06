@@ -10,8 +10,8 @@ const LOCAL: TextureFormat = TextureFormat::Rgba16Uint;
 const GEOMETRY: TextureFormat = TextureFormat::Rgba32Uint;
 const STAMP_PERIOD: u64 = 65_535;
 
-pub(super) fn raw_size(size: (u32, u32)) -> (u32, u32) {
-    (size.0.max(1).div_ceil(2), size.1.max(1).div_ceil(2))
+pub(super) fn raw_size(size: (u32, u32), divisor: u32) -> (u32, u32) {
+    (size.0.max(1).div_ceil(divisor), size.1.max(1).div_ceil(divisor))
 }
 
 pub(super) struct ContactFilter {
@@ -144,12 +144,13 @@ impl ContactFilter {
         device: &Device,
         rt: &RenderTargets,
         raw_sun: &TextureView,
+        raw_extent: (u32, u32),
     ) -> FilterTargets {
         let (_, raw_local) = rt_texture(
             device,
             "contact raw local",
             LOCAL,
-            raw_size(rt.size),
+            raw_extent,
             TextureUsages::empty(),
         );
         let history: [History; 2] = std::array::from_fn(|_| {
@@ -220,26 +221,25 @@ impl ContactFilter {
         }
     }
 
-    pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets, enabled: bool) {
+    pub(super) fn clear(ctx: &mut FrameContext) {
+        let rt = &ctx.resources.rt;
+        let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("contact resolve neutral"),
+            color_attachments: &[
+                attachment(&rt.contact_sun, wgpu::Color::WHITE),
+                attachment(&rt.contact_local, wgpu::Color::TRANSPARENT),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+
+    pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets) {
         let parity = (ctx.frame_index % 2) as usize;
         let current = &targets.history[parity];
         let rt = &ctx.resources.rt;
-        if !enabled {
-            let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("contact resolve neutral"),
-                color_attachments: &[
-                    attachment(&current.sun, wgpu::Color::WHITE),
-                    attachment(&rt.contact_local, wgpu::Color::TRANSPARENT),
-                    attachment(&rt.contact_sun, wgpu::Color::WHITE),
-                    attachment(&current.geometry, wgpu::Color::TRANSPARENT),
-                ],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            return;
-        }
         let stamp = ctx.gpu_stamp("contact spatial temporal resolve");
         {
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -313,6 +313,7 @@ fn history_key(snapshot: &RenderSnapshot, exclusions: &[u32]) -> u64 {
     exclusions.hash(&mut hash);
     snapshot.shadows_enabled.hash(&mut hash);
     settings.spatial.hash(&mut hash);
+    settings.trace_divisor.hash(&mut hash);
     crate::stage::needs_contact_hybrid(snapshot).hash(&mut hash);
     settings
         .uniform_words(snapshot.shadows_enabled)
@@ -362,8 +363,10 @@ mod tests {
 
     #[test]
     fn raw_extent_and_history_stamp() {
-        assert_eq!(raw_size((1921, 1081)), (961, 541));
-        assert_eq!(raw_size((1, 1)), (1, 1));
+        assert_eq!(raw_size((1921, 1081), 2), (961, 541));
+        assert_eq!(raw_size((1, 1), 4), (1, 1));
+        assert_eq!(raw_size((1921, 1081), 1), (1921, 1081));
+        assert_eq!(raw_size((1921, 1081), 4), (481, 271));
         assert_eq!(frame_stamp(0), 1);
         assert_eq!(frame_stamp(STAMP_PERIOD - 1), STAMP_PERIOD as u32);
         assert_eq!(frame_stamp(STAMP_PERIOD), 1);

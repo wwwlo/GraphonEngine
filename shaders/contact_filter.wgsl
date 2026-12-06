@@ -56,7 +56,7 @@ fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
     let uv = (vec2f(p) + 0.5) / vec2f(full);
     let center = vec2i(uv * vec2f(raw_dims));
 
-    // Bilateral reconstruction from half resolution. Reject cross-object,
+    // Bilateral reconstruction from the chosen trace resolution. Reject cross-object,
     // cross-depth and cross-normal taps before filtering or history clamp.
     var local_samples: array<vec4u, 9>;
     var weights: array<f32, 9>;
@@ -82,7 +82,8 @@ fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
         let agreement = dot(n, normal);
         if (!(agreement >= 0.85)) { continue; }
         let offset = vec2f(r - p);
-        let w = exp(-dot(offset, offset) * 0.18 - dz / threshold * 2.0)
+        let footprint = max(f32(full.x) / f32(raw_dims.x), 1.0);
+        let w = exp(-dot(offset, offset) * 0.72 / (footprint * footprint) - dz / threshold * 2.0)
             * pow(max(agreement, 0.0), 8.0);
         let sun = textureLoad(raw_sun, q, 0).r;
         weights[i] = w;

@@ -1755,6 +1755,13 @@ impl Renderer {
             &csm,
             photo,
         );
+        self.resources.contact_shadows.ensure_active(
+            device,
+            &self.resources.rt,
+            &self.resources.blue_noise_view,
+            &self.resources.gi_proxy_buffer,
+            snapshot,
+        );
         self.last_encode_breakdown.prepare_uniforms_ms =
             prepare_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(verts) = crate::passes::ui::prepare_vertices(

@@ -482,6 +482,7 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 }
             });
         }
+        dirty |= contact_settings_ui(ui, &mut world.shadows.contact);
         if dirty {
             world.touch();
             session.push_shadow(before, world.shadows);
@@ -608,6 +609,65 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
     ui.small("свет/эмиттеры в «Иерархии».");
 }
 
+fn contact_settings_ui(
+    ui: &mut egui::Ui,
+    settings: &mut graphon_render::snapshot::ContactShadowSettings,
+) -> bool {
+    let before = *settings;
+    ui.separator();
+    ui.label("Контактные тени");
+    ui.checkbox(&mut settings.enabled, "Включить контактные тени");
+    ui.add_enabled_ui(settings.enabled, |ui| {
+        ui.label("Профиль качества");
+        for (label, divisor, steps, lights) in [
+            ("Низкий", 4, 12, 1),
+            ("Средний", 2, 24, 2),
+            ("Высокий", 2, 48, 4),
+            ("Ультра", 1, 96, 4),
+        ] {
+            if ui.button(label).clicked() {
+                settings.trace_divisor = divisor;
+                settings.max_steps = steps;
+                settings.max_local_lights = lights;
+                settings.adaptive_steps = label != "Ультра";
+            }
+        }
+        ui.label("Разрешение трассировки");
+        egui::ComboBox::from_id_salt("contact_trace_resolution")
+            .selected_text(format!("1:{}", settings.trace_divisor))
+            .show_ui(ui, |ui| {
+                for divisor in [1, 2, 4] {
+                    ui.selectable_value(&mut settings.trace_divisor, divisor, format!("1:{divisor}"));
+                }
+            });
+        ui.checkbox(&mut settings.hierarchical, "Hi-Z");
+        ui.checkbox(&mut settings.hybrid, "Hybrid RT")
+            .on_hover_text("Требуется треугольный RT-бэкенд; иначе только экранная трассировка.");
+        ui.checkbox(&mut settings.adaptive_steps, "Адаптивные шаги");
+        ui.checkbox(&mut settings.temporal, "Временная фильтрация");
+        ui.checkbox(&mut settings.spatial, "Пространственная фильтрация");
+        ui.label("Длина луча, м");
+        ui.add(egui::Slider::new(&mut settings.ray_length, 0.01..=10.0).logarithmic(true));
+        ui.label("Дальность, м");
+        ui.add(egui::Slider::new(&mut settings.max_distance, 0.1..=5000.0).logarithmic(true));
+        ui.label("Толщина, м");
+        ui.add(egui::Slider::new(&mut settings.thickness, 0.001..=1.0).logarithmic(true));
+        ui.label("Смещение нормали, м");
+        ui.add(egui::Slider::new(&mut settings.normal_bias, 0.0..=0.1));
+        ui.label("Интенсивность контактных теней");
+        ui.add(egui::Slider::new(&mut settings.intensity, 0.0..=1.0));
+        ui.label("Максимум шагов");
+        ui.add(egui::Slider::new(&mut settings.max_steps, 1..=128));
+        ui.label("Локальные источники на пиксель");
+        ui.add(egui::Slider::new(&mut settings.max_local_lights, 0..=4));
+        if ui.button("Сброс контактных теней").clicked() {
+            *settings = graphon_render::snapshot::ContactShadowSettings::default();
+        }
+    });
+    *settings = settings.sanitized();
+    *settings != before
+}
+
 /// Правка гравитации Play (этап 22): секция «Мир» «Параметров», без undo
 /// (как огни).
 pub(crate) fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
@@ -641,6 +701,7 @@ mod tests {
         // Секции мира — только при выделенном узле «Мир» (details.rs).
         session.selected_world = true;
         let mut world = crate::world::World::new();
+        world.shadows.contact.enabled = true;
 
         // Док-вариант, высокий экран — секции без скролла (4000: список
         // секций мира длиннее «Тумана» из стража тумана — «Интерфейс» в
@@ -663,7 +724,7 @@ mod tests {
             probe(&mut full)
         };
         let texts = run(&mut world, &mut session);
-        for needle in ["Интерфейс", "Язык UI", "Полномочия"] {
+        for needle in ["Контактные тени", "Максимум шагов", "Интерфейс", "Язык UI", "Полномочия"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док: «{needle}» пропала: {texts:?}"
@@ -695,7 +756,7 @@ mod tests {
         };
         let _warmup = run(&mut world, &mut session);
         let texts = run(&mut world, &mut session);
-        for needle in ["Интерфейс", "Язык UI", "Полномочия"] {
+        for needle in ["Контактные тени", "Максимум шагов", "Интерфейс", "Язык UI", "Полномочия"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"
