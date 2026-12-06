@@ -430,6 +430,19 @@ mod tests {
     }
 
     #[test]
+    fn shared_vertex_shader_contract() {
+        let source = include_str!("../../../../shaders/triangle_shared_vertex.wgsl");
+        let module = naga::front::wgsl::parse_str(source).expect("shared vertex lookup WGSL");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        ).validate(&module).expect("shared vertex lookup validation");
+        assert!(source.contains("0x47525434u"));
+        assert!(source.contains("0x47564431u"));
+        assert!(source.contains("v.z != lod"));
+    }
+
+    #[test]
     fn vertex_resource_policy_is_conservative() {
         let mut bindings = vec![
             (0, 30, "rt_vertex_arena".into()),
