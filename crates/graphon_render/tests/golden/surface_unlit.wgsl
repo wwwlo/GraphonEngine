@@ -152,6 +152,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     var vs_nrm = (skin * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz;
     var vs_tan = (skin * vec4f(morph_tangent(object,vi,in.tangent.xyz), 0.0)).xyz;
     let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
+    let undeformed_pos = vs_pos;
     
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
@@ -163,7 +164,9 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
         in.tangent.w,
     );
     out.clip_now = out.pos;
-    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(prev_pos, 1.0);
+    // Match the static-mesh approximation: carry the current graph offset
+    // into the previous pose. Exact animated graph history is separate.
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(prev_pos + (vs_pos - undeformed_pos), 1.0);
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;

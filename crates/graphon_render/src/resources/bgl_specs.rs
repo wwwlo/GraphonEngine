@@ -2621,7 +2621,7 @@ mod tests {
         ),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 18),
-        ("bgl_forward_light", 11),
+        ("bgl_forward_light", 13),
         ("bgl_env_spec", 11),
         ("bgl_sky", 3),
         ("bgl_composite", 26),
