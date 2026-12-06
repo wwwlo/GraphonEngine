@@ -50,7 +50,7 @@ fn schedule_build(@builtin(local_invocation_index) lane:u32) {
             let previous=arena[slot];
             let count=previous.y+1.0;
             rebuild=previous.z<0.5 || !(cost<=max(previous.x*1.5,1e-20)) || count>=64.0;
-            arena[slot]=vec4f(previous.x,count,previous.z,0.0);
+            arena[slot]=vec4f(previous.x,count,previous.z,previous.w);
         }
         write_dispatch(0u,(params.stage.x+63u)/64u,rebuild);
         write_dispatch(3u,(params.build_info.x+63u)/64u,rebuild);
@@ -381,6 +381,41 @@ fn hybrid_base()->u32 {
     }
     return 0u;
 }
+// Two words after the hybrid treelet/upper descriptor tables.
+// Keep the LBVH cost and the selected topology flag on the GPU.
+fn adaptive_base()->u32 {
+    return hybrid_base()+64u*8u+127u*4u;
+}
+@compute @workgroup_size(64)
+fn measure_lbvh(@builtin(local_invocation_index) lane:u32) {
+    let cost=quality_cost(lane);
+    if lane==0u {radix[adaptive_base()]=bitcast<u32>(cost);}
+}
+@compute @workgroup_size(64)
+fn select_topology(@builtin(local_invocation_index) lane:u32) {
+    let hybrid=quality_cost(lane);
+    if lane==0u {
+        let baseline=bitcast<f32>(radix[adaptive_base()]);
+        let hybrid_valid=hybrid>=0.0 && hybrid<=3.402823e38;
+        let baseline_valid=baseline>=0.0 && baseline<=3.402823e38;
+        // Ties prefer LBVH, including zero-area trees. A finite candidate
+        // is preferred to an invalid cost; never select NaN by comparison.
+        let use_hybrid=hybrid_valid && (!baseline_valid || hybrid<baseline);
+        radix[adaptive_base()+1u]=select(0u,1u,use_hybrid);
+        write_dispatch(0u,(params.build_info.x+63u)/64u,!use_hybrid);
+        write_dispatch(3u,1u,!use_hybrid);
+    }
+}
+@compute @workgroup_size(64)
+fn save_adaptive_quality(@builtin(local_invocation_index) lane:u32) {
+    if params.build_info.y==0xffffffffu {return;}
+    let cost=quality_cost(lane);
+    if lane==0u {
+        let selected=radix[adaptive_base()+1u];
+        arena[params.scene.x+params.build_info.y]=vec4f(cost,0.0,1.0,f32(selected));
+    }
+}
+
 fn treelet_count(leaves:u32)->u32 {
     return min(MAX_TREELETS,(leaves+7u)/8u);
 }

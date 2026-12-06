@@ -724,20 +724,31 @@ the same builder and GPU adaptive refit scheduler:
 4. Emit the same preorder BVH2 layout; use radix topology inside treelets.
    For lower ranges of up to eight leaves, test all legal contiguous
    boundaries with weighted SAH and refine the local split.
-5. Finalize internal AABBs and primitive-ID ranges, then save the
-   weighted SAH baseline. A healthy refit skips all construction passes
-   via the existing GPU-written indirect dispatch arguments.
+5. Build and finalize both the LBVH and HLBVH candidates from the same
+   Morton-sorted records. Reduce each candidate's weighted SAH cost on
+   the GPU. Keep HLBVH only when its finite cost is lower than LBVH
+   (ties select LBVH). If the hybrid loses, emit the LBVH topology and
+   finalize its bounds again, without repeating sorting or duplicating
+   the node arena.
+6. Save the selected tree's weighted SAH baseline and builder flag
+   (quality slot w: 0 = LBVH, 1 = HLBVH). A healthy refit preserves
+   that flag and skips both candidate builds via GPU-written indirect
+   dispatch arguments. Quality degradation or the periodic rebuild
+   threshold re-evaluates the candidates.
 
 The upper descriptor table and treelet bounds use 4,080 bytes appended
-to the existing sort scratch. If that extra allocation does not fit the
-adapter limits, or a job has fewer than 16 leaves, use the original LBVH.
-No host readback is needed for either construction path. HLBVH is opt-in
-until GPU correctness and performance have been validated; the original
-GPU LBVH remains the default. Native hardware BLAS layout is still
+to the existing sort scratch; adaptive selection adds 8 bytes of scratch
+and a 24-byte indirect argument buffer per encoded job (plus one aligned
+uniform row). If the scratch allocation does not fit the adapter limits,
+or a job has fewer than 16 leaves, use the original LBVH. No host readback
+is needed for either construction path. Adaptive HLBVH remains opt-in:
+it improves the measured SAH bound, but evaluating two candidates and
+occasionally rebuilding the losing hybrid costs extra construction time.
+The original GPU LBVH remains the default. Native hardware BLAS layout is still
 driver-owned; this change improves the software triangle hierarchy,
 not the driver's internal acceleration structure.
 
-Validation (new tests, not evidence of a completed GPU run):
+Validation:
 ```powershell
 .\scripts\validate_rt.ps1 -Cases @('cpu','hlbvh','hlbvh-fixtures','hlbvh-gpu','hlbvh-native-gpu','sort')
 ```
@@ -746,8 +757,10 @@ triangles, partial workgroups and both sorting backends. It checks full
 primitive coverage, containment, preorder links and depth, deterministic
 rebuilds, healthy refit skips and periodic rebuild. It also exercises a
 2,053-instance TLAS. Readback is test-only; an independent f64 cost
-calculation checks the GPU quality baseline and reports LBVH/HLBVH build
-times. Numeric ray-query fixtures and integrated smoke cases use the
+calculation checks the GPU quality baseline, verifies the exact selected
+nodes against both independent candidates and reports LBVH/HLBVH/adaptive
+build times. It exercises both decisions, ties, refit skips and periodic
+rebuild; the 2,053-instance TLAS regression must reject the inferior HLBVH. Numeric ray-query fixtures and integrated smoke cases use the
 same hybrid setting. Local refinement is not a general post-build
 rotation/ reinsertion optimizer; no spatial splitting, global SAH
 optimality, ray-throughput gain or FPS improvement is claimed.

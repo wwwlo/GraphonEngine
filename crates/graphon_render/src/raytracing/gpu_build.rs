@@ -17,6 +17,7 @@ const RADIX_PASSES: u32 = 16;
 // 64 treelet bounds and 127 upper binary descriptors (u32 words).
 const HYBRID_BYTES: u64 = (64 * 8 + 127 * 4) * 4;
 const HYBRID_MIN_LEAVES: u32 = 16;
+const ADAPTIVE_BYTES: u64 = 8;
 fn radix_bytes(count: u32) -> u64 {
     (u64::from(count) * 6 + 16 * (u64::from(count.div_ceil(64)) + 1)) * 4
 }
@@ -47,6 +48,7 @@ pub struct GpuBlasBuilder {
     radix_scatter: wgpu::ComputePipeline,
     force_bitonic: bool,
     hybrid: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
+    adaptive: Option<AdaptivePipelines>,
     finalize: wgpu::ComputePipeline,
     refit_tlas: wgpu::ComputePipeline,
     save_quality: wgpu::ComputePipeline,
@@ -56,6 +58,12 @@ pub struct GpuBlasBuilder {
     sort: wgpu::ComputePipeline,
     scatter: wgpu::ComputePipeline,
     topology: wgpu::ComputePipeline,
+}
+
+struct AdaptivePipelines {
+    measure: wgpu::ComputePipeline,
+    select: wgpu::ComputePipeline,
+    save: wgpu::ComputePipeline,
 }
 
 impl GpuBlasBuilder {
@@ -68,15 +76,25 @@ impl GpuBlasBuilder {
 
     /// Legacy reference path for GPU parity and performance fixtures.
     pub fn with_bitonic(device: &wgpu::Device, force_bitonic: bool) -> Self {
-        Self::with_options(device, force_bitonic, false)
+        Self::with_options(device, force_bitonic, false, false)
     }
 
     /// Explicit A/B selection for HLBVH validation, independent of the environment.
     pub fn with_hybrid(device: &wgpu::Device, hybrid: bool) -> Self {
-        Self::with_options(device, false, hybrid)
+        Self::with_options(device, false, hybrid, hybrid)
     }
 
-    fn with_options(device: &wgpu::Device, force_bitonic: bool, hybrid: bool) -> Self {
+    /// Unconditional hybrid candidate for A/B regression measurements only.
+    pub fn with_hybrid_candidate(device: &wgpu::Device) -> Self {
+        Self::with_options(device, false, true, false)
+    }
+
+    fn with_options(
+        device: &wgpu::Device,
+        force_bitonic: bool,
+        hybrid: bool,
+        adaptive: bool,
+    ) -> Self {
         let storage = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -147,6 +165,18 @@ impl GpuBlasBuilder {
             radix_scatter: build("radix_scatter"),
             force_bitonic,
             hybrid: hybrid.then(|| (build("treelet_bounds"), build("upper_sah"))),
+            adaptive: adaptive.then(|| AdaptivePipelines {
+                measure: build("measure_lbvh"),
+                select: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("GPU LBVH/HLBVH quality selection"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("select_topology"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                }),
+                save: build("save_adaptive_quality"),
+            }),
             finalize: build("finalize_nodes"),
             refit_tlas: build("refit_tlas"),
             save_quality: build("save_quality"),
@@ -196,11 +226,18 @@ impl GpuBlasBuilder {
                 p
             };
             let sort_bytes = if use_radix { radix_bytes(count) } else { 0 };
+            let hybrid_bytes = HYBRID_BYTES
+                + if self.adaptive.is_some() {
+                    ADAPTIVE_BYTES
+                } else {
+                    0
+                };
             let hybrid = self.hybrid.is_some()
                 && job.nodes.div_ceil(2) >= HYBRID_MIN_LEAVES
-                && sort_bytes + HYBRID_BYTES <= u64::from(limits.max_storage_buffer_binding_size)
-                && sort_bytes + HYBRID_BYTES <= limits.max_buffer_size;
-            let radix_size = (sort_bytes + if hybrid { HYBRID_BYTES } else { 0 }).max(4);
+                && sort_bytes + hybrid_bytes <= u64::from(limits.max_storage_buffer_binding_size)
+                && sort_bytes + hybrid_bytes <= limits.max_buffer_size;
+            let radix_size = (sort_bytes + if hybrid { hybrid_bytes } else { 0 }).max(4);
+            let adaptive = hybrid && self.adaptive.is_some();
             // WGSL Record: key, alignment padding, payload, two vec4 bounds.
             let scratch_size = u64::from(padded) * 64;
             if scratch_size > u64::from(limits.max_storage_buffer_binding_size)
@@ -258,6 +295,12 @@ impl GpuBlasBuilder {
             stages.push([padded, u32::from(use_radix), u32::from(hybrid), job.nodes]);
             stages.push([padded, 0, 0, job.nodes]); // finalize
             stages.push([padded, 0, 0, job.nodes]); // quality baseline
+            let stage_count = stages.len();
+            // The extra uniform row is the original radix topology, with
+            // the same sorted records and no hybrid range or refinement.
+            if adaptive {
+                stages.push([padded, u32::from(use_radix), 0, job.nodes]);
+            }
             let meta = [
                 job.nodes,
                 job.quality_slot,
@@ -345,8 +388,26 @@ impl GpuBlasBuilder {
                 pass.set_bind_group(0, &schedule_group, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
             }
-            for i in 0..stages.len() {
-                if use_radix && i >= 3 && i + 4 < stages.len() {
+            let fallback_args = adaptive.then(|| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("GPU quality fallback indirect dispatch"),
+                    size: 24,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+                    mapped_at_creation: false,
+                })
+            });
+            let dispatch = |encoder: &mut wgpu::CommandEncoder,
+                            pipeline: &wgpu::ComputePipeline,
+                            row: usize,
+                            buffer: &wgpu::Buffer,
+                            offset: u64| {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[row as u32 * stride]);
+                pass.dispatch_workgroups_indirect(buffer, offset);
+            };
+            for i in 0..stage_count {
+                if use_radix && i >= 3 && i + 4 < stage_count {
                     for (pipeline, offset) in [
                         (&self.radix_histogram, 0),
                         (&self.radix_prefix, 36),
@@ -359,7 +420,13 @@ impl GpuBlasBuilder {
                     }
                     continue;
                 }
-                if hybrid && i + 3 == stages.len() {
+                if adaptive && i + 3 == stage_count {
+                    let p = self.adaptive.as_ref().expect("adaptive pipelines");
+                    dispatch(encoder, &self.topology, stage_count, &args, 12);
+                    dispatch(encoder, &self.finalize, i, &args, 24);
+                    dispatch(encoder, &p.measure, i, &args, 24);
+                }
+                if hybrid && i + 3 == stage_count {
                     let (bounds, upper) = self.hybrid.as_ref().expect("HLBVH pipelines");
                     for (pipeline, offset) in [(bounds, 48), (upper, 24)] {
                         let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -368,19 +435,62 @@ impl GpuBlasBuilder {
                         pass.dispatch_workgroups_indirect(&args, offset);
                     }
                 }
+                if adaptive && i + 1 == stage_count {
+                    let p = self.adaptive.as_ref().expect("adaptive pipelines");
+                    let fallback = fallback_args.as_ref().expect("fallback args");
+                    let topology_row = stage_count - 3;
+                    let select_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("GPU topology quality selection"),
+                        layout: &p.select.get_bind_group_layout(0),
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: arena.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: &uniform,
+                                    offset: topology_row as u64 * u64::from(stride),
+                                    size: wgpu::BufferSize::new(48),
+                                }),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: fallback.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: radix.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(&p.select);
+                        pass.set_bind_group(0, &select_group, &[]);
+                        pass.dispatch_workgroups_indirect(&args, 24);
+                    }
+                    // If no rebuild was scheduled the new fallback buffer is
+                    // zero-initialized. Otherwise the GPU comparison sets it.
+                    dispatch(encoder, &self.topology, stage_count, fallback, 0);
+                    dispatch(encoder, &self.finalize, topology_row, fallback, 12);
+                    dispatch(encoder, &p.save, topology_row, &args, 24);
+                    continue;
+                }
                 let pipeline = if i == 0 {
                     &self.load
                 } else if i == 1 {
                     &self.bounds
                 } else if i == 2 {
                     &self.keys
-                } else if i + 1 == stages.len() {
+                } else if i + 1 == stage_count {
                     &self.save_quality
-                } else if i + 2 == stages.len() {
+                } else if i + 2 == stage_count {
                     &self.finalize
-                } else if i + 3 == stages.len() {
+                } else if i + 3 == stage_count {
                     &self.topology
-                } else if i + 4 == stages.len() {
+                } else if i + 4 == stage_count {
                     &self.scatter
                 } else {
                     &self.sort
@@ -391,9 +501,9 @@ impl GpuBlasBuilder {
                 });
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group, &[i as u32 * stride]);
-                let offset = if i == 1 || i + 2 >= stages.len() {
+                let offset = if i == 1 || i + 2 >= stage_count {
                     24
-                } else if i + 3 == stages.len() {
+                } else if i + 3 == stage_count {
                     12
                 } else {
                     0

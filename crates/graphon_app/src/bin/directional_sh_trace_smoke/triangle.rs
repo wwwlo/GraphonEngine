@@ -1151,7 +1151,7 @@ pub(super) fn sort_fixture(device: &Device, queue: &Queue) {
         }
         println!("BVH sort parity {count}: PASS; bitonic {:.3} ms, auto {:.3} ms (median full GPU build + submit)",old[1],new[1]);
     }
-    radix_tlas_fixture(device, queue, &radix, &bitonic, true);
+    radix_tlas_fixture(device, queue, &radix, &bitonic, true, None);
     println!("GPU radix sort and BVH parity: PASS");
 }
 
@@ -1209,6 +1209,7 @@ fn radix_tlas_fixture(
     radix: &GpuBlasBuilder,
     bitonic: &GpuBlasBuilder,
     require_bitwise_parity: bool,
+    candidate: Option<&GpuBlasBuilder>,
 ) {
     use graphon_render::raytracing::GpuBuildJob;
     let count = 2053usize;
@@ -1260,6 +1261,7 @@ fn radix_tlas_fixture(
         read_slots(device, queue, &arena)
     };
     let expected = run(bitonic, job);
+    let candidate = candidate.map(|builder| run(builder, job));
     let actual = run(radix, job);
     if require_bitwise_parity {
         assert!(actual[root..transform]
@@ -1270,7 +1272,15 @@ fn radix_tlas_fixture(
         verify_gpu_tree(&expected, job);
         let before = checked_sah_cost(&expected, job);
         let after = checked_sah_cost(&actual, job);
-        println!("TLAS {count} instances: LBVH SAH {before:.6}, HLBVH SAH {after:.6}");
+        let candidate = candidate.as_ref().expect("hybrid candidate");
+        verify_gpu_tree(candidate, job);
+        let hybrid_cost = checked_sah_cost(candidate, job);
+        assert_adaptive_choice(&expected, candidate, &actual, job);
+        println!("TLAS {count} instances: LBVH SAH {before:.6}, HLBVH SAH {hybrid_cost:.6}, selected SAH {after:.6}, hybrid={}",actual[quality][3]);
+        assert_eq!(
+            actual[quality][3], 0.0,
+            "regression fixture must reject inferior HLBVH"
+        );
     }
     verify_gpu_tree(&actual, job);
     job.force_rebuild = false;
@@ -1288,6 +1298,8 @@ fn radix_tlas_fixture(
     queue.write_buffer(&arena, quality as u64 * 16, &bytes);
     let renewed = run(radix, job);
     assert_eq!(renewed[quality][1], 0.0);
+    assert_eq!(renewed[quality][3], actual[quality][3]);
+    assert_eq!(unchanged[quality][3], actual[quality][3]);
     verify_gpu_tree(&renewed, job);
     assert!(actual[root..transform]
         .iter()
@@ -1322,10 +1334,42 @@ fn checked_sah_cost(slots: &[[f32; 4]], job: graphon_render::raytracing::GpuBuil
     cost
 }
 
+fn assert_adaptive_choice(
+    lbvh: &[[f32; 4]],
+    hybrid: &[[f32; 4]],
+    actual: &[[f32; 4]],
+    job: graphon_render::raytracing::GpuBuildJob,
+) {
+    let a = checked_sah_cost(lbvh, job);
+    let b = checked_sah_cost(hybrid, job);
+    let chosen = checked_sah_cost(actual, job);
+    let quality = (job.scene[0] + job.quality_slot) as usize;
+    let root = (job.scene[0] + job.scene[1]) as usize;
+    let selected = actual[quality][3];
+    assert!(selected == 0.0 || selected == 1.0);
+    assert!(
+        chosen <= a.min(b) + 1e-4 * (1.0 + a.min(b)),
+        "adaptive SAH {chosen} worse than both candidates: {a}, {b}"
+    );
+    // Verify the exact selected topology, not merely its cost.
+    let reference = if selected == 1.0 { hybrid } else { lbvh };
+    let end = root + job.nodes as usize * 3;
+    assert!(actual[root..end]
+        .iter()
+        .zip(&reference[root..end])
+        .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+    if (a - b).abs() > 1e-4 * (1.0 + a.min(b)) {
+        assert_eq!(selected == 1.0, b < a);
+    }
+}
+
 pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
     use graphon_render::raytracing::GpuBuildJob;
     let lbvh = GpuBlasBuilder::with_hybrid(device, false);
     let hybrid = GpuBlasBuilder::with_hybrid(device, true);
+    let candidate = GpuBlasBuilder::with_hybrid_candidate(device);
+    let mut selected_hybrid = 0;
+    let mut selected_lbvh = 0;
     for (count, coincident) in [
         (63usize, true),
         (257, false),
@@ -1409,7 +1453,16 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
         queue.write_buffer(&arena, 0, &bytes);
         let (reference, old_ms) = run(&lbvh, job);
         queue.write_buffer(&arena, 0, &bytes);
+        let (raw_hybrid, raw_ms) = run(&candidate, job);
+        queue.write_buffer(&arena, 0, &bytes);
         let (actual, new_ms) = run(&hybrid, job);
+        verify_gpu_tree(&raw_hybrid, job);
+        assert_adaptive_choice(&reference, &raw_hybrid, &actual, job);
+        if actual[quality][3] == 1.0 {
+            selected_hybrid += 1;
+        } else {
+            selected_lbvh += 1;
+        }
         verify_gpu_tree(&reference, job);
         verify_gpu_tree(&actual, job);
         let before = checked_sah_cost(&reference, job);
@@ -1428,6 +1481,7 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
         job.force_rebuild = false;
         let (retained, _) = run(&hybrid, job);
         assert_eq!(retained[quality][1], 1.0);
+        assert_eq!(retained[quality][3], actual[quality][3]);
         assert!(same(&retained));
         let expired: Vec<_> = [actual[quality][0], 63.0, 1.0, 0.0]
             .into_iter()
@@ -1436,12 +1490,19 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
         queue.write_buffer(&arena, quality as u64 * 16, &expired);
         let (renewed, _) = run(&hybrid, job);
         assert_eq!(renewed[quality][1], 0.0);
+        assert_eq!(renewed[quality][3], actual[quality][3]);
         assert!(same(&renewed));
         verify_gpu_tree(&renewed, job);
         convert_wide_fixture(device, queue, &arena, &wide_plan);
-        println!("HLBVH BLAS {count}: PASS; LBVH SAH {before:.6}, HLBVH SAH {after:.6}; full build {old_ms:.3} -> {new_ms:.3} ms");
+        let raw_cost = checked_sah_cost(&raw_hybrid, job);
+        println!("Adaptive BLAS {count}: PASS; LBVH SAH {before:.6}, HLBVH SAH {raw_cost:.6}, selected SAH {after:.6}, hybrid={}; full build LBVH {old_ms:.3}, HLBVH {raw_ms:.3}, adaptive {new_ms:.3} ms",actual[quality][3]);
     }
-    radix_tlas_fixture(device, queue, &hybrid, &lbvh, false);
+    assert!(
+        selected_hybrid > 0 && selected_lbvh > 0,
+        "both adaptive branches must execute"
+    );
+    radix_tlas_fixture(device, queue, &hybrid, &lbvh, false, Some(&candidate));
+    println!("GPU adaptive LBVH/HLBVH selection: PASS ({selected_lbvh} LBVH, {selected_hybrid} HLBVH BLAS)");
     println!("GPU HLBVH quality, topology and adaptive rebuild: PASS");
 }
 
