@@ -1934,7 +1934,7 @@ fn light_wgsl_full_import() {
     // (самопроверка wgsl_to_free_graph уже прогнала; здесь — экспорт).
     let src2 = free_source(&g, &fns).unwrap();
     assert!(src2.contains("sun_lighting("));
-    assert!(src2.contains("clustered_points("));
+    assert!(src2.contains("clustered_contact_points("));
     assert!(src2.contains("point_lights["));
     assert!(src2.contains("light_clusters["));
     crate::shader_graph::validate_wgsl(&src2).unwrap();

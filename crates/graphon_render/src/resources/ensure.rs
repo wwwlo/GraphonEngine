@@ -1925,6 +1925,19 @@ impl FrameResources {
             };
             let hash = crate::hash::fnv1a(src.as_bytes());
             let values_hash = Self::free_values_hash(&fc.graph);
+            // Contact visibility is generated after the early free-compute chain.
+            if fc
+                .graph
+                .resources
+                .iter()
+                .any(|r| r.name == "local_contact_mask")
+            {
+                log::error!(
+                    "free compute[{i}]: contact visibility is only available to lighting"
+                );
+                self.sg_free_compute = Vec::new();
+                return;
+            }
             let resolved = match crate::sg_runtime::resolve_resources(&fc.graph.resources) {
                 Ok(r) => r,
                 Err(reason) => {
@@ -2432,6 +2445,7 @@ impl FrameResources {
             S::RtView(RtView::GNormalRough) => BindingResource::TextureView(&rt.gbuffer1),
             S::RtView(RtView::GMetal) => BindingResource::TextureView(&rt.gbuffer2),
             S::RtView(RtView::SssProfile) => BindingResource::TextureView(&rt.sss_profile),
+            S::RtView(RtView::ContactLocal) => BindingResource::TextureView(&rt.contact_local),
             S::RtView(RtView::GDepth) => BindingResource::TextureView(&rt.depth),
             S::RtView(RtView::ShadowAtlas) => BindingResource::TextureView(atlas),
             S::RtView(RtView::PointAtlas) => BindingResource::TextureView(point_atlas),

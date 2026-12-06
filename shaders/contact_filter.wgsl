@@ -26,7 +26,7 @@ fn inside_contact(p: vec2i, dims: vec2i) -> bool {
 
 fn packed_light(entries: vec4u, id: u32) -> u32 {
     for (var i = 0u; i < 4u; i += 1u) {
-        if (entries[i] >> 8u == id) { return entries[i]; }
+        if ((entries[i] >> 8u) == id) { return entries[i]; }
     }
     return 0u;
 }

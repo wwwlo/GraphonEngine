@@ -181,6 +181,7 @@ pub enum RtView {
     /// rt.gbuffer2 (металличность).
     GMetal,
     SssProfile,
+    ContactLocal,
     /// rt.depth (главная глубина).
     GDepth,
     /// Атлас каскадных теней.
@@ -278,7 +279,7 @@ impl RtView {
             | RtView::GMetal
             | RtView::ShadowVis
             | RtView::SsaoTex => "texture_2d<f32>",
-            RtView::SssProfile => "texture_2d<u32>",
+            RtView::SssProfile | RtView::ContactLocal => "texture_2d<u32>",
             RtView::GDepth | RtView::ShadowAtlas | RtView::PointAtlas => "texture_depth_2d",
         }
     }
@@ -306,6 +307,7 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
         "shadow_atlas" => SgResourceSource::RtView(RtView::ShadowAtlas),
         "point_atlas" => SgResourceSource::RtView(RtView::PointAtlas),
         "shadow_vis" => SgResourceSource::RtView(RtView::ShadowVis),
+        "local_contact_mask" => SgResourceSource::RtView(RtView::ContactLocal),
         "ssao_tex" => SgResourceSource::RtView(RtView::SsaoTex),
         // Спекулярный IBL (Этап 1 плана отражений): кубмапа префильтра и
         // BRDF LUT — общие биндинги свет-пасса (shading.wgsl @13/14).
@@ -809,6 +811,10 @@ mod tests {
         assert_eq!(
             by_name("shadow_vis"),
             Some(SgResourceSource::RtView(RtView::ShadowVis))
+        );
+        assert_eq!(
+            by_name("local_contact_mask"),
+            Some(SgResourceSource::RtView(RtView::ContactLocal))
         );
         assert_eq!(
             by_name("point_cmp"),

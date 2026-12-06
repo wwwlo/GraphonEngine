@@ -299,7 +299,8 @@ impl ContactShadows {
         reset: bool,
         exclusions: &[u32],
     ) -> [f32; 4] {
-        self.filter.prepare(snapshot, frame_index, reset, exclusions)
+        self.filter
+            .prepare(snapshot, frame_index, reset, exclusions)
     }
 
     pub(crate) fn rebuild_targets(

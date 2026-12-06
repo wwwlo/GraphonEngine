@@ -1295,7 +1295,12 @@ fn build_topology() -> Topology {
     r(&mut topo, "forward_lit", "cull_list", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "depth", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "shadow_hist", EdgeKind::SameFrame);
-    r(&mut topo, "forward_lit", "contact_local", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "forward_lit",
+        "contact_local",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "probe_cubes", EdgeKind::SameFrame);
     w(&mut topo, "forward_lit", "gi_applied");

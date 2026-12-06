@@ -26,7 +26,6 @@ pub fn run(ctx: &mut FrameContext) {
     if !has_sun {
         // The combine shader returns white without reading old CSM.
         crate::resources::ContactShadows::combine(ctx);
-        ctx.note_skip("нет солнца");
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
