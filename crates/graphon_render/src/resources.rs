@@ -117,6 +117,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         include_str!("../../../shaders/gi_sh_mrt.wgsl"),
     ),
     (
+        "gi_sh_gather.wgsl",
+        include_str!("../../../shaders/gi_sh_gather.wgsl"),
+    ),
+    (
         "gi_sh_resolve.wgsl",
         include_str!("../../../shaders/gi_sh_resolve.wgsl"),
     ),

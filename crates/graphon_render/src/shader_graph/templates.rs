@@ -227,6 +227,19 @@ pub const SG_PLANAR_DECLS_GLASS: &str = concat!(
 /// Декларации запечённого diffuse GI (APV) для surface-графов. Численная
 /// конвенция повторяет probes.wgsl: SH L2, 8 углов, кроссфейд вольюмов и
 /// irradiance E(n) = 4π·Σc_i·Y_i. Albedo сознательно не применяется.
+/// New alias kept separate so legacy WGSL exports retain their exact header.
+pub const SG_APV_GI_ALIAS: &str = concat!(
+    "fn sg_sample_apv_gi(world: vec3f, n: vec3f) -> vec3f {\n",
+    "    let l2 = dot(n,n);\n",
+    "    if !(l2 > 1e-8 && l2 < 1e20) { return vec3f(0.0); }\n",
+    "    let e = sg_sample_irradiance(world, n * inverseSqrt(l2));\n",
+    "    if !all(abs(e) < vec3f(1e20)) { return vec3f(0.0); }\n",
+    "    return max(e, vec3f(0.0));\n",
+    "}\n\n",
+);
+pub const SG_APV_GI_SHADOW_STUB: &str =
+    "fn sg_sample_apv_gi(world: vec3f, n: vec3f) -> vec3f { return vec3f(0.0); }\n";
+
 pub const SG_APV_DECLS: &str = concat!(
     "\n// APV irradiance: только для графов с sample-irradiance.\n",
     "const SG_APV_MAX_ENTRIES: u32 = 64u;\n",
@@ -430,6 +443,13 @@ pub const SG_REFLECTION_PROBE_DECLS: &str = concat!(
 /// 0 — ранний gbuffer-проход получается direct-only, а вклад экранного
 /// indirect подключается в графе аддитивно. Настоящие значения даёт только
 /// поздний custom-indirect проход (SG_SCREEN_INDIRECT_DECLS).
+pub const SG_DIRECTIONAL_GI_STUBS: &str = concat!(
+    "fn sg_sample_directional_gi(uv: vec2f, normal: vec3f) -> vec3f { return vec3f(0.0); }\n",
+    "fn sg_gi_dominant_direction(uv: vec2f) -> vec3f { return vec3f(0.0); }\n",
+    "fn sg_gi_directionality(uv: vec2f) -> f32 { return 0.0; }\n",
+    "fn sg_gi_confidence(uv: vec2f) -> f32 { return 0.0; }\n",
+);
+
 pub const SG_SCREEN_INDIRECT_STUBS: &str = concat!(
     "\n// Экранные GI/SSR: ранняя фаза — данных ещё нет, честный 0.\n",
     "fn sg_sample_screen_gi(uv: vec2f) -> vec3f {\n",
@@ -452,6 +472,8 @@ pub const SG_SCREEN_INDIRECT_DECLS: &str = concat!(
     "@group(3) @binding(0) var sg_gi_tex: texture_2d<f32>;\n",
     "@group(3) @binding(1) var sg_ssr_delta: texture_2d<f32>;\n",
     "@group(3) @binding(2) var sg_screen_depth: texture_depth_2d;\n\n",
+    include_str!("../../../../shaders/sg_directional_gi.wgsl"),
+    "\n",
     "// Depth-aware 3×3 апсемпл ¼-буфера GI: упрощённый gi_filter (только\n",
     "// глубина — gbuffer1/ssao в поздней группе не биндятся). Возвращает\n",
     "// сырой irradiance: albedo/AO/bossing применяет граф.\n",

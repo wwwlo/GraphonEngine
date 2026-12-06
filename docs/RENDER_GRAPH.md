@@ -123,3 +123,10 @@ RGB-таргета `gi` и таймстамп GI не меняются.
 Внутри того же resolve происходит нормализованный hybrid blend в E,
 затем единственное применение diffuse BRDF; topology/default_stages
 не меняются.
+
+
+Этап 8 Directional SH: существующий `custom_indirect` дополнительно читает
+`gi_sh_filtered_0/y/z/x`, `gi_sh_geometry_history`, final GBuffer1 и mask.
+Только late fragment sample ноды читают актуальный SH; ранние варианты
+возвращают ноль. Выход — replace gi_applied, без чтения attachment
+новыми нодами. Порядок стадий неизменен.

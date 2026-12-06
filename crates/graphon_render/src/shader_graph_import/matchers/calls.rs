@@ -844,6 +844,11 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
         ("point_light_falloff", SgNodeKind::PointLightFalloff),
         ("sg_sample_irradiance", SgNodeKind::SampleIrradiance),
         ("sg_sample_screen_gi", SgNodeKind::SampleScreenGi),
+        ("sg_sample_directional_gi", SgNodeKind::SampleDirectionalGi),
+        ("sg_gi_dominant_direction", SgNodeKind::GiDominantDirection),
+        ("sg_gi_directionality", SgNodeKind::GiDirectionality),
+        ("sg_gi_confidence", SgNodeKind::GiConfidence),
+        ("sg_sample_apv_gi", SgNodeKind::SampleApvGi),
         ("sg_sample_ssr", SgNodeKind::SampleSsr),
         ("world_pos", SgNodeKind::WorldFromDepth),
         ("view_pos", SgNodeKind::ViewFromDepth),
@@ -998,6 +1003,9 @@ pub(crate) fn fixed_out(k: &SgNodeKind) -> Ty {
         | SgNodeKind::Vignette
         | SgNodeKind::SampleIrradiance
         | SgNodeKind::SampleScreenGi
+        | SgNodeKind::SampleDirectionalGi
+        | SgNodeKind::GiDominantDirection
+        | SgNodeKind::SampleApvGi
         | SgNodeKind::SampleSsr => (false, 3),
         _ => (false, 1),
     }

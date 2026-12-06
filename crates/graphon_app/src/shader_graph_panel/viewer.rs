@@ -290,6 +290,11 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::PointShadowAtten
         | SgNodeKind::SampleIrradiance
         | SgNodeKind::SampleReflectionProbe
+        | SgNodeKind::SampleDirectionalGi
+        | SgNodeKind::GiDominantDirection
+        | SgNodeKind::GiDirectionality
+        | SgNodeKind::GiConfidence
+        | SgNodeKind::SampleApvGi
         | SgNodeKind::SampleScreenGi
         | SgNodeKind::SampleSsr
         | SgNodeKind::WorldFromDepth

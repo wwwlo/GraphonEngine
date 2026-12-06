@@ -2,6 +2,8 @@
 //! disocclusion, count/reset semantics and mode switching.
 //! Run: cargo run -p graphon_app --bin directional_sh_trace_smoke
 
+#[path = "directional_sh_trace_smoke/graph.rs"]
+mod graph;
 #[path = "directional_sh_trace_smoke/hybrid.rs"]
 mod hybrid;
 #[path = "directional_sh_trace_smoke/resolve.rs"]
@@ -916,8 +918,11 @@ fn main() {
     for (instance, shader) in world.instances.iter_mut().zip(saved) {
         instance.instance.material.shader = shader;
     }
+    graph::scene(&device, &queue, &mut renderer, &mut world, draw);
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");
-    println!("Directional SH trace + temporal + spatial + PBR + hybrid GPU smoke: PASS");
+    println!(
+        "Directional SH trace + temporal + spatial + PBR + hybrid + Shader Graph GPU smoke: PASS"
+    );
 }

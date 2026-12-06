@@ -545,16 +545,34 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         } else {
             shader_graph::SG_PLANAR_DECLS
         };
+        let apv_decls = if src.contains("fn sg_sample_apv_gi(") {
+            format!(
+                "{}{}",
+                shader_graph::SG_APV_DECLS,
+                shader_graph::SG_APV_GI_ALIAS
+            )
+        } else {
+            shader_graph::SG_APV_DECLS.to_string()
+        };
+        let screen_decls = if src.contains("fn sg_sample_directional_gi(") {
+            format!(
+                "{}{}",
+                shader_graph::SG_SCREEN_INDIRECT_STUBS,
+                shader_graph::SG_DIRECTIONAL_GI_STUBS
+            )
+        } else {
+            shader_graph::SG_SCREEN_INDIRECT_STUBS.to_string()
+        };
         let blocks = [
             SG_SHADOW_DECLS,
             shader_graph::SG_POINT_SHADOW_DECLS,
-            shader_graph::SG_APV_DECLS,
+            apv_decls.as_str(),
             shader_graph::SG_REFLECTION_PROBE_DECLS,
             SG_ENV_DECLS,
             planar_decls,
             // Экспорт — ранний вариант: экранные GI/SSR идут заглушками
             // (late-вариант в .wgsl не экспортируется).
-            shader_graph::SG_SCREEN_INDIRECT_STUBS,
+            screen_decls.as_str(),
         ];
         let decls = sg_params_decls(kind, 1);
         let mut pres: Vec<String> = Vec::with_capacity(256);

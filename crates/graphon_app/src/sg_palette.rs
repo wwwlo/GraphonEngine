@@ -43,6 +43,11 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
                     SgNodeKind::SampleIrradiance
                         | SgNodeKind::SampleReflectionProbe
                         | SgNodeKind::SampleScreenGi
+                        | SgNodeKind::SampleDirectionalGi
+                        | SgNodeKind::GiDominantDirection
+                        | SgNodeKind::GiDirectionality
+                        | SgNodeKind::GiConfidence
+                        | SgNodeKind::SampleApvGi
                         | SgNodeKind::SampleSsr
                 ))
             || !k.surface_only())
@@ -459,6 +464,15 @@ mod tests {
             .iter()
             .any(|k| matches!(k, SgNodeKind::SampleScreenGi)));
         assert!(surface.iter().any(|k| matches!(k, SgNodeKind::SampleSsr)));
+        for node in [
+            SgNodeKind::SampleDirectionalGi,
+            SgNodeKind::GiDominantDirection,
+            SgNodeKind::GiDirectionality,
+            SgNodeKind::GiConfidence,
+            SgNodeKind::SampleApvGi,
+        ] {
+            assert!(surface.iter().any(|k| **k == node));
+        }
         for kind in [SgKind::Glass, SgKind::Post, SgKind::Compute] {
             let cats = spawnable_categories(kind, &[], &[], &[], &[]);
             let all: Vec<&SgNodeKind> = cats.iter().flat_map(|(_, k)| k.iter()).collect();

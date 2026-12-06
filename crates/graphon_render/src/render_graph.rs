@@ -1164,6 +1164,17 @@ fn build_topology() -> Topology {
     for res in ["gi", "ssr_delta", "depth", "gi_applied", "cull_list"] {
         r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
     }
+    for res in [
+        "gi_sh_filtered_0",
+        "gi_sh_filtered_y",
+        "gi_sh_filtered_z",
+        "gi_sh_filtered_x",
+        "gi_sh_geometry_history",
+        "gbuffer1",
+        "mask",
+    ] {
+        r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
+    }
     w(&mut topo, "custom_indirect", "gi_applied");
 
     // --- Прозрачное и атмосфера ------------------------------------------------

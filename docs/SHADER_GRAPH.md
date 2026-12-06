@@ -733,3 +733,50 @@ displacement и отдельных motion vectors для анимированн�
 поля, текстуры с tiling/offset и сброс к дефолту. Динамические значения используют
 отдельную GPU-страницу, статические — отдельный вариант графа. Материалы с
 одинаковым графом и статическими значениями переиспользуют один код.
+
+
+## Directional SH GI — этап 8
+
+Ноды категории Lighting доступны в Surface (deferred) и в .gsf,
+вызываемых из Surface. `Sample APV GI` также доступна MaterialPass,
+как существующий `Sample Irradiance / Baked GI`.
+
+| Нода | Входы | Выход |
+|---|---|---|
+| Sample Directional GI | UV (screen), Normal (world; 0 = final GBuffer normal) | vec3, dynamic SH L1 irradiance E |
+| GI Dominant Direction | UV (screen) | vec3, единичный world direction к свету; 0 при отсутствии первого момента |
+| GI Directionality | UV (screen) | scalar [0,1], нормированное отношение luminance L1/L0 |
+| GI Confidence | UV (screen) | scalar [0,1], уверенность temporal SH |
+| Sample APV GI | World position, World normal | vec3, baked APV SH L2 irradiance E |
+
+По умолчанию UV берётся из fragment position и viewport, как Sample Screen GI.
+В .gsf передавайте UV/normal/world position через явные function inputs.
+Directional sample использует один общий с PBR edge-aware gather из четырёх
+SH-текселей: opaque depth, final GBuffer normal, object mask/id, geometry
+history. Явная normal используется **только для SH evaluation**, не для
+подмены геометрического гида. При отсутствии валидных SH, вне экрана,
+на фоне и при выключенном Directional SH возвращается ноль. Сэмплинг APV
+использует существующий L2/trilinear/crossfade; вне объёмов — ноль.
+
+Directional GI и APV возвращают физический E (linear HDR), без albedo,
+metallic, AO и деления на π. Для ламбертовского diffuse:
+`max(E,0) * albedo * (1-metallic) / π` (при желании F0 compensation и AO).
+`Sample Screen GI` сохраняет старый RGB compatibility контракт E/π;
+`Sample Irradiance / Baked GI` сохраняет прежний контракт E.
+Dynamic и APV — альтернативные оценки; не складывайте их напрямую.
+Для собственного hybrid смешивайте по confidence/покрытию, а не суммируйте.
+
+Экранные ноды дают 0 в ранних GBuffer, shadow, forward вариантах.
+Достижимая экранная нода включает штатный `custom_indirect`: ранний
+deferred-вариант direct-only, поздний fs_gbuffer_late заменяет
+`gi_applied` результатом emissive, поэтому движковой GI не суммируется
+с пользовательским результатом. Подключайте экранные ноды **к расчёту
+освещения/Emissive**, не к opacity, vertex displacement, albedo или
+normal GBuffer — этих данных в ранней фазе ещё нет. Late вариант не
+переписывает GBuffer. Forward/transparent и другие классы не получают
+динамические SH-данные. Неподключённые ноды не активируют late pass.
+
+Для ручного APV/полностью пользовательского освещения используйте
+Custom Lighting=2. Для обычного PBR hybrid уже применяется движком.
+`GRAPHON_GI_DIRECTIONAL_SH=1` + SSRTGI включает динамический режим;
+выбор режимов в UI — этап 9.

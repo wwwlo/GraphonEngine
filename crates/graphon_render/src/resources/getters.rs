@@ -519,6 +519,9 @@ impl FrameResources {
     /// Поздний custom-indirect проход: группа 3 late-пайплайна (gi +
     /// ssr_delta текущего кадра + depth). Паритет — как у gi_apply_group.
     pub fn sg_screen_indirect_group(&self, parity: u32) -> &BindGroup {
+        if let Some(group) = self.rt.directional_screen_group(parity) {
+            return group;
+        }
         if parity.is_multiple_of(2) {
             &self.groups.sg_screen_indirect_a
         } else {

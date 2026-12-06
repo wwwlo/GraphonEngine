@@ -168,6 +168,43 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
     if !header_consts.is_empty() {
         g.consts = header_consts;
     }
+    // Early screen-indirect export forces shading_model=1 regardless of
+    // the author's pin. If the source had no parameter page, parsing that
+    // generated literal must not manufacture a constant node/page.
+    if kind == SgKind::Surface
+        && !full.contains("var<uniform> sg_params: SgParams;")
+        && shader_graph::graph_uses_screen_indirect(&g, &fns)
+    {
+        if let Some(output) = g
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, SgNodeKind::SurfaceOutput))
+        {
+            let port = output
+                .kind
+                .inputs()
+                .iter()
+                .position(|p| p.name == "custom_lighting")
+                .unwrap() as u32;
+            let output_id = output.id;
+            let forced =
+                g.edges
+                    .iter()
+                    .find(|e| e.to_node == output_id && e.to_port == port)
+                    .map(|e| e.from_node)
+                    .filter(|id| {
+                        g.nodes.iter().any(|n| n.id == *id
+                    && matches!(n.kind, SgNodeKind::ConstantScalar {value} if value == 1.0))
+                    });
+            if let Some(id) = forced {
+                g.edges
+                    .retain(|e| !(e.to_node == output_id && e.to_port == port));
+                if !g.edges.iter().any(|e| e.from_node == id) {
+                    g.nodes.retain(|n| n.id != id);
+                }
+            }
+        }
+    }
     verify(kind, &g, &full, &fns)?;
     g.name = name;
     let fn_graphs = defs

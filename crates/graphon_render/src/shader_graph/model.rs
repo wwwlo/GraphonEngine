@@ -2131,6 +2131,16 @@ pub enum SgNodeKind {
     /// ранний (gbuffer) вариант возвращает 0, поэтому вклад подключайте
     /// аддитивно. При выключенном GI — чёрный. Только surface-фрагмент.
     SampleScreenGi,
+    /// Dynamic SH L1 irradiance E in world space (late surface only).
+    SampleDirectionalGi,
+    /// Luminance-weighted direction toward incident light, world space.
+    GiDominantDirection,
+    /// Normalized first moment of the SH irradiance field [0,1].
+    GiDirectionality,
+    /// Temporal convergence of the validated reconstructed SH [0,1].
+    GiConfidence,
+    /// Baked APV L2 irradiance E, without material BRDF.
+    SampleApvGi,
     /// Экранные отражения текущего кадра: накопленная SSR-дельта (готовый
     /// specular-вклад с движковым BRDF, НЕ сырой radiance). Как и
     /// SampleScreenGi, честное значение существует только в позднем

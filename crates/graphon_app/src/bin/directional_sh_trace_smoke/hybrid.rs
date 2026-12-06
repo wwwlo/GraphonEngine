@@ -132,6 +132,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
         include_str!("../../../../../shaders/common.wgsl"),
         include_str!("../../../../../shaders/spherical_harmonics.wgsl"),
         include_str!("../../../../../shaders/gi_sh_mrt.wgsl"),
+        include_str!("../../../../../shaders/gi_sh_gather.wgsl"),
         include_str!("../../../../../shaders/gi_sh_resolve.wgsl"),
         include_str!("../../../../../shaders/probe_sampling.wgsl"),
         include_str!("../../../../../shaders/gi_sh_hybrid.wgsl"),

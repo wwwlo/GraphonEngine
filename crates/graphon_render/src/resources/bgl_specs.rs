@@ -1915,9 +1915,16 @@ pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
 /// глубина (depth-aware апсемпл GI).
 pub(super) fn bgl_sg_screen_indirect_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
-        color_tex_entry(0, true), // gi (¼, сырой irradiance)
-        color_tex_entry(1, true), // ssr_delta (накопленная дельта кадра)
-        depth_tex_entry(2),       // rt.depth
+        color_tex_entry(0, true),  // gi (¼, сырой irradiance)
+        color_tex_entry(1, true),  // ssr_delta (накопленная дельта кадра)
+        depth_tex_entry(2),        // rt.depth
+        color_tex_entry(3, false), // filtered SH L00
+        color_tex_entry(4, false), // L1 Y
+        color_tex_entry(5, false), // L1 Z
+        color_tex_entry(6, false), // L1 X
+        uint_tex_entry(7),         // SH geometry history
+        uint_tex_entry(8),         // final surface mask
+        color_tex_entry(9, false), // final GBuffer normal
     ]
 }
 /// `bgl ssr fallback` — входы лейаута (владелец: FrameResources::create_layouts).

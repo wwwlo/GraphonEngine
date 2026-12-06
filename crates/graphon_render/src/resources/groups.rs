@@ -1333,35 +1333,8 @@ impl FrameResources {
         });
         // Поздний custom-indirect проход: b0 = gi, b1 = ssr_delta выхода
         // текущего кадра (паритет — как у gi_trace/gi_apply), b2 = depth.
-        fn sg_screen_indirect_entries<'a>(
-            rt: &'a RenderTargets,
-            delta: &'a TextureView,
-        ) -> [BindGroupEntry<'a>; 3] {
-            [
-                BindGroupEntry {
-                    binding: 0,
-                    resource: tex(&rt.gi),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: tex(delta),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: tex(&rt.depth),
-                },
-            ]
-        }
-        let sg_screen_indirect_a = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("sg screen indirect (ssr delta b)"),
-            layout: sg_screen_indirect,
-            entries: &sg_screen_indirect_entries(rt, &rt.ssr_delta_b),
-        });
-        let sg_screen_indirect_b = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("sg screen indirect (ssr delta a)"),
-            layout: sg_screen_indirect,
-            entries: &sg_screen_indirect_entries(rt, &rt.ssr_delta_a),
-        });
+        let [sg_screen_indirect_a, sg_screen_indirect_b] =
+            rt.build_screen_indirect_pair(device, sg_screen_indirect, false);
         let cas = device.create_bind_group(&BindGroupDescriptor {
             label: Some("cas group"),
             layout: cas_layout,

@@ -131,6 +131,8 @@ pub struct RenderTargets {
     pub gi_hist_tex: Texture,
     /// Optional directional GI storage; no allocation until requested.
     directional_sh: Option<DirectionalShResources>,
+    // Active parity groups are owned by this allocation and released with it.
+    sg_directional_groups: Option<[BindGroup; 2]>,
     /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
     /// отражённой графовой пробы по roughness (см. scene_color_mips).
     pub gi_applied: TextureView,
@@ -286,6 +288,7 @@ impl RenderTargets {
         trace_layout: &BindGroupLayout,
         apply_layout: &BindGroupLayout,
         probes: [&Buffer; 2],
+        screen_layout: &BindGroupLayout,
     ) -> Result<(), &'static str> {
         self.ensure_directional_sh(device)?;
         let sh = self
@@ -305,7 +308,65 @@ impl RenderTargets {
             &self.sao,
             &self.depth,
             probes,
-        )
+        )?;
+        if self.sg_directional_groups.is_none() {
+            self.sg_directional_groups =
+                Some(self.build_screen_indirect_pair(device, screen_layout, true));
+        }
+        Ok(())
+    }
+
+    /// The legacy group uses existing compatible views as inert placeholders.
+    /// No dummy SH textures and no stale SH handles after disable/resize.
+    pub(super) fn build_screen_indirect_pair(
+        &self,
+        device: &Device,
+        layout: &BindGroupLayout,
+        directional: bool,
+    ) -> [BindGroup; 2] {
+        let sh = if directional {
+            self.directional_sh.as_ref()
+        } else {
+            None
+        };
+        let filtered = sh.map(|s| {
+            s.set(super::directional_sh::DirectionalShSet::Filtered)
+                .views()
+                .each_ref()
+        });
+        let geometry = sh
+            .and_then(|s| s.temporal())
+            .map(|t| t.geometry_history().create_view(&Default::default()));
+        [&self.ssr_delta_b, &self.ssr_delta_a].map(|delta| {
+            let coeffs = filtered.unwrap_or([&self.gi; 4]);
+            let views = [
+                &self.gi,
+                delta,
+                &self.depth,
+                coeffs[0],
+                coeffs[1],
+                coeffs[2],
+                coeffs[3],
+                geometry.as_ref().unwrap_or(&self.mask),
+                &self.mask,
+                &self.gbuffer1,
+            ];
+            let entries: [_; 10] = std::array::from_fn(|i| BindGroupEntry {
+                binding: i as u32,
+                resource: BindingResource::TextureView(views[i]),
+            });
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("sg screen indirect"),
+                layout,
+                entries: &entries,
+            })
+        })
+    }
+
+    pub(crate) fn directional_screen_group(&self, parity: u32) -> Option<&BindGroup> {
+        self.sg_directional_groups
+            .as_ref()
+            .map(|g| &g[(parity % 2) as usize])
     }
 
     pub(super) fn rebind_directional_sh_probes(&mut self, device: &Device, probes: [&Buffer; 2]) {
@@ -316,6 +377,7 @@ impl RenderTargets {
 
     /// Drop GPU allocations on mode disable. Re-enable starts with invalid history.
     pub fn release_directional_sh(&mut self) {
+        self.sg_directional_groups = None;
         self.directional_sh = None;
     }
 
@@ -887,6 +949,7 @@ impl RenderTargets {
             gi_hist,
             gi_hist_tex,
             directional_sh: None,
+            sg_directional_groups: None,
             gi_applied,
             gi_applied_mips,
             fogged,

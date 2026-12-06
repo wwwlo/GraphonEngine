@@ -925,3 +925,26 @@ APV-only legacy BRDF оставлен прежним, E/π контракт вы
 black/invalid, confidence, no double count, E/π), 15 resolve-кейсов,
 реальная сцена: второй APV-объём, рост атласа, смена цвета,
 convergence, выключение/удаление APV и legacy APV-only.
+
+
+## Directional SH GI — этап 8 (Shader Graph)
+
+`gi_sh_gather.wgsl` общий для PBR resolve и late Shader Graph:
+bilateral 2×2 реконструирует все четыре signed SH-коэффициента и confidence
+с одним набором весов. PBR оценивает тот же E(n), граф может выбрать
+другую world normal. `sg_directional_gi.wgsl` предоставляет Dynamic GI,
+Dominant Direction, Directionality и Confidence; APV node использует
+существующий APV L2 sampler. Формулы направления:
+`m = vec3(luma(L1X), luma(L1Y), luma(L1Z))`, `dir = normalize(m)`,
+`directionality = clamp(length(m)/(2/sqrt(3)*luma(L00)),0,1)`.
+Нулевой момент возвращает нулевое направление.
+
+Группа 3 существующего late custom_indirect дополнена b3..6 Filtered SH,
+b7 geometry history, b8 final mask, b9 final normal. Parity SSR b1
+сохраняется. Активные группы принадлежат allocation и пересоздаются
+при resize/normal format/re-enable; legacy groups биндят существующие
+gi/mask как placeholders, а frame.output.w=0 не допускает SH-чтений.
+Нет новых текстур, буферов данных или стадий. Desktop sampled-texture
+budget (32) используется и для late layout.
+Выход по-прежнему replace `gi_applied` без feedback.
+Контракт нод и ограничения: docs/SHADER_GRAPH.md.

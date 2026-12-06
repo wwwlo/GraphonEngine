@@ -425,6 +425,11 @@ impl SgNodeKind {
             SgNodeKind::SampleIrradiance => "Sample Irradiance / Baked GI",
             SgNodeKind::SampleReflectionProbe => "Sample Reflection Probe",
             SgNodeKind::SampleScreenGi => "Sample Screen GI",
+            SgNodeKind::SampleDirectionalGi => "Sample Directional GI",
+            SgNodeKind::GiDominantDirection => "GI Dominant Direction",
+            SgNodeKind::GiDirectionality => "GI Directionality",
+            SgNodeKind::GiConfidence => "GI Confidence",
+            SgNodeKind::SampleApvGi => "Sample APV GI",
             SgNodeKind::SampleSsr => "Sample SSR",
             SgNodeKind::WorldFromDepth => "Мир из глубины",
             SgNodeKind::ViewFromDepth => "View из глубины",
@@ -791,6 +796,21 @@ impl SgNodeKind {
             }
             SgNodeKind::SampleReflectionProbe => {
                 "Сырой radiance reflection-проб объекта с учётом Blend/Off/Simple, box projection и roughness. BRDF/Fresnel применяйте в графе; для полностью ручного specular отключите SSR."
+            }
+            SgNodeKind::SampleDirectionalGi => {
+                "Dynamic SH L1 irradiance E (linear HDR, no albedo/AO). Zero normal uses final GBuffer normal; otherwise world-space normal. Multiply by diffuse reflectance / pi. Late deferred surface only; unavailable = zero."
+            }
+            SgNodeKind::GiDominantDirection => {
+                "World-space unit vector toward dominant incident light (luminance-weighted SH first moment). Zero when invalid or isotropic."
+            }
+            SgNodeKind::GiDirectionality => {
+                "Normalized SH first moment: 0 = isotropic, 1 = single dominant direction. Invalid = zero."
+            }
+            SgNodeKind::GiConfidence => {
+                "Reconstructed temporal SH confidence in [0,1]. Invalid = zero. Not a measure of irradiance brightness."
+            }
+            SgNodeKind::SampleApvGi => {
+                "Baked APV SH L2 irradiance E at world position/normal; trilinear and volume crossfade. Multiply by diffuse reflectance / pi; outside volumes = zero."
             }
             SgNodeKind::SampleScreenGi => {
                 "Экранный diffuse GI текущего кадра: сырой irradiance SSRTGI (без albedo). Материал получает поздний custom-indirect проход после gi_apply; в раннем gbuffer-проходе нода = 0 — подключайте аддитивно. При выключенном GI — чёрный."
@@ -2229,7 +2249,7 @@ impl SgNodeKind {
                     default: "in.normal",
                 },
             ],
-            SgNodeKind::SampleIrradiance => &[
+            SgNodeKind::SampleIrradiance | SgNodeKind::SampleApvGi => &[
                 SgPort {
                     name: "world",
                     ty: SgType::Vec3,
@@ -2263,7 +2283,12 @@ impl SgNodeKind {
                     default: "object.params.x",
                 },
             ],
-            SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr => &[SgPort {
+            SgNodeKind::SampleDirectionalGi => &[
+                SgPort { name: "uv", ty: SgType::Vec2, default: "(in.pos.xy * frame.viewport.zw)" },
+                SgPort { name: "normal", ty: SgType::Vec3, default: "vec3f(0.0)" },
+            ],
+            SgNodeKind::GiDominantDirection | SgNodeKind::GiDirectionality | SgNodeKind::GiConfidence
+            | SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr => &[SgPort {
                 name: "uv",
                 ty: SgType::Vec2,
                 default: "(in.pos.xy * frame.viewport.zw)",
@@ -2847,8 +2872,12 @@ impl SgNodeKind {
             | SgNodeKind::SampleIrradiance
             | SgNodeKind::SampleReflectionProbe
             | SgNodeKind::SampleScreenGi
+            | SgNodeKind::SampleDirectionalGi
+            | SgNodeKind::GiDominantDirection
+            | SgNodeKind::SampleApvGi
             | SgNodeKind::SampleSsr
             | SgNodeKind::SkyDir => &[SgType::Vec3],
+            SgNodeKind::GiDirectionality | SgNodeKind::GiConfidence => &[SgType::Scalar],
             SgNodeKind::NumPointLights
             | SgNodeKind::ShadowAtten
             | SgNodeKind::SpotAtten
@@ -2992,6 +3021,11 @@ impl SgNodeKind {
                 | SgNodeKind::SampleIrradiance
                 | SgNodeKind::SampleReflectionProbe
                 | SgNodeKind::SampleScreenGi
+                | SgNodeKind::SampleDirectionalGi
+                | SgNodeKind::GiDominantDirection
+                | SgNodeKind::GiDirectionality
+                | SgNodeKind::GiConfidence
+                | SgNodeKind::SampleApvGi
                 | SgNodeKind::SampleSsr
                 | SgNodeKind::TangentNormalToWorld
                 | SgNodeKind::Dpdx
@@ -3189,6 +3223,11 @@ impl SgNodeKind {
                 | SgNodeKind::SampleIrradiance
                 | SgNodeKind::SampleReflectionProbe
                 | SgNodeKind::SampleScreenGi
+                | SgNodeKind::SampleDirectionalGi
+                | SgNodeKind::GiDominantDirection
+                | SgNodeKind::GiDirectionality
+                | SgNodeKind::GiConfidence
+                | SgNodeKind::SampleApvGi
                 | SgNodeKind::SampleSsr
                 | SgNodeKind::Dpdx
                 | SgNodeKind::Dpdy
@@ -3297,15 +3336,29 @@ impl SgNodeKind {
     /// Ноды фиксированного post/glass screen-стека, которых нет в шаблоне
     /// MaterialPass. Чтение кадра там задаётся явно через PassTargetRead —
     /// иначе кодоген сослался бы на отсутствующие scene_color/g_depth.
-    pub fn material_pass_unsupported(&self) -> bool {
+    /// Screen-dependent GI/SSR is available only in the deferred late pass.
+    pub fn late_indirect_only(&self) -> bool {
         matches!(
             self,
-            SgNodeKind::SceneColor
-                | SgNodeKind::SceneDepth
-                | SgNodeKind::SampleTextureLevel
-                | SgNodeKind::TextureLoad
-                | SgNodeKind::TextureDimensions
+            Self::SampleScreenGi
+                | Self::SampleSsr
+                | Self::SampleDirectionalGi
+                | Self::GiDominantDirection
+                | Self::GiDirectionality
+                | Self::GiConfidence
         )
+    }
+
+    pub fn material_pass_unsupported(&self) -> bool {
+        self.late_indirect_only()
+            || matches!(
+                self,
+                SgNodeKind::SceneColor
+                    | SgNodeKind::SceneDepth
+                    | SgNodeKind::SampleTextureLevel
+                    | SgNodeKind::TextureLoad
+                    | SgNodeKind::TextureDimensions
+            )
     }
 
     /// Нода только класса Glass (SG52): эмиссия ссылается на скоуп fs_glass
@@ -3328,6 +3381,11 @@ impl SgNodeKind {
                 | SgNodeKind::SampleIrradiance
                 | SgNodeKind::SampleReflectionProbe
                 | SgNodeKind::SampleScreenGi
+                | SgNodeKind::SampleDirectionalGi
+                | SgNodeKind::GiDominantDirection
+                | SgNodeKind::GiDirectionality
+                | SgNodeKind::GiConfidence
+                | SgNodeKind::SampleApvGi
                 | SgNodeKind::SampleSsr
         )
     }
@@ -4261,6 +4319,11 @@ impl SgNodeKind {
                 "sg_sample_reflection_probe({}, {}, {}, {}, sg_reflection_probe_code(object.params6.w))",
                 ins[0], ins[1], ins[2], ins[3]
             ),
+            SgNodeKind::SampleDirectionalGi => format!("sg_sample_directional_gi({}, {})", ins[0], ins[1]),
+            SgNodeKind::GiDominantDirection => format!("sg_gi_dominant_direction({})", ins[0]),
+            SgNodeKind::GiDirectionality => format!("sg_gi_directionality({})", ins[0]),
+            SgNodeKind::GiConfidence => format!("sg_gi_confidence({})", ins[0]),
+            SgNodeKind::SampleApvGi => format!("sg_sample_apv_gi({}, {})", ins[0], ins[1]),
             SgNodeKind::SampleScreenGi => format!("sg_sample_screen_gi({})", ins[0]),
             SgNodeKind::SampleSsr => format!("sg_sample_ssr({})", ins[0]),
             SgNodeKind::PointLightByIndex => {
@@ -4648,6 +4711,11 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::SampleIrradiance,
             || SgNodeKind::SampleReflectionProbe,
             || SgNodeKind::SampleScreenGi,
+            || SgNodeKind::SampleDirectionalGi,
+            || SgNodeKind::GiDominantDirection,
+            || SgNodeKind::GiDirectionality,
+            || SgNodeKind::GiConfidence,
+            || SgNodeKind::SampleApvGi,
             || SgNodeKind::SampleSsr,
         ],
     ),

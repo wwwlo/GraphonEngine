@@ -308,8 +308,7 @@ fn output_reachable(flat: &ShaderGraph) -> HashSet<u64> {
 /// только ноды, достижимые от выхода (болтающиеся не считаются); false —
 /// все ноды и все вызовы (для инжектов: тела fn_defs эмитятся все).
 fn screen_indirect_scan(graph: &ShaderGraph, fns: &dyn SgFnSource, reachable_only: bool) -> bool {
-    let is_screen =
-        |n: &SgNode| matches!(n.kind, SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr);
+    let is_screen = |n: &SgNode| n.kind.late_indirect_only();
     let Ok(flat) = crate::shader_graph::prepare_graph(graph) else {
         return false;
     };
@@ -1036,17 +1035,21 @@ fn generate_fragment(
                 })
             }));
     let has_apv = !shadow
-        && (flat
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::SampleIrradiance))
-            || plan.order.iter().any(|(_, uid, path)| {
-                fns.resolve_fn(*uid, path).is_some_and(|fg| {
-                    fg.nodes
-                        .iter()
-                        .any(|n| matches!(n.kind, SgNodeKind::SampleIrradiance))
+        && (flat.nodes.iter().any(|n| {
+            matches!(
+                n.kind,
+                SgNodeKind::SampleIrradiance | SgNodeKind::SampleApvGi
+            )
+        }) || plan.order.iter().any(|(_, uid, path)| {
+            fns.resolve_fn(*uid, path).is_some_and(|fg| {
+                fg.nodes.iter().any(|n| {
+                    matches!(
+                        n.kind,
+                        SgNodeKind::SampleIrradiance | SgNodeKind::SampleApvGi
+                    )
                 })
-            }));
+            })
+        }));
     let has_reflection_probe = !shadow
         && (flat
             .nodes
@@ -1097,8 +1100,19 @@ fn generate_fragment(
             )
         })
         .collect();
+    let uses_call = |name: &str| out.contains(name) || fn_defs.contains(name);
+    let has_apv_alias = uses_call("sg_sample_apv_gi(");
+    let has_directional_calls = [
+        "sg_sample_directional_gi(",
+        "sg_gi_dominant_direction(",
+        "sg_gi_directionality(",
+        "sg_gi_confidence(",
+    ]
+    .iter()
+    .any(|name| uses_call(name));
     if has_shadow
         || has_shadow_stub
+        || has_apv_alias
         || has_point_shadow
         || has_apv
         || has_reflection_probe
@@ -1130,8 +1144,13 @@ fn generate_fragment(
         if has_point_shadow {
             insert.push_str(&rebind(SG_POINT_SHADOW_DECLS));
         }
-        if has_apv {
+        if has_apv || (!shadow && has_apv_alias) {
             insert.push_str(&rebind(SG_APV_DECLS));
+            if has_apv_alias {
+                insert.push_str(SG_APV_GI_ALIAS);
+            }
+        } else if shadow && has_apv_alias {
+            insert.push_str(SG_APV_GI_SHADOW_STUB);
         }
         if has_reflection_probe {
             insert.push_str(&rebind(SG_REFLECTION_PROBE_DECLS));
@@ -1159,6 +1178,9 @@ fn generate_fragment(
                 insert.push_str(SG_SCREEN_INDIRECT_DECLS);
             } else {
                 insert.push_str(SG_SCREEN_INDIRECT_STUBS);
+                if has_directional_calls {
+                    insert.push_str(SG_DIRECTIONAL_GI_STUBS);
+                }
             }
         }
         insert.push_str(&preset_decls);
@@ -3327,13 +3349,13 @@ impl<'g> Codegen<'g> {
                 Some("окружение (equirect) доступно surface/MaterialPass-графам".to_string())
             } else if matches!(
                 kind,
-                SgNodeKind::SampleIrradiance | SgNodeKind::SampleReflectionProbe
+                SgNodeKind::SampleIrradiance
+                    | SgNodeKind::SampleApvGi
+                    | SgNodeKind::SampleReflectionProbe
             ) && !matches!(class, SgKind::Surface | SgKind::MaterialPass)
             {
                 Some("APV и reflection-пробы доступны surface/MaterialPass-графам".to_string())
-            } else if matches!(kind, SgNodeKind::SampleScreenGi | SgNodeKind::SampleSsr)
-                && class != SgKind::Surface
-            {
+            } else if kind.late_indirect_only() && class != SgKind::Surface {
                 Some("экранные GI/SSR доступны только surface-графам".into())
             } else if class == SgKind::MaterialPass && kind.material_pass_unsupported() {
                 Some(
@@ -5796,6 +5818,11 @@ fn sg_inherently_nonuniform(kind: &SgNodeKind) -> bool {
             | SampleIrradiance
             | SampleReflectionProbe
             | SampleScreenGi
+            | SampleDirectionalGi
+            | GiDominantDirection
+            | GiDirectionality
+            | GiConfidence
+            | SampleApvGi
             | SampleSsr
     )
 }

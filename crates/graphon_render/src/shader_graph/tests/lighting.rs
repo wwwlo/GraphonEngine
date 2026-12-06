@@ -436,6 +436,55 @@ fn forward_point_shadow_group2_validates() {
 /// получает заглушки = 0 и принудительный custom direct, late-вариант —
 /// настоящие биндинги группы 3; forward/shadow остаются на заглушках.
 #[test]
+fn directional_gi_nodes_early_and_late() {
+    use SgNodeKind::*;
+    for kind in [
+        SampleDirectionalGi,
+        GiDominantDirection,
+        GiDirectionality,
+        GiConfidence,
+        SampleApvGi,
+    ] {
+        let mut g = ShaderGraph::new_surface("Directional GI");
+        g.nodes = vec![n(1, 0., 0., kind.clone()), n(2, 0., 0., SurfaceOutput)];
+        g.edges = vec![e(1, 0, 2, 3)];
+        assert!(kind.fragment_only() && kind.surface_only());
+        let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&early).unwrap();
+        assert_eq!(
+            graph_uses_screen_indirect(&g, &NoFnSource),
+            kind.late_indirect_only()
+        );
+        if kind.late_indirect_only() {
+            assert!(!early.contains("var filtered_l00"));
+            let late = late_fragment_source_with(
+                MESH_WGSL,
+                &g,
+                &BTreeMap::new(),
+                &NoFnSource,
+                &SgCustomParams::default(),
+            )
+            .unwrap();
+            validate_wgsl(&late).unwrap();
+            assert!(late.contains("sg_directional_gi.wgsl") || late.contains("var filtered_l00"));
+            let shadow = shadow_fragment_source(
+                SG_SHADOW_WGSL,
+                &g,
+                &BTreeMap::new(),
+                &NoFnSource,
+                &SgCustomParams::default(),
+            )
+            .unwrap();
+            validate_wgsl(&shadow).unwrap();
+            g.edges.clear();
+            assert!(!graph_uses_screen_indirect(&g, &NoFnSource));
+        } else {
+            assert!(early.contains("fn sg_sample_apv_gi"));
+        }
+    }
+}
+
+#[test]
 fn screen_indirect_nodes_early_and_late() {
     let mut g = ShaderGraph::new_surface("экранный indirect");
     g.nodes = vec![
@@ -455,6 +504,10 @@ fn screen_indirect_nodes_early_and_late() {
     assert!(early.contains("sg_sample_ssr((in.pos.xy * frame.viewport.zw))"));
     assert!(!early.contains("var sg_gi_tex"));
     assert!(!early.contains("var sg_ssr_delta"));
+    assert!(
+        !early.contains("fn sg_sample_directional_gi("),
+        "preserve legacy export header"
+    );
     // Поздний проход заменяет весь цвет → движковой прямой свет не нужен,
     // ранний direct-only цвет совпадает с пересчётом.
     assert!(early.contains("let sg_shading_model = 1.0;"));
