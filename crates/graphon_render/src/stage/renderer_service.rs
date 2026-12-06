@@ -16,6 +16,7 @@ pub struct RaySceneStats {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PrepBreakdown {
     pub ray_scene: RaySceneStats,
+    pub native_rt: crate::raytracing::hardware::NativeRtStats,
     pub rt_geometry_upload_bytes: u64,
     pub rt_refit_jobs: u32,
     pub rt_build_jobs: u32,

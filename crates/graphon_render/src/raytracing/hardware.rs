@@ -2,6 +2,7 @@
 //! Standalone geometry queries and the optional material-aware live backend.
 mod live;
 use crate::mesh::CpuMesh;
+pub use live::NativeRtStats;
 pub(crate) use live::{available, trace_layouts, LiveHardwareScene};
 use wgpu::util::DeviceExt;
 

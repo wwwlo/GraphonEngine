@@ -180,7 +180,7 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
     }
 }
 
-fn posed_fixture_mesh(snapshot: &mut RenderSnapshot) -> MeshId {
+pub(super) fn posed_fixture_mesh(snapshot: &mut RenderSnapshot) -> MeshId {
     use graphon_render::{
         anim::{LocalTransform, Skeleton},
         mesh::{MorphTargets, SkinAsset},

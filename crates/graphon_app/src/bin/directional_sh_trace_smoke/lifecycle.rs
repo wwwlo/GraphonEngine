@@ -39,9 +39,23 @@ pub(super) fn fixture(
         assert_eq!(renderer.native_ray_scene_instances(), expected);
         pixels
     };
+    // This fixture also runs after the full render smoke, where native
+    // resources may already be populated. Start from a known empty cache.
+    if native {
+        snapshot.instances.clear();
+        render(renderer, &snapshot);
+        assert_eq!(renderer.prep_breakdown().native_rt.cached_blas, 0);
+        snapshot.instances = original.clone();
+    }
     let initial = render(renderer, &snapshot);
     let baseline = renderer.prep_breakdown().ray_scene;
     assert!(baseline.instances >= 2 && baseline.blas_count >= 2);
+    let native_baseline = renderer.prep_breakdown().native_rt;
+    if native {
+        assert_eq!(native_baseline.blas_created, native_baseline.cached_blas);
+        assert_eq!(native_baseline.tlas_builds, 1);
+        assert!(native_baseline.vertex_transfers >= 2);
+    }
 
     // Repeated unchanged frames must not upload/rebuild the same geometry.
     render(renderer, &snapshot);
@@ -49,6 +63,13 @@ pub(super) fn fixture(
     assert_eq!(cached.rt_geometry_upload_bytes, 0);
     assert_eq!(cached.rt_build_jobs, 0);
     assert_eq!(cached.rt_refit_jobs, 0);
+    assert_eq!(
+        cached.native_rt.blas_created
+            + cached.native_rt.blas_rebuilt
+            + cached.native_rt.vertex_transfers
+            + cached.native_rt.tlas_builds,
+        0
+    );
 
     // Transform change must update actual ray hits without changing BLAS count.
     snapshot.instances[1].model =
@@ -63,12 +84,202 @@ pub(super) fn fixture(
         baseline.blas_count
     );
 
+    if native {
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(
+            stats.blas_created + stats.blas_rebuilt + stats.vertex_transfers,
+            0,
+            "transform must not touch native BLAS"
+        );
+        assert_eq!(stats.tlas_builds, 1);
+        assert_eq!(stats.map_upload_bytes, 0);
+        assert_eq!(stats.plans_rebuilt, 0);
+        assert_eq!(stats.blas_reused, native_baseline.cached_blas);
+
+        snapshot.instances[1].material.albedo = Vec3::new(0.1, 0.9, 0.2);
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(
+            stats.blas_created + stats.blas_rebuilt + stats.vertex_transfers + stats.tlas_builds,
+            0,
+            "material must not touch acceleration structures"
+        );
+        assert_eq!(stats.map_upload_bytes, 0);
+        assert_eq!(stats.plans_rebuilt, 0);
+
+        snapshot.instances[1].cast_shadows = !snapshot.instances[1].cast_shadows;
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(
+            stats.blas_created + stats.blas_rebuilt + stats.vertex_transfers,
+            0
+        );
+        assert_eq!(stats.tlas_builds, 1, "mask change is TLAS-only");
+
+        let mut extra = snapshot.instances[1].clone();
+        extra.object_id = u64::MAX - 100;
+        extra.model = Mat4::from_translation(Vec3::X * 3.0) * extra.model;
+        snapshot.instances.push(extra);
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(
+            stats.blas_created + stats.blas_rebuilt + stats.vertex_transfers,
+            0,
+            "instance shares existing BLAS"
+        );
+        assert_eq!(stats.tlas_builds, 1);
+        assert_eq!(stats.cached_blas, native_baseline.cached_blas);
+        assert!(stats.map_upload_bytes > 0);
+        snapshot.instances.pop();
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.blas_retired, 0, "shared BLAS still referenced");
+        assert_eq!(stats.tlas_builds, 1);
+
+        let original_meshes = snapshot.meshes.clone();
+        let mesh = snapshot.instances[1].mesh;
+        let mut cpu = snapshot.meshes.asset(mesh).cpu.clone();
+        for v in &mut cpu.vertices {
+            v[1] += 0.25;
+        }
+        assert!(std::sync::Arc::make_mut(&mut snapshot.meshes).replace(mesh, cpu.clone(), None));
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(
+            stats.blas_created, 0,
+            "same topology retains BLAS allocation"
+        );
+        assert_eq!(stats.blas_rebuilt, 1);
+        assert_eq!(stats.vertex_transfers, 1);
+        assert_eq!(stats.tlas_builds, 1);
+        assert_eq!(stats.blas_reused, native_baseline.cached_blas - 1);
+
+        cpu.indices.swap(0, 1); // same counts, different index topology
+        assert!(std::sync::Arc::make_mut(&mut snapshot.meshes).replace(mesh, cpu, None));
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.blas_created, 1);
+        assert_eq!(stats.blas_retired, 1);
+        assert_eq!(stats.blas_rebuilt, 0);
+        assert_eq!(stats.vertex_transfers, 1);
+        assert_eq!(stats.tlas_builds, 1);
+        snapshot.meshes = original_meshes;
+        snapshot.instances = original.clone();
+        assert_eq!(render(renderer, &snapshot), initial);
+        println!("Native RT incremental transforms, materials, masks, sharing, vertices and topology: PASS");
+
+        // A shared vertex buffer serves multiple material sections, and
+        // per-object animated sources must not rebuild another instance's BLAS.
+        let original_meshes = snapshot.meshes.clone();
+        let original_skin = snapshot.skin_palette.clone();
+        let mesh = super::triangle::posed_fixture_mesh(&mut snapshot);
+        let mut pose = snapshot.instances[1].clone();
+        pose.mesh = mesh;
+        pose.object_id = 9001;
+        pose.sectioned = false;
+        pose.section = 0;
+        pose.skin_base = 1;
+        pose.morph_weights = vec![0.25];
+        pose.model = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0));
+        pose.prev_model = pose.model;
+        pose.material = Default::default();
+        snapshot.instances.push(pose.clone());
+        pose.object_id = 9002;
+        pose.skin_base = 2;
+        pose.model = Mat4::from_translation(Vec3::new(-1.0, 0.0, 0.0));
+        pose.prev_model = pose.model;
+        snapshot.instances.push(pose);
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.blas_created, 2);
+        assert_eq!(stats.vertex_transfers, 2);
+        snapshot.instances[2].morph_weights[0] = 0.75;
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.blas_created, 0);
+        assert_eq!(stats.blas_rebuilt, 1);
+        assert_eq!(stats.vertex_transfers, 1);
+        assert_eq!(stats.tlas_builds, 1);
+        snapshot.skin_palette[2] = Mat4::from_translation(Vec3::Y * 3.0);
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.blas_created, 0);
+        assert_eq!(stats.blas_rebuilt, 1);
+        assert_eq!(stats.vertex_transfers, 1);
+        assert_eq!(stats.tlas_builds, 1);
+        snapshot.meshes = original_meshes.clone();
+        snapshot.skin_palette = original_skin;
+        snapshot.instances = original.clone();
+        render(renderer, &snapshot);
+        assert_eq!(renderer.prep_breakdown().native_rt.blas_retired, 2);
+        println!("Native RT independent skin/morph updates: PASS");
+
+        use graphon_render::mesh::{self, LoadedMesh, MeshSurface};
+        let mesh = std::sync::Arc::make_mut(&mut snapshot.meshes).push_full(
+            "RT shared sections".into(),
+            LoadedMesh {
+                cpu: mesh::plane(),
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces: vec![
+                    MeshSurface {
+                        name: "a".into(),
+                        first_index: 0,
+                        index_count: 3,
+                    },
+                    MeshSurface {
+                        name: "b".into(),
+                        first_index: 3,
+                        index_count: 3,
+                    },
+                ],
+                lods: vec![],
+                cols: vec![],
+            },
+        );
+        let mut instance = snapshot.instances[1].clone();
+        instance.mesh = mesh;
+        instance.object_id = 9003;
+        instance.sectioned = true;
+        instance.section = 0;
+        instance.model = Mat4::from_translation(Vec3::Y * 1.5);
+        instance.prev_model = instance.model;
+        snapshot.instances.push(instance.clone());
+        instance.section = 1;
+        snapshot.instances.push(instance);
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.blas_created, 2);
+        assert_eq!(stats.vertex_transfers, 1);
+        assert_eq!(
+            stats.cached_vertex_buffers,
+            native_baseline.cached_vertex_buffers + 1
+        );
+        snapshot.instances.pop();
+        render(renderer, &snapshot);
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.blas_retired, 1);
+        assert_eq!(stats.vertex_transfers, 0);
+        assert_eq!(
+            stats.cached_vertex_buffers,
+            native_baseline.cached_vertex_buffers + 1
+        );
+        snapshot.meshes = original_meshes;
+        snapshot.instances = original.clone();
+        assert_eq!(render(renderer, &snapshot), initial);
+        assert_eq!(renderer.prep_breakdown().native_rt.blas_retired, 1);
+        println!("Native RT shared section vertices and retirement: PASS");
+    }
+
     // Clear and restore the scene twice, including native fallback teardown.
     for _ in 0..2 {
         snapshot.instances.clear();
         render(renderer, &snapshot);
         assert_eq!(renderer.prep_breakdown().ray_scene.instances, 0);
         assert_eq!(renderer.native_ray_scene_instances(), 0);
+        assert_eq!(renderer.prep_breakdown().native_rt.cached_blas, 0);
+        assert_eq!(renderer.prep_breakdown().native_rt.cached_vertex_buffers, 0);
         snapshot.instances = original.clone();
         let restored = render(renderer, &snapshot);
         assert_eq!(
@@ -121,6 +332,13 @@ pub(super) fn fixture(
             .unwrap()
             .height_bias = -0.5;
         let lowered = render(renderer, &snapshot);
+        if native {
+            let stats = renderer.prep_breakdown().native_rt;
+            assert_eq!(stats.blas_created, 0);
+            assert_eq!(stats.blas_rebuilt, 1);
+            assert_eq!(stats.vertex_transfers, 1);
+            assert_eq!(stats.tlas_builds, 1);
+        }
         assert_eq!(renderer.prep_breakdown().ray_scene.triangles, flat * 9);
         assert_ne!(
             lifted, lowered,

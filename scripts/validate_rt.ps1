@@ -1,8 +1,8 @@
 # Reproducible RT validation matrix. Run from any directory (Windows).
 [CmdletBinding()]
 param(
-    [ValidateSet('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines','bvh')]
-    [string[]]$Cases = @('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','pipelines','native-pipelines','bvh'),
+    [ValidateSet('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines','bvh','native-cpu-lifecycle')]
+    [string[]]$Cases = @('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','pipelines','native-pipelines','bvh','native-lifecycle','native-cpu-lifecycle'),
     [ValidateRange(1,3600)][int]$TimeoutSeconds = 600,
     [switch]$AllowHardwareSkip
 )
@@ -100,10 +100,10 @@ try {
         $trace = Join-Path $target 'debug/directional_sh_trace_smoke.exe'
         $hardware = Join-Path $target 'debug/ray_query_hardware_smoke.exe'
         foreach ($case in $gpuCases) {
-            $env:GRAPHON_TRIANGLE_GI = if ($case -in @('software','gpu','native','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines')) {'1'} else {'0'}
+            $env:GRAPHON_TRIANGLE_GI = if ($case -in @('software','gpu','native','native-gpu','lifecycle','native-lifecycle','native-cpu-lifecycle','pipelines','native-pipelines')) {'1'} else {'0'}
             $env:GRAPHON_GPU_BVH = if ($case -in @('gpu','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines')) {'1'} else {'0'}
             $env:GRAPHON_RT_TESS = $env:GRAPHON_GPU_BVH
-            $env:GRAPHON_HARDWARE_RT = if ($case -in @('native','native-gpu','native-lifecycle','native-pipelines')) {'1'} else {'0'}
+            $env:GRAPHON_HARDWARE_RT = if ($case -in @('native','native-gpu','native-lifecycle','native-cpu-lifecycle','native-pipelines')) {'1'} else {'0'}
             switch ($case) {
                 'hardware-query' {
                     $null = Invoke-Check $case $hardware @() 'Hardware BLAS/TLAS query: 8/8 PASS' -Hardware
@@ -117,7 +117,7 @@ try {
                 { $_ -in @('pipelines','native-pipelines') } {
                     $null = Invoke-Check $case $trace @('--pipelines-only') 'RT lazy pipelines and prewarm: PASS'
                 }
-                { $_ -in @('lifecycle','native-lifecycle') } {
+                { $_ -in @('lifecycle','native-lifecycle','native-cpu-lifecycle') } {
                     $null = Invoke-Check $case $trace @('--lifecycle-only') 'RT scene lifecycle: PASS'
                 }
                 default {

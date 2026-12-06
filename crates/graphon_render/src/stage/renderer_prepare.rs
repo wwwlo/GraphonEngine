@@ -1332,8 +1332,11 @@ impl Renderer {
                 let scene = native_update.flatten().map(|base| (&self.ray_scene, base));
                 let arena = &self.resources.gi_proxy_buffer;
                 uploads.encode_after_upload(device, |encoder| {
-                    native.rebuild(device, encoder, arena, scene);
+                    self.last_prep_breakdown.native_rt =
+                        native.update(device, encoder, arena, scene);
                 });
+            } else {
+                self.last_prep_breakdown.native_rt = native.idle_stats();
             }
         }
 

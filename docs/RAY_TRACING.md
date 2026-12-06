@@ -327,8 +327,8 @@ original IDs independent of GPU Morton ordering. Non-opaque native candidates
 are tested by the same material/alpha evaluator as software intersections;
 committed hits use its PBR, texture, ray cone and supported graph outputs.
 Unsupported graph operations retain the existing per-output fallback. Native
-AS currently rebuild on scene-key changes (including animated geometry),
-without incremental native refit. Invalid/oversized plans disable native
+AS use the incremental native cache described in Stage 4 below.
+Invalid/oversized plans disable native
 queries for the entire scene, leaving software triangle traversal available.
 This is not arbitrary shader-graph vertex displacement or raw WGSL parity.
 APV offline bake remains on the shared software triangle builder.
@@ -445,3 +445,58 @@ one compilation across concurrent first-use/prewarm, and corrupt cache envelope
 rejection. Logs contain source hashes, cache load/miss/save and CPU pipeline
 creation time in milliseconds. These timings include cache I/O and are not GPU
 execution timings; driver-managed cache state affects wall-clock results.
+
+## Stage 4: Incremental native acceleration structures
+
+The live hardware scene retains native BLAS/index buffers by
+`(MeshId, selected LOD, optional posed object ID, section primitive interval)`.
+Multiple sections of a source share one persistent posed vertex buffer;
+multiple instances of a section reference the same native BLAS.
+The CPU build plan is reused for transform, material and mask-only edits:
+no triangle enumeration, vertex transfer, primitive-map upload or BLAS
+creation is needed in that case.
+
+| Change | Native work |
+| --- | --- |
+| Unchanged frame | None |
+| Instance transform or shadow mask | TLAS build only |
+| PBR/graph material factors | Shared software material arena update only |
+| Instance addition/removal using existing section | TLAS and primitive map update |
+| Skin/morph pose or vertex data change | Copy affected posed positions, rebuild affected BLAS in place, TLAS build |
+| Tessellation/displacement | Refresh affected posed vertices when RT tessellation is prepared; rebuild affected BLAS |
+| Index topology/count/section range change | Create affected section BLAS/index buffer; reuse compatible vertex buffers |
+| Last instance of a section removed | Retire section BLAS; retire vertex buffer when no section uses it |
+| Backend disable, empty/unsupported scene | Masked dummy TLAS and zero map header; release scene BLAS/vertex caches |
+
+The primitive map is independent of GPU Morton ordering and remains indexed
+by original primitive IDs. Arena relocation regenerates its relative
+pointers but does not force native vertex transfer when the source
+generation is unchanged. The map buffer grows only as needed and is reused
+between frames. wgpu retains submitted resources until completion;
+the renderer does not explicitly destroy an in-flight BLAS. Aborted frames
+invalidate the native cache so an unsubmitted build cannot be reused.
+
+**Driver/API limitation:** the vendored wgpu-core
+`command/ray_tracing.rs` currently maps both BLAS and TLAS builds to
+`AccelerationStructureBuildMode::Build`, including `PreferUpdate`.
+This stage therefore performs selective native rebuilds, not true Vulkan
+AS UPDATE/refit. Compatible AS allocations are retained, but native scratch
+allocation remains owned by wgpu. No unsafe HAL bypass or vendor patch is
+introduced. Hardware remains opt-in via `GRAPHON_HARDWARE_RT=1`.
+Tessellated sources are conservatively refreshed on RT scene preparation;
+the entire tessellation input change-detection problem is separate.
+
+`PrepBreakdown::native_rt` reports per-preparation BLAS creates, in-place
+rebuilds, reuse and retirements, vertex transfers/bytes, TLAS builds, map
+upload bytes/reallocations, CPU plan rebuilds and live cache sizes. These
+are operation counts, not measured GPU timings. Unchanged frames report
+zero work (and retain cache size counts).
+
+The native lifecycle smoke checks transform-only and material-only
+updates, masks, instance sharing, same-topology vertex updates, changed
+indices with identical counts, independent skin/morph updates, shared
+section vertex buffers, retirement and tessellation displacement.
+
+```powershell
+.\scripts\validate_rt.ps1 -Cases @('native-lifecycle','native-cpu-lifecycle','hardware-query','native-gpu','native','lifecycle')
+```
