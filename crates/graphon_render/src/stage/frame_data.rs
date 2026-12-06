@@ -636,8 +636,8 @@ pub const DEFAULT_SSR_ROUGHNESS_THRESHOLD: f32 = 0.5;
 /// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
 pub(crate) const SHADOW_DEBUG_CASCADE_RADIUS: f32 = 20.0;
 /// Раскладка lights-uniform (этап 36): 16 f32 на огонь — vec4(position,
-/// radius) + vec4(color, 0) + vec4(dir, kind) + vec4(cos_outer, cos_inner,
-/// 0, 0). kind = 0 точечный / 1 прожектор. Зеркалит PointLight в
+/// radius) + vec4(color, contact_strength) + vec4(dir, kind) + vec4(cos_outer, cos_inner,
+/// shadow_tile, contact_length_scale). kind = 0 точечный / 1 прожектор. Зеркалит PointLight в
 /// shaders/common.wgsl.
 pub(crate) const LIGHT_UNIFORM_STRIDE_F32: usize = 16;
 /// Слоты frame-uniform (в f32-элементах) для однокадрового DBG-дампа

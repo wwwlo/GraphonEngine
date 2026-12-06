@@ -56,3 +56,6 @@ metadata:
 ## Contact Shadows — этапы 1–2 (2026-12-06)
 - `ShadowSettings.contact` → существующий scene/world/snapshot контракт; default OFF. Отдельная R8Unorm маска и MIN-композит в `shadow_taa`. Поддерживается направленный свет. Документ: [CONTACT_SHADOWS.md](../docs/CONTACT_SHADOWS.md).
 - GPU smoke и сборка ещё не подтверждены. Hi-Z, локальный свет, независимый temporal, Shader Graph, RT и UI — следующие этапы.
+
+## Contact Shadows stages 3–4
+- Separate opaque/merged MIN/MAX hierarchies and GPU-ranked point/spot visibility in deferred/SSS. Fixed four-entry per-pixel ID/visibility mask, stable-ID configuration overrides. CI/GPU validation pending; forward/SG and other stages remain open.

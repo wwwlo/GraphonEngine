@@ -218,9 +218,7 @@ impl ContactShadows {
 
     fn enabled(ctx: &FrameContext) -> bool {
         let s = ctx.snapshot.shadows.contact.sanitized();
-        s.enabled
-            && s.intensity > 0.0
-            && ctx.snapshot.shadows_enabled
+        s.enabled && s.intensity > 0.0 && ctx.snapshot.shadows_enabled
     }
 
     pub(crate) fn trace(ctx: &mut FrameContext) {
@@ -230,7 +228,11 @@ impl ContactShadows {
         let has_sun = ctx.snapshot.sun.is_some_and(|sun| sun.intensity > 0.0);
         let local = enabled
             && ctx.snapshot.shadows.contact.max_local_lights > 0
-            && ctx.snapshot.lights.iter().any(|light| light.contact[0] > 0.0);
+            && ctx
+                .snapshot
+                .lights
+                .iter()
+                .any(|light| light.contact[0] > 0.0);
         if enabled && ctx.snapshot.shadows.contact.hierarchical && (has_sun || local) {
             contact.bounds_pipelines.run(
                 ctx.encoder,

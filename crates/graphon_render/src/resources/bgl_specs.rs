@@ -1790,7 +1790,7 @@ pub(super) fn bgl_ssr_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(5, true),
         // Blue-noise тайл джиттера луча (Этап 2 плана отражений).
         color_tex_entry(6, true),
-        // Max-пирамида глубины (Hi-Z мapч, Этап 1 плана «аналог HDRP»):
+        // MIN/MAX bounds merged depth (Hi-Z SSR):
         // textureLoad по мипам — фильтрация не нужна.
         color_tex_entry(7, false),
     ]

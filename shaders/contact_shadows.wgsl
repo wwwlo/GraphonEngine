@@ -3,14 +3,20 @@
 
 struct ContactParams {
     trace: vec4f, // enabled, ray length, camera distance, thickness
-    tuning: vec4f, // normal bias, strength, step budget, unused
+    tuning: vec4f, // normal bias, strength, step budget, local count + Hi-Z bit 3
 }
 @group(1) @binding(0) var contact_depth: texture_depth_2d;
 @group(1) @binding(1) var contact_normal: texture_2d<f32>;
 @group(1) @binding(2) var<uniform> contact_params: ContactParams;
 @group(1) @binding(3) var contact_mask: texture_2d<f32>;
 @group(1) @binding(4) var contact_bounds: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> contact_lights: array<PointLight, 32>;
+// Matches MAX_POINT_LIGHTS, CLUSTER_TILES/SLICES and CLUSTER_LIST_CAP on CPU.
+const CONTACT_LIGHT_CAP: u32 = 32u;
+const CONTACT_CLUSTER_TILES: u32 = 16u;
+const CONTACT_CLUSTER_SLICES: u32 = 16u;
+const CONTACT_CLUSTER_LIST_CAP: u32 = 16u;
+const CONTACT_CLUSTER_STRIDE: u32 = 1u + CONTACT_CLUSTER_LIST_CAP;
+@group(0) @binding(1) var<uniform> contact_lights: array<PointLight, CONTACT_LIGHT_CAP>;
 @group(0) @binding(2) var<storage, read> contact_clusters: array<u32>;
 
 fn contact_uv(p: vec3f) -> vec2f {
@@ -66,7 +72,7 @@ fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_len
     let k1 = contact_inv_w(end);
     let bias = max(settings.x * 0.25, 0.0005);
     // Expand a short depth slab modestly with distance, never into a long wall.
-    let thickness = params.w * (1.0 + min(distance * 0.02, 1.0));
+    let thickness = max(params.w * (1.0 + min(distance * 0.02, 1.0)), bias + 0.0005);
     if (settings.w >= 8.0 && span > 2.0) {
         return contact_hiz(receiver, uv0, start, end, a * dims, delta, k0, k1, ray_length, max_length, strength, bias, thickness);
     }
@@ -192,13 +198,14 @@ fn fs_contact_local(in: VsOut) -> @location(0) vec4u {
     let normal = normalize((frame.view * vec4f(n, 0.0)).xyz);
     let world = world_pos(in.uv, depth);
     let nd = clamp((-p.z - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
-    let xy = min(vec2u(in.uv * 16.0), vec2u(15));
-    let cluster = (u32(nd * 16.0) * 256u + xy.y * 16u + xy.x) * 17u;
+    let xy = min(vec2u(in.uv * f32(CONTACT_CLUSTER_TILES)), vec2u(CONTACT_CLUSTER_TILES - 1u));
+    let cluster = ((u32(nd * f32(CONTACT_CLUSTER_SLICES)) * CONTACT_CLUSTER_TILES + xy.y)
+        * CONTACT_CLUSTER_TILES + xy.x) * CONTACT_CLUSTER_STRIDE;
     var ids = vec4u(0);
     var scores = vec4f(0.0);
-    for (var j = 0u; j < min(contact_clusters[cluster], 16u); j += 1u) {
+    for (var j = 0u; j < min(contact_clusters[cluster], CONTACT_CLUSTER_LIST_CAP); j += 1u) {
         let id = contact_clusters[cluster + 1u + j];
-        if (id >= 32u) { continue; }
+        if (id >= CONTACT_LIGHT_CAP) { continue; }
         let pl = contact_lights[id];
         let to_light = pl.pos_radius.xyz - world;
         let dist = length(to_light);

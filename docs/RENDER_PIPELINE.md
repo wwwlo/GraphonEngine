@@ -1124,3 +1124,5 @@ before GI/SSR/PT/RTAO. Abort restores pending tessellation work.
 ### Screen-space Contact Shadows (этапы 1–2)
 
 Внутри стадии `shadow_taa` после финального непрозрачного G-buffer создаётся отдельная R8Unorm маска видимости солнца. CSM blur выполняется независимо, после него маска объединяется через MIN с shadow_vis до штатного shadow TAA. Это сохраняет существующие зависимости render graph (чтение depth/normal и запись shadow history), включая параллельный энкод. См. [CONTACT_SHADOWS.md](CONTACT_SHADOWS.md).
+
+Contact Shadows stages 3–4: separate padded MIN/MAX hierarchies in shadow_taa (opaque) and ssr (merged), independent of GTAO/occlusion MIN. Built-in deferred and SSS consume up to four per-pixel local-light visibility entries keyed by current light index; see [CONTACT_SHADOWS.md](CONTACT_SHADOWS.md).

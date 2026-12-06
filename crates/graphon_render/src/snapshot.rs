@@ -445,7 +445,7 @@ pub struct ContactShadowSettings {
         serialize_with = "serialize_contact_overrides",
         skip_serializing_if = "contact_overrides_empty"
     )]
-    pub local_overrides: [ContactLightOverride; 8],
+    pub local_overrides: [ContactLightOverride; MAX_POINT_LIGHTS],
     pub enabled: bool,
     pub ray_length: f32,
     pub max_distance: f32,
@@ -461,7 +461,7 @@ impl Default for ContactShadowSettings {
             enabled: false,
             hierarchical: true,
             max_local_lights: 4,
-            local_overrides: [ContactLightOverride::default(); 8],
+            local_overrides: [ContactLightOverride::default(); MAX_POINT_LIGHTS],
             ray_length: 0.5,
             max_distance: 30.0,
             thickness: 0.02,
@@ -501,8 +501,11 @@ impl ContactShadowSettings {
     }
 
     /// Returns strength and ray-length multiplier for the current light.
-    pub fn local_light(self, id: u64, casts_shadows: bool) -> [f32; 2] {
-        let entry = self.local_overrides.iter().find(|e| e.id != 0 && e.id == id);
+    pub fn local_light(&self, id: u64, casts_shadows: bool) -> [f32; 2] {
+        let entry = self
+            .local_overrides
+            .iter()
+            .find(|e| e.id != 0 && e.id == id);
         let (strength, length) = entry.map_or((1.0, 1.0), |e| {
             let e = e.sanitized();
             (e.strength, e.length_scale)
@@ -562,27 +565,27 @@ impl ContactLightOverride {
     }
 }
 
-fn contact_overrides_empty(entries: &[ContactLightOverride; 8]) -> bool {
+fn contact_overrides_empty(entries: &[ContactLightOverride; MAX_POINT_LIGHTS]) -> bool {
     entries.iter().all(|e| e.id == 0)
 }
 
 fn deserialize_contact_overrides<'de, D>(
     deserializer: D,
-) -> Result<[ContactLightOverride; 8], D::Error>
+) -> Result<[ContactLightOverride; MAX_POINT_LIGHTS], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let values = <Vec<ContactLightOverride> as serde::Deserialize>::deserialize(deserializer)?;
-    if values.len() > 8 {
-        return Err(serde::de::Error::custom("at most eight contact light overrides"));
+    if values.len() > MAX_POINT_LIGHTS {
+        return Err(serde::de::Error::custom("too many contact light overrides"));
     }
-    let mut entries = [ContactLightOverride::default(); 8];
+    let mut entries = [ContactLightOverride::default(); MAX_POINT_LIGHTS];
     entries[..values.len()].copy_from_slice(&values);
     Ok(entries)
 }
 
 fn serialize_contact_overrides<S>(
-    entries: &[ContactLightOverride; 8],
+    entries: &[ContactLightOverride; MAX_POINT_LIGHTS],
     serializer: S,
 ) -> Result<S::Ok, S::Error>
 where

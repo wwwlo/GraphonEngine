@@ -208,6 +208,15 @@ mod tests {
         )
         .validate(&module)
         .expect("contact shadows shader must validate");
+        let bounds = include_str!("../../../shaders/depth_bounds.wgsl");
+        let module = naga::front::wgsl::parse_str(bounds)
+            .unwrap_or_else(|e| panic!("depth bounds: {}", e.emit_to_string(bounds)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("depth bounds shader must validate");
         let native = resources::native_ray_source(resources::resolve_imports(include_str!(
             "../../../shaders/gi_trace.wgsl"
         )));

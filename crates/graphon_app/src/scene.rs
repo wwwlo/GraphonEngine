@@ -2188,6 +2188,11 @@ nodes:
                 ..Default::default()
             },
         };
+        s.shadows.contact.local_overrides[0] = graphon_render::snapshot::ContactLightOverride {
+            id: 42,
+            strength: 0.5,
+            length_scale: 2.0,
+        };
         let text = s.to_ges_string(None).unwrap();
         assert!(
             text.lines().any(|l| l.trim_start().starts_with("shadows:")),

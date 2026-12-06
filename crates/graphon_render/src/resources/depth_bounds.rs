@@ -12,10 +12,7 @@ pub(crate) struct DepthBounds {
 impl DepthBounds {
     pub(crate) fn new(device: &Device, size: (u32, u32)) -> Self {
         // Padding keeps every source pixel, including odd right/bottom edges.
-        let size = (
-            size.0.max(1).next_power_of_two(),
-            size.1.max(1).next_power_of_two(),
-        );
+        let size = padded_size(size);
         let levels = u32::BITS - size.0.max(size.1).leading_zeros();
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("min max depth bounds"),
@@ -174,5 +171,32 @@ impl BoundsPipelines {
                 1,
             );
         }
+    }
+}
+
+fn padded_size(size: (u32, u32)) -> (u32, u32) {
+    (
+        size.0.max(1).next_power_of_two(),
+        size.1.max(1).next_power_of_two(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padded_hierarchy_keeps_odd_edges() {
+        for size in [(1, 1), (3, 5), (1920, 1080), (1, 127)] {
+            let padded = padded_size(size);
+            assert!(padded.0 >= size.0 && padded.1 >= size.1);
+            let levels = u32::BITS - padded.0.max(padded.1).leading_zeros();
+            for level in 0..levels {
+                assert!(((size.0 - 1) >> level) < (padded.0 >> level).max(1));
+                assert!(((size.1 - 1) >> level) < (padded.1 >> level).max(1));
+            }
+        }
+        assert_eq!(padded_size((3, 5)), (4, 8));
+        assert_eq!(padded_size((0, 0)), (1, 1));
     }
 }

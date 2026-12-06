@@ -522,7 +522,10 @@ impl Renderer {
             out
         };
         self.resources.sss_diffusion.prepare(snapshot);
-        let contact = snapshot.shadows.contact.uniform_words(snapshot.shadows_enabled);
+        let contact = snapshot
+            .shadows
+            .contact
+            .uniform_words(snapshot.shadows_enabled);
         uploads.write_buffer(
             self.resources.contact_shadows.params(),
             0,

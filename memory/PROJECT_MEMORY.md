@@ -87,7 +87,7 @@
 - [Scatter/трава](scatter-grass-topic.md) — staging fix закрыт; следующий shadows stage 4, transient LOD и per-surface materials.
 - [GI/PT](gi-pt-topic.md) — APV реализован; proxy fallback теперь BVH+NEE без screen reprojection; открыт дефект RNG `[0,0.5)` в CPU pathtrace.
 - [Материалы](materials-topic.md) — активны `.gmat + .gsg/.wgsl`, `.gsm` legacy; MaterialPass `.gmat` v2 `a3f7305` опубликован, base_pass/reorder/ноды/version исправлены и проверены.
-- [Контактные тени](../docs/CONTACT_SHADOWS.md) — этапы 1–2: отдельная маска солнца, DDA, MIN-композит в shadow_taa; GPU-проверка не подтверждена.
+- [Контактные тени](../docs/CONTACT_SHADOWS.md) — этапы 1–4: DDA/Hi-Z MIN/MAX, маски солнца и point/spot в deferred/SSS; GPU-проверка не подтверждена.
 - [Тени](shadows-topic.md) — аудит 2026-12-02: OOB слотов, point depth/clipping, SG split/planar/fog/alpha дефекты; near_pad и free SG codegen.
 - [Туман/небо](fog-sky-topic.md) — R8 mask, local tint/8Z, center reprojection/no speed-reset; точный headless A/B зелёный, нужен живой.
 - [Отражения](reflections-topic.md) — SSR denoise/temporal/threshold; live/perf и MIN vs MAX Hi-Z pyramid.

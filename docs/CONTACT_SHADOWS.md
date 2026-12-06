@@ -36,4 +36,6 @@ local_overrides:
     length_scale: 2.0
 ```
 
-ID — стабильный ID ноды света; до восьми индивидуальных переопределений; нулевой strength отключает контактные тени света. cast_shadows должен быть true. Все остальные источники наследуют глобальные параметры. Forward/custom SG остаются этапами 5/7; Area Light отсутствует в текущей модели источников. Независимая temporal-история — этап 6. GPU smoke не подтверждён.
+ID — стабильный ID ноды света; до MAX_POINT_LIGHTS (32) индивидуальных переопределений; нулевой strength отключает контактные тени света. cast_shadows должен быть true. Все остальные источники наследуют глобальные параметры. Forward/custom SG остаются этапами 5/7; Area Light отсутствует в текущей модели источников. Независимая temporal-история — этап 6. GPU smoke не подтверждён.
+
+Memory/performance tradeoff: two padded RG32Float hierarchies are allocated at the current internal size; at 1920×1080 these use about 85.3 MiB together, plus about 15.8 MiB for RGBA16Uint local visibility. Lazy allocation and compact hierarchy layouts are deferred to stage 9. New tests cover odd edges and scene override round-trip; no completed GPU test yet.
