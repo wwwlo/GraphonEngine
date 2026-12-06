@@ -286,10 +286,16 @@ impl RenderTargets {
         trace_layout: &BindGroupLayout,
     ) -> Result<(), &'static str> {
         self.ensure_directional_sh(device)?;
-        self.directional_sh
+        let sh = self
+            .directional_sh
             .as_mut()
-            .expect("SH resources initialized")
-            .ensure_trace_pipeline(device, frame_layout, trace_layout)
+            .expect("SH resources initialized");
+        sh.ensure_trace_pipeline(device, frame_layout, trace_layout)?;
+        sh.ensure_temporal(
+            device,
+            frame_layout,
+            [&self.depth, &self.gbuffer1, &self.mask, &self.velocity],
+        )
     }
 
     /// Drop GPU allocations on mode disable. Re-enable starts with invalid history.
@@ -729,7 +735,7 @@ impl RenderTargets {
             let (gi_tex, gi_view) = rt_texture(
                 device,
                 "gi irradiance",
-                gbuffer_spec::light_buffer_format(),
+                gbuffer_spec::GI_FORMAT,
                 gi_size,
                 TextureUsages::COPY_SRC,
             );
@@ -737,7 +743,7 @@ impl RenderTargets {
             let (hist_tex, hist_view) = rt_texture(
                 device,
                 "gi history",
-                gbuffer_spec::light_buffer_format(),
+                gbuffer_spec::GI_FORMAT,
                 gi_size,
                 TextureUsages::COPY_DST,
             );
@@ -752,7 +758,7 @@ impl RenderTargets {
             readback_cell.borrow_mut().push((
                 "gi irradiance".into(),
                 gi_tex.clone(),
-                gbuffer_spec::light_buffer_format(),
+                gbuffer_spec::GI_FORMAT,
                 gi_size,
             ));
             readback_cell.borrow_mut().push((

@@ -116,6 +116,7 @@ pub struct Renderer {
     /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
     /// накопление статичное, см. gi_scene_key).
     pub(crate) gi_prev_key: Option<u64>,
+    pub(crate) gi_sh_prev_key: Option<u64>,
     /// Бейк reflection-пробы (этап В плана «отражения объектами сцены»):
     /// заказ форсированного захвата слота в ближайшем кадре (prepare читает
     /// вместо rolling) + ответ после submit (service_probe_bake читает слои
@@ -391,6 +392,7 @@ impl Renderer {
             pt_prev_key: None,
             ssr_acc_prev_key: None,
             gi_prev_key: None,
+            gi_sh_prev_key: None,
             fog_prev_key: None,
             prev_scene_serial: 0,
             render_scale: scale,
@@ -452,6 +454,7 @@ impl Renderer {
         self.pyramid_valid = false;
         self.pt_prev_key = None;
         self.gi_prev_key = None;
+        self.gi_sh_prev_key = None;
         self.gi_proxy_cache.key = None;
         self.ssr_acc_prev_key = None;
         self.fog_prev_key = None;
@@ -1399,6 +1402,12 @@ impl Renderer {
             .ok()
             .and_then(|v| crate::passes::gbuffer::NormalsMode::from_key(&v))
             .unwrap_or(snapshot.normals_mode);
+        // Temporal group holds the normal view; recreate on normal-format changes.
+        if self.resources.normals_mode != normals_mode {
+            self.resources.rt.release_directional_sh();
+            self.gi_sh_prev_key = None;
+            self.gi_prev_key = None;
+        }
         self.resources
             .ensure_gbuffer_normals_mode(device, normals_mode);
         // Keep legacy ray-debug views, APV and Webray on their original path.
@@ -1441,6 +1450,7 @@ impl Renderer {
         if was_directional != directional {
             // Do not mix RGB samples from two different sampling domains.
             self.gi_prev_key = None;
+            self.gi_sh_prev_key = None;
         }
         // Native async compute: общие shared-таргеты обязаны быть
         // инициализированы ДО энкода compute CB, иначе compute-submit несёт

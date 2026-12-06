@@ -106,7 +106,7 @@ pub fn create_directional_sh_pipeline(
     create_sh_pipeline(device, label, module, entry, layouts, None)
 }
 
-fn create_sh_pipeline(
+pub(super) fn create_sh_pipeline(
     device: &Device,
     label: &str,
     module: &wgpu::ShaderModule,
@@ -149,6 +149,7 @@ pub struct DirectionalShResources {
     copy_groups: [BindGroup; SH_SET_COUNT],
     copy_pipeline: RenderPipeline,
     trace_pipeline: Option<RenderPipeline>,
+    temporal: Option<super::directional_sh_temporal::ShTemporal>,
 }
 
 impl DirectionalShResources {
@@ -206,6 +207,7 @@ impl DirectionalShResources {
             copy_groups,
             copy_pipeline,
             trace_pipeline: None,
+            temporal: None,
         })
     }
 
@@ -237,9 +239,30 @@ impl DirectionalShResources {
             &module,
             "fs_gi_trace_directional",
             &[Some(frame_layout), Some(trace_layout)],
-            Some(gbuffer_spec::light_buffer_format()),
+            Some(gbuffer_spec::GI_FORMAT),
         ));
         Ok(())
+    }
+
+    pub(super) fn ensure_temporal(
+        &mut self,
+        device: &Device,
+        frame_layout: &BindGroupLayout,
+        surface_views: [&TextureView; 4],
+    ) -> Result<(), &'static str> {
+        if self.temporal.is_none() {
+            self.temporal = Some(super::directional_sh_temporal::ShTemporal::new(
+                device,
+                self,
+                frame_layout,
+                surface_views,
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn temporal(&self) -> Option<&super::directional_sh_temporal::ShTemporal> {
+        self.temporal.as_ref()
     }
 
     pub(crate) fn trace_pipeline(&self) -> Option<&RenderPipeline> {
@@ -250,6 +273,15 @@ impl DirectionalShResources {
         &self,
         label: &str,
     ) -> Option<(Texture, TextureFormat, (u32, u32))> {
+        if label == "gi_sh_geometry_history" {
+            return self.temporal.as_ref().map(|t| {
+                (
+                    t.geometry_history().clone(),
+                    super::directional_sh_temporal::GEOMETRY_FORMAT,
+                    self.size,
+                )
+            });
+        }
         for set in DirectionalShSet::ALL {
             if let Some(index) = set.labels().iter().position(|name| *name == label) {
                 return Some((
@@ -273,6 +305,11 @@ impl DirectionalShResources {
             * GI_SH_BYTES_PER_TEXEL
             * GI_SH_COEFFICIENTS as u64
             * SH_SET_COUNT as u64
+            + if self.temporal.is_some() {
+                u64::from(self.size.0) * u64::from(self.size.1) * 32
+            } else {
+                0
+            }
     }
 
     pub fn set(&self, set: DirectionalShSet) -> &ShCoefficientTargets {

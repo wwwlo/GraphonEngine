@@ -266,6 +266,10 @@ mod tests {
                 include_str!("../../../shaders/gi_sh_copy.wgsl"),
             ),
             (
+                "gi_sh_temporal.wgsl",
+                include_str!("../../../shaders/gi_sh_temporal.wgsl"),
+            ),
+            (
                 "gi_apply.wgsl",
                 include_str!("../../../shaders/gi_apply.wgsl"),
             ),

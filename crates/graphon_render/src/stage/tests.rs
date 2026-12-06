@@ -560,6 +560,24 @@ mod pt_scene_tests {
         );
     }
 
+    #[test]
+    fn directional_sh_key_keeps_view_motion_but_resets_scene_projection_and_mode() {
+        let a = snap_with_cube(Mat4::IDENTITY);
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        let key = super::super::scene_keys::gi_sh_scene_key(&a);
+        b.camera.view = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        b.camera.position += Vec3::ONE;
+        assert_eq!(key, super::super::scene_keys::gi_sh_scene_key(&b));
+        b.camera.proj.x_axis.x *= 1.1;
+        assert_ne!(key, super::super::scene_keys::gi_sh_scene_key(&b));
+        b.camera.proj = a.camera.proj;
+        b.gi_accum_enabled = !a.gi_accum_enabled;
+        assert_ne!(key, super::super::scene_keys::gi_sh_scene_key(&b));
+        b.gi_accum_enabled = a.gi_accum_enabled;
+        b.scene_serial = a.scene_serial.wrapping_add(1);
+        assert_ne!(key, super::super::scene_keys::gi_sh_scene_key(&b));
+    }
+
     /// Кластеры света (38b): индексированные списки — счётчик + индексы
     /// огней; огонь за far-планом не попадает ни в один кластер;
     /// переполнение капится ёмкостью списка.

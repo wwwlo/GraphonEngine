@@ -194,7 +194,7 @@ fn hemisphere_direction(n_world: vec3f, p_view: vec3f) -> vec3f {
     let u = hemisphere_random(p_view);
     let r = sqrt(u.x);
     let phi = 6.2831853 * u.y + 2.399963 * frame.params.x;
-    let up = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(n_world.y) > 0.9);
+    let up = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(n_world.z) > 0.9);
     let tangent = normalize(cross(up, n_world));
     let bitangent = cross(n_world, tangent);
     return normalize(
@@ -220,20 +220,19 @@ fn knee(color: vec3f) -> vec3f {
 // углом (hemisphere_direction) — каждый кадр даёт независимый 1-spp, и
 // среднее по статичной сцене сходится к чистому GI, разгружая TAA.
 // Ключ сброса на CPU (gi_accum.y): камера, сцена, режим GI, дебаг-вью.
-fn accumulate_gi(uv: vec2f, fresh: vec3f) -> vec3f {
-    if (frame.gi_accum.x < 0.5) {
-        return fresh; // выключено — свежий 1-spp каждый кадр
+fn accumulate_gi(uv: vec2f, fresh: vec3f) -> vec4f {
+    if frame.gi_accum.x < 0.5 || frame.gi_accum.y > 0.5 {
+        return vec4f(fresh, 1.0);
     }
     let dims = vec2f(textureDimensions(gi_hist));
     let pix = clamp(vec2i(uv * dims), vec2i(0), vec2i(dims) - vec2i(1));
     let prev = textureLoad(gi_hist, pix, 0);
-    var n = prev.w;
-    // Отравленная 16F-история (Inf/NaN) усреднением не вылечивается.
-    let poisoned = any(!(abs(prev.rgb) < vec3f(1.0e30))) || !(abs(prev.w) < 1.0e30);
-    if (frame.gi_accum.y > 0.5 || n < 0.5 || poisoned) {
-        n = 0.0; // w = 0 в буфере — небо, дебаг-кадр, первый кадр после сброса
+    // Never use poisoned history, even with a nominal blend weight of zero.
+    if !(prev.w >= 1.0 && prev.w <= 32.0 && all(abs(prev.rgb) <= vec3f(65504.0))) {
+        return vec4f(fresh, 1.0);
     }
-    return prev.rgb + (fresh - prev.rgb) / (n + 1.0);
+    let n = min(prev.w + 1.0, 32.0);
+    return vec4f(mix(prev.rgb, fresh, 1.0 / n), n);
 }
 
 // === Прокси-ветка: светопередача — зеркало pathtrace.wgsl (webray) ==========
@@ -350,7 +349,7 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         if (any(!(abs(out_probe) < vec3f(1.0e30)))) {
             return vec4f(0.0);
         }
-        return vec4f(accumulate_gi(full_uv, out_probe), 1.0);
+        return accumulate_gi(full_uv, out_probe);
     }
 
     let dir = hemisphere_direction(n_world, p_view);
@@ -379,7 +378,7 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     if (any(!(abs(out) < vec3f(1.0e30)))) {
         return vec4f(0.0);
     }
-    return vec4f(accumulate_gi(full_uv, out), 1.0);
+    return accumulate_gi(full_uv, out);
 }
 
 // Directional stage 3: sample a geometric hemisphere reconstructed from
@@ -478,6 +477,6 @@ fn fs_gi_trace_directional(in: VsOut) -> GiDirectionalTraceOut {
     // Unbiased Lambert estimator over the sampled hemisphere, same units
     // as legacy rt.gi (E/pi). SH evaluation for PBR arrives in stage 6.
     let rgb = radiance * (max(dot(shading, sample.direction), 0.0) / (SH_PI * sample.pdf));
-    result.rgb = vec4f(accumulate_gi(in.uv, rgb), 1.0);
+    result.rgb = accumulate_gi(in.uv, rgb);
     return result;
 }

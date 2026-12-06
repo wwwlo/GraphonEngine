@@ -457,8 +457,36 @@ impl Renderer {
         // SSRTGI: свой ключ — камера ВСЕГДА в ключе (накопление статичное,
         // без репроекции; в движении остаётся текущий 1-spp за кадр).
         let gi_key = gi_scene_key(snapshot);
-        let gi_reset = self.gi_prev_key != Some(gi_key);
+        let gi_reset = self.gi_prev_key != Some(gi_key) || self.prev_view_proj.is_none();
         self.gi_prev_key = Some(gi_key);
+
+        if let Some(temporal) = self
+            .resources
+            .rt
+            .directional_sh()
+            .and_then(|sh| sh.temporal())
+        {
+            let key = super::scene_keys::gi_sh_scene_key(snapshot);
+            let fwd = (-cam.view.z_axis.truncate()).normalize();
+            // Teleports and abrupt cuts should reset even if no explicit cut flag
+            // was supplied. Normal orbit/pan motion keeps the SH key unchanged.
+            let cut = self
+                .prev_camera_pos
+                .is_some_and(|p| p.distance(cam.position) > 5.0)
+                || self.prev_camera_fwd.is_some_and(|prev| prev.dot(fwd) < 0.5);
+            let reset = self.gi_sh_prev_key != Some(key)
+                || self.prev_view_proj.is_none()
+                || snapshot.reset_history
+                || cut;
+            self.gi_sh_prev_key = Some(key);
+            uploads.write_buffer(
+                &temporal.params,
+                0,
+                frame_uniform_as_bytes(&[reset as u32 as f32, 0.0, 0.0, 0.0]),
+            );
+        } else {
+            self.gi_sh_prev_key = None;
+        }
 
         // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
         // камера в ключ НЕ входит — история репроецируется по velocity/

@@ -520,6 +520,41 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "gi_sh_history_0",
+            title: "GI SH history L00 (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_history_y",
+            title: "GI SH history L1 Y (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_history_z",
+            title: "GI SH history L1 Z (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_history_x",
+            title: "GI SH history L1 X (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_geometry_history",
+            title: "GI SH previous geometry (opt-in)",
+            format: "RGBA32Uint",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
             id: "gi_applied",
             title: "Сцена + GI",
             format: "RGBA16F",
@@ -1049,6 +1084,21 @@ fn build_topology() -> Topology {
     for res in ["gi_sh_0", "gi_sh_y", "gi_sh_z", "gi_sh_x"] {
         w(&mut topo, "gi_trace", res);
     }
+    // Temporal is a subpass of gi_trace. Its history edges explicitly
+    // span frames; current -> temporal scratch is internal to the stage.
+    for res in [
+        "gi_sh_history_0",
+        "gi_sh_history_y",
+        "gi_sh_history_z",
+        "gi_sh_history_x",
+        "gi_sh_geometry_history",
+    ] {
+        r(&mut topo, "gi_trace", res, EdgeKind::PrevFrame);
+        w(&mut topo, "gi_trace", res);
+    }
+    r(&mut topo, "gi_trace", "velocity", EdgeKind::SameFrame);
+    r(&mut topo, "gi_trace", "mask", EdgeKind::SameFrame);
+    r(&mut topo, "gi_trace", "depth", EdgeKind::SameFrame);
     for res in ["gi", "gbuffer0", "depth_merged", "ssao"] {
         r(&mut topo, "gi_apply", res, EdgeKind::SameFrame);
     }

@@ -723,3 +723,49 @@ SH-ресурсы освобождаются, RGB-история сбрасыв�
 шести осей, полусфера), `directional_sh_trace_smoke` (полный кадр,
 readback четырёх SH-таргетов, signed FP16, отношение полос, смена фазы,
 legacy debug и Off), `directional_sh_targets_smoke` (ресурсы).
+
+
+## Directional SH GI — этап 4 (Temporal Reprojection)
+
+В рамках существующей стадии `gi_trace` после directional MRT выполняется
+`gi_sh_temporal.wgsl::fs_gi_sh_temporal`. Текущий SH (1 луч/тексель)
+остаётся неизменным. History и текущий набор читаются, Filtered временно
+служит scratch для четырёх накопленных коэффициентов. После draw — пять
+copy (4 SH + geometry) в History; обратной связи с attachment нет.
+В этапе 5 пространственный фильтр будет читать History и писать Filtered.
+GPU-профайлер имеет отдельный timestamp `gi SH temporal` и метку history copy.
+
+- Репроекция: velocity в NDC (now−prev), преобразование в UV с инверсией Y.
+  Валидация глубины через inv_view_proj и prev_view_proj (NDC z [0,1]).
+  Геометрия прошлых кадров хранится отдельно от TAA/PT: RGBA32Uint,
+  depth (f32 bits), world shading normal (oct UNORM16×2), полная mask/id,
+  статус 0=invalid, 1=fresh, 2=reprojected.
+- Проверяются четыре соседних GI-текселя в прошлой позиции; выбирается
+  ближайший подходящий с совпадением mask, cos нормали ≥0.85, глубины
+  ±max(0.04 м, 2.5% ожидаемой). Невалидный history/sky/out-of-screen
+  получает только свежий сэмпл. Для движения объекта вдоль Z ожидание
+  глубины статического мира консервативно отклоняет несовместимые сэмплы.
+- Счётчик L00.a от 1 до 32 (эффективный, дробный при движении/клампе);
+  L1Y.a = min(N/8,1) — уверенность накопления. Вес свежего 1/N единый
+  для всех знаковых RGB-коэффициентов. Ограничение истории по яркости
+  L00 (центр + 4 валидных соседа, широкий mean/variance envelope),
+  масштабируется вся SH-форма, не отдельные знаковые полосы.
+- Обычное движение камеры не входит в SH reset key. Сброс по смене
+  сцены/режима/света/проекции, настройке normal format, размеру,
+  явному reset_history, abort-frame, телепорту >5 м или углу >60°.
+  При выключенном gi_accum_enabled накапливание отключено, но история
+  обновляется свежим сэмплом; при re-enable ключ сбрасывает её.
+- RGB compatibility остаётся прежней статической оценкой E/π.
+  Исправлены счётчик alpha и NaN-recovery: gi/gi_hist теперь всегда
+  RGBA16Float даже при R11G11B10 LightBuffer; alpha реально содержит N
+  (кап 32), reset возвращает fresh, а не арифметику с NaN.
+  При компактном HDR это +8 Б на GI-тексель для пары RGB-текстур.
+- Дополнительная SH geometry history: 2 × RGBA32Uint, +32 Б/тексель,
+  всего SH 128 Б/тексель (15.82 МиБ при 1920×1080; без накладных
+  расходов драйвера). Опционально, RGB/APV/Webray не выделяют эти SH
+  ресурсы. PBR ещё читает совместимый RGB — полноценный SH resolve
+  остаётся этапом 6.
+
+Приёмка: `cargo run -p graphon_app --bin directional_sh_trace_smoke`
+(статическое накопление, камера/объекты, disocclusion, reset и режимы);
+`cargo test -p graphon_render --lib directional_sh`, WGSL validation.

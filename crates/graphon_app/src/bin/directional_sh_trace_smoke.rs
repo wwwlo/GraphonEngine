@@ -1,8 +1,8 @@
-//! Stage 3 smoke: render a real scene through the directional GI stage,
-//! inspect all four signed SH render targets, and verify mode switching.
+//! Stage 3/4 smoke: real scene, signed SH trace, temporal reprojection,
+//! disocclusion, count/reset semantics and mode switching.
 //! Run: cargo run -p graphon_app --bin directional_sh_trace_smoke
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
 use graphon_app::world::{GiMode, World};
@@ -79,10 +79,9 @@ fn half(bits: u16) -> f32 {
     }
 }
 
-fn read_half(device: &Device, queue: &Queue, tex: &Texture) -> Vec<[f32; 4]> {
-    assert_eq!(tex.format(), wgpu::TextureFormat::Rgba16Float);
+fn read_bytes(device: &Device, queue: &Queue, tex: &Texture, stride: u32) -> Vec<u8> {
     let (width, height) = (tex.width(), tex.height());
-    let row = (width * 8).div_ceil(256) * 256;
+    let row = (width * stride).div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("directional SH trace readback"),
         size: u64::from(row) * u64::from(height),
@@ -116,17 +115,55 @@ fn read_half(device: &Device, queue: &Queue, tex: &Texture) -> Vec<[f32; 4]> {
         .expect("GPU poll");
     rx.recv().unwrap().unwrap();
     let data = buffer.slice(..).get_mapped_range().unwrap();
-    let mut out = Vec::with_capacity((width * height) as usize);
+    let mut out = Vec::with_capacity((width * height * stride) as usize);
     for line in data.chunks_exact(row as usize) {
-        for pixel in line[..width as usize * 8].chunks_exact(8) {
-            out.push(std::array::from_fn(|i| {
-                half(u16::from_ne_bytes([pixel[i * 2], pixel[i * 2 + 1]]))
-            }));
-        }
+        out.extend_from_slice(&line[..(width * stride) as usize]);
     }
     drop(data);
     buffer.unmap();
     out
+}
+
+fn read_half(device: &Device, queue: &Queue, tex: &Texture) -> Vec<[f32; 4]> {
+    assert_eq!(tex.format(), wgpu::TextureFormat::Rgba16Float);
+    read_bytes(device, queue, tex, 8)
+        .chunks_exact(8)
+        .map(|pixel| {
+            std::array::from_fn(|i| half(u16::from_ne_bytes([pixel[i * 2], pixel[i * 2 + 1]])))
+        })
+        .collect()
+}
+
+fn read_geometry(device: &Device, queue: &Queue, renderer: &Renderer) -> Vec<[u32; 4]> {
+    let (tex, format, _) = renderer.readback_source("gi_sh_geometry_history").unwrap();
+    assert_eq!(format, wgpu::TextureFormat::Rgba32Uint);
+    read_bytes(device, queue, &tex, 16)
+        .chunks_exact(16)
+        .map(|p| {
+            std::array::from_fn(|i| u32::from_ne_bytes(p[i * 4..i * 4 + 4].try_into().unwrap()))
+        })
+        .collect()
+}
+
+fn read_history(device: &Device, queue: &Queue, renderer: &Renderer) -> Vec<[f32; 4]> {
+    let (tex, _, _) = renderer.readback_source("gi_sh_history_0").unwrap();
+    read_half(device, queue, &tex)
+}
+
+fn count_fresh(history: &[[f32; 4]]) -> usize {
+    history.iter().filter(|p| p[3] == 1.0).count()
+}
+
+fn count_reused(history: &[[f32; 4]]) -> usize {
+    history.iter().filter(|p| p[3] > 1.01).count()
+}
+
+fn check_history_fresh(device: &Device, queue: &Queue, renderer: &Renderer) {
+    let history = read_history(device, queue, renderer);
+    assert!(count_fresh(&history) > 100 && count_reused(&history) == 0);
+    assert!(history.iter().all(|p| p[3] == 0.0 || p[3] == 1.0));
+    let geometry = read_geometry(device, queue, renderer);
+    assert!(geometry.iter().all(|p| p[3] <= 1));
 }
 
 fn read_sh(device: &Device, queue: &Queue, renderer: &Renderer) -> [Vec<[f32; 4]>; 4] {
@@ -159,8 +196,8 @@ fn check_sh(planes: &[Vec<[f32; 4]>; 4]) {
         }
         // A single ray contributes to ALL bands. For nonblack channels,
         // ||L1||/L00 = (2/3)*Y1/Y00, independent of radiance and PDF.
-        for channel in 0..3 {
-            if c[0][channel] > 0.01 {
+        for (channel, l00) in c[0][..3].iter().enumerate() {
+            if *l00 > 0.01 {
                 let ratio =
                     Vec3::new(c[3][channel], c[1][channel], c[2][channel]).length() / c[0][channel];
                 assert!(
@@ -237,14 +274,101 @@ fn main() {
     let second = read_sh(&device, &queue, &renderer);
     check_sh(&second);
     assert_ne!(first, second, "directions must change with time");
-    // Stage 3 must not pretend to have temporal history or filtering yet.
-    for label in ["gi_sh_history_0", "gi_sh_filtered_0"] {
-        let (tex, _, _) = renderer.readback_source(label).unwrap();
-        assert!(read_half(&device, &queue, &tex)
-            .iter()
-            .flatten()
-            .all(|v| *v == 0.0));
+    check_history_fresh(&device, &queue, &renderer);
+
+    // Stage 4: accumulation disabled above still refreshes the geometry
+    // and SH history. Enabling must start from a clean sample count.
+    world.gi_accum_enabled = true;
+    let mut snap = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+    snap.debug_view = DebugView::Final;
+    snap.reset_history = false;
+    snap.taa_enabled = false; // motion-vector reprojection must not depend on TAA
+    let draw = |renderer: &mut Renderer, snap: &graphon_render::snapshot::RenderSnapshot| {
+        queue.submit([renderer.render(&device, &queue, snap, &view, SIZE, false)]);
+    };
+    draw(&mut renderer, &snap);
+    check_history_fresh(&device, &queue, &renderer);
+    for i in 1..=7 {
+        snap.time_s += 0.016 * i as f32;
+        draw(&mut renderer, &snap);
     }
+    let history = read_history(&device, &queue, &renderer);
+    assert!(history.iter().flatten().all(|v| v.is_finite()));
+    let accumulated = history.iter().filter(|p| p[3] >= 5.0).count();
+    assert!(accumulated > 500, "static accumulation: {accumulated}");
+    let (tex, _, _) = renderer.readback_source("gi irradiance").unwrap();
+    let rgb_history = read_half(&device, &queue, &tex);
+    assert!(
+        rgb_history.iter().filter(|p| p[3] >= 5.0).count() > 500,
+        "RGB sample count must advance"
+    );
+    println!("static temporal history >= 5 samples: {accumulated}");
+
+    // A small orbit/pan with the same scene key must not clear SH history.
+    let old_position = snap.camera.position;
+    let delta = Vec3::new(0.18, 0.0, 0.0);
+    snap.camera.position += delta;
+    snap.camera.view *= Mat4::from_translation(-delta);
+    snap.time_s += 0.05;
+    draw(&mut renderer, &snap);
+    let motion_history = read_history(&device, &queue, &renderer);
+    let motion_reused = count_reused(&motion_history);
+    let motion_fresh = count_fresh(&motion_history);
+    assert!(
+        motion_reused > 500 && motion_fresh > 0,
+        "camera motion reuse={motion_reused} fresh={motion_fresh}"
+    );
+    println!("camera motion: reused={motion_reused}, fresh={motion_fresh}");
+
+    // Move the cube while keeping scene version and camera fixed. Previous
+    // geometry must reject old cube history on newly uncovered floor.
+    let before_geometry = read_geometry(&device, &queue, &renderer);
+    let cube = snap
+        .instances
+        .iter_mut()
+        .min_by(|a, b| {
+            a.model
+                .x_axis
+                .truncate()
+                .length()
+                .total_cmp(&b.model.x_axis.truncate().length())
+        })
+        .expect("cube");
+    cube.model = Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)) * cube.model;
+    snap.time_s += 0.05;
+    draw(&mut renderer, &snap);
+    let moved = read_history(&device, &queue, &renderer);
+    let after_geometry = read_geometry(&device, &queue, &renderer);
+    let changed = before_geometry
+        .iter()
+        .zip(&after_geometry)
+        .zip(&moved)
+        .filter(|((a, b), p)| a[3] != 0 && b[3] != 0 && a[2] != b[2] && p[3] == 1.0)
+        .count();
+    assert!(
+        changed > 5 && count_reused(&moved) > 500,
+        "object motion: rejected={changed}, retained={}",
+        count_reused(&moved)
+    );
+    println!("object movement/disocclusion: {changed} changed-surface fresh texels");
+
+    // Explicit camera cut and accumulation toggle must reject everything.
+    snap.reset_history = true;
+    draw(&mut renderer, &snap);
+    check_history_fresh(&device, &queue, &renderer);
+    snap.reset_history = false;
+    snap.camera.position = old_position + Vec3::new(6.0, 0.0, 0.0);
+    snap.camera.view = glam::camera::rh::view::look_at_mat4(
+        snap.camera.position,
+        Vec3::new(0.0, 0.6, -0.3),
+        Vec3::Y,
+    );
+    draw(&mut renderer, &snap);
+    check_history_fresh(&device, &queue, &renderer);
+    snap.gi_accum_enabled = false;
+    draw(&mut renderer, &snap);
+    check_history_fresh(&device, &queue, &renderer);
+    println!("camera cut / teleport / temporal off: PASS");
     render(&mut renderer, &world, DebugView::GiHits);
     assert!(
         renderer.readback_source(LABELS[0]).is_none(),
@@ -255,5 +379,5 @@ fn main() {
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");
-    println!("Directional SH trace GPU smoke: PASS");
+    println!("Directional SH trace + temporal GPU smoke: PASS");
 }

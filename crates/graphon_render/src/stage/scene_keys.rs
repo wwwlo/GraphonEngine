@@ -52,6 +52,16 @@ pub(crate) fn ssr_acc_scene_key(
 }
 
 pub(crate) fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
+    gi_key(snapshot, false)
+}
+
+/// Reprojected SH history: view motion is handled per pixel on the GPU.
+/// Projection changes and light/mode/scene changes still invalidate it.
+pub(crate) fn gi_sh_scene_key(snapshot: &RenderSnapshot) -> u64 {
+    gi_key(snapshot, true)
+}
+
+fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     pub(crate) fn mix(h: &mut u64, v: u64) {
         *h ^= v;
@@ -88,9 +98,12 @@ pub(crate) fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
             mix(&mut h, spot.softness.to_bits() as u64);
         }
     }
-    for col in snapshot.camera.view.to_cols_array() {
-        mix(&mut h, col.to_bits() as u64);
+    if !reproject {
+        for col in snapshot.camera.view.to_cols_array() {
+            mix(&mut h, col.to_bits() as u64);
+        }
     }
+    mix(&mut h, snapshot.scene_serial);
     for col in snapshot.camera.proj.to_cols_array() {
         mix(&mut h, col.to_bits() as u64);
     }

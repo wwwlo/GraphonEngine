@@ -94,3 +94,10 @@ Directional SH GI (этап 3, opt-in `GRAPHON_GI_DIRECTIONAL_SH=1`):
 выходы; в обычном RGB/APV/Webray режиме текстур нет. Readback доступен
 по тем же именам, когда ресурсы выделены. Порядок стадий, потребители
 RGB-таргета `gi` и таймстамп GI не меняются.
+
+
+Этап 4 Directional SH: `gi_trace` содержит подпроход `gi SH temporal`
+и копию истории. Читает velocity, mask и главную depth; четыре SH-history
+и geometry-history связаны с той же стадией через PrevFrame. Новая
+стадия в default_stages не добавляется. Внутренний scratch не имеет
+внешних потребителей до этапа 5.

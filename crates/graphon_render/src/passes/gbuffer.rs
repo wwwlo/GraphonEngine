@@ -40,6 +40,8 @@ pub fn light_buffer_format() -> TextureFormat {
 }
 /// Глубина основного прохода.
 pub const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// RGB GI history needs alpha for its sample count, even with packed HDR scene color.
+pub const GI_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Velocity-буфер — отключаемый, включается с TAA (Unigine).
 pub const VELOCITY_FORMAT: TextureFormat = TextureFormat::Rg16Float;
 

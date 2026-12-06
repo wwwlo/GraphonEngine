@@ -54,6 +54,13 @@ pub fn run_trace(ctx: &mut FrameContext) {
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
         pass.draw(0..3, 0..1);
+        drop(pass);
+        if let Some(temporal) = sh.temporal() {
+            let stamp = ctx.gpu_stamp("gi SH temporal");
+            temporal.resolve(ctx.encoder, sh, ctx.resources.frame_group(), stamp);
+            ctx.note_pass("gi SH history copy");
+            temporal.commit_history(ctx.encoder, sh);
+        }
     } else {
         fullscreen_draw(
             ctx.encoder,

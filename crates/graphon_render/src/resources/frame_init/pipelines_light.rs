@@ -366,7 +366,7 @@ impl LightPipelines {
                 module: &gi_trace_shader,
                 entry_point: Some("fs_gi_trace"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
+                    format: gbuffer_spec::GI_FORMAT,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
