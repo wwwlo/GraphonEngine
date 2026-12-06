@@ -241,6 +241,42 @@ mod tests {
     }
 
     #[test]
+    fn wavefront_queue_partition_contract() {
+        for count in [0usize, 1, 63, 64, 65, 4097] {
+            let keys: Vec<_> = (0..count)
+                .filter(|i| i % 7 != 3)
+                .map(|i| (i, (i * 73 + i / 3) % 128))
+                .collect();
+            let mut histogram = [0usize; 128];
+            for &(_, key) in &keys {
+                histogram[key] += 1;
+            }
+            let mut cursor = [0usize; 128];
+            let mut total = 0;
+            for (dst, n) in cursor.iter_mut().zip(histogram) {
+                *dst = total;
+                total += n;
+            }
+            let mut compact = vec![usize::MAX; total];
+            for &(id, key) in keys.iter().rev() {
+                compact[cursor[key]] = id;
+                cursor[key] += 1;
+            }
+            assert!(compact.windows(2).all(|p| {
+                (p[0] * 73 + p[0] / 3) % 128 <= (p[1] * 73 + p[1] / 3) % 128
+            }));
+            compact.sort_unstable();
+            assert_eq!(compact, keys.iter().map(|p| p.0).collect::<Vec<_>>());
+            let mut mask = [0u32; 2];
+            for light in 0..33 {
+                mask[light / 32] |= 1 << (light % 32);
+            }
+            assert_eq!(mask, [u32::MAX, 1]);
+            assert_eq!(total.div_ceil(64), (keys.len() + 63) / 64);
+        }
+    }
+
+    #[test]
     fn wavefront_capacity_contract() {
         let mut limits=wgpu::Limits::default();
         limits.max_storage_buffer_binding_size=136*1000;

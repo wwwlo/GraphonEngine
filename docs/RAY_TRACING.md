@@ -808,3 +808,69 @@ materials, and integrated smoke exercises runtime preparation.
 ```powershell
 .\scripts\validate_rt.ps1 -Cases @('cpu','wide4','wide8','wide4-fixtures','wide8-fixtures','wide4-gpu','wide8-gpu','wide8-cpu','wide8-native','wide8-shared','wide4-apv','wide8-apv')
 ```
+
+## Stage 10: Wavefront path tracing and ray sorting
+
+The camera PathTrace mode can opt into a GPU wavefront transport pipeline
+with `GRAPHON_RT_WAVEFRONT=1` and Triangle RT enabled. The existing
+megakernel remains the default and is used for the indirect GBuffer
+branch, Proxy mode, unsupported limits and pipeline creation failures.
+When the triangle arena is unavailable, the generation kernel evaluates
+the existing proxy camera integrator. Temporal accumulation, denoising,
+post-filtering and sample conventions are unchanged.
+
+Each tile owns one independent path per pixel, with 80 bytes of state
+and a 96-byte material hit record. The state retains pixel ID, PCG RNG,
+origin, direction, ray cone, throughput, radiance and ray class. A
+shared transport-event function is used by both the original megakernel
+and the wavefront shading pass. It preserves the same five intersection
+events (primary plus four bounce budget), termination thresholds,
+dielectric sampling, emissive, custom diffuse and material behavior.
+
+For each bounce, GPU histogram, prefix and scatter compact live paths
+into an index queue. Up to 128 buckets group camera, diffuse, specular
+and transmission paths by class, direction octant and coarse spatial
+cell bits. This is a bucket sort, not a global Morton/radix sort of rays.
+`GRAPHON_RT_RAY_SORT=0` keeps the compact queue but disables primary
+bucket classification. The intersection pass uses existing software
+BVH2/BVH4/BVH8 or hardware ray query and writes hit records.
+
+Shadow requests are generated from eligible hits, histogrammed by light
+(sun plus at most 32 punctual lights), prefix-scanned and scattered into
+a separate index range. Any-hit tracing writes occlusion into two
+atomic bitmask words per path. The shade pass consumes those bits in
+the original light order, then advances the ray or writes its final
+sample. No atomic floating-point accumulation, CPU readback or CPU
+sorting occurs in the normal render path. All active-ray, shadow and
+shade dispatch sizes are GPU-generated; the host encodes a bounded
+five-event loop and fixed-size histogram scans. Empty queues dispatch
+zero workgroups in intersection/shadow/shade.
+
+The largest queue holds at most 34 u32 indices per tile pixel (one
+transport index and 33 potential shadow requests). Tile capacity is
+bounded by adapter buffer, storage and dispatch limits, at most
+131,072 pixels and typically 127,098 with a 65,535-workgroup limit.
+Persistent scratch is approximately 320 bytes per tile pixel, about
+39 MiB at the typical limit, plus a small counter header. Large images
+are processed in sequential tiles without changing per-pixel RNG.
+
+Validation mode `GRAPHON_RT_WAVEFRONT_VALIDATE=1` compares the raw
+sample for every pixel against the same-frame megakernel using identical
+initial RNG. It checks finite output within 0.001 absolute + 0.001
+relative tolerance and no unfinished paths; the smoke fixture reads
+back only the four counters. The validation mode is expensive and
+not intended for normal use. New CPU tests validate WGSL, native shader
+injection and tile capacity. Reproduce the GPU A/B checks:
+
+```powershell
+.\scripts\validate_rt.ps1 -Cases @('cpu','wavefront','wavefront-unsorted','wavefront-native','wavefront-wide8','wavefront-cpu')
+```
+
+This initial implementation is experimental. Ray-hit material evaluation
+remains inside the shared intersection API (alpha testing requires it);
+there is no independent material-ID sort or material-specialized shading
+kernel yet. GI, SSR, RTAO, APV and the multi-ray GBuffer indirect PT
+branch continue using their existing kernels. The bucket histogram is
+global atomic and prefix scans are bounded serial GPU kernels, not a
+hierarchical parallel radix sort. No frame-rate gain, GPU throughput
+gain, or completed GPU validation is claimed before on-device tests.
