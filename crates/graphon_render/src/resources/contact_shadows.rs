@@ -106,7 +106,10 @@ impl ContactShadows {
         });
         let combine_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("contact shadow combine layout"),
-            entries: &[texture_entry(3, TextureSampleType::Float { filterable: false })],
+            entries: &[texture_entry(
+                3,
+                TextureSampleType::Float { filterable: false },
+            )],
         });
         let module = shader(
             device,

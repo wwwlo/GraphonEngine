@@ -198,6 +198,17 @@ mod tests {
     /// общие модули (common/objects/proxies) проверяем и сами по себе.
     #[test]
     fn wgsl_shaders_parse() {
+        let contact = resources::resolve_imports(include_str!(
+            "../../../shaders/contact_shadows.wgsl"
+        ));
+        let module = naga::front::wgsl::parse_str(&contact)
+            .unwrap_or_else(|e| panic!("contact shadows: {}", e.emit_to_string(&contact)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("contact shadows shader must validate");
         let native = resources::native_ray_source(resources::resolve_imports(include_str!(
             "../../../shaders/gi_trace.wgsl"
         )));
