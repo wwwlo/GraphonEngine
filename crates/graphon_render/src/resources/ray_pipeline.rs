@@ -182,6 +182,18 @@ impl RayPipeline<RenderPipeline> {
         entry: &'static str,
         formats: &[TextureFormat],
     ) -> Self {
+        Self::fullscreen_with_vertex(device, label, shader, layout, entry, "vs_fullscreen", formats)
+    }
+
+    pub(crate) fn fullscreen_with_vertex(
+        device: &Device,
+        label: &'static str,
+        shader: RayShader,
+        layout: wgpu::PipelineLayout,
+        entry: &'static str,
+        vertex_entry: &'static str,
+        formats: &[TextureFormat],
+    ) -> Self {
         let device = device.clone();
         let targets = formats
             .iter()
@@ -199,7 +211,10 @@ impl RayPipeline<RenderPipeline> {
             let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                vertex: frame_init::fullscreen_vertex_state(module),
+                vertex: VertexState {
+                    entry_point: Some(vertex_entry),
+                    ..frame_init::fullscreen_vertex_state(module)
+                },
                 fragment: Some(FragmentState {
                     module,
                     entry_point: Some(entry),

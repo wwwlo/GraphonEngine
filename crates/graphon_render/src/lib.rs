@@ -227,6 +227,14 @@ mod tests {
         )
         .validate(&module)
         .expect("contact filter shader must validate");
+        let tiles = include_str!("../../../shaders/contact_tiles.wgsl");
+        let module = naga::front::wgsl::parse_str(tiles).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("contact tile classifier must validate");
         let hybrid = resources::resolve_imports(&resources::ContactShadows::hybrid_source());
         for source in [hybrid.clone(), resources::native_ray_source(hybrid)] {
             let module = naga::front::wgsl::parse_str(&source)

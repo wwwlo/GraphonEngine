@@ -14,6 +14,18 @@ struct ContactParams {
 @group(1) @binding(6) var contact_blue_noise: texture_2d<f32>;
 @group(1) @binding(7) var caster_mask: texture_2d<u32>;
 @group(1) @binding(8) var<storage, read> excluded_casters: array<u32>;
+@group(1) @binding(10) var<storage, read> contact_tiles: array<vec2u>;
+
+@vertex
+fn vs_contact_tile(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
+    let corners = array<vec2u, 6>(vec2u(0, 0), vec2u(1, 0), vec2u(0, 1),
+        vec2u(0, 1), vec2u(1, 0), vec2u(1, 1));
+    let extent = contact_tiles[0];
+    let pixel = min(contact_tiles[ii + 1u] * 8u + corners[vi] * 8u, extent);
+    let uv = vec2f(pixel) / vec2f(extent);
+    return VsOut(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+}
+
 // Matches MAX_POINT_LIGHTS, CLUSTER_TILES/SLICES and CLUSTER_LIST_CAP on CPU.
 const CONTACT_LIGHT_CAP: u32 = 32u;
 const CONTACT_CLUSTER_TILES: u32 = 16u;

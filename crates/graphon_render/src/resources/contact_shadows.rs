@@ -3,6 +3,7 @@ use super::contact_filter::{ContactFilter, FilterTargets};
 use super::depth_bounds::{BoundsGroups, BoundsPipelines};
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
+use wgpu::util::DeviceExt;
 use crate::stage::{fullscreen_draw, FrameContext};
 
 const FORMAT: TextureFormat = TextureFormat::R8Unorm;
@@ -22,6 +23,7 @@ pub(crate) struct ContactShadows {
     local_pipeline: RenderPipeline,
     bounds_pipelines: BoundsPipelines,
     filter: ContactFilter,
+    classifier: TileClassifier,
 }
 
 struct Targets {
@@ -33,6 +35,7 @@ struct Targets {
     divisor: u32,
     hierarchical: bool,
     filter: FilterTargets,
+    tiles: TileList,
 }
 
 fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGroupLayoutEntry {
@@ -57,6 +60,7 @@ impl Targets {
         proxies: &Buffer,
         trace: &BindGroupLayout,
         bounds: &BoundsPipelines,
+        classifier: &TileClassifier,
         divisor: u32,
         hierarchical: bool,
         filter: &ContactFilter,
@@ -75,6 +79,7 @@ impl Targets {
             TextureUsages::empty(),
         );
         let filter = filter.targets(device, rt, &mask, raw_extent);
+        let tiles = classifier.targets(device, &rt.depth, raw_extent);
         let trace = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow trace inputs"),
             layout: trace,
@@ -111,6 +116,10 @@ impl Targets {
                     binding: 9,
                     resource: proxies.as_entire_binding(),
                 },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: tiles.coords.as_entire_binding(),
+                },
             ],
         });
         Self {
@@ -122,6 +131,7 @@ impl Targets {
             divisor,
             hierarchical,
             filter,
+            tiles,
         }
     }
 }
@@ -208,6 +218,16 @@ impl ContactShadows {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(8),
+                    },
+                    count: None,
+                },
             ],
         });
         let combine_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -226,7 +246,14 @@ impl ContactShadows {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout(device, &[Some(frame), Some(layout)])),
-                vertex: fullscreen_vertex_state(&module),
+                vertex: VertexState {
+                    entry_point: Some(if entry == "fs_contact_combine" {
+                        "vs_fullscreen"
+                    } else {
+                        "vs_contact_tile"
+                    }),
+                    ..fullscreen_vertex_state(&module)
+                },
                 fragment: Some(FragmentState {
                     module: &module,
                     entry_point: Some(entry),
@@ -272,23 +299,26 @@ impl ContactShadows {
             device,
             &crate::raytracing::hardware::trace_layouts(frame, &trace_layout, native),
         );
-        let hybrid_sun = RayPipeline::fullscreen(
+        let hybrid_sun = RayPipeline::fullscreen_with_vertex(
             device,
             "hybrid contact sun",
             ray_shader.clone(),
             ray_layout.clone(),
             "fs_contact_trace",
+            "vs_contact_tile",
             &[FORMAT],
         );
-        let hybrid_local = RayPipeline::fullscreen(
+        let hybrid_local = RayPipeline::fullscreen_with_vertex(
             device,
             "hybrid contact local",
             ray_shader,
             ray_layout,
             "fs_contact_local",
+            "vs_contact_tile",
             &[TextureFormat::Rgba16Uint],
         );
         let bounds_pipelines = BoundsPipelines::new(device);
+        let classifier = TileClassifier::new(device);
         let filter = ContactFilter::new(device, frame);
         let combine = combine_groups(device, rt, &combine_layout);
         let ssr_bounds = bounds_pipelines.groups(device, &rt.ssr_bounds, &rt.depth_merged);
@@ -307,6 +337,7 @@ impl ContactShadows {
             local_pipeline,
             bounds_pipelines,
             filter,
+            classifier,
         }
     }
 
@@ -428,6 +459,7 @@ impl ContactShadows {
             proxies,
             &self.trace_layout,
             &self.bounds_pipelines,
+            &self.classifier,
             settings.trace_divisor,
             settings.hierarchical,
             &self.filter,
@@ -453,82 +485,30 @@ impl ContactShadows {
                 .bounds_pipelines
                 .run(ctx.encoder, &targets.contact_bounds, targets.bounds_size);
         }
+        let stamp = ctx.gpu_stamp_compute("contact tile classification");
+        contact.classifier.run(ctx.encoder, &targets.tiles, stamp);
         let hybrid = crate::stage::needs_contact_hybrid(ctx.snapshot);
-        if local && hybrid {
-            Self::draw_hybrid(ctx, true);
-        } else if local {
-            let stamp = ctx.gpu_stamp("local contact shadows");
-            fullscreen_draw(
-                ctx.encoder,
-                resources,
-                "local contact shadows",
-                &contact.local_pipeline,
-                &targets.trace,
-                &targets.filter.raw_local,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                stamp,
-            );
-        } else {
-            clear_local(ctx);
-        }
-        if !has_sun {
-            // Clear even after a toggle or a sun disappearing: no stale mask.
-            let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("contact shadow neutral"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.mask,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            return;
-        }
-        if hybrid {
-            Self::draw_hybrid(ctx, false);
-            return;
-        }
-        let stamp = ctx.gpu_stamp("contact shadow trace");
-        fullscreen_draw(
-            ctx.encoder,
-            resources,
-            "contact shadow trace",
-            &contact.trace_pipeline,
-            &targets.trace,
-            &targets.mask,
-            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-            stamp,
-        );
+        Self::draw_tiles(ctx, true, local, hybrid);
+        Self::draw_tiles(ctx, false, has_sun, hybrid);
     }
 
-    fn draw_hybrid(ctx: &mut FrameContext, local: bool) {
+    fn draw_tiles(ctx: &mut FrameContext, local: bool, active: bool, hybrid: bool) {
         let r = ctx.resources;
         let c = &r.contact_shadows;
         let Some(targets) = c.targets.as_ref() else {
             return;
         };
-        let (label, pipeline, view, clear) = if local {
-            (
-                "hybrid contact local",
-                c.hybrid_local.get(true),
-                &targets.filter.raw_local,
-                wgpu::Color::TRANSPARENT,
-            )
+        let (label, view, clear) = if local {
+            ("local contact shadows", &targets.filter.raw_local, wgpu::Color::TRANSPARENT)
         } else {
-            (
-                "hybrid contact sun",
-                c.hybrid_sun.get(true),
-                &targets.mask,
-                wgpu::Color::WHITE,
-            )
+            ("contact shadow trace", &targets.mask, wgpu::Color::WHITE)
         };
+        let pipeline = active.then(|| match (local, hybrid) {
+            (true, true) => c.hybrid_local.get(true),
+            (false, true) => c.hybrid_sun.get(true),
+            (true, false) => &c.local_pipeline,
+            (false, false) => &c.trace_pipeline,
+        });
         let stamp = ctx.gpu_stamp(label);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
@@ -546,13 +526,17 @@ impl ContactShadows {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, r.frame_group(), &[]);
-        pass.set_bind_group(1, &targets.trace, &[]);
-        if let Some(native) = &r.native_rt {
-            pass.set_bind_group(2, &native.group, &[]);
+        if let Some(pipeline) = pipeline {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, r.frame_group(), &[]);
+            pass.set_bind_group(1, &targets.trace, &[]);
+            if hybrid {
+                if let Some(native) = &r.native_rt {
+                    pass.set_bind_group(2, &native.group, &[]);
+                }
+            }
+            pass.draw_indirect(&targets.tiles.args, 0);
         }
-        pass.draw(0..3, 0..1);
     }
 
     pub(crate) fn resolve(ctx: &mut FrameContext) {
@@ -596,24 +580,110 @@ impl ContactShadows {
     }
 }
 
-fn clear_local(ctx: &mut FrameContext) {
-    let Some(targets) = ctx.resources.contact_shadows.targets.as_ref() else {
-        return;
-    };
-    let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("local contact neutral"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &targets.filter.raw_local,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
+const TILE: u32 = 8;
+
+struct TileClassifier {
+    layout: BindGroupLayout,
+    pipeline: ComputePipeline,
+}
+
+struct TileList {
+    coords: Buffer,
+    args: Buffer,
+    group: BindGroup,
+    dispatch: (u32, u32),
+}
+
+impl TileClassifier {
+    fn new(device: &Device) -> Self {
+        let storage = |binding, size| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(size),
             },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("contact tile classification"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    visibility: ShaderStages::COMPUTE,
+                    ..texture_entry(0, TextureSampleType::Depth)
+                },
+                storage(1, 8),
+                storage(2, 16),
+            ],
+        });
+        let module = shader(
+            device,
+            "contact tile classification",
+            include_str!("../../../../shaders/contact_tiles.wgsl"),
+        );
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("contact tile classification"),
+            layout: Some(&pipeline_layout(device, &[Some(&layout)])),
+            module: &module,
+            entry_point: Some("cs_contact_tiles"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { layout, pipeline }
+    }
+
+    fn targets(&self, device: &Device, depth: &TextureView, size: (u32, u32)) -> TileList {
+        let dispatch = (size.0.div_ceil(TILE), size.1.div_ceil(TILE));
+        // Header stores raw resolution; at most one entry per workgroup.
+        let mut words = vec![0u32; ((dispatch.0 * dispatch.1 + 1) * 2) as usize];
+        words[0] = size.0;
+        words[1] = size.1;
+        let coords = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("contact compact tile coordinates"),
+            contents: bytemuck::cast_slice(&words),
+            usage: BufferUsages::STORAGE,
+        });
+        let args = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("contact tile draw indirect args"),
+            contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
+            usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+        });
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("contact tile classification"),
+            layout: &self.layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: coords.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: args.as_entire_binding(),
+                },
+            ],
+        });
+        TileList { coords, args, group, dispatch }
+    }
+
+    fn run(
+        &self,
+        encoder: &mut CommandEncoder,
+        tiles: &TileList,
+        stamp: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        // Reset instance count, retain the six vertices per tile.
+        encoder.clear_buffer(&tiles.args, 4, Some(4));
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("contact tile classification"),
+            timestamp_writes: stamp,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &tiles.group, &[]);
+        pass.dispatch_workgroups(tiles.dispatch.0, tiles.dispatch.1, 1);
+    }
 }
