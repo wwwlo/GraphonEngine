@@ -172,6 +172,105 @@ fn run(device: &wgpu::Device, queue: &wgpu::Queue) {
     run_refit(device, queue, &pipeline, &output, &read);
 }
 
+/// No shared buffer or explicit wait links these submissions: only the AS
+/// dependency tracker can order graphics build -> compute query -> next build.
+fn run_cross_queue(device: &wgpu::Device, queue: &wgpu::Queue, compute: &wgpu::ComputeQueue) {
+    const FRAMES: usize = 12;
+    let plane = mesh::plane();
+    let mut instance = HardwareInstance {
+        mesh: 0,
+        model: Mat4::from_translation(Vec3::Y * 2.0),
+        custom_index: 7,
+        mask: 3,
+    };
+    let mut scene = HardwareRayScene::new(device, &[&plane], &[instance]).expect("async AS scene");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("async hardware query smoke"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("async hardware query smoke"),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let mut readbacks = Vec::new();
+    for frame in 0..FRAMES {
+        let distance = 2.0 + frame as f32 * 0.25;
+        instance.model = Mat4::from_translation(Vec3::Y * distance);
+        scene.set_instances(&[instance]).expect("async instances");
+        let mut build = device.create_command_encoder(&Default::default());
+        if frame == 0 {
+            scene.encode_build(&mut build);
+        } else {
+            scene.encode_tlas(&mut build);
+        }
+        queue.submit([build.finish()]);
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compute-private AS result"),
+            size: 64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compute-private AS readback"),
+            size: 64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("async AS bindings"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: scene.tlas().as_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = compute.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, 64);
+        compute.submit(wgpu::ComputeSubmit {
+            command_buffers: &[&encoder.finish()],
+            wait_for: &[],
+        }).expect("physical AS compute submit");
+        readbacks.push((distance, read));
+    }
+    compute.wait_for_idle().expect("compute idle");
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    for (distance, read) in readbacks {
+        let (tx, rx) = std::sync::mpsc::channel();
+        read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = read.slice(..).get_mapped_range().unwrap();
+        for ray in 0..2 {
+            let offset = ray * 16;
+            let hit = f32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap());
+            let id = f32::from_ne_bytes(data[offset + 4..offset + 8].try_into().unwrap());
+            assert!((hit - distance).abs() < 1e-4 && id == 7.0,
+                "cross-queue ray {ray}: expected {distance}, got {hit}, id={id}");
+        }
+        drop(data);
+        read.unmap();
+    }
+    println!("HARDWARE AS ASYNC OK: {FRAMES} builds/queries in flight, no explicit waits");
+}
+
 fn positions(y: f32) -> Vec<u8> {
     [-1.0, y, -1.0, 2.0, y, -1.0, -1.0, y, 2.0]
         .into_iter()
@@ -378,12 +477,23 @@ fn main() {
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         ..Default::default()
     };
-    let (device, queue) = match pollster::block_on(adapter.request_device(&descriptor)) {
+    let async_requested = std::env::var("GRAPHON_ASYNC_COMPUTE").as_deref() == Ok("1");
+    assert!(!async_requested || adapter.async_compute_supported(), "dedicated Vulkan compute family required");
+    let result = if async_requested {
+        pollster::block_on(adapter.request_device_async_compute(&descriptor))
+    } else {
+        pollster::block_on(adapter.request_device(&descriptor))
+    };
+    let (device, queue) = match result {
         Ok(pair) => pair,
         Err(error) => {
+            assert!(!async_requested, "async hardware device request failed: {error}");
             println!("SKIP: hardware feature device request failed: {error}");
             return;
         }
     };
     run(&device, &queue);
+    if async_requested {
+        run_cross_queue(&device, &queue, &device.compute_queue().expect("physical compute queue"));
+    }
 }
