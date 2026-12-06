@@ -14,7 +14,9 @@
 use glam::Vec3;
 use graphon_render::mesh::CpuMesh;
 use graphon_render::probe::{ProbeVolumeData, SH_FLOATS_PER_PROBE};
-use graphon_render::raytracing::{pack_bake_blas, GpuBlasBuilder, GpuBlasRefit};
+use graphon_render::raytracing::{
+    pack_bake_blas, wide_bvh_width, GpuBlasBuilder, GpuBlasRefit, WideBuilder, WidePlan, WideTree,
+};
 use graphon_render::tri_bvh::TriBvh;
 
 use crate::scene::SceneProbeVolume;
@@ -24,6 +26,8 @@ use super::bricks::plan_bricks;
 /// WGSL запекания (include_str! — как шейдеры рендер-крейта).
 const SHADER_SRC: &str = concat!(
     include_str!("../../../../shaders/triangle_intersect.wgsl"),
+    "\n",
+    include_str!("../../../../shaders/triangle_wide_query.wgsl"),
     "\n",
     include_str!("../../../../shaders/probe_bake.wgsl")
 );
@@ -200,9 +204,21 @@ pub fn bake(
     // GPU-пакеты: узлы BVH (12 f32) и треугольники с материалом (20 f32).
     let limits = device.limits();
     let max_bytes = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
-    let (arena, job) = pack_bake_blas(&cpu, &bvh, max_bytes).ok_or_else(|| {
+    let (mut arena, job) = pack_bake_blas(&cpu, &bvh, max_bytes).ok_or_else(|| {
         "APV triangle BLAS exceeds device limits or contains invalid geometry".to_string()
     })?;
+    let binary_slots = arena.len() as u32;
+    let wide_plan = WidePlan::new(
+        wide_bvh_width(),
+        binary_slots,
+        &[WideTree { root: job.scene[1], nodes: job.nodes }],
+        (max_bytes / 16).saturating_sub(u64::from(binary_slots)),
+    );
+    if let Some(plan) = &wide_plan {
+        let size = arena.len() + plan.slots() as usize;
+        arena.extend_from_slice(plan.header());
+        arena.resize(size, [0.0; 4]);
+    }
     let node_f32 = arena.as_flattened();
     let mut tri_f32 = Vec::with_capacity(tris.len() * 20);
     for (i, tri) in tris.iter().enumerate() {
@@ -245,6 +261,9 @@ pub fn bake(
     });
     let built = GpuBlasBuilder::new(device).encode(device, &mut encoder, &nodes_buf, &[job]);
     GpuBlasRefit::new(device).encode(device, &mut encoder, &nodes_buf, &built);
+    if let Some(plan) = &wide_plan {
+        WideBuilder::new(device).encode(device, &mut encoder, &nodes_buf, 0, plan);
+    }
     queue.submit([encoder.finish()]);
 
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -264,7 +283,11 @@ pub fn bake(
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("probe_bake.wgsl"),
-        source: wgpu::ShaderSource::Wgsl(SHADER_SRC.into()),
+        source: wgpu::ShaderSource::Wgsl(if wide_plan.is_some() {
+            SHADER_SRC.into()
+        } else {
+            SHADER_SRC.replace("const RT_WIDE_ENABLED: bool = true;", "const RT_WIDE_ENABLED: bool = false;").into()
+        }),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("probe bake pipeline"),
@@ -305,7 +328,7 @@ pub fn bake(
         params.extend_from_slice(&[
             env.lights.len() as f32,
             f32::from_bits(job.scene[1]),
-            0.0,
+            f32::from_bits(if wide_plan.is_some() { binary_slots } else { 0 }),
             0.0,
         ]);
 

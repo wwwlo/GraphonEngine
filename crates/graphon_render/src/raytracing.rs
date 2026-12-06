@@ -1762,6 +1762,10 @@ impl RaySceneCache {
     }
 
     pub(crate) fn wide_plan(&self, available_slots: u64) -> Option<WidePlan> {
+        let width = wide_bvh_width();
+        if width == 2 {
+            return None;
+        }
         let mut trees: Vec<_> = self.blases.values().map(|b| WideTree {
             root: b.root,
             nodes: ((b.end() - b.root as usize) / 3) as u32,
@@ -1770,7 +1774,7 @@ impl RaySceneCache {
             root: self.header[1].to_bits(),
             nodes: (self.tlas.len() / 3) as u32,
         });
-        WidePlan::new(wide_bvh_width(), self.header[2].to_bits(), &trees, available_slots)
+        WidePlan::new(width, self.header[2].to_bits(), &trees, available_slots)
     }
 
     pub(crate) fn encode_wide(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder,

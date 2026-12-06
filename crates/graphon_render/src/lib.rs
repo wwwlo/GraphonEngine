@@ -244,6 +244,10 @@ mod tests {
                 include_str!("../../../shaders/triangle_build.wgsl"),
             ),
             (
+                "triangle_wide_build.wgsl",
+                include_str!("../../../shaders/triangle_wide_build.wgsl"),
+            ),
+            (
                 "triangle_refit.wgsl",
                 include_str!("../../../shaders/triangle_refit.wgsl"),
             ),
@@ -255,6 +259,8 @@ mod tests {
                 "probe_bake.wgsl",
                 concat!(
                     include_str!("../../../shaders/triangle_intersect.wgsl"),
+                    "\n",
+                    include_str!("../../../shaders/triangle_wide_query.wgsl"),
                     "\n",
                     include_str!("../../../shaders/probe_bake.wgsl")
                 ),

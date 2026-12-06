@@ -57,7 +57,7 @@ struct BvhTri {
 
 @group(0) @binding(0) var<uniform> params: BakeParams;
 @group(0) @binding(1) var<storage, read> lights: array<BakeLight>;
-@group(0) @binding(2) var<storage, read> bvh_nodes: array<vec4f>;
+@group(0) @binding(2) var<storage, read> proxies: array<vec4f>;
 @group(0) @binding(3) var<storage, read> bvh_tris: array<BvhTri>;
 @group(0) @binding(4) var<storage, read_write> out_sh: array<f32>;
 
@@ -73,23 +73,76 @@ fn sky_bake(dir: vec3f) -> vec3f {
 
 const T_SCENE: f32 = 200.0;
 const BAKE_END: u32 = 0xffffffffu;
+// Optional wide path. The default stackless binary path is kept intact
+// for low-limit adapters and legacy bake buffers.
+fn trace_wide_bake(ro:vec3f,rd:vec3f,limit:f32,tree:vec4u,binary_slots:u32)->vec2f {
+    var best=min(limit,T_SCENE);
+    var primitive=-1.0;
+    var stack:array<u32,80>;
+    stack[0]=tree.x;
+    var sp=1u;
+    while sp>0u {
+        sp-=1u;
+        let current=stack[sp];
+        if current>=binary_slots || binary_slots-current<3u {continue;}
+        let n=proxies[current];
+        let h=proxies[current+1u];
+        if rt_box_entry(ro,rd,n.xyz,h.xyz,1e-4,best)<0.0 {continue;}
+        let count=bitcast<u32>(proxies[current+2u].x);
+        if count==0u {
+            let children=rt_wide_children(0u,tree,current,ro,rd,1e-4,best);
+            if children.valid && sp+children.count<=80u {
+                for(var k=children.count;k>0u;k-=1u) {
+                    stack[sp]=children.nodes[k-1u];sp+=1u;
+                }
+                continue;
+            }
+            let left=current+3u;
+            if left>=binary_slots || binary_slots-left<3u {continue;}
+            let right=bitcast<u32>(proxies[left].w);
+            if right<=left || right>=binary_slots || binary_slots-right<3u {continue;}
+            let l=rt_box_entry(ro,rd,proxies[left].xyz,proxies[left+1u].xyz,1e-4,best);
+            let r=rt_box_entry(ro,rd,proxies[right].xyz,proxies[right+1u].xyz,1e-4,best);
+            // Push only hits, far first; the wide stack fits depth <=30.
+            if l>=0.0 && r>=0.0 {
+                stack[sp]=select(left,right,l<=r);sp+=1u;
+                stack[sp]=select(right,left,l<=r);sp+=1u;
+            } else if l>=0.0 || r>=0.0 {
+                stack[sp]=select(right,left,l>=0.0);sp+=1u;
+            }
+            continue;
+        }
+        let first=bitcast<u32>(h.w);
+        for(var k=0u;k<count;k+=1u) {
+            let tri=bitcast<vec4u>(proxies[first+k]);
+            let hit=rt_triangle(ro,rd,proxies[tri.x].xyz,proxies[tri.y].xyz,proxies[tri.z].xyz,1e-4,best);
+            if hit.x>0.0 {best=hit.x;primitive=f32(tri.w);}
+        }
+    }
+    return select(vec2f(-1.0),vec2f(best,primitive),primitive>=0.0);
+}
 fn trace_limit(ro: vec3f, rd: vec3f, limit: f32) -> vec2f {
+    let binary_slots=bitcast<u32>(params.pad1);
+    if RT_WIDE_ENABLED && binary_slots>0u {
+        let tree=rt_wide_tree(0u,binary_slots,bitcast<u32>(params.pad0));
+        if tree.y!=0u {return trace_wide_bake(ro,rd,limit,tree,binary_slots);}
+    }
     var best=min(limit,T_SCENE);
     var primitive=-1.0;
     var current=bitcast<u32>(params.pad0);
-    let slots=arrayLength(&bvh_nodes);
+    let slots=arrayLength(&proxies);
     // Exact same preorder/escape-node layout as the runtime BLAS.
     while(current!=BAKE_END && current<slots && slots-current>=3u){
-        let n=bvh_nodes[current];
-        let h=bvh_nodes[current+1u];
-        let count=bitcast<u32>(bvh_nodes[current+2u].x);
+        let n=proxies[current];
+        let h=proxies[current+1u];
+        let count=bitcast<u32>(proxies[current+2u].x);
         let escape=bitcast<u32>(n.w);
         if(rt_box_entry(ro,rd,n.xyz,h.xyz,1e-4,best)<0.0){current=escape;continue;}
         if(count==0u){current+=3u;continue;}
         let first=bitcast<u32>(h.w);
         for(var k=0u;k<count;k+=1u){
-            let tri=bitcast<vec4u>(bvh_nodes[first+k]);
-            let hit=rt_triangle(ro,rd,bvh_nodes[tri.x].xyz,bvh_nodes[tri.y].xyz,bvh_nodes[tri.z].xyz,1e-4,best);
+            let tri=bitcast<vec4u>(proxies[first+k]);
+            let hit=rt_triangle(ro,rd,proxies[tri.x].xyz,proxies[tri.y].xyz,proxies[tri.z].xyz,1e-4,best);
             if(hit.x>0.0){best=hit.x;primitive=f32(tri.w);}
         }
         current=escape;

@@ -112,6 +112,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "triangle_query.wgsl",
         include_str!("../../../shaders/triangle_query.wgsl"),
     ),
+    (
+        "triangle_wide_query.wgsl",
+        include_str!("../../../shaders/triangle_wide_query.wgsl"),
+    ),
     ("probes.wgsl", include_str!("../../../shaders/probes.wgsl")),
     (
         "probe_sampling.wgsl",
@@ -224,6 +228,13 @@ pub(crate) fn native_ray_source(src: String) -> String {
 
 fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
     let resolved = resolve_imports(src);
+    let resolved = if crate::raytracing::wide_bvh_width() == 2 {
+        resolved
+            .replace("const RT_WIDE_ENABLED: bool = true;", "const RT_WIDE_ENABLED: bool = false;")
+            .replace("const RT_STACK_SIZE: u32 = 80u;", "const RT_STACK_SIZE: u32 = 32u;")
+    } else {
+        resolved
+    };
     let resolved = if crate::raytracing::hardware::available(device)
         && resolved.contains("//%RT_NATIVE_MODULE%")
     {

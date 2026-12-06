@@ -751,3 +751,60 @@ times. Numeric ray-query fixtures and integrated smoke cases use the
 same hybrid setting. Local refinement is not a general post-build
 rotation/ reinsertion optimizer; no spatial splitting, global SAH
 optimality, ray-throughput gain or FPS improvement is claimed.
+
+## Stage 9: Quantized BVH4 / BVH8
+
+Opt in at process startup with `GRAPHON_RT_BVH_WIDTH=4` or `8`.
+Unset or other values select BVH2. The setting is immutable for a
+renderer process and is independent of CPU SAH / GPU LBVH / GPU HLBVH.
+
+The binary arena remains the authoritative source for refit, geometry,
+section intervals, native RT transfer and debug boxes. After GPU
+deformation, BLAS/TLAS build/refit and uploads, the wide converter
+collapses two (BVH4) or three (BVH8) binary levels into frontiers,
+including earlier leaves. Each child references its original binary node.
+The converter never duplicates primitive payloads. Parent bounds remain
+full precision; child bounds are quantized relative to those bounds
+with six 8-bit coordinates, floor/ceil plus one cell of outward rounding.
+Decode adds an absolute-coordinate floating-point error pad. Tiny spans
+encode the whole interval; invalid or extreme parents fall back to BVH2.
+
+A versioned directory follows the original binary payload. Each tree
+has a compact map (one u32 per source node) and variable-size records:
+one count word plus three words per child (pointer, qlo.xyz, qhi.xyz),
+padded to vec4. Thus a full BVH4 record is 64 bytes and BVH8 is 112 bytes,
+excluding the shared binary parent and map. Parallel conversion compacts
+records with a per-tree GPU atomic cursor; each lane owns a complete
+map vec4. Reserved record slots are bounded by the binary edge count
+(N-1), so no GPU readback or dynamic host allocation is required.
+The sidecar is regenerated on scene preparation; unchanged scene cache
+hits retain it. If memory limits prevent allocation, binary traversal
+remains available. The shared-deformation map follows this sidecar.
+
+Software closest/any-hit queries and APV bake share the same decoder.
+Wide traversal tests quantized child boxes, orders hits near-first, and
+rechecks exact binary node AABBs and section masks when popped. The
+80-entry stack accommodates up to seven pending siblings per three
+levels of a depth-30 binary tree. Missing/invalid wide records fall
+back to binary children. Default lazy BVH2 shader variants retain
+their 32-entry stack and disable wide code using a source constant.
+Native hardware BVH layout remains driver-owned.
+
+The sidecar stores compact records, but **total resident memory is not
+reduced** because the binary hierarchy and worst-case reserved regions
+remain allocated. Full wide-only storage, incremental conversion of
+individual dirty treelets, tighter allocation, SIMD/subgroup child tests,
+and real traversal-throughput measurements remain future optimization.
+The experimental setting is off by default pending GPU validation.
+
+Diagnostics: `RaySceneStats.wide_width` and `wide_bytes` describe the
+selected width and reserved sidecar size, not actual packed bytes.
+The fixture independently walks wide frontiers, checks leaf coverage and
+conservative decoded AABBs, and reports used vs reserved bytes. The
+HLBVH fixture exercises 63–16,385 triangles and 2,053 instances; the
+numeric ray fixture covers posed vertices, alpha and Shader Graph
+materials, and integrated smoke exercises runtime preparation.
+
+```powershell
+.\scripts\validate_rt.ps1 -Cases @('cpu','wide4','wide8','wide4-fixtures','wide8-fixtures','wide4-gpu','wide8-gpu','wide8-cpu','wide8-native','wide8-shared','wide4-apv','wide8-apv')
+```

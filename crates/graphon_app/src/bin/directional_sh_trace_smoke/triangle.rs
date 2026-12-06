@@ -603,6 +603,7 @@ pub(super) fn fixture(
         include_str!("../../../../../shaders/proxy_shading.wgsl"),
         include_str!("../../../../../shaders/alpha_hash.wgsl"),
         include_str!("../../../../../shaders/triangle_intersect.wgsl"),
+        include_str!("../../../../../shaders/triangle_wide_query.wgsl"),
         include_str!("../../../../../shaders/triangle_query.wgsl"),
         TEST,
     ]
@@ -1142,6 +1143,37 @@ pub(super) fn sort_fixture(device: &Device, queue: &Queue) {
     println!("GPU radix sort and BVH parity: PASS");
 }
 
+fn append_wide_fixture(
+    slots: &mut Vec<[f32; 4]>,
+    root: usize,
+    nodes: usize,
+    device: &Device,
+) -> Option<graphon_render::raytracing::WidePlan> {
+    use graphon_render::raytracing::{wide_bvh_width, WidePlan, WideTree};
+    let width = wide_bvh_width();
+    let plan = WidePlan::new(width, slots.len() as u32,
+        &[WideTree { root: root as u32, nodes: nodes as u32 }],
+        (u64::from(device.limits().max_storage_buffer_binding_size) / 16).saturating_sub(slots.len() as u64));
+    if let Some(plan) = &plan {
+        let size = slots.len() + plan.slots() as usize;
+        slots.extend_from_slice(plan.header());
+        slots.resize(size, [0.0; 4]);
+    } else {
+        assert_eq!(width, 2, "large wide fixture sidecar must fit");
+    }
+    plan
+}
+
+fn convert_wide_fixture(device: &Device, queue: &Queue, arena: &wgpu::Buffer,
+                        plan: &Option<graphon_render::raytracing::WidePlan>) {
+    if let Some(plan) = plan {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        graphon_render::raytracing::WideBuilder::new(device).encode(device, &mut encoder, arena, 0, plan);
+        queue.submit([encoder.finish()]);
+        verify_wide(&read_slots(device, queue, arena), 0, plan);
+    }
+}
+
 fn radix_tlas_fixture(
     device: &Device,
     queue: &Queue,
@@ -1172,6 +1204,7 @@ fn radix_tlas_fixture(
         slots[transform + i * 3 + 1] = [0.0, 1.0, 0.0, y];
         slots[transform + i * 3 + 2] = [0.0, 0.0, 1.0, z];
     }
+    let wide_plan = append_wide_fixture(&mut slots, root, nodes, device);
     let bytes: Vec<_> = slots
         .iter()
         .flatten()
@@ -1231,6 +1264,7 @@ fn radix_tlas_fixture(
         .iter()
         .zip(&renewed[root..transform])
         .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+    convert_wide_fixture(device, queue, &arena, &wide_plan);
     println!("TLAS {count} instances: PASS (valid topology, deterministic rebuild, GPU skip)");
 }
 
@@ -1308,6 +1342,7 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
             ]
             .map(f32::from_bits);
         }
+        let wide_plan = append_wide_fixture(&mut slots, root, nodes, device);
         let bytes: Vec<_> = slots
             .iter()
             .flatten()
@@ -1374,6 +1409,7 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
         assert_eq!(renewed[quality][1], 0.0);
         assert!(same(&renewed));
         verify_gpu_tree(&renewed, job);
+        convert_wide_fixture(device, queue, &arena, &wide_plan);
         println!("HLBVH BLAS {count}: PASS; LBVH SAH {before:.6}, HLBVH SAH {after:.6}; full build {old_ms:.3} -> {new_ms:.3} ms");
     }
     radix_tlas_fixture(device, queue, &hybrid, &lbvh, false);

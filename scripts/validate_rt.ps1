@@ -1,7 +1,7 @@
 # Reproducible RT validation matrix. Run from any directory (Windows).
 [CmdletBinding()]
 param(
-    [ValidateSet('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines','bvh','sort','native-cpu-lifecycle','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','hlbvh','hlbvh-fixtures','hlbvh-gpu','hlbvh-native-gpu')]
+    [ValidateSet('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines','bvh','sort','native-cpu-lifecycle','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','hlbvh','hlbvh-fixtures','hlbvh-gpu','hlbvh-native-gpu','wide4','wide8','wide4-fixtures','wide8-fixtures','wide4-gpu','wide8-gpu','wide8-cpu','wide8-native','wide8-shared','wide4-apv','wide8-apv')]
     [string[]]$Cases = @('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','pipelines','native-pipelines','bvh','sort','native-lifecycle','native-cpu-lifecycle'),
     [ValidateRange(1,3600)][int]$TimeoutSeconds = 600,
     [switch]$AllowHardwareSkip
@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $logs = Join-Path $root ('artifacts/rt-validation/' + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'))
 New-Item -ItemType Directory -Force $logs | Out-Null
-$flags = @('GRAPHON_TRIANGLE_GI','GRAPHON_GPU_BVH','GRAPHON_GPU_HLBVH','GRAPHON_RT_TESS','GRAPHON_SHARED_DEFORM','GRAPHON_DEFORM_REBUILD_FRAME','GRAPHON_HARDWARE_RT','GRAPHON_RTAO','GRAPHON_RT_ASYNC','GRAPHON_RT_PREWARM','GRAPHON_ENCODE_THREADS','GRAPHON_PARALLEL_ENCODE','WGPU_BACKEND','RUST_BACKTRACE')
+$flags = @('GRAPHON_TRIANGLE_GI','GRAPHON_GPU_BVH','GRAPHON_GPU_HLBVH','GRAPHON_RT_BVH_WIDTH','GRAPHON_RT_TESS','GRAPHON_SHARED_DEFORM','GRAPHON_DEFORM_REBUILD_FRAME','GRAPHON_HARDWARE_RT','GRAPHON_RTAO','GRAPHON_RT_ASYNC','GRAPHON_RT_PREWARM','GRAPHON_ENCODE_THREADS','GRAPHON_PARALLEL_ENCODE','WGPU_BACKEND','RUST_BACKTRACE')
 $saved = @{}
 foreach ($flag in $flags) { $saved[$flag] = [Environment]::GetEnvironmentVariable($flag, 'Process') }
 $oldPath = $env:PATH
@@ -84,6 +84,7 @@ try {
     $env:GRAPHON_TRIANGLE_GI = '0'
     $env:GRAPHON_GPU_BVH = '0'
     $env:GRAPHON_GPU_HLBVH = '0'
+    $env:GRAPHON_RT_BVH_WIDTH = '2'
     $env:GRAPHON_RT_TESS = '0'
     $env:GRAPHON_SHARED_DEFORM = '0'
     $env:GRAPHON_DEFORM_REBUILD_FRAME = '0'
@@ -92,24 +93,26 @@ try {
     # Quote target dir for Windows Start-Process command line.
     $targetArg = '"' + $target + '"'
     if ($Cases -contains 'cpu') {
-        foreach ($filter in @('raytracing','triangle_scene','sah_partition','sah_static_cluster_cost_and_leaf_contract','wgsl_shaders_parse','rt_pipeline','rt_cache','sg_function_in_vertex_output','bgl_counts_match_snapshot','shared_vertex_shader_contract','displacement_frame_adjacency_and_shader','repo_examples_validate')) {
+        foreach ($filter in @('raytracing','triangle_scene','sah_partition','sah_static_cluster_cost_and_leaf_contract','wide_bvh','wgsl_shaders_parse','rt_pipeline','rt_cache','sg_function_in_vertex_output','bgl_counts_match_snapshot','shared_vertex_shader_contract','displacement_frame_adjacency_and_shader','repo_examples_validate')) {
             $null = Invoke-Check "cpu-$filter" $cargo.Source @('test','--target-dir',$targetArg,'-p','graphon_render','--lib',$filter,'--','--test-threads=1') 'test result: ok.'
         }
     }
     $gpuCases = @($Cases | Where-Object { $_ -ne 'cpu' })
     if ($gpuCases.Count -gt 0) {
-        $build = Invoke-Check 'debug-build' $cargo.Source @('build','--target-dir',$targetArg,'-p','graphon_app','--bin','directional_sh_trace_smoke','--bin','ray_query_hardware_smoke')
+        $build = Invoke-Check 'debug-build' $cargo.Source @('build','--target-dir',$targetArg,'-p','graphon_app','--bin','directional_sh_trace_smoke','--bin','ray_query_hardware_smoke','--bin','probe_volume_smoke')
         if ($build -ne 'PASS') { throw 'Debug build failed; old binaries will not be run.' }
         $trace = Join-Path $target 'debug/directional_sh_trace_smoke.exe'
         $hardware = Join-Path $target 'debug/ray_query_hardware_smoke.exe'
+        $apv = Join-Path $target 'debug/probe_volume_smoke.exe'
         foreach ($case in $gpuCases) {
-            $env:GRAPHON_TRIANGLE_GI = if ($case -in @('software','gpu','native','native-gpu','lifecycle','native-lifecycle','native-cpu-lifecycle','pipelines','native-pipelines','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','hlbvh-gpu','hlbvh-native-gpu')) {'1'} else {'0'}
-            $env:GRAPHON_GPU_BVH = if ($case -in @('gpu','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','hlbvh-gpu','hlbvh-native-gpu')) {'1'} else {'0'}
-            $env:GRAPHON_GPU_HLBVH = if ($case -in @('hlbvh','hlbvh-fixtures','hlbvh-gpu','hlbvh-native-gpu')) {'1'} else {'0'}
+            $env:GRAPHON_TRIANGLE_GI = if ($case -in @('software','gpu','native','native-gpu','lifecycle','native-lifecycle','native-cpu-lifecycle','pipelines','native-pipelines','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','hlbvh-gpu','hlbvh-native-gpu','wide4-gpu','wide8-gpu','wide8-cpu','wide8-native','wide8-shared')) {'1'} else {'0'}
+            $env:GRAPHON_GPU_BVH = if ($case -in @('gpu','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','hlbvh-gpu','hlbvh-native-gpu','wide4-gpu','wide8-gpu','wide8-native','wide8-shared')) {'1'} else {'0'}
+            $env:GRAPHON_GPU_HLBVH = if ($case -in @('hlbvh','hlbvh-fixtures','hlbvh-gpu','hlbvh-native-gpu','wide4','wide8','wide4-fixtures','wide8-fixtures','wide4-gpu','wide8-gpu','wide8-native','wide8-shared','wide4-apv','wide8-apv')) {'1'} else {'0'}
+            $env:GRAPHON_RT_BVH_WIDTH = if ($case.StartsWith('wide4')) {'4'} elseif ($case.StartsWith('wide8')) {'8'} else {'2'}
             $env:GRAPHON_RT_TESS = $env:GRAPHON_GPU_BVH
-            $env:GRAPHON_SHARED_DEFORM = if ($case -in @('shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame')) {'1'} else {'0'}
+            $env:GRAPHON_SHARED_DEFORM = if ($case -in @('shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','wide8-shared')) {'1'} else {'0'}
             $env:GRAPHON_DEFORM_REBUILD_FRAME = if ($case -in @('shared-deform-frame','native-shared-deform-frame')) {'1'} else {'0'}
-            $env:GRAPHON_HARDWARE_RT = if ($case -in @('native','native-gpu','native-lifecycle','native-cpu-lifecycle','native-pipelines','native-shared-deform','native-shared-deform-frame','hlbvh-native-gpu')) {'1'} else {'0'}
+            $env:GRAPHON_HARDWARE_RT = if ($case -in @('native','native-gpu','native-lifecycle','native-cpu-lifecycle','native-pipelines','native-shared-deform','native-shared-deform-frame','hlbvh-native-gpu','wide8-native')) {'1'} else {'0'}
             switch ($case) {
                 'hardware-query' {
                     $null = Invoke-Check $case $hardware @() 'Hardware BLAS/TLAS query: 8/8 PASS' -Hardware
@@ -120,16 +123,19 @@ try {
                 'bvh' {
                     $null = Invoke-Check $case $trace @('--bvh-only') 'GPU BVH topology, exact posed bounds, adaptive indirect rebuild: PASS'
                 }
-                'hlbvh' {
+                { $_ -in @('hlbvh','wide4','wide8') } {
                     $null = Invoke-Check $case $trace @('--hlbvh-only') 'GPU HLBVH quality, topology and adaptive rebuild: PASS'
                 }
-                { $_ -in @('fixtures','hlbvh-fixtures') } {
+                { $_ -in @('wide4-apv','wide8-apv') } {
+                    $null = Invoke-Check $case $apv @()
+                }
+                { $_ -in @('fixtures','hlbvh-fixtures','wide4-fixtures','wide8-fixtures') } {
                     $null = Invoke-Check $case $trace @('--fixtures-only') 'RT numeric GPU fixtures: PASS'
                 }
                 { $_ -in @('pipelines','native-pipelines') } {
                     $null = Invoke-Check $case $trace @('--pipelines-only') 'RT lazy pipelines and prewarm: PASS'
                 }
-                { $_ -in @('lifecycle','native-lifecycle','native-cpu-lifecycle','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame') } {
+                { $_ -in @('lifecycle','native-lifecycle','native-cpu-lifecycle','shared-deform','native-shared-deform','shared-deform-frame','native-shared-deform-frame','wide8-shared') } {
                     $null = Invoke-Check $case $trace @('--lifecycle-only') 'RT scene lifecycle: PASS'
                 }
                 default {

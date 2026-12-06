@@ -148,6 +148,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_bvh_shader_validation() {
+        let convert = include_str!("../../../../shaders/triangle_wide_build.wgsl");
+        let query = concat!(
+            "@group(0) @binding(0) var<storage, read> proxies: array<vec4f>;\n",
+            include_str!("../../../../shaders/triangle_intersect.wgsl"),
+            "\n",
+            include_str!("../../../../shaders/triangle_wide_query.wgsl")
+        );
+        for source in [convert, query] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module).unwrap();
+        }
+    }
+
+    #[test]
     fn wide_bvh_layout_is_bounded_and_sorted() {
         let trees = [WideTree { root: 40, nodes: 7 }, WideTree { root: 1, nodes: 3 },
                      WideTree { root: 80, nodes: 1 }];
