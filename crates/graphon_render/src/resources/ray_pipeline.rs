@@ -182,7 +182,15 @@ impl RayPipeline<RenderPipeline> {
         entry: &'static str,
         formats: &[TextureFormat],
     ) -> Self {
-        Self::fullscreen_with_vertex(device, label, shader, layout, entry, "vs_fullscreen", formats)
+        Self::fullscreen_with_vertex(
+            device,
+            label,
+            shader,
+            layout,
+            entry,
+            "vs_fullscreen",
+            formats,
+        )
     }
 
     pub(crate) fn fullscreen_with_vertex(

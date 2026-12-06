@@ -3,8 +3,8 @@ use super::contact_filter::{ContactFilter, FilterTargets};
 use super::depth_bounds::{BoundsGroups, BoundsPipelines};
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
-use wgpu::util::DeviceExt;
 use crate::stage::{fullscreen_draw, FrameContext};
+use wgpu::util::DeviceExt;
 
 const FORMAT: TextureFormat = TextureFormat::R8Unorm;
 
@@ -499,7 +499,11 @@ impl ContactShadows {
             return;
         };
         let (label, view, clear) = if local {
-            ("local contact shadows", &targets.filter.raw_local, wgpu::Color::TRANSPARENT)
+            (
+                "local contact shadows",
+                &targets.filter.raw_local,
+                wgpu::Color::TRANSPARENT,
+            )
         } else {
             ("contact shadow trace", &targets.mask, wgpu::Color::WHITE)
         };
@@ -641,12 +645,15 @@ impl TileClassifier {
         words[1] = size.1;
         let coords = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("contact compact tile coordinates"),
-            contents: bytemuck::cast_slice(&words),
+            contents: &words
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<_>>(),
             usage: BufferUsages::STORAGE,
         });
         let args = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("contact tile draw indirect args"),
-            contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
+            contents: &[6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
         });
         let group = device.create_bind_group(&BindGroupDescriptor {
@@ -667,12 +674,17 @@ impl TileClassifier {
                 },
             ],
         });
-        TileList { coords, args, group, dispatch }
+        TileList {
+            coords,
+            args,
+            group,
+            dispatch,
+        }
     }
 
     fn run(
         &self,
-        encoder: &mut CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         tiles: &TileList,
         stamp: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
