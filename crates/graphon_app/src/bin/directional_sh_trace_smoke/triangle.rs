@@ -1002,7 +1002,7 @@ fn adaptive_fixture(
 
 pub(super) fn sort_fixture(device: &Device, queue: &Queue) {
     use graphon_render::raytracing::GpuBuildJob;
-    let radix = GpuBlasBuilder::new(device);
+    let radix = GpuBlasBuilder::with_bitonic(device, false);
     let bitonic = GpuBlasBuilder::with_bitonic(device, true);
     let mut random = 0x9e3779b9u32;
     let mut next = || {

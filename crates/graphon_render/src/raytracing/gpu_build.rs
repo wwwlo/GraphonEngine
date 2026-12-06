@@ -14,6 +14,9 @@ pub struct GpuBuildJob {
 
 const RADIX_THRESHOLD: u32 = 1024;
 const RADIX_PASSES: u32 = 16;
+// 64 treelet bounds and 127 upper binary descriptors (u32 words).
+const HYBRID_BYTES: u64 = (64 * 8 + 127 * 4) * 4;
+const HYBRID_MIN_LEAVES: u32 = 16;
 fn radix_bytes(count: u32) -> u64 {
     (u64::from(count) * 6 + 16 * (u64::from(count.div_ceil(64)) + 1)) * 4
 }
@@ -43,6 +46,7 @@ pub struct GpuBlasBuilder {
     radix_prefix: wgpu::ComputePipeline,
     radix_scatter: wgpu::ComputePipeline,
     force_bitonic: bool,
+    hybrid: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
     finalize: wgpu::ComputePipeline,
     refit_tlas: wgpu::ComputePipeline,
     save_quality: wgpu::ComputePipeline,
@@ -56,11 +60,20 @@ pub struct GpuBlasBuilder {
 
 impl GpuBlasBuilder {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::with_bitonic(device, false)
+        Self::with_hybrid(device, std::env::var_os("GRAPHON_GPU_HLBVH").is_some_and(|v| v == "1"))
     }
 
     /// Legacy reference path for GPU parity and performance fixtures.
     pub fn with_bitonic(device: &wgpu::Device, force_bitonic: bool) -> Self {
+        Self::with_options(device, force_bitonic, false)
+    }
+
+    /// Explicit A/B selection for HLBVH validation, independent of the environment.
+    pub fn with_hybrid(device: &wgpu::Device, hybrid: bool) -> Self {
+        Self::with_options(device, false, hybrid)
+    }
+
+    fn with_options(device: &wgpu::Device, force_bitonic: bool, hybrid: bool) -> Self {
         let storage = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -130,6 +143,7 @@ impl GpuBlasBuilder {
             radix_prefix: build("radix_prefix"),
             radix_scatter: build("radix_scatter"),
             force_bitonic,
+            hybrid: hybrid.then(|| (build("treelet_bounds"), build("upper_sah"))),
             finalize: build("finalize_nodes"),
             refit_tlas: build("refit_tlas"),
             save_quality: build("save_quality"),
@@ -178,7 +192,12 @@ impl GpuBlasBuilder {
                 };
                 p
             };
-            let radix_size = if use_radix { radix_bytes(count) } else { 4 };
+            let sort_bytes = if use_radix { radix_bytes(count) } else { 0 };
+            let hybrid = self.hybrid.is_some()
+                && job.nodes.div_ceil(2) >= HYBRID_MIN_LEAVES
+                && sort_bytes + HYBRID_BYTES <= u64::from(limits.max_storage_buffer_binding_size)
+                && sort_bytes + HYBRID_BYTES <= limits.max_buffer_size;
+            let radix_size = (sort_bytes + if hybrid { HYBRID_BYTES } else { 0 }).max(4);
             // WGSL Record: key, alignment padding, payload, two vec4 bounds.
             let scratch_size = u64::from(padded) * 64;
             if scratch_size > u64::from(limits.max_storage_buffer_binding_size)
@@ -233,7 +252,7 @@ impl GpuBlasBuilder {
                 }
             }
             stages.push([padded, u32::from(use_radix), 0, 0]);
-            stages.push([padded, u32::from(use_radix), 0, job.nodes]);
+            stages.push([padded, u32::from(use_radix), u32::from(hybrid), job.nodes]);
             stages.push([padded, 0, 0, job.nodes]); // finalize
             stages.push([padded, 0, 0, job.nodes]); // quality baseline
             let meta = [
@@ -284,7 +303,7 @@ impl GpuBlasBuilder {
             // sets all counts to zero without a CPU readback or query stall.
             let args = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("GPU BVH indirect dispatch"),
-                size: 48,
+                size: 60,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
                 mapped_at_creation: false,
             });
@@ -336,6 +355,15 @@ impl GpuBlasBuilder {
                         pass.dispatch_workgroups_indirect(&args, offset);
                     }
                     continue;
+                }
+                if hybrid && i + 3 == stages.len() {
+                    let (bounds, upper) = self.hybrid.as_ref().expect("HLBVH pipelines");
+                    for (pipeline, offset) in [(bounds, 48), (upper, 24)] {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &group, &[i as u32 * stride]);
+                        pass.dispatch_workgroups_indirect(&args, offset);
+                    }
                 }
                 let pipeline = if i == 0 {
                     &self.load

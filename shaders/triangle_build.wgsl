@@ -21,7 +21,8 @@ fn quality_cost(lane:u32)->f32 {
     let root_area=max(node_area(arena[root].xyz,arena[root+1u].xyz),1e-20);
     for(var i=lane;i<params.build_info.x;i+=64u) {
         let n=root+i*3u;
-        cost+=node_area(arena[n].xyz,arena[n+1u].xyz)/root_area;
+        let primitives=bitcast<u32>(arena[n+2u].x);
+        cost+=node_area(arena[n].xyz,arena[n+1u].xyz)/root_area*f32(max(1u,primitives));
     }
     quality_sum[lane]=cost;
     workgroupBarrier();
@@ -55,6 +56,7 @@ fn schedule_build(@builtin(local_invocation_index) lane:u32) {
         write_dispatch(3u,(params.build_info.x+63u)/64u,rebuild);
         write_dispatch(6u,1u,rebuild);
         write_dispatch(9u,16u,rebuild);
+        write_dispatch(12u,64u,rebuild);
     }
 }
 @compute @workgroup_size(64)
@@ -363,6 +365,237 @@ fn radix_split(first:u32,last:u32,leaves:u32,depth:u32)->u32 {
     }
     return split;
 }
+
+// Hybrid LBVH: at most 64 contiguous Morton treelets, each retaining its
+// local radix order. The upper tree can permute whole treelets along any
+// axis without moving the triangle payload or changing primitive IDs.
+const MAX_TREELETS: u32 = 64u;
+const TREELET_WORDS: u32 = 8u;
+const UPPER_WORDS: u32 = 4u;
+const SAH_BINS: u32 = 8u;
+const UPPER_SAH_DEPTH: u32 = 4u;
+
+fn hybrid_base()->u32 {
+    if params.stage.y==1u {
+        return histogram_base()+16u*(radix_blocks()+1u);
+    }
+    return 0u;
+}
+fn treelet_count(leaves:u32)->u32 {
+    return min(MAX_TREELETS,(leaves+7u)/8u);
+}
+fn treelet_begin(i:u32,leaves:u32,count:u32)->u32 {
+    return i*(leaves/count)+min(i,leaves%count);
+}
+fn treelet_address(i:u32)->u32 {
+    return hybrid_base()+i*TREELET_WORDS;
+}
+fn upper_address(i:u32)->u32 {
+    return hybrid_base()+MAX_TREELETS*TREELET_WORDS+i*UPPER_WORDS;
+}
+fn upper_node(i:u32)->vec4u {
+    let a=upper_address(i);
+    return vec4u(radix[a],radix[a+1u],radix[a+2u],radix[a+3u]);
+}
+fn write_upper_node(i:u32,value:vec4u) {
+    let a=upper_address(i);
+    radix[a]=value.x;
+    radix[a+1u]=value.y;
+    radix[a+2u]=value.z;
+    radix[a+3u]=value.w;
+}
+struct Treelet {
+    bounds: Bounds,
+    weight: u32,
+    leaves: u32,
+}
+fn read_treelet(i:u32)->Treelet {
+    let a=treelet_address(i);
+    return Treelet(
+        Bounds(bitcast<vec3f>(vec3u(radix[a],radix[a+1u],radix[a+2u])),
+               bitcast<vec3f>(vec3u(radix[a+4u],radix[a+5u],radix[a+6u]))),
+        radix[a+3u],radix[a+7u]);
+}
+fn treelet_center(t:Treelet)->vec3f {
+    return t.bounds.lo*0.5+t.bounds.hi*0.5;
+}
+fn merge_bounds(a:Bounds,b:Bounds)->Bounds {
+    return Bounds(min(a.lo,b.lo),max(a.hi,b.hi));
+}
+fn empty_bounds()->Bounds {
+    return Bounds(vec3f(3.402823e38),vec3f(-3.402823e38));
+}
+
+// One workgroup reduces each treelet's true primitive bounds in parallel.
+@compute @workgroup_size(64)
+fn treelet_bounds(@builtin(workgroup_id) group:vec3u,
+                  @builtin(num_workgroups) grid:vec3u,
+                  @builtin(local_invocation_index) lane:u32) {
+    let leaves=(params.stage.w+1u)/2u;
+    let count=treelet_count(leaves);
+    let i=group.x+group.y*grid.x;
+    if i>=count {return;}
+    let first=treelet_begin(i,leaves,count);
+    let last=treelet_begin(i+1u,leaves,count);
+    let begin=leaf_begin(first,leaves);
+    let end=leaf_begin(last,leaves);
+    var bounds=empty_bounds();
+    for(var r=begin+lane;r<end;r+=64u) {
+        let rec=sorted_record(r);
+        bounds=merge_bounds(bounds,Bounds(rec.lo.xyz,rec.hi.xyz));
+    }
+    bounds_lo[lane]=bounds.lo;
+    bounds_hi[lane]=bounds.hi;
+    workgroupBarrier();
+    for(var step=32u;step>0u;step/=2u) {
+        if lane<step {
+            bounds_lo[lane]=min(bounds_lo[lane],bounds_lo[lane+step]);
+            bounds_hi[lane]=max(bounds_hi[lane],bounds_hi[lane+step]);
+        }
+        workgroupBarrier();
+    }
+    if lane==0u {
+        let a=treelet_address(i);
+        let lo=bitcast<vec3u>(bounds_lo[0]);
+        let hi=bitcast<vec3u>(bounds_hi[0]);
+        radix[a]=lo.x;radix[a+1u]=lo.y;radix[a+2u]=lo.z;
+        radix[a+3u]=end-begin;
+        radix[a+4u]=hi.x;radix[a+5u]=hi.y;radix[a+6u]=hi.z;
+        radix[a+7u]=last-first;
+    }
+}
+
+struct SahBin {
+    bounds: Bounds,
+    weight: u32,
+    count: u32,
+}
+fn empty_bin()->SahBin {return SahBin(empty_bounds(),0u,0u);}
+fn merge_bin(a:SahBin,b:SahBin)->SahBin {
+    return SahBin(merge_bounds(a.bounds,b.bounds),a.weight+b.weight,a.count+b.count);
+}
+fn sah_bin_index(x:f32,lo:f32,span:f32)->u32 {
+    return min(SAH_BINS-1u,u32(clamp((x-lo)/span,0.0,1.0)*f32(SAH_BINS)));
+}
+fn bin_cost(b:SahBin)->f32 {
+    if b.count==0u {return 0.0;}
+    return node_area(b.bounds.lo,b.bounds.hi)*f32(b.weight);
+}
+
+// The upper problem is deliberately bounded (<=127 descriptors). A single
+// invocation builds it deterministically using 8-bin SAH on all three axes.
+// A depth-limited median fallback bounds the upper depth by 10 levels.
+@compute @workgroup_size(1)
+fn upper_sah() {
+    let leaves=(params.stage.w+1u)/2u;
+    let count=treelet_count(leaves);
+    var order:array<u32,64>;
+    var begins:array<u32,127>;
+    var ends:array<u32,127>;
+    var depths:array<u32,127>;
+    for(var i=0u;i<count;i+=1u) {order[i]=i;}
+    begins[0]=0u;ends[0]=count;depths[0]=0u;
+    var allocated=1u;
+    for(var n=0u;n<allocated;n+=1u) {
+        let first=begins[n];
+        let last=ends[n];
+        let depth=depths[n];
+        if last-first==1u {
+            let t=order[first];
+            write_upper_node(n,vec4u(0xffffffffu,0u,read_treelet(t).leaves,
+                treelet_begin(t,leaves,count)));
+            continue;
+        }
+        var center_bounds=empty_bounds();
+        var total_leaves=0u;
+        for(var i=first;i<last;i+=1u) {
+            let t=read_treelet(order[i]);
+            let c=treelet_center(t);
+            center_bounds=merge_bounds(center_bounds,Bounds(c,c));
+            total_leaves+=t.leaves;
+        }
+        var best_axis=3u;
+        var best_bin=0u;
+        var best_cost=3.402823e38;
+        if depth<UPPER_SAH_DEPTH {
+            for(var axis=0u;axis<3u;axis+=1u) {
+                let lo=center_bounds.lo[axis];
+                let span=center_bounds.hi[axis]-lo;
+                if !(span>0.0 && span<=3.402823e38) {continue;}
+                var bins:array<SahBin,8>;
+                for(var b=0u;b<SAH_BINS;b+=1u) {bins[b]=empty_bin();}
+                for(var i=first;i<last;i+=1u) {
+                    let t=read_treelet(order[i]);
+                    let b=sah_bin_index(treelet_center(t)[axis],lo,span);
+                    bins[b]=merge_bin(bins[b],SahBin(t.bounds,t.weight,1u));
+                }
+                var suffix:array<SahBin,8>;
+                suffix[SAH_BINS-1u]=bins[SAH_BINS-1u];
+                for(var b=SAH_BINS-1u;b>0u;b-=1u) {
+                    suffix[b-1u]=merge_bin(bins[b-1u],suffix[b]);
+                }
+                var left=empty_bin();
+                for(var b=0u;b+1u<SAH_BINS;b+=1u) {
+                    left=merge_bin(left,bins[b]);
+                    let right=suffix[b+1u];
+                    if left.count==0u || right.count==0u {continue;}
+                    let cost=bin_cost(left)+bin_cost(right);
+                    if cost<best_cost {
+                        best_axis=axis;best_bin=b;best_cost=cost;
+                    }
+                }
+            }
+        }
+        var mid=first+(last-first)/2u;
+        if best_axis<3u {
+            let lo=center_bounds.lo[best_axis];
+            let span=center_bounds.hi[best_axis]-lo;
+            var split=first;
+            for(var i=first;i<last;i+=1u) {
+                let t=read_treelet(order[i]);
+                if sah_bin_index(treelet_center(t)[best_axis],lo,span)<=best_bin {
+                    let value=order[split];
+                    order[split]=order[i];order[i]=value;
+                    split+=1u;
+                }
+            }
+            if split>first && split<last {mid=split;}
+        }
+        let left=allocated;
+        let right=allocated+1u;
+        allocated+=2u;
+        begins[left]=first;ends[left]=mid;depths[left]=depth+1u;
+        begins[right]=mid;ends[right]=last;depths[right]=depth+1u;
+        write_upper_node(n,vec4u(left,right,total_leaves,0u));
+    }
+}
+
+// Convert the compact upper descriptor tree into global preorder offsets.
+// Within a treelet the existing radix traversal takes over. The source leaf
+// range remains in the original sorted array, even when treelets reorder.
+fn hybrid_range(node_id:u32)->vec4u {
+    var descriptor=0u;
+    var index=0u;
+    var depth=0u;
+    loop {
+        let d=upper_node(descriptor);
+        if d.x==0xffffffffu {
+            return vec4u(d.w,d.w+d.z,index,depth);
+        }
+        if index==node_id {
+            return vec4u(0u,d.z,index,depth);
+        }
+        let right=index+2u*upper_node(d.x).z;
+        if node_id<right {
+            descriptor=d.x;index+=1u;
+        } else {
+            descriptor=d.y;index=right;
+        }
+        depth+=1u;
+    }
+    return vec4u(0u);
+}
+
 @compute @workgroup_size(64)
 fn topology(@builtin(global_invocation_id) id:vec3u,
             @builtin(num_workgroups) grid:vec3u) {
@@ -374,6 +607,10 @@ fn topology(@builtin(global_invocation_id) id:vec3u,
     var last=leaves;
     var index=0u;
     var depth=0u;
+    if params.stage.z!=0u {
+        let range=hybrid_range(node_id);
+        first=range.x;last=range.y;index=range.z;depth=range.w;
+    }
     while (index!=node_id && last-first>1u) {
         let split=radix_split(first,last,leaves,depth);
         let right=index+2u*(split-first);
