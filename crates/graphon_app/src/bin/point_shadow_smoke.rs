@@ -330,6 +330,103 @@ fn run_shadow_capacity_stress(
     println!("STRESS OK: 66 SG shadow-бакетов, включая слот 65");
 }
 
+fn contact_benchmark(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+    hardware: bool,
+) {
+    const WARMUP: usize = 16;
+    const SAMPLES: usize = 60;
+    const MODES: [(&str, bool, bool); 3] = [
+        ("off", false, false),
+        ("screen", true, false),
+        ("hybrid", true, true),
+    ];
+    graphon_render::gpu_timer::set_gpu_timing(true);
+    world.debug_view = graphon_render::DebugView::Final;
+    world.shadows.contact.temporal = false;
+    world.shadows.contact.trace_divisor = 2;
+    for (mode, enabled, hybrid) in MODES {
+        world.shadows.contact.enabled = enabled;
+        world.shadows.contact.hybrid = hybrid;
+        let mut frame_ms = Vec::new();
+        let mut compaction_ms = Vec::new();
+        let mut trace_ms = Vec::new();
+        let mut contact_ms = Vec::new();
+        for index in 0..WARMUP + SAMPLES {
+            let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+            let start = std::time::Instant::now();
+            let commands = renderer.render(
+                device,
+                queue,
+                &snapshot,
+                target_view,
+                (WIDTH, HEIGHT),
+                false,
+            );
+            queue.submit([commands]);
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("benchmark poll");
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            renderer.service_gpu_timer(device);
+            let report = renderer.take_frame_report().expect("benchmark frame report");
+            if index < WARMUP {
+                continue;
+            }
+            if hybrid && hardware {
+                assert!(
+                    renderer.native_ray_scene_instances() > 0,
+                    "hardware benchmark must use a populated native TLAS"
+                );
+            }
+            frame_ms.push(elapsed);
+            let mut compaction = 0.0;
+            let mut trace = 0.0;
+            let mut contact = 0.0;
+            for stage in &report.stages {
+                for (label, &ms) in stage.sub_passes.iter().zip(&stage.pass_gpu_ms) {
+                    if label.starts_with("contact") || label == "local contact shadows" {
+                        contact += f64::from(ms);
+                    }
+                    match label.as_str() {
+                        "contact RT ray compaction" => compaction += f64::from(ms),
+                        "contact RT indirect trace" => trace += f64::from(ms),
+                        _ => {}
+                    }
+                }
+            }
+            compaction_ms.push(compaction);
+            trace_ms.push(trace);
+            contact_ms.push(contact);
+        }
+        let stats = |samples: &mut [f64]| {
+            samples.sort_by(f64::total_cmp);
+            let p50 = samples[samples.len() / 2];
+            let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+            (p50, p95)
+        };
+        let (p50, p95) = stats(&mut frame_ms);
+        let (contact_p50, _) = stats(&mut contact_ms);
+        let (compact_p50, _) = stats(&mut compaction_ms);
+        let (trace_p50, _) = stats(&mut trace_ms);
+        if hybrid {
+            assert!(
+                compact_p50 > 0.0 && trace_p50 > 0.0,
+                "missing GPU timestamps"
+            );
+        }
+        println!(
+            "CONTACT PERF mode={mode} hardware={hardware} native_instances={} samples={SAMPLES} frame_p50_ms={p50:.4} frame_p95_ms={p95:.4} contact_pass_sum_p50_ms={contact_p50:.4} compact_p50_ms={compact_p50:.4} trace_p50_ms={trace_p50:.4}",
+            renderer.native_ray_scene_instances()
+        );
+    }
+    graphon_render::gpu_timer::set_gpu_timing(false);
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -341,10 +438,23 @@ fn main() {
     .expect("нет GPU-адаптера");
     let hybrid = std::env::var("GRAPHON_CONTACT_HYBRID").as_deref() == Ok("1");
     let hardware = hybrid && std::env::var("GRAPHON_CONTACT_HARDWARE").as_deref() == Ok("1");
+    let benchmark = std::env::var("GRAPHON_CONTACT_BENCH").as_deref() == Ok("1");
+    assert!(
+        !benchmark || hybrid,
+        "benchmark requires GRAPHON_CONTACT_HYBRID=1"
+    );
     let feature = graphon_render::raytracing::hardware::FEATURE;
     if hardware && !adapter.features().contains(feature) {
-        println!("SKIP: adapter has no hardware ray query");
-        return;
+        panic!("hardware contact smoke requires an adapter with ray query");
+    }
+    let mut features = if hardware {
+        feature
+    } else {
+        wgpu::Features::empty()
+    };
+    if benchmark {
+        assert!(adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY));
+        features |= wgpu::Features::TIMESTAMP_QUERY;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("point shadow smoke"),
@@ -353,11 +463,7 @@ fn main() {
         } else {
             graphon_gfx::desktop_limits(&adapter)
         },
-        required_features: if hardware {
-            feature
-        } else {
-            wgpu::Features::empty()
-        },
+        required_features: features,
         experimental_features: if hardware {
             unsafe { wgpu::ExperimentalFeatures::enabled() }
         } else {
@@ -440,6 +546,19 @@ fn main() {
                     &target_view,
                     &readback,
                 );
+                let native_instances = renderer.native_ray_scene_instances();
+                if hardware {
+                    assert!(
+                        native_instances > 0,
+                        "hardware contact smoke used an empty/fallback TLAS"
+                    );
+                } else {
+                    assert_eq!(
+                        native_instances, 0,
+                        "software contact smoke used native RT"
+                    );
+                }
+                println!("CONTACT RT native_instances={native_instances} hardware={hardware}");
                 let changed = screen
                     .chunks_exact(4)
                     .zip(traced.chunks_exact(4))
@@ -480,6 +599,16 @@ fn main() {
             }
         }
         assert!(darkened > 0, "contact masks must contain occlusion");
+        if benchmark {
+            contact_benchmark(
+                &mut world,
+                &device,
+                &queue,
+                &mut renderer,
+                &target_view,
+                hardware,
+            );
+        }
         world.shadows.contact.enabled = false;
         for view in [
             graphon_render::DebugView::ContactSun,
