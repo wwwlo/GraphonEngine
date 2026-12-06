@@ -1094,3 +1094,15 @@ intersection и фильтры, но не гарантирует отсутст�
 light leaks. Количественный parity с эталонным path tracer не выполнен
 (см. memory/gi-pt-topic.md, дефект CPU RNG). UI FPS пользовательской сцены
 не измерялся; profiler остаётся следующим инструментом при оптимизации.
+
+
+## Software Triangle BLAS / TLAS (experimental)
+
+`GRAPHON_TRIANGLE_GI=1` selects the two-level triangle off-screen backend
+for shared RGB/Directional SH GI transport. Screen-space tracing, SH/APV
+units and temporal/spatial targets remain unchanged; actual triangle misses
+sample the sky rather than approximate boxes. The renderer caches local
+BLAS geometry, updates world-space TLAS bounds and uploads only the dynamic
+region when the static layout is unchanged. The proxy mode remains the
+compatibility default, and SSR/PT are unchanged. See [RAY_TRACING.md](RAY_TRACING.md)
+for the arena, query API, material evaluation, tests and remaining limitations.

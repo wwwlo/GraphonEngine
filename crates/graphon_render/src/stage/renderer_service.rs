@@ -213,6 +213,7 @@ pub struct Renderer {
     /// Содержимое GI-прокси уже записано в буфер текущей вместимости.
     /// Ключ хэширует фактические входы, включая Play-трансформы.
     pub(crate) gi_proxy_cache: GiProxyCache,
+    pub(crate) ray_scene: crate::raytracing::RaySceneCache,
     /// GPU-таймер кадра (этап 3): Some только при поддержке устройством
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
@@ -406,6 +407,7 @@ impl Renderer {
             last_prep_breakdown: PrepBreakdown::default(),
             last_encode_breakdown: EncodeBreakdown::default(),
             gi_proxy_cache: GiProxyCache::default(),
+            ray_scene: crate::raytracing::RaySceneCache::default(),
             gpu_timer: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -456,6 +458,7 @@ impl Renderer {
         self.gi_prev_key = None;
         self.gi_sh_prev_key = None;
         self.gi_proxy_cache.key = None;
+        self.ray_scene.invalidate_upload();
         self.ssr_acc_prev_key = None;
         self.fog_prev_key = None;
         // Следующий кадр обязан повторить scene-reset: серийник миров растёт

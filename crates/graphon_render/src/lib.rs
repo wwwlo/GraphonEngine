@@ -72,6 +72,7 @@ pub mod passes {
     pub mod wireframe;
 }
 pub mod material_pass;
+pub mod raytracing;
 pub mod render_graph;
 pub mod resources;
 pub mod sg_runtime;
@@ -220,6 +221,10 @@ mod tests {
             (
                 "proxy_shading.wgsl",
                 include_str!("../../../shaders/proxy_shading.wgsl"),
+            ),
+            (
+                "triangle_query.wgsl",
+                include_str!("../../../shaders/triangle_query.wgsl"),
             ),
             ("blit.wgsl", include_str!("../../../shaders/blit.wgsl")),
             ("mesh.wgsl", include_str!("../../../shaders/mesh.wgsl")),

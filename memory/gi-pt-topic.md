@@ -34,3 +34,9 @@ metadata:
 - Режим `Directional SH L1` в editor prefs, default 1/4 + 1 ray, quality 1/8..Full и 1/2/4/8 rays, temporal/spatial/hybrid toggles. `GRAPHON_GI_MODE=directional_sh`.
 - Этап 10: bounded BVH, OBB offset fix, lazy sky, exact temporal early-out, unrolled gather, RGB copy gate. GPU benchmark: `cargo run -p graphon_app --bin directional_gi_perf_smoke` (Cornell), или `-- assets/scenes/test_sponza.ges 1920 1080`. RTX 4070 Ti, 1/4/1 ray: GI timed sum Cornell 0.4907→0.4536 ms, Sponza 0.4830→0.4652 ms; полный FPS не подтверждён. Подробности и caveats в docs/RENDER_PIPELINE.md.
 - Регрессии: `directional_sh_trace_smoke`, `directional_sh_smoke`, `directional_sh_targets_smoke`, `gi_accum_smoke`. Cornell day/night, synthetic brick normal map, decal, thin-wall proxy, camera/object motion, overlapping APV, SG/debug/quality. CPU PT parity всё ещё открыт.
+
+
+## Software Triangle BLAS / TLAS (2026-12-06)
+- Opt-in `GRAPHON_TRIANGLE_GI=1`; proxy remains default until representative performance is measured. Shared RGB/Directional SH offscreen trace uses actual triangle hits, shadow rays and material textures; misses go directly to sky. SSR/PT unchanged.
+- Persistent geometry arena by mesh/LOD/generation; instance TLAS refit with cost-triggered rebuild, separate static/dynamic uploads. CPU cache and WGSL query API: `graphon_render/src/raytracing.rs`, `shaders/triangle_query.wgsl`.
+- Direct GPU query fixture 10/10 PASS; full Directional SH smoke passes in triangle and legacy modes. Remaining limitations: arbitrary ray-hit Shader Graph compilation, deformed meshes, incremental per-mesh BLAS allocator/build, near-first/watertight, runtime SH L2 and representative perf. Contract: [docs/RAY_TRACING.md](../docs/RAY_TRACING.md).

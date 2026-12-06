@@ -12,6 +12,8 @@ mod proxy;
 mod resolve;
 #[path = "directional_sh_trace_smoke/scene.rs"]
 mod scene;
+#[path = "directional_sh_trace_smoke/triangle.rs"]
+mod triangle;
 
 use glam::{Mat4, Vec3};
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
@@ -535,6 +537,11 @@ fn main() {
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE, &reg).expect("smoke scene");
     let mut world = World::from_scene_in(&scene, &reg);
+    triangle::fixture(
+        &device,
+        &queue,
+        world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+    );
     world.sun.intensity = 0.0;
     world.shadows_enabled = false;
     world.gi_mode = GiMode::Ssrtgi;

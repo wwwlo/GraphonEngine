@@ -35,6 +35,64 @@ mod pt_scene_tests {
         )
     }
 
+    #[test]
+    fn triangle_scene_reuses_blas_and_refits_instances() {
+        let mut snapshot = snap_with_cube(Mat4::IDENTITY);
+        let mut second = snapshot.instances[0].clone();
+        second.object_id = 42;
+        second.model = Mat4::from_translation(Vec3::new(4.0, 0.0, 0.0));
+        snapshot.instances.push(second);
+        let mut cache = crate::raytracing::RaySceneCache::default();
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
+        assert_eq!(cache.header[3].to_bits(), 2);
+        let geometry_len = cache.geometry().len();
+        let geometry = cache
+            .geometry()
+            .iter()
+            .flatten()
+            .map(|x| x.to_bits())
+            .collect::<Vec<_>>();
+        let first = cache.tail[4][0].to_bits();
+        assert_eq!(first, cache.tail[14][0].to_bits(), "instances share BLAS");
+        assert!(cache.geometry_upload_needed(32, 16384));
+        assert!(!cache.geometry_upload_needed(32, 16384));
+        snapshot.instances[1].model = Mat4::from_translation(Vec3::new(4.1, 0.0, 0.0));
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
+        assert_eq!(geometry_len, cache.geometry().len());
+        assert_eq!(
+            geometry,
+            cache
+                .geometry()
+                .iter()
+                .flatten()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
+        );
+        assert!(!cache.geometry_upload_needed(32, 16384));
+        let root = (cache.header[1].to_bits() as usize) - geometry_len - 1;
+        assert!((cache.tail[root + 1][0] - 4.6).abs() < 1e-5);
+        assert!(
+            cache.geometry_upload_needed(48, 16384),
+            "proxy prefix relocation invalidates upload"
+        );
+        snapshot.instances.clear();
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
+        assert_eq!(cache.header[1].to_bits(), u32::MAX);
+        assert_eq!(cache.header[3].to_bits(), 0);
+        assert!(cache.tail.is_empty());
+    }
+
+    #[test]
+    fn triangle_scene_limit_disables_backend_without_partial_header() {
+        let snapshot = snap_with_cube(Mat4::IDENTITY);
+        let mut cache = crate::raytracing::RaySceneCache::default();
+        assert!(!cache.prepare(&snapshot, true, 32, 16));
+        assert_eq!(cache.header, [0.0; 4]);
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
+        assert!(!cache.prepare(&snapshot, false, 16 * 1024 * 1024, 16));
+        assert_eq!(cache.header, [0.0; 4]);
+    }
+
     /// Тот же снапшот, но с произвольной библиотекой/мешем (тесты k-OBB).
     pub(super) fn snap_with(
         meshes: std::sync::Arc<crate::mesh::MeshLibrary>,

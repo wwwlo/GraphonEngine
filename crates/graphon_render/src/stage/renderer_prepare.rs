@@ -1160,19 +1160,64 @@ impl Renderer {
         self.last_prep_breakdown.gi_proxy_bytes = self.gi_proxy_cache.byte_len;
         if gi_needed {
             let key_start = Instant::now();
-            let key = gi_proxy_key(snapshot);
+            let triangle_enabled = crate::raytracing::RayTracingBackend::requested()
+                == crate::raytracing::RayTracingBackend::SoftwareTriangles;
+            let key =
+                crate::raytracing::scene_key(snapshot, gi_proxy_key(snapshot), triangle_enabled);
             self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;
             let cache_valid = self.gi_proxy_cache.key == Some(key)
                 && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
             if !cache_valid {
                 let build_start = Instant::now();
-                let gi_scene = build_gi_scene(snapshot);
+                let mut gi_scene = build_gi_scene(snapshot);
+                let limits = device.limits();
+                let max_bytes = (limits.max_storage_buffer_binding_size as u64)
+                    .min(limits.max_buffer_size)
+                    & !4095;
+                let proxy_bytes = (gi_scene.len() * 4) as u64;
+                let triangle_ready =
+                    self.ray_scene
+                        .prepare(snapshot, triangle_enabled, max_bytes, proxy_bytes);
+                gi_scene.extend(self.ray_scene.header);
                 self.last_prep_breakdown.gi_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
-                let gi_bytes = (gi_scene.len() * 4) as u64;
+                let prefix_bytes = (gi_scene.len() * 4) as u64;
+                let geometry_bytes = if triangle_ready {
+                    (self.ray_scene.geometry().len() * 16) as u64
+                } else {
+                    0
+                };
+                let tail_bytes = if triangle_ready {
+                    (self.ray_scene.tail.len() * 16) as u64
+                } else {
+                    0
+                };
+                let gi_bytes = prefix_bytes + geometry_bytes + tail_bytes;
                 let proxy_count = (gi_scene[0] + gi_scene[1]) as u32;
                 let upload_start = Instant::now();
                 self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
                 uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+                if triangle_ready {
+                    if self
+                        .ray_scene
+                        .geometry_upload_needed(prefix_bytes, self.resources.gi_proxy_capacity)
+                        && geometry_bytes > 0
+                    {
+                        uploads.write_buffer(
+                            &self.resources.gi_proxy_buffer,
+                            prefix_bytes,
+                            f32_bytes(self.ray_scene.geometry().as_flattened()),
+                        );
+                    }
+                    if tail_bytes > 0 {
+                        uploads.write_buffer(
+                            &self.resources.gi_proxy_buffer,
+                            prefix_bytes + geometry_bytes,
+                            f32_bytes(self.ray_scene.tail.as_flattened()),
+                        );
+                    }
+                } else {
+                    self.ray_scene.invalidate_upload();
+                }
                 self.last_prep_breakdown.gi_upload_ms =
                     upload_start.elapsed().as_secs_f32() * 1000.0;
                 self.gi_proxy_cache = super::renderer_service::GiProxyCache {

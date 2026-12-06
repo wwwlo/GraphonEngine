@@ -81,6 +81,11 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     mix(&mut h, mode as u64);
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.gi_enabled as u64);
+    mix(
+        &mut h,
+        (crate::raytracing::RayTracingBackend::requested()
+            == crate::raytracing::RayTracingBackend::SoftwareTriangles) as u64,
+    );
     mix(&mut h, snapshot.indirect_enabled as u64);
     mix(&mut h, snapshot.gi_accum_enabled as u64);
     mix(&mut h, snapshot.directional_gi_enabled as u64);

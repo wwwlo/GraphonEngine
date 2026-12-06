@@ -27,6 +27,7 @@
 #import "common.wgsl"
 #import "proxies.wgsl"
 #import "proxy_shading.wgsl"
+#import "triangle_query.wgsl"
 #import "probes.wgsl"
 #import "gi_sh_mrt.wgsl"
 #import "gi_sh_sampling.wgsl"
@@ -305,6 +306,15 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
     let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
     // Prune distant BVH nodes BEFORE resolving normals/materials. RGB retains
     // its original unbounded fallback; the SH path uses its trace range.
+    if (rt_enabled()) {
+        let triangle = trace_surface(rt_ray(ro, rd, select(1e30, max_distance, frame.output.w > 0.5), RT_GEOMETRY_MASK));
+        if (triangle.t > 0.0) {
+            hit.source = HIT_PROXY;
+            hit.dist = triangle.t;
+            return GiRayResult(hit, rt_direct_light(triangle, ro + rd * triangle.t));
+        }
+        return GiRayResult(hit, sky_radiance(dir, 0.0));
+    }
     let proxy = hit_proxies_bounded(ro, rd, select(1e30, max_distance, frame.output.w > 0.5));
     if proxy.t > 0.0 {
         hit.source = HIT_PROXY;
